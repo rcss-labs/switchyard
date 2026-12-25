@@ -37,10 +37,28 @@ pub struct Card {
     pub progress: Option<f64>,
     pub sections: Vec<(&'static str, Vec<String>)>,
     pub path: String,
+    /// The files that "Read" opens: name in the bundle and whole path.
+    pub read: Vec<(String, String)>,
     /// "Cancel" while it is made, else "Remove".
     pub cancel: bool,
     /// "Tell the agent": the agent has something there to read.
     pub tell: bool,
+}
+
+/// The text files a bundle names: those with error lines, then the largest.
+fn readable(bundle: &Bundle) -> Vec<(String, String)> {
+    let mut files: Vec<&str> = vec![];
+    let errors = bundle.errors.iter().map(|e| e.path.as_str());
+    for path in errors.chain(bundle.largest.iter().map(|f| f.path.as_str())) {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+        .into_iter()
+        .take(10)
+        .map(|f| (visible(f), format!("{}/{f}", bundle.path)))
+        .collect()
 }
 
 fn left_words(reason: LeftOutReason) -> &'static str {
@@ -161,6 +179,7 @@ pub fn card(bundle: &Bundle) -> Card {
         },
         sections,
         path: visible(&bundle.path),
+        read: readable(bundle),
         cancel,
         tell: matches!(bundle.state, BundleState::Ready | BundleState::GivenAsIs),
     }

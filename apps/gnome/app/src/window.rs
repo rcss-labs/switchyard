@@ -10,6 +10,7 @@ use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
 use crate::jump::Jump;
 use crate::leaving::Leaving;
+use crate::log_reader::LogReader;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
 use crate::plan::PlanView;
@@ -19,7 +20,9 @@ use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::teach_dialog::TeachDialog;
 use crate::terminal::Terminals;
+use crate::timeline::TimelineView;
 use crate::tray::{TrayCommand, TrayHandle};
+use crate::tunnels::TunnelsCard;
 use crate::updates::UpdateBanner;
 use crate::usage::UsageView;
 use crate::util::*;
@@ -59,6 +62,9 @@ pub struct MainWindow {
     inbox: Rc<InboxView>,
     questions: Rc<QuestionsPage>,
     plan: Rc<PlanView>,
+    timeline: Rc<TimelineView>,
+    logs: Rc<LogReader>,
+    tunnels: Rc<TunnelsCard>,
     answering: Rc<Answering>,
     jump: Rc<Jump>,
     extensions: Rc<ExtensionsView>,
@@ -169,6 +175,10 @@ impl MainWindow {
         let questions = QuestionsPage::new(ctx.clone(), answering.clone());
         questions.attach_keys(&window);
         let plan = PlanView::new(ctx.clone(), answering.clone());
+        let timeline = TimelineView::new(ctx.clone());
+        let logs = LogReader::new(ctx.clone(), answering.clone());
+        let tunnels = TunnelsCard::new(ctx.clone(), answering.clone());
+        machine.add_card(&tunnels.root);
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
@@ -190,6 +200,8 @@ impl MainWindow {
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&questions.root, Some("questions"));
         stack.add_named(&plan.root, Some("plan"));
+        stack.add_named(&timeline.root, Some("timeline"));
+        stack.add_named(&logs.root, Some("logs"));
         stack.add_named(&settings.root, Some("settings"));
         stack.add_named(&extensions.root, Some("extensions"));
         stack.add_named(&usage.root, Some("usage"));
@@ -307,6 +319,9 @@ impl MainWindow {
             inbox,
             questions,
             plan,
+            timeline,
+            logs,
+            tunnels,
             answering,
             jump,
             extensions,
@@ -337,31 +352,31 @@ impl MainWindow {
 
         *jumping.borrow_mut() = Rc::downgrade(&win);
 
-        // Nothing of the instruments is read while the window is out of sight.
-        let watched = win.ctx.controller.clone();
-        win.window
-            .connect_visible_notify(move |window| watched.set_away(!window.is_visible()));
-        let watched = win.ctx.controller.clone();
+        // Nothing is read for what the window shows while it is closed away or out of sight; one
+        // that comes back reads again.
+        let weak = Rc::downgrade(&win);
+        win.window.connect_visible_notify(move |window| {
+            if let Some(win) = weak.upgrade() {
+                win.ctx.controller.set_away(!window.is_visible());
+                win.ctx.command(UiCommand::Refresh);
+            }
+        });
+        let weak = Rc::downgrade(&win);
         win.window.connect_realize(move |window| {
             let surface = window.surface();
             let Some(surface) = surface.and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
             else {
                 return;
             };
-            let watched = watched.clone();
+            let weak = weak.clone();
             surface.connect_state_notify(move |surface| {
-                let away = away(surface.state());
-                watched.set_away(away);
-                watched.plan_pause(away);
+                if let Some(win) = weak.upgrade() {
+                    let away = away(surface.state());
+                    win.ctx.controller.set_away(away);
+                    win.ctx.controller.plan_pause(away);
+                    win.ctx.command(UiCommand::Refresh);
+                }
             });
-        });
-
-        // A window that is closed away shows no plan; one that comes back does.
-        let weak = Rc::downgrade(&win);
-        win.window.connect_visible_notify(move |_| {
-            if let Some(win) = weak.upgrade() {
-                win.ctx.command(UiCommand::Refresh);
-            }
         });
 
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
@@ -401,6 +416,7 @@ impl MainWindow {
                 }
                 // The app goes with this window, and the screen is left with it.
                 win.plan.set_shown(false);
+                win.ctx.controller.close_logs_now();
                 win.notifications.withdraw_questions();
             }
             gtk::glib::Propagation::Proceed
@@ -502,6 +518,13 @@ impl MainWindow {
                 self.extensions.show_files();
             }
             UiCommand::OpenPlan => self.select(Selection::Plan, None),
+            UiCommand::OpenTimeline => self.select(Selection::Timeline, None),
+            UiCommand::OpenLogs => self.select(Selection::Logs, None),
+            UiCommand::ReadLog(path, host) => {
+                self.select(Selection::Logs, None);
+                self.logs.open_path(&path, host);
+            }
+            UiCommand::OpenHere(host, target, port) => self.tunnels.open_here(host, target, port),
             UiCommand::OpenWorker(id, worker) => {
                 self.select(Selection::Agent(id), Some(Panel::Workers));
                 self.agent.show_worker(&worker);
@@ -579,6 +602,8 @@ impl MainWindow {
             Selection::Usage => SavedSelection::Usage,
             Selection::Machine => SavedSelection::Machine,
             Selection::Plan => SavedSelection::Plan,
+            Selection::Timeline => SavedSelection::Timeline,
+            Selection::Logs => SavedSelection::Logs,
             Selection::Search => SavedSelection::Search,
             Selection::Branches => SavedSelection::Branches,
             Selection::Settings(page) => SavedSelection::Settings {
@@ -632,6 +657,8 @@ impl MainWindow {
                 self.command(UiCommand::OpenSearch);
             }
             JumpAction::Plan => self.command(UiCommand::OpenPlan),
+            JumpAction::Timeline => self.command(UiCommand::OpenTimeline),
+            JumpAction::Logs => self.command(UiCommand::OpenLogs),
             JumpAction::CheckUpdates => crate::updates::check_now(&self.ctx, || {}),
             JumpAction::Finish(id) => {
                 let state = self.ctx.controller.snapshot();
@@ -689,6 +716,8 @@ impl MainWindow {
             SavedSelection::Inbox => Selection::Inbox,
             SavedSelection::Questions => Selection::Questions,
             SavedSelection::Plan => Selection::Plan,
+            SavedSelection::Timeline => Selection::Timeline,
+            SavedSelection::Logs => Selection::Logs,
             SavedSelection::Agent { id } => Selection::Agent(id),
             SavedSelection::Extensions => Selection::Extensions,
             SavedSelection::Usage => Selection::Usage,
@@ -845,6 +874,18 @@ impl MainWindow {
                 crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
             }
             Some("plan") => self.select(Selection::Plan, None),
+            Some("timeline") => self.select(Selection::Timeline, None),
+            // `logs[:PATH[:WORDS]]`: the reader, with a log opened and searched.
+            Some("logs") => {
+                self.select(Selection::Logs, None);
+                if let Some(path) = parts.next() {
+                    self.logs.open_path(path, None);
+                }
+                if let Some(words) = parts.next().map(str::to_string) {
+                    let logs = self.logs.clone();
+                    later(1500, move || logs.search(&words));
+                }
+            }
             Some("settings") => {
                 let page = parts
                     .next()
@@ -1127,6 +1168,13 @@ impl MainWindow {
         // The plan is read only while it is what the owner sees.
         self.plan
             .set_shown(selection == Selection::Plan && self.window.is_visible());
+        let surface = self.window.surface();
+        let surface = surface.and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok());
+        let there = self.window.is_visible() && !surface.is_some_and(|s| away(s.state()));
+        self.timeline
+            .set_shown(selection == Selection::Timeline && there);
+        self.logs.set_shown(selection == Selection::Logs && there);
+        self.timeline.refresh(&state);
         // Core resumes the agent the owner is looking at first.
         self.ctx.controller.set_on_screen(match &selection {
             Selection::Agent(id) => Some(id.clone()),
@@ -1147,6 +1195,13 @@ impl MainWindow {
                     "Inbox",
                     &format!("{} unseen", state.inbox_unseen()),
                 );
+            }
+            Selection::Timeline => {
+                self.show_page("timeline", "Timeline", "");
+            }
+            Selection::Logs => {
+                self.logs.refresh(&state);
+                self.show_page("logs", "Logs", "");
             }
             Selection::Plan => {
                 self.plan.refresh(&state);
@@ -1170,6 +1225,7 @@ impl MainWindow {
             }
             Selection::Machine => {
                 self.machine.refresh(&state);
+                self.tunnels.refresh(&state);
                 self.show_page("machine", "Machine", "");
             }
             Selection::Search => self.show_page("search", "Search old work", ""),
@@ -1309,6 +1365,7 @@ impl MainWindow {
             win.notifications.withdraw_questions();
             // The screen is left with the app.
             win.plan.set_shown(false);
+            win.ctx.controller.close_logs_now();
             win.app.quit()
         });
     }

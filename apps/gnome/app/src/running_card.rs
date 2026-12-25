@@ -15,7 +15,7 @@ use switchyard_proto::CAPABILITY_RUNNING;
 enum Item {
     Words(String),
     /// The row, what a stop said, and whether it is gone and only holds its place.
-    Running(Row, Option<String>, bool),
+    Running(Box<Row>, Option<String>, bool),
 }
 
 /// The lines above the rows, and the rows.
@@ -131,7 +131,10 @@ impl RunningCard {
                 true => Some("No longer running.".to_string()),
                 false => state.insight.stop_note(&row.id).map(str::to_string),
             };
-            items.push((format!("row {}", row.id), Item::Running(row, note, gone)));
+            items.push((
+                format!("row {}", row.id),
+                Item::Running(Box::new(row), note, gone),
+            ));
         }
         self.rows.set(&items, |item| match item {
             Item::Words(words) => text(words, "dim-label").upcast(),
@@ -176,6 +179,15 @@ impl RunningCard {
             });
             open.set_tooltip_text(Some(&url));
             actions.push(open);
+        }
+        let tunnels = app_core::tunnels::supported(&self.ctx.controller.snapshot().capabilities);
+        if let Some((host, target, port)) = row.here.clone().filter(|_| tunnels) {
+            let ctx = Rc::downgrade(&self.ctx);
+            actions.push(button("Open here", "sy-running-here", move |_| {
+                if let Some(ctx) = ctx.upgrade() {
+                    ctx.command(UiCommand::OpenHere(host.clone(), target.clone(), port));
+                }
+            }));
         }
         if let Some(address) = row.address.clone() {
             let target = address.clone();

@@ -24,6 +24,7 @@ mod files_tab;
 mod fit;
 mod graph;
 mod icon_count;
+mod in_line;
 mod inbox;
 #[cfg(test)]
 mod insight_tests;
@@ -42,6 +43,7 @@ mod later_tests;
 mod leaving;
 mod limit_typing;
 mod limits_view;
+mod log_reader;
 mod machine;
 mod markdown_view;
 mod multi_select;
@@ -93,7 +95,11 @@ mod terminal;
 mod terminal_look;
 mod theme;
 mod tickets;
+mod timeline;
+#[cfg(test)]
+mod tools_tests;
 mod tray;
+mod tunnels;
 mod updates;
 mod usage;
 mod util;

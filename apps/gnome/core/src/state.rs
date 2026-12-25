@@ -139,6 +139,12 @@ pub struct AppState {
     pub plan: Option<std::sync::Arc<crate::plan::Read>>,
     /// Why the plan could not be read; its screen says it.
     pub plan_error: Option<String>,
+    pub tunnels: Option<std::sync::Arc<crate::tunnels::Read>>,
+    /// The logs this app has open, and the search of each.
+    pub logs: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFile>>,
+    pub log_filters: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFilter>>,
+    /// Logs that Core no longer holds: their reader opens them again.
+    pub logs_gone: std::collections::BTreeSet<String>,
     pub disk: crate::copies::Disk,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
@@ -257,6 +263,10 @@ impl Default for AppState {
             capabilities: vec![],
             plan: None,
             plan_error: None,
+            tunnels: None,
+            logs: BTreeMap::new(),
+            log_filters: BTreeMap::new(),
+            logs_gone: Default::default(),
             agents: BTreeMap::new(),
             inbox: vec![],
             readings: BTreeMap::new(),
@@ -584,6 +594,43 @@ impl AppState {
         }
     }
 
+    /// What an event or an answer says about a log that is open here.
+    /// One of an older generation came late and is dropped. A file read anew leaves nothing of
+    /// what its search counted.
+    pub(crate) fn take_log(&mut self, file: switchyard_proto::logs::LogFile) {
+        let Some(kept) = self.logs.get_mut(&file.id) else {
+            return;
+        };
+        // Within one generation a file only grows: what has less of it came late.
+        let of = |f: &switchyard_proto::logs::LogFile| (f.generation, f.read_bytes, f.lines);
+        if file.generation != 0 && of(&file) < of(kept) {
+            return;
+        }
+        if let Some(filter) = self.log_filters.get_mut(&file.id) {
+            if filter.generation != 0 && filter.generation < file.generation {
+                crate::logs::outdate(std::sync::Arc::make_mut(filter), file.generation);
+            }
+        }
+        *kept = std::sync::Arc::new(file);
+    }
+
+    /// Only of the search that is the present one.
+    pub(crate) fn take_log_filter(&mut self, id: &str, filter: switchyard_proto::logs::LogFilter) {
+        let of_file = self.logs.get(id).map_or(0, |f| f.generation);
+        if filter.generation != 0 && filter.generation < of_file {
+            return;
+        }
+        let kept = self.log_filters.get_mut(id);
+        let of =
+            |f: &switchyard_proto::logs::LogFilter| (f.generation, f.searched_bytes, f.matches);
+        let present = |k: &&mut std::sync::Arc<switchyard_proto::logs::LogFilter>| {
+            k.filter_id == filter.filter_id && (filter.generation == 0 || of(&filter) >= of(k))
+        };
+        if let Some(kept) = kept.filter(present) {
+            *kept = std::sync::Arc::new(filter);
+        }
+    }
+
     pub fn apply_event(&mut self, event: Event) -> Option<Notice> {
         match event {
             Event::SessionChanged(session) => {
@@ -615,6 +662,16 @@ impl AppState {
             }
             Event::BundleChanged { session_id, bundle } => {
                 self.insight.bundle_event(&session_id, *bundle);
+                None
+            }
+            // The controller lists the tunnels again.
+            Event::TunnelsChanged {} => None,
+            Event::LogChanged { file } => {
+                self.take_log(*file);
+                None
+            }
+            Event::LogFilterChanged { id, filter } => {
+                self.take_log_filter(&id, *filter);
                 None
             }
             // The controller hands this to the window, which owns the terminals.

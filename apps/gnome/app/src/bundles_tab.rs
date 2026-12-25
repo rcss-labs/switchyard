@@ -139,6 +139,27 @@ impl BundlesTab {
             held.append(&heading);
             held.append(&text(&lines.join("\n"), "caption"));
         }
+        let logs = app_core::logs::supported(&self.ctx.controller.snapshot().capabilities);
+        if logs && !card.read.is_empty() {
+            let heading = text("Read", "caption-heading");
+            heading.set_margin_top(6);
+            held.append(&heading);
+            let host = self.ctx.controller.agent(session).map(|s| s.host);
+            let host = host.filter(|h| app_core::otherhosts::elsewhere(h));
+            let mut files = vec![];
+            for (name, path) in &card.read {
+                let ctx = Rc::downgrade(&self.ctx);
+                let (path, host) = (path.clone(), host.clone());
+                let read = button(name, "sy-bundle-read", move |_| {
+                    if let Some(ctx) = ctx.upgrade() {
+                        ctx.command(UiCommand::ReadLog(path.clone(), host.clone()));
+                    }
+                });
+                read.set_tooltip_text(Some(&format!("Read {name}")));
+                files.push(read);
+            }
+            held.append(&buttons(files));
+        }
         let (controller, session, id, cancel) = (
             self.ctx.controller.clone(),
             session.to_string(),

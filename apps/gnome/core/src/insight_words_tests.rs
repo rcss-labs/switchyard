@@ -568,3 +568,38 @@ fn a_computer_that_has_not_answered_is_said() {
         ]
     );
 }
+
+#[test]
+fn a_port_on_a_host_can_be_opened_here_and_a_bundles_files_can_be_read() {
+    let mut data = crate::testing::sample_data();
+    crate::testing::enable_insight(&mut data);
+    let mut list = data.insight.running.clone();
+    list.rows[0].host = Some("build-box".into());
+    list.rows[0].ports[0].address = "0.0.0.0".into();
+    let port = list.rows[0].ports[0].port;
+    let rows = running::rows(&list, now());
+    assert_eq!(rows[0].here, Some(("build-box".into(), None, port)));
+    list.rows[0].host = None;
+    assert_eq!(running::rows(&list, now())[0].here, None);
+
+    let bundle: Bundle = serde_json::from_value(serde_json::json!({
+        "id": "b1", "name": "logs.tgz", "path": "/w/.switchyard/bundles/logs", "state": "ready",
+        "files": 2, "bytes": 10,
+        "errors": [{"path": "var/log/api.log", "errors": 2, "warnings": 0}],
+        "largest": [{"path": "var/log/api.log", "bytes": 9}, {"path": "etc/api.conf", "bytes": 1}]
+    }))
+    .unwrap();
+    assert_eq!(
+        bundles::card(&bundle).read,
+        vec![
+            (
+                "var/log/api.log".into(),
+                "/w/.switchyard/bundles/logs/var/log/api.log".into()
+            ),
+            (
+                "etc/api.conf".into(),
+                "/w/.switchyard/bundles/logs/etc/api.conf".into()
+            ),
+        ] as Vec<(String, String)>
+    );
+}
