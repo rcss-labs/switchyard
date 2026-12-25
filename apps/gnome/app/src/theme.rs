@@ -198,6 +198,7 @@ button.sy-plan-earlier {{ font-weight: normal; padding: 1px 8px; min-height: 0; 
 .sy-plan-count-failed {{ color: @error_color; }}
 
 .sy-timeline-next {{ border-top: 1px solid alpha(currentColor, 0.07); }}
+.sy-timeline-focused {{ outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; border-radius: 6px; }}
 
 .sy-reader {{ font-family: monospace; font-size: 0.92em; }}
 .sy-reader-row {{ padding: 0 8px; }}

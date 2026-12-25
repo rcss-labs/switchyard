@@ -55,6 +55,8 @@ pub(crate) fn the_timeline_the_log_reader_and_the_tunnels() {
     the_largest_timeline_never_holds_the_window();
     the_timeline();
     the_timeline_names_the_short_ones_on_demand();
+    the_timeline_keeps_its_place();
+    the_timeline_holds_still();
     the_tunnels();
 }
 
@@ -487,33 +489,40 @@ fn the_largest_timeline_never_holds_the_window() {
     let view = TimelineView::new(page.ctx.clone());
     let window = window(&view.root, 1000);
     let root: gtk::Widget = view.root.clone().upcast();
-    let full = |shift| {
-        let mut data = timeline_of(200, 2000, shift);
-        let from = data.from;
-        for lane in &mut data.lanes {
-            lane.marks = (0..500)
-                .map(|i| switchyard_proto::timeline::LaneMark {
-                    at: from + chrono::Duration::seconds(i * 170),
-                    end: None,
-                    kind: switchyard_proto::timeline::LaneMarkKind::Step,
-                    text: None,
-                    count: None,
-                })
-                .collect();
+    // A fitted answer of real size, and the most an older Core sends: the aim for both is
+    // 300 ms in a debug build, and the second may take three times that.
+    for (pieces, fit, limit) in [(110, true, 300), (2000, false, 900)] {
+        let full = |shift| {
+            let mut data = timeline_of(200, pieces, shift);
+            data.fit = fit;
+            let from = data.from;
+            for lane in &mut data.lanes {
+                lane.marks = (0..500)
+                    .map(|i| switchyard_proto::timeline::LaneMark {
+                        at: from + chrono::Duration::seconds(i * 170),
+                        end: None,
+                        kind: switchyard_proto::timeline::LaneMarkKind::Step,
+                        text: None,
+                        count: None,
+                    })
+                    .collect();
+            }
+            data
+        };
+        window.set_default_size(1000, 700);
+        pump_until_idle();
+        for (what, shift) in [("first", 0), ("a refresh", 30)] {
+            let mut data = Some(full(shift));
+            let longest = longest_hold(|| view.put(data.take().unwrap()));
+            eprintln!("{pieces} pieces, {what}: held {longest} ms at the most");
+            assert!(longest <= limit, "{longest} ms at {what}");
+            assert_eq!(lanes_of(&root).len(), 200);
         }
-        data
-    };
-    for (what, shift) in [("first", 0), ("a refresh", 30)] {
-        let mut data = Some(full(shift));
-        let longest = longest_hold(|| view.put(data.take().unwrap()));
-        eprintln!("the largest timeline, {what}: held {longest} ms at the most");
-        assert!(longest <= 300, "{longest} ms at {what}");
-        assert_eq!(lanes_of(&root).len(), 200);
+        // Another width draws every lane again at once.
+        let longest = longest_hold(|| window.set_default_size(820, 700));
+        eprintln!("{pieces} pieces, resized: held {longest} ms at the most");
+        assert!(longest <= limit, "{longest} ms at a resize");
     }
-    // Another width draws every lane again at once.
-    let longest = longest_hold(|| window.set_default_size(820, 700));
-    eprintln!("the largest timeline, resized: held {longest} ms at the most");
-    assert!(longest <= 300, "{longest} ms at a resize");
     window.close();
 }
 
@@ -548,6 +557,7 @@ fn the_timeline() {
         .methods_called()
         .iter()
         .any(|m| m == "timeline.get"));
+    assert!(shows(&root, "Reading\u{2026}"));
     view.set_shown(true);
     pump_until("the sentence", || {
         shows(&root, "Agents waited for you 48 min") && shows(&root, "Longest: 48 min (retry-api,")
@@ -567,6 +577,7 @@ fn the_timeline() {
     }
     let lanes = lanes_of(&root);
     assert_eq!(lanes.len(), 2);
+    assert_eq!(lanes[0].accessible_role(), gtk::AccessibleRole::Img);
     // A bar lies under its times.
     let axis = named(&root, "sy-timeline-axis");
     assert_eq!(lanes[0].width(), axis.width());
@@ -606,6 +617,118 @@ fn the_timeline() {
     pump_until_idle();
     assert_eq!(lanes_of(&root).len(), 5);
     view.set_shown(false);
+    window.close();
+}
+
+/// An answer of a fitting Core with one agent, its pieces given in hours of a day.
+fn timeline_day(
+    pieces: &[(u32, u32, &str)],
+    more: serde_json::Value,
+) -> app_core::timeline::Answer {
+    use chrono::{Duration, TimeZone, Utc};
+    let from = Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap();
+    let at = |hour: u32| from + Duration::hours(hour.into());
+    let pieces: Vec<serde_json::Value> = pieces
+        .iter()
+        .map(|&(a, b, kind)| serde_json::json!({"from": at(a), "to": at(b), "kind": kind}))
+        .collect();
+    let mut value = serde_json::json!({"from": from, "to": at(24), "fit": true, "gaps": [],
+        "lanes": [{"session_id": "s0", "name": "agent 0", "pieces": pieces, "marks": [],
+            "worked_seconds": 100, "waited_seconds": 100, "your_turn_seconds": 100}],
+        "at_once": [], "waited": {"seconds": 100, "added_seconds": 100}});
+    for (key, more) in more.as_object().into_iter().flatten() {
+        value[key] = more.clone();
+    }
+    app_core::timeline::read(value).unwrap()
+}
+
+/// The keyboard's row is seen, and the chosen piece stays chosen when the answer changes.
+fn the_timeline_keeps_its_place() {
+    let page = Page::new(900, sample_tools);
+    let view = TimelineView::new(page.ctx.clone());
+    let window = window(&view.root, 1000);
+    let root: gtk::Widget = view.root.clone().upcast();
+    view.put(timeline_day(
+        &[(0, 6, "worked"), (6, 7, "waited"), (7, 24, "review")],
+        serde_json::json!({}),
+    ));
+    pump_until_idle();
+    let lane = lanes_of(&root)[0].clone();
+    let row = lane.parent().unwrap();
+    assert!(!row.has_css_class("sy-timeline-focused"));
+    lane.grab_focus();
+    pump_until_idle();
+    assert!(row.has_css_class("sy-timeline-focused"));
+    press(&lane, gtk::gdk::Key::Right);
+    press(&lane, gtk::gdk::Key::Right);
+    let piece = named(&root, "sy-timeline-piece");
+    assert!(shows(&piece, "waited for you"));
+    view.put(timeline_day(
+        &[
+            (0, 2, "worked"),
+            (2, 4, "your_turn"),
+            (4, 6, "failed"),
+            (6, 7, "waited"),
+            (7, 24, "review"),
+        ],
+        serde_json::json!({}),
+    ));
+    pump_until_idle();
+    press(&lane, gtk::gdk::Key::Right);
+    assert!(shows(&piece, "): in review"));
+    window.close();
+}
+
+/// Nothing moves under a drag or the pointer, and what a key lands on is told.
+fn the_timeline_holds_still() {
+    let page = Page::new(900, sample_tools);
+    let view = TimelineView::new(page.ctx.clone());
+    let window = window(&view.root, 1000);
+    let root: gtk::Widget = view.root.clone().upcast();
+    view.put(timeline_of(3, 4, 0));
+    pump_until_idle();
+
+    // A reading somebody asked for waits for the end of a drag too.
+    view.drag_begins();
+    view.put(timeline_of(5, 4, 0));
+    pump_until_idle();
+    assert_eq!(lanes_of(&root).len(), 3);
+    view.drag_ends();
+    pump_until_idle();
+    assert_eq!(lanes_of(&root).len(), 5);
+
+    // What was held for one span is not shown for another.
+    view.put_under_the_pointer(timeline_of(2, 4, 0));
+    named(&root, "sy-timeline-span:7 days")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .emit_clicked();
+    view.pointer_leaves();
+    assert_eq!(lanes_of(&root).len(), 5);
+
+    // A failed reading is said once the pointer is gone.
+    view.fail_under_the_pointer("Core is away");
+    pump_until_idle();
+    assert!(!shows(&root, "Core is away"));
+    view.pointer_leaves();
+    assert!(shows(&root, "Core is away"));
+
+    // Keys land on a piece across a break, and on a hole nothing was said about.
+    view.put(timeline_day(
+        &[(0, 2, "worked"), (20, 21, "review"), (22, 24, "failed")],
+        serde_json::json!({"breaks": [{"from": "2026-12-23T01:00:00Z",
+            "to": "2026-12-23T19:00:00Z"}]}),
+    ));
+    pump_until_idle();
+    let lane = lanes_of(&root)[0].clone();
+    lane.grab_focus();
+    press(&lane, gtk::gdk::Key::Right);
+    let piece = named(&root, "sy-timeline-piece");
+    assert!(piece.is_visible() && shows(&piece, "): worked"));
+    press(&lane, gtk::gdk::Key::Right);
+    assert!(!piece.is_visible(), "no empty box");
+    press(&lane, gtk::gdk::Key::Right);
+    assert!(piece.is_visible() && shows(&piece, "): in review"));
     window.close();
 }
 

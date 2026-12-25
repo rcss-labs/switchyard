@@ -22,8 +22,6 @@ const ROW_HEIGHT: i32 = 64;
 const MARGIN: i32 = 24;
 const NARROW_HEIGHT: i32 = 36;
 const BAR: f64 = 24.0;
-/// The least a bar is wide.
-const LEAST_BAR: f64 = 8.0;
 /// The width that is reckoned with before the window has given one.
 const GUESS: f64 = 736.0;
 /// The seconds between two readings while the screen is shown.
@@ -58,8 +56,8 @@ struct Row {
     short: Cell<bool>,
     lane: RefCell<Lane>,
     parts: RefCell<Option<Parts>>,
-    /// The part the keyboard or a click is on.
-    cursor: Cell<Option<usize>>,
+    /// The moment the keyboard or a click is on: the parts change with a width or a reading.
+    cursor: Cell<Option<DateTime<Utc>>>,
 }
 
 impl Row {
@@ -126,6 +124,8 @@ pub struct TimelineView {
     ticks: RefCell<Option<Ticks>>,
     /// An answer that came while the pointer was in use.
     held: RefCell<Option<Answer>>,
+    /// Why a reading failed, while the pointer was in use.
+    failure: RefCell<Option<String>>,
     /// Whether the owner is dragging over the times.
     dragging: Cell<bool>,
     /// The width the answer on screen was read for.
@@ -238,7 +238,7 @@ impl TimelineView {
         page.append(&rows_box);
 
         let empty = words(&["dim-label"]);
-        empty.set_text("Reading the timeline\u{2026}");
+        empty.set_text("Reading\u{2026}");
         page.append(&empty);
         let few = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         few.set_margin_top(16);
@@ -298,6 +298,7 @@ impl TimelineView {
             axis: RefCell::default(),
             ticks: RefCell::default(),
             held: RefCell::default(),
+            failure: RefCell::default(),
             dragging: Cell::new(false),
             read_for: Cell::new(0.0),
             asked: Cell::new(0),
@@ -316,6 +317,7 @@ impl TimelineView {
                 if let Some(view) = me.upgrade() {
                     view.span.set(span);
                     view.dragged.set(None);
+                    view.forget_held();
                     view.mark_span();
                     view.unpin();
                     view.ask(false);
@@ -440,7 +442,7 @@ impl TimelineView {
         glib::timeout_add_local_once(HOLD, move || {
             if let Some(view) = me.upgrade() {
                 match view.in_use() {
-                    true if view.held.borrow().is_some() => view.release_later(),
+                    true if view.holds() => view.release_later(),
                     true => {}
                     false => view.take_held(),
                 }
@@ -482,8 +484,14 @@ impl TimelineView {
                 lay_out(row, narrow);
             }
         }
-        // The legend says what is in the picture, which depends on the width.
-        self.draw();
+        // The rows draw themselves at their new width. The legend says what is in the picture,
+        // so it reads what they made: after them.
+        let me = self.me.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(view) = me.upgrade() {
+                view.show_legend();
+            }
+        });
         self.read_again_for_the_width();
     }
 
@@ -550,18 +558,26 @@ impl TimelineView {
                         data.asked_from = Some(from);
                         view.arrived(data, quiet);
                     }
-                    // A reading that failed moves nothing under the pointer either.
-                    Err(_) if quiet && view.in_use() => {}
-                    Err(e) => say(&view.empty, Some(&e.user_message())),
+                    Err(e) => view.failed(e.user_message(), quiet),
                 }
             },
         );
     }
 
+    fn failed(&self, message: String, quiet: bool) {
+        *self.failure.borrow_mut() = Some(message);
+        self.show_or_hold(quiet);
+    }
+
     fn arrived(&self, data: Answer, quiet: bool) {
-        let wait = quiet && self.in_use();
         *self.held.borrow_mut() = Some(data);
-        match wait {
+        self.failure.take();
+        self.show_or_hold(quiet);
+    }
+
+    /// Nothing moves under a drag, and nothing that nobody asked for under the pointer.
+    fn show_or_hold(&self, quiet: bool) {
+        match self.dragging.get() || (quiet && self.in_use()) {
             true => self.release_later(),
             false => self.take_held(),
         }
@@ -572,6 +588,19 @@ impl TimelineView {
             *self.data.borrow_mut() = Some(Rc::new(data));
             self.draw();
         }
+        if let Some(message) = self.failure.take() {
+            say(&self.empty, Some(&message));
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.held.borrow().is_some() || self.failure.borrow().is_some()
+    }
+
+    /// What was held belongs to the span that was left.
+    fn forget_held(&self) {
+        self.held.take();
+        self.failure.take();
     }
 
     /// The pixels of a bar. Before there is anything to show, what the window leaves for them.
@@ -623,13 +652,18 @@ impl TimelineView {
         );
 
         let shown: HashSet<&str> = lanes.iter().map(|l| l.session_id.as_str()).collect();
+        let mut gone = vec![];
         self.rows.borrow_mut().retain(|id, row| {
             let stays = shown.contains(id.as_str());
             if !stays {
-                self.rows_box.remove(&row.root);
+                gone.push(row.root.clone());
             }
             stays
         });
+        // With the borrow ended: a row that had the focus says so on its way out.
+        for root in gone {
+            self.rows_box.remove(&root);
+        }
         let places: HashMap<&str, usize> = data
             .lanes
             .iter()
@@ -762,8 +796,10 @@ impl TimelineView {
         line.set_widget_name("sy-timeline-waited");
         names.append(&name);
         names.append(&line);
-        let canvas = gtk::DrawingArea::new();
-        canvas.set_hexpand(true);
+        let canvas = gtk::DrawingArea::builder()
+            .accessible_role(gtk::AccessibleRole::Img)
+            .hexpand(true)
+            .build();
         canvas.set_focusable(true);
         canvas.set_has_tooltip(true);
         canvas.set_widget_name(&format!("sy-timeline-lane:{}", lane.session_id));
@@ -851,12 +887,9 @@ impl TimelineView {
                 let width = area.width().into();
                 let scale = Scale::new(&axis, width);
                 let bar = row.bar(&data, &axis, width);
-                // The whole band of a break says what it is.
-                let said = break_at(&scale, x.into()).or_else(|| {
-                    let at = timeline::segment_at(&bar, &scale, x.into())?;
-                    let dated = timeline::dated(&axis, Local);
-                    timeline::segment_words(&data, &row.lane.borrow(), &bar, at, dated, Local)
-                });
+                let lane = row.lane.borrow();
+                let short = row.short.get();
+                let said = timeline::said_at(&data, &lane, &bar, &scale, x.into(), short, Local);
                 tip.set_text(said.as_deref());
                 said.is_some()
             });
@@ -895,11 +928,11 @@ impl TimelineView {
             let Some((data, axis)) = view.drawn() else {
                 return glib::Propagation::Proceed;
             };
-            let count = row.bar(&data, &axis, row.canvas.width().into()).len();
-            let Some(last) = count.checked_sub(1) else {
+            let bar = row.bar(&data, &axis, row.canvas.width().into());
+            let Some(last) = bar.len().checked_sub(1) else {
                 return glib::Propagation::Proceed;
             };
-            let at = row.cursor.get();
+            let at = row.cursor.get().and_then(|m| timeline::picked(&bar, m));
             match key {
                 gdk::Key::Right => view.pin(&row, at.map_or(0, |i| (i + 1).min(last))),
                 gdk::Key::Left => {
@@ -915,12 +948,19 @@ impl TimelineView {
         });
         row.canvas.add_controller(keys);
         let focus = gtk::EventControllerFocus::new();
-        let canvas = row.canvas.downgrade();
-        focus.connect_leave(move |_| {
-            if let Some(canvas) = canvas.upgrade() {
-                canvas.queue_draw();
+        let shown = |row: &Weak<Row>, focused: bool| {
+            if let Some(row) = row.upgrade() {
+                match focused {
+                    true => row.root.add_css_class("sy-timeline-focused"),
+                    false => row.root.remove_css_class("sy-timeline-focused"),
+                }
+                row.canvas.queue_draw();
             }
-        });
+        };
+        let weak = Rc::downgrade(row);
+        focus.connect_enter(move |_| shown(&weak, true));
+        let weak = Rc::downgrade(row);
+        focus.connect_leave(move |_| shown(&weak, false));
         row.canvas.add_controller(focus);
     }
 
@@ -970,6 +1010,7 @@ impl TimelineView {
             return;
         }
         self.dragged.set(Some(range));
+        self.forget_held();
         self.mark_span();
         self.unpin();
         self.ask(false);
@@ -992,7 +1033,7 @@ impl TimelineView {
         // A hole that Core recorded all the same has nothing to say.
         let said = timeline::segment_words(&data, &lane, &bar, at, dated, Local);
         let said = said.unwrap_or_default();
-        row.cursor.set(Some(at));
+        row.cursor.set(bar.get(at).map(timeline::middle));
         row.canvas.queue_draw();
         row.canvas
             .update_property(&[gtk::accessible::Property::Description(&said)]);
@@ -1031,7 +1072,8 @@ impl TimelineView {
         self.pinned.append(&buttons);
         *self.pinned_agent.borrow_mut() = lane.session_id.clone();
         self.offer_to_open();
-        self.pinned.set_visible(true);
+        // A hole has nothing to say: no empty box, but the keyboard stays on it.
+        self.pinned.set_visible(!said.is_empty());
     }
 
     /// "Open the agent" is offered while the agent exists.
@@ -1086,6 +1128,22 @@ impl TimelineView {
     pub(crate) fn put_under_the_pointer(&self, data: Answer) {
         self.moved.set(Some(Instant::now()));
         self.arrived(data, true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drag_begins(&self) {
+        self.dragging.set(true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drag_ends(&self) {
+        self.dragged_over();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_under_the_pointer(&self, message: &str) {
+        self.moved.set(Some(Instant::now()));
+        self.failed(message.to_string(), true);
     }
 
     #[cfg(test)]
@@ -1178,13 +1236,12 @@ fn draw_row(
     }
     let _ = cr.fill();
     let bar = row.bar(data, axis, width);
-    let (Some(first), Some(last)) = (bar.first(), bar.last()) else {
+    if bar.is_empty() {
         return;
-    };
-    let left = scale.x(first.from);
-    let right = timeline::drawn(last, &scale).1.max(left + LEAST_BAR);
-    let left = left.min(right.min(width) - LEAST_BAR);
-    let wide = right.min(width) - left;
+    }
+    let (left, _) = timeline::extent(&bar, 0, &scale);
+    let (_, right) = timeline::extent(&bar, bar.len() - 1, &scale);
+    let wide = right - left;
     let top = (height - BAR) / 2.0;
 
     cr.push_group();
@@ -1194,11 +1251,6 @@ fn draw_row(
     colour(area, cr, Look::Unrecorded);
     cr.rectangle(left, top, wide, BAR);
     let _ = cr.fill();
-    // A bar of one short part fills the least a bar is wide.
-    let extent = |part: &Segment| match bar.len() {
-        1 => (left, left + wide),
-        _ => timeline::drawn(part, &scale),
-    };
     // One fill a colour: a bar may have hundreds of parts. Waits last: the least width of one
     // covers what follows it.
     for look in [
@@ -1209,8 +1261,8 @@ fn draw_row(
         Look::Review,
         Look::Waited,
     ] {
-        for part in bar.iter().filter(|p| p.look == look) {
-            let (from, to) = extent(part);
+        for at in (0..bar.len()).filter(|&at| bar[at].look == look) {
+            let (from, to) = timeline::extent(&bar, at, &scale);
             cr.rectangle(from, top, to - from, BAR);
         }
         colour(area, cr, look);
@@ -1236,12 +1288,13 @@ fn draw_row(
     let removed = row.lane.borrow().removed;
     let _ = cr.paint_with_alpha(if removed { 0.6 } else { 1.0 });
 
-    let chosen = row.cursor.get().and_then(|at| bar.get(at));
-    if let Some(part) = chosen.filter(|_| area.has_focus()) {
-        let (from, to) = timeline::drawn(part, &scale);
+    let chosen = row.cursor.get().and_then(|m| timeline::picked(&bar, m));
+    if let Some(at) = chosen.filter(|_| area.has_focus()) {
+        let (from, to) = timeline::extent(&bar, at, &scale);
         ink(area, 0.9, cr);
         cr.set_line_width(2.0);
-        rounded(cr, from, top - 2.0, (to - from).max(4.0), BAR + 4.0, 4.0);
+        let wide = (to - from).max(4.0);
+        rounded(cr, from.min(width - wide), top - 2.0, wide, BAR + 4.0, 4.0);
         let _ = cr.stroke();
     }
 }
