@@ -111,7 +111,7 @@ fn answered(status: u16) -> String {
 }
 
 /// Takes the token out of text that came from a server.
-fn scrubbed(text: &str, token: &Token) -> String {
+pub(crate) fn scrubbed(text: &str, token: &Token) -> String {
     match token.expose() {
         "" => text.to_string(),
         secret => text.replace(secret, "[token]"),
@@ -220,8 +220,14 @@ pub async fn yumdrake(
         field: Field::Site,
         reason: reason.into(),
     };
-    let server = yumdrake_server(server)
-        .ok_or_else(|| site("The server's address has to start with https://."))?;
+    let server = yumdrake_server(server).ok_or_else(|| {
+        // An address that would do with https has only the wrong scheme.
+        let rest = server.split_once("://").map_or(server, |(_, rest)| rest);
+        site(match yumdrake_server(rest) {
+            Some(_) => "The server's address has to start with https://.",
+            None => "The server's address cannot be read.",
+        })
+    })?;
     let request = HttpRequest::get(format!("{server}/api/v1/me"))
         .header("Authorization", format!("Bearer {}", token.expose()))
         .header("Accept", "application/json");
@@ -244,10 +250,11 @@ pub async fn yumdrake(
     let name = ["name", "email"]
         .iter()
         .find_map(|k| me[*k].as_str().filter(|v| !v.is_empty()));
-    let (Some(user_id), Some(name)) = (me["id"].as_i64(), name) else {
+    // Asked with a token, Yumdrake always says what that token may do.
+    let own = &me["token"];
+    let (Some(user_id), Some(name), true) = (me["id"].as_i64(), name, own.is_object()) else {
         return Err(other());
     };
-    let own = &me["token"];
     let mut grants = own["grants"].as_array().into_iter().flatten();
     Ok(YumdrakeIdentity {
         identity: Identity {
@@ -591,6 +598,41 @@ mod tests {
         let fake = FakeHttp::new(|_| HttpResponse::json(200, &json!({})));
         let plain = yumdrake(&fake, "http://yum.example.com", &token).await;
         assert!(matches!(plain, Err(CheckError::Refused { .. })));
+        assert!(fake.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_token_is_not_yumdrakes() {
+        let mut answer = me(Value::Null);
+        answer.as_object_mut().unwrap().remove("token");
+        assert_eq!(
+            checked(200, answer).await,
+            Err(CheckError::Refused {
+                field: Field::Site,
+                reason: "This address is not a Yumdrake server.".into(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_address_says_what_is_wrong_with_it() {
+        let fake = FakeHttp::new(|_| HttpResponse::json(200, &json!({})));
+        let https = "The server's address has to start with https://.";
+        let unread = "The server's address cannot be read.";
+        for (address, reason) in [
+            ("http://yum.example.com", https),
+            ("ftp://yum.example.com", https),
+            ("https://yum example.com", unread),
+            ("http://yum.example.com:port", unread),
+            ("", unread),
+        ] {
+            let refused = yumdrake(&fake, address, &Token::new(TOKEN)).await;
+            let expected = CheckError::Refused {
+                field: Field::Site,
+                reason: reason.into(),
+            };
+            assert_eq!(refused, Err(expected), "{address}");
+        }
         assert!(fake.requests().is_empty());
     }
 
