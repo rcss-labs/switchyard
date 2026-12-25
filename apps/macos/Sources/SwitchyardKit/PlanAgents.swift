@@ -29,6 +29,11 @@ public struct PlanAgentLine: Identifiable, Equatable, Sendable {
     public var gone: Bool
     public var badge: Int
     public var count: String?
+    /// The row as a screen reader says it.
+    public var spoken: String {
+        let done = count.map { "\($0.replacingOccurrences(of: "/", with: " of ")) done" }
+        return [name, done, badge > 0 ? "\(badge) waiting for you" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
 }
 
 public struct PlanAgentList: Equatable, Sendable {
@@ -36,6 +41,7 @@ public struct PlanAgentList: Equatable, Sendable {
     public var noAgent = false
     public var done = 0
     public var total = 0
+    public var spoken: String { "All agents, \(done) of \(total) done" }
     /// What can be picked, in the order of the list.
     public var choices: [String] { [PlanChoice.all] + lines.map(\.id) + (noAgent ? [PlanChoice.noAgent] : []) }
 }

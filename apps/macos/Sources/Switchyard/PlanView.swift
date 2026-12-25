@@ -193,7 +193,7 @@ struct PlanView: View {
     private func tiles(_ counts: PlanCounts) -> some View {
         HStack(spacing: 8) {
             tile(.done, counts.done, "done", .green)
-            tile(.running, counts.running, "running", Brand.orangeText)
+            tile(.running, counts.running, "running", .primary)
             tile(.waiting, counts.waiting, "waiting", .primary)
             tile(.failed, counts.failed, "failed", counts.failed > 0 ? .red : .primary)
             tile(.todo, counts.todo, "to come", .primary)
@@ -397,6 +397,18 @@ private struct PlanGoalRow: View {
 
 /// What can be done with a goal.
 private struct PlanGoalMenu: View {
+    let goal: PlanGoalHeader
+    let rename: () -> Void
+
+    var body: some View {
+        Menu { PlanGoalMenuItems(goal: goal, rename: rename) }
+        label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Goal \(goal.title)")
+    }
+}
+
+/// The same for the button and for the context menu of a heading.
+private struct PlanGoalMenuItems: View {
     @Environment(AppStore.self) private var store
     let goal: PlanGoalHeader
     let rename: () -> Void
@@ -404,35 +416,32 @@ private struct PlanGoalMenu: View {
     var body: some View {
         let agents = goal.sessionIds.compactMap { store.session($0) }
         let living = agents.filter { $0.state != .done && $0.state != .failed }
-        Menu {
+        ForEach(agents) { agent in
+            Button("Open \(store.title(for: agent))") { store.open(agent: agent.id) }
+        }
+        ForEach(living) { agent in
+            Button("Ask \(store.title(for: agent)) for its plan") { Task { await store.plan.ask(agent.id) } }
+        }
+        Divider()
+        Button("Rename…", action: rename)
+        Button(goal.hidden ? "Show" : "Hide") { Task { await store.plan.edit(goal.hidden ? .show(id: goal.id) : .hide(id: goal.id)) } }
+        if let groups = store.plan.plan?.groups, groups.count > 1 {
+            Menu("Move to") {
+                ForEach(groups.filter { $0.id != goal.group }) { group in
+                    Button(plain(group.title)) { Task { await store.plan.drop(goal: goal.id, onGroup: group.id) } }
+                }
+            }
+        }
+        // Where agents can be assigned: the owner's goals, and any goal that more than one works for.
+        if goal.source == .owner || goal.sessionIds.count > 1 {
             ForEach(agents) { agent in
-                Button("Open \(store.title(for: agent))") { store.open(agent: agent.id) }
+                Button("Remove \(store.title(for: agent)) from this goal") { Task { await store.plan.edit(.unassign(session: agent.id)) } }
             }
-            ForEach(living) { agent in
-                Button("Ask \(store.title(for: agent)) for its plan") { Task { await store.plan.ask(agent.id) } }
-            }
+        }
+        if goal.source == .owner {
             Divider()
-            Button("Rename…", action: rename)
-            Button(goal.hidden ? "Show" : "Hide") { Task { await store.plan.edit(goal.hidden ? .show(id: goal.id) : .hide(id: goal.id)) } }
-            if let groups = store.plan.plan?.groups, groups.count > 1 {
-                Menu("Move to") {
-                    ForEach(groups.filter { $0.id != goal.group }) { group in
-                        Button(plain(group.title)) { Task { await store.plan.drop(goal: goal.id, onGroup: group.id) } }
-                    }
-                }
-            }
-            // Where agents can be assigned: the owner's goals, and any goal that more than one works for.
-            if goal.source == .owner || goal.sessionIds.count > 1 {
-                ForEach(agents) { agent in
-                    Button("Remove \(store.title(for: agent)) from this goal") { Task { await store.plan.edit(.unassign(session: agent.id)) } }
-                }
-            }
-            if goal.source == .owner {
-                Divider()
-                Button("Delete", role: .destructive) { Task { await store.plan.edit(.delete(id: goal.id)) } }
-            }
-        } label: { Image(systemName: "ellipsis.circle") }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Goal \(goal.title)")
+            Button("Delete", role: .destructive) { Task { await store.plan.edit(.delete(id: goal.id)) } }
+        }
     }
 }
 
@@ -474,7 +483,7 @@ struct PlanStepRow: View {
             if step.state == .waiting, step.waitingFor == "you" || step.source == .session, let agent, agent.question != nil {
                 Button("Answer") { store.plan.answer(agent.id) }.buttonStyle(SignalButtonStyle(compact: true))
                     .accessibilityLabel("Answer, \(step.title)").fixedSize()
-            } else if step.state == .failed, Plan.target(of: step) != .nothing {
+            } else if step.state == .failed, store.plan.leadsSomewhere(step) {
                 Button("Open", action: open).buttonStyle(QuietButtonStyle()).accessibilityLabel("Open, \(step.title)").fixedSize()
             }
         }
@@ -588,6 +597,8 @@ private struct PlanAgentListView: View {
                 Spacer()
                 Text("\(list.done)/\(list.total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(list.spoken)
             .tag(PlanChoice.all)
             ForEach([PlanAgentGroup.needsYou, .working, .finished], id: \.self) { group in
                 let lines = list.lines.filter { $0.group == group }
@@ -609,7 +620,8 @@ private struct PlanAgentListView: View {
             if let count = line.count { Text(count).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize() }
             if line.badge > 0 { CountBadge(count: line.badge, highlighted: true, tint: Brand.signalOrange) }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.spoken)
     }
 }
 
@@ -643,6 +655,8 @@ private struct PlanAgentPage: View {
                     ForEach(store.plan.agentPage) { row($0) }
                 }
                 .padding(16)
+                // Rows as long as they can be read, however wide the window is.
+                .frame(maxWidth: 760, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             // About all agents, so it stands apart from this one's page.
@@ -655,8 +669,8 @@ private struct PlanAgentPage: View {
                         store.plan.showChanges = true
                         store.plan.choose(PlanChoice.all)
                     }
-                    .buttonStyle(QuietButtonStyle())
-                    Button("Mark as seen") { Task { await store.plan.markSeen() } }.buttonStyle(QuietButtonStyle())
+                    .buttonStyle(.link)
+                    Button("Mark as seen") { Task { await store.plan.markSeen() } }.buttonStyle(.link)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
             }
@@ -667,7 +681,7 @@ private struct PlanAgentPage: View {
     @ViewBuilder private func header(_ head: PlanAgentHead) -> some View {
         Text(verbatim: plain(head.name)).font(.title3.weight(.semibold)).lineLimit(2).help(head.name).accessibilityAddTraits(.isHeader)
         Text(verbatim: plain(head.line)).font(.callout).foregroundStyle(.secondary).padding(.top, 2)
-        if let failure = head.failure { Text(verbatim: plain(failure)).font(.callout).foregroundStyle(.red).textSelection(.enabled).padding(.top, 2) }
+        if let failure = head.failure { Text(verbatim: plain(failure)).font(.callout).foregroundStyle(.red).lineLimit(3).help(failure).textSelection(.enabled).padding(.top, 2) }
         if head.canOpen, let id = store.plan.choice {
             HStack(spacing: 10) {
                 Button("Open agent") { store.open(agent: id) }.buttonStyle(QuietButtonStyle())
@@ -744,10 +758,12 @@ private struct PlanGoalHeading: View {
             Text(verbatim: plain(goal.title)).font(small ? .callout : .callout.weight(.semibold))
                 .foregroundStyle(small ? .secondary : .primary).lineLimit(1).help(goal.title)
             Spacer(minLength: 8)
-            PlanGoalMenu(goal: goal, rename: rename).focused($focused).opacity(hovering || focused ? 1 : 0)
+            // Not 0: that takes it out of the focus order and away from VoiceOver.
+            PlanGoalMenu(goal: goal, rename: rename).focused($focused).opacity(hovering || focused ? 1 : 0.02)
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .contextMenu { PlanGoalMenuItems(goal: goal, rename: rename) }
     }
 }
 
@@ -775,6 +791,7 @@ private struct PlanAgentWaitRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Brand.signalOrange.opacity(0.6)))
         .padding(.bottom, 6)
+        .contentShape(Rectangle())
         .contextMenu {
             if let step { PlanStateMenu(goal: step.goal, step: step.step) }
         }
@@ -787,7 +804,7 @@ private struct PlanAgentWaitRow: View {
                 .accessibilityLabel("Answer, \(wait.title)")
         case .show:
             // The step stands here already: this does what a click on it would.
-            if let step { opening { if let url = store.plan.open(step.step) { NSWorkspace.shared.open(url) } } }
+            if let step, store.plan.leadsSomewhere(step.step) { opening { if let url = store.plan.open(step.step) { NSWorkspace.shared.open(url) } } }
         case .pull(let session):
             opening { store.open(agent: session, panel: .pull) }
         case .link(let url):
