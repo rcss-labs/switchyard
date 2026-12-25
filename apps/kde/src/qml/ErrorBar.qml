@@ -17,7 +17,7 @@ ColumnLayout {
         target: app
         function onErrorMessage(text) {
             const said = text.length > 600 ? text.slice(0, 600) + "\u2026" : text // a longer one would push the page away
-            if (said !== "" && bar.waiting.indexOf(said) < 0) bar.waiting = bar.waiting.concat([said])
+            if (said !== "" && !Brand.saidByThePage(said) && bar.waiting.indexOf(said) < 0) bar.waiting = bar.waiting.concat([said])
         }
     }
 
