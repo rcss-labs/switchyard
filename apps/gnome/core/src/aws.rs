@@ -98,6 +98,9 @@ pub struct AwsDraft {
     pub amount: Option<String>,
     /// Switches that were saved, until Core has answered about the profiles since.
     pub kept: Vec<(String, bool)>,
+    /// Saves that have not been answered. Until they are, nothing is compared with what is
+    /// stored, which is about to be what was sent.
+    pub sending: u32,
 }
 
 impl AwsDraft {
@@ -106,10 +109,54 @@ impl AwsDraft {
         self.kept.clear();
     }
 
+    /// A save begins: what it sends.
+    pub fn send(&mut self) -> AwsDraft {
+        self.sending += 1;
+        self.clone()
+    }
+
+    /// The save did not work.
+    pub fn failed(&mut self) {
+        self.sending = self.sending.saturating_sub(1);
+    }
+
+    /// Forgets what says what is stored again. `in_use` is what the Regions field shows.
+    pub fn prune(&mut self, stored: &AwsSettings, in_use: &str, decimal_sign: char) {
+        if self.sending > 0 {
+            return;
+        }
+        let same = |text: &Option<String>, core: &str| text.as_deref() == Some(core);
+        if same(&self.regions, in_use) {
+            self.regions = None;
+        }
+        if same(&self.tag_key, &stored.tag_key) {
+            self.tag_key = None;
+        }
+        if same(&self.tag_value, &stored.tag_value) {
+            self.tag_value = None;
+        }
+        if same(
+            &self.amount,
+            &amount_text(stored.cost_min_usd, decimal_sign),
+        ) {
+            self.amount = None;
+        }
+        if self.alarms == Some(stored.alarms) {
+            self.alarms = None;
+        }
+        if self.costs == Some(stored.costs) {
+            self.costs = None;
+        }
+        if self.cost_profiles.as_ref() == Some(&stored.cost_profiles) {
+            self.cost_profiles = None;
+        }
+    }
+
     /// Nothing to save.
     pub fn is_empty(&self) -> bool {
         let unsaved = AwsDraft {
             kept: vec![],
+            sending: 0,
             ..self.clone()
         };
         unsaved == AwsDraft::default()
@@ -161,12 +208,14 @@ impl AwsDraft {
                 }
             }
         }
-        self.cost_profiles = Some(chosen).filter(|c| c != cost_profiles);
+        let sending = self.sending > 0;
+        self.cost_profiles = Some(chosen).filter(|c| sending || c != cost_profiles);
         let stored: Vec<(String, bool)> = profiles
             .iter()
             .map(|p| (p.name.clone(), self.stored_on(p)))
             .collect();
-        self.profiles.retain(|choice| !stored.contains(choice));
+        self.profiles
+            .retain(|choice| sending || !stored.contains(choice));
     }
 
     fn choose(&mut self, name: &str, on: bool) {
@@ -231,6 +280,7 @@ impl AwsDraft {
                 *now = None;
             }
         }
+        self.sending = self.sending.saturating_sub(1);
         for (name, on) in &sent.profiles {
             self.kept.retain(|(n, _)| n != name);
             self.kept.push((name.clone(), *on));

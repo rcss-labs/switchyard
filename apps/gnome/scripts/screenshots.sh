@@ -267,6 +267,11 @@ for scheme in ${SCHEMES:-light dark}; do
     done
     shot aws-inbox "$scheme" inbox --aws expired
 
+    # One more AWS screen, named by the caller: a state of the fake Core on a screen of the app.
+    if [[ -n ${EXTRA_NAME:-} ]]; then
+        shot "$EXTRA_NAME" "$scheme" "$EXTRA_SCREEN" --aws "$EXTRA_STATE"
+    fi
+
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed

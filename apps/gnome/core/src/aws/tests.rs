@@ -296,3 +296,58 @@ fn a_command_in_a_sentence_is_shown_as_one() {
     assert_eq!(&text[spans[0].clone()], "aws configure sso");
     assert_eq!(code_spans("a ` b"), ("a ` b".into(), vec![]));
 }
+
+#[test]
+fn what_is_reversed_while_a_save_runs_is_not_lost() {
+    let profiles = fixture().profiles;
+    let old = AwsSettings {
+        cost_profiles: names(&["production"]),
+        ..AwsSettings::default()
+    };
+    let mut draft = AwsDraft::default();
+    draft.switch(&profiles, &old.cost_profiles, "staging", false);
+    draft.alarms = Some(false);
+    draft.tag_key = Some("team".into());
+    draft.cost_profiles = Some(names(&["production", "staging"]));
+    let sent = draft.send();
+    // All of it back, while Core has not answered.
+    draft.switch(&profiles, &old.cost_profiles, "staging", true);
+    draft.alarms = Some(true);
+    draft.tag_key = Some(String::new());
+    draft.cost_profiles = Some(old.cost_profiles.clone());
+    draft.prune(&old, "", '.');
+    draft.saved(&sent);
+    assert!(draft.on(&profiles[1]), "staging is on again");
+    let new = AwsSettings {
+        alarms: false,
+        tag_key: "team".into(),
+        cost_profiles: names(&["production", "staging"]),
+        ..AwsSettings::default()
+    };
+    let changes = draft.changes(&new, '.').unwrap();
+    for change in [
+        AwsChange::Profile {
+            name: "staging".into(),
+            on: true,
+        },
+        AwsChange::Alarms(true),
+        AwsChange::TagKey(String::new()),
+        AwsChange::CostProfiles(names(&["production"])),
+    ] {
+        assert!(changes.contains(&change), "{change:?}: {changes:?}");
+    }
+}
+
+#[test]
+fn a_save_that_failed_lets_what_is_reversed_go() {
+    let old = AwsSettings::default();
+    let mut draft = AwsDraft {
+        alarms: Some(false),
+        ..AwsDraft::default()
+    };
+    draft.send();
+    draft.failed();
+    draft.alarms = Some(true);
+    draft.prune(&old, "", '.');
+    assert!(draft.is_empty(), "{draft:?}");
+}

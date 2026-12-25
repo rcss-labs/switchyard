@@ -115,6 +115,35 @@ fn aws(data: &mut FakeData, set: &str) {
     if set == "expired" {
         return;
     }
+    if set == "three" {
+        for at in [0, 1, 3] {
+            let profile = &mut answer.profiles[at];
+            profile.on = true;
+            profile.problem = Some("The SSO login is expired.".into());
+            profile.command = Some(format!("aws sso login --profile {}", profile.name));
+        }
+        return;
+    }
+    if set == "noanswer" {
+        data.failing_methods.push("aws.profiles".into());
+        return;
+    }
+    if set == "long" {
+        let like = answer.profiles[0].clone();
+        answer.profiles = (1..=12)
+            .map(|i| {
+                let mut profile = like.clone();
+                profile.name = format!("platform-observability-production-readonly-{i:02}");
+                profile.account_id = format!("{:012}", 111111111111u64 + i);
+                profile.on = true;
+                profile.problem = None;
+                profile.command = None;
+                profile.same_as = None;
+                profile
+            })
+            .collect();
+        return;
+    }
     for profile in &mut answer.profiles {
         profile.problem = None;
         profile.command = None;
@@ -145,7 +174,7 @@ fn aws(data: &mut FakeData, set: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();

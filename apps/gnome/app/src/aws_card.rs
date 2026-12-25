@@ -53,6 +53,7 @@ struct ProfileRow {
     problem: gtk::Label,
     command_line: gtk::Box,
     command: gtk::Label,
+    copy: gtk::Button,
 }
 
 impl ProfileRow {
@@ -80,22 +81,18 @@ impl ProfileRow {
         let problem = plain("");
         problem.add_css_class("sy-conn-problem");
         problem.set_widget_name(&format!("sy-aws-problem-{name}"));
-        let command_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let command = plain("");
         command.add_css_class("monospace");
         command.set_selectable(true);
-        command.set_hexpand(true);
         command.set_widget_name(&format!("sy-aws-command-{name}"));
         let copy = gtk::Button::with_label(COPY_COMMAND);
-        copy.set_valign(gtk::Align::Center);
         copy.set_widget_name(&format!("sy-aws-copy-of-{name}"));
         let (ctx, said) = (ctx.clone(), command.clone());
         copy.connect_clicked(move |button| {
             button.clipboard().set_text(&said.text());
             ctx.toast("Command copied");
         });
-        command_line.append(&command);
-        command_line.append(&copy);
+        let command_line = beside_or_below(&command, &copy);
         column.append(&line);
         column.append(&problem);
         column.append(&command_line);
@@ -111,6 +108,7 @@ impl ProfileRow {
             problem,
             command_line,
             command,
+            copy,
         }
     }
 }
@@ -131,6 +129,150 @@ fn entry(title: &str, name: &str) -> adw::EntryRow {
     row.set_title(title);
     row.set_widget_name(name);
     row
+}
+
+/// An entry row puts its suffixes after its pencil, which would then not line up with the pencils
+/// of the other rows.
+fn before_the_pencil(row: &adw::EntryRow, label: &gtk::Label) {
+    fn pencil(widget: &gtk::Widget) -> Option<gtk::Widget> {
+        let image = widget.downcast_ref::<gtk::Image>();
+        if image.is_some_and(|i| i.icon_name().as_deref() == Some("document-edit-symbolic")) {
+            return Some(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = pencil(&widget) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+    let Some(pencil) = pencil(row.upcast_ref()) else {
+        return;
+    };
+    if let Some(parent) = pencil.parent().and_downcast::<gtk::Box>() {
+        let suffixes = label.parent();
+        label.unparent();
+        label.insert_before(&parent, Some(&pencil));
+        // Empty now, it would still keep its distance from the pencil.
+        if let Some(suffixes) = suffixes {
+            suffixes.set_visible(false);
+        }
+    }
+}
+
+/// The command with the button beside it, or below it where both do not fit on one line.
+fn beside_or_below(command: &gtk::Label, button: &gtk::Button) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    line.set_layout_manager(Some(gtk::glib::Object::new::<below::BesideOrBelow>()));
+    line.append(command);
+    line.append(button);
+    line
+}
+
+/// A layout of two: the second beside the first, or below it where they do not fit.
+mod below {
+    use gtk::glib;
+    use gtk::prelude::*;
+    use gtk::subclass::prelude::*;
+
+    const GAP: i32 = 8;
+
+    fn parts(line: &gtk::Widget) -> Option<(gtk::Widget, gtk::Widget)> {
+        Some((line.first_child()?, line.last_child()?))
+    }
+
+    /// The width the second takes, and whether the first stands on one line beside it.
+    fn fits(first: &gtk::Widget, second: &gtk::Widget, width: i32) -> (i32, bool) {
+        let side = second.measure(gtk::Orientation::Horizontal, -1).1;
+        let said = first.measure(gtk::Orientation::Horizontal, -1).1;
+        (side, width < 0 || said + GAP + side <= width)
+    }
+
+    #[derive(Default)]
+    pub struct Imp;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Imp {
+        const NAME: &'static str = "SyBesideOrBelow";
+        type Type = BesideOrBelow;
+        type ParentType = gtk::LayoutManager;
+    }
+
+    impl ObjectImpl for Imp {}
+
+    impl LayoutManagerImpl for Imp {
+        fn request_mode(&self, _line: &gtk::Widget) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(
+            &self,
+            line: &gtk::Widget,
+            orientation: gtk::Orientation,
+            width: i32,
+        ) -> (i32, i32, i32, i32) {
+            let Some((first, second)) = parts(line) else {
+                return (0, 0, -1, -1);
+            };
+            if orientation == gtk::Orientation::Horizontal {
+                let (said, side) = (
+                    first.measure(orientation, -1),
+                    second.measure(orientation, -1),
+                );
+                return (said.0.max(side.0), said.1 + GAP + side.1, -1, -1);
+            }
+            let (side, beside) = fits(&first, &second, width);
+            let left = match width {
+                w if w < 0 => -1,
+                w if beside => w - side - GAP,
+                w => w,
+            };
+            let said = first.measure(orientation, left).1;
+            let under = second.measure(orientation, -1).1;
+            let height = if beside {
+                said.max(under)
+            } else {
+                said + GAP + under
+            };
+            (height, height, -1, -1)
+        }
+
+        fn allocate(&self, line: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
+            let Some((first, second)) = parts(line) else {
+                return;
+            };
+            let (side, beside) = fits(&first, &second, width);
+            let tall = second.measure(gtk::Orientation::Vertical, -1).1;
+            let at = gtk::Allocation::new;
+            if beside {
+                first.size_allocate(&at(0, 0, width - side - GAP, height), -1);
+                second.size_allocate(&at(width - side, (height - tall) / 2, side, tall), -1);
+            } else {
+                first.size_allocate(&at(0, 0, width, height - GAP - tall), -1);
+                second.size_allocate(&at(0, height - tall, side.min(width), tall), -1);
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct BesideOrBelow(ObjectSubclass<Imp>) @extends gtk::LayoutManager;
+    }
+}
+
+/// No line of a command is broken inside an option such as "--profile".
+fn keep_options_whole(command: &gtk::Label) {
+    let text = command.text();
+    let attributes = gtk::pango::AttrList::new();
+    for word in text.split(' ').filter(|w| w.starts_with('-')) {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let mut whole = gtk::pango::AttrInt::new_allow_breaks(false);
+        whole.set_start_index(start as u32);
+        whole.set_end_index((start + word.len()) as u32);
+        attributes.insert(whole);
+    }
+    command.set_attributes(Some(&attributes));
 }
 
 /// A wrapped line of text as a row of a list.
@@ -200,6 +342,7 @@ impl AwsCard {
         none_row.set_child(Some(&why));
         profiles.add(&none_row);
         root.append(&profiles);
+        root.append(&note(ONLY_SSO, "sy-aws-only-sso"));
         let regions = entry(REGION_NAMES, "sy-aws-regions");
         let of_regions = group(REGIONS, REGIONS_HINT);
         of_regions.add(&regions);
@@ -214,6 +357,7 @@ impl AwsCard {
         let any = dim_label(ANY);
         any.set_widget_name("sy-aws-any");
         value.add_suffix(&any);
+        before_the_pencil(&value, &any);
         value.connect_changed(move |row| any.set_visible(row.text().is_empty()));
         let (alarm_line, alarm_line_row) = line_row("sy-aws-alarm-line");
         of_alarms.add(&tag);
@@ -337,28 +481,7 @@ impl AwsCard {
             change(&mut draft, &state);
             let stored = stored(&state);
             let in_use = regions_in_use(&state, &stored);
-            let same = |text: &Option<String>, core: &str| text.as_deref() == Some(core);
-            if same(&draft.regions, &in_use) {
-                draft.regions = None;
-            }
-            if same(&draft.tag_key, &stored.tag_key) {
-                draft.tag_key = None;
-            }
-            if same(&draft.tag_value, &stored.tag_value) {
-                draft.tag_value = None;
-            }
-            if same(
-                &draft.amount,
-                &amount_text(stored.cost_min_usd, decimal_sign()),
-            ) {
-                draft.amount = None;
-            }
-            if draft.alarms == Some(stored.alarms) {
-                draft.alarms = None;
-            }
-            if draft.costs == Some(stored.costs) {
-                draft.costs = None;
-            }
+            draft.prune(&stored, &in_use, decimal_sign());
         }
         self.refresh(&state);
         if was_wrong && !self.amount_is_wrong() {
@@ -388,8 +511,12 @@ impl AwsCard {
             Err(why) => return done(Err(RpcError::Local(why.into()))),
         };
         if changes.is_empty() {
+            // A field that only says nothing new, such as cleared Regions, shows what is in use.
+            self.draft.borrow_mut().saved(&sent);
+            self.refresh(&self.ctx.controller.snapshot());
             return done(Ok(()));
         }
+        self.draft.borrow_mut().send();
         let (card, controller) = (self.clone(), self.ctx.controller.clone());
         on_main(
             move |answer| controller.save_aws(changes, answer),
@@ -397,6 +524,8 @@ impl AwsCard {
                 if result.is_ok() {
                     card.draft.borrow_mut().saved(&sent);
                     card.status.clear_save_failure();
+                } else {
+                    card.draft.borrow_mut().failed();
                 }
                 card.refresh(&card.ctx.controller.snapshot());
                 done(result);
@@ -464,8 +593,9 @@ impl AwsCard {
             Some(typed) => !typed.is_empty(),
             None => !settings.regions.is_empty(),
         };
+        let named = !own && !profiles.is_empty();
         self.regions
-            .set_title(if own { REGION_NAMES } else { FROM_PROFILES });
+            .set_title(if named { FROM_PROFILES } else { REGION_NAMES });
         self.alarms
             .set_active(draft.alarms.unwrap_or(settings.alarms));
         text(&self.tag, &draft.tag_key, &settings.tag_key);
@@ -547,6 +677,12 @@ impl AwsCard {
             said.extend(command);
             row.command
                 .set_text(command.map(String::as_str).unwrap_or_default());
+            keep_options_whole(&row.command);
+            if let Some(command) = command {
+                let spoken = format!("{COPY_COMMAND}: {command}");
+                row.copy
+                    .update_property(&[gtk::accessible::Property::Label(&spoken)]);
+            }
             row.command_line.set_visible(command.is_some());
         }
     }
@@ -581,7 +717,7 @@ impl AwsCard {
                         let on = names_on(&answer.profiles, draft);
                         let chosen = draft.cost_profiles.as_ref().unwrap_or(&stored);
                         let next = tick_cost(chosen, &on, &of, tick.is_active());
-                        draft.cost_profiles = Some(next).filter(|n| *n != stored);
+                        draft.cost_profiles = Some(next);
                     });
                 });
                 self.check_with.add_row(&row);

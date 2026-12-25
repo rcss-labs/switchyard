@@ -588,13 +588,11 @@ impl AppState {
         }
     }
 
-    /// Applies a pushed event. Returns a notification when the event deserves one.
     /// What `aws` says is from before the last save: no successful answer has come since.
     pub fn aws_is_older_than_the_save(&self) -> bool {
         self.aws_ok_at < self.aws_saved_at
     }
 
-    /// The answer to question `ticket`, unless a newer one is shown already.
     /// An older answer does not win over a newer one. One that failed leaves what was known.
     pub fn take_aws(&mut self, ticket: u64, result: crate::RpcResult<AwsProfiles>) {
         if ticket <= self.aws_at {
@@ -612,6 +610,7 @@ impl AppState {
         }
     }
 
+    /// The answer to question `ticket`, unless a newer one is shown already.
     pub fn take_connectors(&mut self, ticket: u64, connectors: Connectors) {
         if ticket > self.connectors_at {
             self.connectors_at = ticket;
@@ -667,6 +666,7 @@ impl AppState {
         }
     }
 
+    /// Applies a pushed event. Returns a notification when the event deserves one.
     pub fn apply_event(&mut self, event: Event) -> Option<Notice> {
         match event {
             Event::SessionChanged(session) => {

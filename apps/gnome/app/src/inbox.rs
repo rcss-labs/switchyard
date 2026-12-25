@@ -30,8 +30,8 @@ pub struct InboxView {
     /// A source that is on and needs the owner, above everything, an empty inbox included.
     problems: gtk::Box,
     problems_scroll: gtk::ScrolledWindow,
-    /// The expired logins while they are few: outside the scroller, which gave a row that wraps
-    /// only the height of one line.
+    /// The expired logins, outside the scroller, which gave a row that wraps only the height of
+    /// one line.
     logins: gtk::Box,
     stack: gtk::Stack,
     list: gtk::ListBox,
@@ -782,7 +782,7 @@ impl InboxView {
     }
 
     /// An expired AWS login: the command to run, which Switchyard never runs itself.
-    fn login_row(&self, at: usize, command: &str, into: &gtk::Box) {
+    fn login_row(&self, at: usize, command: &str) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.add_css_class("sy-problem");
         let glyph = gtk::Label::new(Some("▲"));
@@ -808,23 +808,24 @@ impl InboxView {
         row.append(&glyph);
         row.append(&words);
         row.append(&copy);
-        into.append(&row);
+        self.logins.append(&row);
     }
 
     fn show_problems(&self, problems: &[SourceProblem], logins: &[String]) {
         clear_box(&self.problems);
         clear_box(&self.logins);
-        // Many logins scroll with the other problems rather than push the list away.
-        let into = if logins.len() <= 2 {
-            &self.logins
-        } else {
-            &self.problems
-        };
-        for (at, command) in logins.iter().enumerate() {
-            self.login_row(at, command, into);
+        // Two rows stand whole above the list; the rest is said in a line, so that the list
+        // keeps its room.
+        for (at, command) in logins.iter().take(2).enumerate() {
+            self.login_row(at, command);
         }
-        self.problems_scroll
-            .set_visible(self.problems.first_child().is_some() || !problems.is_empty());
+        if logins.len() > 2 {
+            let more = plain(&format!("{} more: see Settings", logins.len() - 2));
+            more.add_css_class("sy-problem");
+            more.set_widget_name("sy-aws-login-more");
+            self.logins.append(&more);
+        }
+        self.problems_scroll.set_visible(!problems.is_empty());
         for problem in problems {
             let name = problem.service.name();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);

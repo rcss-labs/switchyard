@@ -580,7 +580,186 @@ fn every_fact_of_an_alarm_is_drawn_whole() {
     host.close();
 }
 
+fn bounds(host: &Host, widget: &impl IsA<gtk::Widget>) -> gtk::graphene::Rect {
+    widget.compute_bounds(&host.root()).unwrap()
+}
+
+fn the_card_says_that_only_sso_profiles_are_used() {
+    let host = Host::new(|_| {});
+    let _view = host.sources();
+    assert_eq!(
+        host.text("sy-aws-only-sso"),
+        "Switchyard only uses your SSO profiles. An agent can do whatever the profile it uses can do."
+    );
+    let y = |name: &str| bounds(&host, &host.widget::<gtk::Widget>(name)).y();
+    assert!(y("sy-aws-only-sso") > y("sy-aws-profile-sandbox"));
+    assert!(y("sy-aws-only-sso") < y("sy-aws-regions"));
+    host.close();
+}
+
+fn three_logins_show_two_and_how_many_more() {
+    let host = Host::new(|data| {
+        let aws = data.aws.as_mut().unwrap();
+        for (at, name) in [(0, "production"), (1, "staging"), (3, "sandbox")] {
+            aws.profiles[at].on = true;
+            aws.profiles[at].problem = Some("The SSO login is expired.".into());
+            aws.profiles[at].command = Some(format!("aws sso login --profile {name}"));
+        }
+    });
+    host.window.set_default_size(360, 900);
+    let view = crate::inbox::InboxView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.refresh(&host.controller.snapshot());
+    pump_until_idle();
+    assert_eq!(host.text("sy-aws-login-more"), "1 more: see Settings");
+    assert!(!host.there("sy-aws-login-2"));
+    for name in ["sy-aws-login-0", "sy-aws-login-1"] {
+        let words: gtk::Label = host.widget(name);
+        // Not in a scroller, which gives a row that wraps less than it needs.
+        assert!(words.ancestor(gtk::ScrolledWindow::static_type()).is_none());
+        let needs = words.measure(gtk::Orientation::Vertical, words.width()).0;
+        assert!(words.height() >= needs, "{} of {needs}", words.height());
+    }
+    host.close();
+}
+
+fn cleared_regions_show_the_regions_in_use_after_the_save() {
+    let in_use = "eu-west-1, eu-central-1, us-east-1";
+    for stored in [vec![], vec!["eu-west-1".to_string()]] {
+        let host = Host::new(|data| data.settings.aws.regions = stored);
+        let view = host.sources();
+        let regions: adw::EntryRow = host.widget("sy-aws-regions");
+        assert_eq!(regions.text(), in_use);
+        regions.set_text("");
+        host.save();
+        pump_until("saved", || host.says("Saved"));
+        host.follow(&view);
+        assert_eq!(regions.text(), in_use);
+        host.close();
+    }
+}
+
+fn each_copy_button_is_named_with_its_command() {
+    use gtk::glib::translate::ToGlibPtr;
+    let host = Host::new(|_| {});
+    let _view = host.sources();
+    let copy: gtk::Button = host.widget("sy-aws-copy-of-staging");
+    let name = std::ffi::CString::new("Copy command: aws sso login --profile staging").unwrap();
+    // SAFETY: a button is an accessible, and the label property takes one string.
+    let other = unsafe {
+        let accessible: *mut gtk::ffi::GtkButton = copy.to_glib_none().0;
+        gtk::ffi::gtk_test_accessible_check_property(
+            accessible.cast(),
+            gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+            name.as_ptr(),
+        )
+    };
+    assert!(other.is_null(), "the button is named otherwise");
+    host.close();
+}
+
+fn the_pencils_line_up_and_the_quiet_words_can_be_read() {
+    crate::theme::install();
+    let host = Host::new(|_| {});
+    let _view = host.sources();
+    let pencil = |row: &str| {
+        let row: gtk::Widget = host.widget(row);
+        let icon = all(&row, &|w| {
+            w.downcast_ref::<gtk::Image>()
+                .is_some_and(|i| i.icon_name().as_deref() == Some("document-edit-symbolic"))
+        })
+        .remove(0);
+        bounds(&host, &icon).x()
+    };
+    assert_eq!(pencil("sy-aws-value"), pencil("sy-aws-tag"));
+    let any: gtk::Widget = host.widget("sy-aws-any");
+    assert!(bounds(&host, &any).x() < pencil("sy-aws-value"));
+
+    // On a white card at least 4.5 to 1: no see-through ink.
+    let luminance = |c: gtk::gdk::RGBA| {
+        let part = |v: f32| {
+            let v = f64::from(v);
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c.red()) + 0.7152 * part(c.green()) + 0.0722 * part(c.blue())
+    };
+    let detail: gtk::Widget = host.widget("sy-aws-detail-production-admin");
+    let note: gtk::Widget = host.widget("sy-aws-only-sso");
+    for widget in [detail, note, any] {
+        let colour = widget.color();
+        let contrast = 1.05 / (luminance(colour) + 0.05);
+        assert!(colour.alpha() == 1.0 && contrast >= 4.5, "{colour}");
+    }
+    host.close();
+}
+
+fn without_a_profile_the_regions_are_not_said_to_come_from_one() {
+    let host = Host::new(|data| {
+        data.settings.aws.regions.clear();
+        let aws = data.aws.as_mut().unwrap();
+        aws.profiles.clear();
+        aws.regions.clear();
+    });
+    let _view = host.sources();
+    let regions: adw::EntryRow = host.widget("sy-aws-regions");
+    assert_eq!(regions.title(), "Region names");
+    host.close();
+}
+
+fn a_narrow_card_puts_the_button_below_the_command() {
+    for (width, below) in [(360, true), (900, false)] {
+        let host = Host::new(|_| {});
+        host.window.set_default_size(width, 800);
+        let _view = host.sources();
+        let command: gtk::Label = host.widget("sy-aws-command-staging");
+        let copy: gtk::Button = host.widget("sy-aws-copy-of-staging");
+        let (said, button) = (bounds(&host, &command), bounds(&host, &copy));
+        assert_eq!(
+            button.y() >= said.y() + said.height(),
+            below,
+            "{width}: {said:?} {button:?}"
+        );
+        // No line starts inside "--profile".
+        let text = command.text();
+        let token = text.find("--profile").unwrap();
+        let layout = command.layout();
+        for at in 0..layout.line_count() {
+            let start = layout.line_readonly(at).unwrap().start_index() as usize;
+            assert!(
+                !(token + 1..token + "--profile".len()).contains(&start),
+                "{width}: a line starts at {start} of {text}"
+            );
+        }
+        host.close();
+    }
+}
+
 pub(crate) fn the_aws_screens() {
+    let mut failed = vec![];
+    for (name, test) in [
+        ("sso", the_card_says_that_only_sso_profiles_are_used as fn()),
+        ("logins", three_logins_show_two_and_how_many_more),
+        (
+            "regions",
+            cleared_regions_show_the_regions_in_use_after_the_save,
+        ),
+        ("names", each_copy_button_is_named_with_its_command),
+        ("look", the_pencils_line_up_and_the_quiet_words_can_be_read),
+        (
+            "noprofile",
+            without_a_profile_the_regions_are_not_said_to_come_from_one,
+        ),
+        ("narrow", a_narrow_card_puts_the_button_below_the_command),
+    ] {
+        if std::panic::catch_unwind(test).is_err() {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "RED {failed:?}");
     the_card_lists_the_profiles_and_save_sends_only_the_owners_choices();
     the_card_says_what_alarms_and_costs_need_and_takes_an_amount();
     connect_saves_what_the_card_shows_first();
