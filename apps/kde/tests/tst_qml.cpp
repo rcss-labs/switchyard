@@ -216,6 +216,13 @@ static bool inMono(QQuickItem *item, const QString &text)
         if (child->isVisible() && child->property("text").toString() == text && child->property("font").value<QFont>().family() == "monospace") return true;
     return false;
 }
+/// Where the line of writing of `text`, a child of `line`, lies.
+static double baselineOf(QQuickItem *line, const QString &text)
+{
+    for (auto *child : visualItems(line))
+        if (child->property("text").toString() == text) return child->mapToItem(line, QPointF(0, child->property("baselineOffset").toDouble())).y();
+    return -1;
+}
 static QString schemeName() { return qEnvironmentVariable("SY_COLOR_SCHEME", "light"); }
 /// A picture in the usual window and one in the smallest, with `item` at the top.
 static void pictures(Harness &s, const QString &name, const QString &item = {})
@@ -2678,6 +2685,8 @@ private slots:
         QCOMPARE(s.itemNamed("awsProfileProblem-staging")->property("color"), s.itemNamed("awsNoTag")->property("color"));
         QCOMPARE(::textOf(s, "awsProfileCommand-staging"), QString("Run aws sso login --profile staging"));
         QVERIFY(inMono(s.itemNamed("awsProfileCommand-staging"), "aws sso login --profile staging"));
+        QVERIFY(baselineOf(s.itemNamed("awsProfileCommand-staging"), "Run") >= 0);
+        QCOMPARE(baselineOf(s.itemNamed("awsProfileCommand-staging"), "aws sso login --profile staging"), baselineOf(s.itemNamed("awsProfileCommand-staging"), "Run"));
         QVERIFY(!shown(s, "awsProfileProblem-production") && !shown(s, "awsProfileCommand-production") && !shown(s, "awsProfileCopy-production"));
         QGuiApplication::clipboard()->clear();
         QVERIFY(spokenName(s.itemNamed("awsProfileCopy-staging")).contains("aws sso login --profile staging"));
@@ -2827,7 +2836,11 @@ private slots:
         QTRY_VERIFY(shown(s, "awsNoProfile"));
         QVERIFY(::textOf(s, "awsNoProfile").contains("No SSO profile found. Run "));
         QVERIFY(::textOf(s, "awsNoProfile").contains("aws configure sso"));
-        QVERIFY(inMono(s.itemNamed("awsNoProfile"), "aws configure sso."));
+        // The full stop ends the sentence, not the command.
+        QVERIFY(inMono(s.itemNamed("awsNoProfile"), "aws configure sso"));
+        QVERIFY(!inMono(s.itemNamed("awsNoProfile"), "."));
+        QCOMPARE(::textOf(s, "awsNoProfile"), QString("No SSO profile found. Run aws configure sso."));
+        QCOMPARE(baselineOf(s.itemNamed("awsNoProfile"), "."), baselineOf(s.itemNamed("awsNoProfile"), "aws configure sso"));
         QVERIFY(!shown(s, "connector-connect-aws"));
         pictures(s, "card-no-profile", "awsCard");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
@@ -3218,6 +3231,21 @@ private slots:
         QTRY_VERIFY(shown(s, "awsFailure"));
         s.daemon.setConnector("aws", "connected");
         QTRY_VERIFY(!shown(s, "awsFailure"));
+        // A save that works later, or the choices thrown away, leave nothing of the failed one.
+        for (const char *way : {"sourcesSave", "sourcesDiscard"}) {
+            s.daemon.setConnector("aws", "not_set");
+            QTRY_VERIFY(shown(s, "connector-connect-aws"));
+            type(QString(way) == "sourcesSave" ? "9" : "11");
+            s.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+            QMetaObject::invokeMethod(s.itemNamed("connector-connect-aws"), "clicked");
+            QTRY_VERIFY(shown(s, "awsFailure"));
+            s.server.setHandler("settings.save", [&](const QJsonObject &p) {
+                s.daemon.settings = Settings::fromJson(p.value("settings").toObject());
+                return FakeReply::ok(p.value("settings"));
+            });
+            QMetaObject::invokeMethod(s.itemNamed(way), "clicked");
+            QTRY_VERIFY2(!shown(s, "awsFailure"), way);
+        }
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

@@ -32,6 +32,8 @@ Item {
     default property alias content: inner.data
     signal saveRequested()
     signal discardRequested()
+    /// Core has stored what Save sent.
+    signal saved()
 
     function stable(value) {
         return JSON.stringify(value, (key, v) => v && typeof v === "object" && !Array.isArray(v)
@@ -57,6 +59,7 @@ Item {
             pane.saving = false
             pane.error = ok ? "" : message
             if (!ok) return
+            pane.saved()
             // What was typed while it was on its way stays; the rest shows what Core stored.
             pane.shownAs = sent
             pane.load()

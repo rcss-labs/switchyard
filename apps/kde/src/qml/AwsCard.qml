@@ -64,6 +64,7 @@ ConnectorCard {
     function set(key, value) { draft = app.connectors.awsWith(draft, key, value) }
     function reset() {
         if (!filled) return
+        saveFailure = ""
         draft = stored
         show(true)
     }
@@ -162,7 +163,8 @@ ConnectorCard {
         Layout.topMargin: Look.s
         visible: card.said.none === true
         before: "No SSO profile found. Run"
-        command: "aws configure sso."
+        command: "aws configure sso"
+        after: "."
     }
     Repeater {
         model: card.view.profiles.length
