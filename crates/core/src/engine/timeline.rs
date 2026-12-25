@@ -1034,10 +1034,11 @@ fn build(input: Input) -> Timeline {
     notes.extend(clock);
     if begins > get.from {
         let date = begins.with_timezone(&chrono::Local);
-        notes.push(format!(
-            "There is nothing to show before {}, so the timeline starts there.",
-            date.format("%-d %B %Y, %H:%M")
-        ));
+        // First: the axis is shorter than what was asked for.
+        notes.insert(
+            0,
+            format!("Nothing before {}.", date.format("%-d %b %H:%M")),
+        );
     }
     Timeline {
         from: begins,

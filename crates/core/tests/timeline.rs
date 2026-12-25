@@ -549,12 +549,8 @@ async fn a_fitted_answer_begins_at_the_first_activity_and_folds_long_empty_times
     let from: DateTime<Utc> = got["from"].as_str().unwrap().parse().unwrap();
     assert_eq!((from - start()).num_minutes(), 196, "{got}");
     assert_eq!(spans(&got["breaks"]), [(304, 496)]);
-    assert!(
-        got["notes"]
-            .to_string()
-            .contains("so the timeline starts there"),
-        "{got}"
-    );
+    let first = got["notes"][0].as_str().unwrap_or_default();
+    assert!(first.starts_with("Nothing before "), "{got}");
     // The sums are those of the span asked for, fitted or not.
     let plain = timeline(&mut rig, json!({"resolution_seconds": 1})).await;
     assert_eq!(plain["from"], iso(start()));
