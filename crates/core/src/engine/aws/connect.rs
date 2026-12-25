@@ -24,6 +24,8 @@ const NONE_ON: &str = "No SSO profile is on.";
 const NEEDS_CLI: &str = "Switchyard needs the AWS CLI, version 2.";
 const SILENT: &str = "AWS cannot be reached: it did not answer.";
 const AT_ONCE: usize = 4;
+/// Begins the problem of a profile whose identity question failed for a reason that can pass.
+const COULD_NOT_ASK: &str = "AWS could not be asked: ";
 /// Rounds in a row without an answer before the entry says so, as for the other sources.
 const SILENT_ROUNDS: u32 = 3;
 /// $0.01 for one question a day, in cents a month.
@@ -102,8 +104,13 @@ impl AwsState {
     }
 
     fn write(&self, kept: &Kept) -> std::io::Result<()> {
-        let new = self.file.with_extension("json.new");
         let text = serde_json::to_vec(kept).map_err(std::io::Error::other)?;
+        self.replace(&text)
+    }
+
+    /// Written beside the file and renamed over it, so that a full disk leaves it as it was.
+    fn replace(&self, text: &[u8]) -> std::io::Result<()> {
+        let new = self.file.with_extension("json.new");
         std::fs::write(&new, text)?;
         std::fs::rename(&new, &self.file)
     }
@@ -111,7 +118,7 @@ impl AwsState {
     /// Puts the file back to what was read of it before; `None` when there was none.
     fn restore(&self, was: Option<Vec<u8>>) {
         let restored = match was {
-            Some(text) => std::fs::write(&self.file, text),
+            Some(text) => self.replace(&text),
             None => std::fs::remove_file(&self.file),
         };
         if let Err(e) = restored {
@@ -274,7 +281,7 @@ fn entry_of(kept: &Kept, profiles: &[SsoProfile], settings: &AwsSettings) -> Con
 }
 
 /// A sentence for one profile's failure that names no account.
-fn denied(action: &str) -> String {
+pub(super) fn denied(action: &str) -> String {
     format!("The permission {action} is missing.")
 }
 
@@ -338,7 +345,7 @@ impl Engine {
         asked
             .iter()
             .filter(|p| !kept.expired.contains_key(&login_key(&p.login)))
-            .filter_map(|p| match self.store.cost_asked_at(&p.name) {
+            .filter_map(|p| match self.aws_cost_asked_at(p) {
                 Ok(Some(at)) => Some(at + TimeDelta::hours(24)),
                 Ok(None) => Some(now),
                 Err(_) => None,
@@ -456,10 +463,14 @@ impl Engine {
         let mut inner = state.inner.lock().unwrap();
         let mut next = inner.clone();
         let done = change(&mut next);
-        let was = std::fs::read(&state.file).ok();
-        state
-            .write(&next.kept)
-            .map_err(|e| internal(format!("Switchyard cannot save the AWS connection: {e}")))?;
+        let cannot = |e| internal(format!("Switchyard cannot save the AWS connection: {e}"));
+        // What cannot be read cannot be put back.
+        let was = match std::fs::read(&state.file) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(cannot(e)),
+        };
+        state.write(&next.kept).map_err(cannot)?;
         let mut settings = self.settings();
         keep_source(&mut settings, next.kept.connected);
         if let Err(e) = self.store.put_settings(&settings) {
@@ -598,7 +609,7 @@ impl Engine {
                     kept.identity.insert(name.clone(), denied(action));
                 }
                 Err(AwsError::Other(text)) => {
-                    let problem = format!("AWS could not be asked: {text}");
+                    let problem = format!("{COULD_NOT_ASK}{text}");
                     kept.identity.insert(name.clone(), problem);
                 }
                 Err(AwsError::Missing | AwsError::OldCli) => missing = true,
@@ -713,8 +724,21 @@ impl Engine {
 }
 
 /// What connecting gives the rounds.
-#[allow(dead_code)] // Task 5 calls these and removes this.
 impl Engine {
+    /// The profiles that are on, those asked about costs, and the regions: a look at the file,
+    /// which tells the apps nothing.
+    pub(in crate::engine) fn aws_places(
+        &self,
+        settings: &AwsSettings,
+    ) -> (Vec<SsoProfile>, Vec<SsoProfile>, Vec<String>) {
+        let file = self.aws_file();
+        (
+            only_on(&file, settings),
+            cost_profiles(&file, settings),
+            regions_in_use(&file, settings),
+        )
+    }
+
     /// The profiles that are on, read from the owner's file as it is now.
     pub(in crate::engine) fn aws_asked(&self) -> Vec<SsoProfile> {
         // The rounds are who finds the file changed.
@@ -773,9 +797,10 @@ impl Engine {
     }
 
     /// AWS answered for this one profile, so `unreachable` ends. `Some` is what a round found
-    /// wrong, such as a permission it lacks, in place of what an earlier round found. `None`:
+    /// wrong, such as a permission it lacks, in place of what an earlier round found, and it ends
+    /// a passing failure of the identity question. `None`:
     /// nothing is, and a refusal of the profile's identity is lifted too. A round's problem
-    /// does not replace why the profile could not say who it is, which is shown first.
+    /// does not replace a refusal of the identity, which is shown first.
     pub(in crate::engine) fn aws_profile_problem(&self, profile: &str, problem: Option<String>) {
         let now = self.now();
         let file = self.aws_file();
@@ -788,6 +813,11 @@ impl Engine {
             inner.answered(login, now);
             match problem {
                 Some(problem) => {
+                    // AWS answered: what kept the profile from saying who it is has passed.
+                    let identity = inner.kept.identity.get(profile);
+                    if identity.is_some_and(|why| why.starts_with(COULD_NOT_ASK)) {
+                        inner.kept.identity.remove(profile);
+                    }
                     inner.kept.problems.insert(profile.to_string(), problem);
                 }
                 None => {

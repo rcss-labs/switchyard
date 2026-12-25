@@ -189,7 +189,9 @@ async fn rig(file: &str) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home/.aws")).unwrap();
-    let cfg = config(&root);
+    let mut cfg = config(&root);
+    // Connecting is what is tested here: no round asks anything.
+    cfg.aws_round_every = Some(std::time::Duration::MAX);
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     std::fs::write(&cfg.aws_config_file, file).unwrap();
     let aws = Arc::new(Aws::default());
@@ -874,4 +876,27 @@ async fn a_check_a_disconnect_and_a_save_at_once_leave_both_in_agreement() {
     let kept: Value = serde_json::from_slice(&kept).unwrap();
     assert_eq!(kept["connected"], false);
     assert_eq!(kept["expired"], json!({}));
+}
+
+#[tokio::test]
+async fn a_kept_file_that_cannot_be_read_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig(&three()).await;
+    rig.connect().await;
+    let kept = rig.cfg.data_dir.join("aws.json");
+    let was = std::fs::read(&kept).unwrap();
+    let mode = |mode| std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let error = rig
+        .err("connectors.disconnect", json!({"name": "aws"}))
+        .await;
+    let said = error["message"].as_str().unwrap();
+    assert!(
+        said.starts_with("Switchyard cannot save the AWS connection"),
+        "{error}"
+    );
+    mode(0o600).unwrap();
+    assert_eq!(std::fs::read(&kept).unwrap(), was);
+    assert_eq!(rig.sources().await, json!(["aws"]));
+    assert_eq!(rig.entry().await["state"], "connected");
 }
