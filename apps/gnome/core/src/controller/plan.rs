@@ -28,13 +28,25 @@ impl Controller {
         self.inner.plan_shown.store(true, Ordering::SeqCst);
         // Seen is what an answer to this look shows.
         self.inner.plan_looked.store(false, Ordering::SeqCst);
+        self.inner.plan_whole_seen.store(false, Ordering::SeqCst);
         self.load_plan();
+    }
+
+    /// Whether the whole plan, with its changes, is what the screen shows. Looking at single agents
+    /// is not looking at what changed.
+    pub fn plan_whole_shown(&self, shown: bool) {
+        self.inner.plan_whole.store(shown, Ordering::SeqCst);
+        if shown && self.inner.plan_looked.load(Ordering::SeqCst) {
+            self.inner.plan_whole_seen.store(true, Ordering::SeqCst);
+        }
     }
 
     pub fn plan_hide(&self) {
         let was = self.inner.plan_shown.swap(false, Ordering::SeqCst);
         // What was not read was not seen.
-        if was && self.inner.plan_looked.load(Ordering::SeqCst) {
+        let seen = self.inner.plan_looked.load(Ordering::SeqCst)
+            && self.inner.plan_whole_seen.load(Ordering::SeqCst);
+        if was && seen {
             self.mark_plan_seen();
         }
     }
@@ -135,6 +147,9 @@ impl Controller {
                 this.inner
                     .plan_looked
                     .store(answer.is_ok(), Ordering::SeqCst);
+                if answer.is_ok() && this.inner.plan_whole.load(Ordering::SeqCst) {
+                    this.inner.plan_whole_seen.store(true, Ordering::SeqCst);
+                }
             } else if answer.is_err() {
                 // What it should have brought is still to be read.
                 this.inner.plan_mark.lock().unwrap().stale = true;

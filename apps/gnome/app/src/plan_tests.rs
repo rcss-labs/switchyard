@@ -25,6 +25,7 @@ fn sized(width: i32, height: i32, edit: impl FnOnce(&mut FakeData)) -> Screen {
         sample_plan(data, false);
         edit(data);
     });
+    page.ctx.view.borrow_mut().plan_agent = Some("all".into());
     let plan = PlanView::new(page.ctx.clone(), page.answering.clone());
     let window = gtk::Window::new();
     window.set_default_size(width, height);
@@ -178,8 +179,9 @@ fn what_is_unchanged_stays_where_it_is() {
     pump_until_idle();
     // A goal the owner closed stays closed.
     s.click("sy-plan-toggle:a:s-certs");
-    let scroll = all(&s.root(), &|w| w.is::<gtk::ScrolledWindow>())[0]
-        .clone()
+    let scroll = row
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .expect("the page scrolls")
         .downcast::<gtk::ScrolledWindow>()
         .unwrap();
     scroll.vadjustment().set_value(40.0);
@@ -522,8 +524,9 @@ fn the_sidebar_leads_there() {
 }
 
 fn present_work_of_several_versions_is_on_the_first_screen() {
-    // What a window of 1360 by 1000 leaves beside the sidebar and under the header.
-    let s = sized(1080, 950, |data| sample_plan(data, true));
+    // What a window of 1640 by 1000 leaves beside the sidebar and under the header: the list of
+    // agents takes its part, and the whole plan stands beside it.
+    let s = sized(1360, 950, |data| sample_plan(data, true));
     pump_until_idle();
     let plan = s.page._core.data().plan.clone().unwrap();
     let working = plan
@@ -686,7 +689,283 @@ fn a_half_typed_line_is_not_sent_along() {
     }
 }
 
+/// The busy plan of a working day, on the screen as the app opens it.
+fn busy(width: i32, saved: Option<&str>, edit: impl FnOnce(&mut FakeData)) -> Screen {
+    busy_sized(width, 800, saved, edit)
+}
+
+fn busy_sized(
+    width: i32,
+    height: i32,
+    saved: Option<&str>,
+    edit: impl FnOnce(&mut FakeData),
+) -> Screen {
+    let page = Page::new(width, |data| {
+        app_core::testing::busy_plan(data);
+        edit(data);
+    });
+    page.ctx.view.borrow_mut().plan_agent = saved.map(str::to_string);
+    let plan = PlanView::new(page.ctx.clone(), page.answering.clone());
+    let window = gtk::Window::new();
+    window.set_default_size(width, height);
+    window.set_child(Some(&plan.root));
+    window.present();
+    plan.set_shown(true);
+    let screen = Screen { page, plan, window };
+    screen.until("the agents", |s| !s.all("sy-plan-agent:all").is_empty());
+    screen
+}
+
+impl Screen {
+    /// Everything the labels under the widget of this name say, in their order.
+    fn words(&self, name: &str) -> Vec<String> {
+        all(&named(&self.root(), name), &|w| {
+            w.is::<gtk::Label>() && w.is_mapped()
+        })
+        .into_iter()
+        .map(|w| w.downcast::<gtk::Label>().unwrap().text().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+    }
+
+    fn called(&self, method: &str) -> usize {
+        let called = self.page._core.methods_called();
+        called.iter().filter(|m| *m == method).count()
+    }
+
+    fn list_scroll(&self) -> gtk::Adjustment {
+        self.list()
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .expect("the list scrolls")
+            .vadjustment()
+    }
+
+    fn list(&self) -> gtk::ListBox {
+        named(&self.root(), "sy-plan-agents").downcast().unwrap()
+    }
+
+    fn choose(&self, id: &str) {
+        let row = named(&self.root(), &format!("sy-plan-agent:{id}"))
+            .downcast::<gtk::ListBoxRow>()
+            .unwrap();
+        self.list().select_row(Some(&row));
+        pump_until_idle();
+        self.plan.refresh(&self.page.controller.snapshot());
+        pump_until_idle();
+    }
+
+    fn chosen(&self) -> String {
+        let row = self.list().selected_row().expect("a row");
+        row.widget_name()
+            .trim_start_matches("sy-plan-agent:")
+            .to_string()
+    }
+
+    fn saved(&self) -> Option<String> {
+        self.page.ctx.view.borrow().plan_agent.clone()
+    }
+}
+
+fn the_screen_opens_on_the_agent_that_needs_you() {
+    let s = busy(1200, None, |_| {});
+    assert_eq!(s.chosen(), "helper");
+    assert_eq!(s.saved(), None, "a fallback is not a pick");
+    assert_eq!(s.words("sy-plan-agent:helper")[1..], ["1/3", "2"]);
+    // Where they stand, from the top: headings are no rows.
+    let list = s.list();
+    let at = |word: &str| {
+        let found = all(list.upcast_ref(), &|w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == word)
+        });
+        let label = found.first().unwrap_or_else(|| panic!("no {word}"));
+        label.compute_bounds(&list).expect("on screen").y()
+    };
+    let order = [
+        "All agents",
+        "Needs you",
+        "Jenkins agent image fails one build in five",
+        "Working",
+        "Terraform state move",
+        "Finished",
+        "No agent",
+    ]
+    .map(at);
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    let page = s.words("sy-plan-agent-page");
+    for word in [
+        "Codex \u{b7} switchyard \u{b7} waits for you",
+        "Release notes",
+        "Waits for you 2",
+        "Answer the question in the terminal",
+        "Two wordings are ready.",
+        "Next",
+        "Publish with the release",
+        "Done 1",
+    ] {
+        assert!(page.iter().any(|w| w == word), "{word}: {page:?}");
+    }
+    assert!(!page
+        .iter()
+        .any(|w| w == "Draft from the merged pull requests"));
+    assert!(s.says("Since you looked"));
+    s.click("sy-plan-wait-action:question");
+    assert!(s.commanded("AskAgent(\"helper\")"));
+    s.click("sy-plan-wait-action:step");
+    assert!(s.commanded("OpenAgent(\"helper\", None)"));
+    let said = page
+        .iter()
+        .filter(|w| *w == "Two wordings are ready.")
+        .count();
+    assert_eq!(said, 1, "{page:?}");
+    s.click("sy-plan-open-agent");
+    // The footer leads to all agents, with the changes listed.
+    s.click("sy-plan-show-changes");
+    assert_eq!(s.chosen(), "all");
+    assert!(s.says("Everything that is ordered"));
+    assert_eq!(s.all("sy-plan-change").len(), 2);
+    assert_eq!(s.saved(), None, "the changes are looked at, not picked");
+    s.close();
+}
+
+fn an_agent_is_picked_and_its_page_says_only_its_own() {
+    let s = busy(1200, Some("yum"), |_| {});
+    assert_eq!(s.chosen(), "yum");
+    let page = s.words("sy-plan-agent-page");
+    assert!(
+        page.iter()
+            .any(|w| w == "running \u{b7} Core reviewer \u{b7} 12 min"),
+        "{page:?}"
+    );
+    assert!(
+        !page.iter().any(|w| w == "stated" || w == "to come"),
+        "{page:?}"
+    );
+    assert!(s.all("sy-plan-own:api:types").is_empty(), "done is folded");
+    s.click("sy-plan-section:done");
+    assert_eq!(s.all("sy-plan-own:api:types").len(), 1);
+    // The keyboard goes through the rows, without going round, and each is a pick.
+    let down = |by: i32| {
+        s.list().emit_by_name::<()>(
+            "move-cursor",
+            &[&gtk::MovementStep::DisplayLines, &by, &false, &false],
+        );
+        pump_until_idle();
+    };
+    s.list().selected_row().unwrap().grab_focus();
+    down(1);
+    assert_eq!(
+        (s.chosen().as_str(), s.saved().as_deref()),
+        ("timeline", Some("timeline"))
+    );
+    s.choose("jenkins");
+    let page = s.words("sy-plan-agent-page");
+    assert!(
+        page.iter()
+            .any(|w| w == "The agent's terminal ended with status 1."),
+        "{page:?}"
+    );
+    assert!(page.iter().any(|w| w == "Failed 1"), "{page:?}");
+    assert!(
+        s.all("sy-plan-ask-agent").is_empty(),
+        "nothing to ask a failed one"
+    );
+    // Folding is kept for each agent while the app runs.
+    s.choose("yum");
+    assert_eq!(s.all("sy-plan-own:api:types").len(), 1);
+    // What changes while it is open leaves the choice.
+    s.change_plan(|p| p.groups[0].goals[1].steps[3].title = "Last look".into());
+    s.until("the new title", |s| s.says("Last look"));
+    assert_eq!(s.chosen(), "yum");
+    // The menus keep out of the way until the pointer or the keyboard is there.
+    s.choose("helper");
+    let menu = all(&named(&s.root(), "sy-plan-agent-page"), &|w| {
+        w.is::<gtk::MenuButton>() && w.is_mapped()
+    });
+    assert!(!menu.is_empty() && menu.iter().all(|m| m.has_css_class("sy-plan-more")));
+    s.close();
+}
+
+fn a_narrow_page_picks_the_agent_from_a_drop_down() {
+    let s = busy(600, Some("yum"), |_| {});
+    let drop = named(&s.root(), "sy-plan-agent-choice")
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    assert!(drop.is_mapped());
+    assert!(!s.list().is_mapped());
+    let entry = |at: u32| {
+        drop.model()
+            .and_downcast::<gtk::StringList>()
+            .and_then(|m| m.string(at))
+            .map(|s| s.to_string())
+    };
+    assert_eq!(
+        entry(drop.selected()).as_deref(),
+        Some("Yumdrake in Switchyard \u{b7} working")
+    );
+    assert_eq!(entry(0).as_deref(), Some("All agents"));
+    drop.set_selected(0);
+    pump_until_idle();
+    s.until("all", |s| s.says("Everything that is ordered"));
+    assert_eq!(s.saved().as_deref(), Some("all"));
+    let (min, ..) = s.plan.root.measure(gtk::Orientation::Horizontal, -1);
+    assert!(min <= 600, "{min} wide");
+    s.close();
+}
+
+fn looking_at_single_agents_marks_nothing_as_seen() {
+    let s = busy(1200, Some("yum"), |_| {});
+    let seen = |s: &Screen| s.called(method::PLAN_SEEN);
+    s.until("the look", |s| s.called(method::PLAN_GET) >= 2);
+    let footer = named(&s.root(), "sy-plan-agent-seen")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(footer.label().as_deref(), Some("Mark all as seen"));
+    s.plan.set_shown(false);
+    pump_until_idle();
+    s.plan.set_shown(true);
+    s.until("the look", |s| s.called(method::PLAN_GET) >= 3);
+    s.plan.set_shown(false);
+    pump_until_idle();
+    assert_eq!(seen(&s), 0);
+    s.plan.set_shown(true);
+    s.until("the look", |s| s.called(method::PLAN_GET) >= 4);
+    s.choose("all");
+    // And back to an agent: the whole plan was shown in this visit.
+    s.choose("yum");
+    s.plan.set_shown(false);
+    s.until("seen on leaving", |s| seen(s) == 1);
+    s.close();
+}
+
+fn the_list_scrolls_to_the_choice_only_when_it_changes_or_the_screen_opens() {
+    let s = busy_sized(1200, 260, Some("ami"), |_| {});
+    let scroll = s.list_scroll();
+    s.until("the chosen row in view", |s| s.list_scroll().value() > 0.0);
+    scroll.set_value(0.0);
+    pump_until_idle();
+    // Another agent needs you now, so rows move, the chosen one among them.
+    s.change_plan(|p| p.waits[0].session_id = "docdb".into());
+    s.until("the new order", |s| {
+        s.words("sy-plan-agent:docdb").contains(&"1".to_string())
+    });
+    assert_eq!(s.chosen(), "ami");
+    assert_eq!(scroll.value(), 0.0);
+    s.choose("state");
+    s.until("scrolled to the new choice", |s| {
+        s.list_scroll().value() > 0.0
+    });
+    s.close();
+}
+
 pub(crate) fn the_plan_screen() {
+    looking_at_single_agents_marks_nothing_as_seen();
+    the_list_scrolls_to_the_choice_only_when_it_changes_or_the_screen_opens();
+    the_screen_opens_on_the_agent_that_needs_you();
+    an_agent_is_picked_and_its_page_says_only_its_own();
+    a_narrow_page_picks_the_agent_from_a_drop_down();
     a_half_typed_line_is_not_sent_along();
     present_work_of_several_versions_is_on_the_first_screen();
     done_steps_of_a_goal_in_work_are_one_row();

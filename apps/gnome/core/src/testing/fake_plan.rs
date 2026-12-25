@@ -2,8 +2,12 @@
 //! and pictures.
 
 use super::FakeData;
+use chrono::{Duration, Utc};
 use serde_json::{json, Value};
-use switchyard_proto::{Plan, PlanEdit, PlanGoal, PlanGroup, PlanSource, Step};
+use switchyard_proto::{
+    progress::Progress, AgentKind, Plan, PlanEdit, PlanGoal, PlanGroup, PlanSource, SessionState,
+    Step, WaitingReason,
+};
 
 const EVERY_STATE: &str = include_str!("../../../../../crates/core/tests/fixtures/plan.json");
 const VERSIONS: &str = include_str!("../../../../../crates/core/tests/fixtures/plan_versions.json");
@@ -39,6 +43,306 @@ pub fn sample_plan(data: &mut FakeData, versions: bool) {
         data.sessions.push(session);
     }
     data.plan = Some(plan);
+}
+
+/// A plan as it looks on a working day: eight agents, one with 11 steps in 3 goals, one asking, one
+/// failed, two finished, a goal that two agents share and one that nobody works on. The same as the
+/// KDE app's `planfixture.h`.
+pub fn busy_plan(data: &mut FakeData) {
+    let now = Utc::now();
+    let ago = |minutes: i64| now - Duration::minutes(minutes);
+    let example = data.sessions.first().cloned().expect("a sample agent");
+    use SessionState::{Done, Failed, Running, WaitingOnMe};
+    let agents = [
+        (
+            "yum",
+            "Yumdrake in Switchyard",
+            Running,
+            AgentKind::Claude,
+            "switchyard",
+        ),
+        (
+            "helper",
+            "Codex helper that writes the release notes of the next version",
+            WaitingOnMe,
+            AgentKind::Codex,
+            "switchyard",
+        ),
+        (
+            "timeline",
+            "Timeline fix: events of one day are drawn over each other",
+            Running,
+            AgentKind::Claude,
+            "switchyard",
+        ),
+        (
+            "docdb",
+            "Move dev Mongo to DocumentDB",
+            Done,
+            AgentKind::Claude,
+            "infra",
+        ),
+        (
+            "ami",
+            "Rotate the Packer base AMI in all three regions",
+            Done,
+            AgentKind::Codex,
+            "infra",
+        ),
+        (
+            "jenkins",
+            "Jenkins agent image fails one build in five",
+            Failed,
+            AgentKind::Claude,
+            "infra",
+        ),
+        (
+            "eks",
+            "EKS node group autoscaling",
+            Running,
+            AgentKind::Claude,
+            "infra",
+        ),
+        (
+            "state",
+            "Terraform state move",
+            Running,
+            AgentKind::Claude,
+            "infra",
+        ),
+    ];
+    data.sessions = agents
+        .into_iter()
+        .map(|(id, name, state, agent, repo)| {
+            let mut s = example.clone();
+            (s.id, s.name, s.state, s.agent) = (id.into(), name.into(), state, agent);
+            s.host = "local".into();
+            s.repo_path = Some(format!("/home/sam/code/{repo}"));
+            s.branch = Some(format!("feat/{id}"));
+            (s.source_item_id, s.question, s.waiting_reason) = (None, None, None);
+            (s.progress, s.failure_reason, s.pr_url) = (None, None, None);
+            match id {
+                "yum" => {
+                    s.progress = Some(Progress {
+                        working_since: Some(ago(121)),
+                        ..Progress::default()
+                    })
+                }
+                "helper" => {
+                    s.waiting_reason = Some(WaitingReason::Question);
+                    s.question = serde_json::from_value(json!({"id": "q1", "kind": "choice",
+                        "title": "Should the notes name the redesign?",
+                        "text": "Should the notes name the redesign?", "yes_no": false, "position": 1,
+                        "count": 1, "asked_at": ago(4)}))
+                    .ok();
+                }
+                "jenkins" => {
+                    s.failure_reason = Some("The agent's terminal ended with status 1.".into())
+                }
+                _ => {}
+            }
+            s
+        })
+        .collect();
+
+    let step = |id: &str, title: &str, state: &str, session: &str, minutes: i64| {
+        let mut step = json!({"id": id, "title": title, "state": state, "source": "stated"});
+        if !session.is_empty() {
+            step["session_id"] = json!(session);
+        }
+        if minutes > 0 {
+            step["since"] = json!(ago(minutes));
+        }
+        step
+    };
+    let with = |mut step: Value, key: &str, value: &str| {
+        step[key] = json!(value);
+        step
+    };
+    let goal = |id: &str, title: &str, sessions: &[&str], steps: Vec<Value>| {
+        let done = steps.iter().filter(|s| s["state"] == "done").count();
+        json!({"id": id, "title": title, "source": "stated", "session_ids": sessions,
+            "done": done, "total": steps.len(), "steps": steps})
+    };
+    let review = "Final review of everything, on all three desktops and against a real Yumdrake";
+    let release = vec![
+        goal(
+            "api",
+            "Deploy runs in Core",
+            &["yum"],
+            vec![
+                step("types", "Shared types of the runs", "done", "yum", 180),
+                step("client", "Client for the Yumdrake API", "done", "yum", 150),
+                step("login", "Sign-in of the agents", "done", "yum", 130),
+                step("relay", "Relay to hosts", "done", "yum", 95),
+            ],
+        ),
+        goal(
+            "apps",
+            "The screens of the three apps",
+            &["yum"],
+            vec![
+                step("kde", "KDE settings and the runs screen", "done", "yum", 70),
+                step(
+                    "gnome",
+                    "GNOME settings and the runs screen",
+                    "done",
+                    "yum",
+                    55,
+                ),
+                step("mac", "macOS settings", "done", "yum", 40),
+                with(
+                    step("review", review, "running", "yum", 12),
+                    "by",
+                    "Core reviewer",
+                ),
+            ],
+        ),
+        goal(
+            "ship",
+            "Release 0.1.20",
+            &["yum"],
+            vec![
+                step("notes", "What is new in 0.1.20", "todo", "yum", 0),
+                step("merge", "Merge", "todo", "yum", 0),
+                step("tag", "Release 0.1.20", "todo", "yum", 0),
+            ],
+        ),
+        goal(
+            "notes",
+            "Release notes",
+            &["helper"],
+            vec![
+                step(
+                    "draft",
+                    "Draft from the merged pull requests",
+                    "done",
+                    "helper",
+                    30,
+                ),
+                with(
+                    with(
+                        step(
+                            "ask",
+                            "Choose what to say about the redesign",
+                            "waiting",
+                            "helper",
+                            4,
+                        ),
+                        "waiting_for",
+                        "you",
+                    ),
+                    "note",
+                    "Two wordings are ready.",
+                ),
+                step("final", "Publish with the release", "todo", "helper", 0),
+            ],
+        ),
+        goal(
+            "timeline",
+            "Timeline that can be read",
+            &["timeline"],
+            vec![
+                step(
+                    "repro",
+                    "Show the overlap in a test",
+                    "done",
+                    "timeline",
+                    60,
+                ),
+                step("rows", "One row for each event", "done", "timeline", 35),
+                step(
+                    "dark",
+                    "Colours in the dark theme",
+                    "running",
+                    "timeline",
+                    9,
+                ),
+                step("narrow", "Narrow window", "todo", "timeline", 0),
+                step("pics", "Pictures for you", "todo", "timeline", 0),
+            ],
+        ),
+    ];
+    let infra = vec![
+        goal(
+            "docdb",
+            "DocumentDB in dev",
+            &["docdb"],
+            vec![
+                step("module", "Terraform module", "done", "docdb", 500),
+                step("move", "Move the data", "done", "docdb", 400),
+            ],
+        ),
+        goal(
+            "ami",
+            "New base AMI",
+            &["ami"],
+            vec![
+                step("bake", "Bake", "done", "ami", 900),
+                step("roll", "Roll out", "done", "ami", 800),
+            ],
+        ),
+        goal(
+            "image",
+            "Stable Jenkins agent image",
+            &["jenkins"],
+            vec![
+                step("find", "Find why it fails", "done", "jenkins", 90),
+                with(
+                    step("fix", "Pin the plugin versions", "failed", "jenkins", 20),
+                    "note",
+                    "The build of the image fails: plugin checksum does not match.",
+                ),
+                step("roll", "Roll out the image", "todo", "jenkins", 0),
+            ],
+        ),
+        goal(
+            "cluster",
+            "Dev cluster scales by itself",
+            &["eks", "state"],
+            vec![
+                step("asg", "Autoscaling policy", "running", "eks", 25),
+                step(
+                    "move",
+                    "Move the state of the node group",
+                    "running",
+                    "state",
+                    14,
+                ),
+                step("plan", "Plan in TerraDuckTel", "todo", "eks", 0),
+                step("both", "Check both clusters", "todo", "", 0),
+            ],
+        ),
+    ];
+    let later = vec![goal(
+        "later",
+        "Clean up old scratch agents",
+        &[],
+        vec![step("list", "List them", "todo", "", 0)],
+    )];
+    let group = |id: &str, title: &str, goals: Vec<Value>| json!({"id": id, "title": title, "source": "stated", "goals": goals});
+    let change = |minutes: i64, group: &str, goal: &str, step: &str, title: &str, to: &str| {
+        json!({"at": ago(minutes), "group": group, "goal": goal, "step": step, "title": title,
+            "from": "running", "to": to})
+    };
+    let plan = json!({
+        "groups": [group("release", "Version 0.1.20", release),
+            group("infra", "Infrastructure", infra), group("later", "Later", later)],
+        "counts": {"done": 15, "running": 4, "waiting": 1, "failed": 1, "todo": 10, "skipped": 0},
+        "seen_at": ago(120),
+        "changes": [change(40, "release", "apps", "mac", "macOS settings", "done"),
+            change(20, "infra", "image", "fix", "Pin the plugin versions", "failed")],
+        "waits": [
+            {"kind": "question", "session_id": "helper", "question_id": "q1",
+             "title": "Answer the question in the terminal",
+             "text": "Should the notes name the redesign, or only list what changed?", "since": ago(4)},
+            {"kind": "step", "session_id": "helper", "goal": "notes", "step": "ask",
+             "title": "Choose what to say about the redesign", "text": "Two wordings are ready.",
+             "since": ago(4)},
+        ],
+        "notes": [], "taught_text": "",
+    });
+    data.plan = Some(serde_json::from_value(plan).expect("the busy plan"));
 }
 
 pub(super) fn apply(plan: &mut Plan, edit: PlanEdit) {

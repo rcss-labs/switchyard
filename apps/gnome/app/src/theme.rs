@@ -183,7 +183,13 @@ fn stylesheet(dark: bool) -> String {
 .sy-dot.state-failed {{ background: @error_color; }}
 .sy-plan-dot {{ min-width: 10px; min-height: 10px; border-radius: 999px; border: 2px solid alpha(currentColor, 0.45); }}
 .sy-plan-dot.state-done {{ border-color: @success_color; background: @success_color; }}
-.sy-plan-dot.state-running {{ border-color: {SIGNAL_ORANGE}; background: {SIGNAL_ORANGE}; }}
+.sy-plan-dot.state-running {{ border-color: @success_color; background: @success_color; }}
+.sy-dot.sy-plan-list-dot.state-running {{ background: @success_color; }}
+.sy-dot.sy-plan-list-dot.state-review {{ background: {INFO_BLUE}; }}
+.sy-plan-wait-card {{ border: 1px solid alpha({SIGNAL_ORANGE}, 0.7); }}
+.sy-plan-section {{ text-transform: uppercase; }}
+.sy-plan-line .sy-plan-more {{ opacity: 0; }}
+.sy-plan-line:hover .sy-plan-more, .sy-plan-line:focus-within .sy-plan-more {{ opacity: 1; }}
 .sy-plan-dot.state-waiting {{ border-color: @warning_color; }}
 .sy-plan-dot.state-failed {{ border-color: @error_color; background: @error_color; }}
 .sy-plan-dot.state-stale {{ border-style: dashed; }}

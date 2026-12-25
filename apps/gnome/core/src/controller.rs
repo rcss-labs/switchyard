@@ -126,6 +126,10 @@ struct Inner {
     /// Numbers the questions for the plan, and the newest answered one.
     /// The last reading for the screen was answered: it shows what there is.
     plan_looked: std::sync::atomic::AtomicBool,
+    /// The whole plan is on the screen now.
+    plan_whole: std::sync::atomic::AtomicBool,
+    /// It was, with what was read on this visit.
+    plan_whole_seen: std::sync::atomic::AtomicBool,
     plan_asked: AtomicU64,
     plan_taken: AtomicU64,
     /// The `terminal_type` requests that were taken up; a repeated one is ignored.
@@ -198,6 +202,8 @@ impl Controller {
                 tunnels_stale: Default::default(),
                 filters_asked: AtomicU64::new(0),
                 plan_looked: Default::default(),
+                plan_whole: Default::default(),
+                plan_whole_seen: Default::default(),
                 plan_asked: AtomicU64::new(0),
                 plan_taken: AtomicU64::new(0),
                 typed_ids: Mutex::default(),
