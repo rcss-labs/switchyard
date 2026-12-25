@@ -477,6 +477,15 @@ public final class PlanModel {
         return nil
     }
 
+    /// Whether `open` would do anything with the step, so that no button is offered that would not.
+    public func leadsSomewhere(_ step: PlanStep) -> Bool {
+        switch Plan.target(of: step, heldPull: step.sessionId.flatMap { heldPull($0) }) {
+        case .agent(let id), .worker(let id, _): store?.session(id) != nil
+        case .pull, .link: true
+        case .nothing: false
+        }
+    }
+
     /// The agent's page with its question open.
     public func answer(_ session: String) {
         guard let store, store.session(session) != nil else { return }

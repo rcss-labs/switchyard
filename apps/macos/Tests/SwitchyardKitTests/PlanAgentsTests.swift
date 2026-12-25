@@ -224,6 +224,28 @@ import FakeCoreKit
         #expect(makeStore(server: server, viewState: saved).plan.wanted == "jenkins")
     }
 
+    @Test func aRowOfTheListIsReadAsASentence() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let list = store.plan.agents
+        #expect(list.spoken == "All agents, 15 of 31 done")
+        #expect(list.lines[0].spoken == "Codex helper, 1 of 3 done, 2 waiting for you")
+        #expect(list.lines[1].spoken == "\(list.lines[1].name), 1 of 3 done")
+        var bare = list.lines[1]
+        bare.count = nil
+        #expect(bare.spoken == bare.name)
+    }
+
+    /// No button is offered that would do nothing.
+    @Test func aStepLeadsSomewhereOnlyWithALinkOrAnAgentThatIsThere() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        func step(_ session: String?, _ link: PlanLink? = nil) -> PlanStep { PlanStep("a", "A", .waiting, sessionId: session, link: link) }
+        #expect(store.plan.leadsSomewhere(step("yum")))
+        #expect(!store.plan.leadsSomewhere(step(nil)))
+        #expect(!store.plan.leadsSomewhere(step("removed")))
+        #expect(store.plan.leadsSomewhere(step("removed", PlanLink("release", text: "v1", url: "https://example.com/r"))))
+        #expect(!store.plan.leadsSomewhere(step(nil, PlanLink("release", text: "v1", url: "file:///etc/hosts"))))
+    }
+
     @Test func aStepOnItsAgentsOwnPageSaysLess() {
         let agent = Self.agents()[0]
         let running = PlanStep("a", "Final review", .running, sessionId: "yum", by: "Core reviewer")
