@@ -394,8 +394,11 @@ public final class PlanModel {
     private func take(_ new: Plan, at number: Int) {
         guard number > taken else { return }
         taken = number
+        let fresh = new.changes.contains { plan?.changes.contains($0) != true }
         if plan != new { plan = new }
         settle()
+        // What All agents showed does not cover a change that came while one agent's page is up.
+        if fresh, choice != PlanChoice.all { sawAll = false }
     }
 
     private func call(_ operation: (CoreClient) async throws -> Plan) async throws {
@@ -441,6 +444,9 @@ public final class PlanModel {
     /// A new connection is asked at once.
     func connected() async {
         closedRead = nil
+        // What was on the screen came from the connection that is gone.
+        sawAll = false
+        shownWell = false
         await load()
     }
 
