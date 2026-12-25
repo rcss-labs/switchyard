@@ -195,11 +195,13 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             const QPoint at = m_central->mapFromGlobal(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
             if (type == QEvent::MouseButtonPress) {
                 // Not while a dialog is open: the terminal is hidden then, and the click is the dialog's.
-                m_pressedOnTerminal = m_slotVisible && !m_controller->panel().isEmpty() && m_slotRect.adjusted(0, 0, -m_slotCovered, 0).contains(at);
+                m_pressedOnTerminal = m_slotVisible && (!m_controller->panel().isEmpty() || m_controller->question()->open())
+                                      && m_slotRect.adjusted(0, m_slotCoveredTop, -m_slotCovered, 0).contains(at);
             } else if (m_pressedOnTerminal) {
                 m_pressedOnTerminal = false;
                 // The click goes on to what is there first: a card moves back when the panel goes.
                 QMetaObject::invokeMethod(m_controller, &AppController::closePanel, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(m_controller->question(), &sy::QuestionsController::close, Qt::QueuedConnection);
             }
         }
     }

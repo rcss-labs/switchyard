@@ -870,6 +870,29 @@ private slots:
         QCOMPARE(bridge->property("error").toString(), QString("s3 cannot be attached"));
     }
 
+    // As on the Mac: a click below the dropdown closes it and is the terminal's; what was typed stays.
+    void aClickOnTheTerminalClosesTheQuestionDropdownAndKeepsTheDraft()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        TerminalHost *host = s.window->terminalHost();
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        for (const char c : QByteArray("not yet")) QTest::keyClick(QApplication::focusWidget(), c);
+        const QPoint below(40, host->height() - 30);
+        auto *target = host->childAt(below);
+        QVERIFY(target);
+        QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(host, below));
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QTRY_COMPARE(QApplication::focusWidget(), host->display("s3"));
+        click(s, "askBar");
+        QTRY_COMPARE(::textOf(s, "answerField"), QString("not yet"));
+    }
+
     // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
     // the agents correctly, for as long as the short time there is allows.
     void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()
