@@ -113,9 +113,10 @@ QJsonObject awsWithCostProfile(const QJsonObject &draft, const QJsonObject &stor
 QString awsRegionsText(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles);
 QJsonObject awsWithRegions(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &text);
 /// An amount in US dollars as the owner writes it; none when it is no amount of 0 or more. Digits are never grouped,
-/// so that "2,5" is not read as 25.
+/// so that "2,5" is not read as 25, and a separator before exactly three digits, which could mean either, is refused.
 std::optional<double> awsAmount(const QString &text, const QLocale &locale);
-QString awsAmountText(double amount);
+/// With the locale's decimal separator, so that it reads back.
+QString awsAmountText(double amount, const QLocale &locale);
 
 /// A profile of the card.
 struct AwsRow {
@@ -123,13 +124,15 @@ struct AwsRow {
     bool on = false;
     QStringList lines; ///< its problem, or whose account it shares
 };
-QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft);
+/// A switch is Core's answer, except where the owner changed it in `draft` and `stored` does not say so yet. A command
+/// that renews a login is said once.
+QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored);
 /// A profile that can be asked about costs: those that are on.
 struct AwsCostRow {
     QString name;
     bool checked = false, last = false;
 };
-QList<AwsCostRow> awsCostRows(const AwsProfiles &profiles, const QJsonObject &draft);
+QList<AwsCostRow> awsCostRows(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored);
 QString awsRoundSentence(int roundSeconds);
 /// What the cost checks cost and, while they are on, when the next is. Both numbers are Core's.
 QString awsCostSentence(const AwsProfiles &profiles, bool costsOn, const QDateTime &now, const QTimeZone &zone);

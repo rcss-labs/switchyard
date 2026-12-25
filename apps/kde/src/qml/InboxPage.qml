@@ -50,8 +50,9 @@ Item {
     onFilterGoneChanged: if (filterGone) sourceFilter = ""
     /// The same for AWS.
     readonly property bool aws: app.connectors.aws
-    readonly property bool awsFilterGone: !aws && sourceFilter === "aws" && (app.connectors.cards["github"] || {}).loaded === true
-    onAwsFilterGoneChanged: if (awsFilterGone) sourceFilter = ""
+    readonly property bool awsSource: app.connectors.awsSource
+    readonly property bool awsFilterGone: app.connectors.awsGone && sourceFilter === "aws"
+    onAwsFilterGoneChanged: if (awsFilterGone) Qt.callLater(() => page.sourceFilter = "")
     readonly property var logins: app.connectors.awsLogins
     // Expired logins are one source that needs the owner, however many commands renew them.
     readonly property int needs: app.connectors.problems.length + (logins.length > 0 ? 1 : 0)
@@ -168,7 +169,7 @@ Item {
             Segments {
                 id: sources
                 prefix: "inboxSource-"
-                options: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }].concat(page.yumdrake ? [{ id: "yumdrake", label: "Yumdrake" }] : [], page.aws ? [{ id: "aws", label: "AWS" }] : [])
+                options: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }].concat(page.yumdrake ? [{ id: "yumdrake", label: "Yumdrake" }] : [], page.awsSource ? [{ id: "aws", label: "AWS" }] : [])
                 current: page.sourceFilter
                 onPicked: (id) => page.sourceFilter = id
             }

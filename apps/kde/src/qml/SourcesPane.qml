@@ -36,6 +36,7 @@ SettingsPane {
         return out
     }
     problem: (draft) => draft.aws !== undefined && awsCard.amountBad ? awsCard.amountProblem : ""
+    blocked: app.connectors.aws && awsCard.amountBad ? awsCard.amountProblem : ""
     onDiscardRequested: awsCard.reset()
     Component.onCompleted: load()
     Connections { target: app; function onSettingsChanged() { pane.load() } }

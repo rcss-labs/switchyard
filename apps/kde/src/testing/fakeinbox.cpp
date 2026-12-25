@@ -242,7 +242,9 @@ void FakeDaemon::seedAws(const QString &state)
     alarm.title = "orders-5xx-rate"; alarm.status = "ALARM"; alarm.updatedAt = now.addSecs(-420);
     alarm.body = QString::fromUtf8("production \u00b7 eu-west-1\n\nThreshold crossed: 3 datapoints were greater than 5.0");
     alarm.detail = object(R"({"type_label":"Alarm","chips":[{"text":"Alarm","tone":"bad"}],
-        "facts":[{"label":"Account","text":"production"},{"label":"Region","text":"eu-west-1"}]})");
+        "facts":[{"label":"Account","text":"production"},{"label":"Region","text":"eu-west-1"},
+            {"label":"Description","text":"The orders API answers with more 5xx than it should."},
+            {"label":"Rule","text":"5XXError > 5 for 3 minutes"},{"label":"Since","text":"25 December, 13:58"}]})");
     SourceItem cost;
     cost.id = "a2"; cost.source = SourceKind::Aws; cost.externalId = "cost/111111111111/anomaly-made-up";
     cost.url = "https://us-east-1.console.aws.amazon.com/cost-management/home#/anomaly-detection";

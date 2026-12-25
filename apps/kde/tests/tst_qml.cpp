@@ -2906,6 +2906,164 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void connectingAwsFirstSavesWhatTheCardShows()
+    {
+        Harness s;
+        s.daemon.seedAws("not_set");
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "awsProfile-sandbox"));
+        const auto asked = [&] {
+            QStringList out;
+            for (const auto &request : s.server.requests())
+                if (request.first == "settings.save" || request.first == "connectors.connect") out << request.first;
+            return out;
+        };
+        s.itemNamed("awsProfile-sandbox")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        // Saving does not work: nothing is connected, and the card says why.
+        s.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+        click(s, "connector-connect-aws");
+        QTRY_VERIFY(shown(s, "awsFailure"));
+        QCOMPARE(::textOf(s, "awsFailure"), QString::fromUtf8("\u25b2 the store is busy"));
+        QCOMPARE(asked(), QStringList{"settings.save"});
+        QJsonObject saved;
+        s.server.setHandler("settings.save", [&](const QJsonObject &p) {
+            saved = p.value("settings").toObject();
+            s.daemon.settings = Settings::fromJson(saved);
+            return FakeReply::ok(saved);
+        });
+        s.scrollTo("awsCard");
+        click(s, "connector-connect-aws");
+        QTRY_COMPARE(::textOf(s, "connectorWords-aws"), QString("Connected"));
+        QCOMPARE(asked(), (QStringList{"settings.save", "settings.save", "connectors.connect"}));
+        QCOMPARE(saved.value("aws").toObject().value("profiles").toArray(), (QJsonArray{QJsonObject{{"name", "sandbox"}, {"on", false}}}));
+        QVERIFY(!shown(s, "awsFailure"));
+        QTRY_VERIFY(!shown(s, "sourcesSave"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theAwsAmountFollowsTheLocaleAndSaysWhySaveDoesNotWork()
+    {
+        const QLocale before;
+        const auto restore = qScopeGuard([&] { QLocale::setDefault(before); });
+        QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+        Harness s;
+        s.daemon.seedAws();
+        QVERIFY(s.waitConnected());
+        QJsonObject stored = s.daemon.settings.toJson(), aws = stored.value("aws").toObject();
+        aws.insert("cost_min_usd", 2.5);
+        stored.insert("aws", aws);
+        s.daemon.settings = Settings::fromJson(stored);
+        s.daemon.setConnector("aws", "connected");
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "awsAmount"), QString("2,5"));
+        auto *amount = s.itemNamed("awsAmount");
+        amount->forceActiveFocus(Qt::TabFocusReason);
+        QMetaObject::invokeMethod(amount, "selectAll");
+        for (const char c : {'1', '.', '0', '0', '0'}) QTest::keyClick(s.window->quickWidget(), c);
+        // Beside the button, without pressing it: why it cannot be pressed.
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        QCOMPARE(::textOf(s, "sourcesSaveState"), QString("Enter an amount in US dollars, 0 or more."));
+        QVERIFY(!s.itemNamed("sourcesSave")->isEnabled());
+        QCOMPARE(::textOf(s, "awsAmountError"), QString("Enter an amount in US dollars, 0 or more."));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesDiscard"), "clicked");
+        QTRY_VERIFY(!shown(s, "sourcesSave"));
+        QCOMPARE(::textOf(s, "awsAmount"), QString("2,5"));
+        QVERIFY(!shown(s, "awsAmountError"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void profilesThatCannotBeReadAreSaidAndTheLastListStays()
+    {
+        Harness s;
+        s.daemon.seedAws();
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "awsProfile-production"));
+        s.server.setHandler("aws.profiles", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the file is busy"); });
+        s.daemon.setConnector("aws", "connected");
+        QTRY_VERIFY(shown(s, "awsProfilesError"));
+        QCOMPARE(::textOf(s, "awsProfilesError"), QString("Core did not answer."));
+        QVERIFY(shown(s, "awsProfile-production"));
+        s.scrollTo("awsCard");
+        s.shot(schemeName() + "-card-no-answer");
+        s.server.setHandler("aws.profiles", [&](const QJsonObject &) { return FakeReply::ok(s.daemon.awsProfiles()); });
+        click(s, "awsRetry");
+        QTRY_VERIFY(!shown(s, "awsProfilesError"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theSavedAwsFilterGoesWithTheSource()
+    {
+        Harness s;
+        s.daemon.seedAws();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.itemNamed("inboxSource-aws"));
+        QMetaObject::invokeMethod(s.itemNamed("inboxSource-aws"), "clicked");
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 2);
+        QCOMPARE(s.controller.inboxFilter().value("source").toString(), QString("aws"));
+        // Disconnected: AWS is no source any more.
+        s.daemon.settings.enabledSources.removeAll(SourceKind::Aws);
+        s.daemon.setConnector("aws", "not_set");
+        QTRY_COMPARE(s.controller.inboxFilter().value("source").toString(), QString());
+        QTRY_VERIFY(!s.itemNamed("inboxSource-aws"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theEmptyInboxNamesAwsWithTheOtherSources()
+    {
+        Harness s(false);
+        s.daemon.seedAws("not_set");
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        const auto says = [&](const QString &start) {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("text").toString().startsWith(start)) return item->property("text").toString();
+            return QString();
+        };
+        QTRY_VERIFY(says("Enable Jira").contains("or AWS"));
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Aws};
+        s.daemon.setConnector("aws", "connected");
+        QTRY_VERIFY(says("New Jira tickets").contains("AWS alarms and unusual costs"));
+    }
+
+    void everyFactOfAnAlarmIsDrawnAndALongOneWraps()
+    {
+        Harness s;
+        s.daemon.seedAws();
+        QJsonArray facts = s.daemon.inbox["a1"].detail.value("facts").toArray();
+        const QString description = QString("The orders API answers more 5xx than it should; see the runbook before anything is restarted. ").repeated(3);
+        const QString rule = "ALARM(arn:aws:cloudwatch:eu-west-1:111111111111:alarm:" + QString("orders-5xx-rate-").repeated(8) + ")";
+        facts = QJsonArray{facts[0], facts[1], QJsonObject{{"label", "Description"}, {"text", description}},
+                           QJsonObject{{"label", "Rule"}, {"text", rule}}, QJsonObject{{"label", "Since"}, {"text", "25 December, 13:58"}}};
+        s.daemon.inbox["a1"].detail.insert("facts", facts);
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        s.openInbox();
+        chooseItem(s, "a1");
+        QStringList drawn;
+        QTRY_VERIFY([&] {
+            drawn.clear();
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->objectName() == "inboxFact" && item->isVisible()) drawn << item->childItems().first()->property("text").toString();
+            return drawn.size() == 5; }());
+        QCOMPARE(drawn, (QStringList{"Account", "Region", "Description", "Rule", "Since"}));
+        s.settle(300);
+        auto *page = s.itemNamed("inboxScroll");
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+            if (item->objectName() != "inboxFact" || !item->isVisible()) continue;
+            auto *value = item->childItems().last();
+            QVERIFY(!value->property("truncated").toBool());
+            QVERIFY2(value->mapToItem(page, QPointF(value->property("contentWidth").toDouble(), 0)).x() <= page->width(),
+                     qPrintable(value->property("text").toString()));
+        }
+        pictures(s, "inbox-alarm-long-facts");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void aCoreWithoutAwsShowsNoCardAndIsSentNothingOfIt()
     {
         Harness s;

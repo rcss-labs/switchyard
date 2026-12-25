@@ -521,13 +521,14 @@ void ConnectorsController::refreshAws()
     if (!m_awsSupported) return;
     const quint64 mine = ++m_awsAsked;
     m_rpc(QLatin1String(method::AwsProfiles), {}, [this, mine](const RpcResult &r) {
-        if (mine <= m_awsAt || !m_awsSupported || r.errorCode == error_code::Disconnected) return;
+        if (mine <= m_awsAt || !m_awsSupported) return;
         m_awsAt = mine;
         if (r.ok) {
             m_aws = connectors::AwsProfiles::fromJson(r.result.toObject());
             m_awsError.clear();
         } else {
-            m_awsError = r.errorMessage;
+            // What was known stays on screen.
+            m_awsError = QStringLiteral("Core did not answer.");
         }
         emit changed();
     });
@@ -572,10 +573,15 @@ QVariantMap ConnectorsController::awsState() const
                                                QDateTime::currentDateTimeUtc(), QTimeZone::systemTimeZone())}};
 }
 
+bool ConnectorsController::awsSource() const
+{
+    return m_awsSupported && sourcesOf(m_settings).contains(QStringLiteral("aws"));
+}
+
 QVariantList ConnectorsController::awsLogins() const
 {
     QVariantList out;
-    if (!m_awsSupported || !sourcesOf(m_settings).contains(QStringLiteral("aws"))) return out;
+    if (!awsSource()) return out;
     for (const QString &command : connectors::awsCommands(m_aws, status(QStringLiteral("aws"))))
         out << QVariantMap{{"command", command}, {"line", connectors::awsLoginLine(command)}};
     return out;
@@ -591,11 +597,14 @@ QVariantMap ConnectorsController::awsView(const QVariantMap &draft, const QVaria
     const QJsonObject mine = connectors::awsSetting(QJsonObject::fromVariantMap(draft)),
                       theirs = connectors::awsSetting(QJsonObject::fromVariantMap(stored));
     QVariantList profiles, costs;
-    for (const auto &row : connectors::awsRows(m_aws, mine))
+    for (const auto &row : connectors::awsRows(m_aws, mine, theirs))
         profiles << QVariantMap{{"name", row.name}, {"account", row.account}, {"on", row.on}, {"lines", (QStringList{row.account} + row.lines).join('\n')}};
-    for (const auto &row : connectors::awsCostRows(m_aws, mine))
+    for (const auto &row : connectors::awsCostRows(m_aws, mine, theirs))
         costs << QVariantMap{{"name", row.name}, {"checked", row.checked}, {"last", row.last}};
-    return {{"profiles", profiles}, {"costs", costs}, {"regions", connectors::awsRegionsText(mine, theirs, m_aws)},
+    QStringList commands;
+    for (const auto &p : m_aws.list)
+        if (!p.command.isEmpty()) commands << p.command;
+    return {{"profiles", profiles}, {"costs", costs}, {"commands", commands}, {"regions", connectors::awsRegionsText(mine, theirs, m_aws)},
             {"tagMissing", mine.value("alarms").toBool() && mine.value("tag_key").toString().isEmpty()}};
 }
 

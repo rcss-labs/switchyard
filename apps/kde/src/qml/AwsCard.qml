@@ -21,6 +21,23 @@ ConnectorCard {
     /// The stored amount the field was filled from or last gave.
     property var amountShown
 
+    /// Why the choices could not be saved before connecting.
+    property string saveFailure: ""
+    property bool savingFirst: false
+    readonly property string failure: saveFailure !== "" ? saveFailure : app.connectors.awsFailure
+    // Core asks the profiles, and for costs, as it has them stored: what the card shows is stored first.
+    connectLogin: (login) => {
+        if (savingFirst) return
+        saveFailure = amountBad ? amountProblem : ""
+        if (amountBad) return
+        if (app.connectors.awsSame(draft, stored)) { app.connectors.open(login); return }
+        savingFirst = true
+        app.saveSettings({ aws: draft }, (ok, message) => {
+            card.savingFirst = false
+            if (ok) app.connectors.open(login)
+            else card.saveFailure = message
+        })
+    }
     function fill(next) {
         if (next === undefined) return
         stored = app.connectors.awsSetting(app.settings.aws || {})
@@ -77,7 +94,7 @@ ConnectorCard {
     }
 
     ColumnLayout {
-        visible: app.connectors.awsFailure !== ""
+        visible: card.failure !== ""
         Layout.fillWidth: true
         Layout.margins: Look.l
         spacing: Look.s
@@ -85,14 +102,15 @@ ConnectorCard {
             objectName: "awsFailure"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: "\u25b2 " + app.connectors.awsFailure
+            text: "\u25b2 " + card.failure
             color: Look.toneInk("attention")
             Accessible.role: Accessible.AlertMessage
-            Accessible.name: app.connectors.awsFailure
+            Accessible.name: card.failure
         }
         Words {
             Layout.fillWidth: true
-            visible: app.connectors.awsFailureCommand !== ""
+            // A command is said once on the card: a profile's line may say it already.
+            visible: app.connectors.awsFailureCommand !== "" && card.view.commands.indexOf(app.connectors.awsFailureCommand) < 0
             wrapMode: Text.Wrap
             text: "Run " + app.connectors.awsFailureCommand
         }
@@ -117,10 +135,10 @@ ConnectorCard {
             objectName: "awsProfilesError"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: "Could not read the AWS profiles: " + card.said.error
+            text: card.said.error
             color: Look.toneInk("bad")
         }
-        ActionButton { text: "Try again"; icon.name: "view-refresh"; onClicked: app.connectors.refreshAws() }
+        ActionButton { objectName: "awsRetry"; text: "Try again"; icon.name: "view-refresh"; onClicked: app.connectors.refreshAws() }
     }
     Line {
         objectName: "awsNoProfile"

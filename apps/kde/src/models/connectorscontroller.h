@@ -21,6 +21,9 @@ class ConnectorsController : public QObject {
     Q_PROPERTY(bool yumdrake READ offersYumdrake NOTIFY changed)
     /// A Core with `aws_inbox`; without it AWS is named nowhere and nothing of it is asked.
     Q_PROPERTY(bool aws READ awsSupported NOTIFY changed)
+    /// Whether AWS is a source of the Inbox now; `awsGone` once the settings are read and it is not.
+    Q_PROPERTY(bool awsSource READ awsSource NOTIFY changed)
+    Q_PROPERTY(bool awsGone READ awsGone NOTIFY changed)
     /// {loaded, none, error, interval, schedule}: what Core last said about the AWS profiles.
     Q_PROPERTY(QVariantMap awsState READ awsState NOTIFY changed)
     /// [{command, line}]: one row above the Inbox for each command that renews an expired login.
@@ -76,6 +79,8 @@ public:
     bool testable() const;
     QString focused() const { return m_focused; }
     bool awsSupported() const { return m_awsSupported; }
+    bool awsSource() const;
+    bool awsGone() const { return !m_settings.isEmpty() && !awsSource(); }
     void setAwsSupported(bool supported);
     QVariantMap awsState() const;
     QVariantList awsLogins() const;
@@ -88,7 +93,7 @@ public:
     Q_INVOKABLE void copyCommand(const QString &command) { emit copyRequested(command); }
     /// The card's draft of `Settings.aws` (connectors.h).
     Q_INVOKABLE QVariantMap awsSetting(const QVariantMap &stored) const;
-    /// {profiles: [{name, account, on, lines}], costs: [{name, checked, last}], regions, tagMissing}
+    /// {profiles: [{name, account, on, lines}], costs: [{name, checked, last}], commands, regions, tagMissing}
     Q_INVOKABLE QVariantMap awsView(const QVariantMap &draft, const QVariantMap &stored) const;
     /// `draft` with one field set.
     Q_INVOKABLE QVariantMap awsWith(const QVariantMap &draft, const QString &key, const QVariant &value) const;
@@ -97,7 +102,9 @@ public:
     Q_INVOKABLE QVariantMap awsWithRegions(const QVariantMap &draft, const QVariantMap &stored, const QString &text) const;
     /// Undefined when the text is no amount.
     Q_INVOKABLE QVariant awsAmount(const QString &text) const;
-    Q_INVOKABLE QString awsAmountText(double amount) const { return connectors::awsAmountText(amount); }
+    Q_INVOKABLE QString awsAmountText(double amount) const { return connectors::awsAmountText(amount, QLocale()); }
+    /// Whether two drafts would be stored as the same.
+    Q_INVOKABLE bool awsSame(const QVariantMap &a, const QVariantMap &b) const { return QJsonObject::fromVariantMap(a) == QJsonObject::fromVariantMap(b); }
     const connectors::Status *status(const QString &service) const;
 
     QString formService() const { return m_form.service; }

@@ -377,7 +377,7 @@ private Q_SLOTS:
     {
         const auto p = AwsProfiles::fromJson(awsFixture());
         QVERIFY(p.loaded);
-        const auto rows = awsRows(p, awsSetting({}));
+        const auto rows = awsRows(p, awsSetting({}), awsSetting({}));
         QCOMPARE(rows.size(), 4);
         QCOMPARE(rows[0].name, "production");
         QCOMPARE(rows[0].account, QString::fromUtf8("1111\u20261111"));
@@ -394,8 +394,8 @@ private Q_SLOTS:
         QCOMPARE(choices(off), (QJsonArray{QJsonObject{{"name", "gone"}, {"on", false}, {"later", 1}},
                                            QJsonObject{{"name", "staging"}, {"on", false}}}));
         QVERIFY(off.value("later").toBool());
-        QVERIFY(!isOn(awsRows(p, off), "staging"));
-        QVERIFY(isOn(awsRows(p, off), "production"));
+        QVERIFY(!isOn(awsRows(p, off, stored), "staging"));
+        QVERIFY(isOn(awsRows(p, off, stored), "production"));
         // Back to what Core does, with nothing stored about it: nothing to save.
         QCOMPARE(awsWithProfile(off, stored, p, "staging", true), stored);
     }
@@ -406,29 +406,47 @@ private Q_SLOTS:
         const auto swapped = awsWithProfile(stored, stored, p, "production-admin", true);
         QCOMPARE(choices(swapped), (QJsonArray{QJsonObject{{"name", "production-admin"}, {"on", true}},
                                                QJsonObject{{"name", "production"}, {"on", false}}}));
-        const auto rows = awsRows(p, swapped);
+        const auto rows = awsRows(p, swapped, stored);
         QVERIFY(isOn(rows, "production-admin") && !isOn(rows, "production"));
         // The note is about a profile that is on now.
         QCOMPARE(lines(rows, "production-admin"), QStringList());
+    }
+    void aSwitchShowsCoresAnswerUntilTheOwnerChangesIt()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture()); // production is on, production-admin of the same account is not
+        // Stored choices that Core answers otherwise: its answer is shown.
+        const auto stored = awsSetting({{"profiles", QJsonArray{QJsonObject{{"name", "production"}, {"on", true}},
+                                                                QJsonObject{{"name", "production-admin"}, {"on", true}},
+                                                                QJsonObject{{"name", "staging"}, {"on", false}}}}});
+        auto rows = awsRows(p, stored, stored);
+        QVERIFY(isOn(rows, "production") && !isOn(rows, "production-admin") && isOn(rows, "staging"));
+        QCOMPARE(awsCostRows(p, stored, stored).size(), 2);
+        // What the owner changed and has not saved counts, also where it is what was stored before.
+        const auto mine = awsWithProfile(stored, stored, p, "production-admin", true);
+        rows = awsRows(p, mine, stored);
+        QVERIFY(isOn(rows, "production-admin") && !isOn(rows, "production"));
+        // Saved: Core's answer counts again.
+        rows = awsRows(p, mine, mine);
+        QVERIFY(!isOn(rows, "production-admin") && isOn(rows, "production"));
     }
     void theAccountsCostsAreAskedWithTheProfilesChosen()
     {
         const auto p = AwsProfiles::fromJson(awsFixture());
         const auto stored = awsSetting({});
-        auto rows = awsCostRows(p, stored);
+        auto rows = awsCostRows(p, stored, stored);
         QCOMPARE(rows.size(), 2); // only those that are on
         QCOMPARE(rows[0].name, "production");
         QVERIFY(rows[0].checked && rows[1].checked && !rows[0].last);
         const auto one = awsWithCostProfile(stored, stored, p, "staging", false);
         QCOMPARE(one.value("cost_profiles").toArray(), QJsonArray{"production"});
-        rows = awsCostRows(p, one);
+        rows = awsCostRows(p, one, stored);
         QVERIFY(rows[0].checked && !rows[1].checked);
         QVERIFY(rows[0].last); // an empty list would mean all of them
         QCOMPARE(awsWithCostProfile(one, stored, p, "production", false), one);
         QCOMPARE(awsWithCostProfile(one, stored, p, "staging", true), stored);
         // A choice of a profile that is off stays, and it is not asked.
         const auto withOff = awsSetting({{"cost_profiles", QJsonArray{"sandbox", "staging"}}});
-        rows = awsCostRows(p, withOff);
+        rows = awsCostRows(p, withOff, withOff);
         QVERIFY(!rows[0].checked && rows[1].checked);
         QCOMPARE(awsWithCostProfile(withOff, withOff, p, "production", true).value("cost_profiles").toArray(),
                  (QJsonArray{"sandbox", "staging", "production"}));
@@ -479,6 +497,12 @@ private Q_SLOTS:
         QTest::newRow("comma where it groups") << "en_US" << "2,5" << -1.0;
         QTest::newRow("thousands") << "en_US" << "1,000" << -1.0;
         QTest::newRow("thousands with a point") << "de_DE" << "1.000" << -1.0;
+        // A separator before exactly three digits could mean either.
+        QTest::newRow("comma, three digits") << "de_DE" << "1,000" << -1.0;
+        QTest::newRow("point, three digits") << "en_US" << "1.000" << -1.0;
+        QTest::newRow("three decimals") << "en_US" << "0.125" << -1.0;
+        QTest::newRow("four digits") << "de_DE" << "1000,5" << 1000.5;
+        QTest::newRow("thousands and cents") << "de_DE" << "1.000,5" << -1.0;
         QTest::newRow("negative") << "en_US" << "-1" << -1.0;
         QTest::newRow("letters") << "en_US" << "five" << -1.0;
         QTest::newRow("exponent") << "en_US" << "1e3" << -1.0;
@@ -495,10 +519,12 @@ private Q_SLOTS:
     }
     void theAmountIsShownAsItIsStored()
     {
-        QCOMPARE(awsAmountText(5.0), "5");
-        QCOMPARE(awsAmountText(2.5), "2.5");
-        QCOMPARE(awsAmountText(0.0), "0");
-        QCOMPARE(awsAmountText(1234567.89), "1234567.89");
+        const QLocale english("en_US"), german("de_DE");
+        QCOMPARE(awsAmountText(5.0, english), "5");
+        QCOMPARE(awsAmountText(2.5, english), "2.5");
+        QCOMPARE(awsAmountText(2.5, german), "2,5");
+        QCOMPARE(awsAmountText(0.0, german), "0");
+        QCOMPARE(awsAmountText(1234567.89, german), "1234567,89");
     }
     void theSentencesUseCoresNumbers()
     {
@@ -529,6 +555,15 @@ private Q_SLOTS:
         p.list[0].command = "aws sso login --profile 'My Prod'";
         QCOMPARE(awsCommands(p, nullptr), (QStringList{"aws sso login --profile 'My Prod'", "aws sso login --profile staging"}));
         QCOMPARE(awsLoginLine("aws sso login --profile staging"), "Your AWS login has expired. Run aws sso login --profile staging");
+    }
+    void aCommandIsSaidOnceOnTheCard()
+    {
+        auto p = AwsProfiles::fromJson(awsFixture());
+        p.list[0].problem = p.list[1].problem;
+        p.list[0].command = p.list[1].command;
+        const auto rows = awsRows(p, awsSetting({}), awsSetting({}));
+        QCOMPARE(lines(rows, "production"), QStringList{"The SSO login is expired. Run aws sso login --profile staging"});
+        QCOMPARE(lines(rows, "staging"), QStringList{"The SSO login is expired."});
     }
     void theCardsWordsAndButtons()
     {
@@ -632,6 +667,33 @@ private Q_SLOTS:
         const int asked = core.sent("aws.profiles");
         core.c.refresh();
         QTRY_COMPARE(core.sent("aws.profiles"), asked + 1);
+    }
+    void profilesThatCannotBeReadKeepTheLastList()
+    {
+        Core core;
+        core.daemon.seedAws();
+        QVERIFY(core.start());
+        core.c.setAwsSupported(true);
+        QTRY_VERIFY(core.c.awsState().value("loaded").toBool());
+        QTRY_COMPARE(core.c.awsLogins().size(), 1);
+        core.server.setHandler("aws.profiles", [](const QJsonObject &) { return FakeReply::error(sy::error_code::Internal, "the file is busy"); });
+        core.c.refreshAws();
+        QTRY_COMPARE(core.c.awsState().value("error").toString(), "Core did not answer.");
+        QCOMPARE(core.c.awsView(core.c.awsSetting({}), core.c.awsSetting({})).value("profiles").toList().size(), 4);
+        QCOMPARE(core.c.awsLogins().size(), 1);
+    }
+    void awsIsASourceWhileCoreHasItAndItIsOn()
+    {
+        Core core;
+        core.daemon.seedAws();
+        QVERIFY(core.start());
+        core.c.setAwsSupported(true);
+        QVERIFY(core.c.awsSource() && !core.c.awsGone());
+        core.c.setSettings({{"enabled_sources", QJsonArray()}});
+        QVERIFY(!core.c.awsSource() && core.c.awsGone());
+        core.c.setSettings({{"enabled_sources", QJsonArray{"aws"}}});
+        core.c.setAwsSupported(false);
+        QVERIFY(!core.c.awsSource() && core.c.awsGone());
     }
     void theLoginRowsNeedTheSourceToBeOn()
     {

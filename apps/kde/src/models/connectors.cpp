@@ -365,17 +365,32 @@ QJsonObject awsRebased(const QJsonObject &draft, const QJsonObject &old, const Q
     return merged;
 }
 
-bool switchedOn(const AwsProfile &profile, const QJsonObject &draft)
+QJsonValue choiceFor(const QJsonObject &setting, const QString &name)
 {
-    const QJsonArray choices = draft.value("profiles").toArray();
-    const qsizetype at = indexOf(choices, profile.name);
-    return at < 0 ? profile.on : choices.at(at).toObject().value("on").toBool();
+    const QJsonArray choices = setting.value("profiles").toArray();
+    const qsizetype at = indexOf(choices, name);
+    return at < 0 ? QJsonValue(QJsonValue::Undefined) : choices.at(at);
 }
-QStringList namesOn(const AwsProfiles &profiles, const QJsonObject &draft)
+/// Core's answer, except for what the owner changed and has not saved.
+bool switchedOn(const AwsProfile &profile, const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored)
+{
+    const QJsonValue mine = choiceFor(draft, profile.name);
+    if (mine != choiceFor(stored, profile.name)) return mine.isUndefined() ? profile.on : mine.toObject().value("on").toBool();
+    // A choice that was stored before counts again once the owner switched off the other of its account.
+    if (mine.toObject().value("on").toBool())
+        for (const AwsProfile &other : profiles.list) {
+            const QJsonValue theirs = choiceFor(draft, other.name);
+            if (other.name != profile.name && other.accountId == profile.accountId && theirs != choiceFor(stored, other.name)
+                && !theirs.isUndefined() && !theirs.toObject().value("on").toBool())
+                return true;
+        }
+    return profile.on;
+}
+QStringList namesOn(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored)
 {
     QStringList out;
     for (const AwsProfile &p : profiles.list)
-        if (switchedOn(p, draft)) out << p.name;
+        if (switchedOn(p, profiles, draft, stored)) out << p.name;
     return out;
 }
 void choose(QJsonObject &draft, const QJsonObject &stored, const AwsProfile &profile, bool on)
@@ -427,14 +442,14 @@ QJsonObject awsWithProfile(const QJsonObject &draft, const QJsonObject &stored, 
         choose(out, stored, chosen, on);
         // One profile of an account is asked, so that nothing is asked twice.
         for (const AwsProfile &other : profiles.list)
-            if (on && other.name != name && other.accountId == chosen.accountId && switchedOn(other, out)) choose(out, stored, other, false);
+            if (on && other.name != name && other.accountId == chosen.accountId && switchedOn(other, profiles, out, stored)) choose(out, stored, other, false);
     }
     return out;
 }
 
 QJsonObject awsWithCostProfile(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &name, bool on)
 {
-    const QStringList asked = namesOn(profiles, draft);
+    const QStringList asked = namesOn(profiles, draft, stored);
     QStringList list = strings(draft.value("cost_profiles"));
     if (list.isEmpty()) list = asked;
     if (on) {
@@ -479,11 +494,9 @@ std::optional<double> awsAmount(const QString &text, const QLocale &locale)
 {
     QString typed = text.trimmed();
     if (typed.startsWith('$')) typed = typed.mid(1).trimmed();
-    if (locale.decimalPoint() == QLatin1String(",")) {
-        // "1.000" means a thousand there: rather refused than read as one.
-        static const QRegularExpression grouped(QStringLiteral("^\\d{1,3}(\\.\\d{3})+$"));
-        if (locale.groupSeparator() == QLatin1String(".") && grouped.match(typed).hasMatch() && !typed.startsWith('0')) return std::nullopt;
-    }
+    // "1.000" or "1,000" is one or a thousand, by who writes it.
+    static const QRegularExpression either(QStringLiteral("^\\d*[.,]\\d{3}$"));
+    if (either.match(typed).hasMatch()) return std::nullopt;
     typed.replace(locale.decimalPoint(), QStringLiteral("."));
     static const QRegularExpression number(QStringLiteral("^(\\d+(\\.\\d*)?|\\.\\d+)$"));
     if (!number.match(typed).hasMatch()) return std::nullopt;
@@ -492,27 +505,35 @@ std::optional<double> awsAmount(const QString &text, const QLocale &locale)
     return ok && std::isfinite(amount) ? std::optional<double>(amount) : std::nullopt;
 }
 
-QString awsAmountText(double amount) { return QLocale::c().toString(amount, 'f', QLocale::FloatingPointShortest); }
-
-QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft)
+QString awsAmountText(double amount, const QLocale &locale)
 {
-    const QStringList on = namesOn(profiles, draft);
+    return QLocale::c().toString(amount, 'f', QLocale::FloatingPointShortest).replace(QLatin1String("."), locale.decimalPoint());
+}
+
+QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored)
+{
+    const QStringList on = namesOn(profiles, draft, stored);
+    QStringList said;
     QList<AwsRow> out;
     for (const AwsProfile &p : profiles.list) {
         const QString account = p.accountId.size() > 8 ? p.accountId.left(4) + QChar(0x2026) + p.accountId.right(4) : p.accountId;
         AwsRow row{p.name, account, on.contains(p.name), {}};
-        if (!p.problem.isEmpty()) row.lines << (p.command.isEmpty() ? p.problem : p.problem + " Run " + p.command);
+        if (!p.problem.isEmpty()) {
+            const bool fresh = !p.command.isEmpty() && !said.contains(p.command);
+            row.lines << (fresh ? p.problem + " Run " + p.command : p.problem);
+            if (fresh) said << p.command;
+        }
         if (!row.on && on.contains(p.sameAs)) row.lines << "Same account as " + p.sameAs;
         out << row;
     }
     return out;
 }
 
-QList<AwsCostRow> awsCostRows(const AwsProfiles &profiles, const QJsonObject &draft)
+QList<AwsCostRow> awsCostRows(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored)
 {
     const QStringList list = strings(draft.value("cost_profiles"));
     QList<AwsCostRow> out;
-    for (const QString &name : namesOn(profiles, draft)) out << AwsCostRow{name, list.isEmpty() || list.contains(name), false};
+    for (const QString &name : namesOn(profiles, draft, stored)) out << AwsCostRow{name, list.isEmpty() || list.contains(name), false};
     if (std::count_if(out.begin(), out.end(), [](const AwsCostRow &r) { return r.checked; }) == 1)
         for (AwsCostRow &row : out) row.last = row.checked;
     return out;
