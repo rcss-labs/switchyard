@@ -36,6 +36,7 @@ Within A, an earlier draft listed the accounts from the SSO portal and let the o
 - AWS is read with SSO profiles only, never with an AWS role that Switchyard assumes. There may be several accounts.
 - Only alarms with a tag that is set in Settings are shown.
 - Costs are checked once a day.
+- The amount from which a cost is shown is set in Settings.
 - Tests that need AWS use Floci.
 
 Everything else is a proposal, for the owner to correct.
@@ -108,7 +109,8 @@ An item that a session works on stays, with the chip "OK again". Items of a prof
 
 ## Unusual costs
 
-**Which.** Anomalies found by AWS Cost Anomaly Detection in the last 7 days whose total impact is at least the amount in Settings, $5 at first. The tag plays no part.
+**Which.** Anomalies found by AWS Cost Anomaly Detection in the last 7 days whose total impact is at least the amount in Settings ("From"). The owner sets any amount in US dollars from 0, cents included; 0 shows every anomaly. It is $5 until they do. The tag plays no part.
+A changed amount works at once on the anomalies Core already knows, without a new paid question: so Core keeps all anomalies of the last answer, also those below the amount.
 
 **Asking.** `ce get-anomalies --no-paginate`, with `AWS_MAX_ATTEMPTS=1`, once in 24 hours for each profile chosen for costs; AWS charges $0.01 for a request to Cost Explorer. The time is stored *before* the question is sent, so neither a restart, a failure
 nor "Refresh" asks twice. An expired login must use up nothing: a free `sts get-caller-identity` goes first. After a refusal the card says why and when Core asks next. One page of 100 is read.
@@ -164,7 +166,7 @@ An account without cost monitors answers an empty list, just like one without an
 ## Tests
 
 - **Recorded answers**: both forms of SSO profile; profiles with a role or keys left out; two for one account; one added and one removed while Core runs; two logins of which one is expired; tag with and without value; an alarm that fires for less than 2 minutes; each way an alarm goes and each it does not;
-  firing again when dismissed, with a running and with a finished session; the daily question across a restart, a failure, an expired login and "Refresh"; the amount; the account of an anomaly with several causes; no headless call for an AWS item.
+  firing again when dismissed, with a running and with a finished session; the daily question across a restart, a failure, an expired login and "Refresh"; the amount, at its edge, at 0, and raised and lowered without a new question; the account of an anomaly with several causes; no headless call for an AWS item.
 - **No roles**: no command contains `assume-role`, and an agent's environment is the same with and without this source.
 - **On Floci**, with the real `aws` command: an alarm with the tag is listed, one without is not, and it goes when the state is OK. SSO is not part of that test; a test profile stands in.
 - **Not on Floci**: cost anomalies and SSO logins. They are tested with recorded answers.
