@@ -1,6 +1,7 @@
 #include <KAboutData>
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDBusConnection>
 #include <QIcon>
 #include <QQuickStyle>
 #include <QQmlEngine>
@@ -8,11 +9,15 @@
 #include "appcontroller.h"
 #include "themeapplier.h"
 #include "mainwindow.h"
+#include "singleinstance.h"
+#include "client/coreclient.h"
 #include "viewstate.h"
 #include "terminalslot.h"
 
 int main(int argc, char **argv)
 {
+    // Read first: the window system takes it away when it uses it, and a second start has to pass it on.
+    const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("RCSS Labs"));
     QApplication::setApplicationName(QStringLiteral("switchyard"));
@@ -34,6 +39,11 @@ int main(int argc, char **argv)
     parser.addOption(socketOption);
     parser.process(app);
 
+    // Before anything is read or written: a second copy would have its own tray icon and overwrite the saved view.
+    const QString socket = parser.value(socketOption);
+    SingleInstance instance(QDBusConnection::sessionBus(), socket.isEmpty() ? sy::CoreClient::defaultSocketPath() : socket);
+    if (!instance.start(activationToken)) return 0;
+
     // Plasma sets the icon theme. Elsewhere (a plain GNOME or minimal session) fall back to Breeze, which ships
     // with this package's dependencies, so icons never silently disappear.
     QIcon::setFallbackThemeName(QStringLiteral("breeze"));
@@ -48,7 +58,8 @@ int main(int argc, char **argv)
     controller.setThemeApplier(&themeApplier); // before the saved view state, which carries the Theme setting
     controller.setViewState(&viewState);
     MainWindow window(&controller);
+    window.setInstance(&instance);
     window.show();
-    controller.connectToCore(parser.value(socketOption));
+    controller.connectToCore(socket);
     return app.exec();
 }

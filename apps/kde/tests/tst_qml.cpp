@@ -30,6 +30,8 @@
 
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
+#include "app/singleinstance.h"
+#include "privatebus.h"
 #include "app/terminalslot.h"
 #include "app/themeapplier.h"
 #include "client/links.h"
@@ -2215,6 +2217,43 @@ private slots:
         s.window->showMinimized();
         s.window->showAgent("s3", "terminal");
         QVERIFY(!s.window->isMinimized());
+    }
+
+    // The new run starts before this one has gone: it must find the name free, or it would hand over to the dying one.
+    void aRestartHandsTheNameToTheNewRunAndTakesItBackWhenItCannotStart()
+    {
+        Harness s(true, true, true); // an older Core: no runs to stop first
+        QVERIFY(s.waitConnected());
+        PrivateBus bus;
+        QVERIFY(bus.running());
+        SingleInstance running(bus.connection(), s.server.socketPath());
+        QVERIFY(running.start({}));
+        s.window->setInstance(&running);
+        s.window->setTrayAvailable([] { return true; });
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.controller.setExecutablePath("/bin/sh");
+        const auto startAnother = [&] {
+            SingleInstance another(bus.connection(), s.server.socketPath());
+            return another.start({});
+        };
+
+        s.window->close();
+        QVERIFY(!startAnother());
+        QVERIFY2(s.window->isVisible(), "a second start does not bring the window up");
+
+        bool free = false, starts = false;
+        s.window->setLauncher([&](const QString &, const QStringList &) { free = startAnother(); return starts; });
+        s.window->relaunch("9.9.9");
+        QVERIFY2(free, "the new run found the old one still holding the name");
+        QCOMPARE(quits, 0);
+        QVERIFY2(!startAnother(), "the name was not taken back");
+        starts = true;
+        free = false;
+        s.window->relaunch("9.9.9");
+        QVERIFY(free);
+        QCOMPARE(quits, 1);
+        QVERIFY(startAnother()); // and it stays free while this one finishes
     }
 
     void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()

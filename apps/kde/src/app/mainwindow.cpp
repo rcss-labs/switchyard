@@ -247,6 +247,16 @@ void MainWindow::showMainWindow()
     activateWindow();
 }
 
+void MainWindow::setInstance(SingleInstance *instance)
+{
+    m_instance = instance;
+    connect(instance, &SingleInstance::showRequested, this, [this](const QString &token) {
+        // The second start's token: Wayland only lets a window come forward with one, and Qt takes it from here.
+        if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toLatin1());
+        showMainWindow();
+    });
+}
+
 void MainWindow::toggleFromTray()
 {
     // As Plasma does: a click on the icon of the window in front puts it away, provided there is a tray to bring it back.
@@ -273,6 +283,7 @@ void MainWindow::quitNow()
 {
     m_quitting = true;
     closeNotices();
+    if (m_instance) m_instance->release(); // a start from now on opens a new app, not a window that is going away
     m_quitter();
 }
 
@@ -288,7 +299,10 @@ void MainWindow::relaunchNow(const QString &version)
     m_relaunchStopped = false;
     saveGeometryNow(); // view state is written as it changes; this adds the window and flushes the file
     const QString exe = m_controller->executablePath();
+    // Given up before the new run starts: it would find the name taken, hand over to this one and end.
+    if (m_instance) m_instance->release();
     if (!QFileInfo(exe).isExecutable() || !m_launcher(exe, m_arguments)) {
+        if (m_instance) m_instance->reclaim();
         Q_EMIT m_controller->errorMessage(QStringLiteral("Switchyard could not restart itself. Close it and open it again to use the new version."));
         m_controller->relaunchFailed();
         return;
