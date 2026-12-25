@@ -520,22 +520,26 @@ mod tests {
             }
             env
         };
+        // What the tests are run with is not the stand-in owner's. Values are never printed: they
+        // could be a real token.
         let given = |startup: &str, added: Env| {
-            finder(dir.path(), startup).environment_for(Path::new("/n/bin/x"), added)
+            let startup = format!("unset YUMDRAKE_SERVER YUMDRAKE_TOKEN; {startup}");
+            finder(dir.path(), &startup).environment_for(Path::new("/n/bin/x"), added)
         };
         for theirs in YUMDRAKE_VARIABLES {
             let env = given(&format!("export {theirs}=theirs"), vars(true));
             for name in YUMDRAKE_VARIABLES {
                 let expected = (name == theirs).then_some("theirs");
-                assert_eq!(env.get(name).map(String::as_str), expected, "{theirs}");
+                let found = env.get(name).map(String::as_str);
+                assert!(found == expected, "{theirs} is the owner's: {name}");
             }
             assert!(!env.contains_key(YUMDRAKE_PAIR));
             // Stored credentials are not the pair: they win, as every credential does.
             let env = given(&format!("export {theirs}=theirs"), vars(false));
-            assert_eq!(env[theirs], "ours");
+            assert!(env[theirs] == "ours", "{theirs}");
         }
         let env = given("", vars(true));
-        assert_eq!(env["YUMDRAKE_TOKEN"], "ours");
+        assert!(env["YUMDRAKE_TOKEN"] == "ours");
         assert!(!env.contains_key(YUMDRAKE_PAIR));
     }
 }

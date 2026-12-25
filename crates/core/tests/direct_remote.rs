@@ -10,6 +10,7 @@ use common::Client;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
+use switchyard_core::engine::YumdrakeGap;
 use switchyard_proto::error_code;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -266,6 +267,17 @@ async fn a_host_whose_shell_sets_one_variable_keeps_it_and_gets_neither_of_ours(
             "restarted: {restarted}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_host_that_is_not_connected_is_not_called_old() {
+    let (mut rig, mut host) = remote_with_yumdrake(SERVER).await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    let engine = &rig.core.as_ref().unwrap().engine;
+    // The gap only: the answer beside it holds the token where there is one.
+    let gap = engine.yumdrake_env("box").await.gap;
+    assert_eq!(gap, Some(YumdrakeGap::NotConnected));
 }
 
 #[tokio::test]

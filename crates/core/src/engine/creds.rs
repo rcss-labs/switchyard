@@ -9,7 +9,9 @@ use crate::call::{CredsAwsParams, CredsGitParams};
 use std::collections::BTreeMap;
 use std::path::Path;
 use switchyard_intake::check::yumdrake_on_this_computer;
-use switchyard_proto::{ConnectorState, CredentialBinding, CredentialKind, NoticeKind, LOCAL_HOST};
+use switchyard_proto::{
+    ConnectorState, CredentialBinding, CredentialKind, HostStatus, NoticeKind, LOCAL_HOST,
+};
 use switchyard_runner::ops::AwsProfile;
 use switchyard_runner::programs::{sets_yumdrake, YUMDRAKE_PAIR, YUMDRAKE_VARIABLES};
 use switchyard_secrets::{GitHostGrant, SecretsError};
@@ -36,6 +38,8 @@ pub enum YumdrakeGap {
     OwnVariable,
     /// The server is on this computer, and the agent is not.
     LoopbackServer,
+    /// The computer is not connected, so what its Runner is cannot be told.
+    NotConnected,
     /// The Runner there is from before it could drop the pair.
     OldRunner,
     Unreadable(String),
@@ -194,6 +198,14 @@ impl Engine {
         })
     }
 
+    /// Whether a computer's Runner answers, if only to say that it needs an update.
+    fn host_is_reached(&self, host: &str) -> bool {
+        let hosts = self.links().map(|l| l.hosts()).unwrap_or_default();
+        hosts.iter().any(|h| {
+            h.name == host && matches!(h.status, HostStatus::Connected | HostStatus::NeedsUpdate)
+        })
+    }
+
     async fn owners_shell_sets_yumdrake(&self) -> bool {
         let programs = self.cfg.programs.clone();
         // A shell that cannot be asked here is asked again where the agent starts.
@@ -237,6 +249,10 @@ impl Engine {
         }
         if host != LOCAL_HOST && yumdrake_on_this_computer(&login.server) {
             return Err(YumdrakeGap::LoopbackServer);
+        }
+        // A computer that is not connected has no Runner to ask the version of.
+        if host != LOCAL_HOST && !self.host_is_reached(host) {
+            return Err(YumdrakeGap::NotConnected);
         }
         // It would pass the marker on, and give the pair over a variable of the owner's there.
         if !self.runner_is_new_enough(host, PAIR_BROUGHT_IN) {
