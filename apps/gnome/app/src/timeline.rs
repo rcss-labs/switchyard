@@ -10,12 +10,11 @@ use adw::prelude::*;
 use app_core::timeline::{self, Span, SPANS};
 use chrono::{DateTime, FixedOffset, Local, Offset, Utc};
 use gtk::{cairo, gdk, glib, pango};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
-use switchyard_proto::method;
 use switchyard_proto::timeline::{Lane, LaneMarkKind, PieceKind, Timeline};
 
 const NAME_WIDTH: i32 = 180;
@@ -28,6 +27,21 @@ const HOLD: Duration = Duration::from_secs(3);
 const LANE_HEIGHT: i32 = 34;
 /// The seconds between two readings while the screen is shown.
 const EVERY: u32 = 30;
+/// The longest one round of building rows takes before the window gets its turn.
+const SLICE: Duration = Duration::from_millis(40);
+/// The most lanes of one round: each is drawn before the next round, and that costs too.
+const AT_ONCE: usize = 8;
+/// The order the pieces are painted in: the waits last, on top.
+const LAYERS: [PieceKind; 8] = [
+    PieceKind::Mixed,
+    PieceKind::Ended,
+    PieceKind::Worked,
+    PieceKind::Review,
+    PieceKind::Limit,
+    PieceKind::YourTurn,
+    PieceKind::Failed,
+    PieceKind::Waited,
+];
 /// A shorter drag is a click.
 const DRAG: f64 = 8.0;
 
@@ -62,6 +76,11 @@ pub struct TimelineView {
     strip: gtk::DrawingArea,
     ruler: gtk::DrawingArea,
     rows_box: gtk::Box,
+    pending: RefCell<Pending>,
+    /// Goes up with every drawing: a later one takes over from an earlier one.
+    round: Cell<u64>,
+    /// Whether Core is there and has a timeline, as the window last said.
+    live: Cell<Option<bool>>,
     rows: RefCell<HashMap<String, Rc<LaneRow>>>,
     spans: Vec<gtk::ToggleButton>,
     /// The rows above the lanes, whose sides keep step with them.
@@ -121,6 +140,30 @@ fn row_of(left: &gtk::Widget, middle: &gtk::Widget, right: &gtk::Widget) -> gtk:
     row
 }
 
+/// Words that are there already are not written again.
+fn set_text(label: &gtk::Label, text: &str) {
+    if label.text() != text {
+        label.set_text(text);
+    }
+}
+
+fn set_tip(widget: &impl IsA<gtk::Widget>, text: Option<&str>) {
+    if widget.tooltip_text().as_deref() != text {
+        widget.set_tooltip_text(text);
+    }
+}
+
+/// What is still to be built of the rows.
+#[derive(Default)]
+struct Pending {
+    /// Places in the timeline's lanes, in the order they are shown.
+    lanes: VecDeque<usize>,
+    /// The row that was placed last.
+    before: Option<gtk::Widget>,
+    moved_span: bool,
+    held: bool,
+}
+
 fn sides(row: &gtk::Box, narrow: bool) {
     let widths = match narrow {
         true => (NARROW_SIDE, NARROW_SIDE),
@@ -138,6 +181,7 @@ impl TimelineView {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.set_widget_name("sy-timeline");
         let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        page.set_widget_name("sy-timeline-page");
         page.set_margin_start(16);
         page.set_margin_end(16);
         page.set_margin_top(12);
@@ -216,6 +260,9 @@ impl TimelineView {
             ruler,
             rows_box,
             rows: RefCell::default(),
+            pending: RefCell::default(),
+            round: Cell::new(0),
+            live: Cell::new(None),
             spans,
             heads: vec![at_once, scale],
             narrow: Cell::new(false),
@@ -324,56 +371,73 @@ impl TimelineView {
 
     /// Whether the screen is what the owner sees: nothing is read otherwise.
     pub fn set_shown(&self, shown: bool) {
-        if self.shown.replace(shown) != shown && shown {
+        if self.shown.replace(shown) != shown {
+            match shown {
+                true => self.load(),
+                false => self.close_piece(),
+            }
+        }
+    }
+
+    /// What Core can be asked for now: as soon as it is back, it is asked.
+    pub fn refresh(&self, state: &app_core::state::AppState) {
+        let live = state.is_connected() && timeline::supported(&state.capabilities);
+        if self.live.replace(Some(live)) == Some(false) && live {
             self.load();
         }
     }
 
     pub fn load(&self) {
-        if !self.shown.get() {
+        if !self.shown.get() || self.live.get() == Some(false) {
+            return;
+        }
+        let state = self.ctx.controller.snapshot();
+        if !state.is_connected() || !timeline::supported(&state.capabilities) {
             return;
         }
         let (from, to) = self
             .dragged
             .get()
             .unwrap_or_else(|| self.span.get().range(Utc::now()));
-        let width = self.ruler.width().max(600) as u32;
+        let width = match self.ruler.width() {
+            0 => 600,
+            width => width as u32,
+        };
         let params = json!({"from": from, "to": to,
             "resolution_seconds": timeline::resolution(from, to, width)});
         let asked = self.asked.get() + 1;
         self.asked.set(asked);
         let me = self.me.clone();
-        self.ctx
-            .call::<Value>(method::TIMELINE_GET, params, move |answer| {
+        let controller = self.ctx.controller.clone();
+        crate::ctx::on_main(
+            move |done| controller.timeline_get(params, done),
+            move |answer| {
                 let Some(view) = me.upgrade().filter(|v| v.asked.get() == asked) else {
                     return;
                 };
-                let read = answer
-                    .map_err(|e| e.user_message())
-                    .and_then(timeline::read);
-                match read {
+                match answer {
                     Ok(data) => {
                         *view.data.borrow_mut() = Some(Rc::new(data));
                         view.draw();
                     }
-                    Err(why) => {
-                        view.empty.set_text(&why);
+                    Err(e) => {
+                        set_text(&view.empty, &e.user_message());
                         view.empty.set_visible(true);
                     }
                 }
-            });
+            },
+        );
     }
 
     fn draw(&self) {
         let Some(data) = self.data.borrow().clone() else {
             return;
         };
-        self.sentence.set_text(&timeline::sentence(&data, zone()));
-        self.sentence
-            .set_tooltip_text(timeline::added_words(&data).as_deref());
+        set_text(&self.sentence, &timeline::sentence(&data, zone()));
+        set_tip(&self.sentence, timeline::added_words(&data).as_deref());
         let since = timeline::since_words(&data, zone());
         self.since.set_visible(since.is_some());
-        self.since.set_text(&since.unwrap_or_default());
+        set_text(&self.since, &since.unwrap_or_default());
         let mut notes: Vec<String> = data
             .notes
             .iter()
@@ -385,48 +449,98 @@ impl TimelineView {
             ));
         }
         self.notes.set_visible(!notes.is_empty());
-        self.notes.set_text(&notes.join("\n"));
+        set_text(&self.notes, &notes.join("\n"));
         let lanes = timeline::lanes(&data, self.only_waited.is_active());
         self.empty.set_visible(lanes.is_empty());
-        self.empty.set_text("No agent did anything in this span.");
+        set_text(&self.empty, "No agent did anything in this span.");
 
         // A moving span draws every lane anew; otherwise only those that changed.
         let range = Some((data.from, data.to));
         let moved_span = self.drawn.replace(range) != range;
         // Under a pointer that moved a moment ago nothing changes places.
         let held = self.moved.get().is_some_and(|at| at.elapsed() < HOLD);
-        let mut old = self.rows.take();
-        let mut new = HashMap::new();
-        let mut ordered = vec![];
-        for lane in lanes {
-            let row = old
-                .remove(&lane.session_id)
-                .unwrap_or_else(|| self.row(lane));
+        let shown: HashSet<&str> = lanes.iter().map(|l| l.session_id.as_str()).collect();
+        self.rows.borrow_mut().retain(|id, row| {
+            let stays = shown.contains(id.as_str());
+            if !stays {
+                let over = self.popover.borrow().as_ref().and_then(|p| p.parent());
+                if over.as_ref() == Some(row.canvas.upcast_ref()) {
+                    self.close_piece();
+                }
+                self.rows_box.remove(&row.root);
+            }
+            stays
+        });
+        let places: HashMap<&str, usize> = data
+            .lanes
+            .iter()
+            .enumerate()
+            .map(|(at, l)| (l.session_id.as_str(), at))
+            .collect();
+        *self.pending.borrow_mut() = Pending {
+            lanes: lanes
+                .iter()
+                .filter_map(|l| places.get(l.session_id.as_str()).copied())
+                .collect(),
+            before: None,
+            moved_span,
+            held,
+        };
+        self.round.set(self.round.get() + 1);
+        self.build(self.round.get());
+        self.strip.queue_draw();
+        self.ruler.queue_draw();
+    }
+
+    /// Rows for as long as a slice lasts; the rest follows after the window has drawn them.
+    fn build(&self, round: u64) {
+        if round != self.round.get() {
+            return;
+        }
+        let Some(data) = self.data.borrow().clone() else {
+            return;
+        };
+        let started = Instant::now();
+        let mut pending = self.pending.borrow_mut();
+        let mut built = 0;
+        while let Some(at) = pending.lanes.pop_front() {
+            let Some(lane) = data.lanes.get(at) else {
+                continue;
+            };
+            let known = self.rows.borrow().get(&lane.session_id).cloned();
+            let row = known.unwrap_or_else(|| {
+                let row = self.row(lane);
+                self.rows
+                    .borrow_mut()
+                    .insert(lane.session_id.clone(), row.clone());
+                row
+            });
             let short = Some(self.narrow.get());
             if row.written.get() != short || *row.lane.borrow() != *lane {
                 self.update_row(&row, lane);
-            } else if moved_span {
+            } else if pending.moved_span {
                 row.canvas.queue_draw();
             }
-            new.insert(lane.session_id.clone(), row.clone());
-            ordered.push(row);
-        }
-        for row in old.values() {
-            self.rows_box.remove(&row.root);
-        }
-        let mut before: Option<gtk::Widget> = None;
-        for row in &ordered {
             let widget: gtk::Widget = row.root.clone().upcast();
+            let before = pending.before.clone();
             if widget.parent().is_none() {
                 self.rows_box.insert_child_after(&widget, before.as_ref());
-            } else if !held && widget.prev_sibling() != before {
+            } else if !pending.held && widget.prev_sibling() != before {
                 self.rows_box.reorder_child_after(&widget, before.as_ref());
             }
-            before = Some(widget);
+            pending.before = Some(widget);
+            built += 1;
+            if (built >= AT_ONCE || started.elapsed() >= SLICE) && !pending.lanes.is_empty() {
+                let me = self.me.clone();
+                // After the drawing of this turn, which comes before an idle of this priority.
+                glib::idle_add_local_once(move || {
+                    if let Some(view) = me.upgrade() {
+                        view.build(round);
+                    }
+                });
+                return;
+            }
         }
-        self.rows.replace(new);
-        self.strip.queue_draw();
-        self.ruler.queue_draw();
     }
 
     fn row(&self, lane: &Lane) -> Rc<LaneRow> {
@@ -472,8 +586,8 @@ impl TimelineView {
         *row.lane.borrow_mut() = lane.clone();
         row.written.set(Some(self.narrow.get()));
         let name = timeline::lane_name(lane);
-        row.name.set_text(&name);
-        row.name.set_tooltip_text(Some(&name));
+        set_text(&row.name, &name);
+        set_tip(&row.name, Some(&name));
         let project = lane
             .project
             .as_deref()
@@ -489,20 +603,22 @@ impl TimelineView {
         if lane.removed {
             place.push("removed".into());
         }
-        row.place.set_text(&place.join(" \u{b7} "));
+        set_text(&row.place, &place.join(" \u{b7} "));
         row.root.set_opacity(if lane.removed { 0.6 } else { 1.0 });
         row.turn.set_visible(lane.your_turn_seconds > 0);
         let short = self.narrow.get();
-        row.turn.set_text(&format!(
+        let turn = format!(
             "{} {}",
             if short { "turn" } else { "your turn" },
             timeline::duration(lane.your_turn_seconds)
-        ));
-        row.waited.set_text(&format!(
+        );
+        set_text(&row.turn, &turn);
+        let waited = format!(
             "{} {}",
             if short { "waited" } else { "waited for you" },
             timeline::duration(lane.waited_seconds)
-        ));
+        );
+        set_text(&row.waited, &waited);
         if lane.waited_seconds > 0 {
             row.waited.add_css_class("sy-plan-yours");
             row.waited.add_css_class("heading");
@@ -510,12 +626,12 @@ impl TimelineView {
             row.waited.remove_css_class("sy-plan-yours");
             row.waited.remove_css_class("heading");
         }
-        row.worked.set_text(&format!(
-            "worked {}",
-            timeline::duration(lane.worked_seconds)
-        ));
+        set_text(
+            &row.worked,
+            &format!("worked {}", timeline::duration(lane.worked_seconds)),
+        );
         for label in [&row.waited, &row.turn, &row.worked] {
-            label.set_tooltip_text(Some(&label.text()));
+            set_tip(label, Some(&label.text()));
         }
         row.canvas
             .update_property(&[gtk::accessible::Property::Label(&format!(
@@ -687,6 +803,15 @@ impl TimelineView {
         popover.set_child(Some(&content));
         popover.set_parent(&row.canvas);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        // A closed one leaves its lane, which may be taken away later.
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || {
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            });
+        });
         *self.popover.borrow_mut() = Some(popover.clone());
         popover.popup();
     }
@@ -732,11 +857,17 @@ fn key() -> gtk::Box {
         PieceKind::Review,
         PieceKind::Limit,
         PieceKind::Failed,
+        PieceKind::Ended,
+        PieceKind::Mixed,
     ] {
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         let swatch = gtk::DrawingArea::new();
         swatch.set_content_width(12);
-        swatch.set_content_height(if kind == PieceKind::Waited { 14 } else { 9 });
+        swatch.set_content_height(match kind {
+            PieceKind::Waited => 14,
+            PieceKind::Ended => 2,
+            _ => 9,
+        });
         swatch.set_valign(gtk::Align::Center);
         swatch.set_draw_func(move |area, cr, width, height| {
             piece_colour(area, cr, kind);
@@ -749,6 +880,19 @@ fn key() -> gtk::Box {
         item.append(&word);
         key.append(&item);
     }
+    let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    let swatch = gtk::DrawingArea::new();
+    swatch.set_content_width(12);
+    swatch.set_content_height(9);
+    swatch.set_valign(gtk::Align::Center);
+    swatch.set_draw_func(|area, cr, width, height| {
+        hatch(area, cr, 0.0, width.into(), height.into());
+    });
+    item.append(&swatch);
+    let word = dim_label("Not recorded");
+    word.add_css_class("caption");
+    item.append(&word);
+    key.append(&item);
     key
 }
 
@@ -794,6 +938,14 @@ fn text(cr: &cairo::Context, words: &str, x: f64, y: f64) {
     let _ = cr.show_text(words);
 }
 
+/// Where a kind stands in [`LAYERS`].
+fn layer(kind: PieceKind) -> usize {
+    LAYERS.iter().position(|k| *k == kind).unwrap_or(0)
+}
+
+type MarkFilter<'a> = &'a dyn Fn(LaneMarkKind) -> bool;
+type Rgb = (f64, f64, f64);
+
 fn draw_lane(
     area: &gtk::DrawingArea,
     cr: &cairo::Context,
@@ -803,7 +955,10 @@ fn draw_lane(
     width: f64,
     height: f64,
 ) {
-    let x = |at| timeline::x(at, data.from, data.to, width).clamp(0.0, width);
+    // The span is measured once: a lane has thousands of times to place.
+    let start = data.from.timestamp_millis();
+    let each = width / (data.to.timestamp_millis() - start).max(1) as f64;
+    let x = |at: DateTime<Utc>| ((at.timestamp_millis() - start) as f64 * each).clamp(0.0, width);
     let body = height - 8.0;
     ink(area, 0.05, cr);
     cr.rectangle(0.0, 0.0, width, body);
@@ -811,48 +966,79 @@ fn draw_lane(
     for gap in &data.gaps {
         hatch(area, cr, x(gap.from), x(gap.to) - x(gap.from), body);
     }
-    for (i, piece) in lane.pieces.iter().enumerate() {
+    // One fill a colour, and a pixel painted once: a lane may have thousands of pieces.
+    let mut spans: [Vec<(f64, f64)>; LAYERS.len()] = Default::default();
+    let mut columns = [-1.0; LAYERS.len()];
+    for piece in &lane.pieces {
+        let layer = layer(piece.kind);
         let (left, right) = (x(piece.from), x(piece.to));
-        let wide = (right - left).max(1.0);
+        if right - left < 1.0
+            && std::mem::replace(&mut columns[layer], left.floor()) == left.floor()
+        {
+            continue;
+        }
+        spans[layer].push((left, (right - left).max(1.0)));
+    }
+    for (kind, spans) in LAYERS.into_iter().zip(spans) {
         // What waited for the owner is the one strong colour, at full height.
-        let (top, high) = match piece.kind {
+        let (top, high) = match kind {
             PieceKind::Waited => (0.0, body),
             PieceKind::Ended => (body / 2.0 - 1.0, 2.0),
             _ => (5.0, body - 10.0),
         };
-        piece_colour(area, cr, piece.kind);
-        cr.rectangle(left, top, wide, high);
-        let _ = cr.fill();
-        if piece.kind == PieceKind::Waited && wide >= 46.0 {
-            let seconds = (piece.to - piece.from).num_seconds().max(0) as u64;
-            cr.set_source_rgb(0.0, 0.0, 0.0);
-            text(
-                cr,
-                &timeline::duration(seconds),
-                left + 4.0,
-                body / 2.0 - 7.0,
-            );
+        piece_colour(area, cr, kind);
+        for (left, wide) in spans {
+            cr.rectangle(left, top, wide, high);
         }
-        if chosen == Some(i) {
-            ink(area, 1.0, cr);
-            cr.set_line_width(2.0);
-            cr.rectangle(left + 1.0, 1.0, (wide - 2.0).max(1.0), body - 2.0);
-            let _ = cr.stroke();
+        let _ = cr.fill();
+    }
+    cr.set_source_rgb(0.0, 0.0, 0.0);
+    for piece in lane.pieces.iter().filter(|p| p.kind == PieceKind::Waited) {
+        let left = x(piece.from);
+        if x(piece.to) - left >= 46.0 {
+            let seconds = (piece.to - piece.from).num_seconds().max(0) as u64;
+            let words = timeline::duration(seconds);
+            text(cr, &words, left + 4.0, body / 2.0 - 7.0);
         }
     }
-    for mark in &lane.marks {
+    if let Some(piece) = chosen.and_then(|i| lane.pieces.get(i)) {
+        let left = x(piece.from);
+        let wide = (x(piece.to) - left).max(1.0);
+        ink(area, 1.0, cr);
+        cr.set_line_width(2.0);
+        cr.rectangle(left + 1.0, 1.0, (wide - 2.0).max(1.0), body - 2.0);
+        let _ = cr.stroke();
+    }
+    for mark in lane
+        .marks
+        .iter()
+        .filter(|m| m.kind == LaneMarkKind::Subagent)
+    {
         let left = x(mark.at);
-        if mark.kind == LaneMarkKind::Subagent {
-            ink(area, 0.55, cr);
-            let right = mark.end.map_or(left + 2.0, x);
-            cr.rectangle(left, body + 3.0, (right - left).max(2.0), 3.0);
-        } else {
-            match mark.kind {
-                LaneMarkKind::ChecksFailed | LaneMarkKind::Circles => {
-                    cr.set_source_rgb(0.80, 0.12, 0.16)
-                }
-                LaneMarkKind::Merged => cr.set_source_rgb(0.18, 0.65, 0.35),
-                _ => ink(area, 0.85, cr),
+        let right = mark.end.map_or(left + 2.0, x);
+        cr.rectangle(left, body + 3.0, (right - left).max(2.0), 3.0);
+    }
+    ink(area, 0.55, cr);
+    let _ = cr.fill();
+    let red = |k| matches!(k, LaneMarkKind::ChecksFailed | LaneMarkKind::Circles);
+    let green = |k| k == LaneMarkKind::Merged;
+    let plain = |k| !red(k) && !green(k) && k != LaneMarkKind::Subagent;
+    let colours: [(MarkFilter, Option<Rgb>); 3] = [
+        (&plain, None),
+        (&green, Some((0.18, 0.65, 0.35))),
+        (&red, Some((0.80, 0.12, 0.16))),
+    ];
+    for (of, colour) in colours {
+        match colour {
+            Some((r, g, b)) => cr.set_source_rgb(r, g, b),
+            None => ink(area, 0.85, cr),
+        }
+        let mut column = -1.0;
+        for mark in lane.marks.iter().filter(|m| of(m.kind)) {
+            let left = x(mark.at);
+            let here = (left / 2.0).floor();
+            if std::mem::replace(&mut column, here) == here {
+                continue;
             }
             cr.move_to(left - 3.5, height);
             cr.line_to(left, body + 1.0);

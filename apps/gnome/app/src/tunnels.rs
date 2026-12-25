@@ -12,7 +12,7 @@ use chrono::Local;
 use gtk::{gio, glib, pango};
 use serde_json::json;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 use switchyard_proto::method;
@@ -20,6 +20,9 @@ use switchyard_proto::tunnels::{Tunnel, TunnelOpen, TunnelState};
 
 /// The looks, a quarter of a second apart, for a tunnel asked for with "Open here".
 const WAITS: u32 = 160;
+
+/// A host, a target there and its port.
+type Target = (String, Option<String>, u16);
 
 struct TunnelRow {
     root: gtk::Box,
@@ -44,6 +47,8 @@ pub struct TunnelsCard {
     empty: gtk::Label,
     notes: gtk::Label,
     rows: RefCell<HashMap<String, Rc<TunnelRow>>>,
+    /// The targets "Open here" is still opening.
+    waiting: RefCell<HashSet<Target>>,
     /// What would have gone to the browser.
     #[cfg(test)]
     pub(crate) browsed: RefCell<Vec<String>>,
@@ -105,6 +110,7 @@ impl TunnelsCard {
             empty,
             notes,
             rows: RefCell::default(),
+            waiting: RefCell::default(),
             #[cfg(test)]
             browsed: RefCell::default(),
             me: me.clone(),
@@ -301,6 +307,10 @@ impl TunnelsCard {
     /// "Open here": a tunnel to that port, and the browser once it is open. A tunnel that is open
     /// already gives no new row, so the row is found by its host and target.
     pub fn open_here(&self, host: String, target: Option<String>, port: u16) {
+        let of = (host.clone(), target.clone(), port);
+        if !self.waiting.borrow_mut().insert(of.clone()) {
+            return;
+        }
         let open = TunnelOpen {
             host: host.clone(),
             target_host: target.clone(),
@@ -320,18 +330,27 @@ impl TunnelsCard {
                         card.browse_when_open(host, target, port, WAITS);
                     }
                 }
-                Err(e) => ctx.toast(&e.user_message()),
+                Err(e) => {
+                    if let Some(card) = me.upgrade() {
+                        card.waiting.borrow_mut().remove(&of);
+                    }
+                    ctx.toast(&e.user_message());
+                }
             },
         );
     }
 
     fn browse_when_open(&self, host: String, target: Option<String>, port: u16, left: u32) {
+        let of = (host.clone(), target.clone(), port);
+        let done = || {
+            self.waiting.borrow_mut().remove(&of);
+        };
         let state = self.ctx.controller.snapshot();
         let Some(read) = state.tunnels.as_deref() else {
-            return;
+            return done();
         };
         let Some(tunnel) = tunnels::find(read, &host, target.as_deref(), port) else {
-            return;
+            return done();
         };
         let open = tunnel.state == TunnelState::Open;
         if let Some(url) = tunnels::web_url(tunnel) {
@@ -341,19 +360,19 @@ impl TunnelsCard {
             {
                 crate::util::open_uri(&url);
             }
-            return;
+            return done();
         }
         // A port without a page: the address is what there is to say.
         if let Some(said) = tunnels::telling(tunnel).filter(|_| open) {
             self.ctx.toast(&said);
-            return;
+            return done();
         }
         if matches!(tunnel.state, TunnelState::Lost | TunnelState::Closed) || left == 0 {
             let now = Local::now().fixed_offset();
             let said = read.state_words(tunnel, now);
             self.ctx
                 .toast(&format!("{}: {said}", tunnels::name(tunnel)));
-            return;
+            return done();
         }
         let me = self.me.clone();
         glib::timeout_add_local_once(Duration::from_millis(250), move || {
@@ -403,7 +422,20 @@ impl TunnelsCard {
         let title = line(&["caption-heading"]);
         title.set_text("Through which host");
         content.append(&title);
-        let names: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let said: Vec<String> = hosts
+            .iter()
+            .map(|name| {
+                let there = state.hosts.iter().any(|h| {
+                    h.name == *name && h.status == switchyard_proto::HostStatus::Connected
+                });
+                let name = app_core::plan::plain(name, 80);
+                match there {
+                    true => name,
+                    false => format!("{name} (not connected)"),
+                }
+            })
+            .collect();
+        let names: Vec<&str> = said.iter().map(String::as_str).collect();
         let host = gtk::DropDown::from_strings(&names);
         host.set_widget_name("sy-tunnel-host");
         host.set_visible(!hosts.is_empty());
@@ -445,7 +477,7 @@ impl TunnelsCard {
         dialog.set_default_widget(Some(&open));
         dialog.set_content_height(560);
         let (me, closing) = (self.me.clone(), dialog.clone());
-        open.connect_clicked(move |_| {
+        open.connect_clicked(move |button| {
             let Some(card) = me.upgrade() else { return };
             let typed = other.text().trim().to_string();
             let chosen = match typed.is_empty() {
@@ -463,11 +495,28 @@ impl TunnelsCard {
                 &called.text(),
             ) {
                 Ok(open) => {
-                    card.run(
-                        method::TUNNELS_OPEN,
-                        serde_json::to_value(open).unwrap_or_default(),
+                    // The dialog stays with what was typed until Core has answered.
+                    problem.set_visible(false);
+                    button.set_sensitive(false);
+                    let params = serde_json::to_value(open).unwrap_or_default();
+                    let controller = card.ctx.controller.clone();
+                    let (button, problem, closing) =
+                        (button.clone(), problem.clone(), closing.clone());
+                    crate::ctx::on_main(
+                        move |done| controller.tunnels_call(method::TUNNELS_OPEN, params, done),
+                        move |answer| {
+                            button.set_sensitive(true);
+                            match answer {
+                                Ok(()) => {
+                                    closing.close();
+                                }
+                                Err(e) => {
+                                    problem.set_text(&e.user_message());
+                                    problem.set_visible(true);
+                                }
+                            }
+                        },
                     );
-                    closing.close();
                 }
                 Err(why) => {
                     problem.set_text(&why);

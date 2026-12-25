@@ -44,6 +44,15 @@ pub(crate) fn the_timeline_the_log_reader_and_the_tunnels() {
     a_small_log_shows_its_lines_and_two_stay_open();
     a_timeline_of_many_lanes_is_drawn_quickly();
     the_log_reader();
+    a_replaced_log_is_neither_given_nor_copied();
+    chosen_matches_are_given_as_matches();
+    a_refused_pattern_leaves_no_old_matches();
+    names_are_written_out_an_empty_file_says_so_and_a_cut_copy_too();
+    a_log_that_core_forgot_comes_back_as_it_was();
+    a_new_tunnel_stays_until_core_answered();
+    open_here_pressed_twice_opens_one_page();
+    the_timeline_fits_and_asks_as_it_should();
+    the_largest_timeline_never_holds_the_window();
     the_timeline();
     the_tunnels();
 }
@@ -160,6 +169,344 @@ fn the_log_reader() {
 
     click(&root, "sy-log-close");
     pump_until("the log closed", || shows(&root, "No log is open"));
+    window.close();
+}
+
+fn a_replaced_log_is_neither_given_nor_copied() {
+    let page = Page::new(900, working);
+    let terminal = running_terminal(&page);
+    let (view, window) = reader(&page);
+    let root: gtk::Widget = view.root.clone().upcast();
+    view.open_path("/var/log/api.log", None);
+    pump_until("the first lines", || shows(&root, "start"));
+    let replace = || page._core.data().tools.as_mut().unwrap().generation += 1;
+    let sent = |method: &str| page._core.last_params(method).unwrap()["generation"].clone();
+    assert_eq!(sent("logs.lines"), 1);
+    let id = page.id.clone();
+
+    // More than is on screen, so Core is asked for it.
+    view.select(1, 400);
+    replace();
+    view.give_to(&id);
+    pump_until("why nothing was given", || {
+        page.said()
+            .iter()
+            .any(|s| s == "The file was replaced. Nothing was given.")
+    });
+    assert_eq!(sent("logs.give"), 1);
+    assert!(!terminal
+        .text_format(vte::Format::Text)
+        .is_some_and(|t| t.contains("lines.log")));
+    pump_until("read anew", || {
+        view.selection().is_none() && sent("logs.lines") == 2 && view.held() > 0
+    });
+
+    view.select(1, 400);
+    replace();
+    click(&root, "sy-log-copy");
+    pump_until("why nothing was copied", || {
+        page.said()
+            .iter()
+            .any(|s| s == "The file was replaced. Nothing was copied.")
+    });
+    assert_eq!(sent("logs.lines"), 2);
+    pump_until("read anew again", || {
+        sent("logs.lines") == 3 && view.held() > 0
+    });
+    window.close();
+}
+
+fn toggle(root: &gtk::Widget, name: &str) -> gtk::ToggleButton {
+    named(root, name).downcast().unwrap()
+}
+
+/// A log on screen with its first lines.
+fn opened(edit: impl FnOnce(&mut FakeData)) -> (Page, Rc<LogReader>, gtk::Window) {
+    let page = Page::new(900, |data| {
+        working(data);
+        edit(data);
+    });
+    let (view, window) = reader(&page);
+    view.open_path("/var/log/api.log", None);
+    let root: gtk::Widget = view.root.clone().upcast();
+    pump_until("the first lines", || shows(&root, "start"));
+    (page, view, window)
+}
+
+fn chosen_matches_are_given_as_matches() {
+    let (page, view, window) = opened(|_| {});
+    let _terminal = running_terminal(&page);
+    let root: gtk::Widget = view.root.clone().upcast();
+    let given = || page._core.data().tools.as_ref().unwrap().given.clone();
+    toggle(&root, "sy-log-level:error").set_active(true);
+    pump_until("the matches", || shows(&root, "request 300 failed"));
+    view.select(2, 3);
+    view.give_to(&page.id);
+    pump_until("the matches given", || !given().is_empty());
+    assert_eq!(given(), [[200, 300]]);
+    click(&root, "sy-log-clear");
+    pump_until("every line", || !shows(&root, "matches"));
+    view.select(2, 3);
+    view.give_to(&page.id);
+    pump_until("the lines given", || given().len() == 2);
+    assert_eq!(given()[1], [2, 3]);
+    window.close();
+}
+
+fn a_refused_pattern_leaves_no_old_matches() {
+    let (_page, view, window) = opened(|_| {});
+    let root: gtk::Widget = view.root.clone().upcast();
+    let words: gtk::SearchEntry = named(&root, "sy-log-words").downcast().unwrap();
+    words.set_text("request");
+    words.emit_activate();
+    pump_until("the matches", || shows(&root, "matches"));
+    named(&root, "sy-log-pattern")
+        .downcast::<gtk::CheckButton>()
+        .unwrap()
+        .set_active(true);
+    words.set_text("*x");
+    words.emit_activate();
+    pump_until("the field marked", || words.has_css_class("sy-bad"));
+    pump_until("the old matches gone", || !shows(&root, "matches"));
+    words.set_text("x");
+    words.emit_activate();
+    pump_until("the mark gone", || !words.has_css_class("sy-bad"));
+    window.close();
+}
+
+fn names_are_written_out_an_empty_file_says_so_and_a_cut_copy_too() {
+    let (page, view, window) = opened(|_| {});
+    let root: gtk::Widget = view.root.clone().upcast();
+    // Line 3 is longer than what is shown of it.
+    view.select(3, 3);
+    click(&root, "sy-log-copy");
+    pump_until("that it was cut", || {
+        page.said()
+            .iter()
+            .any(|s| s.starts_with("Copied the first part"))
+    });
+    view.open_path("/var/log/\u{202e}gol.log", None);
+    pump_until("the name written out", || shows(&root, "\\u{202e}gol.log"));
+    assert!(!shows(&root, "\u{202e}"));
+    page._core.data().tools.as_mut().unwrap().lines = 0;
+    view.open_path("/var/log/zero", None);
+    pump_until("that it is empty", || {
+        shows(&root, "/var/log/zero \u{b7} empty")
+    });
+    window.close();
+}
+
+fn a_log_that_core_forgot_comes_back_as_it_was() {
+    let (page, view, window) = opened(|_| {});
+    let root: gtk::Widget = view.root.clone().upcast();
+    toggle(&root, "sy-log-level:error").set_active(true);
+    pump_until("the matches", || shows(&root, "100\u{2009}000 matches"));
+    view.scroll_to(500);
+    view.select(502, 503);
+    {
+        let mut data = page._core.data();
+        let tools = data.tools.as_mut().unwrap();
+        tools.logs.clear();
+        tools.filters.clear();
+    }
+    let opens = || {
+        let called = page._core.methods_called();
+        called.iter().filter(|m| *m == "logs.open").count()
+    };
+    pump_until("opened again", || opens() == 2);
+    pump_until("as it was", || {
+        shows(&root, "100\u{2009}000 matches")
+            && view.top() == 500
+            && view.selection() == Some((502, 503))
+    });
+    assert!(toggle(&root, "sy-log-level:error").is_active());
+    let asked = page._core.last_params("logs.filter").unwrap();
+    assert_eq!(asked["levels"], serde_json::json!(["error"]));
+    window.close();
+}
+
+fn a_new_tunnel_stays_until_core_answered() {
+    let page = Page::new(900, |data| {
+        working(data);
+        let mut other = data.hosts[0].clone();
+        other.name = "gpu-box".into();
+        other.status = switchyard_proto::HostStatus::Disconnected;
+        data.hosts.push(other);
+    });
+    let card = TunnelsCard::new(page.ctx.clone(), page.answering.clone());
+    let window = window(&card.root, 500);
+    let root: gtk::Widget = card.root.clone().upcast();
+    pump_until("the hosts", || {
+        page.controller.snapshot().hosts.len() > 1 && page.controller.snapshot().tunnels.is_some()
+    });
+    card.refresh(&page.controller.snapshot());
+    click(&root, "sy-tunnel-new");
+    pump_until_idle();
+    let find = |name: &str| {
+        gtk::Window::list_toplevels()
+            .iter()
+            .flat_map(|top| all(top, &|w| w.widget_name() == name && w.is_mapped()))
+            .next()
+    };
+    let field = |name: &str| find(name).unwrap().downcast::<gtk::Entry>().unwrap();
+    let host: gtk::DropDown = find("sy-tunnel-host").unwrap().downcast().unwrap();
+    let names = host.model().and_downcast::<gtk::StringList>().unwrap();
+    let said: Vec<String> = (0..names.n_items())
+        .filter_map(|i| names.string(i).map(Into::into))
+        .collect();
+    assert!(
+        said.iter().any(|n| n == "gpu-box (not connected)"),
+        "{said:?}"
+    );
+    let open: gtk::Button = find("sy-tunnel-open-it").unwrap().downcast().unwrap();
+    let problem: gtk::Label = gtk::Window::list_toplevels()
+        .iter()
+        .flat_map(|top| all(top, &|w| w.widget_name() == "sy-tunnel-problem"))
+        .next()
+        .unwrap()
+        .downcast()
+        .unwrap();
+    field("sy-tunnel-port").set_text("5432");
+    field("sy-tunnel-other").set_text("-bad");
+    open.emit_clicked();
+    assert!(problem.text().contains("SSH host"));
+    field("sy-tunnel-other").set_text("nowhere");
+    open.emit_clicked();
+    assert!(!open.is_sensitive(), "off while Core is asked");
+    pump_until("why it did not open", || {
+        problem.is_visible() && problem.text().contains("no such host")
+    });
+    assert!(open.is_sensitive());
+    field("sy-tunnel-other").set_text("build-box");
+    open.emit_clicked();
+    pump_until("the dialog closed", || find("sy-tunnel-open-it").is_none());
+    window.close();
+}
+
+fn open_here_pressed_twice_opens_one_page() {
+    let page = Page::new(900, |data| {
+        working(data);
+        data.tools.as_mut().unwrap().tunnels["open"][1]["state"] = "open".into();
+    });
+    let card = TunnelsCard::new(page.ctx.clone(), page.answering.clone());
+    let window = window(&card.root, 500);
+    pump_until("the tunnels", || {
+        page.controller.snapshot().tunnels.is_some()
+    });
+    card.open_here("build-box".into(), None, 3000);
+    card.open_here("build-box".into(), None, 3000);
+    pump_until("the page", || !card.browsed.borrow().is_empty());
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        pump_until_idle();
+    }
+    assert_eq!(card.browsed.borrow().len(), 1);
+    // Later it opens again.
+    card.open_here("build-box".into(), None, 3000);
+    pump_until("the page again", || card.browsed.borrow().len() == 2);
+    window.close();
+}
+
+fn the_timeline_fits_and_asks_as_it_should() {
+    let page = Page::new(900, sample_tools);
+    let view = TimelineView::new(page.ctx.clone());
+    let window = window(&view.root, 360);
+    let root: gtk::Widget = view.root.clone().upcast();
+    pump_until("connected", || page.controller.snapshot().is_connected());
+    let gets = || {
+        let called = page._core.methods_called();
+        called.iter().filter(|m| *m == "timeline.get").count()
+    };
+    view.set_shown(true);
+    pump_until("the sentence", || shows(&root, "Agents waited for you"));
+    let inner = all(&root, &|w| w.widget_name() == "sy-timeline-page")[0].clone();
+    let min = inner.measure(gtk::Orientation::Horizontal, -1).0;
+    assert!(min <= 360, "{min} px at the least");
+    let params = page._core.last_params("timeline.get").unwrap();
+    let seconds = params["resolution_seconds"].as_u64().unwrap();
+    assert!(seconds > 300, "one pixel of a narrow ruler: {seconds} s");
+    for word in ["Ended", "Several things", "Not recorded"] {
+        assert!(shows(&root, word), "{word} in the legend");
+    }
+
+    let mut away = page.controller.snapshot();
+    let back = away.clone();
+    away.connection = app_core::state::Connection::Connecting;
+    view.refresh(&away);
+    let before = gets();
+    view.load();
+    pump_until_idle();
+    assert_eq!(gets(), before, "nothing is asked while Core is away");
+    view.refresh(&back);
+    pump_until("asked as soon as it is back", || gets() > before);
+
+    let mut without = back.clone();
+    without.capabilities.clear();
+    view.refresh(&without);
+    let before = gets();
+    view.load();
+    pump_until_idle();
+    assert_eq!(gets(), before, "nor of a Core without it");
+    window.close();
+}
+
+/// The longest the main loop was held in one go, over the next second and a half.
+fn longest_hold(mut start: impl FnMut()) -> u128 {
+    let context = gtk::glib::MainContext::default();
+    let began = std::time::Instant::now();
+    start();
+    let mut longest = began.elapsed().as_millis();
+    let mut quiet = std::time::Instant::now();
+    while quiet.elapsed().as_millis() < 500 {
+        let one = std::time::Instant::now();
+        if context.iteration(false) {
+            let took = one.elapsed().as_millis();
+            longest = longest.max(took);
+            if took > 1 {
+                quiet = std::time::Instant::now();
+            }
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(began.elapsed().as_secs() < 90, "it never ends");
+    }
+    longest
+}
+
+/// The most the contract allows: 200 lanes of 2000 pieces, 500 marks in each.
+fn the_largest_timeline_never_holds_the_window() {
+    let page = Page::new(900, sample_tools);
+    let view = TimelineView::new(page.ctx.clone());
+    let window = window(&view.root, 1000);
+    let root: gtk::Widget = view.root.clone().upcast();
+    let full = |shift| {
+        let mut data = timeline_of(200, 2000, shift);
+        for lane in &mut data.lanes {
+            let from = data.from;
+            lane.marks = (0..500)
+                .map(|i| switchyard_proto::timeline::LaneMark {
+                    at: from + chrono::Duration::seconds(i * 170),
+                    end: None,
+                    kind: switchyard_proto::timeline::LaneMarkKind::Step,
+                    text: None,
+                    count: None,
+                })
+                .collect();
+        }
+        data
+    };
+    for (what, shift) in [("first", 0), ("a refresh", 30)] {
+        let mut data = Some(full(shift));
+        let longest = longest_hold(|| view.put(data.take().unwrap()));
+        eprintln!("the largest timeline, {what}: held {longest} ms at the most");
+        assert!(longest <= 300, "{longest} ms at {what}");
+        let lanes = all(&root, &|w| w.widget_name().starts_with("sy-timeline-lane:"));
+        assert_eq!(lanes.len(), 200);
+    }
+    // Another width draws every lane again at once.
+    let longest = longest_hold(|| window.set_default_size(820, 700));
+    eprintln!("the largest timeline, resized: held {longest} ms at the most");
+    assert!(longest <= 300, "{longest} ms at a resize");
     window.close();
 }
 

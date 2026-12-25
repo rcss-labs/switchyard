@@ -416,6 +416,7 @@ impl MainWindow {
                 }
                 // The app goes with this window, and the screen is left with it.
                 win.plan.set_shown(false);
+                win.ctx.controller.close_logs_now();
                 win.notifications.withdraw_questions();
             }
             gtk::glib::Propagation::Proceed
@@ -1173,6 +1174,7 @@ impl MainWindow {
         self.timeline
             .set_shown(selection == Selection::Timeline && there);
         self.logs.set_shown(selection == Selection::Logs && there);
+        self.timeline.refresh(&state);
         // Core resumes the agent the owner is looking at first.
         self.ctx.controller.set_on_screen(match &selection {
             Selection::Agent(id) => Some(id.clone()),
@@ -1363,6 +1365,7 @@ impl MainWindow {
             win.notifications.withdraw_questions();
             // The screen is left with the app.
             win.plan.set_shown(false);
+            win.ctx.controller.close_logs_now();
             win.app.quit()
         });
     }

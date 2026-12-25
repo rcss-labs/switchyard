@@ -7,15 +7,17 @@ use crate::ctx::Ctx;
 use crate::in_line;
 use crate::util::*;
 use adw::prelude::*;
-use app_core::logs::{self, Reader};
+use app_core::error::{RpcError, RpcResult};
+use app_core::logs::{self, Place, Reader};
 use app_core::questions::terminal_steps;
 use chrono::{DateTime, Utc};
 use gtk::{cairo, gdk, gio, glib, pango};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use switchyard_proto::logs::{LogFilterState, LogLevel, LogState, LogsFilter};
-use switchyard_proto::{method, Step};
+use switchyard_proto::{error_code, method, Step};
 
 /// The milliseconds between two looks at a log on screen.
 const POLL: u64 = 2000;
@@ -28,6 +30,23 @@ const LEVELS: [(LogLevel, &str); 4] = [
     (LogLevel::Info, "Info"),
     (LogLevel::Debug, "Debug"),
 ];
+
+/// A log that Core forgot, with what brings it back as it was.
+struct Forgotten {
+    place: Place,
+    search: Option<LogsFilter>,
+    shown: bool,
+}
+
+/// Core refused line numbers of a file that it has read anew since.
+fn replaced<T>(answer: &RpcResult<T>) -> bool {
+    matches!(answer, Err(RpcError::Rpc { code, .. }) if *code == error_code::LOG_REPLACED)
+}
+
+/// A path or a name from outside, with what would turn it around written out.
+fn written(text: &str) -> String {
+    app_core::plan::plain(text, 400)
+}
 
 struct Row {
     root: gtk::Box,
@@ -63,6 +82,8 @@ pub struct LogReader {
     give: gtk::Button,
     copy: gtk::Button,
     empty: adw::StatusPage,
+    /// The search of each open log, as it was asked for.
+    searches: RefCell<HashMap<String, LogsFilter>>,
     body: gtk::Box,
     stack: gtk::Stack,
     /// The logs in the order they were opened here, with what each has on screen.
@@ -274,6 +295,7 @@ impl LogReader {
             body,
             stack,
             open: RefCell::default(),
+            searches: RefCell::default(),
             current: RefCell::default(),
             row_height: Cell::new(0),
             syncing: Cell::new(false),
@@ -512,7 +534,8 @@ impl LogReader {
     }
 
     fn look(&self) {
-        if let Some(id) = self.current.borrow().clone() {
+        let connected = self.ctx.controller.snapshot().is_connected();
+        if let Some(id) = self.current.borrow().clone().filter(|_| connected) {
             self.ctx.controller.refresh_log(&id);
         }
         // An answer that did not come, or a height not yet known then, is made up for here.
@@ -591,6 +614,10 @@ impl LogReader {
     }
 
     pub fn open_path(&self, path: &str, host: Option<String>) {
+        self.open_with(path, host, None);
+    }
+
+    fn open_with(&self, path: &str, host: Option<String>, back: Option<Forgotten>) {
         let me = self.me.clone();
         let path = path.to_string();
         let controller = self.ctx.controller.clone();
@@ -599,23 +626,36 @@ impl LogReader {
             move |answer| {
                 let Some(view) = me.upgrade() else { return };
                 match answer {
-                    Ok(id) => view.adopt(&id),
+                    Ok(id) => view.adopt(&id, back),
                     Err(e) => view.ctx.toast(&e.user_message()),
                 }
             },
         );
     }
 
-    fn adopt(&self, id: &str) {
+    fn adopt(&self, id: &str, back: Option<Forgotten>) {
         let state = self.ctx.controller.snapshot();
         let Some(file) = state.logs.get(id) else {
             return;
         };
-        let reader = Reader::new((**file).clone());
+        let reader = Rc::new(RefCell::new(Reader::new((**file).clone())));
         self.open
             .borrow_mut()
-            .push((id.to_string(), Rc::new(RefCell::new(reader))));
-        self.show(id);
+            .push((id.to_string(), reader.clone()));
+        let Some(back) = back else {
+            self.show(id);
+            return;
+        };
+        reader
+            .borrow_mut()
+            .restore(back.place, back.search.is_some());
+        if back.shown || self.current.borrow().is_none() {
+            self.show(id);
+        }
+        if let Some(mut search) = back.search {
+            search.id = id.to_string();
+            self.send_search(search);
+        }
     }
 
     /// Makes a log the one that is shown.
@@ -661,7 +701,9 @@ impl LogReader {
             toggle.set_active(false);
         }
         self.syncing.set(false);
+        self.words.remove_css_class("sy-bad");
         if let Some(id) = self.current.borrow().clone() {
+            self.searches.borrow_mut().remove(&id);
             self.ctx.controller.clear_filter(&id);
         }
     }
@@ -671,6 +713,7 @@ impl LogReader {
             return;
         };
         self.open.borrow_mut().retain(|(other, _)| *other != id);
+        self.searches.borrow_mut().remove(&id);
         self.ctx.controller.close_log(&id);
         let next = self.open.borrow().last().map(|(id, _)| id.clone());
         match next {
@@ -686,14 +729,24 @@ impl LogReader {
             .borrow()
             .iter()
             .find(|(id, _)| state.logs_gone.contains(id))
-            .map(|(id, reader)| (id.clone(), reader.borrow().file().clone()));
-        if let Some((id, file)) = gone {
+            .map(|(id, reader)| {
+                let reader = reader.borrow();
+                (id.clone(), reader.file().clone(), reader.place())
+            });
+        if let Some((id, file, place)) = gone {
             self.open.borrow_mut().retain(|(other, _)| *other != id);
-            if self.current.borrow().as_ref() == Some(&id) {
+            let shown = self.current.borrow().as_ref() == Some(&id);
+            if shown {
                 self.current.replace(None);
             }
+            let search = self.searches.borrow_mut().remove(&id);
             self.ctx.controller.close_log(&id);
-            self.open_path(&file.path, file.host.clone());
+            let back = Forgotten {
+                place,
+                search,
+                shown,
+            };
+            self.open_with(&file.path, file.host.clone(), Some(back));
         }
         for (id, reader) in self.open.borrow().iter() {
             let Some(file) = state.logs.get(id) else {
@@ -720,8 +773,8 @@ impl LogReader {
                 let file = reader.file();
                 let name = file.path.rsplit('/').next().unwrap_or(&file.path);
                 match &file.host {
-                    Some(host) => format!("{name} on {host}"),
-                    None => name.to_string(),
+                    Some(host) => format!("{} on {}", written(name), written(host)),
+                    None => written(name),
                 }
             })
             .collect();
@@ -753,11 +806,15 @@ impl LogReader {
             return;
         };
         self.stack.set_visible_child(&self.body);
+        self.syncing.set(true);
+        self.follow.set_active(reader.borrow().following());
+        self.syncing.set(false);
         {
             let reader = reader.borrow();
             let file = reader.file();
-            let mut said = vec![file.path.clone()];
+            let mut said = vec![written(&file.path)];
             match file.state {
+                LogState::Ready if file.bytes == 0 => said.push("empty".into()),
                 LogState::Failed => said.push("It could not be read.".into()),
                 _ => {
                     said.push(logs::progress(file).unwrap_or_else(|| logs::size(file.bytes)));
@@ -769,7 +826,7 @@ impl LogReader {
             }
             said.extend(file.notes.iter().map(|n| app_core::plan::plain(n, 300)));
             self.state_line.set_text(&said.join(" \u{b7} "));
-            self.state_line.set_tooltip_text(Some(&file.path));
+            self.state_line.set_tooltip_text(Some(&written(&file.path)));
             self.histogram.set_visible(file.buckets.is_some());
             let matches = reader.filter().map(|filter| match filter.state {
                 LogFilterState::Searching => format!(
@@ -946,7 +1003,7 @@ impl LogReader {
 
     /// Asks for the lines that are missing on screen.
     fn ask(&self, reader: &Rc<RefCell<Reader>>) {
-        if !self.shown.get() {
+        if !self.shown.get() || !self.ctx.controller.snapshot().is_connected() {
             return;
         }
         let Some(id) = self.current.borrow().clone() else {
@@ -957,8 +1014,14 @@ impl LogReader {
             return;
         };
         let mut params = json!({"id": id, "from_line": from, "count": count});
-        if let Some(filter) = reader.borrow().filter() {
-            params["filter_id"] = json!(filter.filter_id);
+        {
+            let reader = reader.borrow();
+            if let Some(filter) = reader.filter() {
+                params["filter_id"] = json!(filter.filter_id);
+            }
+            if let Some(of_file) = reader.file_generation() {
+                params["generation"] = json!(of_file);
+            }
         }
         let (me, reader) = (self.me.clone(), Rc::downgrade(reader));
         self.ctx
@@ -966,16 +1029,26 @@ impl LogReader {
                 let (Some(view), Some(reader)) = (me.upgrade(), reader.upgrade()) else {
                     return;
                 };
+                let gone = replaced(&answer);
                 match answer.map(logs::read_lines) {
                     Ok(Ok(lines)) => {
+                        let before = reader.borrow().file_generation();
                         let taken = reader.borrow_mut().take(generation, lines);
+                        if reader.borrow().file_generation() != before {
+                            view.ctx.controller.refresh_log(&id);
+                        }
                         let now = view.reader();
                         if taken && now.is_some_and(|n| Rc::ptr_eq(&n, &reader)) {
                             view.draw_lines();
                         }
                     }
                     // Asked again at the next look.
-                    _ => reader.borrow_mut().failed(generation),
+                    _ => {
+                        reader.borrow_mut().failed(generation);
+                        if gone {
+                            view.ctx.controller.refresh_log(&id);
+                        }
+                    }
                 }
             });
     }
@@ -1072,7 +1145,9 @@ impl LogReader {
             .filter(|(toggle, _)| toggle.is_active())
             .map(|(_, (level, _))| level)
             .collect();
+        self.words.remove_css_class("sy-bad");
         if words.is_empty() && levels.is_empty() && from.is_none() && to.is_none() {
+            self.searches.borrow_mut().remove(&id);
             self.ctx.controller.clear_filter(&id);
             return;
         }
@@ -1086,14 +1161,29 @@ impl LogReader {
             from,
             to,
         };
+        self.send_search(filter);
+    }
+
+    fn send_search(&self, filter: LogsFilter) {
+        let id = filter.id.clone();
+        self.searches
+            .borrow_mut()
+            .insert(id.clone(), filter.clone());
         let me = self.me.clone();
         let controller = self.ctx.controller.clone();
         crate::ctx::on_main(
             move |done| controller.filter_log(filter, done),
             move |answer| {
-                if let (Err(e), Some(view)) = (answer, me.upgrade()) {
-                    view.ctx.toast(&e.user_message());
+                let (Err(e), Some(view)) = (answer, me.upgrade()) else {
+                    return;
+                };
+                // A search that cannot be run leaves nothing of the one before it.
+                if matches!(e, RpcError::Rpc { code, .. } if code == error_code::INVALID_PARAMS) {
+                    view.words.add_css_class("sy-bad");
+                    view.searches.borrow_mut().remove(&id);
+                    view.ctx.controller.clear_filter(&id);
                 }
+                view.ctx.toast(&e.user_message());
             },
         );
     }
@@ -1175,26 +1265,39 @@ impl LogReader {
         let Some((a, b)) = reader.borrow().selection() else {
             return;
         };
-        let held: Vec<String> = {
+        let (held, cut_short): (Vec<String>, bool) = {
             let reader = reader.borrow();
-            (a..=b.min(a + 500))
-                .map_while(|i| reader.line(i).map(|l| l.text.clone()))
-                .collect()
+            let lines: Vec<_> = (a..=b.min(a + 500)).map_while(|i| reader.line(i)).collect();
+            (
+                lines.iter().map(|l| l.text.clone()).collect(),
+                lines.iter().any(|l| l.cut.is_some()),
+            )
         };
         if held.len() as u64 == b - a + 1 {
-            self.put_on_clipboard(&held.join("\n"), false);
+            self.put_on_clipboard(&held.join("\n"), cut_short);
             return;
         }
         let count = (b - a + 1).min(500);
         let mut params = json!({"id": id, "from_line": a, "count": count});
-        if let Some(filter) = reader.borrow().filter() {
-            params["filter_id"] = json!(filter.filter_id);
+        {
+            let reader = reader.borrow();
+            if let Some(filter) = reader.filter() {
+                params["filter_id"] = json!(filter.filter_id);
+            }
+            if let Some(of_file) = reader.file_generation() {
+                params["generation"] = json!(of_file);
+            }
         }
         let me = self.me.clone();
         let asked = (reader.borrow().generation(), Rc::downgrade(&reader));
         self.ctx
             .call::<Value>(method::LOGS_LINES, params, move |answer| {
                 let Some(view) = me.upgrade() else { return };
+                if replaced(&answer) {
+                    view.ctx.toast("The file was replaced. Nothing was copied.");
+                    view.ctx.controller.refresh_log(&id);
+                    return;
+                }
                 // The file or the search changed: these are not the lines that were chosen.
                 let same = asked
                     .1
@@ -1207,7 +1310,10 @@ impl LogReader {
                 match answer.map(logs::read_lines) {
                     Ok(Ok(lines)) => {
                         let text: Vec<&str> = lines.lines.iter().map(|l| l.text.as_str()).collect();
-                        view.put_on_clipboard(&text.join("\n"), count < b - a + 1);
+                        // Core may answer with less than was asked for, by its size.
+                        let cut = (lines.lines.len() as u64) < b - a + 1
+                            || lines.lines.iter().any(|l| l.cut.is_some());
+                        view.put_on_clipboard(&text.join("\n"), cut);
                     }
                     Ok(Err(why)) => view.ctx.toast(&why),
                     Err(e) => view.ctx.toast(&e.user_message()),
@@ -1282,22 +1388,27 @@ impl LogReader {
         let mut params = json!({"id": id, "session_id": agent});
         {
             let reader = reader.borrow();
-            match reader.selection() {
-                Some((a, b)) => {
-                    params["from_line"] = json!(a);
-                    params["to_line"] = json!(b);
-                }
-                None => {
-                    if let Some(filter) = reader.filter() {
-                        params["filter_id"] = json!(filter.filter_id);
-                    }
-                }
+            // Under a search the numbers count matches.
+            if let Some((a, b)) = reader.selection() {
+                params["from_line"] = json!(a);
+                params["to_line"] = json!(b);
+            }
+            if let Some(filter) = reader.filter() {
+                params["filter_id"] = json!(filter.filter_id);
+            }
+            if let Some(of_file) = reader.file_generation() {
+                params["generation"] = json!(of_file);
             }
         }
         let (me, agent) = (self.me.clone(), agent.to_string());
         self.ctx
             .call::<Value>(method::LOGS_GIVE, params, move |answer| {
                 let Some(view) = me.upgrade() else { return };
+                if replaced(&answer) {
+                    view.ctx.toast("The file was replaced. Nothing was given.");
+                    view.ctx.controller.refresh_log(&id);
+                    return;
+                }
                 match answer {
                     Ok(given) => view.type_given(agent, terminal, &given),
                     Err(e) => view.ctx.toast(&e.user_message()),
@@ -1334,6 +1445,19 @@ impl LogReader {
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
         self.reader().map_or(0, |r| r.borrow().held())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select(&self, from: u64, to: u64) {
+        let Some(reader) = self.reader() else { return };
+        reader.borrow_mut().select(from, false);
+        reader.borrow_mut().select(to, true);
+        self.draw_lines();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selection(&self) -> Option<(u64, u64)> {
+        self.reader().and_then(|r| r.borrow().selection())
     }
 
     #[cfg(test)]
