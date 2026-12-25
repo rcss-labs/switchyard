@@ -596,7 +596,13 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var slackTriggerEmoji = "robot_face"
     /// The server of both Yumdrake logins. Empty: none.
     public var yumdrakeUrl = ""
-    public var enabledSources: [SourceKind] = []
+    /// `enabled_sources` as Core sends it: a source of a newer Core is kept, and sent back on save.
+    private var allSources: [String] = []
+    public var enabledSources: [SourceKind] {
+        get { allSources.compactMap(SourceKind.init(rawValue:)) }
+        set { allSources = newValue.map(\.rawValue) + unknownSources }
+    }
+    var unknownSources: [String] { allSources.filter { SourceKind(rawValue: $0) == nil } }
     public var defaultAgent: AgentKind = .claude
     public var scratchRoot = "~/switchyard/scratch"
     public var graduateRoot = "~/IdeaProjects"
@@ -636,7 +642,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
-        case jiraJql = "jira_jql", slackTriggerEmoji = "slack_trigger_emoji", enabledSources = "enabled_sources"
+        case jiraJql = "jira_jql", slackTriggerEmoji = "slack_trigger_emoji", allSources = "enabled_sources"
         case defaultAgent = "default_agent"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
@@ -656,7 +662,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         jiraEmail = try c.decodeIfPresent(String.self, forKey: .jiraEmail) ?? def.jiraEmail
         jiraJql = try c.decodeIfPresent(String.self, forKey: .jiraJql) ?? def.jiraJql
         slackTriggerEmoji = try c.decodeIfPresent(String.self, forKey: .slackTriggerEmoji) ?? def.slackTriggerEmoji
-        enabledSources = try c.decodeIfPresent([SourceKind].self, forKey: .enabledSources) ?? def.enabledSources
+        allSources = try c.decodeIfPresent([String].self, forKey: .allSources) ?? def.allSources
         yumdrakeUrl = try c.decodeIfPresent(String.self, forKey: .yumdrakeUrl) ?? def.yumdrakeUrl
         defaultAgent = try c.decodeIfPresent(AgentKind.self, forKey: .defaultAgent) ?? def.defaultAgent
         scratchRoot = try c.decodeIfPresent(String.self, forKey: .scratchRoot) ?? def.scratchRoot

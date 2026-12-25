@@ -144,7 +144,10 @@ public final class AppStore {
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
     public private(set) var repos: [RepoConfig] = []
-    public private(set) var settings = CoreSettings()
+    public private(set) var settings = CoreSettings() {
+        // A saved "AWS" filter would leave the list empty once AWS is no source any more.
+        didSet { if inboxSource == .aws && !settings.enabledSources.contains(.aws) { inboxSource = nil } }
+    }
     public private(set) var usageToday = UsageSummary()
     public private(set) var connectors: [ConnectorStatus] = []
     /// nil until asked; false when Core answers method-not-found (an older Core).
@@ -742,17 +745,22 @@ public final class AppStore {
         settings.enabledSources.filter { $0 != .yumdrake || knowsYumdrake }
     }
     private var knowsYumdrake: Bool { connector(ConnectorService.yumdrake.rawValue) != nil }
-    /// What an Inbox with no source on says, and one with nothing in it.
+    /// What an Inbox with no source on says, and one with nothing in it. They name what this Core has.
     public var noSourcesWords: String {
-        knowsYumdrake
-            ? "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
-            : "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here."
+        if !knowsYumdrake && !aws.supported { return "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here." }
+        let names = ["Jira", "GitHub", "Slack"] + (knowsYumdrake ? ["Yumdrake"] : []) + (aws.supported ? ["AWS"] : [])
+        let what = ["assigned tickets", "review requests", "marked Slack messages"]
+            + (knowsYumdrake ? ["your failed runs"] : []) + (aws.supported ? ["AWS alarms and unusual costs"] : [])
+        return "Enable \(Self.joined(names, "or")) in Settings to see \(Self.joined(what, "and")) here."
     }
     public var emptyInboxWords: String {
-        let what = knowsYumdrake
-            ? "New tickets, pull requests, marked Slack messages and your failed Yumdrake runs"
-            : "New tickets, pull requests and marked Slack messages"
-        return "\(what) appear here after the next poll (every \(settings.pollIntervalSeconds) seconds)."
+        let what = ["New tickets", "pull requests", "marked Slack messages"]
+            + (knowsYumdrake ? ["your failed Yumdrake runs"] : []) + (aws.supported ? ["AWS alarms and unusual costs"] : [])
+        return "\(Self.joined(what, "and")) appear here after the next poll (every \(settings.pollIntervalSeconds) seconds)."
+    }
+    /// "a, b and c"
+    private static func joined(_ words: [String], _ last: String) -> String {
+        "\(words.dropLast().joined(separator: ", ")) \(last) \(words.last ?? "")"
     }
     private func isListed(_ item: SourceItem) -> Bool {
         (inboxSource == nil || item.source == inboxSource) && (!inboxUnseenOnly || !item.seen) && matchesSearch(item)

@@ -30,7 +30,10 @@ public enum InboxSamples {
     /// A firing alarm, as Core lists one.
     public static func awsAlarm(now: Date) -> SourceItem {
         let detail = ItemDetail(typeLabel: "Alarm", chips: [ItemChip("Alarm", .bad)],
-                                facts: [ItemFact("Account", "production"), ItemFact("Region", "eu-west-1")])
+                                facts: [ItemFact("Account", "production"), ItemFact("Region", "eu-west-1"),
+                                        ItemFact("Description", "More than five in a hundred requests to the orders service answered with a 5xx for three minutes in a row."),
+                                        ItemFact("Rule", "ALARM(\"orders-latency-p99-high-in-the-primary-region\") OR ALARM(\"orders-unhealthy-hosts\")"),
+                                        ItemFact("Since", "2026-12-25 13:58 UTC")])
         return SourceItem(id: "i14", source: .aws, externalId: "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders-5xx-rate",
                           url: "https://eu-west-1.console.aws.amazon.com/cloudwatch/home?region=eu-west-1#alarmsV2:alarm/orders-5xx-rate",
                           title: "orders-5xx-rate", body: "production · eu-west-1\n\nThreshold crossed: 3 datapoints were greater than 5.0",

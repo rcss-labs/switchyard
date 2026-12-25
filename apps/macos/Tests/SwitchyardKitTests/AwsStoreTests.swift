@@ -76,6 +76,60 @@ import FakeCoreKit
         #expect(await waitUntil { sent(server, "aws.profiles") > asked && store.aws.profiles?.profiles.last?.on == true })
     }
 
+    @Test func connectSavesWhatTheCardShowsFirst() async throws {
+        let (server, store) = try await loaded { $0.offerAws() }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.aws.profiles != nil })
+        var draft = try #require(store.settings.aws)
+        draft.turn("production", on: false, among: store.aws.profiles!.profiles)
+        await store.aws.connect(saving: draft)
+        let calls = server.receivedMethods.filter { $0 == "settings.save" || $0 == "connectors.connect" }
+        // Saving asks an older Core first whether it can connect, with an empty call.
+        #expect(Array(calls.suffix(2)) == ["settings.save", "connectors.connect"])
+        #expect(store.settings.aws?.choices == ["production": false])
+        #expect(store.connector("aws")?.state == .connected)
+    }
+
+    @Test func connectDoesNothingWhenTheChoicesCannotBeSaved() async throws {
+        let (server, store) = try await loaded { $0.offerAws() }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.aws.profiles != nil })
+        var draft = try #require(store.settings.aws)
+        draft.costMinUsd = -1
+        await store.aws.connect(saving: draft)
+        // The save is the last call: nothing was asked after it was refused.
+        #expect(server.receivedMethods.last { $0 == "settings.save" || $0 == "connectors.connect" } == "settings.save")
+        #expect(store.connector("aws")?.state == .notSet)
+        #expect(store.aws.failure != nil && !store.aws.connecting)
+    }
+
+    @Test func aReadThatFailsKeepsTheLastListAndSaysSo() async throws {
+        let (server, store) = try await loaded { $0.offerAws(connected: true, expired: ["staging"]) }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.aws.profiles != nil })
+        server.state.failAwsProfiles(true)
+        await store.aws.load()
+        #expect(store.aws.unanswered && store.aws.profiles?.profiles.count == 4 && store.expiredAwsLogins.count == 1)
+        server.state.failAwsProfiles(false)
+        await store.aws.load()
+        #expect(!store.aws.unanswered)
+    }
+
+    @Test func aFilterForAwsFallsBackToAllWhenAwsIsNoSource() async throws {
+        let (server, store) = try await loaded { $0.offerAws(connected: true) }
+        defer { store.stop(); server.stop() }
+        store.inboxSource = .aws
+        await store.disconnectConnector(.aws)
+        #expect(store.inboxSource == nil)
+    }
+
+    @Test func theEmptyInboxNamesAws() async throws {
+        let (server, store) = try await loaded { $0.offerAws() }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.aws.supported })
+        #expect(store.noSourcesWords.contains("AWS") && store.emptyInboxWords.contains("AWS"))
+    }
+
     @Test func aChangeOfTheConnectorsReadsTheProfilesAgain() async throws {
         let (server, store) = try await loaded { $0.offerAws(connected: true) }
         defer { store.stop(); server.stop() }

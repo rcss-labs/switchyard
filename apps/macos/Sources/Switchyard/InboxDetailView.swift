@@ -116,20 +116,31 @@ struct InboxDetail: View {
 
 private struct InboxFacts: View {
     let facts: [ItemFact]
+
+    /// A description or a rule would stand as a narrow, tall column in the grid.
+    private static func isLong(_ fact: ItemFact) -> Bool { fact.text.count > 40 }
+
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 12) {
-            ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(fact.label).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(fact.text).font(.callout.weight(.medium)).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .followingDirection(of: fact.text)
-                }
-                .accessibilityElement(children: .combine)
+        VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 12) {
+                ForEach(Array(facts.filter { !Self.isLong($0) }.enumerated()), id: \.offset) { _, fact in cell(fact) }
+            }
+            ForEach(Array(facts.filter(Self.isLong).enumerated()), id: \.offset) { _, fact in
+                cell(fact).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))
+    }
+
+    private func cell(_ fact: ItemFact) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(fact.label).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(fact.text).font(.callout.weight(.medium)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .followingDirection(of: fact.text)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

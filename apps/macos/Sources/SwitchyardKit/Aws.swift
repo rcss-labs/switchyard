@@ -103,14 +103,29 @@ public struct AwsSettings: Codable, Sendable, Equatable, Hashable {
         put(name, .object(object))
     }
 
-    /// Whether Core will use it once this is saved.
-    public func isOn(_ profile: AwsProfile) -> Bool { choices[profile.name] ?? profile.on }
+    /// The profiles as the card shows them: Core's `on`, except where the owner changed the choice and has not
+    /// saved it. The rules below take this list.
+    public func shown(_ profiles: [AwsProfile], saved: AwsSettings) -> [AwsProfile] {
+        let mine = choices, was = saved.choices
+        let changed = mine.filter { was[$0.key] != $0.value }
+        return profiles.map { profile in
+            var out = profile
+            if let choice = changed[profile.name] {
+                out.on = choice
+            } else if mine[profile.name] == true,
+                      profiles.contains(where: { $0.name != profile.name && $0.accountId == profile.accountId && changed[$0.name] == false }) {
+                // Saved as on already, and now the one of its account that had its place is switched off.
+                out.on = true
+            }
+            return out
+        }
+    }
 
     /// A switch of the card. At most one profile of an account is on, so another one of it goes off.
     public mutating func turn(_ name: String, on: Bool, among profiles: [AwsProfile]) {
         if on, let account = profiles.first(where: { $0.name == name })?.accountId {
             choose(name, true)
-            for other in profiles where other.name != name && other.accountId == account && isOn(other) { choose(other.name, false) }
+            for other in profiles where other.name != name && other.accountId == account && other.on { choose(other.name, false) }
         } else {
             choose(name, on)
         }
@@ -118,20 +133,20 @@ public struct AwsSettings: Codable, Sendable, Equatable, Hashable {
 
     /// The profile of the same account that is on, for a profile that is off.
     public func sameAccount(as profile: AwsProfile, among profiles: [AwsProfile]) -> String? {
-        guard !isOn(profile) else { return nil }
-        return profiles.first { $0.name != profile.name && $0.accountId == profile.accountId && isOn($0) }?.name
+        guard !profile.on else { return nil }
+        return profiles.first { $0.name != profile.name && $0.accountId == profile.accountId && $0.on }?.name
     }
 
     // MARK: Costs
 
     /// Whether a profile is asked about costs, when it is on.
     public func asksCosts(_ name: String, among profiles: [AwsProfile]) -> Bool {
-        guard let profile = profiles.first(where: { $0.name == name }), isOn(profile) else { return false }
+        guard let profile = profiles.first(where: { $0.name == name }), profile.on else { return false }
         return costProfiles.isEmpty || costProfiles.contains(name)
     }
 
     private func listed(among profiles: [AwsProfile]) -> [String] {
-        costProfiles.isEmpty ? profiles.filter(isOn).map(\.name) : costProfiles
+        costProfiles.isEmpty ? profiles.filter(\.on).map(\.name) : costProfiles
     }
 
     /// Not the last of the list: an empty one means all that are on.
@@ -146,7 +161,7 @@ public struct AwsSettings: Codable, Sendable, Equatable, Hashable {
             names.removeAll { $0 == name }
         }
         // Exactly all that are on is said with an empty list, which also takes in a profile added later.
-        costProfiles = Set(names) == Set(profiles.filter(isOn).map(\.name)) ? [] : names
+        costProfiles = Set(names) == Set(profiles.filter(\.on).map(\.name)) ? [] : names
     }
 
     /// This draft, made from `old`, moved onto `new`: field by field, and choice by choice for the profiles.
@@ -165,18 +180,21 @@ public struct AwsSettings: Codable, Sendable, Equatable, Hashable {
 public enum AwsAmount {
     public static let refusal = "Enter an amount in US dollars, 0 or more."
 
-    /// Digits with one decimal mark: a point, or the comma of a locale that writes one.
+    /// Digits with one decimal mark: a point, or the comma of a locale that writes one. A mark before exactly three
+    /// digits could also group thousands (1.000, 1,000): it is refused.
     public static func parse(_ text: String, locale: Locale = .current) -> Double? {
         var typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if locale.decimalSeparator == "," { typed = typed.replacingOccurrences(of: ",", with: ".") }
+        if let mark = typed.lastIndex(where: { $0 == "." || $0 == "," }), typed[typed.index(after: mark)...].count == 3 { return nil }
         guard typed.allSatisfy({ ($0.isASCII && $0.isNumber) || $0 == "." }), typed.contains(where: \.isNumber),
               let amount = Double(typed), amount.isFinite else { return nil }
         return amount
     }
 
-    /// As it is stored: no grouping, no added zeros.
-    public static func text(_ amount: Double) -> String {
-        amount == amount.rounded() && abs(amount) < 1e15 ? String(Int(amount)) : "\(amount)"
+    /// As it is stored, with the locale's decimal mark: no grouping, no added zeros.
+    public static func text(_ amount: Double, locale: Locale = .current) -> String {
+        amount == amount.rounded() && abs(amount) < 1e15 ? String(Int(amount))
+            : "\(amount)".replacingOccurrences(of: ".", with: locale.decimalSeparator ?? ".")
     }
 }
 
@@ -197,6 +215,8 @@ public enum AwsWords {
     public static let monitorTitle = "Set up a cost monitor"
     public static let monitorPage = URL(string: "https://docs.aws.amazon.com/cost-management/latest/userguide/getting-started-ad.html")!
     public static let copyCommand = "Copy command"
+    public static let unanswered = "Core did not answer."
+    public static let tryAgain = "Try again"
 
     public static func sameAccount(_ name: String) -> String { "Same account as \(name)" }
 
@@ -237,6 +257,20 @@ public enum AwsWords {
     public static func regions(_ text: String) -> [String] {
         var seen: Set<String> = []
         return text.split { $0 == "," || $0.isWhitespace }.map(String.init).filter { seen.insert($0).inserted }
+    }
+}
+
+/// Where the card shows each command: once, under the first profile of its login, or at the top when no profile has it.
+public struct AwsCommandPlaces: Equatable, Sendable {
+    public var card: String?
+    public var profiles: [String: String]
+    public init(card: String?, profiles: [String: String]) { self.card = card; self.profiles = profiles }
+    public init(profiles: [AwsProfile], card: String?) {
+        var seen: Set<String> = [], places: [String: String] = [:]
+        for profile in profiles {
+            if let command = profile.command, seen.insert(command).inserted { places[profile.name] = command }
+        }
+        self.init(card: card.flatMap { seen.contains($0) ? nil : $0 }, profiles: places)
     }
 }
 
