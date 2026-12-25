@@ -27,6 +27,9 @@ pub struct Timeline {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details_since: Option<DateTime<Utc>>,
     pub gaps: Vec<TimeSpan>,
+    /// This is the picture that `fit` asked for: an app joins no pieces again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fit: bool,
     /// Long times with nothing to show, for an axis that folds them. Only with `fit`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub breaks: Vec<TimeSpan>,
@@ -121,6 +124,12 @@ pub struct Piece {
     /// The step of the plan in progress, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// Of a wait that several were joined into: how many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<u32>,
+    /// And how long they were without what lies between them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

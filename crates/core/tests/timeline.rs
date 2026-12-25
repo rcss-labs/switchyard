@@ -548,7 +548,10 @@ async fn a_fitted_answer_begins_at_a_round_time_and_folds_long_empty_times() {
     let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 1})).await;
     let from: DateTime<Utc> = got["from"].as_str().unwrap().parse().unwrap();
     let before = after(200) - from;
-    assert!(from.minute() % 15 == 0 && from.second() == 0, "{got}");
+    assert!(
+        from.minute().is_multiple_of(15) && from.second() == 0,
+        "{got}"
+    );
     assert!(
         before >= Duration::zero() && before < Duration::minutes(15),
         "{got}"
@@ -586,10 +589,10 @@ async fn a_fitted_answer_joins_what_would_be_a_few_pixels_but_keeps_the_waits() 
         (108, "waiting_on_me"),
         (114, "failed"),
         (116, "running"),
-        // A wait is kept, and one 8 pixels after it belongs to it.
+        // A wait is kept, and one 3 pixels after it belongs to it.
         (200, "waiting_on_me"),
-        (201, "running"),
-        (209, "waiting_on_me"),
+        (203, "running"),
+        (206, "waiting_on_me"),
         (212, "running"),
         (600, "done"),
     ];
@@ -599,8 +602,8 @@ async fn a_fitted_answer_joins_what_would_be_a_few_pixels_but_keeps_the_waits() 
     let agent = |minute, end| line("one", after(minute), "subagent", end, Some("first"));
     let tag = |minute, name: &str| record_of("one", after(minute), "tag", json!({"text": name}));
     let lines = [
-        asked("one", 200, 201, "question").to_vec(),
-        asked("one", 209, 212, "question").to_vec(),
+        asked("one", 200, 203, "question").to_vec(),
+        asked("one", 206, 212, "question").to_vec(),
         vec![
             agent(300, false),
             tag(301, "v1"),
@@ -629,11 +632,64 @@ async fn a_fitted_answer_joins_what_would_be_a_few_pixels_but_keeps_the_waits() 
         kinds,
         [
             ("question", 200),
-            ("question", 209),
+            ("question", 206),
             ("tag", 301),
             ("tag", 312)
         ]
     );
+}
+
+#[tokio::test]
+async fn a_joined_wait_says_how_many_it_is_and_takes_in_no_more_than_it_waited() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    // Three waits of 5 minutes close to each other, then ten of one minute with 7 between them.
+    let near = [(100, 105), (107, 112), (114, 119)];
+    let chain = (0..10).map(|n| (200 + 8 * n, 201 + 8 * n));
+    let waits: Vec<(i64, i64)> = near.into_iter().chain(chain).collect();
+    let mut lines = Vec::new();
+    for (from, to) in &waits {
+        record(&rig, "one", "waiting_on_me", after(*from));
+        record(&rig, "one", "running", after(*to));
+        lines.extend(asked("one", *from, *to, "question"));
+    }
+    record(&rig, "one", "done", after(600));
+    details(&rig, &lines);
+    // One pixel is a minute.
+    let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 60})).await;
+    assert_eq!(got["fit"], true, "{got}");
+    let all = lane(&got, "one")["pieces"].as_array().unwrap();
+    let drawn: Vec<_> = all.iter().filter(|p| p["kind"] == "waited").collect();
+    assert_eq!(drawn.len(), 11, "{got}");
+    assert_eq!(drawn[0]["from"], iso(after(100)));
+    assert_eq!(drawn[0]["to"], iso(after(119)));
+    assert_eq!(
+        (&drawn[0]["waits"], &drawn[0]["waited_seconds"]),
+        (&json!(3), &json!(900))
+    );
+    assert!(drawn[1].get("waits").is_none(), "{got}");
+    let plain = timeline(&mut rig, json!({"resolution_seconds": 60})).await;
+    assert!(plain.get("fit").is_none(), "{plain}");
+}
+
+#[tokio::test]
+async fn a_restart_in_an_idle_time_makes_one_break() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "waiting_on_me", after(60));
+    record(&rig, "one", "running", after(560));
+    record(&rig, "one", "done", after(600));
+    let (store, minute) = (rig.store(), Duration::minutes(1));
+    store.note_core_alive(after(299), minute).unwrap();
+    store.note_core_alive(after(301), minute).unwrap();
+    store
+        .note_core_alive(Utc::now(), Duration::days(1))
+        .unwrap();
+    let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 1})).await;
+    assert_eq!(got["gaps"].as_array().unwrap().len(), 1, "{got}");
+    let breaks = spans(&got["breaks"]);
+    assert_eq!(breaks.len(), 1, "{breaks:?}");
+    assert!(breaks[0].0 < 70 && breaks[0].1 > 550, "{breaks:?}");
 }
 
 #[tokio::test]
@@ -687,6 +743,23 @@ async fn two_hundred_lanes_keep_the_busiest() {
     assert!(kept.iter().all(|l| l["worked_seconds"] == 600), "{got}");
     // What is left out of the lanes still counts.
     assert_eq!(got["at_once"][0]["working"], 203);
+}
+
+#[tokio::test]
+async fn an_agent_left_out_of_the_lanes_still_keeps_its_time_from_being_folded() {
+    let mut rig = rig().await;
+    for n in 0..200 {
+        let id = format!("s{n}");
+        record(&rig, &id, "running", after(0));
+        record(&rig, &id, "done", after(10));
+    }
+    record(&rig, "late", "running", after(300));
+    record(&rig, "late", "done", after(302));
+    let got = timeline(&mut rig, json!({"fit": true})).await;
+    assert_eq!(got["more_lanes"], 1);
+    let breaks = spans(&got["breaks"]);
+    assert_eq!(breaks.len(), 2, "{breaks:?}");
+    assert!(breaks[0].1 < 300 && breaks[1].0 >= 302, "{breaks:?}");
 }
 
 #[tokio::test]
