@@ -334,6 +334,11 @@ fn menu_button(view: &Weak<PlanView>, id: &Rc<RefCell<String>>, group: bool) -> 
 
 fn popover(view: &Weak<PlanView>, items: Vec<(String, Act)>) -> gtk::Popover {
     let popover = gtk::Popover::new();
+    fill(&popover, view, items);
+    popover
+}
+
+fn fill(popover: &gtk::Popover, view: &Weak<PlanView>, items: Vec<(String, Act)>) {
     let list = column(0);
     for (text, act) in items {
         let button = gtk::Button::new();
@@ -357,7 +362,6 @@ fn popover(view: &Weak<PlanView>, items: Vec<(String, Act)>) -> gtk::Popover {
     scroll.set_propagate_natural_width(true);
     scroll.set_max_content_height(360);
     popover.set_child(Some(&scroll));
-    popover
 }
 
 impl PlanView {
@@ -1309,24 +1313,26 @@ impl PlanView {
         // The owner's word about a step: a right click or the menu key.
         let show = {
             let (view, this) = (self.me.clone(), now.clone());
+            // One popover for the row, kept as long as the button is: GTK ends the process when one
+            // that was up over a redraw of the page is taken off again while the button lives on.
+            let kept: RefCell<Option<gtk::Popover>> = RefCell::default();
             Rc::new(move |over: &gtk::Button| {
                 let (goal, step) = this.borrow().clone();
-                let popover = popover(&view, step_items(&goal, &step));
-                popover.set_parent(over);
-                popover.connect_closed(|popover| {
-                    let popover = popover.clone();
-                    glib::idle_add_local_once(move || {
-                        if popover.parent().is_some() {
-                            popover.unparent();
-                        }
-                    });
-                });
-                let weak = popover.downgrade();
-                over.connect_destroy(move |_| {
-                    if let Some(popover) = weak.upgrade().filter(|p| p.parent().is_some()) {
-                        popover.unparent();
-                    }
-                });
+                let popover = kept
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        let popover = gtk::Popover::new();
+                        popover.set_parent(over);
+                        let weak = popover.downgrade();
+                        over.connect_destroy(move |_| {
+                            if let Some(popover) = weak.upgrade().filter(|p| p.parent().is_some()) {
+                                popover.unparent();
+                            }
+                        });
+                        popover
+                    })
+                    .clone();
+                fill(&popover, &view, step_items(&goal, &step));
                 popover.popup();
             })
         };

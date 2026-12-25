@@ -286,6 +286,10 @@ impl ByAgent {
         footer_line.append(&changes);
         let seen = flat("Mark all as seen", "sy-plan-agent-seen");
         footer_line.append(&seen);
+        // The words stand on the buttons' line: the box places each child at its own height.
+        let height = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+        height.add_widget(&since);
+        height.add_widget(&seen);
         footer.append(&footer_line);
         let agent_page = column(0);
         agent_page.set_widget_name("sy-plan-agent-page");
@@ -530,6 +534,11 @@ impl PlanView {
 
     /// The owner picked a row.
     fn choose(&self, id: &str) {
+        // A click says it twice, as chosen and as activated.
+        let saved = self.ctx.view.borrow().plan_agent.clone();
+        if self.by_agent.current() == id && saved.as_deref() == Some(id) {
+            return;
+        }
         if self.by_agent.current() != id {
             self.forget_answer();
         }
@@ -697,7 +706,7 @@ impl PlanView {
             }
             let said = match (agent, &count) {
                 (Some(agent), _) => agent.spoken(),
-                (None, Some(count)) => format!("{name}, {count} done"),
+                (None, Some(_)) => left.spoken(),
                 (None, None) => name.clone(),
             };
             name_for_readers(&row.row, &said);
@@ -945,7 +954,11 @@ impl PlanView {
     }
 
     fn wait_piece(&self, root: &gtk::Box, wait: &PlanWait) -> PieceOf {
-        let card = line(8);
+        // A group, so that it can have a name when it is a line itself.
+        let card = gtk::Box::builder()
+            .spacing(8)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
         card.add_css_class("card");
         card.add_css_class("sy-plan-wait-card");
         card.add_css_class("sy-plan-line");
@@ -1009,7 +1022,7 @@ impl PlanView {
             let asked = key == gdk::Key::Menu
                 || (key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK));
             let menu = weak.upgrade();
-            match menu.filter(|m| asked && m.parent().is_some_and(|holder| holder.is_visible())) {
+            match menu.filter(|m| asked && m.is_child_visible()) {
                 Some(menu) => {
                     menu.popup();
                     glib::Propagation::Stop
@@ -1127,13 +1140,21 @@ impl PlanView {
                     holder.remove_css_class(KEYLINE);
                 }
                 action.set_label(card.action.unwrap_or_default());
+                // To answer is the main thing to do here.
+                if wait.kind == PlanWaitKind::Question {
+                    action.add_css_class("suggested-action");
+                }
+                let why = card.why.unwrap_or_default();
+                name_for_readers(
+                    holder,
+                    &plan::spoken(&[&heading, &card.text, &card.since, why]),
+                );
                 if let Some(what) = card.action {
                     name_for_readers(action, &format!("{what}: {heading}"));
                 }
                 let step_wait = wait.kind == PlanWaitKind::Step && step.is_some();
-                if let Some(holder) = menu.parent() {
-                    holder.set_visible(step_wait);
-                }
+                // Its place is kept where there is none, so that the buttons stand in one line.
+                menu.set_child_visible(step_wait);
                 name_for_readers(menu, &format!("Set the state of {heading}"));
                 *now.borrow_mut() = WaitNow {
                     wait: (*wait).clone(),

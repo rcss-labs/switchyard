@@ -387,13 +387,11 @@ fn open_is_offered_only_where_it_does_something() {
 }
 
 #[test]
-fn a_question_does_not_repeat_the_name_of_its_agent() {
-    let state = read(|data| {
-        let name = data.sessions[1].name.clone();
-        data.plan.as_mut().unwrap().waits[0].title = name;
-    });
+fn every_questions_card_says_that_the_agent_asks() {
+    let state = read(|_| {});
     let now = Local::now().fixed_offset();
     let read = state.plan.as_deref().unwrap();
+    // The agent's name stands above its page already, and Core's title is that name.
     assert_eq!(plan::wait_card(&state, read, 0, now).title, "Asks you");
     let other = plan::wait_card(&state, read, 1, now);
     assert_eq!(other.title, "Choose what to say about the redesign");
@@ -429,4 +427,9 @@ fn a_spoken_name_has_no_empty_parts() {
         plan::spoken(&["Merge", "done 07:40", "stated"]),
         "Merge. done 07:40. stated"
     );
+}
+
+#[test]
+fn all_agents_is_spoken_in_words() {
+    assert_eq!(left(&read(|_| {})).spoken(), "All agents, 15 of 31 done");
 }
