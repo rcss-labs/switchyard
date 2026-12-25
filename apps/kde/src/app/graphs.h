@@ -128,25 +128,18 @@ private:
     QColor m_color;
 };
 
-/// A lane of the timeline, or the strip of how many worked and waited, painted as one item: a day of sixty agents
-/// has thousands of pieces, too many to be items.
+/// The bar of one agent on the timeline, from its first to its last moment, painted as one item.
 class LaneStrip : public QQuickPaintedItem {
     Q_OBJECT
-    /// QList<sy::LanePiece> and QList<sy::LaneMark>, in seconds since 1970; `axis`, a sy::TimeAxis, says where they lie.
+    /// QList<sy::LanePiece>, in seconds since 1970; `axis`, a sy::TimeAxis, says where they lie.
     Q_PROPERTY(QVariant pieces MEMBER m_pieces NOTIFY drawnChanged)
-    Q_PROPERTY(QVariant marks MEMBER m_marks NOTIFY drawnChanged)
     Q_PROPERTY(QVariant axis MEMBER m_axis NOTIFY drawnChanged)
-    /// [{x, width}] from 0 to 1: when nothing was recorded.
-    Q_PROPERTY(QVariantList gaps MEMBER m_gaps NOTIFY drawnChanged)
-    /// [{x, width, working, waiting}] and the most there were: the strip instead of a lane.
-    Q_PROPERTY(QVariantList atOnce MEMBER m_atOnce NOTIFY drawnChanged)
-    Q_PROPERTY(int most MEMBER m_most NOTIFY drawnChanged)
-    /// A colour for every kind, "hatch" for the gaps, "mark", "bad" and "number" for the marks, "card" and "fold" for the breaks.
+    /// A colour for every kind, and "none" for what is not known and for a break.
     Q_PROPERTY(QVariantMap colors MEMBER m_colors NOTIFY drawnChanged)
 public:
     explicit LaneStrip(QQuickItem *parent = nullptr);
     void paint(QPainter *painter) override;
-    /// Where the first of a kind is drawn ("gap", "break", "mark_subagent", "atOnce_waiting"); empty when none is.
+    /// Where the first of a kind is drawn, "bar" for all of it; empty when none is.
     Q_INVOKABLE QRectF rectOf(const QString &kind) const;
 signals:
     void drawnChanged();
@@ -155,11 +148,8 @@ private:
     struct Box {
         QString kind;
         QRectF rect;
-        int count = 1;
     };
-    QList<Box> boxes() const;
-    QVariant m_pieces, m_marks, m_axis;
-    QVariantList m_gaps, m_atOnce;
+    QList<Box> boxes() const; ///< in the order they are painted, the whole bar first
+    QVariant m_pieces, m_axis;
     QVariantMap m_colors;
-    int m_most = 1;
 };
