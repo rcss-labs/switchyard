@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// Every field of one template. What is written here is a draft in app.templates until it is saved.
 ColumnLayout {
@@ -11,7 +10,7 @@ ColumnLayout {
     property var values: ({})
     property bool filling: false
     readonly property var preview: app.templates.preview(values.first_prompt || "")
-    spacing: Kirigami.Units.largeSpacing
+    spacing: Look.m
 
     function set(field, value) {
         if (filling || key === "") return
@@ -36,116 +35,150 @@ ColumnLayout {
     Component.onCompleted: fill()
     Connections { target: app.templates; function onChanged() { editor.fill() } }
 
-    Kirigami.FormLayout {
-        Layout.fillWidth: true
-        QQC2.TextField {
+    /// The path is on this computer, so it can be chosen.
+    readonly property bool local: !host.paths[host.currentIndex]
+
+    Labeled {
+        label: "Name"
+        EntryField {
             id: name
             objectName: "templateName"
-            Kirigami.FormData.label: "Name:"
             Layout.fillWidth: true
             maximumLength: 100
             placeholderText: "Fix a ticket"
+            Accessible.name: "Name"
             onTextChanged: editor.set("name", text)
         }
-        Row {
-            Kirigami.FormData.label: "Colour:"
-            spacing: Kirigami.Units.smallSpacing * 2
-            Repeater {
-                model: Brand.projectColorNames
-                QQC2.AbstractButton {
-                    id: swatch
-                    required property string modelData
-                    objectName: "templateColor_" + modelData
-                    implicitWidth: Kirigami.Units.gridUnit * 1.1
-                    implicitHeight: implicitWidth
-                    activeFocusOnTab: true
-                    Accessible.name: modelData
-                    Accessible.checked: (editor.values.color || "grey") === modelData
-                    onClicked: editor.set("color", modelData)
-                    background: Rectangle {
-                        radius: width / 2
-                        color: Brand.projectColor(swatch.modelData)
-                        border.width: (editor.values.color || "grey") === swatch.modelData || swatch.visualFocus ? 2 : 0
-                        border.color: Kirigami.Theme.textColor
-                    }
+    }
+    Labeled {
+        label: "Colour"
+        Repeater {
+            model: Brand.projectColorNames
+            QQC2.AbstractButton {
+                id: swatch
+                required property string modelData
+                objectName: "templateColor_" + modelData
+                implicitWidth: Look.size(22)
+                implicitHeight: implicitWidth
+                activeFocusOnTab: true
+                Accessible.name: modelData
+                Accessible.checked: (editor.values.color || "grey") === modelData
+                onClicked: editor.set("color", modelData)
+                background: Rectangle {
+                    radius: width / 2
+                    color: Brand.projectColor(swatch.modelData)
+                    border.width: (editor.values.color || "grey") === swatch.modelData || swatch.visualFocus ? 2 : 0
+                    border.color: swatch.visualFocus ? Look.focus : Look.ink
                 }
             }
         }
-        QQC2.ComboBox {
+    }
+    Labeled {
+        label: "Agent"
+        Dropdown {
             id: agent
-            Kirigami.FormData.label: "Agent:"
+            Layout.fillWidth: true
             model: ["Default agent", "Claude Code", "Codex"]
+            Accessible.name: "Agent"
             onActivated: editor.set("agent", ["", "claude", "codex"][currentIndex])
         }
-        QQC2.ComboBox {
+    }
+    Labeled {
+        label: "Computer"
+        Dropdown {
             id: host
-            Kirigami.FormData.label: "Computer:"
+            Layout.fillWidth: true
+            Accessible.name: "Computer"
             // A computer that is gone stays in the list, so that the template says what it says.
             readonly property var paths: [""].concat(app.hostNames.filter(h => h !== "local"))
                 .concat(editor.values.host && app.hostNames.indexOf(editor.values.host) < 0 ? [editor.values.host] : [])
             model: paths.map(h => h === "" ? "This computer" : app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h)
             onActivated: editor.set("host", paths[currentIndex])
         }
-        QQC2.ComboBox {
+    }
+    Labeled {
+        label: "Workspace"
+        Dropdown {
             id: workspace
-            Kirigami.FormData.label: "Workspace:"
+            Layout.fillWidth: true
             model: ["Repo + new worktree", "Existing folder", "Scratch folder"]
+            Accessible.name: "Workspace"
             onActivated: editor.set("workspace", ["worktree", "folder", "scratch"][currentIndex])
         }
+    }
+    Labeled {
+        label: workspace.currentIndex === 1 ? "Folder" : "Repository"
+        visible: workspace.currentIndex !== 2
         QQC2.ComboBox {
             id: repo
             objectName: "templateRepo"
-            visible: workspace.currentIndex !== 2
-            Kirigami.FormData.label: workspace.currentIndex === 1 ? "Folder:" : "Repository:"
             Layout.fillWidth: true
-            implicitWidth: Kirigami.Units.gridUnit * 20
+            implicitWidth: Look.size(200)
             editable: true
             model: app.repos.map(r => r.path)
+            Accessible.name: workspace.currentIndex === 1 ? "Folder" : "Repository"
             // Only what the owner chooses or types: a list that arrives puts its first entry into the box by itself.
             onActivated: editor.set("repo_path", currentText)
             onModelChanged: editor.fill()
             Connections { target: repo.contentItem; function onTextEdited() { editor.set("repo_path", repo.editText) } }
         }
-        QQC2.TextField {
+        FolderButton {
+            objectName: "templateRepoChoose"
+            visible: editor.local
+            what: workspace.currentIndex === 1 ? "folder" : "repository"
+            onChosen: (path) => { repo.editText = path; editor.set("repo_path", path) }
+        }
+    }
+    Labeled {
+        label: "Base branch"
+        visible: workspace.currentIndex === 0
+        EntryField {
             id: base
-            visible: workspace.currentIndex === 0
-            Kirigami.FormData.label: "Base branch:"
             Layout.fillWidth: true
-            font.family: "monospace"
+            mono: true
             placeholderText: "As the repository says"
+            Accessible.name: "Base branch"
             onTextChanged: editor.set("base_branch", text)
         }
-        QQC2.TextField {
+    }
+    Labeled {
+        label: "Branch pattern"
+        visible: workspace.currentIndex === 0
+        EntryField {
             id: pattern
             objectName: "templatePattern"
-            visible: workspace.currentIndex === 0
-            Kirigami.FormData.label: "Branch pattern:"
             Layout.fillWidth: true
-            font.family: "monospace"
+            mono: true
             placeholderText: "fix/{ticket}-{title}"
+            Accessible.name: "Branch pattern"
             onTextChanged: editor.set("branch_pattern", text)
         }
-        QQC2.ComboBox {
+    }
+    Labeled {
+        label: "Remote control"
+        Dropdown {
             id: remote
-            Kirigami.FormData.label: "Remote control:"
+            Layout.fillWidth: true
             model: ["As in Settings", "On", "Off"]
+            Accessible.name: "Remote control"
             onActivated: editor.set("remote_control", currentIndex === 0 ? "" : currentIndex === 1)
         }
     }
-    QQC2.Label { text: "First message"; font.bold: true }
-    TextBlock {
+    Words { text: "First message"; font.weight: Font.DemiBold }
+    EntryArea {
         id: message
         objectName: "templateMessage"
         Layout.fillWidth: true
-        rows: 8
+        implicitHeight: Look.size(180)
+        area.Accessible.name: "First message"
         placeholderText: "Write what the agent should do. {a word} in braces is a blank to fill in."
         onTextChanged: editor.set("first_prompt", text)
     }
     Flow {
         Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Look.s
         visible: editor.preview.blanks !== undefined && editor.preview.blanks.length > 0
-        QQC2.Label { text: "Blanks"; opacity: 0.65; font: Kirigami.Theme.smallFont; height: Kirigami.Units.gridUnit * 1.2; verticalAlignment: Text.AlignVCenter }
+        Words { text: "Blanks"; quiet: true; small: true; height: Look.size(22); verticalAlignment: Text.AlignVCenter }
         Repeater {
             model: editor.preview.blanks || []
             ToneChip {
@@ -156,22 +189,22 @@ ColumnLayout {
             }
         }
     }
-    QQC2.Label { visible: message.text !== ""; text: "Preview with sample values"; opacity: 0.65; font: Kirigami.Theme.smallFont }
+    Words { visible: message.text !== ""; text: "Preview with sample values"; quiet: true; small: true }
     Rectangle {
         visible: message.text !== ""
         Layout.fillWidth: true
-        implicitHeight: shown.implicitHeight + Kirigami.Units.largeSpacing * 2
-        radius: Kirigami.Units.cornerRadius
-        color: Qt.alpha(Kirigami.Theme.textColor, 0.045)
+        implicitHeight: shown.implicitHeight + Look.l * 2
+        radius: Look.radius
+        color: Look.hover
         Text {
             id: shown
             objectName: "templatePreview"
-            x: Kirigami.Units.largeSpacing
-            y: Kirigami.Units.largeSpacing
-            width: parent.width - Kirigami.Units.largeSpacing * 2
+            x: Look.l
+            y: Look.l
+            width: parent.width - Look.l * 2
             textFormat: Text.RichText // made of escaped text by app.templates
             wrapMode: Text.Wrap
-            color: Kirigami.Theme.textColor
+            color: Look.ink
             text: editor.preview.html || ""
         }
     }

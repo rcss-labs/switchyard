@@ -6,6 +6,7 @@
 #include <QJSValue>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 #include <QVariantMap>
@@ -355,6 +356,8 @@ public:
     /// The owner puts these away: they may leave the list.
     /// What leaving now would lose besides the global files, in words; empty when nothing.
     Q_INVOKABLE QString unsavedWork() const;
+    /// Settings says which of its categories or forms hold changes that are not stored: quitting asks about them.
+    Q_INVOKABLE void setUnsavedSettings(const QString &what, bool unsaved) { if (unsaved) m_unsavedSettings.insert(what); else m_unsavedSettings.remove(what); }
     Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
     sy::ProgressController *progress() { return &m_progress; }
     Q_PROPERTY(sy::CirclesController *circles READ circles CONSTANT)
@@ -508,6 +511,7 @@ private:
     sy::AccountController m_account;
     sy::BundlesController m_bundles;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
+    QSet<QString> m_unsavedSettings;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;
     QString m_quitReason;

@@ -1,89 +1,88 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
-/// Settings: the categories are tabs across the top (General, Sources, Agents, Credentials, Hosts,
-/// Finish defaults, Obsidian export, Disk), the chosen one fills the page.
+/// Settings: the categories at the left, the chosen one fills the rest. Every category stays alive, so what was typed in
+/// one is still there after a look at another.
 Item {
     id: page
     property string section: "general"
-    readonly property bool compact: width < Kirigami.Units.gridUnit * 50
     readonly property var sections: [
-        { id: "general", label: "General", short: "General" },
-        { id: "sources", label: "Sources", short: "Sources" },
-        { id: "agents", label: "Agents", short: "Agents" },
-        { id: "credentials", label: "Credentials", short: "Credentials" },
-        { id: "hosts", label: "Hosts", short: "Hosts" },
-        { id: "finish", label: "Finish defaults", short: "Finish" },
-        { id: "templates", label: "Templates", short: "Templates" },
-        { id: "obsidian", label: "Obsidian export", short: "Obsidian" },
-        { id: "disk", label: "Disk", short: "Disk" }
+        { id: "general", label: "General", icon: "configure", pane: generalPane },
+        { id: "sources", label: "Sources", icon: "mail-folder-inbox", pane: sourcesPane },
+        { id: "agents", label: "Repositories", icon: "vcs-branch", pane: agentsPane },
+        { id: "credentials", label: "Credentials", icon: "lock", pane: credentialsPane },
+        { id: "hosts", label: "Hosts", icon: "network-server", pane: hostsPane },
+        { id: "finish", label: "Finishing work", icon: "dialog-ok-apply", pane: finishPane },
+        { id: "templates", label: "Templates", icon: "document-new-from-template", pane: templatesPane },
+        { id: "obsidian", label: "Obsidian export", icon: "document-edit", pane: obsidianPane },
+        { id: "disk", label: "Disk", icon: "drive-harddisk", pane: copiesPane }
     ]
-    // A Core without copies has no Disk. Its tab is hidden, not taken out: the style cannot rebuild a tab bar.
-    readonly property int index: Math.max(0, sections.findIndex(s => s.id === section && (s.id !== "disk" || app.copies.supported)))
+    // A property of its own: showing Disk makes the copies report a change, which must not come back into `current`.
+    readonly property bool disk: app.copies.supported
+    readonly property int current: Math.max(0, sections.findIndex(s => s.id === section && (s.id !== "disk" || disk)))
 
+    Rectangle { anchors.fill: parent; color: Look.page }
     ConnectorForm {}
-    ColumnLayout {
+    RowLayout {
         anchors.fill: parent
         spacing: 0
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: Kirigami.Units.smallSpacing
-            Layout.bottomMargin: Kirigami.Units.smallSpacing
-            Item { Layout.fillWidth: true }
-            QQC2.TabBar {
-                id: tabs
-                objectName: "settingsTabs"
-                background: null
-                currentIndex: page.index
-                // In a narrow window the tabs give up some room each: a bar wider than the page would widen all of it.
-                readonly property real natural: {
-                    let width = 0
-                    for (let i = 0; i < tabList.count; i++) {
-                        const tab = tabList.itemAt(i)
-                        if (tab && (tab.modelData.id !== "disk" || app.copies.supported)) width += tab.implicitWidth + spacing
+        Rectangle {
+            objectName: "settingsTabs"
+            Layout.fillHeight: true
+            Layout.preferredWidth: Look.size(page.width < 800 ? 180 : 216)
+            color: Look.page
+            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Look.line }
+            Flickable {
+                anchors.fill: parent
+                anchors.rightMargin: 1
+                contentHeight: list.implicitHeight + Look.m
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ColumnLayout {
+                    id: list
+                    x: Look.m
+                    width: parent.width - Look.m * 2
+                    spacing: Look.xs
+                    Words {
+                        text: "Settings"
+                        font.pixelSize: Look.size(20)
+                        font.weight: Font.DemiBold
+                        Layout.preferredHeight: Look.header
+                        Layout.leftMargin: Look.m
+                        verticalAlignment: Text.AlignVCenter
                     }
-                    return width
-                }
-                readonly property real fit: natural > 0 ? Math.min(1, (page.width - Kirigami.Units.largeSpacing) / natural) : 1
-                Repeater {
-                    id: tabList
-                    model: page.sections
-                    QQC2.TabButton {
-                        required property var modelData
-                        objectName: "settingsTab-" + modelData.id
-                        text: page.compact ? modelData.short : modelData.label
-                        visible: modelData.id !== "disk" || app.copies.supported
-                        width: visible ? Math.floor(implicitWidth * tabs.fit) : 0
-                        onClicked: page.section = modelData.id
+                    Repeater {
+                        model: page.sections
+                        NavRow {
+                            required property var modelData
+                            required property int index
+                            objectName: "settingsTab-" + modelData.id
+                            visible: modelData.id !== "disk" || page.disk
+                            text: modelData.label
+                            icon.name: modelData.icon
+                            on: page.current === index
+                            // A dot says that this category holds changes that are not saved.
+                            count: modelData.pane.dirty ? "\u2022" : ""
+                            Accessible.name: modelData.pane.dirty ? text + ", not saved" : text
+                            onClicked: page.section = modelData.id
+                        }
                     }
                 }
             }
-            Item { Layout.fillWidth: true }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
-        QQC2.ScrollView {
-            id: scroll
+        StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            contentWidth: availableWidth
-            QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
-            clip: true
-            StackLayout {
-                width: scroll.availableWidth - Kirigami.Units.largeSpacing * 2
-                x: Kirigami.Units.largeSpacing
-                currentIndex: page.index
-                GeneralPane {}
-                SourcesPane {}
-                AgentsPane {}
-                CredentialsPane {}
-                HostsPane {}
-                FinishPane {}
-                TemplatesPane {}
-                ObsidianPane {}
-                CopiesPane {}
-            }
+            currentIndex: page.current
+            GeneralPane { id: generalPane }
+            SourcesPane { id: sourcesPane }
+            AgentsPane { id: agentsPane }
+            CredentialsPane { id: credentialsPane }
+            HostsPane { id: hostsPane }
+            FinishPane { id: finishPane }
+            TemplatesPane { id: templatesPane }
+            ObsidianPane { id: obsidianPane }
+            CopiesPane { id: copiesPane }
         }
     }
 }

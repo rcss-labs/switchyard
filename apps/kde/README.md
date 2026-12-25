@@ -49,7 +49,7 @@ Black text (`PrimaryButton.qml`); orange is never used with white text.
 
 All screens of design 12.4 exist and are wired: Inbox, Send-to-agent sheet, New-agent sheet (repo, existing
 folder, scratch), Agent (terminal and every panel), Settings
-(General, Sources, Agents, Credentials, Hosts, Finish defaults, Obsidian export). Each screen has
+(General, Sources, Repositories, Credentials, Hosts, Finishing work, Templates, Obsidian export, Disk). Each screen has
 disconnected, empty and error states. When Core is unreachable the app offers "Start Switchyard Core"
 (`systemctl --user start switchyard-core.service`, argv, no shell) and shows the error output if it fails.
 

@@ -414,12 +414,15 @@ void AppController::loadSettings()
 
 void AppController::showConnector(const QString &service)
 {
-    requestLeave([this, service] {
+    const auto show = [this, service] {
         m_connectorCards.focus(service);
         setSettingsSection(service == QLatin1String("onepassword") ? QStringLiteral("credentials") : QStringLiteral("sources"));
         selectAgent({});
         setSection(QStringLiteral("settings"));
-    });
+    };
+    // Only the global files lose edits when their page is left; everything else stays while the app runs.
+    if (m_toolFiles.dirty()) requestLeave(show);
+    else show();
 }
 
 /// Told only when something differs, so that a reload does not disturb an open page.
@@ -1502,6 +1505,11 @@ QString AppController::unsavedWork() const
     if (m_ticketCheck.hasUnsaved()) what << QStringLiteral("A question for a ticket you changed was not posted.");
     if (m_teach.hasUnsaved()) what << QStringLiteral("A line for agents you changed was not added.");
     if (m_tell.hasTyped()) what << QStringLiteral("Words for an agent are not sent.");
+    if (!m_unsavedSettings.isEmpty()) {
+        QStringList names(m_unsavedSettings.begin(), m_unsavedSettings.end());
+        names.sort();
+        what << QStringLiteral("Settings are not saved: %1.").arg(names.join(QStringLiteral(", ")));
+    }
     return what.join(' ');
 }
 
