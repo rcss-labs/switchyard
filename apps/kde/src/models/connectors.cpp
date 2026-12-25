@@ -200,7 +200,13 @@ Card plainCard(const QString &service, const Status &status, const QDateTime &no
     }
     // Without a state Core cannot check, nor disconnect.
     if (!status.state) return {"empty", "Saved, not checked", {"edit"}, {}};
-    return {"empty", "Saved, not checked yet", {"now", "edit", "disconnect"}, {}};
+    Card c{"empty", "Saved, not checked yet", {"now", "edit", "disconnect"}, {}};
+    // Core could not even try the login and says why, as when its token is for another server.
+    if (!loginName(service).isEmpty() && !status.problem.isEmpty()) {
+        c.shape = "warning";
+        c.note = status.problem;
+    }
+    return c;
 }
 
 } // namespace

@@ -143,7 +143,9 @@ QStringList ConnectorsController::formFields() const { return m_form.service.isE
 QString ConnectorsController::submitTitle() const { return m_form.checks ? QStringLiteral("Check and save") : QStringLiteral("Save"); }
 bool ConnectorsController::moved(const QString &login) const
 {
-    return m_form.tokenAt.contains(login) && m_form.tokenAt.value(login) != connectors::yumdrakeServer(m_form.site);
+    if (!m_form.tokenAt.contains(login)) return false;
+    const QString at = m_form.tokenAt.value(login);
+    return at.isEmpty() || at != connectors::yumdrakeServer(m_form.site);
 }
 QString ConnectorsController::yumdrakeHint(const QString &login) const
 {
@@ -190,8 +192,11 @@ void ConnectorsController::open(const QString &login)
         form.opened = login;
         form.site = str(m_settings, "yumdrake_url");
         for (const char *name : {"yumdrake", "yumdrake_agents"})
-            if (const Status *saved = status(QLatin1String(name)); saved && saved->configured)
-                form.tokenAt.insert(QLatin1String(name), connectors::yumdrakeServer(form.site));
+            if (const Status *saved = status(QLatin1String(name)); saved && saved->configured) {
+                // A login Core could not try (state unchecked, with why) holds a token that is for no server.
+                const bool lacking = saved->state == State::Unchecked && !saved->problem.isEmpty();
+                form.tokenAt.insert(QLatin1String(name), lacking ? QString() : connectors::yumdrakeServer(form.site));
+            }
     }
     m_form = form;
     ++m_formNumber;
@@ -302,10 +307,17 @@ bool ConnectorsController::canSubmit() const
         if (m_form.site.trimmed().isEmpty()) return false;
         if (m_form.mode != QLatin1String("edit"))
             return !(m_form.opened == QLatin1String("yumdrake_agents") ? m_form.agentsToken : m_form.token).isEmpty();
-        return !m_form.token.isEmpty() || !m_form.agentsToken.isEmpty() || !m_form.tokenAt.isEmpty();
+        // With nothing new typed the saved logins are checked: every one of them must still have a token for this server.
+        if (typed(QStringLiteral("yumdrake")) || typed(QStringLiteral("yumdrake_agents"))) return true;
+        return !m_form.tokenAt.isEmpty() && !moved(QStringLiteral("yumdrake")) && !moved(QStringLiteral("yumdrake_agents"));
     }
     const QString missing = firstEmptyField();
     return missing.isEmpty() || (missing == QLatin1String("token") && keepsSavedToken());
+}
+
+bool ConnectorsController::typed(const QString &login) const
+{
+    return !(login == QLatin1String("yumdrake") ? m_form.token : m_form.agentsToken).isEmpty() && !m_form.done.contains(login);
 }
 
 void ConnectorsController::openTokenPage()
@@ -355,21 +367,34 @@ void ConnectorsController::submitYumdrake(bool unchecked)
         emit refused(m_failedField);
         return;
     }
-    // The logins with a typed token, the owner's first, and the saved ones whose token is for another server: Core
-    // refuses those, so that nothing ends as a success while one is missing. With nothing typed the saved ones are checked.
+    // The logins with a typed token, the owner's first; with none typed, the saved ones are checked. What was saved a
+    // moment ago is not sent again: unchecked, it would undo that check.
     QStringList logins;
     const bool nothing = m_form.token.isEmpty() && m_form.agentsToken.isEmpty();
     for (const char *name : {"yumdrake", "yumdrake_agents"}) {
         const QString login = QLatin1String(name);
-        const bool typed = !(login == m_form.service ? m_form.token : m_form.agentsToken).isEmpty();
-        if (typed || moved(login) || (nothing && m_form.tokenAt.contains(login))) logins << login;
+        if (typed(login) || (nothing && m_form.tokenAt.contains(login))) logins << login;
     }
-    // What was saved a moment ago is not sent again: unchecked, it would undo that check.
-    for (const QString &saved : std::as_const(m_form.done)) logins.removeAll(saved);
-    if (logins.isEmpty()) { close(); return; }
+    if (logins.isEmpty()) { finishYumdrake(); return; }
     m_checking = true;
     emit formChanged();
     sendLogins(logins, server, unchecked);
+}
+
+/// Not done while a saved login still has no token for the server of the form.
+void ConnectorsController::finishYumdrake()
+{
+    for (const char *name : {"yumdrake", "yumdrake_agents"}) {
+        const QString login = QLatin1String(name);
+        if (!moved(login)) continue;
+        m_checking = false;
+        m_failedField = login == QLatin1String("yumdrake") ? QStringLiteral("token") : QStringLiteral("agents_token");
+        m_failure = connectors::loginName(login) + ": Enter this token again for the new server.";
+        emit formChanged();
+        emit refused(m_failedField);
+        return;
+    }
+    close();
 }
 
 void ConnectorsController::sendLogins(QStringList logins, const QString &server, bool unchecked)
@@ -387,13 +412,16 @@ void ConnectorsController::sendLogins(QStringList logins, const QString &server,
             m_form.done << login;
             m_form.tokenAt.insert(login, server);
             emit settingsStale();
-            if (logins.isEmpty()) close();
+            if (logins.isEmpty()) finishYumdrake();
             else sendLogins(logins, server, unchecked);
             return;
         }
         m_checking = false;
+        // The longer token first: one may hold the other.
+        const bool mineLonger = m_form.token.size() >= m_form.agentsToken.size();
         m_failure = connectors::loginName(login) + ": "
-            + connectors::withoutToken(connectors::withoutToken(r.errorMessage, m_form.token), m_form.agentsToken);
+            + connectors::withoutToken(connectors::withoutToken(r.errorMessage, mineLonger ? m_form.token : m_form.agentsToken),
+                                       mineLonger ? m_form.agentsToken : m_form.token);
         if (r.errorCode == error_code::ConnectorRefused)
             m_failedField = str(r.errorData.toObject(), "field") == QLatin1String("site") ? QStringLiteral("site")
                 : mine ? QStringLiteral("token") : QStringLiteral("agents_token");

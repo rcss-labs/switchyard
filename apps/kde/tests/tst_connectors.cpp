@@ -242,6 +242,16 @@ private Q_SLOTS:
         QCOMPARE(c.words, words);
         QCOMPARE(buttons(c), actions);
     }
+    void anUncheckedYumdrakeLoginWithAProblemIsSomethingToActOn()
+    {
+        const QString problem = "Enter the token again: it was given for another server.";
+        for (const QString name : {"yumdrake", "yumdrake_agents"}) {
+            const auto c = show(name, Status::fromJson({{"name", name}, {"is_set", true}, {"state", "unchecked"}, {"problem", problem}}));
+            QCOMPARE(c.shape, "warning");
+            QVERIFY(c.words.endsWith(": saved, not checked yet"));
+            QCOMPARE(c.note, problem);
+        }
+    }
     void whatCoreSaysBesideALoginIsKept()
     {
         const auto s = Status::fromJson({{"name", "yumdrake_agents"}, {"is_set", true}, {"state", "connected"},
@@ -746,12 +756,15 @@ private Q_SLOTS:
         QCOMPARE(core.c.formService(), "yumdrake"); // no success while the agents' token is missing
         QCOMPARE(core.c.failedField(), "agents_token");
         QCOMPARE(core.c.failure(), "Agents: Enter this token again for the new server.");
+        QCOMPARE(core.sent("connectors.connect"), 1); // only what was typed is sent
+        QVERIFY(!core.c.canSubmit()); // nothing new is typed
         QCOMPARE(core.c.tokenHint(), keep); // the owner's is at the new server now
         QCOMPARE(core.c.agentsTokenHint(), again);
         core.c.setSettings(core.daemon.settings.toJson());
         QCOMPARE(core.c.agentsTokenHint(), again);
         core.c.submit();
         QVERIFY(core.answered());
+        QCOMPARE(core.sent("connectors.connect"), 1);
         QCOMPARE(core.c.formService(), "yumdrake");
         QCOMPARE(core.c.failedField(), "agents_token");
         core.c.setSite("https://yum.example.com");
@@ -762,18 +775,54 @@ private Q_SLOTS:
         QVERIFY(core.answered());
         QCOMPARE(core.c.formService(), "");
     }
-    void aChangedServerWithNothingTypedIsRefused()
+    void aChangedServerWithNothingTypedCannotBeSaved()
     {
         Core core;
         core.daemon.seedYumdrake();
         QVERIFY(core.start());
         core.c.open("yumdrake");
+        QVERIFY(core.c.canSubmit());
         core.c.setSite("https://other.example.com");
+        QVERIFY(!core.c.canSubmit());
+        QCOMPARE(core.c.tokenHint(), "Enter this token again for the new server"); // the reason, at the field
+        core.c.submit();
+        QVERIFY(!core.c.checking());
+        QCOMPARE(core.sent("connectors.connect"), 0);
+    }
+    void aLoginCoreAsksToEnterAgainNeedsItsToken()
+    {
+        const QString again = "Enter this token again for the new server";
+        Core core;
+        core.daemon.seedYumdrake();
+        auto lacking = FakeDaemon::connectorEntry("yumdrake", "unchecked");
+        lacking["problem"] = "Enter the token again: it was given for another server.";
+        core.daemon.connectors["yumdrake"] = lacking;
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        QCOMPARE(core.c.tokenHint(), again);
+        QCOMPARE(core.c.agentsTokenHint(), "Leave empty to keep the present token");
+        QVERIFY(!core.c.canSubmit());
+        core.c.setToken("mine-made-up");
+        QVERIFY(core.c.canSubmit());
         core.c.submit();
         QVERIFY(core.answered());
-        QCOMPARE(core.c.formService(), "yumdrake");
-        QCOMPARE(core.c.failedField(), "token");
-        QCOMPARE(core.c.failure(), "Inbox: Enter this token again for the new server.");
+        QCOMPARE(core.sent("connectors.connect"), 1);
+        QCOMPARE(core.c.formService(), "");
+    }
+    void theLongerTokenIsMaskedFirst()
+    {
+        Core core;
+        QVERIFY(core.start());
+        core.server.setHandler("connectors.connect", [](const QJsonObject &) {
+            return FakeReply::error(-32004, "the store refused made-up-token-and-more, not made-up-token");
+        });
+        core.c.open("yumdrake");
+        core.c.setSite("yum.example.com");
+        core.c.setToken("made-up-token");
+        core.c.setAgentsToken("made-up-token-and-more");
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.c.failure(), QString::fromUtf8("Inbox: the store refused \u2022\u2022\u2022, not \u2022\u2022\u2022"));
     }
     void theFormIsOfTheLoginThatWasClicked()
     {

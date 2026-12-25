@@ -131,7 +131,7 @@ Card {
     SyDialog {
         id: confirm
         objectName: "connectorDisconnectDialog"
-        title: "Disconnect " + card.info.title + (card.logins.length < 2 ? "" : card.leaving === card.service ? " (Inbox)" : " (Agents)")
+        title: "Disconnect " + card.info.title + (card.logins.length < 2 ? "" : card.leaving === card.service ? " (Inbox)" : " (Agents)") + "?"
         onOpened: buttons.focusCancel()
         ColumnLayout {
             spacing: Look.l
