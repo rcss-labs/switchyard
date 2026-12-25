@@ -5,20 +5,48 @@
   </picture>
 </h1>
 
-A native desktop control room for AI coding agents (Claude Code and Codex) on macOS and Linux (KDE and GNOME).
+<p align="center">
+  <a href="https://github.com/rcss-labs/switchyard/releases"><img src="https://img.shields.io/github/v/release/rcss-labs/switchyard" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="#installation-and-updates"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey" alt="Platforms: macOS and Linux"></a>
+  <a href="https://github.com/rcss-labs/switchyard/stargazers"><img src="https://img.shields.io/github/stars/rcss-labs/switchyard?style=flat" alt="GitHub stars"></a>
+  <a href="https://github.com/rcss-labs/switchyard/issues"><img src="https://img.shields.io/github/issues/rcss-labs/switchyard" alt="Open GitHub issues"></a>
+  <a href="https://github.com/rcss-labs/switchyard/releases"><img src="https://img.shields.io/github/downloads/rcss-labs/switchyard/total" alt="Total release asset downloads"></a>
+</p>
 
-A railway switchyard is where many trains are coordinated, routed, separated and dispatched safely. Switchyard does that for agents: it takes work from Jira, GitHub and Slack (or starts a blank agent), gives each agent its own workspace and terminal, hands it the credentials you stored, and shows in one window which agents are running and which are waiting on you.
+A native desktop control room for Claude Code and Codex on macOS and Linux (KDE and GNOME).
+
+Run several coding agents in one window, each with its own workspace and terminal. Start from a Jira ticket, GitHub issue, Slack message or a blank agent, then see who is working, who needs your answer and what is ready to review.
+
+Switchyard takes its name from a railway switchyard, where trains are coordinated, routed and dispatched.
+
+## What you can do
+
+- **Keep work separate.** Give an agent a Git worktree, an existing folder or a scratch workspace.
+- **Follow the work.** Use live terminals, diffs, plans and pull requests to see what each agent is doing.
+- **Find what needs you.** See agents waiting for an answer and use the timeline to understand when they worked or waited.
+- **Work across machines.** Run agents on remote hosts over SSH and open tunnels to services on those hosts.
+- **Inspect logs and usage.** Search large local or remote logs and track agent usage.
+
+## Get started
+
+1. Install Claude Code or Codex and sign in. Switchyard uses your existing CLI configuration and login.
+2. Download the package for your system from the [releases page](https://github.com/rcss-labs/switchyard/releases) and install it. See the supported systems below.
+3. Open **Switchyard** and choose **New agent**. Select Claude Code or Codex, choose a repository, existing folder or scratch workspace, and describe the task.
+4. Work with the agent in its terminal. Switch between agents to answer questions and review their changes.
+
+Jira, GitHub and Slack connections are optional. You can start with a blank agent and add sources in Settings later.
 
 ## Components
 
-| Part | Name |
-|---|---|
-| Desktop app (SwiftUI on macOS, Qt 6 + Kirigami on KDE, GTK 4 + libadwaita on GNOME) | **Switchyard** |
-| Rust daemon | **Switchyard Core** |
-| Remote execution component | **Switchyard Runner** |
-| CLI | **`yard`** |
+| Component | Purpose | Source |
+|---|---|---|
+| **Switchyard** | Native desktop app: SwiftUI on macOS, Qt 6 + Kirigami on KDE, GTK 4 + libadwaita on GNOME | [macOS](apps/macos), [KDE](apps/kde), [GNOME](apps/gnome) |
+| **Switchyard Core** | Rust daemon that manages agents and application state | [crates/core](crates/core) |
+| **Switchyard Runner** | Remote execution component reached over SSH | [crates/runner](crates/runner) |
+| **`yard`** | CLI used by the app and agents to talk to Core | [crates/yard](crates/yard) |
 
-## What an agent may do
+## Agent permissions
 
 An agent runs as if you had started `claude` or `codex` yourself in a terminal: your configuration, your logins, your environment. Switchyard manages the sessions and does not check, limit or approve anything an agent does. Your limits belong in your own Claude Code and Codex configuration (`~/.claude`, `~/.codex`) and in the configuration in your repositories.
 
@@ -28,7 +56,7 @@ Early version, in testing: see the [releases](https://github.com/rcss-labs/switc
 
 Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, and resuming the conversation after Core and the agent were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked). The macOS package is not signed or notarized with an Apple Developer ID.
 
-## Packages
+## Installation and updates
 
 | System | Package | Built with |
 |---|---|---|
@@ -36,15 +64,32 @@ Real Claude Code and Codex sessions have been run through Core on macOS (arm64):
 | Kubuntu 26.04 | `switchyard-kde_<version>_<arch>.deb` | `packaging/linux/build-deb-container.sh` |
 | Ubuntu 24.04 and 26.04, Debian 13 | `switchyard-gnome_<version>_<arch>.deb` | `packaging/linux/build-deb-container.sh` |
 
-Claude Code or Codex must already be installed and signed in.
+On Linux, install the package for your desktop: KDE and GNOME packages both provide `/usr/bin/switchyard`, so install only one.
 
-An installed copy tells you when a new version is released here, and **Update Now** installs it. Running agents stop for the update and come back with their conversation. Only packages signed with Switchyard's release key are accepted.
+An installed copy tells you when a new version is released here, and **Update Now** installs it. Updating stops running agents. When you restart Switchyard, they return with their conversations; an agent interrupted during work waits for you to press **Continue**. Only packages signed with Switchyard's release key are accepted.
+
+## Development
+
+The shared Rust workspace contains Core, Runner, `yard` and their supporting crates. With a Rust toolchain and native build tools installed, run these commands from the repository root:
+
+```sh
+cargo build --workspace
+cargo fmt --all -- --check
+scripts/test-critical.sh
+```
+
+Desktop clients have separate build requirements and checks:
+
+- **macOS:** [Makefile](apps/macos/Makefile) and [build scripts](apps/macos/scripts). Building the app requires Xcode and builds the Ghostty terminal library.
+- **KDE:** [build and test instructions](apps/kde/README.md#build-and-test-container-only-the-mac-has-no-qt).
+- **GNOME:** [container build instructions](apps/gnome/Dockerfile.build). The GNOME app is a separate Rust workspace under `apps/gnome`.
+- **Packages:** [release process](docs/releasing.md) and [packaging scripts](packaging).
 
 ## Documentation
 
 - [Core API](docs/api.md)
 - [Remote hosts](docs/remote.md)
-- [The suggested repository](docs/workspaces.md)
+- [How Switchyard suggests a repository](docs/workspaces.md)
 - [How agents run in the app's terminals](docs/direct-terminal.md)
 - [Slack setup](docs/slack.md)
 - [Releasing](docs/releasing.md)
