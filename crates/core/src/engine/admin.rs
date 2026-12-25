@@ -79,6 +79,7 @@ impl Engine {
                 self.check_program(path).map_err(invalid)?;
             }
         }
+        self.aws_keep_source(&mut settings);
         let previous = self.settings();
         self.store.put_settings(&settings).map_err(store_err)?;
         drop(guard);

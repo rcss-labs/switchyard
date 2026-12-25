@@ -4,6 +4,7 @@
 //! What could not be asked settles nothing: an item goes only after a whole answer for its
 //! profile and region, or for its account.
 
+use super::connect::denied;
 use crate::engine::Engine;
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use std::collections::{HashMap, HashSet};
@@ -11,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_intake::aws::{self as intake, Alarm, Anomaly, AskedProfile, Read};
 use switchyard_proto::model::{ItemChip, Tone};
-use switchyard_proto::{Event, Settings, SourceItem, SourceKind};
+use switchyard_proto::{Settings, SourceItem, SourceKind};
 use switchyard_secrets::{AwsCli, AwsError, SsoLogin, SsoProfile};
-use switchyard_store::{StoredAnomaly, SETTLED};
+use switchyard_store::{StoreError, StoredAnomaly, SETTLED};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{spawn_blocking, JoinSet};
 use tokio::time::Instant;
@@ -32,18 +33,6 @@ const ALARM: &str = "ALARM";
 const ANOMALY: &str = "ANOMALY";
 const OK_AGAIN: &str = "OK again";
 
-/// What the rounds ask and tell while connecting is not built: a test sets it in place of the
-/// functions of connect.rs.
-#[doc(hidden)]
-#[derive(Default)]
-pub struct AwsStandIn {
-    pub asked: Vec<SsoProfile>,
-    pub cost_asked: Vec<SsoProfile>,
-    pub regions: Vec<String>,
-    /// What the rounds said, one line for each call.
-    pub told: Vec<String>,
-}
-
 pub(in crate::engine) struct Rounds {
     /// Held by the one alarm round that runs.
     alarm: Arc<tokio::sync::Mutex<()>>,
@@ -54,7 +43,6 @@ pub(in crate::engine) struct Rounds {
     applying: Mutex<()>,
     wake: Notify,
     known: Mutex<Known>,
-    stand_in: Mutex<Option<Arc<Mutex<AwsStandIn>>>>,
 }
 
 impl Default for Rounds {
@@ -66,7 +54,6 @@ impl Default for Rounds {
             applying: Default::default(),
             wake: Default::default(),
             known: Default::default(),
-            stand_in: Default::default(),
         }
     }
 }
@@ -84,7 +71,6 @@ struct Known {
     cost_problems: HashMap<String, String>,
     /// When the last alarm round began, and how long after that the next one is due.
     started: Option<(Instant, Duration)>,
-    profiles: Option<Vec<SsoProfile>>,
 }
 
 /// How long after the start of a round the next one is due, for `pairs` of profile and region.
@@ -168,12 +154,6 @@ fn connected(settings: &Settings) -> bool {
     settings.enabled_sources.contains(&SourceKind::Aws)
 }
 
-fn login_name(login: &SsoLogin) -> &str {
-    match login {
-        SsoLogin::Session(name) | SsoLogin::StartUrl(name) => name,
-    }
-}
-
 /// The accounts and regions whose items can be listed: what nothing asks about could never be
 /// settled.
 pub(in crate::engine) struct AwsShown {
@@ -194,79 +174,15 @@ impl AwsShown {
     }
 }
 
-// What connect.rs answers and is told, or the test in its place.
 impl Engine {
-    #[doc(hidden)]
-    pub fn aws_stand_in(&self, stand_in: Arc<Mutex<AwsStandIn>>) {
-        *self.rounds.stand_in.lock().unwrap() = Some(stand_in);
-    }
-
-    fn standing_in<T>(&self, with: impl FnOnce(&mut AwsStandIn) -> T) -> Option<T> {
-        let stand_in = self.rounds.stand_in.lock().unwrap().clone()?;
-        let mut stand_in = stand_in.lock().unwrap();
-        Some(with(&mut stand_in))
-    }
-
-    fn rounds_asked(&self) -> Vec<SsoProfile> {
-        let asked = self.standing_in(|s| s.asked.clone());
-        asked.unwrap_or_else(|| self.aws_asked())
-    }
-
-    fn rounds_cost_asked(&self) -> Vec<SsoProfile> {
-        let asked = self.standing_in(|s| s.cost_asked.clone());
-        asked.unwrap_or_else(|| self.aws_cost_asked())
-    }
-
-    fn rounds_regions(&self) -> Vec<String> {
-        let regions = self.standing_in(|s| s.regions.clone());
-        regions.unwrap_or_else(|| self.aws_regions())
-    }
-
-    fn tell_expired(&self, login: &SsoLogin, profile: &str) {
-        let line = format!("expired {} {profile}", login_name(login));
-        if self.standing_in(|s| s.told.push(line)).is_none() {
-            self.aws_login_expired(login, profile);
-        }
-    }
-
-    fn tell_works(&self, login: &SsoLogin) {
-        let line = format!("works {}", login_name(login));
-        if self.standing_in(|s| s.told.push(line)).is_none() {
-            self.aws_login_works(login);
-        }
-    }
-
-    /// What is wrong with a profile, of its alarms and of its costs.
-    fn tell_problem(&self, profile: &str) {
-        let problem = {
-            let known = self.rounds.known.lock().unwrap();
-            let alarm = known.alarm_problems.get(profile);
-            alarm.or_else(|| known.cost_problems.get(profile)).cloned()
-        };
-        let line = problem.as_ref().map(|p| format!("problem {profile}: {p}"));
-        let told = self.standing_in(|s| s.told.extend(line));
-        if told.is_none() {
-            self.aws_profile_problem(profile, problem);
-        }
-    }
-
-    fn tell_unreachable(&self, why: &str) {
-        let line = format!("unreachable {why}");
-        if self.standing_in(|s| s.told.push(line)).is_none() {
-            self.aws_unreachable(why);
-        }
-    }
-}
-
-impl Engine {
-    pub(in crate::engine) fn aws_shown(&self, settings: &Settings) -> AwsShown {
+    pub(in crate::engine) fn aws_listable(&self, settings: &Settings) -> AwsShown {
+        let (asked, cost_asked, regions) = self.aws_places(&settings.aws);
         let mut shown = AwsShown {
             alarms: HashSet::new(),
             costs: HashSet::new(),
         };
         if alarms_wanted(settings) {
-            let regions = self.rounds_regions();
-            for profile in self.rounds_asked() {
+            for profile in asked {
                 for region in &regions {
                     let place = (profile.account_id.clone(), region.clone());
                     shown.alarms.insert(place);
@@ -274,10 +190,19 @@ impl Engine {
             }
         }
         if settings.aws.costs {
-            let asked = self.rounds_cost_asked();
-            shown.costs = asked.into_iter().map(|p| p.account_id).collect();
+            shown.costs = cost_asked.into_iter().map(|p| p.account_id).collect();
         }
         shown
+    }
+
+    /// When the account of this profile, or the profile by its name, was last asked about
+    /// costs: whichever is later.
+    pub(in crate::engine) fn aws_cost_asked_at(
+        &self,
+        profile: &SsoProfile,
+    ) -> Result<Option<DateTime<Utc>>, StoreError> {
+        let account = self.store.cost_asked_at(&profile.account_id)?;
+        Ok(account.max(self.store.cost_asked_at(&profile.name)?))
     }
 
     /// The owner saved the settings: known costs follow them at once, and a round starts soon.
@@ -290,6 +215,16 @@ impl Engine {
         }
         self.publish_unseen();
         self.rounds.wake.notify_one();
+    }
+
+    /// What is wrong with a profile, of its alarms and of its costs.
+    fn tell_problem(&self, profile: &str) {
+        let problem = {
+            let known = self.rounds.known.lock().unwrap();
+            let alarm = known.alarm_problems.get(profile);
+            alarm.or_else(|| known.cost_problems.get(profile)).cloned()
+        };
+        self.aws_profile_problem(profile, problem);
     }
 
     // ---- Alarms ----
@@ -333,16 +268,11 @@ impl Engine {
             self.rounds.known.lock().unwrap().started = Some((began, every(0)));
             return;
         }
-        let profiles = self.rounds_asked();
-        let regions = self.rounds_regions();
-        let changed = {
+        let profiles = self.aws_asked();
+        let regions = self.aws_regions();
+        {
             let mut known = self.rounds.known.lock().unwrap();
             known.started = Some((began, every(profiles.len() * regions.len())));
-            let before = known.profiles.replace(profiles.clone());
-            before.is_some_and(|before| before != profiles)
-        };
-        if changed {
-            self.bus.publish(&Event::ConnectorsChanged {});
         }
 
         let dead = Dead::default();
@@ -367,11 +297,11 @@ impl Engine {
         let mut items_changed = false;
         while let Some(pair) = pairs.join_next().await {
             let Ok(pair) = pair else { continue };
-            let (denied, ok) = problems.entry(pair.profile.name.clone()).or_default();
+            let (refused, ok) = problems.entry(pair.profile.name.clone()).or_default();
             let failed = pair.alarms.as_ref().err().into_iter();
             for error in failed.chain(&pair.tag_errors) {
                 if let AwsError::Denied(action) = error {
-                    *denied = Some(format!("Not allowed: {action}."));
+                    *refused = Some(denied(action));
                 }
                 if answered_by(error) {
                     answered.insert(pair.profile.login.clone());
@@ -385,10 +315,10 @@ impl Engine {
             }
         }
 
-        for (name, (denied, ok)) in problems {
+        for (name, (refused, ok)) in problems {
             {
                 let mut known = self.rounds.known.lock().unwrap();
-                match denied {
+                match refused {
                     Some(problem) => known.alarm_problems.insert(name.clone(), problem),
                     // Without an answer what was wrong still is.
                     None if ok => known.alarm_problems.remove(&name),
@@ -457,14 +387,14 @@ impl Engine {
     fn tell_logins<'a>(&self, dead: &Dead, answered: impl Iterator<Item = &'a SsoLogin>) {
         let dead = std::mem::take(&mut *dead.lock().unwrap());
         for login in answered.filter(|login| !dead.contains_key(login)) {
-            self.tell_works(login);
+            self.aws_login_works(login);
         }
         for (login, finder) in dead {
             let Some(profile) = finder else { continue };
             let mut known = self.rounds.known.lock().unwrap();
             known.expired.entry(login.clone()).or_default();
             drop(known);
-            self.tell_expired(&login, &profile);
+            self.aws_login_expired(&login, &profile);
         }
     }
 
@@ -480,7 +410,7 @@ impl Engine {
             })
             .collect();
         if let Some(why) = why.and_then(|all| all.first().copied()) {
-            self.tell_unreachable(why);
+            self.aws_unreachable(why);
         }
     }
 
@@ -736,7 +666,7 @@ impl Engine {
         let dead = Dead::default();
         let mut answered = HashSet::new();
         let mut errors = Vec::new();
-        for profile in self.rounds_cost_asked() {
+        for profile in self.aws_cost_asked() {
             if !self.cost_due(&profile, now) || dead.lock().unwrap().contains_key(&profile.login) {
                 continue;
             }
@@ -753,7 +683,7 @@ impl Engine {
                 Ok(_) => {}
                 Err(AwsError::Denied(action)) => {
                     answered.insert(profile.login.clone());
-                    self.cost_problem(&profile.name, Some(format!("Not allowed: {action}.")));
+                    self.cost_problem(&profile.name, Some(denied(&action)));
                     continue;
                 }
                 Err(error) => {
@@ -776,7 +706,6 @@ impl Engine {
                 continue;
             }
             self.ask_costs(&dead, profile, now).await;
-            self.bus.publish(&Event::ConnectorsChanged {});
         }
         self.tell_logins(&dead, answered.iter());
         if answered.is_empty() && !alarms_wanted(&settings) {
@@ -834,7 +763,7 @@ impl Engine {
                 self.keep_anomalies(&profile.account_id, &found, whole, now);
                 None
             }
-            Err(AwsError::Denied(action)) => Some(format!("Not allowed: {action}.")),
+            Err(AwsError::Denied(action)) => Some(denied(&action)),
             Err(AwsError::Other(_)) => Some("AWS refused the cost question.".into()),
             // Says nothing about what the profile may do.
             Err(_) => return,
@@ -889,7 +818,7 @@ impl Engine {
     /// Lists the known anomalies from the amount in the settings. It asks nothing.
     pub(in crate::engine) fn aws_apply_amount(&self) {
         let min = self.settings().aws.cost_min_usd;
-        let profiles = self.rounds_asked();
+        let (profiles, ..) = self.aws_places(&self.settings().aws);
         let name_of = |account: &str| {
             let found = profiles.iter().find(|p| p.account_id == account);
             found.map(|p| p.name.as_str())
@@ -979,6 +908,10 @@ impl Engine {
 
 /// Looks every second whether AWS was connected or the settings changed, or a round is due.
 pub(in crate::engine) async fn aws_loop(engine: Arc<Engine>) {
+    // For a test of connecting, which has no rounds.
+    if engine.cfg.aws_round_every == Some(Duration::MAX) {
+        return;
+    }
     let look = engine.cfg.aws_round_every.unwrap_or(Duration::from_secs(1));
     let mut last = None;
     loop {

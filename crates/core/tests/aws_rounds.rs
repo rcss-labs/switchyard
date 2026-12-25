@@ -12,11 +12,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
-use switchyard_core::engine::{AwsStandIn, Engine};
+use switchyard_core::engine::Engine;
 use switchyard_intake::FakeHttp;
-use switchyard_proto::{Settings, SourceItem, SourceKind};
+use switchyard_proto::{Settings, SourceItem};
 use switchyard_secrets::{
-    Broker, CommandOutput, CommandRunner, CommandSpec, Secret, SsoLogin, SsoProfile,
+    Broker, CommandOutput, CommandRunner, CommandSpec, KeychainBackend, KeychainError, Platform,
+    Secret,
 };
 use switchyard_store::Store;
 
@@ -77,6 +78,24 @@ struct Aws {
     opened: Condvar,
     /// Commands that should not have been run: a test with one fails.
     unexpected: Mutex<Vec<String>>,
+}
+
+/// An empty key store: the entries of the other connectors look there.
+struct NoKeys;
+
+impl KeychainBackend for NoKeys {
+    fn get(&self, _: &str, _: &str) -> Result<Option<Secret>, KeychainError> {
+        Ok(None)
+    }
+    fn exists(&self, _: &str, _: &str) -> Result<bool, KeychainError> {
+        Ok(false)
+    }
+    fn set(&self, _: &str, _: &str, _: &Secret) -> Result<(), KeychainError> {
+        unreachable!("AWS stores no token")
+    }
+    fn delete(&self, _: &str, _: &str) -> Result<(), KeychainError> {
+        unreachable!("AWS deletes no token")
+    }
 }
 
 fn after<'a>(args: &'a [String], name: &str) -> &'a str {
@@ -178,25 +197,46 @@ impl CommandRunner for Aws {
 
 // ---- The rig ----
 
-fn profile(name: &str, account: &str, session: &str) -> SsoProfile {
-    SsoProfile {
-        name: name.into(),
-        account_id: account.into(),
-        region: None,
-        login: SsoLogin::Session(session.into()),
+/// A profile of the owner's file, which signs in with the `sso-session` `session`.
+#[derive(Clone)]
+struct Profile {
+    name: &'static str,
+    account: &'static str,
+    session: &'static str,
+}
+
+fn profile(name: &'static str, account: &'static str, session: &'static str) -> Profile {
+    Profile {
+        name,
+        account,
+        session,
     }
 }
 
-fn prod() -> SsoProfile {
+fn prod() -> Profile {
     profile("prod", ONE, "work")
 }
 
-fn staging() -> SsoProfile {
+fn staging() -> Profile {
     profile("staging", TWO, "work")
 }
 
-fn lab() -> SsoProfile {
+fn lab() -> Profile {
     profile("lab", THREE, "other")
+}
+
+/// The owner's AWS configuration with these profiles.
+fn write(cfg: &CoreConfig, aws: &Aws, profiles: &[Profile]) {
+    let mut file = String::new();
+    for p in profiles {
+        file.push_str(&format!(
+            "[profile {}]\nsso_session = {}\nsso_account_id = {}\nsso_role_name = Reader\n",
+            p.name, p.session, p.account
+        ));
+        let mut accounts = aws.accounts.lock().unwrap();
+        accounts.insert(p.name.into(), p.account.into());
+    }
+    std::fs::write(&cfg.aws_config_file, file).unwrap();
 }
 
 fn arn(account: &str, region: &str, name: &str) -> String {
@@ -219,7 +259,6 @@ struct Rig {
     core: Option<CoreHandle>,
     client: Client,
     clock: Arc<AtomicI64>,
-    stand_in: Arc<Mutex<AwsStandIn>>,
 }
 
 impl Drop for Rig {
@@ -233,25 +272,22 @@ impl Drop for Rig {
     }
 }
 
-async fn core(
-    cfg: &CoreConfig,
-    store: &Arc<Store>,
-    aws: &Arc<Aws>,
-    stand_in: &Arc<Mutex<AwsStandIn>>,
-) -> (CoreHandle, Client) {
-    let broker = Arc::new(Broker::new(aws.clone()));
+async fn core(cfg: &CoreConfig, store: &Arc<Store>, aws: &Arc<Aws>) -> (CoreHandle, Client) {
+    let broker = Broker::new(aws.clone())
+        .with_platform(Platform::MacOs)
+        .with_keychain(Arc::new(NoKeys));
+    let broker = Arc::new(broker);
     let http = Arc::new(FakeHttp::new(|_| panic!("no HTTP here")));
     let core = app::start(cfg.clone(), store.clone(), broker, http)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    core.engine.aws_stand_in(stand_in.clone());
     let client = Client::connect(&cfg.socket_path).await;
     (core, client)
 }
 
 /// Core with `aws` connected, the tag set, and the profiles asked about both kinds. The loop
 /// does not look again by itself for an hour: a test runs the rounds.
-async fn rig_with(profiles: &[SsoProfile], regions: &[&str], every: Duration) -> Rig {
+async fn rig_with(profiles: &[Profile], regions: &[&str], every: Duration) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -262,18 +298,10 @@ async fn rig_with(profiles: &[SsoProfile], regions: &[&str], every: Duration) ->
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let store = Arc::new(Store::open(cfg.db_path()).unwrap());
     let aws = Arc::new(Aws::default());
-    for p in profiles {
-        let mut accounts = aws.accounts.lock().unwrap();
-        accounts.insert(p.name.clone(), p.account_id.clone());
-    }
-    let stand_in = Arc::new(Mutex::new(AwsStandIn {
-        asked: profiles.to_vec(),
-        cost_asked: profiles.to_vec(),
-        regions: regions.iter().map(|r| r.to_string()).collect(),
-        told: Vec::new(),
-    }));
-    let (core, client) = core(&cfg, &store, &aws, &stand_in).await;
-    let rig = Rig {
+    std::fs::create_dir_all(cfg.aws_config_file.parent().unwrap()).unwrap();
+    write(&cfg, &aws, profiles);
+    let (core, client) = core(&cfg, &store, &aws).await;
+    let mut rig = Rig {
         _dir: dir,
         cfg,
         store,
@@ -281,16 +309,18 @@ async fn rig_with(profiles: &[SsoProfile], regions: &[&str], every: Duration) ->
         core: Some(core),
         client,
         clock,
-        stand_in,
     };
+    let regions: Vec<String> = regions.iter().map(|r| r.to_string()).collect();
     rig.set(|s| {
-        s.enabled_sources = vec![SourceKind::Aws];
+        s.aws.regions = regions;
         s.aws.tag_key = "switchyard".into();
     });
+    rig.ok("connectors.connect", json!({"name": "aws"})).await;
+    rig.world().ran.clear();
     rig
 }
 
-async fn rig(profiles: &[SsoProfile], regions: &[&str]) -> Rig {
+async fn rig(profiles: &[Profile], regions: &[&str]) -> Rig {
     rig_with(profiles, regions, Duration::from_secs(3600)).await
 }
 
@@ -323,7 +353,7 @@ impl Rig {
 
     async fn restart(&mut self) {
         self.core.take().unwrap().stop().await;
-        let (core, client) = core(&self.cfg, &self.store, &self.aws, &self.stand_in).await;
+        let (core, client) = core(&self.cfg, &self.store, &self.aws).await;
         self.core = Some(core);
         self.client = client;
     }
@@ -429,8 +459,52 @@ impl Rig {
         world.ran.iter().filter(|a| a[1] == command).count()
     }
 
-    fn told(&self) -> Vec<String> {
-        std::mem::take(&mut self.stand_in.lock().unwrap().told)
+    fn write(&self, profiles: &[Profile]) {
+        write(&self.cfg, &self.aws, profiles);
+    }
+
+    async fn entry(&mut self) -> Value {
+        let list = self.ok("connectors.list", json!({})).await;
+        let entries = list.as_array().unwrap();
+        entries.iter().find(|e| e["name"] == "aws").unwrap().clone()
+    }
+
+    async fn card(&mut self) -> Value {
+        self.ok("aws.profiles", json!({})).await
+    }
+
+    /// What the card says of a profile.
+    async fn said_of(&mut self, name: &str) -> Value {
+        let card = self.card().await;
+        let profiles = card["profiles"].as_array().unwrap();
+        profiles.iter().find(|p| p["name"] == name).unwrap().clone()
+    }
+
+    async fn save(&mut self, change: impl FnOnce(&mut Settings)) {
+        let mut settings = self.store.get_settings().unwrap().unwrap();
+        change(&mut settings);
+        self.ok("settings.save", json!({"settings": settings}))
+            .await;
+    }
+
+    async fn watch(&self) -> Client {
+        let mut watcher = Client::connect(&self.cfg.socket_path).await;
+        watcher.call(1, "events.subscribe", Value::Null).await;
+        watcher
+    }
+
+    /// The events since the last call. They come in the order they were told, so deleting a
+    /// template that is none marks the end.
+    async fn events(&mut self, watcher: &mut Client) -> Vec<Value> {
+        self.ok("templates.delete", json!({"id": "nobody"})).await;
+        let mut events = Vec::new();
+        loop {
+            let line = watcher.recv().await.expect("the marker comes");
+            if line["params"]["type"] == "templates_changed" {
+                return events;
+            }
+            events.push(line["params"].clone());
+        }
     }
 
     /// An anomaly of `impact` dollars that changed `days_ago`.
@@ -544,8 +618,6 @@ async fn what_could_not_be_asked_settles_nothing() {
     rig.fire(THREE, CENTRAL, "expired-too", 600);
     rig.alarms().await;
     assert_eq!(rig.listed().await.len(), 6);
-    rig.told();
-
     for (account, region, name) in [
         (ONE, WEST, "refused"),
         (ONE, CENTRAL, "a"),
@@ -568,34 +640,13 @@ async fn what_could_not_be_asked_settles_nothing() {
     ];
     kept.sort();
     assert_eq!(rig.listed().await, kept);
-    let told = rig.told();
-    let expired = told.iter().filter(|t| t.starts_with("expired "));
-    assert_eq!(expired.collect::<Vec<_>>(), ["expired other lab"]);
-    assert!(told.contains(&"works work".to_string()), "{told:?}");
-    assert!(
-        told.contains(&"problem prod: Not allowed: cloudwatch:DescribeAlarms.".to_string()),
-        "{told:?}"
+    let command = rig.said_of("lab").await["command"].clone();
+    assert_eq!(command, "aws sso login --profile lab");
+    assert_eq!(
+        rig.said_of("prod").await["problem"],
+        "The permission cloudwatch:DescribeAlarms is missing."
     );
-    assert!(!told.iter().any(|t| t.starts_with("unreachable")));
-}
-
-#[tokio::test]
-async fn a_refusal_is_an_answer_and_slowing_down_is_none() {
-    let rig = rig(&[prod()], &[WEST]).await;
-    rig.wrong("*", "*", "*", Answer::Refused);
-    rig.alarms().await;
-    let told = rig.told();
-    assert!(told.contains(&"works work".to_string()), "{told:?}");
-    rig.right();
-    rig.wrong("*", "*", "*", Answer::Slow);
-    rig.alarms().await;
-    assert_eq!(rig.told(), ["unreachable AWS asked to slow down."]);
-    // A cost question without an answer says nothing about what the profile may do.
-    rig.right();
-    rig.wrong("ce get-anomalies", "*", "*", Answer::Silent);
-    rig.costs().await;
-    let told = rig.told();
-    assert!(!told.iter().any(|t| t.starts_with("problem")), "{told:?}");
+    assert_eq!(rig.entry().await["state"], "connected");
 }
 
 #[tokio::test]
@@ -626,11 +677,89 @@ async fn an_answer_that_is_not_whole_settles_nothing() {
 }
 
 #[tokio::test]
-async fn nothing_that_answers_says_so() {
-    let rig = rig(&[prod()], &[WEST]).await;
+async fn a_refusal_is_an_answer_and_slowing_down_is_none() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.wrong("*", "*", "*", Answer::Refused);
+    rig.alarms().await;
+    assert_eq!(rig.entry().await["state"], "connected");
+    rig.right();
+    rig.wrong("*", "*", "*", Answer::Slow);
+    for _ in 0..3 {
+        rig.alarms().await;
+    }
+    let entry = rig.entry().await;
+    assert_eq!(entry["state"], "unreachable", "{entry}");
+    assert_eq!(entry["problem"], "AWS asked to slow down.");
+    // A cost question without an answer says nothing about what the profile may do.
+    rig.right();
+    rig.alarms().await;
+    rig.wrong("ce get-anomalies", "*", "*", Answer::Silent);
+    rig.costs().await;
+    let said = rig.said_of("prod").await;
+    assert!(said.get("problem").is_none(), "{said}");
+}
+
+#[tokio::test]
+async fn three_silent_rounds_say_that_aws_cannot_be_reached() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
     rig.wrong("*", "*", "*", Answer::Silent);
     rig.alarms().await;
-    assert_eq!(rig.told(), ["unreachable AWS does not answer."]);
+    rig.alarms().await;
+    assert_eq!(rig.entry().await["state"], "connected");
+    rig.alarms().await;
+    let entry = rig.entry().await;
+    assert_eq!(entry["state"], "unreachable", "{entry}");
+    assert_eq!(entry["problem"], "AWS does not answer.");
+    rig.right();
+    rig.alarms().await;
+    assert_eq!(rig.entry().await["state"], "connected");
+}
+
+#[tokio::test]
+async fn one_notice_for_each_expired_login() {
+    let mut rig = rig(&[prod(), staging(), lab()], &[WEST, CENTRAL]).await;
+    let mut watcher = rig.watch().await;
+    let notices = |events: Vec<Value>| {
+        let events = events.iter();
+        events
+            .filter(|e| e["data"]["kind"] == "connector_refused")
+            .count()
+    };
+    rig.wrong("*", "prod", "*", Answer::Expired);
+    rig.wrong("*", "staging", "*", Answer::Expired);
+    for _ in 0..3 {
+        rig.alarms().await;
+        rig.costs().await;
+    }
+    assert_eq!(notices(rig.events(&mut watcher).await), 1);
+    rig.right();
+    rig.alarms().await;
+    rig.wrong("*", "prod", "*", Answer::Expired);
+    rig.wrong("*", "staging", "*", Answer::Expired);
+    rig.wrong("*", "lab", "*", Answer::Expired);
+    rig.alarms().await;
+    rig.alarms().await;
+    assert_eq!(notices(rig.events(&mut watcher).await), 2);
+}
+
+#[tokio::test]
+async fn a_change_is_told_to_the_apps_once() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.alarms().await;
+    rig.card().await;
+    let mut watcher = rig.watch().await;
+    let changes = |events: Vec<Value>| {
+        let events = events.iter();
+        events.filter(|e| e["type"] == "connectors_changed").count()
+    };
+    rig.write(&[prod(), staging()]);
+    rig.alarms().await;
+    assert_eq!(changes(rig.events(&mut watcher).await), 1, "the file");
+    rig.save(|s| s.aws.cost_profiles = vec!["prod".into()])
+        .await;
+    rig.events(&mut watcher).await;
+    rig.costs().await;
+    assert_eq!(changes(rig.events(&mut watcher).await), 1, "the next check");
 }
 
 #[tokio::test]
@@ -753,17 +882,26 @@ async fn a_profile_switched_off_or_removed_hides_its_items() {
     rig.alarms().await;
     rig.costs().await;
     assert_eq!(rig.listed().await.len(), 3);
-    rig.stand_in.lock().unwrap().asked = vec![prod()];
-    rig.stand_in.lock().unwrap().cost_asked = vec![prod()];
+    rig.write(&[prod()]);
     rig.alarms().await;
     assert_eq!(rig.listed().await, [id_of(ONE, WEST, "a")]);
-    rig.stand_in.lock().unwrap().asked = vec![prod(), staging()];
-    rig.stand_in.lock().unwrap().cost_asked = vec![prod(), staging()];
+    rig.write(&[prod(), staging()]);
+    assert_eq!(rig.listed().await.len(), 3);
+    let off = |on| {
+        move |s: &mut Settings| {
+            let choice = json!({"name": "staging", "on": on});
+            s.aws.profiles = vec![serde_json::from_value(choice).unwrap()];
+        }
+    };
+    rig.save(off(false)).await;
+    assert_eq!(rig.listed().await, [id_of(ONE, WEST, "a")]);
+    rig.save(off(true)).await;
     assert_eq!(rig.listed().await.len(), 3);
     // What nothing asks about any more could never be settled.
-    rig.stand_in.lock().unwrap().regions = vec![CENTRAL.into()];
+    rig.save(|s| s.aws.regions = vec![CENTRAL.into()]).await;
     assert_eq!(rig.listed().await, [cost_id(TWO, "c")]);
-    rig.stand_in.lock().unwrap().cost_asked = vec![prod()];
+    rig.save(|s| s.aws.cost_profiles = vec!["prod".into()])
+        .await;
     assert_eq!(rig.listed().await, [""; 0]);
 }
 
@@ -787,10 +925,9 @@ async fn an_expired_login_is_tried_with_one_profile_a_round() {
     assert!(probes[0].starts_with("get-caller-identity "), "{probes:?}");
     assert_eq!(rig.listed().await, [id_of(ONE, WEST, "a")]);
     rig.right();
-    rig.told();
     rig.alarms().await;
     assert_eq!(rig.count("describe-alarms"), 4, "asked in the same round");
-    assert!(rig.told().contains(&"works work".to_string()));
+    assert!(rig.said_of("prod").await.get("command").is_none());
 }
 
 #[tokio::test]
@@ -821,13 +958,10 @@ async fn at_most_four_commands_run_at_once_and_rounds_never_overlap() {
 
 #[tokio::test]
 async fn a_round_starts_soon_after_the_settings_change() {
-    let mut rig = rig_with(&[prod()], &[WEST], Duration::from_secs(3600)).await;
-    rig.set(|s| s.enabled_sources = Vec::new());
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.set(|s| s.aws.tag_key = String::new());
     rig.fire(ONE, WEST, "a", 600);
-    let mut settings = rig.store.get_settings().unwrap().unwrap();
-    settings.enabled_sources = vec![SourceKind::Aws];
-    let params = serde_json::to_value(&settings).unwrap();
-    rig.ok("settings.save", json!({"settings": params})).await;
+    rig.save(|s| s.aws.tag_key = "switchyard".into()).await;
     until("the item", || {
         !rig.store.list_source_items().unwrap().is_empty()
     })
@@ -836,19 +970,22 @@ async fn a_round_starts_soon_after_the_settings_change() {
 
 #[tokio::test]
 async fn the_loop_works_only_while_aws_is_connected() {
-    let rig = rig_with(&[prod()], &[WEST], Duration::from_millis(30)).await;
-    rig.set(|s| s.enabled_sources = Vec::new());
+    let mut rig = rig_with(&[prod()], &[WEST], Duration::from_millis(30)).await;
+    until("rounds", || rig.count("describe-alarms") >= 3).await;
+    rig.ok("connectors.disconnect", json!({"name": "aws"}))
+        .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        rig.count("get-anomalies") <= 1,
+        "rounds do not ask costs again"
+    );
     rig.ran();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(rig.ran(), [""; 0]);
-    rig.set(|s| s.enabled_sources = vec![SourceKind::Aws]);
-    until("rounds", || rig.count("describe-alarms") >= 3).await;
-    assert_eq!(
-        rig.count("get-anomalies"),
-        1,
-        "rounds do not ask costs again"
-    );
+    rig.ok("connectors.connect", json!({"name": "aws"})).await;
+    rig.ran();
+    until("rounds again", || rig.count("describe-alarms") >= 3).await;
+    assert_eq!(rig.count("get-anomalies"), 0);
 }
 
 // ---- Costs ----
@@ -867,9 +1004,10 @@ async fn costs_are_asked_once_a_day() {
     let (one, two) = (rig.engine(), rig.engine());
     tokio::join!(one.aws_cost_round(now), two.aws_cost_round(now));
     assert_eq!(rig.count("get-anomalies"), 2);
-    assert!(rig
-        .told()
-        .contains(&"problem prod: Not allowed: ce:GetAnomalies.".to_string()));
+    assert_eq!(
+        rig.said_of("prod").await["problem"],
+        "The permission ce:GetAnomalies is missing."
+    );
     rig.right();
     rig.restart().await;
     rig.costs().await;
@@ -901,17 +1039,21 @@ async fn costs_are_asked_once_a_day() {
 
 #[tokio::test]
 async fn one_account_is_asked_once_however_its_profile_is_named() {
-    let rig = rig(&[prod()], &[WEST]).await;
+    let mut rig = rig(&[prod()], &[WEST]).await;
     rig.costs().await;
-    let other = profile("prod-admin", ONE, "work");
-    rig.aws
-        .accounts
-        .lock()
-        .unwrap()
-        .insert(other.name.clone(), ONE.into());
-    rig.stand_in.lock().unwrap().cost_asked = vec![other, prod()];
+    let asked = rig.store.cost_asked_at(ONE).unwrap().unwrap();
+    rig.write(&[profile("prod-admin", ONE, "work"), prod()]);
+    rig.save(|s| {
+        s.aws.cost_profiles = vec!["prod-admin".into()];
+        let choice = json!({"name": "prod-admin", "on": true});
+        s.aws.profiles = vec![serde_json::from_value(choice).unwrap()];
+    })
+    .await;
     rig.costs().await;
     assert_eq!(rig.count("get-anomalies"), 1);
+    let next = rig.card().await["next_cost_check"].clone();
+    let next: DateTime<Utc> = serde_json::from_value(next).unwrap();
+    assert_eq!(next, asked + TimeDelta::hours(24));
 }
 
 #[tokio::test]

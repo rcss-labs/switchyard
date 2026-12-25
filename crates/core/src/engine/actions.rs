@@ -165,7 +165,6 @@ impl Engine {
                 .store
                 .set_source_item_flags(&item.id, Some(true), Some(true))
                 .map_err(store_err)?;
-            self.aws_seen(&item.id);
             self.publish_unseen();
             return to_value(&self.with_slack_actions(done));
         }

@@ -15,7 +15,6 @@ mod collisions;
 mod connectors;
 mod copies;
 mod creds;
-pub use aws::AwsStandIn;
 pub use creds::{YumdrakeEnv, YumdrakeGap};
 mod digest;
 mod ext;
@@ -343,6 +342,7 @@ impl Engine {
     /// background loops. Call once, after `set_links`.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
+        self.aws_keep_source_at_start().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.drop_bundle_downloads();
         logs::clear_cache(&self.cfg.data_dir);
