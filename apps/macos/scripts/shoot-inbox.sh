@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pictures of the whole Inbox window, light and dark, against the fake Core.
+# Pictures of the whole Inbox window (AWS items and the expired login too), light and dark, against the fake Core.
 # usage: scripts/shoot-inbox.sh OUTPUT_FOLDER [SAMPLES_FOLDER]; SCENARIO=tickets for 0.1.10's screens, next for 0.1.12's, watch for 0.1.13's, copies for 0.1.14's, insight for 0.1.15's
 # Needs `swift build` first. No window takes the keyboard, and nothing of an installed Switchyard is touched.
 set -euo pipefail

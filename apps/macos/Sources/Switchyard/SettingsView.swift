@@ -50,6 +50,16 @@ struct SettingsView: View {
     /// `draft` was made from `base`, the settings as they were then.
     struct Edit { var draft, base: CoreSettings }
     var pages: [SettingsView.Pane: Edit] = [:]
+    /// Typed into the AWS card and not left yet. An amount that is none keeps the page from being saved.
+    var awsAmount: String?
+    var awsRegions: String?
+    func blocked(_ page: SettingsView.Pane) -> Bool {
+        page == .sources && awsAmount.map { AwsAmount.parse($0) == nil } ?? false
+    }
+    func revert(_ page: SettingsView.Pane) {
+        pages[page] = nil
+        if page == .sources { (awsAmount, awsRegions) = (nil, nil) }
+    }
 }
 
 /// Edits a copy of the settings; Save writes it all in one call.
@@ -81,12 +91,12 @@ private struct SettingsDraft<Content: View>: View {
             }
             HStack {
                 Spacer()
-                Button("Revert") { drafts.pages[page] = nil }.disabled(draft == store.settings)
+                Button("Revert") { drafts.revert(page) }.disabled(draft == store.settings && !drafts.blocked(page))
                 Button {
                     let sent = draft
-                    Task { saving = true; if await store.saveSettings(sent) { drafts.pages[page] = nil }; saving = false }
+                    Task { saving = true; if await store.saveSettings(sent) { drafts.revert(page) }; saving = false }
                 } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save") } }
-                .buttonStyle(SignalButtonStyle()).disabled(draft == store.settings || saving || store.connection != .connected)
+                .buttonStyle(SignalButtonStyle()).disabled(draft == store.settings || drafts.blocked(page) || saving || store.connection != .connected)
                 .keyboardShortcut("s")
             }
             .padding(10)
@@ -173,9 +183,11 @@ private struct GeneralPane: View {
 }
 
 private struct SourcesPane: View {
+    @Environment(SettingsDrafts.self) private var drafts
     @Binding var draft: CoreSettings
 
     var body: some View {
+        @Bindable var drafts = drafts
         FormColumns {
             Section {
                 Stepper(value: $draft.pollIntervalSeconds, in: 30...3600, step: 30) {
@@ -195,6 +207,7 @@ private struct SourcesPane: View {
                     .font(.caption).foregroundStyle(Brand.quietInk)
             }
             YumdrakeCardSection(draft: $draft)
+            AwsCardSection(draft: $draft, typedAmount: $drafts.awsAmount, typedRegions: $drafts.awsRegions)
         }
     }
 }

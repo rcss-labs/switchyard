@@ -91,13 +91,14 @@ extension SessionState {
 }
 
 extension SourceKind {
-    var label: String { self == .github ? "GitHub" : rawValue.capitalized }
+    var label: String { self == .github ? "GitHub" : self == .aws ? "AWS" : rawValue.capitalized }
     var symbol: String {
         switch self {
         case .jira: return "ticket"
         case .github: return "arrow.triangle.pull"
         case .slack: return "number"
         case .yumdrake: return "shippingbox"
+        case .aws: return "cloud"
         }
     }
 }

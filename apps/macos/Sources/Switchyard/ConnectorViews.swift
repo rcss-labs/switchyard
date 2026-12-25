@@ -175,6 +175,10 @@ private struct ConnectorStateRow: View {
                 case .connect, .replaceToken:
                     Button(action.title) { store.openConnectorForm(service) }.buttonStyle(SignalButtonStyle(compact: true))
                         .accessibilityLabel("\(action.title) \(service.buttonName)")
+                case .connectNow:
+                    Button(action.title) { Task { await store.aws.connect() } }.buttonStyle(SignalButtonStyle(compact: true))
+                        .disabled(store.aws.connecting || store.aws.profiles?.profiles.isEmpty != false)
+                        .accessibilityLabel("\(action.title) \(service.buttonName)")
                 case .checkAgain, .checkNow:
                     Button { Task { await store.checkConnector(service) } } label: {
                         HStack(spacing: 5) { if checking { ProgressView().controlSize(.small) }; Text(checking ? "Checking…" : action.title) }
@@ -360,8 +364,18 @@ struct SourceProblemRows: View {
 
     var body: some View {
         let problems = store.sourceProblems
-        if !problems.isEmpty {
+        let logins = store.expiredAwsLogins
+        if !problems.isEmpty || !logins.isEmpty {
             VStack(spacing: 6) {
+                ForEach(logins) { login in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.problemInk).accessibilityHidden(true)
+                        Text(verbatim: login.line).font(.callout).textSelection(.enabled)
+                            .lineLimit(4).help(login.line)
+                        Spacer(minLength: 8)
+                        CopyCommandButton(command: login.command)
+                    }
+                }
                 ForEach(problems) { problem in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.problemInk).accessibilityHidden(true)

@@ -84,6 +84,7 @@ public enum JumpSearch {
 extension SourceItem {
     /// What names it for a person: a Slack item has only ids that nobody reads, so its channel.
     public var readableId: String {
+        if source == .aws { return detail.map(\.typeLabel).flatMap { $0.isEmpty ? nil : $0 } ?? awsKind }
         guard source == .slack else { return number ?? externalId }
         return detail?.facts.first { $0.label == "Channel" }?.text ?? "Slack"
     }

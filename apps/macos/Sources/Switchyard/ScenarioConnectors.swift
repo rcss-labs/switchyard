@@ -35,6 +35,10 @@ enum ConnectorTour {
             ConnectorStatus(name: name, configured: state != .notSet, state: state, account: account, place: place, problem: problem, missing: missing,
                             workedAt: state == .unreachable ? Date().addingTimeInterval(-5400) : nil)
         }
+        /// Every list keeps the AWS card connected, unless it says otherwise.
+        func preview(_ list: [ConnectorStatus]) {
+            store.previewConnectors(list.contains { $0.name == "aws" } ? list : list + [entry("aws", .connected)])
+        }
         let jira = entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net")
         let github = entry("github", .connected, account: "sam-example", place: "github.com")
         let slack = entry("slack", .connected, account: "sam", place: "Acme workspace")
@@ -44,12 +48,12 @@ enum ConnectorTour {
                                              place: "yum.acme.example", access: .readOnly, cliMissing: true)
 
         await pane("Sources")
-        store.previewConnectors([jira, entry("github", .notSet), entry("slack", .unreachable), onePassword])
+        preview([jira, entry("github", .notSet), entry("slack", .unreachable), onePassword])
         await shot("sources-connected-notset-unreachable")
-        store.previewConnectors([entry("jira", .refused, problem: "Jira no longer accepts this email and token."),
+        preview([entry("jira", .refused, problem: "Jira no longer accepts this email and token."),
                                  entry("github", .unchecked), entry("slack", .incomplete, account: "sam", missing: ["channels:history", "users:read"]), onePassword])
         await shot("sources-refused-unchecked-incomplete")
-        store.previewConnectors([jira, github, slack, onePassword, yumdrake, yumdrakeAgents])
+        preview([jira, github, slack, onePassword, yumdrake, yumdrakeAgents])
         await shot("sources-yumdrake")
         await size(1000, 900)
         await shot("sources-yumdrake-narrow")
@@ -62,15 +66,17 @@ enum ConnectorTour {
         await shot("sources-narrow")
         await size(1500, 900)
 
+        await awsCard(store: store, pane: pane, size: size, shot: shot, preview: preview)
+
         await pane("Credentials")
-        store.previewConnectors([jira, github, slack, onePassword])
+        preview([jira, github, slack, onePassword])
         await shot("credentials-1password-connected")
-        store.previewConnectors([jira, github, slack, entry("onepassword", .notSet)])
+        preview([jira, github, slack, entry("onepassword", .notSet)])
         await shot("credentials-1password-notset")
 
         // The form, in the states an owner meets.
         await pane("Sources")
-        store.previewConnectors([entry("jira", .notSet), github, entry("slack", .notSet), onePassword])
+        preview([entry("jira", .notSet), github, entry("slack", .notSet), onePassword])
         await wait()
         func open(_ service: ConnectorService, _ fill: (ConnectorFormModel) -> Void = { _ in }) async -> ConnectorFormModel? {
             store.closeConnectorForm()
@@ -109,12 +115,12 @@ enum ConnectorTour {
             await shot("form-slack-bot-token")
         }
         store.closeConnectorForm()
-        store.previewConnectors([jira, entry("github", .refused, problem: "GitHub no longer accepts this token."), slack, onePassword])
+        preview([jira, entry("github", .refused, problem: "GitHub no longer accepts this token."), slack, onePassword])
         await wait()
         _ = await open(.github)
         await shot("form-github-replace")
         store.closeConnectorForm()
-        store.previewConnectors([jira, entry("github", .notSet), slack, entry("onepassword", .notSet)])
+        preview([jira, entry("github", .notSet), slack, entry("onepassword", .notSet)])
         await wait()
         _ = await open(.github)
         await shot("form-github-empty")
@@ -126,7 +132,7 @@ enum ConnectorTour {
         settings.jiraEmail = "sam@acme.example"
         _ = await store.saveSettings(settings)
         store.closeConnectorForm()
-        store.previewConnectors([jira, github, slack, onePassword])
+        preview([jira, github, slack, onePassword])
         await wait()
         store.openConnectorForm(.jira)
         await shot("form-jira-edit")
@@ -136,7 +142,7 @@ enum ConnectorTour {
         await credentialEditors(model: model, dir: dir, wait: wait)
 
         // Jira's query. The fake Core answers by the words of the query.
-        store.previewConnectors([jira, github, slack, onePassword])
+        preview([jira, github, slack, onePassword])
         await store.jqlTest.run("assignee = currentUser() AND statusCategory != Done")
         await shot("jql-count")
         await store.jqlTest.run("assignee === me")
@@ -145,17 +151,17 @@ enum ConnectorTour {
 
         store.route = .inbox
         await wait(2)
-        store.previewConnectors([entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net", problem: "The value 'ABX' does not exist for the field 'project'."),
+        preview([entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net", problem: "The value 'ABX' does not exist for the field 'project'."),
                                  entry("github", .refused, problem: "GitHub no longer accepts this token."),
                                  entry("slack", .incomplete, account: "sam", missing: ["users:read"]), onePassword])
         await shot("inbox-problem-rows")
         let marked = store.connectors
         await pane("Sources")
-        store.previewConnectors(marked)
+        preview(marked)
         await shot("sources-wrong-query")
         store.route = .inbox
         await wait(2)
-        store.previewConnectors([jira, entry("github", .refused, problem: "GitHub no longer accepts this token."), slack, onePassword])
+        preview([jira, entry("github", .refused, problem: "GitHub no longer accepts this token."), slack, onePassword])
         store.searchText = "zzzz"
         await shot("inbox-empty-with-problem")
         store.searchText = ""
@@ -167,6 +173,40 @@ enum ConnectorTour {
         store.focusedConnector = .slack
         await shot("sources-opened-from-inbox-slack")
         AppQuit.request()
+    }
+
+    /// The AWS card: connected, not connected, without a profile, with an expired login, and with many long names.
+    private static func awsCard(store: AppStore, pane: (String) async -> Void, size: (CGFloat, CGFloat) async -> Void,
+                                shot: (String) async -> Void, preview: ([ConnectorStatus]) -> Void) async {
+        await pane("Sources")
+        await size(1500, 1500)
+        guard let four = store.aws.profiles else { return }
+        func show(_ name: String, _ state: ConnectorState, _ profiles: [AwsProfile], problem: String? = nil, command: String? = nil) async {
+            var list = four
+            list.profiles = profiles
+            preview([ConnectorStatus(name: "aws", configured: state != .notSet, state: state, problem: problem, command: command)])
+            store.aws.preview(list)
+            store.focusedConnector = .aws
+            await shot(name)
+        }
+        await show("aws-connected", .connected, four.profiles)
+        await show("aws-not-connected", .notSet, four.profiles)
+        await show("aws-no-profile", .notSet, [])
+        let command = "aws sso login --profile staging"
+        var expired = four.profiles
+        for i in expired.indices where expired[i].name == "staging" { (expired[i].problem, expired[i].command) = ("The SSO login is expired.", command) }
+        await show("aws-expired-login", .connected, expired)
+        let long = "platform-observability-production-readonly-eu-central-60ltrs"
+        let many = [AwsProfile(name: long, accountId: "111111111111", on: true, problem: "The SSO login is expired.", command: "aws sso login --profile \(long)"),
+                    AwsProfile(name: long + "-admin", accountId: "111111111111", on: false, sameAs: long)]
+            + (1...10).map { AwsProfile(name: "team-\($0)", accountId: "222222222222", on: $0 == 1) }
+        await show("aws-twelve-long-names", .connected, many)
+        await size(1000, 1500)
+        await show("aws-twelve-long-names-narrow", .connected, many)
+        await size(1000, 620)
+        await show("aws-smallest-window", .connected, expired)
+        store.aws.preview(four)
+        await size(1500, 900)
     }
 
     /// The editor of a value under Credentials, in a window of its own that is outside every screen too.

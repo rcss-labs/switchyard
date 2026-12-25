@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pictures of the connector cards, the form and the Inbox row, light and dark, against the fake Core.
+# Pictures of the connector and AWS cards, the form and the Inbox rows, light and dark, against the fake Core.
 # usage: scripts/shoot-connectors.sh OUTPUT_FOLDER
 # Needs `swift build` first. No window takes the keyboard, and nothing of an installed Switchyard is touched.
 set -euo pipefail

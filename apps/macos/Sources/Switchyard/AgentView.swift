@@ -260,7 +260,7 @@ struct FinishSheet: View {
                 Toggle("Comment on the source ticket with a summary", isOn: $steps.commentBack)
                     .disabled(session.sourceItemId == nil || !takesComments)
                 if session.sourceItemId == nil { Text("Link a ticket first to enable comment-back.").font(.caption).foregroundStyle(.secondary) }
-                else if !takesComments { Text("Yumdrake runs take no comments.").font(.caption).foregroundStyle(.secondary) }
+                else if !takesComments, let item = store.sourceItem(session.sourceItemId) { Text(item.noCommentsWords).font(.caption).foregroundStyle(.secondary) }
                 Toggle("Remove the worktree", isOn: $steps.removeWorktree)
                 Toggle("Export plan, decisions and summary to Obsidian", isOn: $steps.exportToObsidian)
                 HStack {

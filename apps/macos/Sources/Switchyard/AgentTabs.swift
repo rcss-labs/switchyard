@@ -24,7 +24,8 @@ struct BriefTab: View {
                         HStack {
                             Image(systemName: item.source.symbol)
                             Text("\(item.source.label) \(item.readableId)").font(.headline)
-                            Badge(text: item.status)
+                            // AWS's own status says nothing to the owner.
+                            if item.source != .aws { Badge(text: item.status) }
                             Spacer()
                             if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl) { Link("Open source", destination: url) }
                         }

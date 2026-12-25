@@ -2,7 +2,7 @@ import Foundation
 
 // Mirrors crates/proto/src/model.rs. Wire names are snake_case.
 
-public enum SourceKind: String, Codable, Sendable, CaseIterable, Hashable { case jira, github, slack, yumdrake }
+public enum SourceKind: String, Codable, Sendable, CaseIterable, Hashable { case jira, github, slack, yumdrake, aws }
 public enum AgentKind: String, Codable, Sendable, CaseIterable, Hashable { case claude, codex }
 extension AgentKind {
     public var label: String { self == .claude ? "Claude Code" : "Codex" }
@@ -70,6 +70,7 @@ public enum Capabilities {
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
     public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
     public static let plan = "plan"
+    public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
@@ -177,12 +178,20 @@ public extension SourceItem {
         case .slack: return nil
         // `HOST[:PORT]/USER/NUMBER`: only the run's own number is for people.
         case .yumdrake: return "#" + (externalId.split(separator: "/").last.map(String.init) ?? externalId)
+        // An ARN, or `cost/ACCOUNT/ANOMALY`: nobody reads these, and they name an account.
+        case .aws: return nil
         case .jira, .github: return externalId
         }
     }
 
     /// Whether something can be written back to its source.
-    var takesComments: Bool { source != .yumdrake }
+    var takesComments: Bool { source != .yumdrake && source != .aws }
+
+    /// Why "Finish" offers no comment.
+    var noCommentsWords: String { source == .aws ? "AWS items take no comments." : "Yumdrake runs take no comments." }
+
+    /// The word of an AWS item, from its `external_id`.
+    var awsKind: String { externalId.hasPrefix("cost/") ? "Cost" : "Alarm" }
 
     func numberedTitle(separator: String) -> String { number.map { $0 + separator + title } ?? title }
 }
@@ -622,6 +631,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var askAwsIdentity: Bool?
     public var accountMarks: [AccountMark]?
     public var toolboxNames: [String]?
+    /// The AWS source. nil from an older Core.
+    public var aws: AwsSettings?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -635,6 +646,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
+        case aws
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -668,6 +680,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         askAwsIdentity = (try? c.decodeIfPresent(Bool.self, forKey: .askAwsIdentity)) ?? nil
         accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
+        aws = (try? c.decodeIfPresent(AwsSettings.self, forKey: .aws)) ?? nil
     }
 }
 

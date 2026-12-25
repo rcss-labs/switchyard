@@ -36,7 +36,7 @@ extension SourceItem {
     /// The chips of the item; its status alone while Core has not laid it out.
     var chips: [ItemChip] {
         if let detail, !detail.chips.isEmpty { return detail.chips }
-        return source == .slack || status.isEmpty ? [] : [ItemChip(status)]
+        return source == .slack || source == .aws || status.isEmpty ? [] : [ItemChip(status)]
     }
 }
 

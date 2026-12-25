@@ -157,7 +157,16 @@ public final class AppStore {
     /// The card the owner was sent to from the Inbox; the Sources page scrolls to it.
     public var focusedConnector: ConnectorService?
     /// Sources that are on and need the owner.
-    public var sourceProblems: [SourceProblem] { SourceProblem.all(connectors, enabled: settings.enabledSources) }
+    public var sourceProblems: [SourceProblem] {
+        let all = SourceProblem.all(connectors, enabled: settings.enabledSources)
+        // The row with the command says it for AWS.
+        return expiredAwsLogins.isEmpty ? all : all.filter { $0.service != .aws }
+    }
+    /// The rows above the Inbox for AWS logins that are expired.
+    public var expiredAwsLogins: [AwsExpiredLogin] {
+        guard aws.supported else { return [] }
+        return AwsExpiredLogin.all(profiles: aws.profiles?.profiles ?? [], connector: connector(ConnectorService.aws.rawValue), enabled: settings.enabledSources)
+    }
     /// Numbers the questions and changes of `connectors` and of `settings`: an answer to an older question does not
     /// overwrite a newer one. (A newer question that is still open takes nothing away.)
     @ObservationIgnored private var asked = 0
@@ -238,6 +247,7 @@ public final class AppStore {
     public let tells = TellModel()
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
+    public let aws = AwsModel()
     public let plan = PlanModel()
     public let timeline = TimelineModel(), tunnels = TunnelsModel(), logReader = LogReaderModel()
     /// Whether the app was in front before the present event; the app sets it.
@@ -391,6 +401,8 @@ public final class AppStore {
         if collisions.supported { Task { await collisions.load() } }
         copies.supported = caps.contains(Capabilities.copies)
         takeInstruments(caps)
+        aws.supported = caps.contains(Capabilities.awsInbox)
+        if aws.supported { Task { await aws.load() } }
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
         plan.supported = caps.contains(Capabilities.plan)
@@ -552,6 +564,7 @@ public final class AppStore {
         tells.store = self
         collisions.store = self
         limits.store = self
+        aws.attach(self)
         plan.store = self
         timeline.store = self
         tunnels.store = self
@@ -772,7 +785,8 @@ public final class AppStore {
     public func title(for s: Session) -> String {
         let item = sourceItem(s.sourceItemId)
         // A run's `external_id` names server and user, which no agent is called after.
-        let key = item.map { $0.source == .yumdrake ? $0.readableId : $0.externalId }
+        // An alarm may be named "alarm-…": its name is never cut.
+        let key = item.map { $0.source == .yumdrake ? $0.readableId : $0.source == .aws ? "" : $0.externalId }
         return AgentTitle.display(name: s.name, key: key ?? AgentKey.fallback(forId: s.id))
     }
 
@@ -1107,7 +1121,7 @@ public final class AppStore {
         case .terminalType(let request): typeAfterLimit(request)
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
-        case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
+        case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings(); await aws.load() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
         case .updateChanged(let status):
@@ -1549,6 +1563,7 @@ public final class AppStore {
             settings = saved
             settingsError = nil
             Task { await loadPrograms() }   // the answer can take seconds; the save is already done
+            Task { await aws.load() }
         } else if let refusal {
             settingsError = refusal
         }
@@ -1697,12 +1712,13 @@ public final class AppStore {
         case .yumdrake: message = "Your token is deleted and failed runs leave the Inbox. Agents keep their own login."
         case .yumdrakeAgents: message = "The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays."
         case .onepassword: message = "The token is deleted."
+        case .aws: message = "AWS is turned off. Nothing is deleted, and your SSO profiles stay as they are."
         }
         let title: String
         switch service {
         case .yumdrake: title = "Disconnect Yumdrake (Inbox)?"
         case .yumdrakeAgents: title = "Disconnect Yumdrake (Agents)?"
-        case .jira, .github, .slack, .onepassword: title = "Disconnect \(service.title)?"
+        case .jira, .github, .slack, .onepassword, .aws: title = "Disconnect \(service.title)?"
         }
         return ConfirmationQuestion(title: title, message: message, buttons: [
             ConfirmationButton(title: "Disconnect", role: .destructive) { [weak self] in Task { await self?.disconnectConnector(service) } },
