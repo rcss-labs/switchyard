@@ -12,17 +12,15 @@ Rectangle {
     onKeyChanged: telling = false
     readonly property bool writing: telling || (app.tell.revision >= 0 && (app.tell.hasDraft(key) || app.tell.wasSent(key)))
 
-    implicitHeight: column.implicitHeight + Kirigami.Units.largeSpacing * 2
-    color: card.muted ? "transparent" : Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(0.95, 0.45, 0.05, 0.12))
-    border.color: Kirigami.Theme.disabledTextColor
-    border.width: card.muted ? 1 : 0
-    radius: card.muted ? 4 : 0
+    implicitHeight: column.implicitHeight + Look.m * 2
+    color: card.muted ? "transparent" : Qt.tint(Look.page, Look.toneWash("attention"))
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Look.line }
 
     ColumnLayout {
         id: column
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
-        spacing: Kirigami.Units.smallSpacing
-        QQC2.Label { objectName: "collisionHeadline"; Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; textFormat: Text.PlainText; font.bold: true; text: box.card.headline || "" }
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: Look.m; leftMargin: Look.xl; rightMargin: Look.xl }
+        spacing: Look.s
+        Words { objectName: "collisionHeadline"; Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; font.weight: Font.DemiBold; text: box.card.headline || "" }
         Repeater {
             model: (box.card.sides || []).length
             RowLayout {
@@ -30,18 +28,18 @@ Rectangle {
                 required property int index
                 readonly property var value: (box.card.sides || [])[index] || ({})
                 Layout.fillWidth: true
-                QQC2.Label { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText; text: side.value.name || "" }
-                QQC2.Label { objectName: "collisionLines_" + side.index; textFormat: Text.PlainText; text: side.value.line || ""; Layout.maximumWidth: box.width * 0.35; elide: Text.ElideRight }
-                QQC2.Label { textFormat: Text.PlainText; text: side.value.state || ""; opacity: 0.7 }
+                Words { Layout.fillWidth: true; text: side.value.name || "" }
+                Words { objectName: "collisionLines_" + side.index; text: side.value.line || ""; Layout.maximumWidth: box.width * 0.35 }
+                Words { text: side.value.state || ""; quiet: true }
             }
         }
-        QQC2.Label { objectName: "collisionVerdict"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: box.card.verdict || ""; opacity: box.card.muted ? 0.7 : 1 }
-        QQC2.Label { objectName: "collisionSecondEnded"; visible: box.card.action === "ended"; textFormat: Text.PlainText; text: "The second agent has ended."; opacity: 0.7 }
+        Words { objectName: "collisionVerdict"; Layout.fillWidth: true; wrapMode: Text.Wrap; text: box.card.verdict || ""; quiet: box.card.muted === true }
+        Words { objectName: "collisionSecondEnded"; visible: box.card.action === "ended"; text: "The second agent has ended."; quiet: true }
         Flow {
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing * 2
-            QQC2.Button { objectName: "collisionShowBoth"; text: "Show both changes"; onClicked: app.collisions.openDiff(box.card.id) }
-            QQC2.Button {
+            spacing: Look.s
+            ActionButton { objectName: "collisionShowBoth"; text: "Show both changes"; onClicked: app.collisions.openDiff(box.card.id) }
+            ActionButton {
                 objectName: "collisionTell"
                 visible: box.card.action === "tell" && !box.writing && !box.card.quiet
                 text: "Tell the second one"
@@ -50,22 +48,22 @@ Rectangle {
                     Qt.callLater(field.take)
                 }
             }
-            QQC2.Button {
+            ActionButton {
                 objectName: "collisionContinue"
                 visible: box.card.action === "continue" && !box.card.quiet
                 text: "Continue " + (box.card.secondName || "").replace(/&/g, "&&")
                 onClicked: app.continueAgent(box.card.second)
             }
-            QQC2.Button {
+            ActionButton {
                 objectName: "collisionFine"
                 text: box.card.quiet ? "Undo" : "It is fine"
                 onClicked: app.collisions.quiet(box.card.id, box.card.quiet ? "undo" : "pair")
             }
-            QQC2.ToolButton {
+            ActionButton {
                 objectName: "collisionMore"
+                kind: "ghost"
                 icon.name: "overflow-menu"
-                text: "More"
-                display: QQC2.AbstractButton.IconOnly
+                tip: "More"
                 visible: !box.card.quiet
                 onClicked: {
                     menu.id = box.card.id // the card it was opened for

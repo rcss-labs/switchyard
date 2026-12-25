@@ -22,17 +22,17 @@ ColumnLayout {
     }
     property string shownId: ""
 
-    Kirigami.Separator { Layout.fillWidth: true }
+    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
     RowLayout {
         Layout.fillWidth: true
-        Layout.leftMargin: Kirigami.Units.largeSpacing
-        Layout.rightMargin: Kirigami.Units.smallSpacing
-        Layout.topMargin: Kirigami.Units.smallSpacing
-        Layout.bottomMargin: Kirigami.Units.smallSpacing
-        spacing: Kirigami.Units.smallSpacing
+        Layout.leftMargin: Look.l
+        Layout.rightMargin: Look.m
+        Layout.topMargin: Look.s
+        Layout.bottomMargin: Look.s
+        spacing: Look.s
         WorkerMark {
             Layout.alignment: Qt.AlignTop
-            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.topMargin: Look.xs
             implicitWidth: 12
             implicitHeight: 12
             workerState: details.worker.state || ""
@@ -62,19 +62,16 @@ ColumnLayout {
                 elide: Text.ElideRight
             }
         }
-        QQC2.ToolButton {
+        ActionButton {
             objectName: "workerDetailsClose"
             Layout.alignment: Qt.AlignTop
+            kind: "ghost"
             icon.name: "window-close"
-            text: "Close details"
-            Accessible.name: text
-            display: QQC2.AbstractButton.IconOnly
+            tip: "Close details"
             onClicked: details.wc.select("")
-            QQC2.ToolTip.text: text
-            QQC2.ToolTip.visible: hovered
         }
     }
-    Kirigami.Separator { Layout.fillWidth: true }
+    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
     QQC2.ScrollView {
         id: scroll
         objectName: "workerDetailsScroll"
@@ -82,9 +79,9 @@ ColumnLayout {
         Layout.fillHeight: true
         contentWidth: availableWidth
         ColumnLayout {
-            width: scroll.availableWidth - Kirigami.Units.largeSpacing * 2
-            x: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.smallSpacing
+            width: scroll.availableWidth - Look.l * 2
+            x: Look.l
+            spacing: Look.s
             QQC2.BusyIndicator {
                 Layout.alignment: Qt.AlignHCenter
                 visible: details.detail.task === undefined

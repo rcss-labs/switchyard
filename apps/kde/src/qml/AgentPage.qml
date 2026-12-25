@@ -5,8 +5,9 @@ import org.kde.kirigami as Kirigami
 
 /// One agent. Terminal first: a header row, at most one banner row, then the terminal fills the rest, with a thin strip of
 /// icons beside it. A panel opens over the terminal and never changes its size.
-Item {
+Rectangle {
     id: page
+    color: Look.page
     function finish() { header.finishAgent() }
     property var agent: ({})
     signal linkRequested()
@@ -15,6 +16,16 @@ Item {
     /// What the strip offers, top to bottom. A new panel is one entry here; `fills` adds a button that widens it to
     /// the whole terminal area.
     readonly property bool hasPull: app.pulls.revision >= 0 && app.pulls.has(agent.id || "")
+    // "Stop following" takes the panel away: it must not stay counted as open.
+    onHasPullChanged: if (!hasPull && app.panel === "pull") app.closePanel()
+    /// What was refused is said on the page of the agent it was about.
+    readonly property string agentId: agent.id || ""
+    onAgentIdChanged: retryError.text = ""
+    function retry() {
+        const id = agentId
+        retryError.text = ""
+        app.call("sessions.retry", { id: id }, function(ok, r, m) { if (!ok && page.agentId === id) retryError.text = m })
+    }
     // Each part only with its capability.
     readonly property var insightPanels: [
         { name: "files", title: "Files", icon: "document-multiple", width: Kirigami.Units.gridUnit * 30, content: filesPanel, fills: true, shown: app.files.supported },
@@ -53,29 +64,28 @@ Item {
             agent: page.agent
             onLinkRequested: page.linkRequested()
         }
-        Kirigami.Separator { Layout.fillWidth: true }
         AccountLine {
             objectName: "agentAccount"
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
+            Layout.topMargin: -Look.m // into the header's spare room: the terminal keeps more of the window
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
             account: page.agent.account || ({})
         }
         // One quiet line when other agents already work in this agent's folder. Nothing is blocked.
-        QQC2.Label {
+        Words {
             objectName: "otherAgentsNote"
             visible: !!page.agent.otherAgentsNote
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
-            Layout.topMargin: Kirigami.Units.smallSpacing
-            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Layout.bottomMargin: Look.s
             text: page.agent.otherAgentsNote || ""
-            textFormat: Text.PlainText
             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            opacity: 0.8
-            font: Kirigami.Theme.smallFont
+            quiet: true
+            small: true
         }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
         AgentBanner {
             Layout.fillWidth: true
             agent: page.agent
@@ -85,56 +95,94 @@ Item {
             agent: page.agent
         }
 
-        // The whole reason a failed agent gave, selectable, with Retry.
+        // The whole reason a failed agent gave, selectable, with Retry. A long one scrolls: the terminal keeps its room.
         Rectangle {
             id: failure
             visible: page.agent.state === "failed" && !!page.agent.failureReason
             Layout.fillWidth: true
-            implicitHeight: visible ? failureRow.implicitHeight + Kirigami.Units.largeSpacing * 2 : 0
-            color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(Kirigami.Theme.negativeTextColor.r, Kirigami.Theme.negativeTextColor.g, Kirigami.Theme.negativeTextColor.b, 0.10))
-            RowLayout {
-                id: failureRow
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Kirigami.Units.largeSpacing; rightMargin: Kirigami.Units.largeSpacing }
-                spacing: Kirigami.Units.largeSpacing
-                Kirigami.Icon { source: "dialog-error"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth; Layout.alignment: Qt.AlignTop }
-                QQC2.TextArea {
-                    objectName: "failureReason"
+            implicitHeight: visible ? failureGrid.implicitHeight + Look.m * 2 : 0
+            color: Qt.tint(Look.page, Look.toneWash("bad"))
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Look.line }
+            GridLayout {
+                id: failureGrid
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Look.xl; rightMargin: Look.xl }
+                columns: failure.width > Look.size(720) ? 2 : 1
+                columnSpacing: Look.l
+                rowSpacing: Look.s
+                RowLayout {
                     Layout.fillWidth: true
-                    readOnly: true
-                    selectByMouse: true
-                    background: null
-                    padding: 0
-                    wrapMode: TextEdit.Wrap
-                    text: page.agent.failureReason || ""
+                    spacing: Look.m
+                    Glyph { source: "dialog-error"; color: Look.toneInk("bad"); Layout.alignment: Qt.AlignTop }
+                    Flickable {
+                        id: reasonScroll
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(reason.implicitHeight, Math.floor(page.height * 0.22))
+                        contentWidth: width
+                        contentHeight: reason.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        acceptedButtons: Qt.NoButton // a drag selects
+                        QQC2.ScrollBar.vertical: ThinBar {}
+                        TextEdit {
+                            id: reason
+                            objectName: "failureReason"
+                            width: reasonScroll.width - Look.m
+                            readOnly: true
+                            selectByMouse: true
+                            activeFocusOnTab: true
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.Wrap
+                            text: page.agent.failureReason || ""
+                            color: Look.ink
+                            selectionColor: Brand.signalOrange
+                            selectedTextColor: Brand.carbon
+                            font.pixelSize: Look.text
+                            Accessible.name: "Why the agent failed"
+                        }
+                    }
                 }
-                QQC2.Button {
-                    objectName: "failureDiscard"
-                    visible: page.agent.isScratch !== true // a scratch agent already has Finish & discard in the header
-                    text: "Discard"
-                    icon.name: "edit-delete"
-                    Layout.alignment: Qt.AlignTop
-                    onClicked: failedDiscard.open()
-                }
-                QQC2.Button {
-                    objectName: "failureOpenSettings"
-                    // Core words these as "claude was not found..." or "The path of claude in Settings: ..."
-                    visible: /^(claude|codex) was not found/.test(page.agent.failureReason || "") || (page.agent.failureReason || "").indexOf("in Settings") >= 0
-                    text: "Open Settings"
-                    icon.name: "configure"
-                    Layout.alignment: Qt.AlignTop
-                    onClicked: page.openSettings("general")
-                }
-                QQC2.Button {
-                    id: failureRetry
-                    objectName: "failureRetry"
-                    text: "Retry"
-                    icon.name: "view-refresh"
-                    Layout.alignment: Qt.AlignTop
-                    onClicked: app.call("sessions.retry", { id: page.agent.id }, function(ok, r, m) { if (!ok) retryError.text = m })
+                Flow {
+                    Layout.alignment: Qt.AlignRight | Qt.AlignTop
+                    Layout.fillWidth: failureGrid.columns === 1
+                    layoutDirection: Qt.RightToLeft
+                    spacing: Look.s
+                    ActionButton {
+                        objectName: "failureRetry"
+                        text: "Retry"
+                        icon.name: "view-refresh"
+                        onClicked: page.retry()
+                    }
+                    ActionButton {
+                        objectName: "failureOpenSettings"
+                        // Core words these as "claude was not found..." or "The path of claude in Settings: ..."
+                        visible: /^(claude|codex) was not found/.test(page.agent.failureReason || "") || (page.agent.failureReason || "").indexOf("in Settings") >= 0
+                        text: "Open Settings"
+                        icon.name: "configure"
+                        onClicked: page.openSettings("general")
+                    }
+                    ActionButton {
+                        objectName: "failureDiscard"
+                        visible: page.agent.isScratch !== true // a scratch agent already has Finish & discard in the header
+                        text: "Discard"
+                        icon.name: "edit-delete"
+                        onClicked: failedDiscard.open()
+                    }
                 }
             }
         }
-        QQC2.Label { id: retryError; visible: text !== ""; color: Kirigami.Theme.negativeTextColor; Layout.leftMargin: Kirigami.Units.largeSpacing; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Words {
+            id: retryError
+            visible: text !== ""
+            color: Look.toneInk("bad")
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            Layout.fillWidth: true
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Layout.topMargin: Look.s
+            Layout.bottomMargin: Look.s
+        }
 
         AgentNotices {
             Layout.fillWidth: true

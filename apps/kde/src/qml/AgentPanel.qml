@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
@@ -44,10 +43,7 @@ Item {
         // The details of a worker's box close first.
         Keys.onEscapePressed: app.panel === "workers" && app.workers.selected !== "" ? app.workers.select("") : app.closePanel()
 
-        Kirigami.Theme.colorSet: Kirigami.Theme.Window
-        Kirigami.Theme.inherit: false
-
-        Rectangle { anchors.fill: parent; color: Kirigami.Theme.backgroundColor }
+        Rectangle { anchors.fill: parent; color: Look.page }
         // Clicks and the wheel stop here and never reach the terminal area underneath.
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: (wheel) => wheel.accepted = true }
 
@@ -56,40 +52,37 @@ Item {
             spacing: 0
             RowLayout {
                 Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                Layout.rightMargin: Kirigami.Units.smallSpacing
-                Layout.topMargin: Kirigami.Units.smallSpacing
-                Layout.bottomMargin: Kirigami.Units.smallSpacing
-                Kirigami.Heading {
-                    level: 4
+                Layout.leftMargin: Look.l
+                Layout.rightMargin: Look.m
+                Layout.preferredHeight: Look.size(52)
+                spacing: Look.xs
+                Words {
+                    objectName: "panelTitle"
                     text: layer.shown ? layer.shown.title : ""
-                    elide: Text.ElideRight
+                    font.pixelSize: Look.size(16)
+                    font.weight: Font.DemiBold
                     Layout.fillWidth: true
                     Accessible.role: Accessible.Heading
+                    Accessible.name: text
                 }
-                QQC2.ToolButton {
+                ActionButton {
                     objectName: "panelFill"
+                    kind: "ghost"
                     // Only where there is something left to fill.
                     visible: !!layer.shown && layer.shown.fills === true && layer.width > layer.shown.width
                     icon.name: layer.filled ? "view-restore" : "view-fullscreen"
-                    text: layer.filled ? "Back to the side" : "Fill the terminal area"
-                    Accessible.name: text
-                    display: QQC2.AbstractButton.IconOnly
+                    tip: layer.filled ? "Back to the side" : "Fill the terminal area"
                     onClicked: layer.filled = !layer.filled
-                    QQC2.ToolTip.text: text
-                    QQC2.ToolTip.visible: hovered
                 }
-                QQC2.ToolButton {
+                ActionButton {
                     objectName: "panelClose"
+                    kind: "ghost"
                     icon.name: "window-close"
-                    text: "Close panel"
-                    display: QQC2.AbstractButton.IconOnly
+                    tip: "Close panel"
                     onClicked: app.closePanel()
-                    QQC2.ToolTip.text: "Close"
-                    QQC2.ToolTip.visible: hovered
                 }
             }
-            Kirigami.Separator { Layout.fillWidth: true }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -104,6 +97,6 @@ Item {
             anchors.fill: parent
             onPressed: (mouse) => { card.forceActiveFocus(Qt.MouseFocusReason); mouse.accepted = false }
         }
-        Kirigami.Separator { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } }
+        Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: 1; color: Look.line }
     }
 }

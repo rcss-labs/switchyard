@@ -58,6 +58,7 @@ add_library(switchyard_kde STATIC
     app/appcontroller.cpp app/appcontroller.h
     app/terminalbridge.cpp app/terminalbridge.h
     app/terminalslot.cpp app/terminalslot.h
+    app/diffhighlighter.h
     app/mainwindow.cpp app/mainwindow.h
     app/graphs.cpp app/graphs.h
     app/themeapplier.cpp app/themeapplier.h
