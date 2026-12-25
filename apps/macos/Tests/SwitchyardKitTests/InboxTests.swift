@@ -111,6 +111,37 @@ import FakeCoreKit
         #expect(store.filterSources == [.jira])
     }
 
+    @Test func anAgentIsFoundByTheNumberOfItsRun() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.addInboxItem(run)
+        #expect(await waitUntil { store.inbox.contains { $0.id == "y1" } })
+        var agent = Session(id: "s9", name: "n", host: localHostName, path: "/tmp/s9")
+        agent.sourceItemId = "y1"
+        store.searchText = "#4812"
+        #expect(store.matchesSearch(agent))
+    }
+
+    @Test func theEmptyInboxNamesYumdrakeOnlyWithACoreThatKnowsIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.previewConnectors([FakeCoreState.entry("yumdrake", .notSet)])
+        #expect(store.noSourcesWords == "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here.")
+        #expect(store.emptyInboxWords.hasPrefix("New tickets, pull requests, marked Slack messages and your failed Yumdrake runs appear here after the next poll (every "))
+        store.previewConnectors([FakeCoreState.entry("jira", .connected)])
+        #expect(store.noSourcesWords == "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here.")
+        #expect(store.emptyInboxWords.hasPrefix("New tickets, pull requests and marked Slack messages appear here after the next poll (every "))
+    }
+
+    /// Core sends what failed as plain rows and no body.
+    @Test func theSampleRunIsShapedAsCoreSendsIt() throws {
+        let sample = InboxSamples.yumdrake(now: Date())
+        #expect(sample.body.isEmpty)
+        let section = try #require(sample.detail?.sections.first)
+        #expect(section.title == "What failed" && section.markdown == nil)
+        #expect(section.links.map(\.key) == ["roll-backends / orders", nil])
+        #expect(section.links.first?.title == "tasks keep stopping, exit code 1")
+        #expect(sample.detail?.chips.map(\.text) == ["Failed, 3 of 4"])
+    }
+
     @Test func aRunTakesNoCommentAndNoTicketCheck() async throws {
         #expect(!run.takesComments)
         #expect(SourceItem(id: "i", source: .jira, externalId: "DO-1", url: "", title: "t", body: "", status: "").takesComments)

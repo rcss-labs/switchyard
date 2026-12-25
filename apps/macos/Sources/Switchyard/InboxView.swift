@@ -58,14 +58,14 @@ struct InboxView: View {
                 ContentUnavailableView {
                     Label("No sources connected", systemImage: "tray")
                 } description: {
-                    Text("Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here.")
+                    Text(store.noSourcesWords)
                 } actions: {
                     Button("Open Settings") { store.route = .settings }.buttonStyle(SignalButtonStyle())
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty && selected == nil {
                 EmptyState(title: store.inbox.isEmpty ? "Inbox is empty" : "Nothing matches", symbol: "tray",
-                           message: store.inbox.isEmpty ? "New tickets, pull requests, marked Slack messages and your failed Yumdrake runs appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
+                           message: store.inbox.isEmpty ? store.emptyInboxWords : "Change the filters or the search to see more.")
             } else {
                 HStack(spacing: 0) {
                     List(items, selection: $store.listSelection) { item in

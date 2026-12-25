@@ -711,7 +711,7 @@ public final class AppStore {
         let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
         if q.isEmpty { return true }
         let item = sourceItem(s.sourceItemId)
-        return [s.name, s.branch ?? "", item?.externalId ?? "", s.id].contains { $0.lowercased().contains(q) }
+        return [s.name, s.branch ?? "", item?.externalId ?? "", item?.readableId ?? "", s.id].contains { $0.lowercased().contains(q) }
     }
 
     public func matchesSearch(_ i: SourceItem) -> Bool {
@@ -723,7 +723,20 @@ public final class AppStore {
     public var shownInbox: [SourceItem] { inbox.filter(isListed) }
     /// The sources the Inbox filters by. A Core from before Yumdrake lists no such login, and has no runs.
     public var filterSources: [SourceKind] {
-        settings.enabledSources.filter { $0 != .yumdrake || connector(ConnectorService.yumdrake.rawValue) != nil }
+        settings.enabledSources.filter { $0 != .yumdrake || knowsYumdrake }
+    }
+    private var knowsYumdrake: Bool { connector(ConnectorService.yumdrake.rawValue) != nil }
+    /// What an Inbox with no source on says, and one with nothing in it.
+    public var noSourcesWords: String {
+        knowsYumdrake
+            ? "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
+            : "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here."
+    }
+    public var emptyInboxWords: String {
+        let what = knowsYumdrake
+            ? "New tickets, pull requests, marked Slack messages and your failed Yumdrake runs"
+            : "New tickets, pull requests and marked Slack messages"
+        return "\(what) appear here after the next poll (every \(settings.pollIntervalSeconds) seconds)."
     }
     private func isListed(_ item: SourceItem) -> Bool {
         (inboxSource == nil || item.source == inboxSource) && (!inboxUnseenOnly || !item.seen) && matchesSearch(item)

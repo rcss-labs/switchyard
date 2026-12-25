@@ -363,11 +363,12 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
     public enum Mode: Sendable { case connect, edit, replace }
     public let service: ConnectorService
     public let mode: Mode
-    public let hasSavedToken: Bool
-    /// Yumdrake only: the agents' login, and the token fields whose saved token no longer works.
-    public let hasSavedAgentsToken: Bool
-    private let broken: Set<ConnectorField>
-    private let savedSite: String
+    public private(set) var hasSavedToken: Bool
+    /// Yumdrake only: the agents' login, the token fields whose saved token no longer works, and the server Core
+    /// holds each saved token for.
+    public private(set) var hasSavedAgentsToken: Bool
+    private var broken: Set<ConnectorField>
+    private var savedAt: [ConnectorField: String] = [:]
     public static let enterAgainWords = "Enter this token again for the new server"
     /// false: an older Core, which saves without asking the service.
     public let checks: Bool
@@ -385,21 +386,29 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
     public init(_ service: ConnectorService, mode: Mode, hasSavedToken: Bool, hasSavedAgentsToken: Bool = false,
                 broken: Set<ConnectorField> = [], savedSite: String = "", checks: Bool = true) {
         self.service = service; self.mode = mode; self.hasSavedToken = hasSavedToken; self.checks = checks
-        self.hasSavedAgentsToken = hasSavedAgentsToken; self.broken = broken; self.savedSite = savedSite
+        self.hasSavedAgentsToken = hasSavedAgentsToken; self.broken = broken
+        let server = ConnectorInput.server(savedSite)
+        if hasSavedToken { savedAt[.token] = server }
+        if hasSavedAgentsToken { savedAt[.agentsToken] = server }
     }
 
     private var keepsSavedToken: Bool { mode == .edit && hasSavedToken }
 
     private func hasSaved(_ field: ConnectorField) -> Bool { field == .token ? hasSavedToken : hasSavedAgentsToken }
     /// Core ties a saved token to the server it was given for.
-    private var moved: Bool {
-        guard let saved = ConnectorInput.server(savedSite) else { return false }
-        return ConnectorInput.server(site) != saved
+    private func moved(_ field: ConnectorField) -> Bool {
+        savedAt[field].map { $0 != ConnectorInput.server(site) } ?? false
+    }
+    /// Core has taken a login's token for this server.
+    mutating func took(_ request: ConnectorRequest) {
+        let field: ConnectorField = request.name == ConnectorService.yumdrakeAgents.rawValue ? .agentsToken : .token
+        if field == .token { hasSavedToken = true } else { hasSavedAgentsToken = true }
+        broken.remove(field)
+        savedAt[field] = request.site.flatMap(ConnectorInput.server)
     }
     /// A saved login whose token is not typed again for the new server.
     public var missingAtNewServer: ConnectorField? {
-        guard moved else { return nil }
-        return [.token, .agentsToken].first { hasSaved($0) && isEmpty($0) }
+        [.token, .agentsToken].first { moved($0) && isEmpty($0) }
     }
 
     private func isEmpty(_ field: ConnectorField) -> Bool {
@@ -433,11 +442,12 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
 
     /// What is said under a token field of Yumdrake.
     public func hint(for field: ConnectorField) -> String? {
-        if hasSaved(field) && moved { return Self.enterAgainWords }
+        if moved(field) { return Self.enterAgainWords }
         if hasSaved(field) && !broken.contains(field) && !(mode == .replace && field == (service == .yumdrakeAgents ? .agentsToken : .token)) {
             return "Leave empty to keep the present token"
         }
-        return field == .agentsToken && !hasSaved(field) ? "Optional" : nil
+        // A form opened for the agents' login requires their token.
+        return field == .agentsToken && !hasSaved(field) && service != .yumdrakeAgents ? "Optional" : nil
     }
 
     /// The field an error of one call belongs to.
@@ -469,9 +479,14 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
         guard let server = ConnectorInput.server(site) else { return [] }
         let typedAny = !token.isEmpty || !agentsToken.isEmpty
         return [(ConnectorService.yumdrake, token, ConnectorField.token), (.yumdrakeAgents, agentsToken, .agentsToken)].compactMap { login, typed, field in
-            guard typedAny ? !typed.isEmpty : hasSaved(field) && !moved else { return nil }
+            guard typedAny ? !typed.isEmpty : hasSaved(field) && !moved(field) else { return nil }
             return ConnectorRequest(name: login.rawValue, token: typed.isEmpty ? nil : typed, site: server, email: nil, unchecked: unchecked)
         }
+    }
+
+    /// Without what was typed as a token, the longer first in case one holds the other.
+    func masked(_ message: String) -> String {
+        [token, agentsToken].sorted { $0.count > $1.count }.reduce(message, ConnectorInput.withoutToken)
     }
 
     public func request(unchecked: Bool) -> ConnectorRequest {

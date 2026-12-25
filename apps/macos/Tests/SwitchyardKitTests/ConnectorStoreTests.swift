@@ -110,6 +110,66 @@ import FakeCoreKit
         #expect(server.state.settings.yumdrakeUrl == "https://yum.acme.example")
     }
 
+    /// Core took the owner's token for another server since, or another token: it is sent again.
+    @Test func goingBackToAServerSendsTheOwnersTokenAgain() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "mine-made-up", agents: "bad-made-up")
+        await model.submit()
+        model.form.site = "https://other.acme.example"
+        await model.submit()
+        #expect(server.state.settings.yumdrakeUrl == "https://other.acme.example")
+        model.form.site = "https://yum.acme.example"
+        model.form.agentsToken = "theirs-made-up"
+        await model.submit()
+        #expect(model.finished)
+        #expect(sent(server, "connectors.connect") == 6)
+        #expect(server.state.settings.yumdrakeUrl == "https://yum.acme.example")
+        #expect(model.taken.isEmpty)
+    }
+
+    @Test func goingBackToATokenSendsItAgain() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "first-made-up", agents: "bad-made-up")
+        await model.submit()
+        model.form.token = "second-made-up"
+        await model.submit()
+        model.form.token = "first-made-up"
+        model.form.agentsToken = "theirs-made-up"
+        await model.submit()
+        #expect(model.finished)
+        #expect(sent(server, "connectors.connect") == 6)
+    }
+
+    /// Core holds the owner's token for the new server after half a move, so it is the old one that now needs it.
+    @Test func afterHalfAMoveTheOldServerNeedsTheTokenThatMoved() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        await (try yumdrakeForm(store, token: "mine-made-up", agents: "theirs-made-up")).submit()
+        store.openConnectorForm(.yumdrake)
+        let model = try #require(store.connectorForm)
+        model.form.site = "https://other.acme.example"
+        model.form.token = "mine-made-up"
+        await model.submit()
+        model.form.token = ""
+        model.form.site = "https://yum.acme.example"
+        #expect(model.form.hint(for: .token) == ConnectorForm.enterAgainWords)
+        #expect(model.form.hint(for: .agentsToken) == "Leave empty to keep the present token")
+        #expect(model.form.missingAtNewServer == .token)
+        #expect(!model.form.canSubmit)
+    }
+
+    @Test func aClosedFormHoldsNoToken() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "mine-made-up", agents: "bad-made-up")
+        await model.submit()
+        #expect(!model.taken.isEmpty)
+        model.close()
+        #expect(model.taken.isEmpty && model.form.token.isEmpty && model.form.agentsToken.isEmpty)
+    }
+
     @Test func connectOnALineOpensAConnectForm() async throws {
         let (server, store) = try await loaded { $0.setConnector("yumdrake", .connected); $0.setConnector("yumdrake_agents", .notSet) }
         defer { store.stop(); server.stop() }

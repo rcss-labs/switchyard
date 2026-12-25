@@ -441,6 +441,16 @@ struct ConnectorRulesTests {
         ConnectorRequest(name: name, token: token, site: "https://yum.acme.example", email: nil, unchecked: false)
     }
 
+    @Test func theAgentsTokenIsNotOptionalInAFormOpenedForIt() {
+        #expect(yumdrake(.yumdrakeAgents).hint(for: .agentsToken) == nil)
+        #expect(yumdrake(.yumdrake).hint(for: .agentsToken) == "Optional")
+    }
+
+    @Test func anErrorShowsNeitherTypedToken() {
+        let form = yumdrake(token: "mine-made-up", agents: "theirs-made-up")
+        #expect(form.masked("no: mine-made-up, theirs-made-up") == "no: •••, •••")
+    }
+
     @Test func theYumdrakeFormSendsTheOwnersLoginFirst() {
         #expect(ConnectorService.yumdrake.fields == [.site, .token, .agentsToken])
         #expect(ConnectorService.yumdrakeAgents.fields == [.site, .token, .agentsToken])

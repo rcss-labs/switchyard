@@ -16,14 +16,15 @@ public enum InboxSamples {
 
     /// A run of the owner's that failed, as the Inbox gets it from Yumdrake.
     public static func yumdrake(now: Date) -> SourceItem {
-        let failed = "roll-backends / orders: tasks keep stopping, exit code 1"
+        let failed = [ItemLink("tasks keep stopping, exit code 1", key: "roll-backends / orders"), ItemLink("missing variable PAYMENTS_URL")]
         let detail = ItemDetail(
             typeLabel: "Deploy",
-            chips: [ItemChip("Failed", .bad), ItemChip("3 of 4")],
+            subtitle: "Run 4812 · started by you on the web · version 1.4.2",
+            chips: [ItemChip("Failed, 3 of 4", .bad)],
             facts: [ItemFact("Run", "4812"), ItemFact("Environment", "staging"), ItemFact("Versions", "1.4.2"), ItemFact("Started by", "Web")],
-            sections: [ItemSection("What failed", markdown: failed)])
+            sections: [ItemSection("What failed", links: failed)])
         return SourceItem(id: "i13", source: .yumdrake, externalId: "yum.acme.example/7/4812", url: "https://yum.acme.example/runs/4812",
-                          title: "Deploy backends, staging", body: failed, status: "Failed", updatedAt: now.addingTimeInterval(-25 * 60), detail: detail)
+                          title: "Deploy backends, staging", body: "", status: "failed", updatedAt: now.addingTimeInterval(-25 * 60), detail: detail)
     }
 
     public static func jira(now: Date) -> (body: String, detail: ItemDetail) {
