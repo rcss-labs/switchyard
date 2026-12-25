@@ -38,11 +38,14 @@ Item {
         property bool answered: false
         property string what: ""
         title: "Leave and lose what you typed?"
-        preferredWidth: Kirigami.Units.gridUnit * 28
+        preferredWidth: Look.size(500)
         function ask() { what = app.unsavedWork(); answered = false; open() }
         onClosed: if (!answered) app.cancelLeave()
+        onOpened: unsavedButtons.focusCancel()
         QQC2.Label { textFormat: Text.PlainText; wrapMode: Text.Wrap; text: unsavedWork.what }
         footer: DialogButtons {
+            id: unsavedButtons
+            destructive: true
             objectName: "unsavedWorkButtons"
             acceptText: "Discard"
             onRejected: unsavedWork.close()

@@ -15,7 +15,7 @@ SyDialog {
         open()
     }
     title: "Remove from list"
-    onOpened: error.text = ""
+    onOpened: buttons.error = ""
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
         QQC2.Label {
@@ -33,19 +33,19 @@ SyDialog {
             wrapMode: Text.Wrap
             text: dialog.prompt.message
         }
-        Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
-        DialogButtons {
-            objectName: "removeButtons"
-            acceptText: dialog.prompt.button
-            busy: dialog.busy
-            onRejected: dialog.close()
-            onAccepted: {
-                dialog.busy = true
-                app.removeAgents(dialog.ids, function(ok, removed, message) {
-                    dialog.busy = false
-                    if (ok) dialog.close(); else error.text = app.plainText(message)
-                })
-            }
+    }
+    footer: DialogButtons {
+        id: buttons
+        objectName: "removeButtons"
+        acceptText: dialog.prompt.button
+        busy: dialog.busy
+        onRejected: dialog.close()
+        onAccepted: {
+            dialog.busy = true
+            app.removeAgents(dialog.ids, function(ok, removed, message) {
+                dialog.busy = false
+                if (ok) dialog.close(); else buttons.error = app.plainText(message)
+            })
         }
     }
 }

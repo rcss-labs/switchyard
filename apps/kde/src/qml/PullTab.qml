@@ -373,6 +373,7 @@ ColumnLayout {
         footer: DialogButtons {
             objectName: "mergeButtons"
             acceptText: "Merge"
+            enterSubmits: false // a merge cannot be taken back: a click or Space
             onRejected: confirm.close()
             onAccepted: { confirm.close(); app.pulls.merge(confirm.shown.agentId, confirm.shown.method, confirm.shown.head) }
         }

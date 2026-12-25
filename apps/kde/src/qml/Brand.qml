@@ -44,6 +44,8 @@ QtObject {
     function status(dark) {
         return dark ? { ok: "#6FD68A", problem: "#FFA14D", quiet: "#BDBDC2" } : { ok: "#1C6B30", problem: "#A23B00", quiet: "#55555A" }
     }
+    /// Failures the disconnected page says by itself.
+    function saidByThePage(text) { return text === "Connection to Switchyard Core was lost" || text === "Not connected to Switchyard Core" }
     /// Number of open dialogs. The terminal widget sits above the QML scene, so it hides while one is open.
     property int overlayCount: 0
 }

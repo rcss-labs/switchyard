@@ -8,6 +8,7 @@ SyDialog {
     title: "Delete the search index?"
     ColumnLayout {
         QQC2.Label {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: "It is built again from the conversations on this computer, which are not changed. Until then, search finds less."

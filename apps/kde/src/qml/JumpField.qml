@@ -41,8 +41,11 @@ QQC2.Popup {
     padding: Kirigami.Units.smallSpacing
     onAboutToShow: { took = false; field.text = ""; update() }
     // The terminal widget lies above the QML scene: it hides, as for a dialog.
-    onOpened: { Brand.overlayCount++; field.forceActiveFocus() }
-    onClosed: { Brand.overlayCount = Math.max(0, Brand.overlayCount - 1); app.jumpClosed(!took) }
+    property bool counted: false
+    function uncount() { if (counted) { counted = false; Brand.overlayCount = Math.max(0, Brand.overlayCount - 1) } }
+    onOpened: { if (!counted) { counted = true; Brand.overlayCount++ } field.forceActiveFocus() }
+    onClosed: { uncount(); app.jumpClosed(!took) }
+    Component.onDestruction: uncount()
 
     contentItem: ColumnLayout {
         spacing: Kirigami.Units.smallSpacing

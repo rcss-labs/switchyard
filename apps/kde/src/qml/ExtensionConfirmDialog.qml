@@ -38,13 +38,13 @@ SyDialog {
                 : "This changes the CLI's own configuration, so it also applies outside Switchyard."
         }
         QQC2.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8; text: "Agents that are running pick the change up after they restart." }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
-        DialogButtons {
-            acceptText: dialog.action === "remove" ? "Remove" : (dialog.runsCode.length > 0 || dialog.codeUnknown) && dialog.runsCodeAction ? "I understand, continue" : "Continue"
-            destructive: dialog.action === "remove"
-            busy: dialog.busy
-            onRejected: dialog.close()
-            onAccepted: dialog.confirmed(dialog.action, dialog.ext)
-        }
+    }
+    footer: DialogButtons {
+        error: app.plainText(dialog.error)
+        acceptText: dialog.action === "remove" ? "Remove" : (dialog.runsCode.length > 0 || dialog.codeUnknown) && dialog.runsCodeAction ? "I understand, continue" : "Continue"
+        destructive: dialog.action === "remove"
+        busy: dialog.busy
+        onRejected: dialog.close()
+        onAccepted: dialog.confirmed(dialog.action, dialog.ext)
     }
 }

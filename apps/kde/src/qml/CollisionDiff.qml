@@ -8,8 +8,8 @@ SyDialog {
     id: dialog
     objectName: "collisionDiff"
     title: "Both changes"
-    preferredWidth: Kirigami.Units.gridUnit * 60
-    preferredHeight: Kirigami.Units.gridUnit * 30
+    preferredWidth: Look.size(1080)
+    preferredHeight: Look.size(540)
     readonly property bool wanted: app.collisions.diffId !== ""
     onWantedChanged: wanted ? open() : close()
     onClosed: app.collisions.closeDiff()

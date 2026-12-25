@@ -9,7 +9,7 @@ SyDialog {
     objectName: "startSheet"
     readonly property var plan: app.startPlan
     title: plan.done ? "Started" : plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
-    preferredWidth: Kirigami.Units.gridUnit * 46
+    preferredWidth: Look.size(800)
     function start(items) { plan.begin(items); template.currentIndex = 0; folder.text = ""; chips.files.clear(); open() }
     Connections {
         target: chips.files
@@ -20,17 +20,9 @@ SyDialog {
     }
     Connections { target: sheet.plan; function onChanged() { if (sheet.plan.done) chips.files.clear() } }
     onClosed: plan.end()
-    // Kirigami.Dialog binds the scrolled height to itself, so content that is filled after start stays at no height.
-    preferredHeight: body.implicitHeight + (header ? header.height : 0) + (footer ? footer.height : 0) + topPadding + bottomPadding
-    Binding {
-        target: sheet.contentItem.contentItem
-        property: "contentHeight"
-        value: body.implicitHeight + sheet.contentItem.topPadding + sheet.contentItem.bottomPadding
-    }
-
     /// Brings the first line that could not start into view: its reason must not wait below the fold.
     function showFailure() {
-        const flick = sheet.contentItem.contentItem
+        const flick = sheet.flickable
         for (let i = 0; i < cards.count; ++i) {
             const card = cards.itemAt(i)
             if (!card || card.line.status !== "failed") continue
@@ -48,11 +40,13 @@ SyDialog {
         spacing: Kirigami.Units.largeSpacing
         RowLayout {
             visible: app.templates.supported && app.templates.list.length > 0
-            QQC2.Label { text: "Template:" }
-            QQC2.ComboBox {
+            spacing: Look.s
+            Words { text: "Template" }
+            Dropdown {
                 id: template
                 objectName: "startTemplate"
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 18
+                Layout.preferredWidth: Look.size(320)
+                Accessible.name: "Template"
                 textRole: "name"
                 valueRole: "key"
                 model: [{ key: "", name: "None" }].concat(app.templates.list)
@@ -61,12 +55,13 @@ SyDialog {
         }
         RowLayout {
             visible: sheet.plan.needsFolder
-            QQC2.Label { text: "Folder:" }
-            QQC2.TextField {
+            spacing: Look.s
+            Words { text: "Folder" }
+            EntryField {
                 id: folder
                 objectName: "startFolder"
                 Layout.fillWidth: true
-                font.family: "monospace"
+                mono: true
                 placeholderText: "/path/to/folder"
                 Accessible.name: "Folder"
                 onTextChanged: sheet.plan.setFolder(text)
@@ -79,8 +74,9 @@ SyDialog {
             RowLayout {
                 id: blank
                 required property string modelData
-                QQC2.Label { textFormat: Text.PlainText; text: blank.modelData + ":" }
-                QQC2.TextField {
+                spacing: Look.s
+                Words { text: blank.modelData }
+                EntryField {
                     objectName: "startBlank_" + blank.modelData
                     Layout.fillWidth: true
                     Accessible.name: blank.modelData
@@ -114,9 +110,10 @@ SyDialog {
                 readonly property bool fixed: line.status === "starting" || line.status === "started"
                 objectName: "startLine_" + line.id
                 Layout.fillWidth: true
-                implicitHeight: column.implicitHeight + Kirigami.Units.largeSpacing * 2
-                radius: Kirigami.Units.cornerRadius
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.045)
+                implicitHeight: column.implicitHeight + Look.m * 2
+                radius: Look.cardRadius
+                color: Look.card
+                border.color: Look.line
 
                 function show(field, text) { if (field.text !== text) field.text = text }
                 function fill() {
@@ -134,9 +131,9 @@ SyDialog {
 
                 ColumnLayout {
                     id: column
-                    x: Kirigami.Units.largeSpacing
-                    y: Kirigami.Units.largeSpacing
-                    width: parent.width - Kirigami.Units.largeSpacing * 2
+                    x: Look.m
+                    y: Look.m
+                    width: parent.width - Look.m * 2
                     spacing: Kirigami.Units.smallSpacing
                     RowLayout {
                         Layout.fillWidth: true
@@ -171,32 +168,32 @@ SyDialog {
                         enabled: !card.fixed
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing
-                        QQC2.ComboBox {
+                        EditableDropdown {
                             id: repo
                             objectName: "startRepo_" + card.line.id
                             visible: sheet.plan.needsRepo
                             Layout.fillWidth: true
-                            Layout.preferredWidth: Kirigami.Units.gridUnit * 14
-                            editable: true
+                            Layout.preferredWidth: Look.size(240)
                             model: app.repos.map(r => r.path)
                             Accessible.name: "Repository"
                             onModelChanged: card.fill()
                             onActivated: sheet.plan.setRepo(card.line.id, currentText)
                             Connections { target: repo.contentItem; function onTextEdited() { sheet.plan.setRepo(card.line.id, repo.editText) } }
                         }
-                        QQC2.TextField {
+                        EntryField {
                             id: branch
                             objectName: "startBranch_" + card.line.id
                             visible: sheet.plan.needsRepo
                             Layout.fillWidth: true
-                            Layout.preferredWidth: Kirigami.Units.gridUnit * 12
-                            font.family: "monospace"
+                            Layout.preferredWidth: Look.size(200)
+                            mono: true
                             Accessible.name: "Branch"
                             onTextEdited: sheet.plan.setBranch(card.line.id, text)
                         }
-                        QQC2.ComboBox { id: agent; model: ["Claude Code", "Codex"]; Accessible.name: "Agent"; onActivated: sheet.plan.setAgent(card.line.id, currentIndex === 1 ? "codex" : "claude") }
-                        QQC2.ComboBox {
+                        Dropdown { id: agent; implicitWidth: Look.size(140); model: ["Claude Code", "Codex"]; Accessible.name: "Agent"; onActivated: sheet.plan.setAgent(card.line.id, currentIndex === 1 ? "codex" : "claude") }
+                        Dropdown {
                             id: host
+                            implicitWidth: Look.size(140)
                             readonly property var names: app.hostNames.concat(card.line.host && app.hostNames.indexOf(card.line.host) < 0 ? [card.line.host] : [])
                             model: names.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h)
                             visible: count > 1
@@ -225,7 +222,7 @@ SyDialog {
                             text: card.line.error || ""
                             color: Kirigami.Theme.negativeTextColor
                         }
-                        QQC2.Button { objectName: "startRetry_" + card.line.id; text: "Try again"; icon.name: "view-refresh"; onClicked: sheet.plan.retry(card.line.id) }
+                        ActionButton { objectName: "startRetry_" + card.line.id; text: "Try again"; icon.name: "view-refresh"; onClicked: sheet.plan.retry(card.line.id) }
                     }
                 }
             }
@@ -236,6 +233,7 @@ SyDialog {
         objectName: "startButtons"
         acceptText: sheet.plan.done ? "Close" : sheet.title
         acceptEnabled: sheet.plan.done || sheet.plan.canStart
+        cancelText: sheet.plan.done ? "" : "Cancel"
         onRejected: sheet.close()
         onAccepted: sheet.plan.done ? sheet.close() : sheet.plan.start()
     }
