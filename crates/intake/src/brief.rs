@@ -1,6 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
+use crate::yumdrake::{versions, HandoffGap, Run, NO_ANSWER};
 use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
 /// Renders the brief written to `.switchyard/brief.md`.
@@ -16,6 +17,80 @@ pub fn render(item: &SourceItem, related: &[SourceItem]) -> String {
         }
     }
     out
+}
+
+/// The brief of a failed Yumdrake run. Yumdrake keeps some of what a run says from AI assistants,
+/// which only its handoff heeds. So without one, only named fields that hold no text of an error
+/// are written, and nothing of the item's detail.
+pub fn render_yumdrake(
+    item: &SourceItem,
+    run: Option<&Run>,
+    handoff: Result<&str, &HandoffGap>,
+) -> String {
+    let mut out = format!("# Task brief\n\n## Source: {}\n\n", kind_label(item));
+    let url = single_line(&item.url);
+    let gap = match handoff {
+        Ok(prompt) => {
+            out.push_str(&fenced(&format!("URL: {url}\n\n{prompt}")));
+            return out;
+        }
+        Err(gap) => gap,
+    };
+    // Not the words of the server: they are text from outside too.
+    let why = match gap {
+        HandoffGap::NotKnown => "this Yumdrake server is older than handoffs",
+        HandoffGap::Off => "handoffs are turned off on this Yumdrake server",
+        HandoffGap::Failed(why) if why == NO_ANSWER => "Yumdrake did not answer in time",
+        HandoffGap::Failed(_) => "they could not be had from Yumdrake",
+    };
+    out.push_str(&format!(
+        "The details of the run were left out: {why}. Look at it at its address.\n\n"
+    ));
+    let title = single_line(&item.title);
+    let state = run.map_or(&item.status, |run| &run.state);
+    let mut text = format!(
+        "Title: {title}\nURL: {url}\nState: {}\n",
+        single_line(state)
+    );
+    match run {
+        Some(run) => text.push_str(&run_text(run)),
+        // Made by the source from numbers, versions and fixed words.
+        None => {
+            let subtitle = item.detail.as_ref().and_then(|d| d.subtitle.as_deref());
+            text.extend(subtitle.map(|s| format!("{}\n", single_line(s))));
+        }
+    }
+    out.push_str(&fenced(text.trim_end()));
+    out
+}
+
+/// What of a run may be told without its handoff: names, versions and states.
+fn run_text(run: &Run) -> String {
+    let mut text = format!(
+        "Run: {}\nEnvironment: {}\n",
+        run.number,
+        single_line(&run.environment)
+    );
+    let versions = versions(run).join(", ");
+    if !versions.is_empty() {
+        text.push_str(&format!("Versions: {}\n", single_line(&versions)));
+    }
+    if !run.services.is_empty() {
+        text.push_str("Services:\n");
+        for service in &run.services {
+            let line = format!("{}: {}", service.service, service.state);
+            text.push_str(&format!("- {}\n", single_line(&line)));
+        }
+    }
+    if !run.failures.is_empty() {
+        text.push_str("Steps that failed:\n");
+        for failure in &run.failures {
+            let place = [failure.step.as_str(), failure.service.as_str()];
+            let place: Vec<&str> = place.into_iter().filter(|p| !p.is_empty()).collect();
+            text.push_str(&format!("- {}\n", single_line(&place.join(" / "))));
+        }
+    }
+    text
 }
 
 fn kind_label(item: &SourceItem) -> &'static str {

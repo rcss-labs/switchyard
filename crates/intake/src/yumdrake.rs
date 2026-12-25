@@ -17,6 +17,8 @@ pub(crate) const SERVICE: &str = "yumdrake";
 /// The states of a run that make it the owner's business.
 pub const FAILED_STATES: [&str; 3] = ["failed", "partially_succeeded", "needs_reconciliation"];
 const HANDOFF_WAIT: Duration = Duration::from_secs(10);
+/// The `HandoffGap::Failed` of a server that stayed silent.
+pub(crate) const NO_ANSWER: &str = "no answer in time";
 const LONGEST_PROMPT: usize = 60_000;
 const LONGEST_NAME: usize = 200;
 const LONGEST_DETAIL: usize = 1000;
@@ -201,7 +203,7 @@ impl YumdrakeSource {
         let path = format!("/api/v1/runs/{number}/handoff");
         let answer = tokio::time::timeout(HANDOFF_WAIT, self.get(&path))
             .await
-            .map_err(|_| HandoffGap::Failed("no answer in time".into()))?;
+            .map_err(|_| HandoffGap::Failed(NO_ANSWER.into()))?;
         let found =
             answer.map_err(|error| match error {
                 IntakeError::Status { status: 404, .. }
@@ -220,8 +222,20 @@ impl YumdrakeSource {
         format!("{}/runs/{number}", self.server)
     }
 
+    /// Whose runs are listed.
+    pub fn user_id(&self) -> i64 {
+        self.user_id
+    }
+
+    /// The number of the run `item` is about, when the item is of this server and user.
+    pub fn number_of(&self, item: &SourceItem) -> Option<i64> {
+        parse_external_id(&item.external_id)
+            .filter(|(host, user, _)| host == host_of(&self.server) && *user == self.user_id)
+            .map(|(_, _, number)| number)
+    }
+
     /// The item of a run, with what a row of the list shows of it.
-    fn item(&self, run: &Run) -> SourceItem {
+    pub fn item(&self, run: &Run) -> SourceItem {
         let external_id = external_id(&self.server, self.user_id, run.number);
         let job = match run.job_name.as_str() {
             "" => &run.job_id,
@@ -261,12 +275,9 @@ impl Source for YumdrakeSource {
 
     async fn detail(&self, item: &SourceItem) -> Result<SourceItem, IntakeError> {
         ensure_kind(item, SourceKind::Yumdrake)?;
-        let number = parse_external_id(&item.external_id)
-            .filter(|(host, user, _)| host == host_of(&self.server) && *user == self.user_id)
-            .map(|(_, _, number)| number)
-            .ok_or_else(|| {
-                IntakeError::Invalid(format!("item {} is of another Yumdrake login", item.id))
-            })?;
+        let number = self.number_of(item).ok_or_else(|| {
+            IntakeError::Invalid(format!("item {} is of another Yumdrake login", item.id))
+        })?;
         let run = self.run(number).await?;
         if run.number != number || run.requested_by != self.user_id {
             return Err(not_understood("it is not the run that was asked for"));
@@ -403,7 +414,7 @@ fn rank(state: &str) -> u8 {
 }
 
 /// The versions of a run, each once.
-fn versions(run: &Run) -> Vec<&str> {
+pub(crate) fn versions(run: &Run) -> Vec<&str> {
     let mut versions: Vec<&str> = Vec::new();
     for service in &run.services {
         let version = service.version.as_str();
