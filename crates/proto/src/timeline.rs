@@ -12,8 +12,8 @@ pub struct TimelineGet {
     /// What one pixel stands for; shorter pieces are joined into `mixed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_seconds: Option<u64>,
-    /// Draw what is there: `from` may move later, long empty times come as `breaks`, and pieces
-    /// and marks are joined where they would not be read apart.
+    /// A picture that can be read: `from` may move later, long times in which nothing happened come
+    /// as `breaks`, and pieces too narrow for an eye are joined.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fit: bool,
 }
@@ -86,7 +86,7 @@ pub struct Lane {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
-    /// Removed, never waited, and busy for less than a minute: apps fold these into one line.
+    /// Removed, and there for less than a minute: apps say only how many such there are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub short: bool,
     pub pieces: Vec<Piece>,

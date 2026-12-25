@@ -21,15 +21,14 @@ const PIECES_IN_ALL: usize = 6000;
 const MARKS_IN_ALL: usize = 2500;
 const AT_ONCE: usize = 1000;
 const TEXT: usize = 120;
-/// In a fitted answer an empty time longer than this part of the span is folded.
-const FOLDED_PART: i32 = 20;
-/// What is less than this many pixels cannot be read apart, by a pointer or an eye.
-const PIECE_PIXELS: i32 = 4;
-const WAIT_PIXELS: i32 = 3;
-/// A mark that stands for several has room for its number.
-const MARK_PIXELS: i32 = 20;
-/// A removed agent that was busy for less has no line of its own in the apps.
-const SHORT_SECONDS: u64 = 60;
+/// In a fitted answer an empty time longer than this percentage of the axis is folded.
+const FOLDED_PERCENT: i32 = 15;
+/// What is narrower goes into what is beside it: it cannot be read by itself.
+const PIECE_PIXELS: i32 = 7;
+/// Waits closer to each other are one.
+const WAIT_PIXELS: i32 = 10;
+/// A removed agent that was there for less has no line of its own in the apps.
+const SHORT_SECONDS: i64 = 60;
 /// The state of a question is written a moment after the state of its agent.
 const MOMENT: Duration = Duration::seconds(5);
 
@@ -676,52 +675,126 @@ fn lane_drawn(pieces: Vec<Piece>, asked: Duration, resolution: Duration) -> Vec<
     }
 }
 
-/// The marks of one lane. Subagents are lines under it and the others moments above it, so a
-/// fitted answer joins each only with its own.
-fn marks_drawn(marks: &[LaneMark], resolution: Duration, fit: bool) -> Vec<LaneMark> {
-    if !fit {
-        return clustered(marks, resolution);
+/// The pieces of one lane of a fitted answer: only a wait is kept however short it was, several
+/// short ones are what most of them was, and a short time that was not recorded is not told.
+fn lane_fitted(pieces: Vec<Piece>, pixel: Duration, coarser: Duration) -> Vec<Piece> {
+    let narrow = (pixel * PIECE_PIXELS).max(coarser);
+    let mut whole: Vec<Piece> = Vec::new();
+    for mut piece in pieces {
+        if let Some(last) = whole.last_mut().filter(|l| piece.from - l.to < narrow) {
+            match (last.kind, piece.kind) {
+                (PieceKind::Waited, PieceKind::Waited) => {}
+                (PieceKind::Waited, _) => piece.from = last.to,
+                _ => last.to = piece.from,
+            }
+        }
+        whole.push(piece);
     }
-    let (under, above): (Vec<LaneMark>, Vec<LaneMark>) = marks
-        .iter()
-        .cloned()
-        .partition(|m| m.kind == LaneMarkKind::Subagent);
-    let mut drawn = clustered(&under, resolution);
-    drawn.extend(clustered(&above, resolution));
-    drawn.sort_by_key(|m| m.at);
-    drawn
+    let length = |p: &Piece| p.to - p.from;
+    let mut out: Vec<Piece> = Vec::new();
+    // Of the short ones that follow each other: how long each kind was in all.
+    let mut run: Vec<(Piece, Duration)> = Vec::new();
+    let end_run = |run: &mut Vec<(Piece, Duration)>, out: &mut Vec<Piece>| {
+        let ends = run.first().zip(run.last());
+        if let Some((from, to)) = ends.map(|(a, b)| (a.0.from, b.0.to)) {
+            let mut most = run.iter().max_by_key(|p| p.1).map(|p| p.0.clone());
+            if let Some(most) = most.as_mut() {
+                (most.from, most.to) = (from, to);
+                if run.len() > 1 {
+                    most.step = None;
+                }
+            }
+            out.extend(most);
+        }
+        run.clear();
+    };
+    for piece in waits_joined(whole, pixel * WAIT_PIXELS) {
+        let short = length(&piece) < narrow && piece.kind != PieceKind::Waited;
+        if !short || run.last().is_some_and(|l| l.0.to != piece.from) {
+            end_run(&mut run, &mut out);
+        }
+        if !short {
+            out.push(piece);
+            continue;
+        }
+        let before: Duration = run
+            .iter()
+            .filter(|p| p.0.kind == piece.kind)
+            .fold(Duration::zero(), |sum, p| sum + length(&p.0));
+        let all = before + length(&piece);
+        run.push((piece, all));
+    }
+    end_run(&mut run, &mut out);
+    // What is still narrow goes into the longer neighbour, and into a wait only if there is no other.
+    let mut drawn: Vec<Piece> = Vec::new();
+    let mut rest = out.into_iter().peekable();
+    while let Some(piece) = rest.next() {
+        if length(&piece) >= narrow || piece.kind == PieceKind::Waited {
+            drawn.push(piece);
+            continue;
+        }
+        let open = |p: &&Piece| p.kind != PieceKind::Waited;
+        let before = drawn.last().filter(|p| p.to == piece.from).filter(open);
+        let after = rest.peek().filter(|p| p.from == piece.to).filter(open);
+        match (before.map(length), after.map(length)) {
+            (Some(a), b) if b.is_none_or(|b| a >= b) => {
+                if let Some(last) = drawn.last_mut() {
+                    last.to = piece.to;
+                }
+            }
+            (_, Some(_)) => {
+                if let Some(next) = rest.peek_mut() {
+                    next.from = piece.from;
+                }
+            }
+            _ => drawn.push(piece),
+        }
+    }
+    same_merged(drawn)
 }
 
-/// Where a fitted answer begins, and the long times in it with nothing to show.
+/// The round local time before `at`: a quarter of an hour, or more on a longer axis.
+fn round_before(at: DateTime<Utc>, axis: Duration) -> DateTime<Utc> {
+    let step = match axis.num_hours() {
+        0 => 5 * 60,
+        1..=11 => 15 * 60,
+        12..=71 => 60 * 60,
+        _ => 6 * 60 * 60,
+    };
+    let offset =
+        i64::from(chrono::Offset::fix(at.with_timezone(&chrono::Local).offset()).local_minus_utc());
+    let round = (at.timestamp() + offset).div_euclid(step) * step - offset;
+    DateTime::from_timestamp(round, 0).unwrap_or(at)
+}
+
+/// Where a fitted answer begins, and the long times in it in which nothing happened.
 fn fitted_axis(
     lanes: &[Undrawn],
     (from, to): (DateTime<Utc>, DateTime<Utc>),
 ) -> (DateTime<Utc>, Vec<TimeSpan>) {
-    // An agent may stay ended, failed or in review for days: that is no activity.
-    let quiet = |kind| {
-        matches!(
-            kind,
-            PieceKind::Ended | PieceKind::Failed | PieceKind::Review
-        )
-    };
+    // The short ones have no bar, unless there are only such.
+    let any = lanes.iter().any(|(lane, ..)| !lane.short);
     let mut busy: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
-    for (_, _, pieces, marks) in lanes {
-        busy.extend(pieces.iter().map(|p| match quiet(p.kind) {
-            true => (p.from, p.from),
-            false => (p.from, p.to),
+    for (_, _, pieces, marks) in lanes.iter().filter(|(lane, ..)| !any || !lane.short) {
+        // An agent may be finished, failed or in review for days: only its beginning happened.
+        busy.extend(pieces.iter().map(|p| match p.kind {
+            PieceKind::Worked | PieceKind::Waited | PieceKind::Limit => (p.from, p.to),
+            _ => (p.from, p.from),
         }));
         busy.extend(marks.iter().map(|m| (m.at, m.at)));
     }
     // What only goes on from before the span did not happen in it.
     busy.retain(|b| b.1 > from && b.0 < to);
     busy.sort();
-    if busy.is_empty() {
+    let Some(first) = busy.first() else {
         return (from, Vec::new());
-    }
+    };
+    let begins = round_before(first.0, to - first.0).max(from);
+    let axis = to - begins;
     let mut empty = Vec::new();
-    let mut end = from;
+    let mut end = first.0;
     for (began, ended) in busy.into_iter().chain([(to, to)]) {
-        if (began - end) * FOLDED_PART > to - from {
+        if (began - end) * 100 > axis * FOLDED_PERCENT {
             empty.push((end, began));
         }
         end = end.max(ended);
@@ -729,22 +802,14 @@ fn fitted_axis(
     let folded = empty
         .iter()
         .fold(Duration::zero(), |sum, e| sum + (e.1 - e.0));
-    // Some of it stays on both sides, so that what is there does not touch the edge.
-    let margin = ((to - from - folded) / 50).max(Duration::minutes(1));
-    let mut begins = from;
-    let mut breaks = Vec::new();
-    for (a, b) in empty {
-        let whole = |at: DateTime<Utc>| at.duration_trunc(Duration::seconds(1)).unwrap_or(at);
-        if a == from {
-            begins = whole(b - margin).max(from);
-        } else if b - margin > a + margin {
-            breaks.push(TimeSpan {
-                from: whole(a + margin),
-                to: whole(b - margin),
-            });
-        }
-    }
-    (begins, breaks)
+    // Some of it stays on both sides, so that what is there does not touch the break.
+    let margin = (axis - folded) / 50;
+    let whole = |at: DateTime<Utc>| at.duration_trunc(Duration::seconds(1)).unwrap_or(at);
+    let breaks = empty.into_iter().map(|(a, b)| TimeSpan {
+        from: whole(a + margin),
+        to: whole(b - margin),
+    });
+    (begins, breaks.collect())
 }
 
 /// How many worked and waited at each change; the most of each slice when there are too many.
@@ -896,6 +961,8 @@ fn build(input: Input) -> Timeline {
         let mut marks = of.marks;
         tags(&mut marks, &of.seen);
         marks.retain(|m| m.at < until && m.end.unwrap_or(m.at) >= get.from);
+        // Told beside a piece, not drawn: what the agent itself did, not its many helpers.
+        marks.retain(|m| !get.fit || m.kind != LaneMarkKind::Subagent);
         marks.sort_by_key(|m| m.at);
         ids.push(recorded.id.as_str());
         all_pieces.push(pieces.clone());
@@ -912,6 +979,8 @@ fn build(input: Input) -> Timeline {
             .chain(marks.first().map(|m| m.at))
             .min()
             .unwrap_or(until);
+        let present = pieces.iter().filter(|p| p.kind != PieceKind::Ended);
+        let present = present.fold(Duration::zero(), |sum, p| sum + (p.to - p.from));
         let lane = Lane {
             session_id: recorded.id.clone(),
             name: session
@@ -925,20 +994,12 @@ fn build(input: Input) -> Timeline {
                 .map(|s| s.host.clone())
                 .filter(|host| host != LOCAL_HOST),
             removed: !recorded.live,
-            short: false,
+            short: !recorded.live && present < Duration::seconds(SHORT_SECONDS),
             pieces: Vec::new(),
             marks: Vec::new(),
             worked_seconds: seconds(&pieces, PieceKind::Worked),
             waited_seconds: seconds(&pieces, PieceKind::Waited),
             your_turn_seconds: seconds(&pieces, PieceKind::YourTurn),
-        };
-        let busy = lane.worked_seconds + lane.your_turn_seconds;
-        let lane = Lane {
-            short: lane.removed
-                && lane.waited_seconds == 0
-                && busy < SHORT_SECONDS
-                && marks.is_empty(),
-            ..lane
         };
         lanes.push((lane, began, pieces, marks));
     }
@@ -972,27 +1033,22 @@ fn build(input: Input) -> Timeline {
     let part = (span - folded).num_seconds() as f64 / span.num_seconds() as f64;
     let pixel = Duration::milliseconds((resolution.num_milliseconds() as f64 * part) as i64)
         .max(Duration::seconds(1));
-    let (apart, coarse, marked_apart) = match get.fit {
-        true => (
-            pixel * WAIT_PIXELS,
-            pixel * PIECE_PIXELS,
-            pixel * MARK_PIXELS,
-        ),
-        false => (resolution, resolution, resolution),
-    };
     let drawn = fitted(
         &lanes,
-        coarse,
+        pixel,
         (PIECES, in_all),
         span,
-        |(_, _, pieces, _), coarse| lane_drawn(pieces.clone(), apart, coarse),
+        |(_, _, pieces, _), coarse| match get.fit {
+            true => lane_fitted(pieces.clone(), pixel, coarse),
+            false => lane_drawn(pieces.clone(), pixel, coarse),
+        },
     );
     let marked = fitted(
         &lanes,
-        marked_apart,
+        pixel,
         (MARKS, MARKS_IN_ALL),
         span,
-        |(.., marks), apart| marks_drawn(marks, apart, get.fit),
+        |(.., marks), resolution| clustered(marks, resolution),
     );
     let lanes: Vec<Lane> = lanes
         .into_iter()
@@ -1032,14 +1088,6 @@ fn build(input: Input) -> Timeline {
         )),
     };
     notes.extend(clock);
-    if begins > get.from {
-        let date = begins.with_timezone(&chrono::Local);
-        // First: the axis is shorter than what was asked for.
-        notes.insert(
-            0,
-            format!("Nothing before {}.", date.format("%-d %b %H:%M")),
-        );
-    }
     Timeline {
         from: begins,
         to: get.to,
@@ -1159,6 +1207,29 @@ mod tests {
                 "{pieces:?} {drawn:?}"
             );
             assert!(drawn.windows(2).all(|w| w[0].to <= w[1].from), "{drawn:?}");
+        }
+    }
+
+    #[test]
+    fn a_fitted_lane_keeps_every_wait_and_has_no_narrow_piece_beside_another() {
+        let mut seed = 11;
+        for round in 0..5000 {
+            let pieces = lane(&mut seed);
+            let pixel = Duration::seconds([1, 30, 600][round % 3]);
+            let drawn = lane_fitted(pieces.clone(), pixel, pixel);
+            assert!(drawn.windows(2).all(|w| w[0].to <= w[1].from), "{drawn:?}");
+            for wait in pieces.iter().filter(|p| p.kind == PieceKind::Waited) {
+                let kept = |d: &Piece| {
+                    d.kind == PieceKind::Waited && d.from <= wait.from && wait.to <= d.to
+                };
+                assert!(drawn.iter().any(kept), "{wait:?} {drawn:?}");
+            }
+            for pair in drawn.windows(2).filter(|w| w[0].to == w[1].from) {
+                let narrow =
+                    |p: &Piece| p.kind != PieceKind::Waited && p.to - p.from < pixel * PIECE_PIXELS;
+                let waits = pair.iter().any(|p| p.kind == PieceKind::Waited);
+                assert!(waits || !pair.iter().any(narrow), "{pieces:?} {drawn:?}");
+            }
         }
     }
 }
