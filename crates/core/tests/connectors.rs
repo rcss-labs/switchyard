@@ -38,6 +38,12 @@ struct World {
     echo_token: bool,
     /// Requests that hold this text in their URL wait here for a permit.
     hold: Option<(String, Arc<Semaphore>)>,
+    /// Yumdrake: the two tokens belong to one person.
+    same_person: bool,
+    /// Yumdrake: it gives two different tokens the same id.
+    one_token_id: bool,
+    /// Yumdrake: a limited token that may not look at logs.
+    no_logs: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +51,8 @@ struct Services {
     world: Mutex<World>,
     held: AtomicUsize,
     requests: AtomicUsize,
+    /// The URL and the token of every request.
+    sent: Mutex<Vec<(String, String)>>,
 }
 
 fn token_of(request: &HttpRequest) -> String {
@@ -66,6 +74,7 @@ impl HttpClient for Services {
         self.requests.fetch_add(1, Ordering::SeqCst);
         let url = request.url.clone();
         let token = token_of(&request);
+        self.sent.lock().unwrap().push((url.clone(), token.clone()));
         // The answer is what the world said when the request was made.
         let (answer, hold) = {
             let world = self.world.lock().unwrap();
@@ -77,6 +86,7 @@ impl HttpClient for Services {
                     400,
                     &json!({"errorMessages": [format!("no field {token}")]}),
                 )),
+                false if url.contains("/api/v1/") => yumdrake(&world, &url, &token, good),
                 false => answer(&world, &url, good),
             };
             (answered, hold)
@@ -150,6 +160,46 @@ fn answer(world: &World, url: &str, good: bool) -> Result<HttpResponse, IntakeEr
     } else {
         ok(json!([]))
     }
+}
+
+/// `GOOD` is Ann's own token; any other is the agents', of a service user.
+fn yumdrake(
+    world: &World,
+    url: &str,
+    token: &str,
+    good: bool,
+) -> Result<HttpResponse, IntakeError> {
+    if world.down {
+        return Err(IntakeError::Transport("connection refused".into()));
+    }
+    if !good {
+        let body = json!({"error": {"message": "invalid token"}});
+        return Ok(HttpResponse::json(401, &body));
+    }
+    let own = token == GOOD;
+    let body = if url.ends_with("/api/v1/me") {
+        let grants = match world.no_logs {
+            true => json!([{"action": "view"}]),
+            false => json!([{"action": "view"}, {"action": "view_logs"}]),
+        };
+        json!({
+            "id": if own || world.same_person { 7 } else { 9 },
+            "name": if own { "Ann Example" } else { "Agents bot" },
+            "token": {
+                "id": if own || world.one_token_id { 1 } else { 2 },
+                "read_only": own,
+                "access": "limited",
+                "grants": grants,
+            },
+        })
+    } else {
+        let run = |id: i64, by: i64| {
+            json!({"id": id, "job_name": "Deploy backends", "environment": "staging",
+                "state": "failed", "requested_by": by, "created_at": "2026-12-25T10:00:00Z"})
+        };
+        json!({"runs": [run(4812, 7), run(4813, 9)]})
+    };
+    Ok(HttpResponse::json(200, &body))
 }
 
 #[derive(Default)]
@@ -882,9 +932,13 @@ async fn no_token_is_in_an_answer_an_event_or_a_file_of_core() {
         json!({"name": "onepassword", "token": BAD}),
     )
     .await;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    rig.connect_yumdrake("yumdrake_agents", NEWER).await;
     rig.world().revoked.extend([GOOD.into(), NEWER.into()]);
     rig.refresh().await;
-    rig.ok("connectors.check", json!({"name": "github"})).await;
+    for name in ["github", "yumdrake", "yumdrake_agents"] {
+        rig.ok("connectors.check", json!({"name": name})).await;
+    }
     rig.ok("connectors.list", Value::Null).await;
     rig.events().await;
     let mut all = rig.heard.join("\n");
@@ -1111,4 +1165,241 @@ async fn a_disconnect_before_a_late_token_leaves_none() {
     tokio::time::sleep(late).await;
     assert_eq!(rig.token("github"), None);
     assert_eq!(rig.entry("github").await["state"], "not_set");
+}
+
+const SERVER: &str = "https://yum.example.com";
+const SHARED: &str = "Agents need a token of their own.";
+const SAME_PERSON: &str = "Runs that agents start count as yours: they appear in your Inbox, \
+     and you may not be able to approve them.";
+const LOGINS: [&str; 2] = ["yumdrake", "yumdrake_agents"];
+
+impl Rig {
+    async fn connect_yumdrake(&mut self, name: &str, token: &str) -> Value {
+        let params = json!({"name": name, "site": SERVER, "token": token});
+        self.ok("connectors.connect", params).await
+    }
+
+    /// The token a connector stores, without the server it was given for.
+    fn yumdrake_token(&self, name: &str) -> Option<String> {
+        let stored = self.token(name)?;
+        stored.split_once(' ').map(|(_, token)| token.to_string())
+    }
+
+    fn sent_to(&self, part: &str) -> Vec<(String, String)> {
+        let sent = self.services.sent.lock().unwrap();
+        sent.iter()
+            .filter(|(url, _)| url.contains(part))
+            .cloned()
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn both_yumdrake_logins_are_checked_and_kept_apart() {
+    let mut rig = rig().await;
+    for name in LOGINS {
+        assert_eq!(rig.entry(name).await["state"], "not_set");
+    }
+    let params = json!({"name": "yumdrake_agents",
+        "site": "https://Yum.example.com/cli?x=1", "token": NEWER});
+    let agents = rig.ok("connectors.connect", params).await;
+    assert_eq!(agents["state"], "connected", "{agents}");
+    assert_eq!(agents["account"], "Agents bot");
+    assert_eq!(agents["place"], "yum.example.com");
+    assert_eq!(agents["access"], "changes");
+    assert_eq!(rig.settings().await["yumdrake_url"], SERVER);
+    assert_eq!(rig.settings().await["enabled_sources"], json!([]));
+    assert_eq!(rig.entry("yumdrake").await["state"], "not_set");
+
+    let own = rig.connect("yumdrake", GOOD).await;
+    assert_eq!(own["state"], "connected", "{own}");
+    assert_eq!(own["account"], "Ann Example");
+    assert_eq!(own["access"], "read_only");
+    assert_eq!(own.get("note"), None);
+    assert_eq!(rig.entry("yumdrake_agents").await.get("note"), None);
+    assert_eq!(rig.settings().await["enabled_sources"], json!(["yumdrake"]));
+    assert_eq!(rig.yumdrake_token("yumdrake").as_deref(), Some(GOOD));
+    assert_eq!(
+        rig.yumdrake_token("yumdrake_agents").as_deref(),
+        Some(NEWER)
+    );
+
+    let entry = rig
+        .ok("connectors.disconnect", json!({"name": "yumdrake"}))
+        .await;
+    assert_eq!(entry["state"], "not_set", "{entry}");
+    assert_eq!(rig.settings().await["enabled_sources"], json!([]));
+    assert_eq!(rig.settings().await["yumdrake_url"], SERVER);
+    assert_eq!(rig.entry("yumdrake_agents").await, agents);
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    rig.ok("connectors.disconnect", json!({"name": "yumdrake_agents"}))
+        .await;
+    assert_eq!(rig.entry("yumdrake").await["state"], "connected");
+    assert_eq!(rig.settings().await["enabled_sources"], json!(["yumdrake"]));
+}
+
+#[tokio::test]
+async fn the_same_token_for_both_is_refused() {
+    for [first, second] in [LOGINS, [LOGINS[1], LOGINS[0]]] {
+        let mut rig = rig().await;
+        rig.connect_yumdrake(first, GOOD).await;
+        let settings = rig.settings().await;
+        let params = json!({"name": second, "token": GOOD});
+        let mut unchecked = params.clone();
+        unchecked["unchecked"] = json!(true);
+        for (method, params) in [
+            ("connectors.connect", params.clone()),
+            ("connectors.connect", unchecked),
+            ("connectors.set_token", params.clone()),
+        ] {
+            let error = rig.err(method, params).await;
+            assert_eq!(error["code"], -32011, "{method}: {error}");
+            assert_eq!(error["data"]["field"], "token");
+            assert_eq!(error["message"], SHARED);
+        }
+        assert_eq!(rig.token(second), None);
+        assert_eq!(rig.settings().await, settings);
+        assert_eq!(rig.entry(second).await["state"], "not_set");
+    }
+    let mut rig = rig().await;
+    rig.world().one_token_id = true;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    let params = json!({"name": "yumdrake_agents", "token": NEWER});
+    let error = rig.err("connectors.connect", params).await;
+    assert_eq!(error["message"], SHARED, "{error}");
+    assert_eq!(rig.token("yumdrake_agents"), None);
+}
+
+#[tokio::test]
+async fn another_token_of_the_same_person_is_taken_with_a_note() {
+    let mut rig = rig().await;
+    rig.world().same_person = true;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    let agents = rig.connect_yumdrake("yumdrake_agents", NEWER).await;
+    assert_eq!(agents["state"], "connected", "{agents}");
+    assert_eq!(agents["note"], SAME_PERSON);
+    assert_eq!(agents.get("problem"), None);
+    assert_eq!(rig.entry("yumdrake").await.get("note"), None);
+}
+
+#[tokio::test]
+async fn a_new_address_needs_the_token_again() {
+    let mut rig = rig().await;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    rig.connect_yumdrake("yumdrake_agents", NEWER).await;
+    for name in LOGINS {
+        let params = json!({"name": name, "site": "other.example.com"});
+        let error = rig.err("connectors.connect", params).await;
+        assert_eq!(error["code"], -32011, "{error}");
+        assert_eq!(error["data"]["field"], "token");
+    }
+    assert!(rig.sent_to("other.example.com").is_empty());
+    assert_eq!(rig.settings().await["yumdrake_url"], SERVER);
+
+    let asked = rig.services.requests.load(Ordering::SeqCst);
+    let change = json!({"settings": {"yumdrake_url": "https://moved.example.com"}});
+    rig.ok("settings.save", change).await;
+    for name in LOGINS {
+        assert_eq!(rig.entry(name).await["state"], "unchecked", "{name}");
+        assert_eq!(rig.entry(name).await.get("account"), None);
+        let entry = rig.ok("connectors.check", json!({"name": name})).await;
+        assert_eq!(entry["state"], "unchecked", "{entry}");
+        assert!(entry["problem"].as_str().unwrap().contains("again"));
+        let error = rig.err("connectors.connect", json!({"name": name})).await;
+        assert_eq!(error["data"]["field"], "token", "{error}");
+    }
+    let errors = rig.refresh().await;
+    assert!(errors[0].starts_with("Yumdrake: "), "{errors:?}");
+    assert_eq!(rig.services.requests.load(Ordering::SeqCst), asked);
+
+    // Entering one of them again brings only that one to the new address.
+    let entry = rig.connect("yumdrake", GOOD).await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    rig.ok("connectors.check", json!({"name": "yumdrake_agents"}))
+        .await;
+    let moved = rig.sent_to("moved.example.com");
+    assert!(moved.iter().all(|(_, token)| token == GOOD), "{moved:?}");
+}
+
+#[tokio::test]
+async fn a_new_address_given_with_one_token_leaves_the_other_unused() {
+    let mut rig = rig().await;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    rig.connect_yumdrake("yumdrake_agents", NEWER).await;
+    let params = json!({"name": "yumdrake", "site": "other.example.com", "token": GOOD});
+    rig.ok("connectors.connect", params).await;
+    let agents = rig.entry("yumdrake_agents").await;
+    assert_eq!(agents["state"], "unchecked", "{agents}");
+    rig.ok("connectors.check", json!({"name": "yumdrake_agents"}))
+        .await;
+    let other = rig.sent_to("other.example.com");
+    assert!(other.iter().all(|(_, token)| token == GOOD), "{other:?}");
+}
+
+#[tokio::test]
+async fn an_address_that_would_show_the_token_is_not_asked() {
+    let mut rig = rig().await;
+    for params in [
+        json!({"name": "yumdrake", "token": GOOD}),
+        json!({"name": "yumdrake", "token": GOOD, "site": "http://yum.example.com"}),
+    ] {
+        let error = rig.err("connectors.connect", params.clone()).await;
+        assert_eq!(error["code"], -32011, "{params}: {error}");
+        assert_eq!(error["data"]["field"], "site", "{params}");
+    }
+    assert_eq!(rig.services.requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_token_without_view_logs_is_incomplete() {
+    let mut rig = rig().await;
+    rig.world().no_logs = true;
+    let entry = rig.connect_yumdrake("yumdrake", GOOD).await;
+    assert_eq!(entry["state"], "incomplete", "{entry}");
+    assert_eq!(entry["missing"], json!(["view_logs"]));
+    let agents = rig.connect_yumdrake("yumdrake_agents", NEWER).await;
+    assert_eq!(agents["state"], "connected", "{agents}");
+}
+
+/// Also for a token that was saved from the command line, which nothing has named yet.
+#[tokio::test]
+async fn a_poll_asks_who_the_token_is_and_lists_their_own_runs() {
+    let mut rig = rig().await;
+    let change = json!({"settings": {"yumdrake_url": SERVER, "enabled_sources": ["yumdrake"]}});
+    rig.ok("settings.save", change).await;
+    rig.ok(
+        "connectors.set_token",
+        json!({"name": "yumdrake", "token": GOOD}),
+    )
+    .await;
+    assert_eq!(rig.services.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.refresh().await, Vec::<String>::new());
+    let entry = rig.entry("yumdrake").await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    assert_eq!(entry["account"], "Ann Example");
+    let items = rig.ok("inbox.list", json!({})).await;
+    let ids: Vec<&str> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["external_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["yum.example.com/7/4812"]);
+}
+
+#[tokio::test]
+async fn a_refused_agents_token_is_told_once() {
+    let mut rig = rig().await;
+    rig.connect_yumdrake("yumdrake_agents", NEWER).await;
+    rig.events().await;
+    rig.world().revoked.insert(NEWER.into());
+    for _ in 0..2 {
+        let entry = rig
+            .ok("connectors.check", json!({"name": "yumdrake_agents"}))
+            .await;
+        assert_eq!(entry["state"], "refused", "{entry}");
+    }
+    let notices = rig.notices().await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["connector"], "yumdrake_agents");
 }

@@ -1,4 +1,4 @@
-//! Connecting Jira, GitHub, Slack and 1Password: each login is checked with its service before it
+//! Connecting Jira, GitHub, Slack, 1Password and the two Yumdrake logins: each login is checked with its service before it
 //! is saved, and what the service last said is kept, without any token.
 
 use super::inbox::kind_name;
@@ -8,13 +8,27 @@ use crate::dispatch::Conn;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::Path;
-use switchyard_intake::check::{self, CheckError, Field, Identity, PollFailure};
+use switchyard_intake::check::{self, CheckError, Field, Identity, PollFailure, YumdrakeIdentity};
 use switchyard_intake::Token;
-use switchyard_proto::{ConnectorState, ConnectorStatus, NoticeKind, SourceKind};
+use switchyard_proto::{ConnectorAccess, ConnectorState, ConnectorStatus, NoticeKind, SourceKind};
 use switchyard_runner::caller;
 use switchyard_secrets::{OpCheckError, Secret, SecretsError};
 
-const CONNECTORS: [&str; 4] = ["jira", "github", "slack", "onepassword"];
+const CONNECTORS: [&str; 6] = [
+    "jira",
+    "github",
+    "slack",
+    "onepassword",
+    YUMDRAKE,
+    YUMDRAKE_AGENTS,
+];
+/// The owner's own login, which fills the Inbox.
+const YUMDRAKE: &str = "yumdrake";
+/// The login that agents get.
+const YUMDRAKE_AGENTS: &str = "yumdrake_agents";
+const SHARED_TOKEN: &str = "Agents need a token of their own.";
+const SAME_PERSON: &str = "Runs that agents start count as yours: they appear in your Inbox, \
+     and you may not be able to approve them.";
 /// Failures in a row to reach a service before a connected entry says so.
 const UNREACHABLE_AFTER: u32 = 3;
 
@@ -23,7 +37,136 @@ pub(super) fn source_kind(name: &str) -> Option<SourceKind> {
         "jira" => Some(SourceKind::Jira),
         "github" => Some(SourceKind::Github),
         "slack" => Some(SourceKind::Slack),
+        YUMDRAKE => Some(SourceKind::Yumdrake),
         _ => None,
+    }
+}
+
+fn is_yumdrake(name: &str) -> bool {
+    name == YUMDRAKE || name == YUMDRAKE_AGENTS
+}
+
+/// Where a connector's token is stored.
+#[derive(Clone, Copy)]
+enum Slot {
+    Source(SourceKind),
+    OnePassword,
+    YumdrakeAgents,
+}
+
+impl Slot {
+    fn of(name: &str) -> Self {
+        match source_kind(name) {
+            Some(kind) => Slot::Source(kind),
+            None if name == YUMDRAKE_AGENTS => Slot::YumdrakeAgents,
+            None => Slot::OnePassword,
+        }
+    }
+
+    fn get(self, b: &Broker) -> Result<Option<Secret>, SecretsError> {
+        match self {
+            Slot::Source(kind) => b.connector_token(kind),
+            Slot::OnePassword => b.op_service_account_token(),
+            Slot::YumdrakeAgents => b.yumdrake_agents_token(),
+        }
+    }
+
+    fn has(self, b: &Broker) -> Result<bool, SecretsError> {
+        match self {
+            Slot::Source(kind) => b.has_connector_token(kind),
+            Slot::OnePassword => b.has_op_service_account_token(),
+            Slot::YumdrakeAgents => b.has_yumdrake_agents_token(),
+        }
+    }
+
+    fn set(self, b: &Broker, token: Secret) -> Result<(), SecretsError> {
+        match self {
+            Slot::Source(kind) => b.set_connector_token(kind, token),
+            Slot::OnePassword => b.set_op_service_account_token(token),
+            Slot::YumdrakeAgents => b.set_yumdrake_agents_token(token),
+        }
+    }
+
+    fn delete(self, b: &Broker) -> Result<(), SecretsError> {
+        match self {
+            Slot::Source(kind) => b.delete_connector_token(kind),
+            Slot::OnePassword => b.delete_op_service_account_token(),
+            Slot::YumdrakeAgents => b.delete_yumdrake_agents_token(),
+        }
+    }
+}
+
+/// A Yumdrake token is stored as `SERVER TOKEN`, in one entry: whoever reads it also reads the
+/// server it was given for, so it cannot be sent to another one.
+fn bind(server: &str, token: &Secret) -> Secret {
+    Secret::new(format!("{server} {}", token.expose()))
+}
+
+/// The server and the token of a stored Yumdrake login. Without a server it is for none.
+fn unbind(stored: &Secret) -> (String, Secret) {
+    let (server, token) = stored.expose().split_once(' ').unwrap_or(("", ""));
+    (server.to_string(), Secret::new(token.to_string()))
+}
+
+/// The server of both Yumdrake logins; `None` when none that may be asked is set.
+fn yumdrake_url(settings: &Settings) -> Option<String> {
+    check::yumdrake_server(&settings.yumdrake_url)
+}
+
+/// A stored Yumdrake login that may be used now.
+pub(super) struct YumdrakeLogin {
+    /// The server in the settings, which is the one the token was given for.
+    pub server: String,
+    pub token: Secret,
+    /// For the agents' environment: a refused token is not handed out.
+    #[allow(dead_code)]
+    pub state: ConnectorState,
+    /// Who the token belongs to, once the server was asked.
+    pub user_id: Option<i64>,
+}
+
+/// Why there is no Yumdrake login to use.
+pub(super) enum NoLogin {
+    Server,
+    Token,
+    /// The stored token was given for another server: it has to be entered again.
+    OtherServer,
+    /// The secret store could not be read.
+    Unreadable(String),
+}
+
+impl NoLogin {
+    pub(super) fn message(&self) -> &str {
+        match self {
+            NoLogin::Server => "Enter the Yumdrake server.",
+            NoLogin::Token => "no token set",
+            NoLogin::OtherServer => "Enter the token again: it was given for another server.",
+            NoLogin::Unreadable(why) => why,
+        }
+    }
+}
+
+/// What a check found out about a login.
+struct Who {
+    identity: Identity,
+    yumdrake: Option<YumdrakeIdentity>,
+}
+
+impl From<Identity> for Who {
+    fn from(identity: Identity) -> Self {
+        Who {
+            identity,
+            yumdrake: None,
+        }
+    }
+}
+
+impl From<YumdrakeIdentity> for Who {
+    fn from(found: YumdrakeIdentity) -> Self {
+        Who {
+            identity: found.identity.clone(),
+            yumdrake: Some(found),
+        }
     }
 }
 
@@ -59,6 +202,11 @@ pub(super) struct Record {
     checked_at: Option<DateTime<Utc>>,
     worked_at: Option<DateTime<Utc>>,
     failures: u32,
+    /// Yumdrake: the owner of the token, the token itself, and what it may do.
+    user_id: Option<i64>,
+    token_id: Option<i64>,
+    read_only: Option<bool>,
+    may_view_logs: Option<bool>,
 }
 
 impl Record {
@@ -72,7 +220,13 @@ impl Record {
         }
     }
 
-    fn identified(&mut self, who: &Identity) {
+    fn identified(&mut self, who: &Who) {
+        let yumdrake = who.yumdrake.as_ref();
+        self.user_id = yumdrake.map(|y| y.user_id);
+        self.token_id = yumdrake.and_then(|y| y.token_id);
+        self.read_only = yumdrake.map(|y| y.read_only);
+        self.may_view_logs = yumdrake.map(|y| y.may_view_logs);
+        let who = &who.identity;
         let known = |text: &str| (!text.is_empty()).then(|| text.to_string());
         self.account = known(&who.account);
         self.place = known(&who.place);
@@ -83,7 +237,7 @@ impl Record {
     fn checked(
         &mut self,
         name: &str,
-        result: &Result<Identity, CheckError>,
+        result: &Result<Who, CheckError>,
         saved: bool,
         now: DateTime<Utc>,
     ) {
@@ -164,6 +318,9 @@ pub(super) fn jira_lacks(settings: &Settings) -> Option<&'static str> {
 /// The permissions a token lacks for what is asked of it. A service that lists none for
 /// this token says nothing about them.
 fn missing(name: &str, record: &Record) -> Vec<String> {
+    if name == YUMDRAKE && record.may_view_logs == Some(false) {
+        return vec!["view_logs".into()];
+    }
     let Some(granted) = &record.scopes else {
         return Vec::new();
     };
@@ -300,7 +457,8 @@ impl Engine {
             self.bus.publish(&Event::ConnectorsChanged {});
         }
         let refused = |r: &Record| r.state == ConnectorState::Refused;
-        if refused(&after) && !refused(&before) && source_kind(name).is_some() {
+        let told_of = source_kind(name).is_some() || name == YUMDRAKE_AGENTS;
+        if refused(&after) && !refused(&before) && told_of {
             self.bus.publish(&Event::Notice {
                 kind: NoticeKind::ConnectorRefused,
                 title: format!("{} is not connected any more", service_name(name)),
@@ -323,10 +481,19 @@ impl Engine {
         if !is_set {
             return entry;
         }
-        let record = {
+        let (record, owner) = {
             let table = self.connectors.table.lock().unwrap();
-            table.records.get(name).cloned().unwrap_or_default()
+            let record = table.records.get(name).cloned().unwrap_or_default();
+            let owner = table.records.get(YUMDRAKE).and_then(|r| r.user_id);
+            (record, owner)
         };
+        entry.access = record.read_only.map(|read_only| match read_only {
+            true => ConnectorAccess::ReadOnly,
+            false => ConnectorAccess::Changes,
+        });
+        if name == YUMDRAKE_AGENTS && record.user_id.is_some() && record.user_id == owner {
+            entry.note = Some(SAME_PERSON.into());
+        }
         entry.state = record.state;
         if record.state == ConnectorState::Connected {
             let missing = missing(name, &record);
@@ -361,23 +528,104 @@ impl Engine {
             .map_err(store_unavailable)
     }
 
-    async fn saved_token(&self, name: &str) -> Result<Option<Secret>, RpcError> {
-        let kind = source_kind(name);
-        self.secrets(move |b| match kind {
-            Some(kind) => b.connector_token(kind),
-            None => b.op_service_account_token(),
+    /// The id of the owner of the Inbox's token, once Yumdrake was asked.
+    pub fn yumdrake_user(&self) -> Option<i64> {
+        let table = self.connectors.table.lock().unwrap();
+        table.records.get(YUMDRAKE).and_then(|r| r.user_id)
+    }
+
+    /// The login of `yumdrake` or `yumdrake_agents`, only when its token was given for the server
+    /// that is set now. Everything that sends a stored Yumdrake token takes it from here.
+    pub(super) async fn yumdrake_login(&self, name: &str) -> Result<YumdrakeLogin, NoLogin> {
+        // A login that is being saved is read when it is whole.
+        let _change = self.connectors.change.lock().await;
+        let stored = self
+            .saved_token(name)
+            .await
+            .map_err(|e| NoLogin::Unreadable(e.message))?
+            .ok_or(NoLogin::Token)?;
+        let server = yumdrake_url(&self.settings()).ok_or(NoLogin::Server)?;
+        let (bound_to, token) = unbind(&stored);
+        if bound_to != server {
+            return Err(NoLogin::OtherServer);
+        }
+        let table = self.connectors.table.lock().unwrap();
+        let record = table.records.get(name).cloned().unwrap_or_default();
+        Ok(YumdrakeLogin {
+            server,
+            token,
+            state: record.state,
+            user_id: record.user_id,
         })
-        .await
+    }
+
+    /// Who the Inbox's token belongs to, asked of Yumdrake for a token that nothing has named yet,
+    /// such as one saved from the command line. The answer is kept like that of a check.
+    pub(super) async fn identify_yumdrake(&self, login: &YumdrakeLogin) -> Result<i64, String> {
+        let generation = self.connector_generation(YUMDRAKE);
+        let answer = self
+            .ask_service(YUMDRAKE, &login.token, &login.server, "")
+            .await;
+        let now = self.now();
+        let kept = self.update_record(YUMDRAKE, Some(generation), |record| {
+            record.checked(YUMDRAKE, &answer, true, now)
+        });
+        match answer {
+            Ok(Who {
+                yumdrake: Some(found),
+                ..
+            }) if kept => Ok(found.user_id),
+            Err(CheckError::Login(_)) => Err(no_longer_accepted(YUMDRAKE)),
+            Err(CheckError::Refused { reason, .. }) => Err(format!("Yumdrake: {reason}")),
+            Err(CheckError::Unreachable(why)) => Err(why),
+            Ok(_) => Err("Yumdrake: the login changed meanwhile.".into()),
+        }
+    }
+
+    /// The token as it is stored: a Yumdrake one with its server.
+    async fn saved_token(&self, name: &str) -> Result<Option<Secret>, RpcError> {
+        let slot = Slot::of(name);
+        self.secrets(move |b| slot.get(b)).await
+    }
+
+    /// One token may not serve both Yumdrake logins: agents would get the owner's.
+    async fn refuse_shared_token(
+        &self,
+        name: &str,
+        server: &str,
+        token: &Secret,
+        token_id: Option<i64>,
+    ) -> Result<(), RpcError> {
+        let other = match name {
+            YUMDRAKE => YUMDRAKE_AGENTS,
+            _ => YUMDRAKE,
+        };
+        let Some(stored) = self.saved_token(other).await? else {
+            return Ok(());
+        };
+        let (their_server, theirs) = unbind(&stored);
+        let their_id = {
+            let table = self.connectors.table.lock().unwrap();
+            table.records.get(other).and_then(|r| r.token_id)
+        };
+        let same_id = their_server == server && token_id.is_some() && token_id == their_id;
+        if theirs.expose() == token.expose() || same_id {
+            return Err(refused(Field::Token, SHARED_TOKEN));
+        }
+        Ok(())
+    }
+
+    /// Nothing that was known of either Yumdrake login holds for another server.
+    fn forget_yumdrake(&self, names: &[&str]) {
+        for name in names {
+            self.forget(name);
+        }
     }
 
     /// Writes a token without undoing anything; see `write_token`.
     async fn store_token(&self, name: &str, token: Secret) -> Result<(), RpcError> {
-        let kind = source_kind(name);
-        self.secrets(move |b| match kind {
-            Some(kind) => b.set_connector_token(kind, token),
-            None => b.set_op_service_account_token(token),
-        })
-        .await
+        let slot = Slot::of(name);
+        self.secrets(move |b| slot.set(b, token)).await
     }
 
     /// Counts a change of a stored token.
@@ -390,13 +638,9 @@ impl Engine {
     }
 
     async fn delete_token(&self, name: &str) -> Result<(), RpcError> {
-        let kind = source_kind(name);
+        let slot = Slot::of(name);
         self.count_write(name);
-        self.secrets(move |b| match kind {
-            Some(kind) => b.delete_connector_token(kind),
-            None => b.delete_op_service_account_token(),
-        })
-        .await?;
+        self.secrets(move |b| slot.delete(b)).await?;
         let mut table = self.connectors.table.lock().unwrap();
         table.deleted.insert(name.to_string());
         Ok(())
@@ -435,11 +679,8 @@ impl Engine {
         previous: Option<Option<Secret>>,
     ) -> Result<(), RpcError> {
         let write = self.count_write(name);
-        let (broker, kind) = (self.broker.clone(), source_kind(name));
-        let mut running = tokio::task::spawn_blocking(move || match kind {
-            Some(kind) => broker.set_connector_token(kind, token),
-            None => broker.set_op_service_account_token(token),
-        });
+        let (broker, slot) = (self.broker.clone(), Slot::of(name));
+        let mut running = tokio::task::spawn_blocking(move || slot.set(&broker, token));
         let Ok(done) = tokio::time::timeout(self.cfg.secret_timeout, &mut running).await else {
             let (engine, name) = (self.arc(), name.to_string());
             tokio::spawn(async move {
@@ -490,10 +731,7 @@ impl Engine {
 
     async fn is_set(&self, names: &'static [&'static str]) -> Result<Vec<bool>, RpcError> {
         self.secrets(move |b| {
-            let has = |name: &&str| match source_kind(name) {
-                Some(kind) => b.has_connector_token(kind),
-                None => b.has_op_service_account_token(),
-            };
+            let has = |name: &&str| Slot::of(name).has(b);
             Ok(names.iter().map(|n| has(n).unwrap_or(false)).collect())
         })
         .await
@@ -501,7 +739,7 @@ impl Engine {
 
     async fn status(&self, name: &str) -> Result<ConnectorStatus, RpcError> {
         let Some(at) = CONNECTORS.iter().position(|c| *c == name) else {
-            return Err(invalid("name must be jira, github, slack or onepassword"));
+            return Err(invalid("no such connector"));
         };
         let is_set = self.is_set(&CONNECTORS).await?;
         Ok(self.entry(name, is_set[at]))
@@ -517,6 +755,14 @@ impl Engine {
         )
     }
 
+    /// The site of a connector that has one, as the settings hold it.
+    fn saved_site(name: &str, settings: &Settings) -> String {
+        match is_yumdrake(name) {
+            true => yumdrake_url(settings).unwrap_or_default(),
+            false => settings.jira_base_url.clone(),
+        }
+    }
+
     /// Asks the service who a token belongs to, for no longer than one check may take.
     async fn ask_service(
         &self,
@@ -524,7 +770,7 @@ impl Engine {
         token: &Secret,
         site: &str,
         email: &str,
-    ) -> Result<Identity, CheckError> {
+    ) -> Result<Who, CheckError> {
         let limit = self.cfg.connector_check_timeout;
         let late = || {
             let service = service_name(name);
@@ -535,16 +781,17 @@ impl Engine {
         let token_text = Token::new(token.expose());
         let http = self.http.as_ref();
         let asked = async {
-            match source_kind(name) {
+            if is_yumdrake(name) {
+                let found = check::yumdrake(http, site, &token_text).await;
+                return found.map(Who::from);
+            }
+            let found = match source_kind(name) {
                 Some(SourceKind::Jira) => check::jira(http, site, email, &token_text).await,
                 Some(SourceKind::Github) => check::github(http, &token_text).await,
                 Some(SourceKind::Slack) => check::slack(http, &token_text).await,
-                // Not in CONNECTORS yet, so nobody asks.
-                Some(SourceKind::Yumdrake) => {
-                    Err(CheckError::Unreachable("Yumdrake is not known yet.".into()))
-                }
-                None => self.ask_one_password(token.clone()).await,
-            }
+                _ => self.ask_one_password(token.clone()).await,
+            };
+            found.map(Who::from)
         };
         tokio::time::timeout(limit, asked)
             .await
@@ -588,12 +835,25 @@ impl Engine {
             .as_ref()
             .map(|t| Secret::new(crate::call::bare_token(t.expose())))
             .filter(|t| !t.is_empty());
+        let yumdrake = is_yumdrake(name);
+        // The server a saved Yumdrake token was given for.
+        let mut bound_to = None;
         let token = match &given {
             Some(token) => token.clone(),
-            None => self
-                .saved_token(name)
-                .await?
-                .ok_or_else(|| refused(Field::Token, "Paste a token first."))?,
+            None => {
+                let saved = self
+                    .saved_token(name)
+                    .await?
+                    .ok_or_else(|| refused(Field::Token, "Paste a token first."))?;
+                match yumdrake {
+                    true => {
+                        let (server, token) = unbind(&saved);
+                        bound_to = Some(server);
+                        token
+                    }
+                    false => saved,
+                }
+            }
         };
         let typed = |value: &Option<String>| {
             let value = value.as_deref().map(str::trim).filter(|v| !v.is_empty());
@@ -626,7 +886,24 @@ impl Engine {
                 return Err(refused(Field::Email, "Enter your email."));
             }
         }
-        let mut checked = None;
+        if yumdrake {
+            used_saved |= given_site.is_none();
+            site = match &given_site {
+                Some(pasted) => check::yumdrake_server(pasted).ok_or_else(|| {
+                    refused(
+                        Field::Site,
+                        "That is not a server address. Enter it like yumdrake.example.com; \
+                         http is only for this computer.",
+                    )
+                })?,
+                None => yumdrake_url(&self.settings())
+                    .ok_or_else(|| refused(Field::Site, NoLogin::Server.message()))?,
+            };
+            if bound_to.as_ref().is_some_and(|server| *server != site) {
+                return Err(refused(Field::Token, NoLogin::OtherServer.message()));
+            }
+        }
+        let mut checked: Option<Who> = None;
         if !p.unchecked {
             let answer = tokio::select! {
                 answer = self.ask_service(name, &token, &site, &email) => answer,
@@ -646,6 +923,19 @@ impl Engine {
                 return Err(refused(Field::Token, "Paste a token first."));
             }
         }
+        let mut moved = false;
+        if yumdrake {
+            let token_id = checked
+                .as_ref()
+                .and_then(|who| who.yumdrake.as_ref()?.token_id);
+            self.refuse_shared_token(name, &site, &token, token_id)
+                .await?;
+            moved = given_site.is_some() && yumdrake_url(&self.settings()).as_ref() != Some(&site);
+        }
+        let given = given.map(|token| match yumdrake {
+            true => bind(&site, &token),
+            false => token,
+        });
         // Only what this call gave is written: the rest may have been saved anew meanwhile.
         let site = given_site.is_some().then_some(site);
         self.new_generation(name);
@@ -658,6 +948,13 @@ impl Engine {
                     record.checked(name, &Ok(who), false, now);
                 }
             });
+            if moved {
+                let other = match name {
+                    YUMDRAKE => YUMDRAKE_AGENTS,
+                    _ => YUMDRAKE,
+                };
+                self.forget_yumdrake(&[other]);
+            }
         }
         // Again: an answer that was asked for while the login was being saved is dropped too.
         self.new_generation(name);
@@ -682,11 +979,16 @@ impl Engine {
             }
             None => None,
         };
-        let Some(kind) = source_kind(name) else {
+        let kind = source_kind(name);
+        if kind.is_none() && !is_yumdrake(name) {
             return Ok(());
-        };
+        }
         let saved = self.change_settings(|settings| {
-            if kind == SourceKind::Jira {
+            if is_yumdrake(name) {
+                if let Some(server) = site {
+                    settings.yumdrake_url = server;
+                }
+            } else if kind == Some(SourceKind::Jira) {
                 if let Some(site) = site {
                     settings.jira_base_url = site;
                 }
@@ -694,8 +996,10 @@ impl Engine {
                     settings.jira_email = email;
                 }
             }
-            if !settings.enabled_sources.contains(&kind) {
-                settings.enabled_sources.push(kind);
+            if let Some(kind) = kind {
+                if !settings.enabled_sources.contains(&kind) {
+                    settings.enabled_sources.push(kind);
+                }
             }
         });
         if saved.is_err() {
@@ -720,6 +1024,9 @@ impl Engine {
         if before.suggest_agent_by_limits != after.suggest_agent_by_limits {
             self.publish_limits_now();
         }
+        if yumdrake_url(before) != yumdrake_url(after) {
+            self.forget_yumdrake(&[YUMDRAKE, YUMDRAKE_AGENTS]);
+        }
         let site = |s: &Settings| (s.jira_base_url.clone(), s.jira_email.clone());
         if site(before) != site(after) {
             self.new_generation("jira");
@@ -738,6 +1045,16 @@ impl Engine {
         let pasted = Secret::new(p.token);
         let token = Secret::new(crate::call::bare_token(pasted.expose()));
         let _change = self.connectors.change.lock().await;
+        let token = match is_yumdrake(name) {
+            true => {
+                // Given for the server that is set now; with none set, for none.
+                let server = yumdrake_url(&self.settings()).unwrap_or_default();
+                self.refuse_shared_token(name, &server, &token, None)
+                    .await?;
+                bind(&server, &token)
+            }
+            false => token,
+        };
         self.new_generation(name);
         let previous = self.saved_token(name).await.ok();
         let stored = self.write_token(name, token, previous).await;
@@ -762,14 +1079,27 @@ impl Engine {
 
     pub(crate) async fn connectors_check(&self, name: &str) -> ApiResult {
         let generation = self.connector_generation(name);
-        if let Some(token) = self.saved_token(name).await? {
+        let token = match is_yumdrake(name) {
+            true => match self.yumdrake_login(name).await {
+                Ok(login) => Some(login.token),
+                Err(NoLogin::Token) => None,
+                Err(NoLogin::Unreadable(why)) => return Err(store_unavailable(why)),
+                Err(lacks) => {
+                    self.lacking(name, generation, lacks.message());
+                    None
+                }
+            },
+            false => self.saved_token(name).await?,
+        };
+        if let Some(token) = token {
             let settings = self.settings();
             if let Some(lacks) = jira_lacks(&settings).filter(|_| name == "jira") {
                 self.lacking(name, generation, lacks);
                 return to_value(&self.status(name).await?);
             }
+            let site = Self::saved_site(name, &settings);
             let answer = self
-                .ask_service(name, &token, &settings.jira_base_url, &settings.jira_email)
+                .ask_service(name, &token, &site, &settings.jira_email)
                 .await;
             let now = self.now();
             self.update_record(name, Some(generation), |record| {
@@ -847,7 +1177,8 @@ impl Engine {
             failure,
             None | Some(PollFailure::Query(_)) | Some(PollFailure::Other)
         );
-        if !unnamed || !answered {
+        // A Yumdrake login is named before its source is made, and its token goes to no other site.
+        if !unnamed || !answered || kind == SourceKind::Yumdrake {
             return;
         }
         let settings = self.settings();

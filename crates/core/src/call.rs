@@ -667,11 +667,11 @@ impl Call {
                     .map_err(|e| err(error_code::INVALID_PARAMS, e.to_string()))
             }
             Call::ConnectorsCheck(p) | Call::ConnectorsDisconnect(p) if !is_connector(&p.name) => {
-                bad("name must be jira, github, slack or onepassword")
+                bad(CONNECTOR_NAMES)
             }
             Call::ConnectorsConnect(c) => {
                 if !is_connector(&c.name) {
-                    return bad("name must be jira, github, slack or onepassword");
+                    return bad(CONNECTOR_NAMES);
                 }
                 if c.token
                     .as_ref()
@@ -690,7 +690,7 @@ impl Call {
             }
             Call::ConnectorsSetToken(t) => {
                 if !is_connector(&t.name) {
-                    return bad("name must be jira, github, slack or onepassword");
+                    return bad(CONNECTOR_NAMES);
                 }
                 let length = bare_token(&t.token).len();
                 if length == 0 {
@@ -727,8 +727,14 @@ pub fn valid_host_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+const CONNECTOR_NAMES: &str =
+    "name must be jira, github, slack, onepassword, yumdrake or yumdrake_agents";
+
 fn is_connector(name: &str) -> bool {
-    matches!(name, "jira" | "github" | "slack" | "onepassword")
+    matches!(
+        name,
+        "jira" | "github" | "slack" | "onepassword" | "yumdrake" | "yumdrake_agents"
+    )
 }
 
 /// A token holds no white space: what a paste brought along is left out.

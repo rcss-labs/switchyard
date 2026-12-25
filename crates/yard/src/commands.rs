@@ -159,7 +159,8 @@ pub enum ConnectorCommand {
     /// Set a connector's token: read from a no-echo prompt on a terminal, else one line from
     /// stdin. The token is never taken from the command line.
     Set {
-        /// jira, github, slack or onepassword (the 1Password service account token)
+        /// jira, github, slack, onepassword (the 1Password service account token), yumdrake
+        /// (your own token, for the Inbox) or yumdrake_agents (the one agents get)
         name: String,
     },
     /// Show which connectors have a token (never the values)

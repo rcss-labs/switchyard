@@ -9,6 +9,8 @@ const KWALLET_FOLDER: &str = "switchyard";
 const KWALLET: &str = "kdewallet";
 /// Account under which the 1Password service account token is stored.
 const OP_TOKEN_ACCOUNT: &str = "op-service-account";
+/// Account of the Yumdrake token that agents get. It is no inbox source, so it has no kind.
+const YUMDRAKE_AGENTS_ACCOUNT: &str = "yumdrake_agents";
 
 fn source_name(source: SourceKind) -> &'static str {
     match source {
@@ -278,6 +280,27 @@ impl Broker {
     /// The 1Password service account token (limited to the Agents vault).
     pub fn op_service_account_token(&self) -> Result<Option<Secret>, SecretsError> {
         self.lookup(CONNECTOR_SERVICE, OP_TOKEN_ACCOUNT)
+    }
+
+    pub fn yumdrake_agents_token(&self) -> Result<Option<Secret>, SecretsError> {
+        self.lookup(CONNECTOR_SERVICE, YUMDRAKE_AGENTS_ACCOUNT)
+    }
+
+    pub fn has_yumdrake_agents_token(&self) -> Result<bool, SecretsError> {
+        self.has(YUMDRAKE_AGENTS_ACCOUNT)
+    }
+
+    pub fn set_yumdrake_agents_token(&self, token: Secret) -> Result<(), SecretsError> {
+        self.store_in(
+            self.primary_store(),
+            CONNECTOR_SERVICE,
+            YUMDRAKE_AGENTS_ACCOUNT,
+            token,
+        )
+    }
+
+    pub fn delete_yumdrake_agents_token(&self) -> Result<(), SecretsError> {
+        self.remove(YUMDRAKE_AGENTS_ACCOUNT)
     }
 
     /// Whether a token is stored, for showing it. On macOS this never asks the owner.
