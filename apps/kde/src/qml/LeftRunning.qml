@@ -1,7 +1,5 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// What agents left running: servers and containers (app.running). Stop ends exactly its row, on the click.
 Panel {
@@ -18,8 +16,8 @@ Panel {
 
     // Rows keep their places while the pointer is on the card.
     HoverHandler { onHoveredChanged: app.running.setHeld(hovered) }
-    PlainLine { Layout.fillWidth: true; color: Kirigami.Theme.negativeTextColor; text: card.view.error || "" }
-    PlainLine { Layout.fillWidth: true; opacity: 0.7; text: card.view.empty ? "Nothing of an agent is listening." : card.view.loaded || card.view.error ? "" : "Looking\u2026" }
+    PlainLine { Layout.fillWidth: true; color: Look.toneInk("bad"); text: card.view.error || "" }
+    PlainLine { Layout.fillWidth: true; color: Look.quiet; text: card.view.empty ? "Nothing of an agent is listening." : card.view.loaded || card.view.error ? "" : "Looking\u2026" }
     Repeater {
         model: app.running.rowIds
         ColumnLayout {
@@ -29,10 +27,10 @@ Panel {
             objectName: "running_" + copyId
             Layout.fillWidth: true
             spacing: 0
-            Kirigami.Separator { Layout.fillWidth: true }
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: Look.s; Layout.bottomMargin: Look.s; implicitHeight: 1; color: Look.line }
             PlainLine {
                 Layout.fillWidth: true
-                font.bold: true
+                font.weight: Font.DemiBold
                 text: (delegate.row.name || "") + (delegate.row.host ? " on " + delegate.row.host : "") + (delegate.row.container ? " \u00b7 container " + delegate.row.image : "")
             }
             Repeater {
@@ -42,19 +40,20 @@ Panel {
             PlainLine { Layout.fillWidth: true; opacity: delegate.row.byFolder ? 0.6 : 1; text: delegate.row.owner || "" }
             PlainLine {
                 Layout.fillWidth: true
-                opacity: 0.7
-                font: Kirigami.Theme.smallFont
+                color: Look.quiet
+                font.pixelSize: Look.small
                 text: [delegate.row.chain || "", delegate.row.since || "", delegate.row.container ? "" : (delegate.row.memory || ""), delegate.row.folder || ""].filter(t => t !== "").join(" \u00b7 ")
             }
-            PlainLine { Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: delegate.row.below || "" }
-            PlainLine { objectName: "runningProblem_" + delegate.copyId; Layout.fillWidth: true; color: Kirigami.Theme.neutralTextColor; text: delegate.row.problem || "" }
+            PlainLine { Layout.fillWidth: true; font.pixelSize: Look.small; text: delegate.row.below || "" }
+            PlainLine { objectName: "runningProblem_" + delegate.copyId; Layout.fillWidth: true; color: Look.toneInk("attention"); text: delegate.row.problem || "" }
             Flow {
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
+                Layout.topMargin: Look.s
+                spacing: Look.s
                 visible: !delegate.row.ended
                 Repeater {
                     model: delegate.row.urls || []
-                    QQC2.Button {
+                    ActionButton {
                         required property var modelData
                         required property int index
                         objectName: "runningOpen_" + delegate.copyId + (index ? "_" + modelData.port : "")
@@ -65,7 +64,7 @@ Panel {
                 }
                 Repeater {
                     model: app.tunnels.supported ? delegate.row.here || [] : []
-                    QQC2.Button {
+                    ActionButton {
                         required property var modelData
                         required property int index
                         objectName: "runningHere_" + delegate.copyId + (index ? "_" + modelData.port : "")
@@ -74,16 +73,16 @@ Panel {
                         onClicked: app.tunnels.openHere(delegate.row.hostName, modelData.target, modelData.port)
                     }
                 }
-                QQC2.Button { objectName: "runningCopy_" + delegate.copyId; visible: !!delegate.row.address; text: "Copy address"; icon.name: "edit-copy"; onClicked: app.running.copyAddress(delegate.copyId) }
-                QQC2.Button { objectName: "runningStop_" + delegate.copyId; text: delegate.row.stopping ? "Stopping\u2026" : "Stop"; icon.name: "process-stop"; onClicked: app.running.stop(delegate.copyId) }
-                QQC2.Button { objectName: "runningForce_" + delegate.copyId; visible: delegate.row.canForce === true; text: "Stop by force"; onClicked: app.running.stop(delegate.copyId, true) }
+                ActionButton { objectName: "runningCopy_" + delegate.copyId; visible: !!delegate.row.address; text: "Copy address"; icon.name: "edit-copy"; onClicked: app.running.copyAddress(delegate.copyId) }
+                ActionButton { objectName: "runningStop_" + delegate.copyId; text: delegate.row.stopping ? "Stopping\u2026" : "Stop"; icon.name: "process-stop"; onClicked: app.running.stop(delegate.copyId) }
+                ActionButton { objectName: "runningForce_" + delegate.copyId; visible: delegate.row.canForce === true; text: "Stop by force"; onClicked: app.running.stop(delegate.copyId, true) }
             }
         }
     }
     Repeater {
         model: card.view.notes || []
-        PlainLine { required property string modelData; Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: modelData }
+        PlainLine { required property string modelData; Layout.fillWidth: true; font.pixelSize: Look.small; text: modelData }
     }
-    PlainLine { Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: card.view.notListed || "" }
-    PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: app.hostNames.length > 1 ? "Containers on hosts are not listed." : "" /* "local" is always first */ }
+    PlainLine { Layout.fillWidth: true; font.pixelSize: Look.small; text: card.view.notListed || "" }
+    PlainLine { Layout.fillWidth: true; color: Look.quiet; font.pixelSize: Look.small; text: app.hostNames.length > 1 ? "Containers on hosts are not listed." : "" /* "local" is always first */ }
 }

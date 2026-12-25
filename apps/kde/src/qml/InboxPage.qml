@@ -97,48 +97,145 @@ Item {
         refreshChosen()
     }
 
+    /// When the sources were last asked from this page, for the header's line.
+    property var refreshedAt
+    property int minute: 0
+    Timer { interval: 30000; repeat: true; running: page.visible; onTriggered: page.minute++ }
+    readonly property string context: {
+        const count = list.count, again = minute
+        if (app.loadErrors.inbox !== undefined) return "The inbox could not be loaded"
+        if (app.connectors.problems.length > 0) return app.connectors.problems.length === 1 ? "A source needs you" : app.connectors.problems.length + " sources need you"
+        if (noSources) return "No source is on"
+        const items = count === 1 ? "1 item" : count + " items"
+        return refreshedAt ? items + ", checked " + app.formatTime(refreshedAt) : items
+    }
+
     function refresh() {
         refreshing = true
         app.call("inbox.refresh", {}, function(ok, r, m) {
             refreshing = false
             if (!ok) { actionError = m; return }
             actionError = ""
+            refreshedAt = new Date()
             refreshErrors = r.errors || []
         })
     }
+
+    Rectangle { anchors.fill: parent; color: Look.page }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
+        PageHeader {
+            title: "Inbox"
+            sub: page.context
+            ActionButton {
+                text: page.refreshing ? "Refreshing..." : "Refresh"
+                icon.name: "view-refresh"
+                enabled: !page.refreshing
+                onClicked: page.refresh()
+            }
+            ActionButton {
+                objectName: "dismissAllButton"
+                text: "Dismiss all"
+                icon.name: "edit-clear-all"
+                enabled: page.dismissible.length > 0
+                onClicked: dismissAll.ask(page.shownUndismissed())
+            }
+        }
+        // Filters: one row, and the search on its own row where the rest leaves it no room.
+        Flow {
+            id: filters
+            Layout.fillWidth: true
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Layout.topMargin: Look.m
+            Layout.bottomMargin: Look.m
+            spacing: Look.l
+            Segments {
+                id: sources
+                prefix: "inboxSource-"
+                options: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }]
+                current: page.sourceFilter
+                onPicked: (id) => page.sourceFilter = id
+            }
+            Row {
+                id: toggles
+                height: Look.control
+                spacing: Look.l
+                component Filter: Row {
+                    property alias text: name.text
+                    property alias checked: toggle.checked
+                    signal toggled()
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Look.s
+                    Toggle { id: toggle; anchors.verticalCenter: parent.verticalCenter; Accessible.name: name.text; onToggled: parent.toggled() }
+                    Words {
+                        id: name
+                        anchors.verticalCenter: parent.verticalCenter
+                        TapHandler { onTapped: { toggle.toggle(); toggle.toggled() } }
+                    }
+                }
+                Filter { objectName: "inboxUnseenOnly"; text: "Unseen only"; checked: page.unseenOnly; onToggled: page.unseenOnly = checked }
+                Filter { objectName: "inboxShowDismissed"; text: "Show dismissed"; checked: page.showDismissed; onToggled: page.showDismissed = checked }
+            }
+            EntryField {
+                id: search
+                readonly property real rest: filters.width - sources.width - toggles.width - filters.spacing * 2
+                width: rest >= Look.size(180) ? rest : filters.width
+                iconName: "search"
+                placeholderText: "Search inbox"
+                Accessible.name: placeholderText
+                rightPadding: text !== "" ? Look.control : Look.m
+                onTextChanged: app.inbox.searchText = text
+                Keys.onEscapePressed: (event) => { event.accepted = text !== ""; text = "" }
+                ActionButton {
+                    anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: 2 }
+                    height: parent.height - 4
+                    width: height
+                    visible: search.text !== ""
+                    kind: "ghost"
+                    icon.name: "edit-clear"
+                    tip: "Clear the search"
+                    onClicked: search.text = ""
+                }
+            }
+        }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
+
         // Sources that are on and need the owner. An empty inbox never hides them.
         Rectangle {
+            objectName: "sourceProblems"
             Layout.fillWidth: true
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Layout.topMargin: Look.m
             visible: app.connectors.problems.length > 0
-            implicitHeight: problemRows.implicitHeight + Kirigami.Units.smallSpacing * 2
-            color: Qt.alpha(Brand.signalOrange, 0.12)
+            implicitHeight: problemRows.implicitHeight + Look.m * 2
+            radius: Look.radius
+            color: Look.toneWash("attention")
             ColumnLayout {
                 id: problemRows
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Kirigami.Units.largeSpacing; rightMargin: Kirigami.Units.largeSpacing }
-                spacing: Kirigami.Units.smallSpacing
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Look.l; rightMargin: Look.m }
+                spacing: Look.s
                 Repeater {
                     model: app.connectors.problems
                     RowLayout {
                         id: problem
                         required property var modelData
                         Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing
-                        QQC2.Label { text: "\u25b2"; color: Brand.status(Kirigami.Theme.backgroundColor.hslLightness < 0.5).problem; Accessible.ignored: true }
-                        QQC2.Label {
+                        spacing: Look.m
+                        Words { text: "\u25b2"; color: Look.toneInk("attention"); Accessible.ignored: true }
+                        Words {
                             objectName: "sourceProblem-" + problem.modelData.service
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             maximumLineCount: 3
                             elide: Text.ElideRight
-                            textFormat: Text.PlainText
                             text: problem.modelData.line
                         }
-                        QQC2.Button {
+                        ActionButton {
                             objectName: "sourceProblemButton-" + problem.modelData.service
                             text: problem.modelData.button
                             onClicked: { app.connectors.focus(problem.modelData.service); page.openSettings("sources") }
@@ -147,41 +244,9 @@ Item {
                 }
             }
         }
-        Flow {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.largeSpacing
-            Kirigami.Heading { level: 2; text: "Inbox" }
-            Repeater {
-                model: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }]
-                QQC2.ToolButton {
-                    required property var modelData
-                    text: modelData.label
-                    checkable: true
-                    checked: page.sourceFilter === modelData.id
-                    autoExclusive: true
-                    onClicked: page.sourceFilter = modelData.id
-                }
-            }
-            QQC2.CheckBox { text: "Unseen only"; checked: page.unseenOnly; onToggled: page.unseenOnly = checked }
-            QQC2.CheckBox { text: "Show dismissed"; checked: page.showDismissed; onToggled: page.showDismissed = checked }
-            Kirigami.SearchField { width: Kirigami.Units.gridUnit * 14; placeholderText: "Search inbox"; onTextChanged: app.inbox.searchText = text }
-            QQC2.Button {
-                text: page.refreshing ? "Refreshing..." : "Refresh"
-                icon.name: "view-refresh"
-                enabled: !page.refreshing
-                onClicked: page.refresh()
-            }
-            QQC2.Button {
-                objectName: "dismissAllButton"
-                text: "Dismiss all"
-                icon.name: "edit-clear-all"
-                enabled: page.dismissible.length > 0
-                onClicked: dismissAll.ask(page.shownUndismissed())
-            }
-        }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
+            Layout.leftMargin: Look.xl; Layout.rightMargin: Look.xl; Layout.topMargin: Look.m
             visible: app.loadErrors.inbox !== undefined
             type: Kirigami.MessageType.Error
             text: app.plainText("Could not load the inbox: " + app.loadErrors.inbox)
@@ -190,6 +255,7 @@ Item {
         ClosableMessage {
             objectName: "inboxActionError"
             Layout.fillWidth: true
+            Layout.leftMargin: Look.xl; Layout.rightMargin: Look.xl; Layout.topMargin: Look.m
             visible: page.actionError !== ""
             type: Kirigami.MessageType.Error
             text: app.plainText(page.actionError)
@@ -198,12 +264,20 @@ Item {
         ClosableMessage {
             objectName: "inboxRefreshErrors"
             Layout.fillWidth: true
+            Layout.leftMargin: Look.xl; Layout.rightMargin: Look.xl; Layout.topMargin: Look.m
             visible: page.refreshErrors.length > 0
             type: Kirigami.MessageType.Warning
             text: app.plainText("Some sources failed to refresh:\n" + page.refreshErrors.join("\n"))
             onDismissed: page.refreshErrors = []
         }
-        Kirigami.Separator { Layout.fillWidth: true }
+        // Under a banner the list and the detail start below a line of their own.
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.topMargin: Look.m
+            implicitHeight: 1
+            color: Look.line
+            visible: app.connectors.problems.length > 0 || app.loadErrors.inbox !== undefined || page.actionError !== "" || page.refreshErrors.length > 0
+        }
 
         RowLayout {
             Layout.fillWidth: true
@@ -212,14 +286,14 @@ Item {
             ListView {
                 id: list
                 objectName: "inboxList"
-                Layout.fillWidth: true
+                Layout.fillWidth: !detailShown
                 Layout.fillHeight: true
-                Layout.preferredWidth: page.width * 0.42
-                Layout.minimumWidth: Kirigami.Units.gridUnit * 14
+                readonly property bool detailShown: page.width >= Look.size(540)
+                Layout.preferredWidth: Math.round(Math.max(Look.size(300), Math.min(Look.size(400), page.width * 0.4)))
                 clip: true
                 model: app.inbox
                 currentIndex: -1
-                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                QQC2.ScrollBar.vertical: ThinBar {}
                 // The first item is chosen (and shown) as soon as there is one; reading it does not mark it seen.
                 property string chosenId: ""
                 function choose(id) { chosenId = id; page.refreshChosen() }
@@ -272,35 +346,37 @@ Item {
                     function onRowsInserted() { page.ensureChosen() }
                     function onRowsRemoved() { page.ensureChosen(); page.prunePicked() }
                 }
-            Kirigami.PlaceholderMessage {
+            EmptyNote {
                 anchors.centerIn: parent
-                width: parent.width - Kirigami.Units.gridUnit * 6
+                width: parent.width - Look.xl * 2
                 visible: list.count === 0 && app.loadErrors.inbox === undefined
-                icon.name: page.noSources ? "configure" : "mail-folder-inbox"
-                text: page.noSources ? "No sources enabled"
+                iconName: page.noSources ? "configure" : "mail-folder-inbox"
+                title: page.noSources ? "No sources enabled"
                     : (app.inbox.searchText !== "" || page.sourceFilter !== "" || page.unseenOnly) ? "Nothing matches these filters"
                     : "The inbox is empty"
-                explanation: page.noSources ? "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and marked Slack messages here."
+                text: page.noSources ? "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and marked Slack messages here."
                     : "New Jira tickets, GitHub review requests and marked Slack messages show up here. Nothing starts until you send an item to an agent."
-                helpfulAction: page.noSources ? sourcesAction : refreshAction
-                Kirigami.Action { id: sourcesAction; text: "Open Sources settings"; icon.name: "configure"; onTriggered: page.openSettings("sources") }
-                Kirigami.Action { id: refreshAction; text: "Refresh now"; icon.name: "view-refresh"; onTriggered: page.refresh() }
+                ActionButton {
+                    text: page.noSources ? "Open Sources settings" : "Refresh now"
+                    icon.name: page.noSources ? "configure" : "view-refresh"
+                    onClicked: page.noSources ? page.openSettings("sources") : page.refresh()
+                }
             }
             }
-            Kirigami.Separator { Layout.fillHeight: true; visible: page.width >= Kirigami.Units.gridUnit * 30 }
+            Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: Look.line; visible: list.detailShown }
             // Several picked: what can be done with them together, in the place of the detail.
             Item {
                 objectName: "inboxSelected"
                 visible: page.several
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: page.width * 0.58
                 readonly property var free: page.picked.filter(id => !app.inboxItem(id).sessionId)
                 ColumnLayout {
                     anchors.centerIn: parent
-                    spacing: Kirigami.Units.largeSpacing
-                    Kirigami.Heading { level: 2; objectName: "inboxSelectedCount"; Layout.alignment: Qt.AlignHCenter; text: page.picked.length + " selected" }
-                    PrimaryButton {
+                    spacing: Look.m
+                    Words { objectName: "inboxSelectedCount"; Layout.alignment: Qt.AlignHCenter; text: page.picked.length + " selected"; font.pixelSize: Look.size(20); font.weight: Font.DemiBold }
+                    ActionButton {
+                        kind: "primary"
                         objectName: "startSeveral"
                         Layout.alignment: Qt.AlignHCenter
                         readonly property int count: parent.parent.free.length
@@ -309,22 +385,21 @@ Item {
                         enabled: count > 0
                         onClicked: page.startSeveral(page.picked)
                     }
-                    QQC2.Button {
+                    ActionButton {
                         objectName: "dismissSeveral"
                         Layout.alignment: Qt.AlignHCenter
                         text: "Dismiss"
                         icon.name: "dialog-close"
                         onClicked: { app.putAway(page.picked); app.call("inbox.dismiss_many", { ids: page.picked }, function(ok, r, m) { if (ok) page.picked = []; else page.actionError = m }) }
                     }
-                    QQC2.Button { Layout.alignment: Qt.AlignHCenter; flat: true; text: "Clear selection"; onClicked: page.picked = [] }
+                    ActionButton { Layout.alignment: Qt.AlignHCenter; kind: "ghost"; text: "Clear selection"; onClicked: page.picked = [] }
                 }
             }
             InboxDetail {
                 id: detail
-                visible: !page.several && page.width >= Kirigami.Units.gridUnit * 30
+                visible: !page.several && list.detailShown
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: page.width * 0.58
                 Layout.minimumWidth: 0
                 onSend: (item) => page.sendToAgent(item)
                 onFailed: (message) => page.actionError = message
@@ -344,8 +419,8 @@ Item {
         title: ids.length === 1 ? "Dismiss 1 item?" : "Dismiss " + ids.length + " items?"
         onOpened: dismissButtons.focusCancel()
         ColumnLayout {
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.Label {
+            spacing: Look.l
+            Words {
                 objectName: "dismissAllMessage"
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap

@@ -2,9 +2,10 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import QtQuick.Templates as T
 
 /// One skill or plugin: facts, the actions it allows, its files, the parent plugin and its rendered Markdown.
-QQC2.ScrollView {
+PageBody {
     id: detail
     property var ext: null
     signal changeRequested(string action, var ext)
@@ -16,15 +17,19 @@ QQC2.ScrollView {
 
     function cliName(agent) { return agent === "codex" ? "Codex" : "Claude Code" }
     function scopeName(scope) { return ({ user: "User", project: "Project", local: "Local", plugin: "From a plugin", builtin: "Built in" })[scope] || scope }
-    // Values wrap at what is left of the pane after the label column, so the pane never grows wider than its viewport.
-    readonly property real valueWidth: Math.max(Kirigami.Units.gridUnit * 10, detail.availableWidth - Kirigami.Units.gridUnit * 14)
     readonly property var runsCode: ext && ext.runs_code ? ext.runs_code : []
 
+    // What the answer of extensions.get depends on. The list is read again after every change and every notification:
+    // the detail is read again only when this says that its own entry, or a skill of its plugin, is different.
+    readonly property string signature: ext ? JSON.stringify([ext, app.extensions.filter(e => e.plugin_id === ext.id)]) : ""
+    property string loadedId: ""
     function load() {
-        info = null; error = ""
-        if (!ext) return
-        loading = true
+        error = ""
+        if (!ext) { info = null; loadedId = ""; return }
         const id = ext.id
+        // Another entry starts at its top; the same one keeps what it shows, and its place, while it is read again.
+        if (id !== loadedId) { info = null; loadedId = id; contentY = 0 }
+        loading = true
         app.call("extensions.get", { id: id }, function(ok, r, m) {
             if (!detail.ext || detail.ext.id !== id) return
             loading = false
@@ -32,97 +37,103 @@ QQC2.ScrollView {
             info = r
         })
     }
-    onExtChanged: load()
-    Connections { target: app; function onExtensionsChanged() { detail.load() } }
+    onSignatureChanged: load()
+
+    /// A name that leads to its entry. Names come from others: plain text, never markup.
+    component Link: T.AbstractButton {
+        id: link
+        implicitHeight: words.implicitHeight
+        implicitWidth: words.implicitWidth
+        hoverEnabled: true
+        Accessible.role: Accessible.Link
+        Accessible.name: text
+        contentItem: Words { id: words; text: link.text; color: Look.toneInk("info"); font.underline: link.hovered || link.visualFocus }
+    }
+    component Fact: Words { wrapMode: Text.Wrap; Layout.fillWidth: true }
+    component Name: Words { quiet: true; Layout.alignment: Qt.AlignTop }
+    component Heading: Words { font.pixelSize: Look.size(15); font.weight: Font.DemiBold }
 
     ColumnLayout {
-        width: detail.availableWidth
-        spacing: Kirigami.Units.largeSpacing
+        Layout.fillWidth: true
+        spacing: Look.l
 
-        RowLayout {
+        Words { text: detail.ext ? detail.ext.name : ""; Layout.fillWidth: true; font.pixelSize: Look.size(20); font.weight: Font.DemiBold; wrapMode: Text.WrapAtWordBoundaryOrAnywhere }
+        // A narrow pane puts the buttons on a second line.
+        Flow {
             Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.largeSpacing
-            Kirigami.Heading { textFormat: Text.PlainText; level: 2; text: detail.ext ? detail.ext.name : ""; Layout.fillWidth: true; elide: Text.ElideRight }
-            QQC2.Button {
+            spacing: Look.s
+            ActionButton {
                 objectName: "toggleButton"
                 visible: detail.ext !== null
-                enabled: detail.ext && detail.ext.can_toggle
+                enabled: !!detail.ext && !!detail.ext.can_toggle
                 text: detail.ext && detail.ext.enabled ? "Turn off" : "Turn on"
                 icon.name: detail.ext && detail.ext.enabled ? "media-playback-pause" : "media-playback-start"
                 onClicked: detail.changeRequested(detail.ext.enabled ? "disable" : "enable", detail.ext)
             }
-            QQC2.Button {
+            ActionButton {
                 objectName: "updateButton"
                 visible: detail.ext !== null && detail.ext.kind === "plugin"
                 text: "Update"
                 icon.name: "view-refresh"
                 onClicked: detail.changeRequested("update", detail.ext)
             }
-            QQC2.Button {
+            ActionButton {
                 objectName: "removeButton"
                 visible: detail.ext !== null
-                enabled: detail.ext && detail.ext.can_remove
+                enabled: !!detail.ext && !!detail.ext.can_remove
+                kind: "danger"
                 text: "Remove..."
                 icon.name: "edit-delete"
                 onClicked: detail.changeRequested("remove", detail.ext)
             }
         }
-        QQC2.Label {
-            textFormat: Text.PlainText
-            visible: detail.ext && !detail.ext.can_toggle
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
+        Words {
+            visible: !!detail.ext && !detail.ext.can_toggle
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.75
+            quiet: true
             text: "The " + (detail.ext ? detail.cliName(detail.ext.agent) : "") + " CLI offers no way to switch this on or off."
         }
-        QQC2.Label {
-            textFormat: Text.PlainText
-            visible: detail.ext && !detail.ext.can_remove
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
+        Words {
+            visible: !!detail.ext && !detail.ext.can_remove
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.75
+            quiet: true
             text: detail.ext && detail.ext.scope === "plugin" ? "It is part of a plugin. Remove the plugin to remove it." : "This cannot be removed from here."
         }
         Kirigami.InlineMessage {
             objectName: "runsCodeWarning"
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: detail.runsCode.length > 0
             type: Kirigami.MessageType.Warning
             text: app.plainText("Runs code with your access: " + detail.runsCode.join(", ").replace("mcp_servers", "MCP servers"))
         }
 
-        Kirigami.FormLayout {
+        GridLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Description:"; text: detail.ext ? detail.ext.description : ""; wrapMode: Text.Wrap; Layout.maximumWidth: detail.valueWidth }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "CLI:"; text: detail.ext ? detail.cliName(detail.ext.agent) : "" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Kind:"; text: detail.ext ? (detail.ext.kind === "plugin" ? "Plugin" : "Skill") : "" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Scope:"; text: detail.ext ? detail.scopeName(detail.ext.scope) : "" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "State:"; text: detail.ext ? (detail.ext.enabled ? "On" : "Off") : "" }
-            QQC2.Label { textFormat: Text.PlainText; visible: detail.ext && !!detail.ext.version; Kirigami.FormData.label: "Version:"; text: detail.ext ? (detail.ext.version || "") : "" }
-            QQC2.Label { textFormat: Text.PlainText; visible: detail.ext && !!detail.ext.source; Kirigami.FormData.label: "Source:"; text: detail.ext ? (detail.ext.source || "") : "" }
-            QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Path:"; text: detail.ext ? detail.ext.path : ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.maximumWidth: detail.valueWidth }
-            QQC2.Label {
-                visible: detail.ext && !!detail.ext.plugin_id
-                Kirigami.FormData.label: "Part of plugin:"
-                text: "<a href=\"plugin\">" + (detail.ext && detail.ext.plugin_id ? detail.ext.plugin_id.split(":").pop() : "") + "</a>"
-                textFormat: Text.StyledText
-                onLinkActivated: detail.selectRequested(detail.ext.plugin_id)
+            columns: 2
+            columnSpacing: Look.l
+            rowSpacing: Look.s
+            Name { text: "Description" } Fact { text: detail.ext ? (detail.ext.description || "") : "" }
+            Name { text: "CLI" } Fact { text: detail.ext ? detail.cliName(detail.ext.agent) : "" }
+            Name { text: "Kind" } Fact { text: detail.ext ? (detail.ext.kind === "plugin" ? "Plugin" : "Skill") : "" }
+            Name { text: "Scope" } Fact { text: detail.ext ? detail.scopeName(detail.ext.scope) : "" }
+            Name { text: "State" } Fact { text: detail.ext ? (detail.ext.enabled ? "On" : "Off") : "" }
+            Name { text: "Version"; visible: !!detail.ext && !!detail.ext.version } Fact { visible: !!detail.ext && !!detail.ext.version; text: detail.ext ? (detail.ext.version || "") : "" }
+            Name { text: "Source"; visible: !!detail.ext && !!detail.ext.source } Fact { visible: !!detail.ext && !!detail.ext.source; text: detail.ext ? (detail.ext.source || "") : "" }
+            Name { text: "Path" } Fact { text: detail.ext ? (detail.ext.path || "") : ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere }
+            Name { text: "Part of plugin"; visible: !!detail.ext && !!detail.ext.plugin_id }
+            Link {
+                visible: !!detail.ext && !!detail.ext.plugin_id
+                Layout.fillWidth: true
+                text: detail.ext && detail.ext.plugin_id ? detail.ext.plugin_id.split(":").pop() : ""
+                onClicked: detail.selectRequested(detail.ext.plugin_id)
             }
         }
 
         QQC2.BusyIndicator { visible: detail.loading; running: visible; Layout.alignment: Qt.AlignHCenter }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: detail.error !== ""
             type: Kirigami.MessageType.Error
             text: app.plainText("Could not load details: " + detail.error)
@@ -131,45 +142,38 @@ QQC2.ScrollView {
 
         ColumnLayout {
             visible: detail.info !== null && detail.info.skills.length > 0
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
-            Kirigami.Heading { level: 4; text: "Skills in this plugin" }
+            Heading { text: "Skills in this plugin" }
             Repeater {
                 model: detail.info ? detail.info.skills : []
-                QQC2.Label {
+                RowLayout {
                     required property var modelData
-                    text: "<a href=\"skill\">" + modelData.name + "</a>" + (modelData.enabled ? "" : " (off)") + " - " + modelData.description
-                    textFormat: Text.StyledText
-                    elide: Text.ElideRight
                     Layout.fillWidth: true
-                    onLinkActivated: detail.selectRequested(modelData.id)
+                    spacing: Look.s
+                    Link { text: modelData.name; Layout.maximumWidth: detail.width * 0.4; onClicked: detail.selectRequested(modelData.id) }
+                    Words { Layout.fillWidth: true; quiet: true; text: (modelData.enabled ? "" : "(off) ") + (modelData.description || "") }
                 }
             }
         }
         ColumnLayout {
             visible: detail.info !== null && detail.info.files.length > 0
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
-            Kirigami.Heading { level: 4; text: "Files" }
+            Heading { text: "Files" }
             Repeater {
                 model: detail.info ? detail.info.files : []
-                QQC2.Label { textFormat: Text.PlainText; required property string modelData; text: modelData; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                Words { required property string modelData; text: modelData; font.family: "monospace"; font.pixelSize: Look.size(13); elide: Text.ElideMiddle; Layout.fillWidth: true }
             }
         }
         ColumnLayout {
             visible: detail.info !== null && detail.info.markdown !== ""
-            Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.rightMargin: Kirigami.Units.largeSpacing
             Layout.fillWidth: true
-            Kirigami.Heading { textFormat: Text.PlainText; level: 4; text: detail.ext && detail.ext.kind === "plugin" ? "README" : "SKILL.md" }
+            Heading { text: detail.ext && detail.ext.kind === "plugin" ? "README" : "SKILL.md" }
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: md.implicitHeight + Kirigami.Units.largeSpacing
-                color: Kirigami.Theme.alternateBackgroundColor
-                radius: Kirigami.Units.cornerRadius
-                MarkdownView { id: md; width: parent.width; markdown: detail.info ? detail.info.markdown : "" }
+                implicitHeight: md.implicitHeight + Look.l
+                color: Look.side
+                radius: Look.cardRadius
+                MarkdownView { id: md; y: Look.s; width: parent.width; markdown: detail.info ? detail.info.markdown : "" }
             }
         }
     }

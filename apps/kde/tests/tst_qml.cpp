@@ -1793,6 +1793,72 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // At the smallest window a title is not squeezed by what stands beside it, a row without a link included.
+    void anInboxRowGivesItsTitleTheRoom()
+    {
+        Harness s;
+        s.daemon.inbox["i3"].url.clear();
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        s.openInbox();
+        for (const char *id : {"i1", "i3"}) {
+            QTRY_VERIFY(shown(s, QString("inboxRow_%1").arg(id).toUtf8().constData()));
+            auto *row = s.itemNamed(QString("inboxRow_%1").arg(id));
+            QQuickItem *title = nullptr;
+            for (auto *item : visualItems(row))
+                if (item->objectName() == "inboxRowTitle") title = item;
+            QVERIFY(title);
+            QVERIFY2(title->width() >= row->width() * 0.75, qPrintable(QString("%1: title %2 of %3").arg(id).arg(title->width()).arg(row->width())));
+        }
+    }
+
+    // Banners keep the page's margins: nothing of them touches the window's edge or the sidebar.
+    void theInboxBannersKeepThePagesMargins()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github, SourceKind::Slack};
+        s.daemon.setConnector("github", "refused");
+        s.smallestWindow();
+        s.openInbox();
+        s.server.setHandler("inbox.dismiss_many", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+        QTRY_VERIFY(shown(s, "sourceProblem-github"));
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButton"), "clicked");
+        QTRY_VERIFY(s.itemNamed("dismissAllButtonsAccept"));
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButtonsAccept"), "clicked");
+        QTRY_VERIFY(shown(s, "inboxActionError"));
+        s.settle(400);
+        auto *list = s.itemNamed("inboxList");
+        auto *page = list;
+        while (page->parentItem() && !page->property("sourceFilter").isValid()) page = page->parentItem();
+        for (const char *name : {"sourceProblems", "inboxActionError"}) {
+            auto *banner = s.itemNamed(name);
+            QVERIFY2(banner, name);
+            const QRectF r = banner->mapRectToItem(page, QRectF(0, 0, banner->width(), banner->height()));
+            QVERIFY2(r.left() >= 24 && r.right() <= page->width() - 24,
+                     qPrintable(QString("%1: %2..%3 of %4").arg(name).arg(r.left()).arg(r.right()).arg(page->width())));
+        }
+        s.shot("inbox-banners-small");
+    }
+
+    void theInboxSearchIsClearedByEscape()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QQuickItem *search = nullptr;
+        QTRY_VERIFY([&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("placeholderText").toString() == "Search inbox") search = item;
+            return search != nullptr; }());
+        search->forceActiveFocus();
+        search->setProperty("text", "flaky");
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_COMPARE(search->property("text").toString(), QString());
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 3);
+    }
+
     void anItemWithoutALinkSaysSo()
     {
         Harness s;
@@ -2187,7 +2253,7 @@ private slots:
         s.openMachine();
         auto *message = s.itemNamed("machineMessage");
         QVERIFY(message && message->isVisible());
-        QCOMPARE(message->property("text").toString(), QString("Collecting data"));
+        QCOMPARE(message->property("title").toString(), QString("Collecting data"));
         s.shot("82-machine-collecting");
     }
 
@@ -2199,9 +2265,9 @@ private slots:
         QVERIFY(s.waitConnected());
         s.openUsage();
         QVERIFY(s.itemNamed("usageMessage")->isVisible());
-        QVERIFY(s.itemNamed("usageMessage")->property("text").toString().contains("does not report usage"));
+        QVERIFY(s.itemNamed("usageMessage")->property("title").toString().contains("does not report usage"));
         s.openMachine();
-        QVERIFY(s.itemNamed("machineMessage")->property("text").toString().contains("does not report machine"));
+        QVERIFY(s.itemNamed("machineMessage")->property("title").toString().contains("does not report machine"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -4879,6 +4945,7 @@ private slots:
         QCOMPARE(s.daemon.answers[1].value("answer").toObject().value("text").toString(), QString("not today"));
 
         // A reply for a question that ended meanwhile is kept as a draft of the agent, and said.
+        s.settle(1200); // the same words again: only after this long is it sent, and a reply can only come to a sent one
         ask(messageQuestion());
         QPointer<KNotificationReplyAction> late = s.window->noticeReply("s3");
         s.daemon.ask("s3", commandQuestion("p4", "make test"));
@@ -5366,6 +5433,111 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // KStatusNotifierItem adds a Quit of its own when the menu opens, and that one stops no agent.
+    void theTrayMenuHasOneQuitAndItIsOurs()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMenu *menu = s.window->tray()->contextMenu();
+        QMetaObject::invokeMethod(menu, "aboutToShow"); // what the desktop does before it draws the menu
+        QStringList entries;
+        for (auto *action : menu->actions())
+            if (!action->isSeparator()) entries << action->text();
+        QCOMPARE(entries.filter("Quit").size(), 1);
+        QCOMPARE(entries.last(), QString("Quit"));
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        menu->actions().last()->trigger();
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+    }
+
+    void anIdenticalNoticeThatIsStillUpIsKeptAndADifferentOneReplacesIt()
+    {
+        QList<KNotification *> closed, sent;
+        Harness s;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        const auto notice = [&](const char *kind, const QString &body) {
+            s.daemon.pushNotice(kind, "Jenkins agent image", body, "s3", {});
+            s.settle(200);
+        };
+        notice("waiting_on_you", "Finished, your turn");
+        notice("waiting_on_you", "Finished, your turn");
+        QCOMPARE(sent.size(), 1);
+        QVERIFY2(closed.isEmpty(), "the one that is up was closed for its own copy");
+        notice("credential_unavailable", "Run `aws sso login` to continue.");
+        notice("credential_unavailable", "Run `aws sso login` to continue.");
+        QCOMPARE(sent.size(), 2);
+        QVERIFY(closed.isEmpty());
+        notice("waiting_on_you", "Asks something in its terminal");
+        QCOMPARE(sent.size(), 3);
+        QCOMPARE(closed, (QList<KNotification *>{sent[0]}));
+    }
+
+    // Plasma refuses a notification that reads like the one of less than a second before, closed or not: the next
+    // question in the same words was then never shown.
+    void theSameWordsForTheNextQuestionWaitUntilPlasmaTakesThemAgain()
+    {
+        QList<KNotification *> closed, sent;
+        QList<qint64> at;
+        QElapsedTimer clock;
+        clock.start();
+        Harness s;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; at << clock.elapsed(); },
+                                        [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        for (const char *id : {"p1", "p2", "p3"}) {
+            s.daemon.ask("s3", commandQuestion(id));
+            s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Wants to run a command", "s3", id);
+            s.settle(100);
+        }
+        // p2 was replaced before its turn came: it is never sent.
+        QTRY_COMPARE_WITH_TIMEOUT(sent.size(), 2, 4000);
+        s.settle(1500);
+        QCOMPARE(sent.size(), 2);
+        QVERIFY2(at[1] - at[0] >= 1000, qPrintable(QString("%1 ms apart").arg(at[1] - at[0])));
+        QCOMPARE(sent[1], s.window->lastNotification());
+        QCOMPARE(closed, (QList<KNotification *>{sent[0]}));
+    }
+
+    void finishedFailedAndYourTurnStayInTheHistoryUntilSeenOrWorking()
+    {
+        QList<KNotification *> closed, sent;
+        Harness s;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        const auto state = [&](const char *id, SessionState to) {
+            auto session = s.daemon.sessions.value(id);
+            session.state = to;
+            session.waitingReason.reset();
+            if (to == SessionState::WaitingOnMe) session.waitingReason = WaitingReason::Question;
+            s.daemon.pushSession(session);
+            s.settle(200);
+        };
+        s.controller.selectAgent("s1");
+        state("s3", SessionState::WaitingOnMe);
+        s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Finished, your turn", "s3", {});
+        s.daemon.pushNotice("agent_failed", "x failed", "no Remote Control", "s4", {});
+        state("s5", SessionState::Done);
+        s.daemon.pushNotice("agent_finished", "y: finished", "The agent exited.", "s5", {});
+        QTRY_COMPARE(sent.size(), 3);
+        for (auto *n : std::as_const(sent)) QVERIFY(!(n->flags() & KNotification::Persistent)); // Plasma takes the popup away
+        s.settle(5600);
+        QVERIFY2(closed.isEmpty(), "the app withdrew it, and with it the line in Plasma's history");
+
+        // News about an agent that still waits takes nothing away.
+        state("s3", SessionState::WaitingOnMe);
+        QVERIFY(closed.isEmpty());
+        state("s3", SessionState::Running);
+        QCOMPARE(closed, (QList<KNotification *>{sent[0]})); // it goes on working
+        s.controller.openAgent("s5", "terminal");
+        QTRY_COMPARE(closed.size(), 2); // the owner looked
+        QCOMPARE(closed.last(), sent[2]);
+        s.window->showAgent("s4", "terminal");
+        QTRY_COMPARE(closed.size(), 3);
+        QCOMPARE(closed.last(), sent[1]);
+    }
+
     void quittingTakesTheQuestionNotificationsAway_data()
     {
         QTest::addColumn<bool>("sessionEnds");
@@ -5388,6 +5560,9 @@ private slots:
         s.daemon.pushNotice("pull_request_checks", "Jenkins agent image", "Lint", "s3", {});
         QTRY_COMPARE(s.window->shownNotifications(), 2);
         KNotification *pull = s.window->lastNotification();
+        s.daemon.pushNotice("agent_finished", "y: finished", "The agent exited.", "s5", {});
+        QTRY_COMPARE(s.window->shownNotifications(), 3);
+        KNotification *history = s.window->lastNotification();
         QVERIFY(closed.isEmpty());
         if (sessionEnds) {
             s.window->setSessionEnding([] { return true; });
@@ -5401,6 +5576,7 @@ private slots:
         }
         QVERIFY(closed.contains(stays));
         QVERIFY(closed.contains(pull)); // at once, not only when the window is destroyed
+        QVERIFY(!closed.contains(history)); // it stays in Plasma's history
     }
 
 
@@ -7613,6 +7789,226 @@ void theNewTunnelFormStaysUntilCoreAnswered()
     click(s, "tunnelOpenNew");
     QTRY_VERIFY(!shown(s, "tunnelOpenNew"));
 }
+
+// ---- the tool pages: what the list of KDE bugs says about them ------------------------------------------------------
+
+static void addSkills(FakeDaemon &d, int count)
+{
+    for (int i = 0; i < count; ++i)
+        d.extensions.append(QJsonObject{{"id", QString("claude:skill:extra%1").arg(i)}, {"agent", "claude"}, {"kind", "skill"}, {"name", QString("extra-%1").arg(i)},
+                                        {"description", "One more."}, {"scope", "user"}, {"enabled", true}, {"can_toggle", true}, {"can_remove", true},
+                                        {"path", "/home/sam/.claude/skills/extra"}});
+}
+
+/// The visible scroll bar inside `parent` that has something to scroll.
+static QQuickItem *scrollBarIn(QQuickItem *parent)
+{
+    for (auto *item : visualItems(parent))
+        if (item->property("orientation").toInt() == Qt::Vertical && item->property("size").isValid() && item->isVisible() && item->width() > 0 && item->property("size").toDouble() < 1) return item;
+    return nullptr;
+}
+
+void theSkillsListKeepsItsPlaceAndTheDetailIsNotReadForNothing()
+{
+    Harness s;
+    addSkills(s.daemon, 30);
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 38);
+    s.openSkills();
+    auto *page = s.itemNamed("skillsPage");
+    page->setProperty("selectedId", "claude:plugin:superpowers");
+    s.settle(700);
+    auto *list = s.itemNamed("extensionList");
+    list->setProperty("contentY", 300.0);
+    s.settle(200);
+    const double at = list->property("contentY").toDouble();
+    QVERIFY(at > 100);
+    const int read = s.server.countOf("extensions.get");
+    QVERIFY(read >= 1);
+    s.controller.refreshExtensions(); // what every change and every notification of Core does
+    s.settle(700);
+    QCOMPARE(list->property("contentY").toDouble(), at);
+    QCOMPARE(s.server.countOf("extensions.get"), read);
+    // What did change is read again, and what was shown stays meanwhile.
+    for (auto &e : s.daemon.extensions) if (e.value("id").toString() == "claude:plugin:superpowers") e.insert("enabled", false);
+    s.controller.refreshExtensions();
+    QTRY_COMPARE(s.server.countOf("extensions.get"), read + 1);
+    QCOMPARE(list->property("contentY").toDouble(), at);
+}
+
+void theSkillsListHasAScrollBar()
+{
+    Harness s;
+    addSkills(s.daemon, 30);
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 38);
+    s.openSkills();
+    QVERIFY(scrollBarIn(s.itemNamed("extensionList")));
+}
+
+void theSkillDetailFitsTheSmallestWindow()
+{
+    Harness s;
+    // Long values of the kind a real plugin has: a name without a space, a deep path, a sentence.
+    for (int i = 0; i < s.daemon.extensions.size(); ++i) {
+        auto e = s.daemon.extensions[i];
+        if (e.value("id").toString() != "claude:plugin:superpowers") continue;
+        e["source"] = "git+https://example.com/organisation/" + QString("a-very-long-marketplace-name-").repeated(3) + ".git";
+        e["description"] = QString("Planning, test driven development and review workflows. ").repeated(4);
+        e["path"] = "/home/sam/.claude/plugins/cache/" + QString("superpowers-marketplace/").repeated(4);
+        s.daemon.extensions[i] = e;
+    }
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 8);
+    s.openSkills();
+    s.smallestWindow();
+    s.itemNamed("skillsPage")->setProperty("selectedId", "claude:plugin:superpowers");
+    s.settle(800);
+    s.shot("skills-detail-small");
+    auto *detail = s.itemNamed("extensionDetail");
+    const int edge = sceneRect(detail).right();
+    for (const char *name : {"toggleButton", "updateButton", "removeButton", "runsCodeWarning"}) {
+        auto *item = s.itemNamed(name);
+        QVERIFY2(item && item->isVisible(), name);
+        QVERIFY2(sceneRect(item).right() <= edge, qPrintable(QString("%1 ends at %2, the pane at %3").arg(name).arg(sceneRect(item).right()).arg(edge)));
+    }
+    for (auto *item : visualItems(detail)) {
+        if (!item->isVisible() || item->width() <= 0 || item->property("text").toString().isEmpty()) continue;
+        QVERIFY2(sceneRect(item).right() <= edge + 1, qPrintable(QString("\"%1\" ends at %2, the pane at %3").arg(item->property("text").toString().left(40)).arg(sceneRect(item).right()).arg(edge)));
+    }
+}
+
+void theSkillDetailNeverDrawsNamesFromOutsideAsMarkup()
+{
+    Harness s;
+    const QString evil = "<img src=\"file:///x.png\">";
+    s.daemon.extensions.append(QJsonObject{{"id", "claude:plugin:" + evil}, {"agent", "claude"}, {"kind", "plugin"}, {"name", "host"}, {"description", evil},
+                                           {"scope", "user"}, {"enabled", true}, {"path", "/p"}});
+    s.daemon.extensions.append(QJsonObject{{"id", "claude:skill:child"}, {"agent", "claude"}, {"kind", "skill"}, {"name", evil}, {"description", evil},
+                                           {"scope", "plugin"}, {"plugin_id", "claude:plugin:" + evil}, {"enabled", true}, {"path", "/p/s"}});
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 10);
+    s.openSkills();
+    for (const QString &id : {"claude:plugin:" + evil, QString("claude:skill:child")}) {
+        s.itemNamed("skillsPage")->setProperty("selectedId", id);
+        s.settle(700);
+        int seen = 0;
+        for (auto *item : visualItems(s.itemNamed("extensionDetail"))) {
+            if (!item->isVisible() || !item->property("textFormat").isValid() || !item->property("text").toString().contains("<img")) continue;
+            ++seen;
+            QVERIFY2(item->property("textFormat").toInt() == int(Qt::PlainText), qPrintable(item->property("text").toString()));
+        }
+        QVERIFY(seen > 0);
+    }
+}
+
+void teachDoesNotStayOnLookingAfterAFailedLoad()
+{
+    Harness s;
+    s.daemon.seedCare();
+    QVERIFY(s.waitConnected());
+    s.server.setHandler("teach.list", [](const QJsonObject &) { return FakeReply::error(error_code::NotFound, "no such folder"); });
+    QMetaObject::invokeMethod(s.mainView(), "openTeach", Q_ARG(QVariant, QVariant("/home/sam/IdeaProjects/gone")));
+    QTRY_VERIFY(shown(s, "teachProblem"));
+    s.settle(300);
+    QCOMPARE(::textOf(s, "teachEmpty"), QString("The last look did not work."));
+}
+
+void aLogOfThisComputerCanBeChosen()
+{
+    Harness s(true, false);
+    s.daemon.seedLogs();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("logs");
+    QTRY_VERIFY(shown(s, "logPath"));
+    QVERIFY2(shown(s, "logChoose"), "there is no Choose button");
+    auto *chooser = s.window->quickWidget()->rootObject()->findChild<QObject *>("logChooser");
+    QVERIFY(chooser);
+    QFile chosen(s.dir.filePath("api.log")); // the dialog takes only a file that is there
+    QVERIFY(chosen.open(QIODevice::WriteOnly));
+    chooser->setProperty("selectedFile", QUrl::fromLocalFile(chosen.fileName()));
+    QMetaObject::invokeMethod(chooser, "accepted");
+    QTRY_COMPARE(s.server.countOf("logs.open"), 1);
+    // A file dialog chooses on this computer only.
+    auto *host = s.itemNamed("logHost");
+    QVERIFY(host && host->isVisible());
+    host->setProperty("currentIndex", 1);
+    QTRY_VERIFY(!shown(s, "logChoose"));
+}
+
+void aSearchSnippetIsNeverCutThroughALine()
+{
+    Harness s(true, false);
+    s.daemon.seedSearch();
+    QString text;
+    for (int i = 0; i < 80; ++i) text += "the multipart upload is sent again and again\n";
+    s.daemon.conversations[2].messages[0].second = text;
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.search()->setPauseMs(20);
+    s.controller.selectAgent("");
+    s.controller.setSection("search");
+    QTRY_VERIFY(shown(s, "searchWords"));
+    s.itemNamed("searchWords")->setProperty("text", "multipart");
+    QTRY_VERIFY(shown(s, "read_k3"));
+    s.settle(400);
+    int snippets = 0;
+    for (auto *item : visualItems(s.itemNamed("searchResults"))) {
+        if (item->objectName() != "snippet" || !item->isVisible()) continue;
+        ++snippets;
+        int at = 0;
+        QRectF last;
+        QVERIFY(QMetaObject::invokeMethod(item, "positionAt", Q_RETURN_ARG(int, at), Q_ARG(qreal, 1.0), Q_ARG(qreal, item->height() - 1)));
+        QVERIFY(QMetaObject::invokeMethod(item, "positionToRectangle", Q_RETURN_ARG(QRectF, last), Q_ARG(int, at)));
+        QVERIFY2(qAbs(last.bottom() - item->height()) <= 1.0, qPrintable(QString("shown to %1, the last line in sight ends at %2").arg(item->height()).arg(last.bottom())));
+        QVERIFY(item->height() < 70); // two lines, not the whole message
+    }
+    QVERIFY(snippets > 0);
+}
+
+void theBranchCopyButtonIsClearOfTheScrollBar()
+{
+    Harness s;
+    s.daemon.seedInsight();
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(shown(s, "branchesRow"));
+    click(s, "branchesRow");
+    QTRY_VERIFY(shown(s, "branchesList"));
+    s.window->resize(960, 300);
+    s.settle(500);
+    auto *list = s.itemNamed("branchesList");
+    auto *bar = scrollBarIn(list);
+    QVERIFY2(bar, "nothing to scroll");
+    auto *copy = s.itemNamed("copyBranch_row:|/home/sam/code/shop|s1");
+    QVERIFY(copy && copy->isVisible());
+    QVERIFY2(sceneRect(copy).right() < sceneRect(bar).left(), qPrintable(QString("button ends at %1, bar starts at %2").arg(sceneRect(copy).right()).arg(sceneRect(bar).left())));
+    // The rows stand in the middle, under the margins of the header: not against the left edge.
+    auto *line = s.itemNamed("branchLine_row:|/home/sam/code/shop|s1");
+    QVERIFY(line);
+    const qreal before = sceneRect(line).left() - sceneRect(list).left(), after = sceneRect(list).right() - sceneRect(line).right();
+    QVERIFY2(before >= 24 && qAbs(before - after) <= 8, qPrintable(QString("%1 before, %2 after").arg(before).arg(after)));
+}
+
+void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
+{
+    Harness s;
+    QVERIFY(s.waitConnected());
+    s.openSkills();
+    click(s, "filesTab");
+    QTRY_VERIFY(s.controller.toolFiles()->property("state").toString() == "ready");
+    s.settle(300);
+    auto *editor = s.itemNamed("fileEditor");
+    QTRY_VERIFY(editor && editor->isVisible());
+    editor->setProperty("text", "changed and not saved");
+    s.settle(200);
+    click(s, "skillsTab"); // asks first: the files are still what is open
+    QVERIFY(s.itemNamed("toolFilesPane")->isVisible());
+    QVERIFY(s.itemNamed("filesTab")->property("checked").toBool());
+    QVERIFY(!s.itemNamed("skillsTab")->property("checked").toBool());
+}
+
 };
 
 int main(int argc, char **argv)
@@ -7637,6 +8033,10 @@ int main(int argc, char **argv)
     QFont font("Noto Sans", 10);
     QApplication::setFont(font);
     QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
+    // The app's own colours, as in main().
+    SystemAppearance desktop;
+    SwitchyardSchemeApplier colours(&desktop);
+    colours.apply(scheme == "dark" ? QStringLiteral("dark") : QStringLiteral("light"));
     TstQml test;
     return QTest::qExec(&test, argc, argv);
 }

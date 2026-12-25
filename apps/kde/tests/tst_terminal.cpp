@@ -15,6 +15,7 @@
 #include <QtTest>
 
 #include "app/terminalhost.h"
+#include "app/themeapplier.h"
 
 class TstTerminal : public QObject {
     Q_OBJECT
@@ -377,8 +378,20 @@ private slots:
         QVERIFY2(took < 500, qPrintable(QString::number(took)));
     }
 
+    void showsTheOwnersDefaultKonsoleProfileWithNothingOfOursAroundIt_data()
+    {
+        QTest::addColumn<QString>("ourTheme");
+        QTest::newRow("before the app's colours") << QString();
+        QTest::newRow("in the app's dark colours") << QStringLiteral("dark");
+        QTest::newRow("in the app's light colours") << QStringLiteral("light");
+    }
+
     void showsTheOwnersDefaultKonsoleProfileWithNothingOfOursAroundIt()
     {
+        QFETCH(QString, ourTheme);
+        SystemAppearance desktop;
+        SwitchyardSchemeApplier colours(&desktop);
+        if (!ourTheme.isEmpty()) colours.apply(ourTheme);
         TerminalHost host;
         host.resize(600, 400);
         host.show();

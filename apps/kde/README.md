@@ -63,6 +63,14 @@ Settings > Credentials lists credentials every agent can use (`credentials.list`
 Wallet, Secret Service, AWS Secrets Manager, 1Password or an AWS role), environment variable and reference. A value typed
 there is only sent with the save, never shown again or kept.
 
+## Colours
+
+The app always wears its own two KDE colour schemes (`data/colors/`, built in as resources), never the Plasma
+scheme. `themeapplier.*` names the file in `KDE_COLOR_SCHEME_PATH` (a copy in the app's cache directory, so KWin can
+colour the title bar) and sets the palette from it; Kirigami and Breeze read the same file. The Theme setting's
+System follows the desktop's light or dark, live, through the settings portal: Plasma's platform theme stops
+reporting it to Qt once an application has colours of its own. The Konsole terminal keeps the user's profile colours.
+
 ## Skills and plugins, and keeping state
 
 The sidebar has a Skills & Plugins page (design 12.6): one list for Claude Code and Codex with CLI, kind, scope

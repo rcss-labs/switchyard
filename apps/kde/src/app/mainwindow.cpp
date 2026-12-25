@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <utility>
+#include <algorithm>
 #include <QMenu>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -79,6 +80,8 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_tray->setTitle(QStringLiteral("Switchyard"));
     m_trayMenu = new QMenu(this);
     m_tray->setContextMenu(m_trayMenu);
+    // Without this the item adds its own Quit when the menu opens, which skips asking and stopping the agents.
+    m_tray->setStandardActionsEnabled(false);
     // What a click does is decided here. Left to itself the item would also act, on a window it may have taken over.
     m_tray->setAssociatedWindow(nullptr);
     connect(m_tray, &KStatusNotifierItem::activateRequested, this, &MainWindow::toggleFromTray);
@@ -87,6 +90,12 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
     connect(controller, &AppController::countsChanged, this, &MainWindow::withdrawNotices);
     connect(controller, &AppController::agentRemoved, this, &MainWindow::withdrawNotices);
+    m_noticeClock.start();
+    connect(controller, &AppController::selectedAgentChanged, this, [this] {
+        // Also said for news about the open agent: only opening it counts, and only where the owner sees it.
+        const QString now = m_controller->selectedAgentId();
+        if (std::exchange(m_selectedBefore, now) != now && isActiveWindow()) withdrawSeen(now);
+    });
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
     m_restoreJump.setSingleShot(true);
@@ -133,9 +142,10 @@ MainWindow::~MainWindow()
 void MainWindow::closeNotices()
 {
     bool any = false;
+    // What Plasma times out by itself stays in its history; only what would stay on screen is taken away.
     for (const AgentNotice &notice : std::as_const(m_notices))
-        if (notice.notification) {
-            m_closer(notice.notification);
+        if (notice.stays && notice.notification) {
+            withdraw(notice.notification);
             any = true;
         }
     m_notices.clear();
@@ -150,7 +160,7 @@ void MainWindow::withdrawPullNotices(const std::function<bool(const QString &, c
 {
     for (auto it = m_pullNotices.begin(); it != m_pullNotices.end();) {
         const bool gone = !it.value() || over(it.key().first, it.key().second);
-        if (gone && it.value()) m_closer(it.value());
+        if (gone && it.value()) withdraw(it.value());
         if (gone) it = m_pullNotices.erase(it);
         else ++it;
     }
@@ -184,6 +194,7 @@ void MainWindow::changeEvent(QEvent *event)
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::PaletteChange && m_quick) m_quick->setClearColor(palette().window().color()); // the Theme setting
     if (event->type() == QEvent::WindowStateChange) m_controller->setWindowShown(isVisible() && !isMinimized());
+    if (event->type() == QEvent::ActivationChange && isActiveWindow()) withdrawSeen(m_controller->selectedAgentId());
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event)
@@ -276,6 +287,7 @@ void MainWindow::showAgent(const QString &id, const QString &tab)
     if (!isActiveWindow()) m_controller->plan()->keepUnseen();
     showMainWindow();
     m_controller->openAgent(id, tab);
+    withdrawSeen(id); // the window may not be in front yet, and the agent may have been the open one already
 }
 
 void MainWindow::showMainWindow()
@@ -428,13 +440,26 @@ void MainWindow::rebuildTrayMenu()
 void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector,
                                   const QString &questionId)
 {
-    ++m_shownNotifications;
     const bool waiting = kind == QLatin1String("waiting_on_you") && !sessionId.isEmpty();
     sy::NoticePlan plan;
     plan.body = body;
     if (waiting) plan = sy::noticePlan(m_controller->session(sessionId), questionId, body, m_controller->question()->canType(sessionId));
     const bool pull = kind.startsWith(QLatin1String("pull_request_")) && !sessionId.isEmpty();
+    const bool state = !sessionId.isEmpty()
+        && (waiting || kind == QLatin1String("agent_finished") || kind == QLatin1String("agent_failed"));
+    const QPair<QString, QString> slot{sessionId, pull ? kind : kind + connector};
+    QStringList words{title, plan.body};
+    for (const sy::NoticeButton &button : std::as_const(plan.buttons)) words << button.label;
+    const QString said = words.join(QLatin1Char('\n')); // what Plasma compares
+    const QString key = QStringList{said, kind, plan.questionId}.join(QLatin1Char('\n'));
+    // The same news while it is still up stays as it is; anything else takes its place.
+    const QPointer<KNotification> old = state ? m_notices.value(sessionId).notification
+        : pull ? m_pullNotices.value(slot) : m_otherNotices.value(slot);
+    if (old && old->property("syKey").toString() == key) return;
+    if (old) withdraw(old);
+    ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays || pull ? KNotification::Persistent : KNotification::CloseOnTimeout);
+    n->setProperty("syKey", key);
     m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));
     // Plasma reads markup, and these are an agent's words.
@@ -484,20 +509,68 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         });
         n->setReplyAction(std::move(reply));
     }
-    if (waiting) {
-        // One notification an agent: the earlier one is about an earlier question.
-        if (const auto old = m_notices.value(sessionId).notification) m_closer(old);
+    // Design 13: notifications never sit on top of the controls for long. How an agent stands is left to Plasma,
+    // which takes the popup away and keeps the line in its history; closing it here would remove that line too.
+    // One with a question stays until it ends.
+    if (state) {
+        notice.working = isWorking(sessionId);
         m_notices.insert(sessionId, notice);
-    }
-    // Design 13: notifications never sit on top of the controls for long. One with a question stays until it ends.
-    if (pull) {
-        if (const auto old = m_pullNotices.value({sessionId, kind})) m_closer(old);
-        m_pullNotices.insert({sessionId, kind}, n);
-    } else if (!plan.stays) {
+    } else if (pull) {
+        m_pullNotices.insert(slot, n);
+    } else {
+        m_otherNotices.insert(slot, n);
         // With the window as context: the notification can outlive it.
-        QTimer::singleShot(5000, this, [this, n = QPointer<KNotification>(n)] { if (n) m_closer(n); });
+        QTimer::singleShot(5000, this, [this, slot, n = QPointer<KNotification>(n)] {
+            if (!n || m_otherNotices.value(slot) != n) return;
+            m_otherNotices.remove(slot);
+            withdraw(n);
+        });
     }
-    m_sender(n);
+    send(n, said);
+}
+
+void MainWindow::send(KNotification *n, const QString &words)
+{
+    // Plasma refuses one that reads like the one of less than a second before, also when that one is closed.
+    constexpr qint64 kRepeatMs = 1100;
+    const qint64 now = m_noticeClock.elapsed();
+    const qint64 at = words == m_lastWords ? std::max(now, m_lastSentAt + kRepeatMs) : now;
+    m_lastWords = words;
+    m_lastSentAt = at;
+    if (at == now) {
+        m_sender(n);
+        return;
+    }
+    n->setProperty("syWaiting", true);
+    QTimer::singleShot(at - now, this, [this, n = QPointer<KNotification>(n)] {
+        if (!n || !n->property("syWaiting").toBool()) return;
+        n->setProperty("syWaiting", false);
+        m_sender(n);
+    });
+}
+
+void MainWindow::withdraw(KNotification *n)
+{
+    if (!n->property("syWaiting").toBool()) {
+        m_closer(n);
+        return;
+    }
+    n->setProperty("syWaiting", false); // never sent: there is nothing to close
+    n->deleteLater();
+}
+
+bool MainWindow::isWorking(const QString &sessionId) const
+{
+    const auto session = m_controller->session(sessionId);
+    return session && (session->state == sy::SessionState::Running || session->state == sy::SessionState::Preparing);
+}
+
+void MainWindow::withdrawSeen(const QString &sessionId)
+{
+    const auto it = m_notices.find(sessionId);
+    if (it == m_notices.end() || it->stays) return; // a question stays until it ends
+    if (it->notification) withdraw(it->notification);
+    m_notices.erase(it);
 }
 
 void MainWindow::openAsked(const QString &sessionId)
@@ -523,12 +596,15 @@ void MainWindow::answerNotice(const QString &sessionId, const QString &questionI
     m_controller->answerFromNotice(sessionId, answer);
 }
 
-/// A question that ended takes its notification with it.
+/// A question that ended takes its notification with it, and so does an agent that goes on working or is removed.
 void MainWindow::withdrawNotices()
 {
     for (auto it = m_notices.begin(); it != m_notices.end();) {
-        const bool over = it->stays && !sy::stillAsked(m_controller->session(it.key()), it->questionId);
-        if (over && it->notification) m_closer(it->notification);
+        const auto session = m_controller->session(it.key());
+        const bool working = isWorking(it.key());
+        const bool over = it->stays ? !sy::stillAsked(session, it->questionId) : !session || (working && !it->working);
+        it->working = working;
+        if (over && it->notification) withdraw(it->notification);
         if (over || !it->notification) it = m_notices.erase(it);
         else ++it;
     }

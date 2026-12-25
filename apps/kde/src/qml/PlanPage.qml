@@ -2,17 +2,16 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import QtQuick.Templates as T
 
 /// Plan: everything that is ordered, what is done, what runs, what waits and for whom (docs/api.md, "Plan").
-Kirigami.Page {
+Rectangle {
     id: page
     objectName: "planPage"
-    padding: 0
+    color: Look.page
     readonly property var plan: app.plan
     readonly property bool wide: width >= Kirigami.Units.gridUnit * 56
     property bool listingChanges: false
-    Kirigami.Theme.colorSet: Kirigami.Theme.View
-    Kirigami.Theme.inherit: false
     Accessible.name: "Plan"
 
     onVisibleChanged: if (visible) list.forceActiveFocus()
@@ -59,29 +58,14 @@ Kirigami.Page {
         chooser.offer(row.title, items, (id) => items[id].run())
     }
 
-    header: QQC2.ToolBar {
-        position: QQC2.ToolBar.Header
-        contentItem: RowLayout {
-            spacing: Kirigami.Units.largeSpacing
-            Kirigami.Heading { level: 3; text: "Everything that is ordered"; elide: Text.ElideRight; Layout.fillWidth: true; Layout.leftMargin: Kirigami.Units.smallSpacing }
-            QQC2.Label { objectName: "planSummary"; visible: page.wide; textFormat: Text.PlainText; text: page.plan.summary; opacity: 0.7 }
-            QQC2.CheckBox { objectName: "planShowFinished"; text: "Show finished"; checked: page.plan.showFinished; onToggled: page.plan.showFinished = checked }
-            QQC2.CheckBox { objectName: "planShowHidden"; text: "Show hidden"; checked: page.plan.showHidden; onToggled: page.plan.showHidden = checked }
-            QQC2.Button {
-                objectName: "planNewGroup"
-                text: "New group…"
-                onClicked: page.askName("New group", "", (t) => page.plan.edit({ op: "add_group", title: t }))
-            }
-        }
-    }
-
-    component Muted: QQC2.Label { textFormat: Text.PlainText; opacity: 0.7; wrapMode: Text.Wrap }
+    component Muted: Words { quiet: true; wrapMode: Text.Wrap }
 
     component Waits: ColumnLayout {
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Look.s
         visible: page.plan.waits.length > 0
         RowLayout {
-            Kirigami.Heading { level: 4; text: "Waits for you" }
+            spacing: Look.s
+            Words { text: "Waits for you"; font.pixelSize: Look.size(15); font.weight: Font.DemiBold }
             Badge { text: page.plan.waits.length }
         }
         Repeater {
@@ -91,17 +75,17 @@ Kirigami.Page {
                 required property var modelData
                 objectName: "planWait_" + modelData.kind
                 Layout.fillWidth: true
-                implicitHeight: waitBody.implicitHeight + Kirigami.Units.largeSpacing
-                radius: Kirigami.Units.cornerRadius * 2
-                color: Kirigami.Theme.alternateBackgroundColor
+                implicitHeight: waitBody.implicitHeight + Look.l * 2
+                radius: Look.cardRadius
+                color: Look.card
                 border.color: Qt.alpha(Brand.signalOrange, 0.6)
                 TapHandler { enabled: wait.modelData.action === "Show"; onTapped: page.show(wait.modelData.goal, wait.modelData.step) }
                 ColumnLayout {
                     id: waitBody
-                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Kirigami.Units.largeSpacing }
-                    spacing: 0
-                    QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; font.bold: true; text: wait.modelData.title }
-                    QQC2.Label { Layout.fillWidth: true; visible: text !== ""; textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight; text: wait.modelData.text }
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Look.l }
+                    spacing: Look.xs
+                    Words { Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; font.weight: Font.DemiBold; text: wait.modelData.title }
+                    Words { Layout.fillWidth: true; visible: text !== ""; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight; text: wait.modelData.text }
                     RowLayout {
                         Muted {
                             Layout.fillWidth: true
@@ -111,7 +95,7 @@ Kirigami.Page {
                             text: wait.modelData.agent
                         }
                         Muted { text: wait.modelData.since; wrapMode: Text.NoWrap }
-                        QQC2.Button {
+                        ActionButton {
                             objectName: "planWaitDo"
                             visible: wait.modelData.action !== ""
                             text: wait.modelData.action
@@ -131,31 +115,61 @@ Kirigami.Page {
 
     component Sources: ColumnLayout {
         visible: page.plan.sources.length > 0
-        Kirigami.Heading { level: 5; text: "Where a step comes from" }
+        spacing: Look.xs
+        Words { text: "Where a step comes from"; font.weight: Font.DemiBold }
         Repeater {
             model: page.plan.sources
             Muted { required property var modelData; text: modelData.source + " \u00b7 " + modelData.count }
         }
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Kirigami.Units.largeSpacing
-        spacing: Kirigami.Units.largeSpacing
+        spacing: 0
+        PageHeader {
+            objectName: "planHeader"
+            title: "Plan"
+            sub: "Everything that is ordered, and what waits for you"
+            ActionButton {
+                objectName: "planNewGroup"
+                text: "New group\u2026"
+                icon.name: "list-add"
+                onClicked: page.askName("New group", "", (t) => page.plan.edit({ op: "add_group", title: t }))
+            }
+        }
+        FilterBar {
+            ToggleOption { objectName: "planShowFinished"; text: "Show finished"; checked: page.plan.showFinished; onToggled: page.plan.showFinished = checked }
+            Item { width: Look.s; height: 1 }
+            ToggleOption { objectName: "planShowHidden"; text: "Show hidden"; checked: page.plan.showHidden; onToggled: page.plan.showHidden = checked }
+            Item { width: Look.s; height: 1 }
+            Words { objectName: "planSummary"; visible: page.wide; height: Look.control; verticalAlignment: Text.AlignVCenter; text: page.plan.summary; quiet: true }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            spacing: Look.l
+            Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
 
         ListView {
             id: list
             objectName: "planList"
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // A reading column, with room for its scroll bar.
+            Layout.preferredWidth: 860 + Look.m
+            Layout.maximumWidth: 860 + Look.m
             clip: true
+            topMargin: 0
+            bottomMargin: Look.xl
             model: page.plan.rows
             reuseItems: false
             currentIndex: -1
             keyNavigationEnabled: true
             activeFocusOnTab: true
             boundsBehavior: Flickable.StopAtBounds
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            QQC2.ScrollBar.vertical: ThinBar {}
             function act(toggleOnly) {
                 const row = page.plan.rows.at(currentIndex)
                 if (row.kind === "goal") page.plan.toggle(row.id)
@@ -167,23 +181,26 @@ Kirigami.Page {
             Keys.onSpacePressed: act(true)
             Keys.onMenuPressed: if (currentIndex >= 0 && page.plan.rows.at(currentIndex).kind !== "done") page.menuFor(page.plan.rows.at(currentIndex))
             delegate: PlanGoal {
-                width: list.width - Kirigami.Units.gridUnit
+                width: list.width - Look.m
                 screen: page
                 current: ListView.isCurrentItem && list.activeFocus
             }
 
             header: ColumnLayout {
-                width: list.width - Kirigami.Units.gridUnit
-                spacing: Kirigami.Units.largeSpacing
+                width: list.width - Look.m
+                spacing: Look.m
                 // A list keeps its place when its header grows: whoever stands at the top keeps seeing the top.
                 property real before: 0
+                // The room above, inside the header: a margin of the list is lost when it goes to its beginning.
+                Item { implicitHeight: Look.m }
                 onHeightChanged: {
-                    if (Math.abs(list.contentY + before) < 2) Qt.callLater(list.positionViewAtBeginning)
+                    if (Math.abs(list.contentY + before + list.topMargin) < 2) Qt.callLater(list.positionViewAtBeginning)
                     before = height
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     visible: page.plan.loaded
+                    spacing: Look.s
                     Repeater {
                         model: [["done", "done"], ["running", "running"], ["waiting", "waiting"], ["failed", "failed"], ["todo", "to come"]]
                         QQC2.AbstractButton {
@@ -197,16 +214,17 @@ Kirigami.Page {
                             focusPolicy: Qt.StrongFocus
                             Accessible.name: number + " " + modelData[1] + ", go to the next"
                             onClicked: page.go(modelData[0])
-                            padding: Kirigami.Units.smallSpacing
+                            padding: Look.s
                             background: Rectangle {
-                                radius: Kirigami.Units.cornerRadius * 2
-                                color: Kirigami.Theme.alternateBackgroundColor
-                                border.color: tile.visualFocus || tile.hovered ? Kirigami.Theme.highlightColor : "transparent"
+                                radius: Look.cardRadius
+                                color: tile.hovered ? Look.hover : Look.card
+                                border.color: tile.visualFocus ? Look.focus : Look.line
+                                border.width: tile.visualFocus ? 2 : 1
                             }
                             contentItem: ColumnLayout {
                                 spacing: 0
-                                QQC2.Label { Layout.alignment: Qt.AlignHCenter; text: tile.number; font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.6; font.bold: true }
-                                QQC2.Label { Layout.alignment: Qt.AlignHCenter; text: tile.modelData[1]; opacity: 0.7 }
+                                Words { Layout.alignment: Qt.AlignHCenter; text: tile.number; font.pixelSize: Look.size(22); font.weight: Font.DemiBold }
+                                Words { Layout.alignment: Qt.AlignHCenter; text: tile.modelData[1]; quiet: true }
                             }
                         }
                     }
@@ -216,45 +234,49 @@ Kirigami.Page {
                 RowLayout {
                     Layout.fillWidth: true
                     visible: page.plan.sinceLine !== ""
-                    QQC2.Label {
+                    Words {
                         objectName: "planSince"
                         Layout.fillWidth: true
-                        textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         text: page.plan.sinceLine
                         TapHandler { onTapped: page.listingChanges = !page.listingChanges }
                     }
-                    QQC2.Button {
+                    ActionButton {
                         objectName: "planChangesButton"
-                        flat: true
+                        kind: "ghost"
                         visible: page.plan.changes.length > 0
                         text: page.listingChanges ? "Hide changes" : "Show changes"
                         onClicked: page.listingChanges = !page.listingChanges
                     }
-                    QQC2.Button { objectName: "planSeen"; text: "Mark as seen"; enabled: page.plan.changes.length > 0; onClicked: page.plan.markSeen() }
+                    ActionButton { objectName: "planSeen"; text: "Mark as seen"; enabled: page.plan.changes.length > 0; onClicked: page.plan.markSeen() }
                 }
                 Repeater {
                     model: page.listingChanges ? page.plan.changes : []
-                    QQC2.ItemDelegate {
+                    T.ItemDelegate {
                         id: change
                         required property var modelData
                         objectName: "planChange"
                         Layout.fillWidth: true
                         enabled: modelData.leads
                         onClicked: page.show(modelData.goal, modelData.step)
+                        implicitHeight: Look.control
+                        leftPadding: Look.s; rightPadding: Look.s
+                        hoverEnabled: true
+                        Accessible.name: modelData.title + ", " + modelData.text
+                        background: Rectangle { radius: Look.radius; color: change.hovered ? Look.hover : "transparent"; border.width: change.visualFocus ? 2 : 0; border.color: Look.focus }
                         contentItem: RowLayout {
-                            QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight; text: change.modelData.title + (change.modelData.goalTitle ? " \u2014 " + change.modelData.goalTitle : "") }
+                            spacing: Look.m
+                            Words { Layout.fillWidth: true; text: change.modelData.title + (change.modelData.goalTitle ? " \u2014 " + change.modelData.goalTitle : "") }
                             Muted { text: change.modelData.text }
                         }
                     }
                 }
-                QQC2.Label {
+                Words {
                     objectName: "planProblem"
                     Layout.fillWidth: true
                     visible: text !== ""
-                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: Brand.tone(Kirigami.Theme.backgroundColor.hslLightness < 0.5, "bad", Kirigami.Theme.textColor)
+                    color: Look.toneInk("bad")
                     text: page.plan.problem
                 }
                 Repeater {
@@ -267,18 +289,26 @@ Kirigami.Page {
             }
         }
 
-        QQC2.ScrollView {
+        Flickable {
             id: side
             visible: page.wide
-            Layout.preferredWidth: Kirigami.Units.gridUnit * 17
+            Layout.preferredWidth: Look.size(300)
             Layout.fillHeight: true
-            contentWidth: availableWidth
+            Layout.topMargin: Look.xl
+            Layout.bottomMargin: Look.xl
+            clip: true
+            contentHeight: aside.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            QQC2.ScrollBar.vertical: ThinBar {}
             ColumnLayout {
-                width: side.availableWidth
-                spacing: Kirigami.Units.largeSpacing * 2
+                id: aside
+                width: side.width - Look.m
+                spacing: Look.xl
                 Loader { Layout.fillWidth: true; active: page.wide; sourceComponent: Waits {} }
                 Sources { Layout.fillWidth: true }
             }
+        }
+            Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
         }
     }
 
@@ -316,6 +346,6 @@ Kirigami.Page {
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
         function ask(title, was, then) { naming.title = title; name.text = was; done = then; open(); name.forceActiveFocus() }
         onAccepted: if (name.text.trim() !== "") done(name.text.trim())
-        QQC2.TextField { id: name; objectName: "planName"; onAccepted: naming.accept() }
+        EntryField { id: name; objectName: "planName"; Accessible.name: naming.title; onAccepted: naming.accept() }
     }
 }

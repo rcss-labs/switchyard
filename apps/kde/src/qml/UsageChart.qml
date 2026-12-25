@@ -1,7 +1,5 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// Cost or tokens per day as bars, one colour per tool. Pointing at a day shows its figures.
 Item {
@@ -11,13 +9,13 @@ Item {
     property string summary: ""
     property int hovered: -1
     readonly property color claudeColor: Brand.signalOrange
-    readonly property color codexColor: Kirigami.Theme.highlightColor
-    readonly property color otherColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.35)
+    readonly property color codexColor: Brand.infoBlue
+    readonly property color otherColor: Look.edge
     /// A segment's colour: "#RRGGBB" for a model, claude, codex or other for a tool.
     function colorOf(key) { return key.charAt(0) === "#" ? key : key === "codex" ? codexColor : key === "other" ? otherColor : claudeColor }
-    readonly property real axisWidth: Kirigami.Units.gridUnit * 3.4
-    readonly property real labelHeight: Kirigami.Units.gridUnit * 1.4
-    implicitHeight: Kirigami.Units.gridUnit * 14
+    readonly property real axisWidth: Look.size(64)
+    readonly property real labelHeight: Look.size(24)
+    implicitHeight: Look.size(252)
     Accessible.role: Accessible.Graphic
     Accessible.name: "Usage per day"
     Accessible.description: summary
@@ -33,15 +31,13 @@ Item {
                 y: plot.height * (1 - modelData.fraction)
                 Rectangle {
                     width: parent.width; height: 1
-                    color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.12)
+                    color: Look.line
                 }
-                QQC2.Label {
-                    textFormat: Text.PlainText
-                    x: plot.width + Kirigami.Units.smallSpacing
+                Words {
+                    small: true; quiet: true
+                    x: plot.width + Look.xs
                     anchors.verticalCenter: parent.verticalCenter
                     text: modelData.label
-                    font: Kirigami.Theme.smallFont
-                    opacity: 0.7
                 }
             }
         }
@@ -71,15 +67,14 @@ Item {
                         }
                     }
                     // Labels under some of the days, far enough apart to read.
-                    QQC2.Label {
-                        textFormat: Text.PlainText
-                        readonly property int every: Math.max(1, Math.ceil(Kirigami.Units.gridUnit * 5 / Math.max(1, bars.slot)))
+                    Words {
+                        small: true; quiet: true
+                        elide: Text.ElideNone
+                        readonly property int every: Math.max(1, Math.ceil(Look.size(90) / Math.max(1, bars.slot)))
                         visible: bar.index % every === 0 && bar.x + implicitWidth < plot.width + chart.axisWidth
-                        y: plot.height + Kirigami.Units.smallSpacing
+                        y: plot.height + Look.xs
                         x: bar.width / 2
                         text: bar.modelData.label
-                        font: Kirigami.Theme.smallFont
-                        opacity: 0.7
                     }
                 }
             }
