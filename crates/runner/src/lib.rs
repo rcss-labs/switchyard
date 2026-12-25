@@ -39,6 +39,8 @@ pub const AGENT_METHODS: &[&str] = &[
     "plan.report",
     "plan.step",
     "plan.show",
+    "agents.open",
+    "agents.list",
     "creds.aws",
     "creds.git",
 ];

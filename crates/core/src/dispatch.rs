@@ -120,7 +120,8 @@ impl Dispatcher {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        // The protocol of a host's link is the reports, credentials and runs of its sessions.
+        // The protocol of a host's link is the reports, credentials and runs of its sessions, and
+        // opening and listing agents of that host.
         if matches!(scope, Scope::Host(_)) && !is_link_method(method) {
             return Err(rpc(
                 error_code::METHOD_NOT_FOUND,

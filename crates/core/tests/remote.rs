@@ -1,6 +1,7 @@
 //! The link to a host: it carries the reports and credential calls of that host's sessions.
 
 mod common;
+use common::direct::{id_of, rig_with, RemoteHost, Rig};
 use common::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -157,6 +158,7 @@ async fn a_link_has_no_other_methods() {
     };
     for method in [
         "sessions.list",
+        "sessions.create",
         "events.subscribe",
         "hosts.add",
         "system.ping",
@@ -239,4 +241,94 @@ async fn hostile_ssh_targets_cannot_be_added() {
         .add("evil", "-oProxyCommand=touch /tmp/pwned")
         .is_err());
     assert!(r.links.add("box", "u@box").is_err(), "duplicate");
+}
+
+/// The real Core with one host, `box`, and its real Runner.
+async fn with_host() -> (Rig, RemoteHost) {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    rig.add_host("box").await;
+    (rig, host.unwrap())
+}
+
+/// A call as an agent on the host makes it, through its Runner. The whole response.
+async fn on_host(host: &RemoteHost, method: &str, params: Value) -> Value {
+    let mut yard = Client::connect(&host.run_dir.join("agent.sock")).await;
+    yard.call(1, method, params).await
+}
+
+fn opening(opener: &str, extra: Value) -> Value {
+    let mut params = json!({"opener": opener, "workspace": {"kind": "scratch"}});
+    for (key, value) in extra.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    params
+}
+
+async fn session_ids(rig: &mut Rig) -> Vec<String> {
+    let all = rig.ok("sessions.list", Value::Null).await;
+    all.as_array().unwrap().iter().map(id_of).collect()
+}
+
+#[tokio::test]
+async fn an_agent_on_a_host_opens_and_lists_agents_of_that_host_only() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    let here = id_of(&rig.scratch(json!({})).await);
+
+    let asked = opening(&opener, json!({"name": "fix"}));
+    let answer = on_host(&host, "agents.open", asked).await;
+    let opened = &answer["result"];
+    assert_eq!(opened["host"], "box", "{answer}");
+    assert_eq!(opened["name"], "fix");
+    let named = opening(&opener, json!({"host": "box"}));
+    let answer = on_host(&host, "agents.open", named).await;
+    assert_eq!(answer["result"]["host"], "box", "{answer}");
+
+    let answer = on_host(&host, "agents.list", json!({"opener": opener})).await;
+    let listed = answer["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert_eq!(listed.len(), 3, "{answer}");
+    assert!(listed.iter().all(|s| s["host"] == "box"), "{answer}");
+    assert!(!listed.iter().any(|s| s["id"] == *here), "{answer}");
+}
+
+#[tokio::test]
+async fn a_link_cannot_name_another_host_an_inbox_item_or_attachments() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    for extra in [
+        json!({"host": "local"}),
+        json!({"host": "other"}),
+        json!({"source_item_id": "item"}),
+        json!({"attachments": ["/etc/hostname"]}),
+        json!({"bundles": ["/tmp/logs.zip"]}),
+    ] {
+        let answer = on_host(&host, "agents.open", opening(&opener, extra.clone())).await;
+        assert_eq!(
+            answer["error"]["code"],
+            error_code::INVALID_PARAMS,
+            "{extra}: {answer}"
+        );
+    }
+    assert_eq!(session_ids(&mut rig).await, [opener]);
+}
+
+#[tokio::test]
+async fn an_opener_of_another_host_is_unknown() {
+    let (mut rig, host) = with_host().await;
+    let here = id_of(&rig.scratch(json!({})).await);
+    for method in ["agents.open", "agents.list"] {
+        let other = on_host(&host, method, opening(&here, json!({}))).await;
+        let missing = on_host(&host, method, opening("no-such", json!({}))).await;
+        assert_eq!(other["error"]["code"], error_code::NOT_FOUND, "{other}");
+        assert_eq!(other["error"], missing["error"], "{method}");
+    }
+    assert_eq!(session_ids(&mut rig).await, [here]);
 }

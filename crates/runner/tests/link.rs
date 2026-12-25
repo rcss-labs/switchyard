@@ -55,6 +55,7 @@ impl Handler for FakeCore {
             .push((method.into(), params.clone()));
         match method {
             "hook.event" => Ok(json!({"heard": true})),
+            "agents.open" | "agents.list" => Ok(json!({})),
             "hook.answer" => {
                 switchyard_runner::caller::gone().await;
                 self.log.lock().unwrap().push("core:gave up".into());
@@ -190,6 +191,24 @@ async fn agent_hook_calls_are_relayed_to_core() {
     assert_eq!(err.code, error_code::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn agents_calls_are_relayed_to_core() {
+    let f = start_runner();
+    let mut link = link_to(
+        &f,
+        Arc::new(UnixConnector {
+            path: f.dir.path().join("control.sock"),
+        }),
+    );
+    connected(&mut link).await;
+    for method in ["agents.open", "agents.list"] {
+        agent_call(f.dir.path(), method, json!({"opener": "s1"}))
+            .await
+            .unwrap_or_else(|e| panic!("{method}: {e:?}"));
+        assert_eq!(f.core.seen.lock().unwrap().last().unwrap().0, method);
+    }
+}
+
 /// Waits until Core's held call has seen that nobody waits for it.
 async fn core_gives_up(f: &Fixture) {
     let gave_up = async {
@@ -249,6 +268,7 @@ async fn the_agents_socket_has_no_other_methods() {
     connected(&mut link).await;
     for method in [
         "sessions.list",
+        "sessions.create",
         "sessions.answer",
         "hook.check",
         "hosts.add",

@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
-use switchyard_proto::{method, AgentKind, CreateSession, Session, WorkspaceRequest};
+use switchyard_proto::{
+    error_code, method, AgentKind, CreateSession, ListAgents, OpenAgent, Session, WorkspaceRequest,
+};
 
 pub const EXIT_FAILURE: i32 = 1;
 pub const EXIT_UNREACHABLE: i32 = 3;
@@ -283,6 +285,23 @@ impl Ctx {
             MAX_RESPONSE,
         )?)
     }
+
+    /// Inside an agent the call says who asks: on a host that is the only way Core takes it.
+    /// Outside one, and with a Core that does not know the method, `otherwise` is called.
+    fn call_as_agent(
+        &self,
+        as_agent: impl FnOnce(String) -> (&'static str, Value),
+        otherwise: (&str, Value),
+    ) -> Result<Value, Failure> {
+        if let Some(session) = paths::session_id(None) {
+            let (method, params) = as_agent(session);
+            match client::call(&self.socket, method, params, DEFAULT_TIMEOUT, MAX_RESPONSE) {
+                Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {}
+                answer => return Ok(answer?),
+            }
+        }
+        self.call(otherwise.0, otherwise.1)
+    }
 }
 
 fn require_session(flag: Option<String>) -> Result<String, Failure> {
@@ -400,9 +419,15 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         },
         attachments: Vec::new(),
     };
-    let result = ctx.call(
-        method::SESSIONS_CREATE,
-        serde_json::to_value(&request).unwrap_or(Value::Null),
+    let result = ctx.call_as_agent(
+        |opener| {
+            let asked = OpenAgent {
+                opener,
+                session: request.clone(),
+            };
+            (method::AGENTS_OPEN, json!(asked))
+        },
+        (method::SESSIONS_CREATE, json!(request)),
     )?;
     if args.json {
         return writeln!(out, "{result}").map_err(io_failure);
@@ -427,7 +452,10 @@ fn state_name(s: &Session) -> String {
 }
 
 fn list(ctx: &Ctx, as_json: bool, out: &mut dyn Write) -> Result<(), Failure> {
-    let result = ctx.call(method::SESSIONS_LIST, Value::Null)?;
+    let result = ctx.call_as_agent(
+        |opener| (method::AGENTS_LIST, json!(ListAgents { opener })),
+        (method::SESSIONS_LIST, Value::Null),
+    )?;
     if as_json {
         return writeln!(out, "{result}").map_err(io_failure);
     }

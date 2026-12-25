@@ -5,6 +5,7 @@ mod account;
 mod actions;
 mod admin;
 mod agent_env;
+mod agents;
 mod attach;
 mod branches;
 mod bundles;
@@ -507,6 +508,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_BUNDLES,
             switchyard_proto::CAPABILITY_TUNNELS,
             switchyard_proto::CAPABILITY_LOGS,
+            switchyard_proto::CAPABILITY_YUMDRAKE,
         ]
         .map(str::to_string)
         .to_vec()
@@ -526,7 +528,9 @@ impl Api for Engine {
     async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
         // A remote link only reaches its own methods (the dispatcher sees to it).
         match call {
-            Call::SessionsList => self.sessions_list(),
+            Call::SessionsList => self.sessions_list(None),
+            Call::AgentsOpen(p) => self.agents_open(scope, p).await,
+            Call::AgentsList(p) => self.agents_list(scope, &p.opener),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),

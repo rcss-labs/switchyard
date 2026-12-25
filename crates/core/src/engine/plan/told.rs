@@ -73,15 +73,29 @@ fn version(text: &str) -> Option<(u32, u32, u32)> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
+#[cfg(test)]
 fn keeps_plans(runner: &str, core: &str) -> bool {
-    let own = version(core).unwrap_or(BROUGHT_IN);
-    version(runner).is_some_and(|theirs| theirs >= own.min(BROUGHT_IN))
+    new_enough(runner, core, BROUGHT_IN)
+}
+
+fn new_enough(runner: &str, core: &str, brought_in: (u32, u32, u32)) -> bool {
+    let own = version(core).unwrap_or(brought_in);
+    version(runner).is_some_and(|theirs| theirs >= own.min(brought_in))
 }
 
 impl Engine {
     /// Whether the Runner of a computer is new enough to take a plan. An older one can speak the
     /// same link protocol, so its version is asked.
     pub(in crate::engine) fn runner_keeps_plans(&self, host: &str) -> bool {
+        self.runner_is_new_enough(host, BROUGHT_IN)
+    }
+
+    /// Whether the Runner of a computer has what a version brought.
+    pub(in crate::engine) fn runner_is_new_enough(
+        &self,
+        host: &str,
+        brought_in: (u32, u32, u32),
+    ) -> bool {
         if host == LOCAL_HOST {
             return true;
         }
@@ -90,7 +104,7 @@ impl Engine {
         let Some(theirs) = theirs.and_then(|h| h.daemon_version) else {
             return false;
         };
-        keeps_plans(&theirs, env!("CARGO_PKG_VERSION"))
+        new_enough(&theirs, env!("CARGO_PKG_VERSION"), brought_in)
     }
 
     pub(in crate::engine) async fn plan_ask(&self, id: &str) -> ApiResult {
