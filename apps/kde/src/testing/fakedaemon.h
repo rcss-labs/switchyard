@@ -72,6 +72,17 @@ public:
     void seedInboxSamples();
     /// Both Yumdrake logins connected, the source on, and one failed deploy ("y1") in the Inbox.
     void seedYumdrake();
+    /// AWS (docs/api.md "AWS"): the capability, the connector in `state`, the profiles of Core's fixture and, when
+    /// connected, the source on with one alarm ("a1") and one cost ("a2") in the Inbox.
+    void seedAws(const QString &state = QStringLiteral("connected"));
+    /// The profiles of the invented ~/.aws/config: name, account_id, region?, problem?, command?.
+    QList<QJsonObject> awsFile;
+    /// What aws.profiles answers: `on` and `same_as` follow the stored choices.
+    QJsonObject awsProfiles() const;
+    /// The reason and the command connectors.connect refuses AWS with; no reason: it connects.
+    QPair<QString, QString> awsRefusal;
+    QList<QJsonObject> awsConnects;
+
     // connectors.* (docs/api.md "Connectors"), with made-up names. What connect answers depends on words in what is sent:
     // a token with `bad` is refused, `offline` cannot be reached, `limited` lacks permissions; a site with `nosuch` does
     // not exist; a query with `===` is wrong. `connectorsMethod` false: no connectors.* at all. `connectMethod` false: an

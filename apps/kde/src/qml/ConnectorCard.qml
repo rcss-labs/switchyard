@@ -16,6 +16,7 @@ Card {
     function toneOf(shape) { return shape === "filled" ? "good" : shape === "warning" ? "attention" : "" }
     function act(id, login) {
         if (id === "connect" || id === "replace" || id === "edit") app.connectors.open(login)
+        else if (id === "cancel") app.connectors.cancelAws()
         else if (id === "disconnect") { leaving = login; confirm.open() }
         else app.connectors.check(login)
     }

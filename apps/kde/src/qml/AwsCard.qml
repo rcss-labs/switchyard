@@ -1,0 +1,311 @@
+import QtQuick
+import QtQuick.Layouts
+
+/// The AWS card: the SSO profiles, and what is watched with them. There is no token. What is switched or typed here is
+/// a draft of `Settings.aws`, saved with the page; the words and the rules are in C++ (connectors.h).
+ConnectorCard {
+    id: card
+    objectName: "awsCard"
+    service: "aws"
+    visible: app.connectors.aws
+    /// The draft, and what Core has, both with every field.
+    property var draft: ({})
+    property var stored: ({})
+    readonly property bool filled: draft.alarms !== undefined
+    readonly property var said: app.connectors.awsState
+    // `said` changes whenever Core said something new about the profiles.
+    readonly property var view: said && app.connectors.awsView(draft, stored)
+    /// The amount's field holds something that is no amount.
+    property bool amountBad: false
+    readonly property string amountProblem: "Enter an amount in US dollars, 0 or more."
+    /// The stored amount the field was filled from or last gave.
+    property var amountShown
+
+    function fill(next) {
+        if (next === undefined) return
+        stored = app.connectors.awsSetting(app.settings.aws || {})
+        draft = next
+        show(false)
+    }
+    /// Puts the draft into the fields. One that already says so keeps what was typed, unless `anew`.
+    function show(anew) {
+        if (anew || tagKey.text.trim() !== draft.tag_key) tagKey.text = draft.tag_key
+        if (anew || tagValue.text.trim() !== draft.tag_value) tagValue.text = draft.tag_value
+        if (anew || !regions.activeFocus) regions.text = view.regions
+        if (anew || amountShown !== draft.cost_min_usd) {
+            amountShown = draft.cost_min_usd
+            amount.text = app.connectors.awsAmountText(draft.cost_min_usd)
+            amountBad = false
+        }
+    }
+    function set(key, value) { draft = app.connectors.awsWith(draft, key, value) }
+    function reset() {
+        if (!filled) return
+        draft = stored
+        show(true)
+    }
+    onViewChanged: if (filled && !regions.activeFocus) regions.text = view.regions
+    // The file of the profiles is read anew each time the card is opened.
+    onVisibleChanged: if (visible) app.connectors.refreshAws()
+
+    // The card is longer than a window: what gets the keyboard is brought into sight.
+    readonly property Item keyboardAt: Window.activeFocusItem
+    onKeyboardAtChanged: {
+        let flick = card.parent, inside = keyboardAt
+        while (inside && inside !== card) inside = inside.parent
+        while (flick && flick.contentY === undefined) flick = flick.parent
+        if (!inside || !flick) return
+        const top = keyboardAt.mapToItem(flick.contentItem, 0, 0).y
+        if (top - Look.m < flick.contentY) flick.contentY = Math.max(0, top - Look.m)
+        else if (top + keyboardAt.height + Look.m > flick.contentY + flick.height) flick.contentY = top + keyboardAt.height + Look.m - flick.height
+    }
+
+    component Line: Words {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.leftMargin: Look.l
+        Layout.rightMargin: Look.l
+        Layout.bottomMargin: Look.m
+        wrapMode: Text.Wrap
+    }
+    component Divider: Rectangle {
+        Layout.fillWidth: true
+        Layout.leftMargin: Look.l
+        Layout.rightMargin: Look.l
+        implicitHeight: 1
+        color: Look.line
+    }
+
+    ColumnLayout {
+        visible: app.connectors.awsFailure !== ""
+        Layout.fillWidth: true
+        Layout.margins: Look.l
+        spacing: Look.s
+        Words {
+            objectName: "awsFailure"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: "\u25b2 " + app.connectors.awsFailure
+            color: Look.toneInk("attention")
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: app.connectors.awsFailure
+        }
+        Words {
+            Layout.fillWidth: true
+            visible: app.connectors.awsFailureCommand !== ""
+            wrapMode: Text.Wrap
+            text: "Run " + app.connectors.awsFailureCommand
+        }
+        ActionButton {
+            objectName: "awsCopyCommand"
+            visible: app.connectors.awsFailureCommand !== ""
+            text: "Copy command"
+            Accessible.name: "Copy command: " + app.connectors.awsFailureCommand
+            onClicked: app.connectors.copyCommand(app.connectors.awsFailureCommand)
+        }
+    }
+
+    // ---- profiles ----
+    Divider {}
+    Line { Layout.topMargin: Look.m; Layout.bottomMargin: 0; text: "Profiles"; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading; Accessible.name: text }
+    ColumnLayout {
+        visible: card.said.error !== ""
+        Layout.fillWidth: true
+        Layout.margins: Look.l
+        spacing: Look.s
+        Words {
+            objectName: "awsProfilesError"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: "Could not read the AWS profiles: " + card.said.error
+            color: Look.toneInk("bad")
+        }
+        ActionButton { text: "Try again"; icon.name: "view-refresh"; onClicked: app.connectors.refreshAws() }
+    }
+    Line {
+        objectName: "awsNoProfile"
+        Layout.topMargin: Look.s
+        visible: card.said.none === true
+        // Constant words only: the markup sets the command apart.
+        textFormat: Text.StyledText
+        text: "No SSO profile found. Run <code>aws configure sso</code>."
+        Accessible.role: Accessible.StaticText
+        Accessible.name: "No SSO profile found. Run aws configure sso."
+    }
+    Repeater {
+        model: card.view.profiles.length
+        SwitchRow {
+            id: profile
+            required property int index
+            readonly property var info: card.view.profiles[index] || ({ name: "", lines: "", on: false })
+            label: info.name
+            hint: info.lines
+            hintName: "awsProfileLines-" + info.name
+            switchName: "awsProfile-" + info.name
+            onToggled: card.draft = app.connectors.awsWithProfile(card.draft, card.stored, info.name, checked)
+            Binding { target: profile; property: "checked"; value: profile.info.on; restoreMode: Binding.RestoreNone }
+        }
+    }
+    Line {
+        objectName: "awsHelp"
+        Layout.topMargin: Look.s
+        quiet: true
+        text: "Switchyard only uses your SSO profiles. An agent can do whatever the profile it uses can do."
+    }
+
+    SettingRow {
+        label: "Regions"
+        hint: "Where alarms are looked for. Separate them with commas. Empty: the regions your profiles name."
+        below: true
+        EntryField {
+            id: regions
+            objectName: "awsRegions"
+            Layout.fillWidth: true
+            mono: true
+            placeholderText: "From your profiles"
+            Accessible.name: "Regions"
+            onTextEdited: card.draft = app.connectors.awsWithRegions(card.draft, card.stored, text)
+            onActiveFocusChanged: if (!activeFocus && card.filled) { text = card.view.regions; cursorPosition = 0 }
+        }
+    }
+
+    // ---- alarms ----
+    SwitchRow {
+        id: alarms
+        switchName: "awsAlarms"
+        label: "Alarms in the Inbox"
+        onToggled: card.set("alarms", checked)
+        Binding { target: alarms; property: "checked"; value: card.draft.alarms === true; restoreMode: Binding.RestoreNone }
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: Look.l
+        Layout.rightMargin: Look.l
+        Layout.bottomMargin: Look.s
+        // Tag and value beside each other where there is room.
+        columns: width >= Look.size(520) ? 4 : 2
+        columnSpacing: Look.m
+        rowSpacing: Look.s
+        Words { text: "Tag" }
+        EntryField {
+            id: tagKey
+            objectName: "awsTagKey"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            mono: true
+            Accessible.name: "Tag"
+            onTextEdited: card.set("tag_key", text)
+        }
+        Words { text: "Value" }
+        EntryField {
+            id: tagValue
+            objectName: "awsTagValue"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            mono: true
+            placeholderText: "(any)"
+            Accessible.name: "Value"
+            Accessible.description: "Empty: any value"
+            onTextEdited: card.set("tag_value", text)
+        }
+    }
+    Line {
+        objectName: "awsNoTag"
+        visible: card.view.tagMissing
+        text: "Set a tag to see alarms."
+        color: Look.toneInk("attention")
+    }
+    Line {
+        objectName: "awsInterval"
+        visible: card.draft.alarms === true && !card.view.tagMissing && text !== ""
+        quiet: true
+        text: card.said.interval
+    }
+
+    // ---- costs ----
+    SwitchRow {
+        id: costs
+        switchName: "awsCosts"
+        label: "Unusual costs in the Inbox"
+        onToggled: card.set("costs", checked)
+        Binding { target: costs; property: "checked"; value: card.draft.costs === true; restoreMode: Binding.RestoreNone }
+    }
+    Line { Layout.bottomMargin: Look.s; visible: card.view.costs.length > 0; text: "Check with" }
+    Repeater {
+        model: card.view.costs.length
+        Tick {
+            id: asked
+            required property int index
+            readonly property var info: card.view.costs[index] || ({ name: "", checked: false, last: false })
+            objectName: "awsCostProfile-" + info.name
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.leftMargin: Look.l
+            Layout.rightMargin: Look.l
+            Layout.bottomMargin: Look.s
+            text: info.name
+            // The last one stays: with none chosen, all would be asked.
+            enabled: !info.last
+            Accessible.name: "Check costs with " + info.name
+            onToggled: card.draft = app.connectors.awsWithCostProfile(card.draft, card.stored, info.name, checked)
+            Binding { target: asked; property: "checked"; value: asked.info.checked; restoreMode: Binding.RestoreNone }
+        }
+    }
+    Line {
+        visible: card.view.costs.length > 0
+        quiet: true
+        text: "If you have a management account with cost monitors, choose only that one."
+    }
+    SettingRow {
+        label: "From"
+        below: true
+        Words { text: "$"; Accessible.ignored: true }
+        EntryField {
+            id: amount
+            objectName: "awsAmount"
+            Layout.preferredWidth: Look.size(120)
+            inputMethodHints: Qt.ImhFormattedNumbersOnly
+            Accessible.name: "From, in US dollars"
+            Accessible.description: card.amountBad ? card.amountProblem : ""
+            onTextEdited: {
+                const read = app.connectors.awsAmount(text)
+                card.amountBad = read === undefined
+                if (card.amountBad) return
+                card.amountShown = read
+                card.set("cost_min_usd", read)
+            }
+        }
+        Words {
+            objectName: "awsAmountError"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            opacity: card.amountBad ? 1 : 0
+            visible: card.amountBad
+            wrapMode: Text.Wrap
+            text: card.amountProblem
+            color: Look.toneInk("bad")
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: text
+        }
+        Item { visible: !card.amountBad; Layout.fillWidth: true }
+    }
+    Line {
+        objectName: "awsSchedule"
+        visible: text !== ""
+        Layout.bottomMargin: Look.s
+        quiet: true
+        text: card.said.schedule
+    }
+    Line {
+        Layout.bottomMargin: Look.xs
+        quiet: true
+        text: "An account without a cost monitor finds nothing."
+    }
+    WebLink {
+        objectName: "awsMonitors"
+        Layout.leftMargin: Look.l
+        Layout.bottomMargin: Look.m
+        text: "Set up a cost monitor"
+        onClicked: app.openWebLink("https://docs.aws.amazon.com/cost-management/latest/userguide/getting-started-ad.html")
+    }
+}

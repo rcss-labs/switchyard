@@ -2,15 +2,20 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// Settings > Sources: a card each for Jira, GitHub, Slack and Yumdrake, with whether it works, its switch and its options.
+/// Settings > Sources: a card each for Jira, GitHub, Slack, Yumdrake and AWS, with whether it works, its switch and its options.
 SettingsPane {
     id: pane
     title: "Sources"
     heading: "Sources"
     sub: "Where inbox items come from. Tokens are never shown again. Core keeps them in your secret store."
     saveName: "sourcesSave"
-    draftFrom: (settings) => ({ enabled_sources: (settings.enabled_sources || []).slice(), jira_jql: settings.jira_jql || "",
-                               slack_trigger_emoji: settings.slack_trigger_emoji || "" })
+    draftFrom: (settings) => {
+        const draft = { enabled_sources: (settings.enabled_sources || []).slice(), jira_jql: settings.jira_jql || "",
+                        slack_trigger_emoji: settings.slack_trigger_emoji || "" }
+        // A Core without AWS is sent nothing of it.
+        if (app.connectors.aws) draft.aws = app.connectors.awsSetting(settings.aws || {})
+        return draft
+    }
     fill: (draft) => {
         const enabled = draft.enabled_sources || []
         jira.checked = enabled.indexOf("jira") >= 0
@@ -19,16 +24,23 @@ SettingsPane {
         yumdrake.checked = enabled.indexOf("yumdrake") >= 0
         if (jql.text !== draft.jira_jql) { jql.text = draft.jira_jql; jql.cursorPosition = 0 }
         if (emoji.text !== draft.slack_trigger_emoji) emoji.text = draft.slack_trigger_emoji
+        awsCard.fill(draft.aws)
     }
     collect: () => {
         const on = { jira: jira.checked, github: github.checked, slack: slack.checked, yumdrake: yumdrake.checked }
         const before = (shownAs && shownAs.enabled_sources) || []
         const enabled = before.filter(s => on[s] !== false)
         for (const s in on) if (on[s] && enabled.indexOf(s) < 0) enabled.push(s)
-        return { enabled_sources: enabled, jira_jql: jql.text, slack_trigger_emoji: emoji.text }
+        const out = { enabled_sources: enabled, jira_jql: jql.text, slack_trigger_emoji: emoji.text }
+        if (app.connectors.aws && (shownAs ? shownAs.aws !== undefined : awsCard.filled)) out.aws = awsCard.draft
+        return out
     }
+    problem: (draft) => draft.aws !== undefined && awsCard.amountBad ? awsCard.amountProblem : ""
+    onDiscardRequested: awsCard.reset()
     Component.onCompleted: load()
     Connections { target: app; function onSettingsChanged() { pane.load() } }
+    // The capability came after the settings were read.
+    Connections { target: app.connectors; function onChanged() { if (app.connectors.aws && pane.shownAs && pane.shownAs.aws === undefined) pane.load() } }
     // An empty query is stored as the usual one.
     prepare: () => { jql.text = app.connectors.jqlOrDefault(jql.text) }
 
@@ -137,4 +149,5 @@ SettingsPane {
             text: "Agents can read every log their token allows. Give view_logs only for environments whose logs an AI may read."
         }
     }
+    AwsCard { id: awsCard }
 }

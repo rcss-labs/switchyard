@@ -141,6 +141,7 @@ AppController::AppController(QObject *parent)
     connect(&m_connectorCards, &ConnectorsController::settingsStale, this, [this] { loadSettings(); });
     connect(&m_connectorCards, &ConnectorsController::loadFailed, this, [this](const QString &message) { setLoadError(QStringLiteral("connectors"), message); });
     connect(&m_connectorCards, &ConnectorsController::failed, this, &AppController::errorMessage);
+    connect(&m_connectorCards, &ConnectorsController::copyRequested, this, [](const QString &text) { QGuiApplication::clipboard()->setText(text); });
     connect(&m_connectorCards, &ConnectorsController::openLink, this, [this](const QString &url, const QString &yumdrake) {
         // The form's server may be a plain-http one on this computer that is not stored yet.
         if (const QString allowed = linkToOpen(url, jiraBase(), yumdrake); !allowed.isEmpty()) m_opener->openUrl(QUrl(allowed));
@@ -195,6 +196,7 @@ AppController::AppController(QObject *parent)
         m_reader.reset();
         m_templates.reload();
         m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
+        m_connectorCards.setAwsSupported(m_client.hasCapability(QStringLiteral("aws_inbox")));
         m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
         m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
         m_circles.setSupported(m_client.hasCapability(QStringLiteral("circles")));
@@ -891,6 +893,8 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         refreshInbox();
     } else if (method == QLatin1String(method::SettingsSave)) {
         applySettings(result.toObject());
+        // The profiles' switches, the regions and the price follow what was saved.
+        m_connectorCards.refreshAws();
         if (m_programsState != QLatin1String("idle") && m_programsState != QLatin1String("unsupported")) refreshPrograms();
     } else if (method == QLatin1String(method::CredentialsSave) || method == QLatin1String(method::CredentialsDelete)) {
         load(method::CredentialsList, "credentials", {}, [this](const QJsonValue &v) {

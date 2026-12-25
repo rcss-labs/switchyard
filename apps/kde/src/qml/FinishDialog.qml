@@ -10,8 +10,8 @@ SyDialog {
     property var agent: ({})
     property bool busy: false
     property var warnings: []
-    /// A run in Yumdrake takes no comment.
-    readonly property bool commentable: !!agent.sourceItemId && agent.sourceKind !== "yumdrake"
+    /// A run in Yumdrake and an AWS item take no comment.
+    readonly property bool commentable: !!agent.sourceItemId && agent.sourceKind !== "yumdrake" && agent.sourceKind !== "aws"
     title: "Finish agent"
     onOpened: {
         const d = (app.settings.finish_defaults || {})
@@ -28,7 +28,7 @@ SyDialog {
         Tick { id: comment; objectName: "finishCommentBox"; Layout.fillWidth: true; text: "Comment on the ticket or thread with a summary and PR link"; enabled: dialog.commentable }
         Tick { id: worktree; Layout.fillWidth: true; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
         Tick { id: obsidian; Layout.fillWidth: true; text: "Export plan, decisions and summary to Obsidian" }
-        QQC2.Label { objectName: "finishNoComment"; visible: !dialog.commentable; text: dialog.agent.sourceItemId ? "Yumdrake runs take no comments." : "Comment-back needs a source. Use Link to ticket... first."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
+        QQC2.Label { objectName: "finishNoComment"; visible: !dialog.commentable; text: dialog.agent.sourceItemId ? (dialog.agent.sourceKind === "aws" ? "AWS items take no comments." : "Yumdrake runs take no comments.") : "Comment-back needs a source. Use Link to ticket... first."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: dialog.warnings.length > 0

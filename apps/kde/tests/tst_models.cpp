@@ -174,6 +174,25 @@ private slots:
         QCOMPARE(itemValues({{"source", "yumdrake"}, {"externalId", "yum.example.com/2/4812"}}).value("ticket").toString(), QString("#4812"));
     }
 
+    void anAgentStartedOnAnAwsItemIsNamedByItsKindAndTitle()
+    {
+        const QString arn = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders-5xx-rate";
+        const QString cost = "cost/111111111111/anomaly-made-up";
+        QCOMPARE(defaultBranch("aws", arn, "orders-5xx-rate"), QString("alarm-orders-5xx-rate"));
+        QCOMPARE(defaultBranch("aws", cost, "Amazon EC2 costs more than usual"), QString("cost-amazon-ec2-costs-more-than-usual"));
+        QCOMPARE(itemValues({{"source", "aws"}, {"externalId", arn}, {"title", "orders-5xx-rate"}}).value("ticket").toString(), QString("orders-5xx-rate"));
+        SourceItem item;
+        item.source = SourceKind::Aws;
+        item.externalId = arn;
+        QCOMPARE(readableId(item), QString());
+        item.status = "ALARM";
+        InboxModel inbox;
+        item.id = "a";
+        inbox.sync({item});
+        // Its status is not shown.
+        QCOMPARE(inbox.data(inbox.index(0, 0), inbox.roleNames().key("chipText")).toString(), QString());
+    }
+
     void aListReadAnewChangesOnlyWhatDiffersAndKeepsCoresOrder()
     {
         InboxModel inbox;

@@ -51,6 +51,7 @@ QString sourceLinkLabel(SourceKind kind)
     case SourceKind::Github: return QStringLiteral("Open in GitHub");
     case SourceKind::Slack: return QStringLiteral("Open in Slack");
     case SourceKind::Yumdrake: return QStringLiteral("Open in Yumdrake");
+    case SourceKind::Aws: return QStringLiteral("Open in AWS");
     }
     return QStringLiteral("Open link");
 }

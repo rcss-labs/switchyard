@@ -25,8 +25,8 @@ Item {
             Layout.fillWidth: true
             Layout.columnSpan: row.iconName !== "" || row.below ? 1 : 2
             spacing: 3
-            Words { text: row.label; Layout.fillWidth: true; font.weight: Font.Medium }
-            Words { id: note; visible: text !== ""; text: row.hint; quiet: true; font.pixelSize: Look.size(13); wrapMode: Text.WordWrap; Layout.fillWidth: true; Layout.maximumWidth: 520 }
+            Words { text: row.label; Layout.fillWidth: true; font.weight: Font.Medium; wrapMode: Text.Wrap; lineHeight: 1 }
+            Words { id: note; visible: text !== ""; text: row.hint; quiet: true; font.pixelSize: Look.size(13); wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.maximumWidth: 520 }
         }
         RowLayout { id: right; spacing: Look.s; Layout.fillWidth: row.below; Layout.alignment: Qt.AlignVCenter }
     }

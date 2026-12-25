@@ -111,9 +111,10 @@ QVariantMap itemValues(const QVariantMap &item)
     if (item.isEmpty()) return {};
     const QString source = item.value("source").toString(), url = item.value("url").toString();
     QVariantMap out{{"title", item.value("title").toString()}, {"description", item.value("body").toString()}};
-    // A Slack message's number is an internal id.
+    // A Slack message's number is an internal id; an AWS item's holds the account, so its title stands for it.
     const QString id = item.value("externalId").toString();
-    if (source != "slack") out.insert("ticket", source == "yumdrake" ? shortId(SourceKind::Yumdrake, id) : id);
+    if (source == "aws") out.insert("ticket", out.value("title"));
+    else if (source != "slack") out.insert("ticket", source == "yumdrake" ? shortId(SourceKind::Yumdrake, id) : id);
     if (!url.isEmpty()) {
         out.insert("link", url);
         if (source == "github" && url.contains("/pull/")) out.insert("pull request", url);

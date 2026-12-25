@@ -341,6 +341,229 @@ private Q_SLOTS:
     }
 };
 
+/// The fixture both Core and the apps are written against.
+static QJsonObject awsFixture()
+{
+    QFile file(QStringLiteral(SY_AWS_FIXTURE));
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    return QJsonDocument::fromJson(file.readAll()).object();
+}
+static QJsonArray choices(const QJsonObject &setting) { return setting.value("profiles").toArray(); }
+static QStringList lines(const QList<AwsRow> &rows, const QString &name)
+{
+    for (const auto &r : rows) if (r.name == name) return r.lines;
+    return {"no such row"};
+}
+static bool isOn(const QList<AwsRow> &rows, const QString &name)
+{
+    for (const auto &r : rows) if (r.name == name) return r.on;
+    return false;
+}
+
+class AwsRules : public QObject {
+    Q_OBJECT
+private Q_SLOTS:
+    void theSettingKeepsWhatItDoesNotKnow()
+    {
+        const auto d = awsSetting({});
+        QCOMPARE(d, (QJsonObject{{"regions", QJsonArray()}, {"alarms", true}, {"tag_key", ""}, {"tag_value", ""}, {"costs", true},
+                                 {"cost_profiles", QJsonArray()}, {"cost_min_usd", 5.0}, {"profiles", QJsonArray()}}));
+        const auto kept = awsSetting({{"tag_key", "team"}, {"later", 7}});
+        QCOMPARE(kept.value("tag_key").toString(), "team");
+        QCOMPARE(kept.value("later").toInt(), 7);
+        QCOMPARE(kept.value("cost_min_usd").toDouble(), 5.0);
+    }
+    void theCardListsTheProfiles()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture());
+        QVERIFY(p.loaded);
+        const auto rows = awsRows(p, awsSetting({}));
+        QCOMPARE(rows.size(), 4);
+        QCOMPARE(rows[0].name, "production");
+        QCOMPARE(rows[0].account, QString::fromUtf8("1111\u20261111"));
+        QVERIFY(rows[0].on && rows[1].on && !rows[2].on && !rows[3].on);
+        QCOMPARE(lines(rows, "production"), QStringList());
+        QCOMPARE(lines(rows, "staging"), QStringList{"The SSO login is expired. Run aws sso login --profile staging"});
+        QCOMPARE(lines(rows, "production-admin"), QStringList{"Same account as production"});
+    }
+    void aSwitchSavesOnlyThatProfile()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture());
+        const QJsonObject stored = awsSetting({{"profiles", QJsonArray{QJsonObject{{"name", "gone"}, {"on", false}, {"later", 1}}}}, {"later", true}});
+        const auto off = awsWithProfile(stored, stored, p, "staging", false);
+        QCOMPARE(choices(off), (QJsonArray{QJsonObject{{"name", "gone"}, {"on", false}, {"later", 1}},
+                                           QJsonObject{{"name", "staging"}, {"on", false}}}));
+        QVERIFY(off.value("later").toBool());
+        QVERIFY(!isOn(awsRows(p, off), "staging"));
+        QVERIFY(isOn(awsRows(p, off), "production"));
+        // Back to what Core does, with nothing stored about it: nothing to save.
+        QCOMPARE(awsWithProfile(off, stored, p, "staging", true), stored);
+    }
+    void oneProfileOfAnAccountIsOn()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture());
+        const auto stored = awsSetting({});
+        const auto swapped = awsWithProfile(stored, stored, p, "production-admin", true);
+        QCOMPARE(choices(swapped), (QJsonArray{QJsonObject{{"name", "production-admin"}, {"on", true}},
+                                               QJsonObject{{"name", "production"}, {"on", false}}}));
+        const auto rows = awsRows(p, swapped);
+        QVERIFY(isOn(rows, "production-admin") && !isOn(rows, "production"));
+        // The note is about a profile that is on now.
+        QCOMPARE(lines(rows, "production-admin"), QStringList());
+    }
+    void theAccountsCostsAreAskedWithTheProfilesChosen()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture());
+        const auto stored = awsSetting({});
+        auto rows = awsCostRows(p, stored);
+        QCOMPARE(rows.size(), 2); // only those that are on
+        QCOMPARE(rows[0].name, "production");
+        QVERIFY(rows[0].checked && rows[1].checked && !rows[0].last);
+        const auto one = awsWithCostProfile(stored, stored, p, "staging", false);
+        QCOMPARE(one.value("cost_profiles").toArray(), QJsonArray{"production"});
+        rows = awsCostRows(p, one);
+        QVERIFY(rows[0].checked && !rows[1].checked);
+        QVERIFY(rows[0].last); // an empty list would mean all of them
+        QCOMPARE(awsWithCostProfile(one, stored, p, "production", false), one);
+        QCOMPARE(awsWithCostProfile(one, stored, p, "staging", true), stored);
+        // A choice of a profile that is off stays, and it is not asked.
+        const auto withOff = awsSetting({{"cost_profiles", QJsonArray{"sandbox", "staging"}}});
+        rows = awsCostRows(p, withOff);
+        QVERIFY(!rows[0].checked && rows[1].checked);
+        QCOMPARE(awsWithCostProfile(withOff, withOff, p, "production", true).value("cost_profiles").toArray(),
+                 (QJsonArray{"sandbox", "staging", "production"}));
+    }
+    void regionsAreThoseOfTheProfilesUntilTheOwnerSaysOtherwise()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture());
+        const auto stored = awsSetting({});
+        QCOMPARE(awsRegionsText(stored, stored, p), "eu-west-1, eu-central-1, us-east-1");
+        QCOMPARE(awsWithRegions(stored, stored, p, "eu-west-1, eu-central-1, us-east-1"), stored);
+        const auto one = awsWithRegions(stored, stored, p, " eu-west-1 ,, ap-south-1 eu-west-1 ");
+        QCOMPARE(one.value("regions").toArray(), (QJsonArray{"eu-west-1", "ap-south-1"}));
+        QCOMPARE(awsRegionsText(one, stored, p), "eu-west-1, ap-south-1");
+        // A list that was stored can be emptied: then the field is empty until Core says which regions it uses.
+        const auto set = awsSetting({{"regions", QJsonArray{"eu-west-1"}}});
+        const auto emptied = awsWithRegions(set, set, p, "");
+        QCOMPARE(emptied.value("regions").toArray(), QJsonArray());
+        QCOMPARE(awsRegionsText(emptied, set, p), "");
+    }
+    void anOwnersEditsMoveOntoNewerSettings()
+    {
+        const QJsonObject old{{"aws", awsSetting({{"profiles", QJsonArray{QJsonObject{{"name", "a"}, {"on", false}}}}})}, {"other", 1}};
+        QJsonObject mine = old.value("aws").toObject();
+        mine.insert("tag_key", "team");
+        mine.insert("profiles", QJsonArray{QJsonObject{{"name", "a"}, {"on", false}}, QJsonObject{{"name", "b"}, {"on", false}}});
+        QJsonObject theirs = old.value("aws").toObject();
+        theirs.insert("cost_min_usd", 20.0);
+        theirs.insert("later", "kept");
+        theirs.insert("profiles", QJsonArray{QJsonObject{{"name", "a"}, {"on", true}}, QJsonObject{{"name", "c"}, {"on", true}}});
+        const auto merged = rebased({{"aws", mine}, {"other", 1}}, old, {{"aws", theirs}, {"other", 2}}).value("aws").toObject();
+        QCOMPARE(merged.value("tag_key").toString(), "team");
+        QCOMPARE(merged.value("cost_min_usd").toDouble(), 20.0);
+        QCOMPARE(merged.value("later").toString(), "kept");
+        QCOMPARE(merged.value("profiles").toArray(),
+                 (QJsonArray{QJsonObject{{"name", "a"}, {"on", true}}, QJsonObject{{"name", "c"}, {"on", true}}, QJsonObject{{"name", "b"}, {"on", false}}}));
+    }
+    void theAmountIsReadAsTheOwnerWritesIt_data()
+    {
+        QTest::addColumn<QString>("locale");
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<double>("amount"); // -1: refused
+        QTest::newRow("zero") << "en_US" << "0" << 0.0;
+        QTest::newRow("cents") << "en_US" << "2.5" << 2.5;
+        QTest::newRow("spaces and a sign") << "en_US" << " $12 " << 12.0;
+        QTest::newRow("no leading digit") << "en_US" << ".5" << 0.5;
+        QTest::newRow("comma where it is the decimal") << "de_DE" << "2,5" << 2.5;
+        QTest::newRow("point where comma is the decimal") << "de_DE" << "2.5" << 2.5;
+        QTest::newRow("comma where it groups") << "en_US" << "2,5" << -1.0;
+        QTest::newRow("thousands") << "en_US" << "1,000" << -1.0;
+        QTest::newRow("thousands with a point") << "de_DE" << "1.000" << -1.0;
+        QTest::newRow("negative") << "en_US" << "-1" << -1.0;
+        QTest::newRow("letters") << "en_US" << "five" << -1.0;
+        QTest::newRow("exponent") << "en_US" << "1e3" << -1.0;
+        QTest::newRow("empty") << "en_US" << "" << -1.0;
+        QTest::newRow("two points") << "en_US" << "1.2.3" << -1.0;
+        QTest::newRow("endless") << "en_US" << QString(400, '9') << -1.0;
+    }
+    void theAmountIsReadAsTheOwnerWritesIt()
+    {
+        QFETCH(QString, locale);
+        QFETCH(QString, typed);
+        QFETCH(double, amount);
+        QCOMPARE(awsAmount(typed, QLocale(locale)).value_or(-1.0), amount);
+    }
+    void theAmountIsShownAsItIsStored()
+    {
+        QCOMPARE(awsAmountText(5.0), "5");
+        QCOMPARE(awsAmountText(2.5), "2.5");
+        QCOMPARE(awsAmountText(0.0), "0");
+        QCOMPARE(awsAmountText(1234567.89), "1234567.89");
+    }
+    void theSentencesUseCoresNumbers()
+    {
+        QCOMPARE(awsRoundSentence(120), "Checked about every 2 minutes");
+        QCOMPARE(awsRoundSentence(144), "Checked about every 2 minutes");
+        QCOMPARE(awsRoundSentence(150), "Checked about every 3 minutes");
+        QCOMPARE(awsRoundSentence(60), "Checked about every 1 minute");
+        QCOMPARE(awsRoundSentence(0), "");
+        auto p = AwsProfiles::fromJson(awsFixture()); // next: 2026-12-26 09:10 UTC
+        const QDateTime day(QDate(2026, 12, 25), QTime(18, 0), QTimeZone::utc());
+        const auto says = [&](const QDateTime &at, bool on = true) { return awsCostSentence(p, on, at, QTimeZone::utc()); };
+        QCOMPARE(says(day), "Once a day: about $0.60 a month. Next: tomorrow, 09:10");
+        QCOMPARE(says(day.addDays(1)), "Once a day: about $0.60 a month. Next: today, 09:10");
+        QCOMPARE(says(day.addDays(-3)), "Once a day: about $0.60 a month. Next: 26 Dec, 09:10");
+        // Switched off, the price still says what it would cost; nothing is planned.
+        QCOMPARE(says(day, false), "Once a day: about $0.60 a month.");
+        p.nextCostCheck = {};
+        QCOMPARE(says(day), "Once a day: about $0.60 a month.");
+        p.costPerMonth.reset();
+        QCOMPARE(says(day), "");
+    }
+    void oneLoginRowForEachCommand()
+    {
+        auto p = AwsProfiles::fromJson(awsFixture());
+        QCOMPARE(awsCommands(p, nullptr), QStringList{"aws sso login --profile staging"});
+        p.list[0].command = "aws sso login --profile staging";
+        QCOMPARE(awsCommands(p, nullptr).size(), 1);
+        p.list[0].command = "aws sso login --profile 'My Prod'";
+        QCOMPARE(awsCommands(p, nullptr), (QStringList{"aws sso login --profile 'My Prod'", "aws sso login --profile staging"}));
+        QCOMPARE(awsLoginLine("aws sso login --profile staging"), "Your AWS login has expired. Run aws sso login --profile staging");
+    }
+    void theCardsWordsAndButtons()
+    {
+        auto c = show("aws", status("aws", State::NotSet));
+        QCOMPARE(c.words, "Not connected");
+        QCOMPARE(c.actions, QStringList{"connect"});
+        c = show("aws", status("aws", State::Connected));
+        QCOMPARE(c.words, "Connected");
+        QCOMPARE(c.actions, (QStringList{"now", "disconnect"}));
+        c = show("aws", status("aws", State::Unchecked));
+        QCOMPARE(c.words, "Connected, not checked yet");
+        QCOMPARE(c.actions, (QStringList{"now", "disconnect"}));
+        c = show("aws", status("aws", State::Refused, {}, {}, "The SSO login is expired."));
+        QCOMPARE(c.words, "The SSO login is expired.");
+        QCOMPARE(c.actions, (QStringList{"again", "disconnect"}));
+        c = show("aws", status("aws", State::Unreachable, {}, {}, "AWS cannot be reached"));
+        QCOMPARE(c.words, "AWS cannot be reached.");
+        QCOMPARE(c.actions, (QStringList{"again", "disconnect"}));
+        QCOMPARE(title("aws"), "AWS");
+        QVERIFY(isSource("aws"));
+    }
+    void anExpiredLoginIsNotAlsoASourceProblem()
+    {
+        auto expired = status("aws", State::Refused, {}, {}, "The SSO login is expired.");
+        expired.command = "aws sso login --profile staging";
+        QVERIFY(problems({expired}, {"aws"}, now, QTimeZone::utc()).isEmpty());
+        QCOMPARE(awsCommands({}, &expired), QStringList{"aws sso login --profile staging"});
+        const auto denied = status("aws", State::Refused, {}, {}, "AWS refuses: cloudwatch:DescribeAlarms is missing.");
+        const auto rows = problems({denied}, {"aws"}, now, QTimeZone::utc());
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows[0].line(), "AWS refuses: cloudwatch:DescribeAlarms is missing.");
+        QCOMPARE(Status::fromJson({{"name", "aws"}, {"command", "x"}}).command, "x");
+    }
+};
+
 /// A controller on the fake Core: connecting, checking and disconnecting (the Mac's ConnectorStoreTests).
 struct Core {
     QTemporaryDir dir;
@@ -387,6 +610,77 @@ struct Core {
 class ConnectorStore : public QObject {
     Q_OBJECT
 private Q_SLOTS:
+    // ---- AWS ---------------------------------------------------------------------------------------------------------
+    void anOlderCoreIsNotAskedForProfiles()
+    {
+        Core core;
+        QVERIFY(core.start());
+        core.c.refreshAws();
+        QTest::qWait(100);
+        QCOMPARE(core.sent("aws.profiles"), 0);
+        QVERIFY(!core.c.awsSupported());
+        QVERIFY(core.c.awsLogins().isEmpty());
+    }
+    void theProfilesAreReadWithEveryNewListOfConnectors()
+    {
+        Core core;
+        core.daemon.seedAws();
+        QVERIFY(core.start());
+        core.c.setAwsSupported(true);
+        QTRY_VERIFY(core.c.awsState().value("loaded").toBool());
+        QCOMPARE(core.words("aws"), "Connected");
+        const int asked = core.sent("aws.profiles");
+        core.c.refresh();
+        QTRY_COMPARE(core.sent("aws.profiles"), asked + 1);
+    }
+    void theLoginRowsNeedTheSourceToBeOn()
+    {
+        Core core;
+        core.daemon.seedAws();
+        QVERIFY(core.start());
+        core.c.setAwsSupported(true);
+        QTRY_COMPARE(core.c.awsLogins().size(), 1);
+        QCOMPARE(core.c.awsLogins().first().toMap().value("line").toString(), "Your AWS login has expired. Run aws sso login --profile staging");
+        QSignalSpy copied(&core.c, &sy::ConnectorsController::copyRequested);
+        core.c.copyCommand(core.c.awsLogins().first().toMap().value("command").toString());
+        QCOMPARE(copied.first().first().toString(), "aws sso login --profile staging");
+        core.c.setSettings({{"enabled_sources", QJsonArray()}});
+        QVERIFY(core.c.awsLogins().isEmpty());
+    }
+    void awsConnectsWithoutATokenAndSaysWhyItCannot()
+    {
+        Core core;
+        core.daemon.seedAws("not_set");
+        core.daemon.awsRefusal = {"The SSO login is expired.", "aws sso login --profile staging"};
+        QVERIFY(core.start());
+        core.c.setAwsSupported(true);
+        core.c.open("aws");
+        QCOMPARE(core.c.formService(), ""); // no form, no token
+        QVERIFY(core.c.awsConnecting());
+        QCOMPARE(core.card("aws").value("actions").toList().first().toMap().value("id").toString(), "cancel");
+        QTRY_VERIFY(!core.c.awsConnecting());
+        QCOMPARE(core.c.awsFailure(), "The SSO login is expired.");
+        QCOMPARE(core.c.awsFailureCommand(), "aws sso login --profile staging");
+        QCOMPARE(core.daemon.awsConnects.last(), (QJsonObject{{"name", "aws"}}));
+        core.daemon.awsRefusal = {};
+        core.c.open("aws");
+        QTRY_COMPARE(core.words("aws"), "Connected");
+        QCOMPARE(core.c.awsFailure(), "");
+    }
+    void cancelClosesTheConnection()
+    {
+        Core core;
+        core.daemon.seedAws("not_set");
+        core.hang();
+        QVERIFY(core.start());
+        core.c.setAwsSupported(true);
+        core.c.open("aws");
+        QVERIFY(core.c.awsConnecting());
+        core.c.cancelAws();
+        QVERIFY(!core.c.awsConnecting());
+        QCOMPARE(core.c.awsFailure(), "");
+        QCOMPARE(core.words("aws"), "Not connected");
+    }
     void connectingChecksSavesAndCloses()
     {
         Core core;
@@ -949,7 +1243,8 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     ConnectorRules rules;
     ConnectorStore store;
-    const int a = QTest::qExec(&rules, argc, argv), b = QTest::qExec(&store, argc, argv);
-    return a || b;
+    AwsRules aws;
+    const int a = QTest::qExec(&rules, argc, argv), b = QTest::qExec(&store, argc, argv), c = QTest::qExec(&aws, argc, argv);
+    return a || b || c;
 }
 #include "tst_connectors.moc"

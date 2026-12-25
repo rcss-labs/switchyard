@@ -3,6 +3,7 @@
 #pragma once
 #include <QDateTime>
 #include <QJsonObject>
+#include <QLocale>
 #include <QStringList>
 #include <QTimeZone>
 #include <QUrl>
@@ -24,10 +25,12 @@ struct Status {
     /// `yumdrake` is missing here. Only the Yumdrake entries say them.
     QString access, note;
     bool cliMissing = false;
+    /// What the owner can run, as Core sends it for an expired AWS login.
+    QString command;
     static Status fromJson(const QJsonObject &o);
 };
 
-/// "jira", "github", "slack", "onepassword", and Yumdrake's two logins "yumdrake" and "yumdrake_agents".
+/// "jira", "github", "slack", "onepassword", Yumdrake's two logins "yumdrake" and "yumdrake_agents", and "aws".
 QStringList services();
 QString title(const QString &service);
 /// "Inbox" or "Agents" for Yumdrake's two logins, which share a card; empty for the others.
@@ -48,7 +51,7 @@ QString permissions(const QString &service);
 struct Card {
     /// "empty", "filled" or "warning": told apart by shape as well as by colour.
     QString shape, words;
-    /// "connect", "edit", "disconnect", "replace", "again", "now"
+    /// "connect", "edit", "disconnect", "replace", "again", "now"; AWS has "cancel" while it connects
     QStringList actions;
     /// What is wrong although the login works.
     QString note;
@@ -82,5 +85,56 @@ QJsonObject changes(const QJsonObject &draft, const QJsonObject &base);
 /// `draft`, made from `old`, moved onto `newer`: what the owner edited stays, the rest is what is stored now.
 /// Each source of `enabled_sources` counts on its own.
 QJsonObject rebased(const QJsonObject &draft, const QJsonObject &old, const QJsonObject &newer);
+
+// ---- AWS (docs/api.md "AWS") -------------------------------------------------------------------------
+
+/// One SSO profile of `aws.profiles`.
+struct AwsProfile {
+    QString name, accountId, sameAs, problem, command;
+    bool on = false;
+};
+struct AwsProfiles {
+    bool loaded = false;
+    QList<AwsProfile> list;
+    QStringList regions;
+    int roundSeconds = 0;
+    std::optional<double> costPerMonth;
+    QDateTime nextCostCheck;
+    static AwsProfiles fromJson(const QJsonObject &o);
+};
+
+/// `Settings.aws` as stored, with the defaults for what is not there. It is saved whole, so nothing is left out.
+QJsonObject awsSetting(const QJsonObject &stored);
+/// `draft` with one profile switched. `stored` is what Core has: a switch that is put back leaves nothing to save.
+QJsonObject awsWithProfile(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &name, bool on);
+/// `draft` with one profile asked about costs or not. The last one stays: an empty list means all of them.
+QJsonObject awsWithCostProfile(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &name, bool on);
+/// The regions field: what is stored, else the regions Core says are in use.
+QString awsRegionsText(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles);
+QJsonObject awsWithRegions(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &text);
+/// An amount in US dollars as the owner writes it; none when it is no amount of 0 or more. Digits are never grouped,
+/// so that "2,5" is not read as 25.
+std::optional<double> awsAmount(const QString &text, const QLocale &locale);
+QString awsAmountText(double amount);
+
+/// A profile of the card.
+struct AwsRow {
+    QString name, account;
+    bool on = false;
+    QStringList lines; ///< its problem, or whose account it shares
+};
+QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft);
+/// A profile that can be asked about costs: those that are on.
+struct AwsCostRow {
+    QString name;
+    bool checked = false, last = false;
+};
+QList<AwsCostRow> awsCostRows(const AwsProfiles &profiles, const QJsonObject &draft);
+QString awsRoundSentence(int roundSeconds);
+/// What the cost checks cost and, while they are on, when the next is. Both numbers are Core's.
+QString awsCostSentence(const AwsProfiles &profiles, bool costsOn, const QDateTime &now, const QTimeZone &zone);
+/// The commands that renew the expired logins, each once. `status` is the connector's entry, if there is one.
+QStringList awsCommands(const AwsProfiles &profiles, const Status *status);
+QString awsLoginLine(const QString &command);
 
 } // namespace sy::connectors

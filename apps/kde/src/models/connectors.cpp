@@ -2,7 +2,9 @@
 
 #include <QHostAddress>
 #include <QJsonArray>
-#include <QLocale>
+#include <QRegularExpression>
+#include <QSet>
+#include <cmath>
 
 #include "client/wire.h"
 
@@ -10,7 +12,7 @@ namespace sy::connectors {
 
 namespace {
 bool in(const QString &service, const char *name) { return service == QLatin1String(name); }
-const QStringList kSources{"jira", "github", "slack", "yumdrake"};
+const QStringList kSources{"jira", "github", "slack", "yumdrake", "aws"};
 
 /// Default-ignorable characters that are neither white space nor a control or format character.
 bool ignorable(char32_t c)
@@ -73,10 +75,11 @@ Status Status::fromJson(const QJsonObject &o)
     s.access = o.value("access").toString();
     s.note = o.value("note").toString();
     s.cliMissing = o.value("cli_missing").toBool();
+    s.command = o.value("command").toString();
     return s;
 }
 
-QStringList services() { return {"jira", "github", "slack", "onepassword", "yumdrake", "yumdrake_agents"}; }
+QStringList services() { return {"jira", "github", "slack", "onepassword", "yumdrake", "yumdrake_agents", "aws"}; }
 
 QString loginName(const QString &service)
 {
@@ -110,6 +113,7 @@ QString title(const QString &service)
     if (in(service, "slack")) return QStringLiteral("Slack");
     if (in(service, "onepassword")) return QStringLiteral("1Password");
     if (!loginName(service).isEmpty()) return QStringLiteral("Yumdrake");
+    if (in(service, "aws")) return QStringLiteral("AWS");
     return service;
 }
 
@@ -165,6 +169,18 @@ Card plainCard(const QString &service, const Status &status, const QDateTime &no
 {
     const State state = status.state.value_or(status.configured ? State::Unchecked : State::NotSet);
     const QString name = title(service);
+    // AWS has no token to replace: it is asked again, or disconnected.
+    if (in(service, "aws")) {
+        const QStringList connected{"now", "disconnect"}, failed{"again", "disconnect"};
+        if (state == State::Connected) return {"filled", "Connected", connected, {}};
+        if (state == State::Unchecked) return {"empty", "Connected, not checked yet", connected, {}};
+        if (state == State::Refused) return {"warning", status.problem.isEmpty() ? QStringLiteral("AWS refuses every login.") : status.problem, failed, {}};
+        if (state != State::NotSet) {
+            QString words = status.problem.isEmpty() ? name + " cannot be reached." : status.problem;
+            if (!words.endsWith('.')) words += '.';
+            return {"warning", words, failed, {}};
+        }
+    }
     switch (state) {
     case State::NotSet:
         return {"empty", "Not connected", {"connect"}, {}};
@@ -235,6 +251,7 @@ QString actionTitle(const QString &action)
     if (action == QLatin1String("disconnect")) return QStringLiteral("Disconnect");
     if (action == QLatin1String("replace")) return QStringLiteral("Replace token");
     if (action == QLatin1String("again")) return QStringLiteral("Check again");
+    if (action == QLatin1String("cancel")) return QStringLiteral("Cancel");
     return QStringLiteral("Check now");
 }
 
@@ -292,6 +309,8 @@ QList<Problem> problems(const QList<Status> &statuses, const QStringList &enable
             if (status.name != service || !status.state) continue;
             // Without view_logs the Inbox lists every run: the card says what is missing.
             if (service == QLatin1String("yumdrake") && *status.state == State::Incomplete && status.missing == QStringList{"view_logs"}) continue;
+            // An expired AWS login has a row of its own, with the command.
+            if (service == QLatin1String("aws") && !status.command.isEmpty()) continue;
             const Card c = plainCard(service, status, now, zone);
             if (*status.state == State::Refused || *status.state == State::Incomplete) out << Problem{service, c.words};
             // Signed in, and something is still wrong: Jira does not accept the query.
@@ -309,11 +328,234 @@ QJsonObject changes(const QJsonObject &draft, const QJsonObject &base)
     return out;
 }
 
+namespace {
+QString nameOf(const QJsonValue &choice) { return choice.toObject().value("name").toString(); }
+qsizetype indexOf(const QJsonArray &choices, const QString &name)
+{
+    for (qsizetype i = 0; i < choices.size(); ++i)
+        if (nameOf(choices.at(i)) == name) return i;
+    return -1;
+}
+QStringList strings(const QJsonValue &list)
+{
+    QStringList out;
+    for (const auto &x : list.toArray()) out << x.toString();
+    return out;
+}
+
+QJsonObject awsRebased(const QJsonObject &draft, const QJsonObject &old, const QJsonObject &newer)
+{
+    QJsonObject merged = newer;
+    const QJsonObject edited = changes(draft, old);
+    for (auto it = edited.begin(); it != edited.end(); ++it)
+        if (it.key() != QLatin1String("profiles")) merged.insert(it.key(), it.value());
+    if (!edited.contains("profiles")) return merged;
+    const QJsonArray mine = draft.value("profiles").toArray(), was = old.value("profiles").toArray();
+    QJsonArray profiles = newer.value("profiles").toArray();
+    for (const auto &choice : mine) {
+        const qsizetype before = indexOf(was, nameOf(choice)), at = indexOf(profiles, nameOf(choice));
+        if (before >= 0 && was.at(before) == choice) continue;
+        if (at >= 0) profiles.replace(at, choice);
+        else profiles.append(choice);
+    }
+    for (const auto &choice : was)
+        if (indexOf(mine, nameOf(choice)) < 0)
+            if (const qsizetype at = indexOf(profiles, nameOf(choice)); at >= 0) profiles.removeAt(at);
+    merged.insert("profiles", profiles);
+    return merged;
+}
+
+bool switchedOn(const AwsProfile &profile, const QJsonObject &draft)
+{
+    const QJsonArray choices = draft.value("profiles").toArray();
+    const qsizetype at = indexOf(choices, profile.name);
+    return at < 0 ? profile.on : choices.at(at).toObject().value("on").toBool();
+}
+QStringList namesOn(const AwsProfiles &profiles, const QJsonObject &draft)
+{
+    QStringList out;
+    for (const AwsProfile &p : profiles.list)
+        if (switchedOn(p, draft)) out << p.name;
+    return out;
+}
+void choose(QJsonObject &draft, const QJsonObject &stored, const AwsProfile &profile, bool on)
+{
+    QJsonArray choices = draft.value("profiles").toArray();
+    const qsizetype at = indexOf(choices, profile.name);
+    // What Core does anyway, and was never chosen: nothing to say about it.
+    if (indexOf(stored.value("profiles").toArray(), profile.name) < 0 && on == profile.on) {
+        if (at >= 0) choices.removeAt(at);
+    } else {
+        QJsonObject choice = at >= 0 ? choices.at(at).toObject() : QJsonObject{{"name", profile.name}};
+        choice.insert("on", on);
+        if (at >= 0) choices.replace(at, choice);
+        else choices.append(choice);
+    }
+    draft.insert("profiles", choices);
+}
+} // namespace
+
+AwsProfiles AwsProfiles::fromJson(const QJsonObject &o)
+{
+    AwsProfiles out;
+    out.loaded = true;
+    for (const auto &x : o.value("profiles").toArray()) {
+        const QJsonObject p = x.toObject();
+        out.list << AwsProfile{p.value("name").toString(), p.value("account_id").toString(), p.value("same_as").toString(),
+                               p.value("problem").toString(), p.value("command").toString(), p.value("on").toBool()};
+    }
+    out.regions = strings(o.value("regions"));
+    out.roundSeconds = o.value("round_seconds").toInt();
+    if (o.value("cost_per_month_usd").isDouble()) out.costPerMonth = o.value("cost_per_month_usd").toDouble();
+    out.nextCostCheck = QDateTime::fromString(o.value("next_cost_check").toString(), Qt::ISODateWithMs);
+    return out;
+}
+
+QJsonObject awsSetting(const QJsonObject &stored)
+{
+    QJsonObject out{{"regions", QJsonArray()}, {"alarms", true}, {"tag_key", ""}, {"tag_value", ""}, {"costs", true},
+                    {"cost_profiles", QJsonArray()}, {"cost_min_usd", 5.0}, {"profiles", QJsonArray()}};
+    for (auto it = stored.begin(); it != stored.end(); ++it) out.insert(it.key(), it.value());
+    return out;
+}
+
+QJsonObject awsWithProfile(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &name, bool on)
+{
+    QJsonObject out = draft;
+    for (const AwsProfile &chosen : profiles.list) {
+        if (chosen.name != name) continue;
+        choose(out, stored, chosen, on);
+        // One profile of an account is asked, so that nothing is asked twice.
+        for (const AwsProfile &other : profiles.list)
+            if (on && other.name != name && other.accountId == chosen.accountId && switchedOn(other, out)) choose(out, stored, other, false);
+    }
+    return out;
+}
+
+QJsonObject awsWithCostProfile(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &name, bool on)
+{
+    const QStringList asked = namesOn(profiles, draft);
+    QStringList list = strings(draft.value("cost_profiles"));
+    if (list.isEmpty()) list = asked;
+    if (on) {
+        if (!list.contains(name)) list << name;
+    } else {
+        if (std::count_if(asked.begin(), asked.end(), [&](const QString &n) { return list.contains(n); }) < 2) return draft;
+        list.removeAll(name);
+    }
+    QJsonObject out = draft;
+    const QStringList before = strings(stored.value("cost_profiles"));
+    const bool all = std::all_of(asked.begin(), asked.end(), [&](const QString &n) { return list.contains(n); });
+    if (QSet<QString>(list.begin(), list.end()) == QSet<QString>(before.begin(), before.end()))
+        out.insert("cost_profiles", stored.value("cost_profiles").toArray());
+    else if (all && list.size() == asked.size())
+        out.insert("cost_profiles", QJsonArray());
+    else
+        out.insert("cost_profiles", QJsonArray::fromStringList(list));
+    return out;
+}
+
+QString awsRegionsText(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles)
+{
+    const QStringList set = strings(draft.value("regions"));
+    if (!set.isEmpty()) return set.join(QStringLiteral(", "));
+    // Emptied, and not yet saved: the field stays empty.
+    return strings(stored.value("regions")).isEmpty() ? profiles.regions.join(QStringLiteral(", ")) : QString();
+}
+
+QJsonObject awsWithRegions(const QJsonObject &draft, const QJsonObject &stored, const AwsProfiles &profiles, const QString &text)
+{
+    static const QRegularExpression between(QStringLiteral("[,;\\s]+"));
+    QStringList regions = text.split(between, Qt::SkipEmptyParts);
+    regions.removeDuplicates();
+    // The regions of the profiles, shown while none are set, are not thereby set.
+    if (strings(stored.value("regions")).isEmpty() && regions == profiles.regions) regions.clear();
+    QJsonObject out = draft;
+    out.insert("regions", QJsonArray::fromStringList(regions));
+    return out;
+}
+
+std::optional<double> awsAmount(const QString &text, const QLocale &locale)
+{
+    QString typed = text.trimmed();
+    if (typed.startsWith('$')) typed = typed.mid(1).trimmed();
+    if (locale.decimalPoint() == QLatin1String(",")) {
+        // "1.000" means a thousand there: rather refused than read as one.
+        static const QRegularExpression grouped(QStringLiteral("^\\d{1,3}(\\.\\d{3})+$"));
+        if (locale.groupSeparator() == QLatin1String(".") && grouped.match(typed).hasMatch() && !typed.startsWith('0')) return std::nullopt;
+    }
+    typed.replace(locale.decimalPoint(), QStringLiteral("."));
+    static const QRegularExpression number(QStringLiteral("^(\\d+(\\.\\d*)?|\\.\\d+)$"));
+    if (!number.match(typed).hasMatch()) return std::nullopt;
+    bool ok = false;
+    const double amount = typed.toDouble(&ok);
+    return ok && std::isfinite(amount) ? std::optional<double>(amount) : std::nullopt;
+}
+
+QString awsAmountText(double amount) { return QLocale::c().toString(amount, 'f', QLocale::FloatingPointShortest); }
+
+QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft)
+{
+    const QStringList on = namesOn(profiles, draft);
+    QList<AwsRow> out;
+    for (const AwsProfile &p : profiles.list) {
+        const QString account = p.accountId.size() > 8 ? p.accountId.left(4) + QChar(0x2026) + p.accountId.right(4) : p.accountId;
+        AwsRow row{p.name, account, on.contains(p.name), {}};
+        if (!p.problem.isEmpty()) row.lines << (p.command.isEmpty() ? p.problem : p.problem + " Run " + p.command);
+        if (!row.on && on.contains(p.sameAs)) row.lines << "Same account as " + p.sameAs;
+        out << row;
+    }
+    return out;
+}
+
+QList<AwsCostRow> awsCostRows(const AwsProfiles &profiles, const QJsonObject &draft)
+{
+    const QStringList list = strings(draft.value("cost_profiles"));
+    QList<AwsCostRow> out;
+    for (const QString &name : namesOn(profiles, draft)) out << AwsCostRow{name, list.isEmpty() || list.contains(name), false};
+    if (std::count_if(out.begin(), out.end(), [](const AwsCostRow &r) { return r.checked; }) == 1)
+        for (AwsCostRow &row : out) row.last = row.checked;
+    return out;
+}
+
+QString awsRoundSentence(int roundSeconds)
+{
+    if (roundSeconds <= 0) return {};
+    const int minutes = qMax(1, (roundSeconds + 30) / 60);
+    return QStringLiteral("Checked about every %1 %2").arg(minutes).arg(minutes == 1 ? "minute" : "minutes");
+}
+
+QString awsCostSentence(const AwsProfiles &profiles, bool costsOn, const QDateTime &now, const QTimeZone &zone)
+{
+    if (!profiles.costPerMonth) return {};
+    QString words = "Once a day: about $" + QString::number(*profiles.costPerMonth, 'f', 2) + " a month.";
+    if (!costsOn || !profiles.nextCostCheck.isValid()) return words;
+    const QDateTime next = profiles.nextCostCheck.toTimeZone(zone);
+    const qint64 days = now.toTimeZone(zone).date().daysTo(next.date());
+    const QString day = days <= 0 ? QStringLiteral("today") : days == 1 ? QStringLiteral("tomorrow") : QLocale::c().toString(next.date(), QStringLiteral("d MMM"));
+    return words + " Next: " + day + ", " + QLocale::c().toString(next.time(), QStringLiteral("HH:mm"));
+}
+
+QStringList awsCommands(const AwsProfiles &profiles, const Status *status)
+{
+    QStringList out;
+    for (const AwsProfile &p : profiles.list)
+        if (p.on && !p.command.isEmpty()) out << p.command;
+    if (status && status->state == State::Refused && !status->command.isEmpty()) out << status->command;
+    out.removeDuplicates();
+    return out;
+}
+
+QString awsLoginLine(const QString &command) { return "Your AWS login has expired. Run " + command; }
+
 QJsonObject rebased(const QJsonObject &draft, const QJsonObject &old, const QJsonObject &newer)
 {
     QJsonObject merged = newer;
     const QJsonObject edited = changes(draft, old);
     for (auto it = edited.begin(); it != edited.end(); ++it) merged.insert(it.key(), it.value());
+    // `aws` is saved whole: each of its fields, and each profile's choice, counts on its own.
+    if (edited.contains("aws") && newer.value("aws").isObject())
+        merged.insert("aws", awsRebased(draft.value("aws").toObject(), old.value("aws").toObject(), newer.value("aws").toObject()));
     if (!edited.contains("enabled_sources")) return merged;
     const QJsonArray mine = draft.value("enabled_sources").toArray(), was = old.value("enabled_sources").toArray(),
                      now = newer.value("enabled_sources").toArray();

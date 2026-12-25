@@ -19,6 +19,15 @@ class ConnectorsController : public QObject {
     Q_PROPERTY(bool supported READ supported NOTIFY changed)
     /// False for a Core from before Yumdrake: it is then named nowhere.
     Q_PROPERTY(bool yumdrake READ offersYumdrake NOTIFY changed)
+    /// A Core with `aws_inbox`; without it AWS is named nowhere and nothing of it is asked.
+    Q_PROPERTY(bool aws READ awsSupported NOTIFY changed)
+    /// {loaded, none, error, interval, schedule}: what Core last said about the AWS profiles.
+    Q_PROPERTY(QVariantMap awsState READ awsState NOTIFY changed)
+    /// [{command, line}]: one row above the Inbox for each command that renews an expired login.
+    Q_PROPERTY(QVariantList awsLogins READ awsLogins NOTIFY changed)
+    /// Why connecting AWS failed, and the command that would help.
+    Q_PROPERTY(QString awsFailure READ awsFailure NOTIFY changed)
+    Q_PROPERTY(QString awsFailureCommand READ awsFailureCommand NOTIFY changed)
     /// {service: {title, named, loaded, shape, words, note, about, cliMissing, configured, checking, actions: [{id, title, name}]}}
     Q_PROPERTY(QVariantMap cards READ cards NOTIFY changed)
     /// [{service, line, button}]
@@ -66,6 +75,29 @@ public:
     QVariantList problems() const;
     bool testable() const;
     QString focused() const { return m_focused; }
+    bool awsSupported() const { return m_awsSupported; }
+    void setAwsSupported(bool supported);
+    QVariantMap awsState() const;
+    QVariantList awsLogins() const;
+    bool awsConnecting() const { return m_awsSending != nullptr; }
+    QString awsFailure() const { return m_awsFailure; }
+    QString awsFailureCommand() const { return m_awsCommand; }
+    /// Reads `aws.profiles` again; nothing without the capability.
+    Q_INVOKABLE void refreshAws();
+    Q_INVOKABLE void cancelAws();
+    Q_INVOKABLE void copyCommand(const QString &command) { emit copyRequested(command); }
+    /// The card's draft of `Settings.aws` (connectors.h).
+    Q_INVOKABLE QVariantMap awsSetting(const QVariantMap &stored) const;
+    /// {profiles: [{name, account, on, lines}], costs: [{name, checked, last}], regions, tagMissing}
+    Q_INVOKABLE QVariantMap awsView(const QVariantMap &draft, const QVariantMap &stored) const;
+    /// `draft` with one field set.
+    Q_INVOKABLE QVariantMap awsWith(const QVariantMap &draft, const QString &key, const QVariant &value) const;
+    Q_INVOKABLE QVariantMap awsWithProfile(const QVariantMap &draft, const QVariantMap &stored, const QString &name, bool on) const;
+    Q_INVOKABLE QVariantMap awsWithCostProfile(const QVariantMap &draft, const QVariantMap &stored, const QString &name, bool on) const;
+    Q_INVOKABLE QVariantMap awsWithRegions(const QVariantMap &draft, const QVariantMap &stored, const QString &text) const;
+    /// Undefined when the text is no amount.
+    Q_INVOKABLE QVariant awsAmount(const QString &text) const;
+    Q_INVOKABLE QString awsAmountText(double amount) const { return connectors::awsAmountText(amount); }
     const connectors::Status *status(const QString &service) const;
 
     QString formService() const { return m_form.service; }
@@ -134,6 +166,7 @@ signals:
     void failed(const QString &message);
     /// `yumdrakeServer`: the server of the form, which may be a plain-http one on this computer.
     void openLink(const QString &url, const QString &yumdrakeServer = QString());
+    void copyRequested(const QString &text);
 
 private:
     struct Form {
@@ -176,6 +209,15 @@ private:
     bool m_unreachable = false;
     std::unique_ptr<OneShotCall> m_sending;
     int m_timeout = 30000;
+
+    void connectAws();
+
+    bool m_awsSupported = false;
+    connectors::AwsProfiles m_aws;
+    QString m_awsError, m_awsFailure, m_awsCommand;
+    /// As for the list: an older answer about the profiles does not overwrite a newer one.
+    quint64 m_awsAsked = 0, m_awsAt = 0;
+    std::unique_ptr<OneShotCall> m_awsSending;
 
     quint64 m_testNumber = 0;
     bool m_testing = false;
