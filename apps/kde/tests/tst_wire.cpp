@@ -300,6 +300,20 @@ private slots:
         QCOMPARE(notice->sessionId, QString("s9"));
     }
 
+    void awsSettingsItsSourceAndItsItemsAreRead()
+    {
+        const auto stored = Settings::fromJson(obj(R"({"enabled_sources":["jira","aws"],"aws":{"tag_key":"team","later":true}})"));
+        QCOMPARE(stored.enabledSources, (QList<SourceKind>{SourceKind::Jira, SourceKind::Aws}));
+        const auto again = stored.toJson();
+        QCOMPARE(again.value("aws").toObject(), (QJsonObject{{"tag_key", "team"}, {"later", true}}));
+        QCOMPARE(again.value("enabled_sources").toArray(), (QJsonArray{"jira", "aws"}));
+        QVERIFY(!Settings::fromJson(obj(R"({})")).toJson().contains("aws"));
+        const auto item = SourceItem::fromJson(obj(R"({"id":"a","source":"aws","external_id":"arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders"})"));
+        QVERIFY(item && item->source == SourceKind::Aws);
+        // Its id holds the account: no number is shown.
+        QCOMPARE(shortId(item->source, item->externalId), QString());
+    }
+
     void usageHistoryKeepsMissingModelAndNullTimesApart()
     {
         const auto h = UsageHistory::fromJson(obj(R"({"from":"2026-11-23","to":"2026-12-22","times_since":"2026-12-22T08:00:00Z",

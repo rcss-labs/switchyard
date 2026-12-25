@@ -1,5 +1,6 @@
 // The invented Inbox of the fake Core: a Jira ticket, a pull request, an issue and Slack in its three states, laid out
 // as Core lays them out (crates/proto/src/model.rs, ItemDetail).
+#include <QFile>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -168,6 +169,90 @@ void FakeDaemon::seedInboxSamples()
     failed.body = failed.title;
     failed.detail = slackConversation("failed", "Claude Code: did not answer within 90 seconds");
     for (const auto &item : {issue, working, failed}) inbox.insert(item.id, item);
+}
+
+QJsonObject FakeDaemon::awsProfiles() const
+{
+    const QJsonObject aws = settings.toJson().value("aws").toObject();
+    QMap<QString, bool> chosen;
+    for (const auto &c : aws.value("profiles").toArray())
+        chosen.insert(c.toObject().value("name").toString(), c.toObject().value("on").toBool());
+    // Of an account: the first the owner switched on; else the first in the file the owner did not switch off.
+    QMap<QString, QString> first;
+    for (const auto &p : awsFile)
+        if (chosen.value(p.value("name").toString(), false) && !first.contains(p.value("account_id").toString()))
+            first.insert(p.value("account_id").toString(), p.value("name").toString());
+    QSet<QString> decided;
+    for (const auto &p : awsFile) {
+        const QString account = p.value("account_id").toString(), name = p.value("name").toString();
+        if (decided.contains(account) || first.contains(account)) continue;
+        decided.insert(account);
+        if (chosen.value(name, true)) first.insert(account, name);
+    }
+    QJsonArray profiles;
+    QStringList regions;
+    for (const auto &r : aws.value("regions").toArray()) regions << r.toString();
+    const bool named = regions.isEmpty();
+    int on = 0, asked = 0;
+    QStringList costs;
+    for (const auto &c : aws.value("cost_profiles").toArray()) costs << c.toString();
+    for (QJsonObject p : awsFile) {
+        const QString name = p.value("name").toString(), owner = first.value(p.value("account_id").toString());
+        const bool isOn = owner == name || chosen.value(name, false);
+        p.insert("on", isOn);
+        if (!isOn && !owner.isEmpty()) p.insert("same_as", owner);
+        if (isOn) {
+            ++on;
+            if (costs.isEmpty() || costs.contains(name)) ++asked;
+            const QString region = p.value("region").toString();
+            if (named && !region.isEmpty() && !regions.contains(region)) regions << region;
+        }
+        profiles.append(p);
+    }
+    if (regions.isEmpty()) regions << "us-east-1";
+    QJsonObject out{{"profiles", profiles}, {"regions", QJsonArray::fromStringList(regions)},
+                    {"round_seconds", qMax(120, 12 * on * int(regions.size()))}, {"cost_per_month_usd", asked * 0.3}};
+    if (asked > 0 && aws.value("costs").toBool(true))
+        out.insert("next_cost_check", QDateTime::currentDateTime().addDays(1).date().startOfDay().addSecs(9 * 3600 + 600).toUTC().toString(Qt::ISODate));
+    return out;
+}
+
+void FakeDaemon::seedAws(const QString &state)
+{
+    if (!capabilities.contains("aws_inbox")) capabilities << "aws_inbox";
+    connectors.insert("aws", connectorEntry("aws", state));
+    QFile fixture(QStringLiteral(SY_FIXTURES "/../../../proto/tests/fixtures/aws_profiles.json"));
+    if (awsFile.isEmpty() && fixture.open(QIODevice::ReadOnly))
+        for (const auto &x : QJsonDocument::fromJson(fixture.readAll()).object().value("profiles").toArray()) {
+            QJsonObject p = x.toObject();
+            p.remove("on");
+            p.remove("same_as");
+            awsFile << p;
+        }
+    QJsonObject stored = settings.toJson();
+    stored.insert("aws", QJsonObject{{"regions", QJsonArray()}, {"alarms", true}, {"tag_key", "switchyard"}, {"tag_value", ""}, {"costs", true},
+                                     {"cost_profiles", QJsonArray()}, {"cost_min_usd", 5.0}, {"profiles", QJsonArray()}});
+    settings = Settings::fromJson(stored);
+    if (state == "not_set") return;
+    if (!settings.enabledSources.contains(SourceKind::Aws)) settings.enabledSources << SourceKind::Aws;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    SourceItem alarm;
+    alarm.id = "a1"; alarm.source = SourceKind::Aws; alarm.externalId = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders-5xx-rate";
+    alarm.url = "https://eu-west-1.console.aws.amazon.com/cloudwatch/home?region=eu-west-1#alarmsV2:alarm/orders-5xx-rate";
+    alarm.title = "orders-5xx-rate"; alarm.status = "ALARM"; alarm.updatedAt = now.addSecs(-420);
+    alarm.body = QString::fromUtf8("production \u00b7 eu-west-1\n\nThreshold crossed: 3 datapoints were greater than 5.0");
+    alarm.detail = object(R"({"type_label":"Alarm","chips":[{"text":"Alarm","tone":"bad"}],
+        "facts":[{"label":"Account","text":"production"},{"label":"Region","text":"eu-west-1"},
+            {"label":"Description","text":"The orders API answers with more 5xx than it should."},
+            {"label":"Rule","text":"5XXError > 5 for 3 minutes"},{"label":"Since","text":"25 December, 13:58"}]})");
+    SourceItem cost;
+    cost.id = "a2"; cost.source = SourceKind::Aws; cost.externalId = "cost/111111111111/anomaly-made-up";
+    cost.url = "https://us-east-1.console.aws.amazon.com/cost-management/home#/anomaly-detection";
+    cost.title = "Amazon EC2 costs more than usual"; cost.seen = true; cost.updatedAt = now.addSecs(-7200);
+    cost.body = QString::fromUtf8("production \u00b7 eu-central-1 \u00b7 since 23 December");
+    cost.detail = object(R"({"type_label":"Cost","chips":[{"text":"$42.10","tone":"attention"}],
+        "facts":[{"label":"Account","text":"production"},{"label":"Service","text":"Amazon EC2"},{"label":"Region","text":"eu-central-1"}]})");
+    for (const auto &item : {alarm, cost}) inbox.insert(item.id, item);
 }
 
 void FakeDaemon::seedYumdrake()

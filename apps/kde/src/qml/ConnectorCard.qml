@@ -11,11 +11,14 @@ Card {
     /// The login the question about disconnecting is about.
     property string leaving: ""
     readonly property var info: app.connectors.cards[service] || ({ title: service, loaded: false, actions: [] })
+    /// What "Connect" does; a card with choices of its own saves them first.
+    property var connectLogin: (login) => app.connectors.open(login)
     default property alias options: body.data
 
     function toneOf(shape) { return shape === "filled" ? "good" : shape === "warning" ? "attention" : "" }
     function act(id, login) {
-        if (id === "connect" || id === "replace" || id === "edit") app.connectors.open(login)
+        if (id === "connect" || id === "replace" || id === "edit") connectLogin(login)
+        else if (id === "cancel") app.connectors.cancelAws()
         else if (id === "disconnect") { leaving = login; confirm.open() }
         else app.connectors.check(login)
     }

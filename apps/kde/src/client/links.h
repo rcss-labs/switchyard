@@ -20,7 +20,7 @@ QString linkToOpen(const QString &url, const QString &jiraBaseUrl, const QString
 /// linkToOpen for the link of an inbox item: a Yumdrake item opens only at its own server, `yumdrakeUrl`.
 QString sourceLinkToOpen(SourceKind kind, const QString &url, const QString &jiraBaseUrl, const QString &yumdrakeUrl);
 
-/// "Open in Jira", "Open in GitHub", "Open in Slack", "Open in Yumdrake".
+/// "Open in Jira", "Open in GitHub", "Open in Slack", "Open in Yumdrake", "Open in AWS".
 QString sourceLinkLabel(SourceKind kind);
 
 /// The button that opens an agent's folder.

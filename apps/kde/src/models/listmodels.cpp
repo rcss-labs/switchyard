@@ -154,7 +154,7 @@ QVariant InboxTraits::data(const SourceItem &s, int role)
     // The first chip says where the item stands; without one, the status.
     case InboxRole::ChipText: {
         const QString text = s.detail.value("chips").toArray().first().toObject().value("text").toString();
-        return text.isEmpty() && s.source != SourceKind::Slack ? s.status : text;
+        return text.isEmpty() && s.source != SourceKind::Slack && s.source != SourceKind::Aws ? s.status : text;
     }
     case InboxRole::ChipTone: return s.detail.value("chips").toArray().first().toObject().value("tone").toString("neutral");
     case InboxRole::DigestState: return s.detail.value("digest").toObject().value("state").toString();
