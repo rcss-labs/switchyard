@@ -681,7 +681,7 @@ Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, 
 - `limit`: stopped by a usage limit while working or in the owner's turn. An open question wins.
 - `worked`, `failed`, `ended`, and `mixed` (several short pieces drawn as one).
 
-- `step` is the step of the plan in progress, when known. Where no lines were kept, a waiting agent is `your_turn` and `notes` says "Before DATE Switchyard did not record whether an agent asked or had finished."
+- `step` is the step of the plan that was in progress longest in the piece; absent where a step whose start is not known may have been as long. Where no lines were kept, a waiting agent is `your_turn` and `notes` says "Before DATE Switchyard did not record whether an agent asked or had finished."
 - `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`. A pull request's marks read "#41 opened", "#41 checks failed", "#41 merged"; a tag Core saw, not dated by the plan, reads "v2.3.0 seen". A mark has no `end` when Core did not see it.
 - `worked_seconds`, `waited_seconds` and `your_turn_seconds` are the lengths of the pieces of kind `worked`, `waited` and `your_turn`, before pieces are joined. So they differ from `usage.history`, whose `worked` also holds time at a limit, and whose `waited` holds every waiting state: asked, the owner's turn, review and limit.
 - `waited.seconds` is the time in which at least one agent was `waited`, `added_seconds` the sum of all agents' `waited_seconds`, `longest` the longest single wait. `at_once[i]` counts the agents `worked` and `waited`, and holds from its `at` to the next one's.

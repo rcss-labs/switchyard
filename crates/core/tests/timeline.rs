@@ -813,3 +813,66 @@ async fn short_pieces_with_only_a_wait_beside_them_are_not_drawn_as_waiting() {
         "{got}"
     );
 }
+
+/// The step of the one worked piece of the first 40 minutes, with `changes` in the plan log as
+/// (minute, step, from, to).
+async fn named_step(changes: &[(i64, &str, &str, &str)]) -> Value {
+    let mut rig = rig().await;
+    rig.stop_core().await;
+    let log: Vec<String> = changes
+        .iter()
+        .map(|(minute, step, from, to)| {
+            let mut line = json!({"at": iso(after(*minute)), "group": "p", "goal": "a:one",
+                "step": step, "title": step, "to": to});
+            if !from.is_empty() {
+                line["from"] = json!(from);
+            }
+            format!("{line}\n")
+        })
+        .collect();
+    std::fs::write(rig.cfg.data_dir.join("plan-log.jsonl"), log.concat()).unwrap();
+    rig.start_core().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "done", after(40));
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(pieces(&got, "one")[0], piece("worked", 0, 40), "{got}");
+    lane(&got, "one")["pieces"][0]["step"].clone()
+}
+
+#[tokio::test]
+async fn a_piece_names_the_step_that_was_in_progress_longest_in_it() {
+    let step = named_step(&[
+        (0, "first", "", "running"),
+        (10, "first", "running", "done"),
+        (10, "second", "todo", "running"),
+        (15, "second", "running", "done"),
+        (15, "third", "todo", "running"),
+        (21, "third", "running", "waiting"),
+        (30, "third", "waiting", "running"),
+        (37, "third", "running", "done"),
+    ])
+    .await;
+    assert_eq!(step, "third");
+}
+
+#[tokio::test]
+async fn a_step_whose_start_is_not_known_is_not_given_to_another() {
+    // A log of 0.1.18: nothing says when the first began.
+    let step = named_step(&[
+        (20, "first", "running", "done"),
+        (20, "second", "todo", "running"),
+        (40, "second", "running", "done"),
+    ])
+    .await;
+    assert_eq!(step, Value::Null);
+    // Said to be done without ever being in progress.
+    let step = named_step(&[
+        (0, "first", "todo", "running"),
+        (10, "first", "running", "done"),
+        (30, "second", "todo", "done"),
+        (30, "third", "todo", "running"),
+        (35, "third", "running", "done"),
+    ])
+    .await;
+    assert_eq!(step, Value::Null);
+}

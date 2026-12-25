@@ -612,9 +612,11 @@ impl Engine {
                         before => {
                             let from = before.map(|mark| mark.state);
                             let news = from.is_some() || changes::news(step.state, known);
-                            if *composed && news {
+                            // When a step entered as running, for the timeline: no news.
+                            let entered = before.is_none() && step.state == PlanState::Running;
+                            if *composed && news || entered {
                                 let change = PlanChange {
-                                    at: now,
+                                    at: step.since.filter(|_| entered).unwrap_or(now),
                                     group: group.id.clone(),
                                     goal: goal.id.clone(),
                                     step: step.id.clone(),

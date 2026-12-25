@@ -81,6 +81,8 @@ struct Details {
     seen: Vec<(DateTime<Utc>, String)>,
     /// The steps of its plan that were in progress.
     steps: Vec<(Interval, String)>,
+    /// When a step was, or may have been, in progress and nothing says since when.
+    unnamed: Vec<Interval>,
     marks: Vec<LaneMark>,
 }
 
@@ -194,26 +196,38 @@ fn read_plan(
     details: &mut HashMap<String, Details>,
 ) {
     let mut began: BTreeMap<(&str, &str), (DateTime<Utc>, &PlanChange)> = BTreeMap::new();
+    // When the log last spoke of each agent.
+    let mut spoke: HashMap<&str, DateTime<Utc>> = HashMap::new();
     for change in log {
         let Some(session) = session_of(change) else {
             continue;
         };
         let of = details.entry(session.to_string()).or_default();
         let key = (session, change.step.as_str());
+        let before = spoke.insert(session, change.at);
+        let step = change.step.as_str();
+        // What Core sees by itself is marked from the timeline file.
+        let seen = ["pull:", "checks:", "merge:", "release:", "w:", "tag:"]
+            .iter()
+            .any(|p| step.starts_with(p))
+            || ["pull", "checks", "merge", "release", "work", "tag"].contains(&step);
         if let Some((from, running)) = began.remove(&key) {
             let title = plain(&running.title);
             of.steps.push(((from, Some(change.at)), title));
+        } else if change.from == Some(PlanState::Running) {
+            of.unnamed.push((DateTime::<Utc>::MIN_UTC, Some(change.at)));
+        } else if !seen
+            && change.to == PlanState::Done
+            && matches!(change.from, None | Some(PlanState::Todo))
+        {
+            // Done, and never said to be in progress: not the time of another.
+            let since = before.unwrap_or(DateTime::<Utc>::MIN_UTC);
+            of.unnamed.push((since, Some(change.at)));
         }
         if change.to == PlanState::Running {
             began.insert(key, (change.at, change));
         }
         if change.to == PlanState::Done {
-            let step = change.step.as_str();
-            // What Core sees by itself is marked from the timeline file.
-            let seen = ["pull:", "checks:", "merge:", "release:", "w:"]
-                .iter()
-                .any(|p| step.starts_with(p))
-                || ["pull", "checks", "merge", "release", "work"].contains(&step);
             if let Some(tag) = step.strip_prefix("tag:") {
                 of.marks
                     .push(mark(LaneMarkKind::Tag, change.at, None, Some(tag)));
@@ -235,6 +249,16 @@ fn read_plan(
         if running.contains(&(session.to_string(), step.to_string())) {
             let of = details.entry(session.to_string()).or_default();
             of.steps.push(((from, Some(now)), plain(&change.title)));
+        }
+    }
+    // What runs and was never said to begin.
+    for (session, step) in running {
+        let said = log
+            .iter()
+            .any(|c| c.step == *step && session_of(c) == Some(session));
+        if !said {
+            let of = details.entry(session.clone()).or_default();
+            of.unnamed.push((DateTime::<Utc>::MIN_UTC, Some(now)));
         }
     }
 }
@@ -413,7 +437,7 @@ fn pieces(recorded: &RecordedLane, details: &mut Details, until: DateTime<Utc>) 
                 to: end,
                 kind,
                 reason,
-                step: doing.then(|| step(&details.steps, from, end)).flatten(),
+                step: doing.then(|| step(details, from, end)).flatten(),
             });
             from = end;
         }
@@ -439,14 +463,38 @@ fn same_merged(pieces: Vec<Piece>) -> Vec<Piece> {
     merged
 }
 
-/// The step that was in progress for the longest part of the piece.
-fn step(steps: &[(Interval, String)], from: DateTime<Utc>, to: DateTime<Utc>) -> Option<String> {
-    steps
-        .iter()
-        .map(|((a, b), title)| (b.unwrap_or(to).min(to) - (*a).max(from), title))
-        .filter(|(shared, _)| *shared > Duration::zero())
-        .max_by_key(|(shared, _)| *shared)
-        .map(|(_, title)| title.clone())
+/// The step that was in progress longest in the piece; none where what is not known was there
+/// as long.
+fn step(details: &Details, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<String> {
+    let within = |(a, b): &Interval| {
+        let shared = ((*a).max(from), b.unwrap_or(to).min(to));
+        (shared.0 < shared.1).then_some(shared)
+    };
+    let mut titles: BTreeMap<&str, Duration> = BTreeMap::new();
+    let mut known = Vec::new();
+    for (interval, title) in &details.steps {
+        if let Some((a, b)) = within(interval) {
+            *titles.entry(title).or_insert_with(Duration::zero) += b - a;
+            known.push((a, b));
+        }
+    }
+    let (title, longest) = titles.into_iter().max_by_key(|(_, time)| *time)?;
+    let named = covered(known.clone());
+    known.extend(details.unnamed.iter().filter_map(within));
+    (longest > covered(known) - named).then(|| title.to_string())
+}
+
+/// The time that the intervals cover, each moment once.
+fn covered(mut intervals: Vec<(DateTime<Utc>, DateTime<Utc>)>) -> Duration {
+    intervals.sort();
+    let mut covered = Duration::zero();
+    let mut end = None;
+    for (from, to) in intervals {
+        let from = end.map_or(from, |end: DateTime<Utc>| from.max(end));
+        covered += (to - from).max(Duration::zero());
+        end = Some(end.map_or(to, |end| to.max(end)));
+    }
+    covered
 }
 
 /// A wait and a failure are never drawn as something else.
@@ -690,16 +738,8 @@ fn waited(ids: &[&str], pieces: &[Vec<Piece>]) -> Waited {
             }
         }
     }
-    all.sort();
-    let mut covered = Duration::zero();
-    let mut end = None;
-    for (from, to) in all {
-        let from = end.map_or(from, |end: DateTime<Utc>| from.max(end));
-        covered += (to - from).max(Duration::zero());
-        end = Some(end.map_or(to, |end| to.max(end)));
-    }
     Waited {
-        seconds: covered.num_seconds() as u64,
+        seconds: covered(all).num_seconds() as u64,
         added_seconds: added,
         longest: longest.map(|(length, session, from, reason)| LongestWait {
             session_id: session.to_string(),
