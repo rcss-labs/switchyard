@@ -2740,6 +2740,22 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // ---- failures no page shows by itself, dialogs and messages that are closed -----------------------------------
+
+    void aClickBesideADialogDoesNotCloseIt()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "sheetButtonsAccept"));
+        s.itemNamed("promptField")->setProperty("text", "typed with care");
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
+        s.settle(600);
+        QVERIFY(shown(s, "sheetButtonsAccept"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!shown(s, "sheetButtonsAccept"));
+    }
+
     // ---- connecting Jira, GitHub, Slack and 1Password (docs/superpowers/specs/2026-12-23-connectors-design.md) ----
 
     void theCardsSayTheStateAndTheFormConnects()

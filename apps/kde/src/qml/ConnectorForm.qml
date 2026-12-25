@@ -12,7 +12,6 @@ SyDialog {
     readonly property bool jira: form.formFields.indexOf("site") >= 0
     title: form.formService === "" ? "" : form.formTitle
     preferredWidth: Kirigami.Units.gridUnit * 30
-    closePolicy: QQC2.Popup.CloseOnEscape
 
     function fieldNamed(name) { return name === "site" ? site : name === "email" ? email : token }
     function take() { const first = form.firstEmptyField(); (first === "" ? token : fieldNamed(first)).input.forceActiveFocus() }
