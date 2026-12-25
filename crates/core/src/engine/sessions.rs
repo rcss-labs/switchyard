@@ -40,8 +40,10 @@ fn state_path(session: &Session, file: &str) -> String {
 }
 
 impl Engine {
-    pub(crate) fn sessions_list(&self) -> ApiResult {
+    /// Every session, or those of one host.
+    pub(crate) fn sessions_list(&self, host: Option<&str>) -> ApiResult {
         let mut sessions = self.store.list_sessions().map_err(store_err)?;
+        sessions.retain(|s| host.is_none_or(|host| s.host == host));
         for s in &mut sessions {
             s.usage = self.store.usage_for_session(&s.id).unwrap_or_default();
         }
