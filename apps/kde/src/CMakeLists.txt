@@ -90,7 +90,7 @@ qt_add_qml_module(switchyard_ui
         qml/Dropdown.qml qml/Segments.qml qml/Card.qml qml/SettingRow.qml qml/NavRow.qml qml/PageHeader.qml qml/PageBody.qml
         qml/ThinBar.qml qml/AnswerChoice.qml qml/EmptyNote.qml
         qml/FilterBar.qml qml/ToggleOption.qml qml/SearchBox.qml
-        qml/SwitchRow.qml qml/Labeled.qml qml/FolderButton.qml
+        qml/SwitchRow.qml qml/Labeled.qml qml/FolderButton.qml qml/WebLink.qml
         qml/Tick.qml qml/ProgressLine.qml qml/LabeledField.qml qml/EditableDropdown.qml
         qml/AgentBanner.qml qml/QuestionDropdown.qml
         qml/Badge.qml

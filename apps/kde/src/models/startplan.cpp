@@ -22,6 +22,8 @@ QString defaultBranch(const QString &source, const QString &externalId, const QS
     // A Slack item's number is an internal id: its title alone names the branch.
     if (source == "slack") return slug(title).isEmpty() ? QStringLiteral("slack") : slug(title);
     static const QRegularExpression other(QStringLiteral("[^A-Za-z0-9._-]+"));
+    // A run's id names a server and a user: its number is what says which one it is.
+    if (source == "yumdrake") return "run-" + externalId.section('/', -1) + '-' + slug(title);
     return QString(externalId).replace(other, QStringLiteral("-")) + '-' + slug(title);
 }
 

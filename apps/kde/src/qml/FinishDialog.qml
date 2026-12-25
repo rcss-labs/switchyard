@@ -6,14 +6,17 @@ import org.kde.kirigami as Kirigami
 /// Finish steps, each optional, defaulting to the finish settings (design 6.4).
 SyDialog {
     id: dialog
+    objectName: "finishDialog"
     property var agent: ({})
     property bool busy: false
     property var warnings: []
+    /// A run in Yumdrake takes no comment.
+    readonly property bool commentable: !!agent.sourceItemId && agent.sourceKind !== "yumdrake"
     title: "Finish agent"
     onOpened: {
         const d = (app.settings.finish_defaults || {})
         pr.checked = d.open_draft_pr !== false && agent.workspaceKind === "worktree"
-        comment.checked = d.comment_back !== false && !!agent.sourceItemId
+        comment.checked = d.comment_back !== false && dialog.commentable
         worktree.checked = d.remove_worktree !== false && agent.workspaceKind === "worktree"
         obsidian.checked = d.export_to_obsidian === true
         buttons.error = ""; warnings = []
@@ -22,7 +25,7 @@ SyDialog {
         spacing: Look.s
         QQC2.Label { textFormat: Text.PlainText; text: "Choose what happens when \"" + (dialog.agent.name || "") + "\" finishes."; wrapMode: Text.Wrap; Layout.fillWidth: true }
         Tick { id: pr; Layout.fillWidth: true; objectName: "draftPrBox"; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" }
-        Tick { id: comment; Layout.fillWidth: true; text: "Comment on the ticket or thread with a summary and PR link"; enabled: !!dialog.agent.sourceItemId }
+        Tick { id: comment; objectName: "finishCommentBox"; Layout.fillWidth: true; text: "Comment on the ticket or thread with a summary and PR link"; enabled: dialog.commentable }
         Tick { id: worktree; Layout.fillWidth: true; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
         Tick { id: obsidian; Layout.fillWidth: true; text: "Export plan, decisions and summary to Obsidian" }
         QQC2.Label { visible: !dialog.agent.sourceItemId; text: "Comment-back needs a source. Use Link to ticket... first."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }

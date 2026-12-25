@@ -70,6 +70,8 @@ public:
     static QJsonObject slackConversation(const QString &state, const QString &problem = {});
     /// An issue and two more Slack messages, beside the three items of seedDemo().
     void seedInboxSamples();
+    /// Both Yumdrake logins connected, the source on, and one failed deploy ("y1") in the Inbox.
+    void seedYumdrake();
     // connectors.* (docs/api.md "Connectors"), with made-up names. What connect answers depends on words in what is sent:
     // a token with `bad` is refused, `offline` cannot be reached, `limited` lacks permissions; a site with `nosuch` does
     // not exist; a query with `===` is wrong. `connectorsMethod` false: no connectors.* at all. `connectMethod` false: an

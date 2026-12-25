@@ -28,7 +28,11 @@ QStringList sourcesOf(const QJsonObject &settings)
 ConnectorsController::ConnectorsController(RpcFunction rpc, std::function<QString()> socketPath, QObject *parent)
     : QObject(parent), m_rpc(std::move(rpc)), m_socketPath(std::move(socketPath)) {}
 
-ConnectorsController::~ConnectorsController() { wipe(m_form.token); }
+ConnectorsController::~ConnectorsController()
+{
+    wipe(m_form.token);
+    wipe(m_form.agentsToken);
+}
 
 const Status *ConnectorsController::status(const QString &service) const
 {
@@ -55,6 +59,8 @@ QVariantMap ConnectorsController::cards() const
             card.insert("shape", c.shape);
             card.insert("words", c.words);
             card.insert("note", c.note);
+            card.insert("about", c.about);
+            card.insert("cliMissing", s->cliMissing);
             card.insert("configured", s->configured);
             card.insert("actions", actions);
         }
@@ -132,14 +138,34 @@ QString ConnectorsController::formTitle() const
 }
 QStringList ConnectorsController::formFields() const { return m_form.service.isEmpty() ? QStringList() : connectors::fields(m_form.service); }
 QString ConnectorsController::submitTitle() const { return m_form.checks ? QStringLiteral("Check and save") : QStringLiteral("Save"); }
-QString ConnectorsController::tokenHint() const { return keepsSavedToken() ? QStringLiteral("Leave empty to keep the present token") : QString(); }
+bool ConnectorsController::holds(const QString &login) const
+{
+    const Status *s = status(login);
+    return s && s->configured && s->state != State::Refused && s->state != State::Incomplete;
+}
+QString ConnectorsController::tokenHint() const
+{
+    const bool keeps = m_form.service == QLatin1String("yumdrake") ? holds(m_form.service) : keepsSavedToken();
+    return keeps ? QStringLiteral("Leave empty to keep the present token") : QString();
+}
+QString ConnectorsController::agentsTokenHint() const
+{
+    return holds(QStringLiteral("yumdrake_agents")) ? QStringLiteral("Leave empty to keep the present token")
+                                                    : QStringLiteral("Optional");
+}
+bool ConnectorsController::tokenPageOffered() const
+{
+    return m_form.service == QLatin1String("yumdrake") && !connectors::yumdrakeServer(m_form.site).isEmpty();
+}
 QString ConnectorsController::tokenPageTitle() const { return connectors::tokenPageTitle(m_form.service); }
 QString ConnectorsController::permissions() const { return connectors::permissions(m_form.service); }
 bool ConnectorsController::offersUnchecked() const { return m_unreachable && m_form.checks; }
 
-void ConnectorsController::open(const QString &service)
+void ConnectorsController::open(const QString &login)
 {
     close();
+    const bool forAgents = login == QLatin1String("yumdrake_agents");
+    const QString service = forAgents ? QStringLiteral("yumdrake") : login;
     const Status *s = status(service);
     Form form;
     form.service = service;
@@ -149,6 +175,14 @@ void ConnectorsController::open(const QString &service)
     if (service == QLatin1String("jira")) {
         form.site = connectors::cleanSite(str(m_settings, "jira_base_url"));
         form.email = str(m_settings, "jira_email");
+    }
+    if (service == QLatin1String("yumdrake")) {
+        const Status *agents = status(QStringLiteral("yumdrake_agents"));
+        form.site = str(m_settings, "yumdrake_url");
+        form.forAgents = forAgents;
+        form.savedAgents = agents && agents->configured;
+        const auto broken = [](const Status *x) { return x && (x->state == State::Refused || x->state == State::Incomplete); };
+        form.mode = !form.savedToken && !form.savedAgents ? "connect" : broken(s) || broken(agents) ? "replace" : "edit";
     }
     m_form = form;
     ++m_formNumber;
@@ -161,6 +195,7 @@ void ConnectorsController::close()
     m_sending.reset(); // closing its connection tells Core to drop the check
     m_checking = false;
     wipe(m_form.token);
+    wipe(m_form.agentsToken);
     m_form = {};
     ++m_formNumber;
     m_failedField.clear();
@@ -184,15 +219,23 @@ void ConnectorsController::setSite(const QString &text)
     if (m_checking || m_form.service.isEmpty() || text == m_form.site) return;
     // More than one character at once is a paste; typing "https://team" is left alone until the field is left.
     const bool pasted = text.size() - m_form.site.size() > 1 && text.contains('/');
-    m_form.site = pasted ? connectors::cleanSite(text) : text;
+    if (m_form.service == QLatin1String("yumdrake")) {
+        const QString server = pasted ? connectors::yumdrakeServer(text) : QString();
+        m_form.site = server.isEmpty() ? text : server;
+        m_form.done.clear();
+    } else {
+        m_form.site = pasted ? connectors::cleanSite(text) : text;
+    }
     edited();
 }
 
 void ConnectorsController::leaveSite()
 {
     if (m_checking || m_form.service.isEmpty()) return;
-    const QString host = connectors::cleanSite(m_form.site);
-    if (host == m_form.site) return;
+    const bool yumdrake = m_form.service == QLatin1String("yumdrake");
+    const QString host = yumdrake ? connectors::yumdrakeServer(m_form.site) : connectors::cleanSite(m_form.site);
+    // An address that is no Yumdrake's stays as it was typed, to be corrected.
+    if (host == m_form.site || (yumdrake && host.isEmpty())) return;
     m_form.site = host;
     emit formChanged();
 }
@@ -211,11 +254,28 @@ void ConnectorsController::setToken(const QString &text)
     if (m_checking || m_form.service.isEmpty() || kept == m_form.token) return;
     wipe(m_form.token);
     m_form.token = kept;
+    m_form.done.removeAll(m_form.service);
+    edited();
+}
+
+void ConnectorsController::setAgentsToken(const QString &text)
+{
+    const QString kept = connectors::cleanToken(text);
+    if (m_checking || m_form.service.isEmpty() || kept == m_form.agentsToken) return;
+    wipe(m_form.agentsToken);
+    m_form.agentsToken = kept;
+    m_form.done.removeAll(QStringLiteral("yumdrake_agents"));
     edited();
 }
 
 QString ConnectorsController::firstEmptyField() const
 {
+    if (m_form.service == QLatin1String("yumdrake")) {
+        if (m_form.site.trimmed().isEmpty()) return QStringLiteral("site");
+        if (m_form.forAgents && m_form.agentsToken.isEmpty()) return QStringLiteral("agents_token");
+        // Each login works without the other.
+        return m_form.token.isEmpty() && m_form.agentsToken.isEmpty() ? QStringLiteral("token") : QString();
+    }
     for (const QString &field : formFields()) {
         if (field == QLatin1String("site") && connectors::cleanSite(m_form.site).isEmpty()) return field;
         if (field == QLatin1String("email") && m_form.email.isEmpty()) return field;
@@ -227,19 +287,29 @@ QString ConnectorsController::firstEmptyField() const
 bool ConnectorsController::canSubmit() const
 {
     if (m_form.service.isEmpty()) return false;
+    if (m_form.service == QLatin1String("yumdrake"))
+        return !m_form.site.trimmed().isEmpty()
+            && (!m_form.token.isEmpty() || !m_form.agentsToken.isEmpty()
+                || (m_form.mode == QLatin1String("edit") && (m_form.savedToken || m_form.savedAgents)));
     const QString missing = firstEmptyField();
     return missing.isEmpty() || (missing == QLatin1String("token") && keepsSavedToken());
 }
 
 void ConnectorsController::openTokenPage()
 {
-    if (!m_form.service.isEmpty()) emit openLink(connectors::tokenPage(m_form.service).toString(QUrl::FullyEncoded));
+    if (m_form.service == QLatin1String("yumdrake")) {
+        const QString server = connectors::yumdrakeServer(m_form.site);
+        if (!server.isEmpty()) emit openLink(server + "/cli", server);
+    } else if (!m_form.service.isEmpty()) {
+        emit openLink(connectors::tokenPage(m_form.service).toString(QUrl::FullyEncoded));
+    }
 }
 
 void ConnectorsController::submit(bool unchecked)
 {
     if (m_checking || !canSubmit()) return;
     leaveSite();
+    if (m_form.service == QLatin1String("yumdrake")) { submitYumdrake(unchecked); return; }
     QJsonObject params{{"name", m_form.service}, {"unchecked", unchecked}};
     if (!m_form.token.isEmpty()) params.insert("token", m_form.token);
     if (m_form.service == QLatin1String("jira")) {
@@ -256,6 +326,65 @@ void ConnectorsController::submit(bool unchecked)
         m_sending.release()->deleteLater();
         if (!r.ok && r.errorCode == error_code::MethodNotFound) connectOnOlderCore(params, r);
         else finished(r);
+    });
+}
+
+void ConnectorsController::submitYumdrake(bool unchecked)
+{
+    m_failedField.clear();
+    m_failure.clear();
+    m_unreachable = false;
+    const QString server = connectors::yumdrakeServer(m_form.site);
+    if (server.isEmpty()) {
+        m_failedField = QStringLiteral("site");
+        m_failure = QStringLiteral("Use an https address. http works only for localhost.");
+        emit formChanged();
+        emit refused(m_failedField);
+        return;
+    }
+    // The logins with a typed token, the owner's first; with none typed, the saved ones are checked again.
+    QStringList logins;
+    if (!m_form.token.isEmpty()) logins << QStringLiteral("yumdrake");
+    if (!m_form.agentsToken.isEmpty()) logins << QStringLiteral("yumdrake_agents");
+    if (logins.isEmpty()) {
+        if (m_form.savedToken) logins << QStringLiteral("yumdrake");
+        if (m_form.savedAgents) logins << QStringLiteral("yumdrake_agents");
+    }
+    // What was saved a moment ago is not sent again: unchecked, it would undo that check.
+    for (const QString &saved : std::as_const(m_form.done)) logins.removeAll(saved);
+    if (logins.isEmpty()) { close(); return; }
+    m_checking = true;
+    emit formChanged();
+    sendLogins(logins, server, unchecked);
+}
+
+void ConnectorsController::sendLogins(QStringList logins, const QString &server, bool unchecked)
+{
+    const QString login = logins.takeFirst();
+    const bool mine = login == QLatin1String("yumdrake");
+    const QString token = mine ? m_form.token : m_form.agentsToken;
+    QJsonObject params{{"name", login}, {"site", server}, {"unchecked", unchecked}};
+    if (!token.isEmpty()) params.insert("token", token);
+    m_sending = std::make_unique<OneShotCall>(m_socketPath(), QLatin1String(method::ConnectorsConnect), params, m_timeout);
+    connect(m_sending.get(), &OneShotCall::done, this, [this, logins, server, unchecked, login, mine](const RpcResult &r) {
+        m_sending.release()->deleteLater();
+        if (r.ok) {
+            apply(r.result.toObject());
+            m_form.done << login;
+            emit settingsStale();
+            if (logins.isEmpty()) close();
+            else sendLogins(logins, server, unchecked);
+            return;
+        }
+        m_checking = false;
+        m_failure = connectors::loginName(login) + ": "
+            + connectors::withoutToken(connectors::withoutToken(r.errorMessage, m_form.token), m_form.agentsToken);
+        if (r.errorCode == error_code::ConnectorRefused)
+            m_failedField = str(r.errorData.toObject(), "field") == QLatin1String("site") ? QStringLiteral("site")
+                : mine ? QStringLiteral("token") : QStringLiteral("agents_token");
+        m_unreachable = r.errorCode == error_code::ConnectorUnreachable;
+        emit formChanged();
+        if (!m_failedField.isEmpty()) emit refused(m_failedField);
     });
 }
 
@@ -341,6 +470,10 @@ void ConnectorsController::disconnectService(const QString &service)
 QString ConnectorsController::disconnectMessage(const QString &service) const
 {
     if (service == QLatin1String("jira")) return QStringLiteral("The token is deleted and Jira is turned off. Site, email and JQL are kept. Items in the Inbox stay.");
+    if (service == QLatin1String("yumdrake"))
+        return QStringLiteral("Your token is deleted and failed runs leave the Inbox. Agents keep their own login.");
+    if (service == QLatin1String("yumdrake_agents"))
+        return QStringLiteral("The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays.");
     if (service == QLatin1String("onepassword")) return QStringLiteral("The token is deleted. Credentials stored in 1Password cannot be read until you connect again.");
     return "The token is deleted and " + connectors::title(service) + " is turned off. Items in the Inbox stay.";
 }
@@ -372,8 +505,10 @@ void ConnectorsController::queryEdited()
     emit queryChanged();
 }
 
-void ConnectorsController::focus(const QString &service)
+void ConnectorsController::focus(const QString &login)
 {
+    // Both Yumdrake logins are on one card.
+    const QString service = login == QLatin1String("yumdrake_agents") ? QStringLiteral("yumdrake") : login;
     if (m_focused == service) return;
     m_focused = service;
     emit focusedChanged();

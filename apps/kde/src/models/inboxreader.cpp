@@ -316,6 +316,7 @@ void InboxReader::refresh()
         chips << QVariantMap{{"text", item->status}, {"tone", "neutral"}};
     for (const auto &fact : detail.value("facts").toArray()) facts << fact.toObject().toVariantMap();
     m_item = {{"id", item->id}, {"source", toWire(item->source)}, {"externalId", item->externalId}, {"url", item->url},
+              {"readableId", shortId(item->source, item->externalId)},
               {"title", item->title}, {"body", item->body}, {"status", item->status}, {"seen", item->seen},
               {"dismissed", item->dismissed}, {"sessionId", item->sessionId}, {"updatedAt", item->updatedAt},
               {"changes", item->changes.isEmpty() ? m_changes.value(m_id) : item->changes},

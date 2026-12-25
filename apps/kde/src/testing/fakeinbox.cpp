@@ -87,6 +87,13 @@ const char *const kSlackReady = R"json({
   {"author":"Alex Morgan","at":"2026-12-22T12:09:00Z","markdown":"Will look."}]}
 ]})json";
 
+const char *const kRun = R"json({
+"type_label":"Deploy",
+"chips":[{"text":"Failed, 3 of 4","tone":"bad"}],
+"facts":[{"label":"Run","text":"4812"},{"label":"Environment","text":"staging"},{"label":"Versions","text":"1.4.2"},
+ {"label":"Started by","text":"you, on the web"},{"label":"Started","text":"25 Dec 2026, 14:02"},{"label":"Finished","text":"25 Dec 2026, 14:05"}],
+"sections":[{"title":"What failed","markdown":"roll-backends / orders: tasks keep stopping, exit code 1"}]})json";
+
 const char *const kConversation = R"json({"title":"Original conversation","count":"2","comments":[
  {"author":"Maya Cohen","at":"2026-12-22T15:40:00Z","markdown":"The export to the billing bucket failed with `AccessDenied` again."},
  {"author":"Dana Levi","at":"2026-12-22T15:44:00Z","marked":true,"markdown":"Can you restore the permission and rerun the export before Thursday?\n\n- only the billing bucket\n- tell Finance when it is done"}]})json";
@@ -161,4 +168,16 @@ void FakeDaemon::seedInboxSamples()
     failed.body = failed.title;
     failed.detail = slackConversation("failed", "Claude Code: did not answer within 90 seconds");
     for (const auto &item : {issue, working, failed}) inbox.insert(item.id, item);
+}
+
+void FakeDaemon::seedYumdrake()
+{
+    SourceItem run;
+    run.id = "y1"; run.source = SourceKind::Yumdrake; run.externalId = "yum.example.com/2/4812"; run.url = "https://yum.example.com/runs/4812";
+    run.title = "Deploy backends, staging"; run.status = "failed"; run.updatedAt = QDateTime::currentDateTimeUtc().addSecs(-60);
+    run.detail = object(kRun);
+    inbox.insert(run.id, run);
+    settings.yumdrakeUrl = "https://yum.example.com";
+    if (!settings.enabledSources.contains(SourceKind::Yumdrake)) settings.enabledSources << SourceKind::Yumdrake;
+    for (const char *name : {"yumdrake", "yumdrake_agents"}) connectors.insert(name, connectorEntry(name, "connected"));
 }

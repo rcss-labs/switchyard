@@ -206,6 +206,82 @@ private Q_SLOTS:
         // Sent encoded, also after the app's own check of the link.
         QVERIFY(!slack.toString(QUrl::FullyEncoded).contains("search:read"));
     }
+    void eachYumdrakeLoginHasItsOwnLine_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("entry");
+        QTest::addColumn<QString>("words");
+        QTest::addColumn<QStringList>("actions");
+        const QString mine = "yumdrake", agents = "yumdrake_agents";
+        auto row = [](const char *tag, const QString &name, const QString &entry, const QString &words, const QStringList &actions) {
+            QTest::newRow(tag) << name << entry << words << actions;
+        };
+        row("inbox not set", mine, R"({"is_set":false,"state":"not_set"})", "Inbox: not connected", {connectLabel});
+        row("agents not set", agents, R"({"is_set":false,"state":"not_set"})", "Agents: not connected", {connectLabel});
+        row("inbox", mine, R"({"is_set":true,"state":"connected","account":"Sam Example","place":"yum.example.com","access":"read_only"})",
+            "Inbox: connected as Sam Example", {"Edit", "Disconnect"});
+        row("read-only", agents, R"({"is_set":true,"state":"connected","account":"deploy-bot","access":"read_only"})",
+            "Agents: connected as deploy-bot, read-only", {"Edit", "Disconnect"});
+        row("changes", agents, R"({"is_set":true,"state":"connected","account":"deploy-bot","access":"changes"})",
+            "Agents: connected as deploy-bot, may change things", {"Edit", "Disconnect"});
+        row("refused", mine, R"({"is_set":true,"state":"refused","problem":"Yumdrake no longer accepts this token."})",
+            "Inbox: Yumdrake no longer accepts this token.", {"Replace token", "Disconnect"});
+        row("incomplete", mine, R"({"is_set":true,"state":"incomplete","account":"Sam","missing":["view_logs"]})",
+            "Inbox: connected as Sam, but it may not read run logs (view_logs).", {"Replace token", "Disconnect"});
+        row("unreachable", agents, R"({"is_set":true,"state":"unreachable","worked_at":"2026-12-23T14:05:00Z"})",
+            "Agents: Yumdrake cannot be reached. Last worked 14:05.", {"Check again", "Edit", "Disconnect"});
+        row("unchecked", mine, R"({"is_set":true,"state":"unchecked"})", "Inbox: saved, not checked yet", {"Check now", "Edit", "Disconnect"});
+    }
+    void eachYumdrakeLoginHasItsOwnLine()
+    {
+        QFETCH(QString, name);
+        QFETCH(QString, entry);
+        QFETCH(QString, words);
+        QFETCH(QStringList, actions);
+        const auto c = show(name, Status::fromJson(QJsonDocument::fromJson(entry.toUtf8()).object()));
+        QCOMPARE(c.words, words);
+        QCOMPARE(buttons(c), actions);
+    }
+    void whatCoreSaysBesideALoginIsKept()
+    {
+        const auto s = Status::fromJson({{"name", "yumdrake_agents"}, {"is_set", true}, {"state", "connected"},
+                                         {"note", "Runs that agents start count as yours."}, {"cli_missing", true}});
+        QCOMPARE(s.note, QString("Runs that agents start count as yours."));
+        QVERIFY(s.cliMissing);
+        const auto c = show("yumdrake_agents", s);
+        QCOMPARE(c.about, s.note);
+        QCOMPARE(c.note, QString()); // no problem: not said as one
+        QVERIFY(!Status::fromJson({{"name", "yumdrake_agents"}}).cliMissing);
+    }
+    void aYumdrakeAddressBecomesOneServer_data()
+    {
+        QTest::addColumn<QString>("pasted");
+        QTest::addColumn<QString>("server");
+        const QList<QPair<QString, QString>> cases{
+            {"https://Yum.Example.com:8443/runs/12?x=1", "https://yum.example.com:8443"},
+            {"https://me:pw@yum.example.com:8443/", "https://yum.example.com:8443"},
+            {" HTTPS://yum.example.com:443/ \n", "https://yum.example.com"}, {"yum.example.com", "https://yum.example.com"},
+            {"http://localhost:18280", "http://localhost:18280"}, {"http://127.0.0.1:18280/cli", "http://127.0.0.1:18280"},
+            {"http://[::1]:8080", "http://[::1]:8080"}, {"http://yum.example.com", ""}, {"ftp://yum.example.com", ""},
+            {"", ""}, {"https://", ""}};
+        int i = 0;
+        for (const auto &[p, s] : cases) QTest::newRow(qPrintable(QString::number(i++))) << p << s;
+    }
+    void aYumdrakeAddressBecomesOneServer()
+    {
+        QFETCH(QString, pasted);
+        QFETCH(QString, server);
+        QCOMPARE(yumdrakeServer(pasted), server);
+    }
+    void onlyTheYumdrakeInboxLoginIsAProblemOfTheInbox()
+    {
+        const QList<Status> all{status("yumdrake", State::Incomplete, "Sam", {}, {}, {"view_logs"}), status("yumdrake_agents", State::Refused)};
+        const auto rows = problems(all, {"yumdrake"}, now, QTimeZone::utc());
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows[0].line(), "Yumdrake: Connected as Sam, but it may not read run logs (view_logs).");
+        QCOMPARE(rows[0].button(), "Open Yumdrake settings");
+        QVERIFY(problems(all, {}, now, QTimeZone::utc()).isEmpty());
+    }
     void theInboxNamesEverySourceWithAProblemThatIsOn()
     {
         const QList<Status> all{status("jira", State::Connected, "Sam", {}, "The value 'ABX' does not exist."),
@@ -508,6 +584,142 @@ private Q_SLOTS:
         core.c.submit();
         QVERIFY(core.answered());
         QCOMPARE(core.c.failure(), QString::fromUtf8("the store refused \u2022\u2022\u2022"));
+    }
+    void theYumdrakeFormSendsBothLoginsTheOwnersFirst()
+    {
+        Core core;
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        QCOMPARE(core.c.formTitle(), "Connect Yumdrake");
+        QCOMPARE(core.c.formFields(), (QStringList{"site", "token", "agents_token"}));
+        QCOMPARE(core.c.firstEmptyField(), "site");
+        QVERIFY(!core.c.tokenPageOffered());
+        core.c.setSite("http://yum.example.com");
+        QVERIFY(!core.c.tokenPageOffered());
+        core.c.setSite("");
+        core.c.setSite("https://Yum.Example.com/runs/12");
+        QCOMPARE(core.c.site(), "https://yum.example.com");
+        QVERIFY(core.c.tokenPageOffered());
+        QSignalSpy links(&core.c, &sy::ConnectorsController::openLink);
+        core.c.openTokenPage();
+        QCOMPARE(links.at(0).at(0).toString(), "https://yum.example.com/cli");
+        QCOMPARE(core.c.firstEmptyField(), "token");
+        QVERIFY(!core.c.canSubmit());
+        core.c.setToken("mine-made-up");
+        core.c.setAgentsToken(" agents-made-up\n");
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.c.formService(), "");
+        QCOMPARE(core.c.agentsToken(), "");
+        QList<QJsonObject> sent;
+        for (const auto &[method, params] : core.server.requests())
+            if (method == "connectors.connect") sent << params;
+        QCOMPARE(sent.size(), 2);
+        QCOMPARE(sent[0], (QJsonObject{{"name", "yumdrake"}, {"token", "mine-made-up"}, {"site", "https://yum.example.com"}, {"unchecked", false}}));
+        QCOMPARE(sent[1], (QJsonObject{{"name", "yumdrake_agents"}, {"token", "agents-made-up"}, {"site", "https://yum.example.com"}, {"unchecked", false}}));
+        QCOMPARE(core.words("yumdrake"), "Inbox: connected as Sam Example");
+        QCOMPARE(core.words("yumdrake_agents"), "Agents: connected as deploy-bot, read-only");
+    }
+    void theAgentsLoginWorksAlone()
+    {
+        Core core;
+        QVERIFY(core.start());
+        core.c.open("yumdrake_agents");
+        QCOMPARE(core.c.formService(), "yumdrake");
+        core.c.setSite("yum.example.com");
+        core.c.leaveSite();
+        QCOMPARE(core.c.firstEmptyField(), "agents_token");
+        core.c.setAgentsToken("write-made-up");
+        QVERIFY(core.c.canSubmit());
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.sent("connectors.connect"), 1);
+        QCOMPARE(core.words("yumdrake"), "Inbox: not connected");
+        QCOMPARE(core.words("yumdrake_agents"), "Agents: connected as deploy-bot, may change things");
+    }
+    void aRefusedYumdrakeLoginKeepsWhatWasTypedAndIsNamed_data()
+    {
+        QTest::addColumn<QString>("mine");
+        QTest::addColumn<QString>("agents");
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<QString>("says");
+        QTest::addColumn<int>("calls");
+        QTest::newRow("owner") << "bad-made-up" << "agents-made-up" << "token" << "Inbox: " << 1;
+        QTest::newRow("agents") << "mine-made-up" << "bad-made-up" << "agents_token" << "Agents: " << 2;
+        QTest::newRow("same token") << "one-made-up" << "one-made-up" << "agents_token" << "Agents: Agents need a token of their own." << 2;
+    }
+    void aRefusedYumdrakeLoginKeepsWhatWasTypedAndIsNamed()
+    {
+        QFETCH(QString, mine);
+        QFETCH(QString, agents);
+        QFETCH(QString, field);
+        QFETCH(QString, says);
+        QFETCH(int, calls);
+        Core core;
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        core.c.setSite("yum.example.com");
+        core.c.setToken(mine);
+        core.c.setAgentsToken(agents);
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.sent("connectors.connect"), calls);
+        QCOMPARE(core.c.formService(), "yumdrake");
+        QCOMPARE(core.c.failedField(), field);
+        QVERIFY2(core.c.failure().startsWith(says), qPrintable(core.c.failure()));
+        QCOMPARE(core.c.token(), mine);
+        QCOMPARE(core.c.agentsToken(), agents);
+    }
+    void savingUncheckedDoesNotSendTheLoginThatWasSavedAgain()
+    {
+        Core core;
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        core.c.setSite("yum.example.com");
+        core.c.setToken("mine-made-up");
+        core.c.setAgentsToken("offline-made-up");
+        core.c.submit();
+        QVERIFY(core.answered());
+        QVERIFY(core.c.offersUnchecked());
+        QVERIFY(core.c.failure().startsWith("Agents: "));
+        core.c.submit(true);
+        QVERIFY(core.answered());
+        QCOMPARE(core.c.formService(), "");
+        QCOMPARE(core.sent("connectors.connect"), 3);
+        QCOMPARE(core.server.requests().isEmpty(), false);
+        QCOMPARE(core.words("yumdrake"), "Inbox: connected as Sam Example");
+        QCOMPARE(core.words("yumdrake_agents"), "Agents: saved, not checked yet");
+    }
+    void anAddressCoreWouldRefuseIsNotSent()
+    {
+        Core core;
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        core.c.setSite("http://yum.example.com");
+        core.c.setToken("mine-made-up");
+        core.c.submit();
+        QCOMPARE(core.c.failedField(), "site");
+        QVERIFY(!core.c.failure().isEmpty());
+        QVERIFY(!core.c.checking());
+        QCOMPARE(core.sent("connectors.connect"), 0);
+    }
+    void eachYumdrakeLoginIsDisconnectedByItself()
+    {
+        Core core;
+        core.daemon.seedYumdrake();
+        QVERIFY(core.start());
+        core.c.disconnectService("yumdrake");
+        QVERIFY(QTest::qWaitFor([&] { return core.words("yumdrake") == "Inbox: not connected"; }));
+        QCOMPARE(core.words("yumdrake_agents"), "Agents: connected as deploy-bot, read-only");
+        core.c.disconnectService("yumdrake_agents");
+        QVERIFY(QTest::qWaitFor([&] { return core.words("yumdrake_agents") == "Agents: not connected"; }));
+    }
+    void aNoticeAboutTheAgentsLoginLeadsToTheYumdrakeCard()
+    {
+        Core core;
+        QVERIFY(core.start());
+        core.c.focus(core.c.noticeService("yumdrake_agents", "Yumdrake is not connected any more"));
+        QCOMPARE(core.c.focused(), "yumdrake");
     }
     void anOlderCoreSavesWithoutChecking()
     {

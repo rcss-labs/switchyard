@@ -3,12 +3,13 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QProcess>
 #include <QStandardPaths>
 
 namespace sy {
 
-QString linkToOpen(const QString &url, const QString &jiraBaseUrl)
+QString linkToOpen(const QString &url, const QString &jiraBaseUrl, const QString &yumdrakeUrl)
 {
     if (url.isEmpty() || url != url.trimmed()) return {};
     for (const QChar c : url) if (c.isSpace() || c.category() == QChar::Other_Control) return {};
@@ -17,11 +18,16 @@ QString linkToOpen(const QString &url, const QString &jiraBaseUrl)
     const QString scheme = parsed.scheme().toLower();
     if (scheme == QLatin1String("https")) return url;
     if (scheme != QLatin1String("http")) return {};
-    // A Jira the owner set up over plain http is the one place http is accepted, for that host and port only.
-    const QUrl jira(jiraBaseUrl, QUrl::StrictMode);
-    const bool sameService = jira.isValid() && jira.scheme().toLower() == QLatin1String("http")
-        && jira.host().compare(parsed.host(), Qt::CaseInsensitive) == 0 && jira.port(80) == parsed.port(80);
-    return sameService ? url : QString();
+    // Plain http is accepted for a service the owner set up that way, for that host and port only: a Jira, or a
+    // Yumdrake on this computer.
+    const auto sameService = [&](const QString &base) {
+        const QUrl service(base, QUrl::StrictMode);
+        return service.isValid() && service.scheme().toLower() == QLatin1String("http")
+            && service.host().compare(parsed.host(), Qt::CaseInsensitive) == 0 && service.port(80) == parsed.port(80);
+    };
+    const QString host = parsed.host();
+    const bool loopback = host == QLatin1String("localhost") || QHostAddress(host).isLoopback();
+    return sameService(jiraBaseUrl) || (loopback && sameService(yumdrakeUrl)) ? url : QString();
 }
 
 QString sourceLinkLabel(SourceKind kind)
@@ -30,6 +36,7 @@ QString sourceLinkLabel(SourceKind kind)
     case SourceKind::Jira: return QStringLiteral("Open in Jira");
     case SourceKind::Github: return QStringLiteral("Open in GitHub");
     case SourceKind::Slack: return QStringLiteral("Open in Slack");
+    case SourceKind::Yumdrake: return QStringLiteral("Open in Yumdrake");
     }
     return QStringLiteral("Open link");
 }

@@ -404,6 +404,12 @@ QJsonObject FinishSteps::toJson() const
             {"export_to_obsidian", exportToObsidian}};
 }
 
+QString shortId(SourceKind source, const QString &externalId)
+{
+    if (source != SourceKind::Yumdrake) return externalId;
+    return '#' + externalId.section('/', -1);
+}
+
 Settings Settings::fromJson(const QJsonObject &o)
 {
     Settings s; // every field has a serde default on the Rust side
@@ -423,6 +429,8 @@ Settings Settings::fromJson(const QJsonObject &o)
     s.checkForUpdates = flag(o, "check_for_updates", s.checkForUpdates);
     s.suggestWorkspace = flag(o, "suggest_workspace", s.suggestWorkspace);
     if (o.value("remote_control").isBool()) s.remoteControl = o.value("remote_control").toBool();
+    text("yumdrake_url", s.yumdrakeUrl);
+    if (o.value("teach_open_agents").isBool()) s.teachOpenAgents = o.value("teach_open_agents").toBool();
     s.received = o;
     return s;
 }
@@ -439,6 +447,8 @@ QJsonObject Settings::toJson() const
             {"suggest_workspace", suggestWorkspace}};
     for (auto it = known.begin(); it != known.end(); ++it) out.insert(it.key(), it.value());
     if (remoteControl) out.insert("remote_control", *remoteControl);
+    if (!yumdrakeUrl.isEmpty() || received.contains("yumdrake_url")) out.insert("yumdrake_url", yumdrakeUrl);
+    if (teachOpenAgents) out.insert("teach_open_agents", *teachOpenAgents);
     return out;
 }
 

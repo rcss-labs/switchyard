@@ -9,6 +9,7 @@ QQC2.ItemDelegate {
     required property string itemId
     required property string source
     required property string externalId
+    required property string readableId
     required property string url
     required property string title
     required property string preview
@@ -35,7 +36,7 @@ QQC2.ItemDelegate {
         onPressed: (mouse) => mouse.accepted = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
         onClicked: (mouse) => row.pickClicked(mouse.modifiers)
     }
-    readonly property string sourceName: source === "jira" ? "Jira" : source === "github" ? "GitHub" : "Slack"
+    readonly property string sourceName: source === "jira" ? "Jira" : source === "github" ? "GitHub" : source === "yumdrake" ? "Yumdrake" : "Slack"
     readonly property string linkLabel: app.linkLabel(source, url)
     opacity: dismissed ? 0.55 : 1
     Accessible.name: title + ", " + sourceName + (seen ? "" : ", new")
@@ -93,7 +94,7 @@ QQC2.ItemDelegate {
                     spacing: Look.s
                     Words {
                         // A Slack message has no number worth reading.
-                        text: row.source === "slack" ? "Slack" : [row.externalId, row.sourceName, row.typeLabel].filter(t => t !== "").join("  \u00b7  ")
+                        text: row.source === "slack" ? "Slack" : [row.readableId, row.sourceName, row.typeLabel].filter(t => t !== "").join("  \u00b7  ")
                         small: true; quiet: true
                         wrapMode: Text.Wrap
                         width: Math.min(Math.ceil(implicitWidth), what.width)

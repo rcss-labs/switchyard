@@ -48,7 +48,7 @@ SyDialog {
                 width: parent.width - Kirigami.Units.gridUnit * 2
                 visible: list.count === 0
                 text: "No inbox items"
-                explanation: "Items from Jira, GitHub and Slack appear here once a source is enabled in Settings."
+                explanation: "Items from Jira, GitHub, Slack and Yumdrake appear here once a source is enabled in Settings."
             }
         }
     }

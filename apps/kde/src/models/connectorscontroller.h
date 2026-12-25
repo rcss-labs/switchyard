@@ -17,7 +17,7 @@ class ConnectorsController : public QObject {
     Q_OBJECT
     /// False when Core has no connectors.* at all.
     Q_PROPERTY(bool supported READ supported NOTIFY changed)
-    /// {service: {title, loaded, shape, words, note, configured, checking, actions: [{id, title, name}]}}
+    /// {service: {title, loaded, shape, words, note, about, cliMissing, configured, checking, actions: [{id, title, name}]}}
     Q_PROPERTY(QVariantMap cards READ cards NOTIFY changed)
     /// [{service, line, button}]
     Q_PROPERTY(QVariantList problems READ problems NOTIFY changed)
@@ -38,6 +38,12 @@ class ConnectorsController : public QObject {
     Q_PROPERTY(QString email READ email WRITE setEmail NOTIFY formChanged)
     Q_PROPERTY(QString token READ token WRITE setToken NOTIFY formChanged)
     Q_PROPERTY(bool checking READ checking NOTIFY formChanged)
+    // Yumdrake's form has a second token, for agents, and offers its token page only for a valid server.
+    Q_PROPERTY(QString agentsToken READ agentsToken WRITE setAgentsToken NOTIFY formChanged)
+    Q_PROPERTY(QString agentsTokenHint READ agentsTokenHint NOTIFY formChanged)
+    Q_PROPERTY(QString agentsPermissions READ agentsPermissions CONSTANT)
+    Q_PROPERTY(bool tokenPageOffered READ tokenPageOffered NOTIFY formChanged)
+    Q_PROPERTY(QString releases READ releases CONSTANT)
     Q_PROPERTY(QString failedField READ failedField NOTIFY formChanged)
     Q_PROPERTY(QString failure READ failure NOTIFY formChanged)
     Q_PROPERTY(bool offersUnchecked READ offersUnchecked NOTIFY formChanged)
@@ -73,6 +79,12 @@ public:
     void setEmail(const QString &text);
     void setToken(const QString &text);
     bool checking() const { return m_checking; }
+    QString agentsToken() const { return m_form.agentsToken; }
+    void setAgentsToken(const QString &text);
+    QString agentsTokenHint() const;
+    QString agentsPermissions() const { return connectors::permissions(QStringLiteral("yumdrake_agents")); }
+    bool tokenPageOffered() const;
+    QString releases() const { return connectors::yumdrakeReleases(); }
     QString failedField() const { return m_failedField; }
     QString failure() const { return m_failure; }
     bool offersUnchecked() const;
@@ -117,18 +129,27 @@ signals:
     void settingsStale();
     void loadFailed(const QString &message); // empty: the list loaded
     void failed(const QString &message);
-    void openLink(const QString &url);
+    /// `yumdrakeServer`: the server of the form, which may be a plain-http one on this computer.
+    void openLink(const QString &url, const QString &yumdrakeServer = QString());
 
 private:
     struct Form {
         QString service, mode, site, email, token;
         bool savedToken = false, checks = true;
+        // Yumdrake: the second login, the one the form was opened from, and those already saved with what is typed.
+        QString agentsToken;
+        bool savedAgents = false, forAgents = false;
+        QStringList done;
     };
     void apply(const QJsonObject &entry);
     void finished(const RpcResult &result);
     void connectOnOlderCore(const QJsonObject &params, const RpcResult &missing);
     bool keepsSavedToken() const { return m_form.mode == QLatin1String("edit") && m_form.savedToken; }
     void edited();
+    /// Whether a saved token of this login still works, so that the field may be left empty.
+    bool holds(const QString &login) const;
+    void submitYumdrake(bool unchecked);
+    void sendLogins(QStringList logins, const QString &server, bool unchecked);
 
     RpcFunction m_rpc;
     std::function<QString()> m_socketPath;

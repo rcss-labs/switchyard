@@ -25,7 +25,7 @@ template<class E> struct WireNames;
         }                                                                    \
     };
 
-enum class SourceKind { Jira, Github, Slack };
+enum class SourceKind { Jira, Github, Slack, Yumdrake };
 enum class AgentKind { Claude, Codex };
 enum class SuggestConfidence { High, Medium, Low, None };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
@@ -36,10 +36,10 @@ enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
 enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused,
-                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged, AgentInCircles, AgentsSameFile, LimitNear, LimitReached, LimitContinued, LimitWaits };
+                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged, AgentInCircles, AgentsSameFile, LimitNear, LimitReached, LimitContinued, LimitWaits, AgentOpened };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
-SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
+SY_WIRE_ENUM(SourceKind, "jira", "github", "slack", "yumdrake")
 SY_WIRE_ENUM(AgentKind, "claude", "codex")
 SY_WIRE_ENUM(WorkspaceKind, "worktree", "folder", "scratch")
 SY_WIRE_ENUM(SessionState, "preparing", "waiting_on_me", "running", "review", "done", "failed")
@@ -51,7 +51,8 @@ SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailable",
              "update_available", "waiting_on_you", "connector_refused",
              "pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged",
-             "agent_in_circles", "agents_same_file", "limit_near", "limit_reached", "limit_continued", "limit_waits")
+             "agent_in_circles", "agents_same_file", "limit_near", "limit_reached", "limit_continued", "limit_waits",
+             "agent_opened")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -79,6 +80,9 @@ struct TokenUsage {
     static TokenUsage fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
+
+/// How an item is named where its id is too long to read: a Yumdrake run is `#4812`, its id being `HOST[:PORT]/USER/NUMBER`.
+QString shortId(SourceKind source, const QString &externalId);
 
 struct SourceItem {
     QString id;
@@ -261,6 +265,10 @@ struct Settings {
     std::optional<bool> remoteControl;
     /// Everything Core sent, kept so a save returns the fields this app does not model (claude_path, codex_path, ...). Core fills a missing field with its default, so dropping one would reset the owner's choice.
     QJsonObject received;
+    /// The server of both Yumdrake logins; empty when there is none.
+    QString yumdrakeUrl;
+    /// "Tell agents how to open other agents". None: this Core does not have the setting.
+    std::optional<bool> teachOpenAgents;
     static Settings fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };

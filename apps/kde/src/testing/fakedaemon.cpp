@@ -65,7 +65,7 @@ static QJsonArray demoWorkers(const Session &session, int count)
 
 FakeDaemon::FakeDaemon(FakeServer &server, QObject *parent) : QObject(parent), m_server(server)
 {
-    for (const char *name : {"jira", "github", "slack", "onepassword"}) connectors.insert(name, connectorEntry(name, "not_set"));
+    for (const char *name : {"jira", "github", "slack", "onepassword", "yumdrake", "yumdrake_agents"}) connectors.insert(name, connectorEntry(name, "not_set"));
     Host local;
     local.name = "local";
     local.status = HostStatus::Connected;
@@ -113,19 +113,23 @@ QJsonObject FakeDaemon::connectorEntry(const QString &name, const QString &state
 {
     QJsonObject e{{"name", name}, {"is_set", state != "not_set"}, {"state", state}};
     const QDateTime now = QDateTime::currentDateTimeUtc();
-    const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : "1Password";
-    const QString account = name == "jira" ? "Sam Example" : name == "github" ? "sam-example" : name == "slack" ? "sam" : "service account";
-    const QString place = name == "jira" ? "acme.atlassian.net" : name == "github" ? "github.com" : name == "slack" ? "Acme workspace" : "3 vaults";
+    const bool yumdrake = name.startsWith("yumdrake");
+    const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : yumdrake ? "Yumdrake" : "1Password";
+    const QString account = name == "jira" || name == "yumdrake" ? "Sam Example" : name == "github" ? "sam-example" : name == "slack" ? "sam"
+        : yumdrake ? "deploy-bot" : "service account";
+    const QString place = name == "jira" ? "acme.atlassian.net" : name == "github" ? "github.com" : name == "slack" ? "Acme workspace"
+        : yumdrake ? "yum.example.com" : "3 vaults";
     auto at = [](const QDateTime &when) { return when.toString(Qt::ISODate); };
     if (state == "connected" || state == "incomplete") {
         e["account"] = account;
         e["place"] = place;
         e["checked_at"] = at(now);
+        if (yumdrake) e["access"] = "read_only";
         e["worked_at"] = at(state == "connected" ? now : now.addSecs(-7200));
     }
     if (state == "refused") e["problem"] = name == "jira" ? "Jira no longer accepts this email and token." : title + " no longer accepts this token.";
     if (state == "incomplete")
-        e["missing"] = name == "slack" ? QJsonArray{"search:read", "todos:read"} : name == "github" ? QJsonArray{"repo"} : QJsonArray{"read:jira-work"};
+        e["missing"] = yumdrake ? QJsonArray{"view_logs"} : name == "slack" ? QJsonArray{"search:read", "todos:read"} : name == "github" ? QJsonArray{"repo"} : QJsonArray{"read:jira-work"};
     if (state == "unreachable") {
         e["problem"] = title + " cannot be reached.";
         e["worked_at"] = at(now.addSecs(-7200));
@@ -938,7 +942,8 @@ void FakeDaemon::install()
         const QString name = p.value("name").toString(), token = p.value("token").toString(), site = p.value("site").toString();
         if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
         const bool unchecked = p.value("unchecked").toBool();
-        const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : "1Password";
+        const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack"
+            : name.startsWith("yumdrake") ? "Yumdrake" : "1Password";
         auto refused = [](const QString &field, const QString &why) {
             FakeReply r = FakeReply::error(error_code::ConnectorRefused, why);
             r.errorData = QJsonObject{{"field", field}, {"reason", why}};
@@ -951,6 +956,8 @@ void FakeDaemon::install()
                 return refused("token", name == "jira" ? "Jira did not accept this email and token. A token made \"with scopes\" does not work here."
                     : name == "slack" && token.startsWith("xoxb") ? "This is a bot token. Copy the User OAuth Token."
                     : title + " did not accept this token.");
+            if (name == "yumdrake_agents" && token == receivedTokens.value("yumdrake"))
+                return refused("token", "Agents need a token of their own.");
             if (token.contains("offline") || site.contains("offline"))
                 return FakeReply::error(error_code::ConnectorUnreachable, title + " cannot be reached: the connection timed out.");
         }
@@ -960,6 +967,10 @@ void FakeDaemon::install()
             settings.jiraBaseUrl = "https://" + site;
             settings.jiraEmail = p.value("email").toString();
             if (entry.contains("place")) entry["place"] = site;
+        }
+        if (name.startsWith("yumdrake")) {
+            settings.yumdrakeUrl = site;
+            if (entry.contains("access") && name == "yumdrake_agents" && token.contains("write")) entry["access"] = "changes";
         }
         turn(name, true);
         setConnector(entry);

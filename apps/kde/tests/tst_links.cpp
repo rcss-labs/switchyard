@@ -18,6 +18,16 @@ private slots:
             QVERIFY2(linkToOpen(bad, "").isEmpty(), bad);
     }
 
+    void httpIsOpenedForAYumdrakeOnThisComputerOnly()
+    {
+        const QString local = "http://localhost:18280";
+        QCOMPARE(linkToOpen(local + "/runs/4812", "", local), local + "/runs/4812");
+        QVERIFY(linkToOpen("http://localhost:9/runs/1", "", local).isEmpty());
+        QVERIFY(linkToOpen("http://yum.example.com/runs/1", "", "http://yum.example.com").isEmpty());
+        QVERIFY(linkToOpen(local + "/runs/1", "", "https://localhost:18280").isEmpty());
+        QCOMPARE(sourceLinkLabel(SourceKind::Yumdrake), QString("Open in Yumdrake"));
+    }
+
     void httpIsOpenedOnlyForTheConfiguredHttpJiraHost()
     {
         const QString jira = "http://jira.internal:8080";
