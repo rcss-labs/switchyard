@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# A real Yumdrake to test Switchyard against: its demo, which runs real deployment steps in
+# Switchyard against a real Yumdrake: its demo, which runs real deployment steps in
 # Floci, a local AWS emulator. Nothing real is read or changed: every account, password and
 # token is made here and dies with the containers, and no AWS account is reached.
 #
-# Every `scenario_*` function prints PASS or FAIL lines. The server, the tokens and the run
-# numbers are left in the variables set by `make_identities` and `scenario_*`.
+# Switchyard is a Core of this tree with a home, data folder, socket and secret store of its own,
+# all in a temporary folder. Nothing of a Switchyard that is running here is read or changed.
+# Every `scenario_*` function prints PASS or FAIL lines.
 set -euo pipefail
 if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
   echo "yumdrake-real: bash 4.4 or newer is needed (macOS ships 3.2: brew install bash)" >&2
@@ -33,17 +34,20 @@ usage() {
   cat <<U
 usage: scripts/yumdrake-real.sh [-h|--help]
 
-Starts Yumdrake (commit ${commit:0:12}) with its demo on Floci, on loopback only, builds its CLI,
-makes two users, a service user and a token for each, and checks:
-  - a deploy whose container crashes really fails, and the owner's limited, read-only token
-    lists it apart from another user's by who asked for it
-  - an agent's CLI, with the service user's token, reads the log of that run
-  - the same token is refused to start a run (exit 6)
-  - a later deploy of a good version succeeds
+Starts Yumdrake (commit ${commit:0:12}) with its demo on Floci, on loopback only, builds its CLI
+and Switchyard's Core, makes two users, a service user and a token for each, connects the Core
+with both tokens, and checks:
+  - a deploy whose container crashes really fails, and the owner's run is in the Inbox while
+    another user's is not
+  - the brief of an agent on it holds Yumdrake's handoff
+  - that agent's yumdrake is signed in as the agents' user, with its token and not the owner's,
+    reads the log of the run, and is refused to start a run (exit 6)
+  - a later deploy of a good version takes the item out of the Inbox
 
 What can be told to be this run's is removed at the end; what Floci names the same for every
 run (its registry's data volume) stays and is listed. The built images and the checkout are
-kept, so a second run is much faster. Only one run at a time ($lock). Needs Docker with Compose 2.24 or newer, git, curl and jq. The
+kept, so a second run is much faster. Only one run at a time ($lock). Needs Linux (elsewhere Core would use the owner's key store), Docker with Compose 2.24 or
+newer, git, curl, jq, python3 and cargo. The
 first run downloads a few GB and takes several minutes.
 
 Environment:
@@ -70,8 +74,12 @@ locked=0
 failures=0
 networks_before=""
 images_before=""
+core_pid=""
+terminal_pid=""
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-say() { echo "yumdrake-real: $1"; }
+# A reader that went away (`| tee` and Ctrl-C) must not stop the cleanup at its first line.
+say() { echo "yumdrake-real: $1" || true; }
 pass() { say "PASS: $1"; }
 fail() { say "FAIL: $1" >&2; failures=$((failures + 1)); }
 die() { say "$1" >&2; exit "${2:-1}"; }
@@ -161,8 +169,9 @@ remove_run() {
 cleanup() {
   local status=$?
   trap - EXIT
-  # A second Ctrl-C must not leave half of it behind.
-  trap '' INT TERM HUP
+  # A second Ctrl-C, or a reader that is gone, must not leave half of it behind.
+  trap '' INT TERM HUP PIPE
+  stop_core
   if [[ $started -eq 1 ]]; then
     say "removing what was started"
     # In a process group of its own, so that a Ctrl-C at the terminal does not reach docker.
@@ -184,7 +193,8 @@ cleanup() {
 
 require_tools() {
   local tool
-  for tool in docker git curl jq; do
+  [[ "$(uname -s)" == Linux ]] || die "needs Linux: elsewhere Core would use the owner's key store" 3
+  for tool in docker git curl jq python3 cargo sha256sum; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is required" 3
   done
   docker info >/dev/null 2>&1 || die "Docker is not available" 3
@@ -392,7 +402,12 @@ final_state() {
 expect_state() { # run, wanted (one state, or several with |), what
   local state
   state="$(final_state "$1")"
-  if [[ "|$2|" == *"|$state|"* && -n $state ]]; then pass "$3: run $1 is $state"; else abort "$3: run $1 is '$state', want $2"; fi
+  if [[ "|$2|" == *"|$state|"* && -n $state ]]; then
+    pass "$3: run $1 is $state"
+    return
+  fi
+  api inbox GET "/api/v1/runs/$1" | jq -r '.summary.failures[] | "\(.step) \(.service): \(.short): \(.detail)"' >&2 || true
+  abort "$3: run $1 is '$state', want $2"
 }
 
 # The query of the Inbox.
@@ -423,32 +438,244 @@ scenario_failed_runs() {
   fi
 }
 
-# yumdrake as an agent has it: nothing of the caller's but PATH, and the two variables. The token
-# is exported in a subshell, never an argument.
-agent_cli() {
-  (
-    _home="$work/agent-home" _server="$server" _cli="$cli" _token="$(token_of agent)"
-    while IFS= read -r name; do unset "$name" 2>/dev/null || true; done < <(compgen -e | grep -vx PATH)
-    export HOME="$_home" NO_COLOR=1 YUMDRAKE_SERVER="$_server" YUMDRAKE_TOKEN="$_token"
-    exec "$_cli" "$@"
-  )
+# ---- Switchyard --------------------------------------------------------------
+
+# Built with nothing of the caller's environment but what cargo needs.
+build_core() {
+  say "building Switchyard's Core"
+  local keep=(HOME="$HOME" PATH="$PATH" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-5}") name
+  for name in CARGO_HOME RUSTUP_HOME CARGO_TARGET_DIR; do
+    [[ -z ${!name:-} ]] || keep+=("$name=${!name}")
+  done
+  (cd "$root" && env -i "${keep[@]}" cargo build -q -p switchyard-core -p yard) || abort "Core did not build"
+  local target="${CARGO_TARGET_DIR:-$root/target}"
+  core_bin="$target/debug/switchyard-core" yard_bin="$target/debug/yard"
 }
 
-scenario_agent_cli() {
-  mkdir -p "$work/agent-home"
-  if agent_cli runs log "$run_a" -o json >"$work/log.json" && jq -e '[.lines[].text | select(test("exit"; "i"))] | length > 0' "$work/log.json" >/dev/null; then
-    pass "yumdrake runs log $run_a -o json gives the agent the log"
+# A key store, and the two programs Core asks about it, that keep everything in $work.
+write_secret_store() {
+  mkdir -p "$work/secrets"
+  cat >"$work/bin/secret-tool" <<E
+#!/usr/bin/env bash
+entry="$work/secrets/\${*: -3:1}.\${*: -1}"
+case "\$1" in
+  store) cat >"\$entry" ;;
+  lookup) [[ -f \$entry ]] && cat "\$entry" ;;
+  clear) rm -f "\$entry" ;;
+  *) exit 2 ;;
+esac
+E
+  printf '#!/bin/sh\necho "b false"\n' >"$work/bin/busctl"
+  printf '#!/bin/sh\nexit 1\n' >"$work/bin/kwallet-query"
+}
+
+# A stand-in for `claude`: it does with its own environment what an agent is asked to do, and
+# writes down what happened. No value of a variable is written, only its hash.
+write_fake_agent() {
+  cat >"$work/bin/fake-agent" <<E
+#!/usr/bin/env bash
+case " \$* " in
+  *' --settings '*) ;;
+  *) echo '2.1.300 (Claude Code)'; exit 0 ;;
+esac
+out="$work/agent"
+run="\$(cat "\$out/run")"
+hash() { printf '%s' "\$1" | sha256sum | cut -d' ' -f1; }
+for name in \$(compgen -e); do hash "\${!name}"; done >"\$out/env.sha"
+hash "\${YUMDRAKE_TOKEN:-}" >"\$out/token.sha"
+printf '%s\n' "\${YUMDRAKE_SERVER:-}" >"\$out/server"
+code=0; yumdrake whoami >"\$out/whoami" 2>&1 || code=\$?
+echo "\$code" >"\$out/whoami.code"
+code=0; yumdrake runs log "\$run" -o json >"\$out/log.json" 2>"\$out/log.err" || code=\$?
+echo "\$code" >"\$out/log.code"
+code=0; yumdrake run deploy-api --env dev --set api=1.4.2 --yes >"\$out/run.out" 2>&1 || code=\$?
+echo "\$code" >"\$out/run.code"
+: >"\$out/done"
+exec cat >/dev/null
+E
+}
+
+start_core() {
+  local dir
+  for dir in bin home data run agents agent; do mkdir -p "$work/$dir"; done
+  write_secret_store
+  write_fake_agent
+  chmod 700 "$work/run" "$work/bin/"*
+  ln -s "$cli" "$work/bin/yumdrake"
+  # The login shell that Core asks for the agents' PATH reads this.
+  # shellcheck disable=SC2016 # $PATH is for the shell that reads the file.
+  printf 'export PATH="%s:$PATH"\n' "$work/bin" >"$work/home/.profile"
+  printf '[user]\n\tname = e2e\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n' >"$work/home/.gitconfig"
+  core_socket="$work/run/core.sock"
+  # Nothing of the caller's: no token, no AWS key, no session bus, no Docker.
+  core_env=(env -i HOME="$work/home" USER=e2e SHELL=/bin/bash PATH="$work/bin:/usr/bin:/bin" TERM=xterm-256color
+    XDG_RUNTIME_DIR="$work/run" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent DOCKER_HOST=unix:///nonexistent
+    SWITCHYARD_SOCKET="$core_socket" SWITCHYARD_DATA_DIR="$work/data" SWITCHYARD_AGENT_SOCKET_DIR="$work/agents"
+    SWITCHYARD_SECRET_STORE=secret-service SWITCHYARD_CLAUDE="$work/bin/fake-agent" SWITCHYARD_CODEX=/bin/false)
+  "${core_env[@]}" "$core_bin" >"$work/core.log" 2>&1 </dev/null &
+  core_pid=$!
+  local _
+  for _ in $(seq 1 100); do
+    [[ -S $core_socket ]] && return 0
+    kill -0 "$core_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  tail -n 20 "$work/core.log" >&2
+  abort "Core did not start"
+}
+
+stop_core() {
+  local pid _
+  for pid in $terminal_pid $core_pid; do
+    kill "$pid" 2>/dev/null || continue
+    for _ in $(seq 1 50); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  terminal_pid="" core_pid=""
+}
+
+# rpc METHOD, parameters on stdin (none: </dev/null): prints the result. A token is in them, so
+# they are never arguments.
+rpc() {
+  python3 -I -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(60)
+s.connect(sys.argv[1])
+params = json.loads(sys.stdin.read().strip() or "null")
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2], "params": params}) + "\n").encode())
+answer = json.loads(s.makefile("rb").readline())
+if "error" in answer:
+    sys.exit("rpc " + sys.argv[2] + ": " + answer["error"].get("message", ""))
+print(json.dumps(answer["result"]))
+' "$core_socket" "$1"
+}
+
+connect() { # the connector, the token it gets
+  local answer
+  answer="$(N="$1" S="$server" T="$(token_of "$2")" jq -n '{name:$ENV.N,site:$ENV.S,token:$ENV.T}' | rpc connectors.connect)" ||
+    abort "$1 was not connected"
+  jq -e '.state == "connected"' <<<"$answer" >/dev/null || abort "$1 is $(jq -r .state <<<"$answer")"
+}
+
+scenario_connect() {
+  connect yumdrake inbox
+  connect yumdrake_agents agent
+  pass "Core is connected with both tokens"
+}
+
+refresh() {
+  local answer
+  answer="$(rpc inbox.refresh </dev/null)" || abort "the Inbox could not be refreshed"
+  jq -e '.errors == []' <<<"$answer" >/dev/null || abort "the Inbox: $(jq -r '.errors | join("; ")' <<<"$answer")"
+}
+
+# The run numbers of the Yumdrake items in the Inbox, as a JSON list.
+listed_runs() {
+  rpc inbox.list <<<'{}' | jq -c '[.[] | select(.source == "yumdrake") | .external_id | split("/") | last | tonumber] | sort'
+}
+
+scenario_inbox() {
+  refresh
+  local listed
+  listed="$(listed_runs)"
+  if [[ $listed == "[$run_a]" ]]; then
+    pass "the Inbox has the owner's failed run $run_a and not the other user's run $run_b"
   else
-    fail "the agent's CLI did not read the log of run $run_a"
+    fail "the Inbox lists runs $listed, want only the owner's run $run_a"
   fi
-  local before after code=0
+  item="$(rpc inbox.list <<<'{}' | jq -r --arg end "/$run_a" '.[] | select(.external_id | endswith($end)) | .id')"
+  [[ -n $item ]] || abort "no Inbox item of run $run_a"
+}
+
+# An agent on the item, in a terminal as an app opens one: `yard run` on a pty.
+scenario_agent() {
+  echo "$run_a" >"$work/agent/run"
+  local before session state path _
   before="$(api inbox GET '/api/v1/runs?limit=100' | jq '.runs | length')"
-  agent_cli run deploy-api --env dev --set api=1.4.2 --yes >"$work/refused.out" 2>&1 || code=$?
-  after="$(api inbox GET '/api/v1/runs?limit=100' | jq '.runs | length')"
-  if [[ $code -eq 6 && $before == "$after" ]] && grep -qF 'This token is read-only' "$work/refused.out"; then
-    pass "yumdrake run with the read-only token exits 6 and starts nothing"
+  session="$(jq -n --arg item "$item" '{workspace:{kind:"scratch"},source_item_id:$item}' | rpc sessions.create | jq -r .id)" ||
+    abort "no agent was started on the item"
+  for _ in $(seq 1 300); do
+    state="$(jq -n --arg id "$session" '{id:$id}' | rpc sessions.get)"
+    [[ "$(jq -r .state <<<"$state")" != preparing ]] && break
+    sleep 0.2
+  done
+  path="$(jq -r .path <<<"$state")"
+  api inbox GET "/api/v1/runs/$run_a/handoff" >"$work/handoff.json"
+  if python3 -I -c '
+import json, sys
+prompt = json.load(open(sys.argv[1]))["prompt"]
+brief = open(sys.argv[2]).read()
+sys.exit(0 if prompt and prompt[:60000] in brief else 1)
+' "$work/handoff.json" "$path/.switchyard/brief.md"; then
+    pass "the agent's brief holds what /handoff gives"
   else
-    fail "yumdrake run with the read-only token: exit $code (want 6), $before runs before and $after after: $(tail -n 3 "$work/refused.out")"
+    fail "the agent's brief does not hold the handoff of run $run_a"
+  fi
+
+  "${core_env[@]}" python3 -I -c '
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], "run", sys.argv[2]])
+with open(sys.argv[3], "wb", buffering=0) as screen:
+    while True:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        screen.write(data)
+' "$yard_bin" "$session" "$work/terminal.out" </dev/null &
+  terminal_pid=$!
+  for _ in $(seq 1 600); do
+    [[ -e $work/agent/done ]] && break
+    sleep 0.2
+  done
+  if [[ ! -e $work/agent/done ]]; then
+    tail -n 20 "$work/terminal.out" "$work/core.log" >&2 || true
+    abort "the agent did not finish"
+  fi
+  check_agent "$before"
+  # The item is listed as long as an agent is on it, so that agent is finished and removed: only
+  # the later run can then take the item out of the Inbox.
+  jq -n --arg id "$session" '{id:$id,steps:{open_draft_pr:false,comment_back:false,export_to_obsidian:false,remove_worktree:false}}' |
+    rpc sessions.finish >/dev/null || abort "the agent was not finished"
+  jq -n --arg id "$session" '{ids:[$id]}' | rpc sessions.remove | jq -e --arg id "$session" '.removed == [$id]' >/dev/null ||
+    abort "the agent was not removed"
+}
+
+check_agent() { # runs before the agent
+  local out="$work/agent" mine owners
+  mine="$(printf '%s' "$(token_of agent)" | sha256sum | cut -d' ' -f1)"
+  owners="$(printf '%s' "$(token_of inbox)" | sha256sum | cut -d' ' -f1)"
+  if [[ "$(cat "$out/server")" == "$server" && "$(cat "$out/token.sha")" == "$mine" ]] && ! grep -qxF "$owners" "$out/env.sha"; then
+    pass "the agent has the server and the agents' token, and the owner's token in no variable"
+  else
+    fail "the agent's variables are not the server and the agents' token alone (server: '$(cat "$out/server")')"
+  fi
+  if [[ "$(cat "$out/whoami.code")" == 0 ]] && grep -qE '^Name: +Switchyard Agents$' "$out/whoami"; then
+    pass "the agent's yumdrake whoami names the agents' login"
+  else
+    fail "the agent's yumdrake whoami: exit $(cat "$out/whoami.code"): $(head -n 4 "$out/whoami")"
+  fi
+  if [[ "$(cat "$out/log.code")" == 0 ]] && jq -e '[.lines[].text | select(test("exit"; "i"))] | length > 0' "$out/log.json" >/dev/null; then
+    pass "the agent's yumdrake runs log $run_a -o json gives it the log"
+  else
+    fail "the agent did not read the log of run $run_a: exit $(cat "$out/log.code"): $(tail -n 3 "$out/log.err")"
+  fi
+  local code after
+  code="$(cat "$out/run.code")"
+  after="$(api inbox GET '/api/v1/runs?limit=100' | jq '.runs | length')"
+  if [[ $code == 6 && $1 == "$after" ]] && grep -qF 'This token is read-only' "$out/run.out"; then
+    pass "the agent's yumdrake run exits 6, the token being read-only, and starts nothing"
+  else
+    fail "the agent's yumdrake run: exit $code (want 6), $1 runs before and $after after: $(tail -n 3 "$out/run.out")"
   fi
 }
 
@@ -458,23 +685,43 @@ scenario_later_success() {
   expect_state "$run_later" succeeded "a later deploy of a good version"
 }
 
+scenario_settled() {
+  local listed
+  listed="$(listed_runs)"
+  [[ $listed == "[$run_a]" ]] || abort "before the refresh the Inbox lists $listed, want the run $run_a"
+  refresh
+  listed="$(listed_runs)"
+  if [[ $listed == "[]" ]]; then
+    pass "after the later success the item of run $run_a is gone"
+  else
+    fail "after the later success the Inbox still lists $listed"
+  fi
+}
+
 main() {
   require_tools
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
+  trap 'exit 1' PIPE
   take_lock
   refuse_leftovers
   # Containers read files of the checkout as other users. What is secret is in $work, which mktemp makes private.
   umask 022
   mkdir -p "$cache"
-  work="$(mktemp -d)"
+  # Core's sockets are in it, and their paths must stay short whatever TMPDIR is.
+  work="$(mktemp -d /tmp/sy-yumdrake.XXXXXX)"
   checkout
+  build_core
   start_yumdrake
   build_cli
   make_identities
   scenario_failed_runs
-  scenario_agent_cli
+  start_core
+  scenario_connect
+  scenario_inbox
+  scenario_agent
   scenario_later_success
+  scenario_settled
 }
 
 main

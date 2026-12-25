@@ -242,10 +242,11 @@ Each step is optional, with defaults in settings:
 - **Jira:** open issues assigned to me (JQL editable in settings, default `assignee = currentUser() AND statusCategory != Done`).
 - **GitHub:** PRs requesting my review; my PRs with failing checks or new review comments; issues assigned to me.
 - **Slack:** any message I react to with a trigger emoji (default `:robot_face:`) from the first poll on.
-- Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token) stored in Keychain / KWallet.
-- Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work.
+- **Yumdrake:** my own failed deploy runs, never another person's. A run leaves the Inbox when a later deploy of the same job and environment leaves nothing to do about it, or after 7 days; one an agent is on stays. The brief of an agent on a run is what Yumdrake hands to an AI, or without that only names, versions and states. Core posts nothing to Yumdrake.
+- Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token, a read-only Yumdrake token) stored in Keychain / KWallet.
+- Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work, and for Yumdrake its CLI, `yumdrake` ([yumdrake.md](yumdrake.md)).
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.
-- **Connecting a source** (the contract is in [api.md](api.md), "Connectors"): Settings has one card per service (Jira, GitHub and Slack under Sources, 1Password under Credentials) that says whether the login really works, as words and a shape, not by colour alone. One form asks for what the service needs and has Core check it before anything is stored; a refusal stays in the form beside its field. The token is never shown again. In the Mac and GNOME apps:
+- **Connecting a source** (the contract is in [api.md](api.md), "Connectors"): Settings has one card per service (Jira, GitHub, Slack and Yumdrake under Sources, 1Password under Credentials) that says whether the login really works, as words and a shape, not by colour alone. One form asks for what the service needs and has Core check it before anything is stored; a refusal stays in the form beside its field. The token is never shown again. In the Mac and GNOME apps:
   - Every field is a bordered box with its label above; a refusal puts the keyboard on the refused field with its text selected. The value editor under Credentials looks the same, and its Show keeps the lines of a key.
   - Disconnect is offered in every state but "not connected".
   - The form cleans a pasted token, takes the site out of a pasted address, and sends the check on a connection of its own, so Cancel closes it and nothing is saved.
@@ -268,6 +269,7 @@ Limits for the AI belong in the global configuration of Claude Code and Codex an
 - **Every session gets every stored credential**, on this computer and on hosts. They add to what the owner's terminal already has and replace none of it. One that cannot be read does not stop a session: a notice names it.
 - **Credential helpers (preferred).** AWS: a profile with `credential_process = yard creds aws` in an `AWS_CONFIG_FILE` that also holds the owner's own configuration. Git: `yard creds git` as an additional credential helper. Each call goes to the daemon, so the value is always fresh.
 - **Environment variables.** For simple API keys: the variable named in the binding.
+- **Yumdrake.** `YUMDRAKE_SERVER` and `YUMDRAKE_TOKEN`, from the agents' token only, never the one the Inbox uses. Both or neither: neither when a credential or my own shell sets one of them, when Yumdrake has refused the token, when a remote host would get an address of this computer, or when its Runner is too old.
 
 ### 9.2 AWS
 
@@ -279,7 +281,7 @@ Limits for the AI belong in the global configuration of Claude Code and Codex an
 ### 9.3 Other stores
 
 - **1Password** — a service account.
-- **macOS Keychain / KWallet** — for my own connector tokens (Jira, GitHub, Slack) and for bindings I add by hand. Accessed by the daemon; agents get those that have a binding. On macOS any program of the owner can read them.
+- **macOS Keychain / KWallet** — for my own connector tokens (Jira, GitHub, Slack, Yumdrake) and for bindings I add by hand. Accessed by the daemon; agents get those that have a binding, and the Yumdrake agents' token. On macOS any program of the owner can read them.
 
 ### 9.4 Remote hosts
 
@@ -428,7 +430,7 @@ Agents run with the owner's rights; Switchyard is no boundary against them. What
 - AWS role + credential_process, git helper, 1Password, Keychain.
 
 **M5 — Intake**
-- Jira, GitHub, Slack inbox; Send to agent; brief generation; finish actions.
+- Jira, GitHub, Slack and Yumdrake inbox; Send to agent; brief generation; finish actions.
 
 **M6 — KDE app**
 - Parity with Mac.

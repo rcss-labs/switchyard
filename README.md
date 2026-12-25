@@ -7,7 +7,7 @@
 
 A native desktop control room for AI coding agents (Claude Code and Codex) on macOS and Linux (KDE and GNOME).
 
-A railway switchyard is where many trains are coordinated, routed, separated and dispatched safely. Switchyard does that for agents: it takes work from Jira, GitHub and Slack (or starts a blank agent), gives each agent its own workspace and terminal, hands it the credentials you stored, and shows in one window which agents are running and which are waiting on you.
+A railway switchyard is where many trains are coordinated, routed, separated and dispatched safely. Switchyard does that for agents: it takes work from Jira, GitHub, Slack and your failed Yumdrake deploys (or starts a blank agent), gives each agent its own workspace and terminal, hands it the credentials you stored, and shows in one window which agents are running and which are waiting on you.
 
 ## Components
 
@@ -28,6 +28,8 @@ Early version, in testing: see the [releases](https://github.com/rcss-labs/switc
 
 Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, and resuming the conversation after Core and the agent were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked). The macOS package is not signed or notarized with an Apple Developer ID.
 
+The Yumdrake connection is tested on Linux against a real Yumdrake running its demo on Floci, a local stand-in for AWS (`scripts/yumdrake-real.sh`), not against a real deployment.
+
 ## Packages
 
 | System | Package | Built with |
@@ -47,6 +49,7 @@ An installed copy tells you when a new version is released here, and **Update No
 - [The suggested repository](docs/workspaces.md)
 - [How agents run in the app's terminals](docs/direct-terminal.md)
 - [Slack setup](docs/slack.md)
+- [Yumdrake setup](docs/yumdrake.md)
 - [Releasing](docs/releasing.md)
 - [Design document](docs/design.md) and [build plan](docs/plan.md)
 - [Branding](branding/README.md)
