@@ -292,8 +292,13 @@ async fn heard(rig: &mut Rig, watcher: &mut Client) -> (usize, Vec<String>) {
         }
         if params["data"]["kind"] == "connector_refused" {
             assert_eq!(params["data"]["connector"], "aws");
-            assert_eq!(params["data"]["title"], "AWS is not connected any more");
-            notices.push(params["data"]["body"].as_str().unwrap().to_string());
+            let body = params["data"]["body"].as_str().unwrap().to_string();
+            let title = match body == EXPIRED {
+                true => "AWS is not connected any more",
+                false => "An AWS login has expired",
+            };
+            assert_eq!(params["data"]["title"], title, "{body}");
+            notices.push(body);
         }
     }
 }
@@ -461,7 +466,10 @@ async fn one_expired_login_of_two_leaves_the_state_connected() {
     assert_eq!(sandbox["problem"], EXPIRED);
     assert_eq!(sandbox["command"], "aws sso login --profile sandbox");
     assert!(rig.profile("production").await.get("problem").is_none());
-    assert_eq!(heard(&mut rig, &mut watcher).await.1, [EXPIRED]);
+    assert_eq!(
+        heard(&mut rig, &mut watcher).await.1,
+        ["The SSO login of the profile sandbox is expired."]
+    );
 
     rig.says("production", Says::Expired);
     rig.says("staging", Says::Expired);
@@ -899,4 +907,77 @@ async fn a_kept_file_that_cannot_be_read_changes_nothing() {
     assert_eq!(std::fs::read(&kept).unwrap(), was);
     assert_eq!(rig.sources().await, json!(["aws"]));
     assert_eq!(rig.entry().await["state"], "connected");
+}
+
+fn many(count: usize) -> String {
+    (1..=count)
+        .map(|n| {
+            let name = format!("p{n}");
+            profile(&name, &format!("{n:012}"), "work", "eu-west-1")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn four_silent_answers_end_the_questions() {
+    let mut rig = rig(&many(20)).await;
+    for n in 1..=20 {
+        rig.says(&format!("p{n}"), Says::Silent);
+    }
+    rig.err("connectors.connect", json!({"name": "aws"})).await;
+    assert_eq!(rig.asked(), ["p1", "p2", "p3", "p4"]);
+    for n in 1..=20 {
+        rig.says(&format!("p{n}"), Says::Works);
+    }
+    rig.connect().await;
+    rig.asked();
+    for n in 1..=20 {
+        rig.says(&format!("p{n}"), Says::Silent);
+    }
+    rig.check().await;
+    assert_eq!(rig.asked(), ["p1", "p2", "p3", "p4"]);
+}
+
+#[tokio::test]
+async fn three_hundred_profiles_are_connected_and_checked_quickly() {
+    let mut rig = rig(&many(300)).await;
+    let started = std::time::Instant::now();
+    rig.connect().await;
+    let connecting = started.elapsed();
+    let started = std::time::Instant::now();
+    rig.check().await;
+    let checking = started.elapsed();
+    assert_eq!(rig.asked().len(), 600);
+    let limit = std::time::Duration::from_secs(2);
+    assert!(
+        connecting < limit && checking < limit,
+        "connecting took {connecting:?}, checking {checking:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_kept_file_that_makes_no_sense_is_left_until_connecting_again() {
+    let mut rig = rig(&three()).await;
+    rig.connect().await;
+    let kept = rig.cfg.data_dir.join("aws.json");
+    let file = kept.clone();
+    restart(&mut rig, |_| std::fs::write(&file, "{ broken").unwrap()).await;
+    let entry = rig.entry().await;
+    assert_eq!(entry["state"], "unreachable", "{entry}");
+    assert_eq!(
+        entry["problem"],
+        "Switchyard cannot read what it kept of AWS. Disconnect AWS and connect it again."
+    );
+    assert_eq!(rig.sources().await, json!([]));
+    rig.asked();
+    rig.check().await;
+    rig.card().await;
+    rig.save(|s| s["aws"]["regions"] = json!(["us-east-1"]))
+        .await;
+    assert_eq!(rig.asked(), [""; 0]);
+    assert_eq!(std::fs::read(&kept).unwrap(), b"{ broken");
+
+    assert_eq!(rig.connect().await["state"], "connected");
+    let now: Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+    assert_eq!(now["connected"], true);
 }

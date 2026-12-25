@@ -463,6 +463,8 @@ async fn the_name_the_item_gave_an_agent_is_not_taken_for_the_owners() {
     // Apps send the item's title as the name unless the owner types another.
     for (name, kept) in [
         ("orders-5xx-rate", Value::Null),
+        ("orders-5x", Value::Null),
+        ("orders-5x…", Value::Null),
         ("Retry the call", json!("Retry the call")),
     ] {
         let extra = json!({"name": name, "source_item_id": item.id});
