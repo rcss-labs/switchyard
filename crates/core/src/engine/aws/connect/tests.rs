@@ -170,3 +170,27 @@ async fn the_identity_problem_comes_first_and_none_lifts_it() {
     assert_eq!(rig.problem(), None);
     assert_ne!(rig.state(), ConnectorState::Refused);
 }
+
+#[tokio::test]
+async fn a_rounds_problem_ends_a_passing_identity_problem() {
+    let passing = format!("{COULD_NOT_ASK}something odd");
+    let rig = rig(json!({"connected": true, "identity": {"one": passing}}));
+    assert_eq!(rig.state(), ConnectorState::Refused);
+    rig.engine
+        .aws_profile_problem("one", Some("No alarms for you.".into()));
+    assert_eq!(rig.problem().as_deref(), Some("No alarms for you."));
+    assert_ne!(rig.state(), ConnectorState::Refused);
+}
+
+/// A full disk must not leave the file empty: it is replaced, never written over. A file that
+/// may not be written to shows which of the two happens.
+#[test]
+fn the_kept_file_is_put_back_by_replacing_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let state = AwsState::load(dir.path());
+    std::fs::write(&state.file, "new").unwrap();
+    std::fs::set_permissions(&state.file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    state.restore(Some(b"old".to_vec()));
+    assert_eq!(std::fs::read(&state.file).unwrap(), b"old");
+}
