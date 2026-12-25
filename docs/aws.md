@@ -155,7 +155,7 @@ The four permissions above are enough for the Inbox but not for finding a cause.
 | "No SSO profile found. Run `aws configure sso`." | Make a profile as above. A profile with a role or keys does not count. |
 | "No SSO profile is on." | Switch a profile on. |
 | "Switchyard needs the AWS CLI, version 2." | Install version 2, where Core finds it on its `PATH`. |
-| "Your AWS login has expired. Run `aws sso login --profile production`" | Press **Copy command** and run it in a terminal. Items stay in the Inbox meanwhile. |
+| "Your AWS login has expired. Run `aws sso login --profile production`" | Press **Copy command** and run it in a terminal. Then press **Check now** on the AWS card. Items stay in the Inbox meanwhile. |
 | "The SSO login is expired." | The same, with the command shown. |
 | "The permission NAME is missing." | Add that permission to the profile's permission set. `sso:GetRoleCredentials` means AWS no longer gives you this account with this profile. |
 | "AWS could not be asked: …" | The rest of the sentence is what the `aws` command said. Try the same profile in a terminal. |
