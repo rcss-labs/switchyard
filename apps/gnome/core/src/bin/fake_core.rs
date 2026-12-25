@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions] [--taught] [--no-taught]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions] [--plan-busy] [--taught] [--no-taught]
 
 use app_core::testing::{
     enable_copies, enable_projects, enable_questions, enable_tickets, sample_data,
@@ -208,6 +208,9 @@ fn main() {
     // The plan screen, from the fixtures of the contract.
     if flags.iter().any(|f| f == "--plan") {
         app_core::testing::sample_plan(&mut data, false);
+    }
+    if flags.iter().any(|f| f == "--plan-busy") {
+        app_core::testing::busy_plan(&mut data);
     }
     if flags.iter().any(|f| f == "--plan-versions") {
         app_core::testing::sample_plan(&mut data, true);

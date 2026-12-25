@@ -91,6 +91,8 @@ pub struct ViewState {
     /// The Core version this app already restarted itself for after an update, so it never does so
     /// twice for the same version.
     pub relaunched_for: Option<String>,
+    /// Whose plan the owner picked on the Plan screen: "all", "none" or an agent's id.
+    pub plan_agent: Option<String>,
 }
 
 pub fn default_path() -> PathBuf {

@@ -2,6 +2,9 @@
 //! counts steps: no percentage, no time left, no date of an end. Texts come from agents and are
 //! plain text.
 
+mod by_agent;
+pub use by_agent::*;
+
 use crate::state::AppState;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde::Deserialize;

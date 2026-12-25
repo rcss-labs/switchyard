@@ -211,6 +211,13 @@ impl MainWindow {
         stack.add_named(&branches.root, Some("branches"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
+        let (title, shown) = (window_title.clone(), stack.downgrade());
+        plan.on_subtitle(move |subtitle| {
+            let shown = shown.upgrade().and_then(|s| s.visible_child_name());
+            if shown.as_deref() == Some("plan") {
+                title.set_subtitle(subtitle);
+            }
+        });
         let title_stack = gtk::Stack::new();
         title_stack.set_hhomogeneous(false);
         title_stack.add_named(&window_title, Some("plain"));
@@ -1210,7 +1217,7 @@ impl MainWindow {
             }
             Selection::Plan => {
                 self.plan.refresh(&state);
-                self.show_page("plan", "Plan", "");
+                self.show_page("plan", "Plan", self.plan.subtitle());
             }
             Selection::Questions => {
                 self.questions.refresh(&state);
