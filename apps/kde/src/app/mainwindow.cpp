@@ -51,6 +51,10 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_bridge = new TerminalBridge(controller, m_host, this);
     TerminalSlot::setBridge(m_bridge);
 
+    // A question asked in a window hidden in the tray is never seen. Connected before the screens are loaded,
+    // so the window is up when the dialog opens.
+    connect(controller, &AppController::leaveAsked, this, &MainWindow::showMainWindow);
+    connect(controller, &AppController::quitAsked, this, &MainWindow::showMainWindow);
     m_quick->rootContext()->setContextProperty(QStringLiteral("app"), controller);
     m_quick->rootContext()->setContextProperty(QStringLiteral("terminals"), m_bridge);
     m_quick->setSource(QUrl(QStringLiteral("qrc:/qt/qml/Switchyard/Main.qml")));
@@ -236,6 +240,7 @@ void MainWindow::showAgent(const QString &id, const QString &tab)
 
 void MainWindow::showMainWindow()
 {
+    setWindowState(windowState() & ~Qt::WindowMinimized);
     show();
     raise();
     activateWindow();
@@ -243,6 +248,7 @@ void MainWindow::showMainWindow()
 
 void MainWindow::relaunch(const QString &version)
 {
+    if (m_controller->asking()) showMainWindow(); // the open question, again
     // Unsaved edits in a global file are asked about first; staying puts the "updated" banner back instead.
     m_controller->requestLeave([this, version] { relaunchNow(version); }, [this] { m_controller->relaunchFailed(); });
 }
@@ -251,6 +257,7 @@ void MainWindow::requestQuit()
 {
     // First the unsaved edits, then the agents: with the direct terminal quitting stops them, so the owner is asked
     // when any is working, and every run is stopped before the app goes.
+    if (m_controller->asking()) showMainWindow(); // asked already, perhaps in a window hidden since: bring it up
     m_controller->requestLeave([this] { m_controller->askQuit([this] { quitNow(); }); });
 }
 

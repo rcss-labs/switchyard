@@ -2104,6 +2104,69 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
     }
 
+    // Quit is chosen in the tray, so the window is usually hidden then: a question in a hidden window is never seen.
+    void quittingFromTheTrayWithTheWindowHiddenShowsTheWindowToAsk()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setTrayAvailable([] { return true; });
+        const auto trayQuit = [&] { s.window->tray()->contextMenu()->actions().last()->trigger(); };
+        s.window->close();
+        QVERIFY(!s.window->isVisible());
+        trayQuit();
+        QVERIFY2(s.window->isVisible(), "the question is asked in a hidden window");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+        // Hidden again with the question still open: Quit brings it back.
+        s.window->close();
+        QVERIFY(!s.window->isVisible());
+        trayQuit();
+        QVERIFY2(s.window->isVisible(), "a second Quit is dropped without a trace");
+        s.window->showMinimized();
+        trayQuit();
+        QVERIFY(!s.window->isMinimized());
+        QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+    }
+
+    void unsavedEditsShowAHiddenWindowAndNothingToAskLeavesItHidden()
+    {
+        Harness s(true, true, true); // no agents to stop: only the unsaved edits are asked about
+        QVERIFY(s.waitConnected());
+        int quits = 0, launches = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setLauncher([&](const QString &, const QStringList &) { ++launches; return true; });
+        s.window->setTrayAvailable([] { return true; });
+        s.controller.setExecutablePath("/bin/sh");
+        s.window->close();
+        s.window->requestQuit();
+        QCOMPARE(quits, 1);
+        QVERIFY2(!s.window->isVisible(), "nothing was asked, so nothing is shown");
+        s.window->relaunch("9.9.9");
+        QCOMPARE(launches, 1);
+        QVERIFY(!s.window->isVisible());
+
+        s.window->showMainWindow();
+        editFirstGlobalFile(s);
+        for (const bool restart : {false, true}) {
+            s.window->close();
+            QVERIFY(!s.window->isVisible());
+            if (restart) s.window->relaunch("9.9.9");
+            else s.window->requestQuit();
+            QVERIFY2(s.window->isVisible(), restart ? "restart" : "quit");
+            QTRY_VERIFY(s.itemNamed("unsavedCancel") && s.itemNamed("unsavedCancel")->isVisible());
+            s.window->close();
+            if (restart) s.window->relaunch("9.9.9");
+            else s.window->requestQuit();
+            QVERIFY2(s.window->isVisible(), restart ? "restart again" : "quit again");
+            QMetaObject::invokeMethod(s.itemNamed("unsavedCancel"), "clicked");
+            s.settle(400);
+        }
+        QCOMPARE(quits, 2);
+        QCOMPARE(launches, 1);
+    }
+
     void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()
     {
         Harness s(true, true, true); // a Core without agents to stop: only the unsaved edits are asked about
