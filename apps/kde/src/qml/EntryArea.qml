@@ -9,6 +9,8 @@ T.ScrollView {
     property alias readOnly: area.readOnly
     property alias area: area
     property bool mono: false
+    /// A key on its way into the text: a form that sends on Return accepts it here.
+    signal keyPressed(var event)
     implicitHeight: Look.size(96)
     implicitWidth: 260
     padding: 2
@@ -32,6 +34,7 @@ T.ScrollView {
         selectedTextColor: Brand.carbon
         // Tab leaves the field: a form is filled in from the keyboard.
         KeyNavigation.priority: KeyNavigation.BeforeItem
+        Keys.onPressed: (event) => view.keyPressed(event)
         KeyNavigation.tab: nextItemInFocusChain(true)
         KeyNavigation.backtab: nextItemInFocusChain(false)
         Text {
