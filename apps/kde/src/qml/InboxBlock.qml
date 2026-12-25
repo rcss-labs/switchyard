@@ -13,10 +13,10 @@ Item {
     readonly property int quote: isText ? row.quote : 0
     readonly property bool rtl: isText && row.rtl === true
     readonly property int step: Kirigami.Units.smallSpacing
-    readonly property color quiet: Qt.alpha(Kirigami.Theme.textColor, 0.68)
-    readonly property color faint: Qt.alpha(Kirigami.Theme.textColor, 0.14)
-    readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
-    readonly property color toneInk: Brand.tone(dark, row.tone || "neutral", Qt.alpha(Kirigami.Theme.textColor, 0.55))
+    readonly property color quiet: Look.quiet
+    readonly property color faint: Look.line
+    readonly property bool dark: Look.dark
+    readonly property color toneInk: Look.toneInk(row.tone || "neutral")
 
     readonly property int topGap: kind === "section" ? (row.first ? step * 2 : step * 6)
         : kind === "comment" ? (row.first ? step : step * 3)
@@ -79,9 +79,9 @@ Item {
         selectByMouse: true
         textFormat: TextEdit.RichText
         wrapMode: TextEdit.Wrap
-        color: Kirigami.Theme.textColor
-        selectionColor: Kirigami.Theme.highlightColor
-        selectedTextColor: Kirigami.Theme.highlightedTextColor
+        color: Look.ink
+        selectionColor: Brand.signalOrange
+        selectedTextColor: Brand.carbon
         font.family: Kirigami.Theme.defaultFont.family
         font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.05
         text: "<html><head><style>a { color: " + Kirigami.Theme.linkColor + "; text-decoration: none; } .c { font-family: monospace; background-color: "
@@ -121,10 +121,10 @@ Item {
                 width: Kirigami.Units.gridUnit * 0.85
                 height: width
                 radius: 3
-                color: parent.marker === "done" ? Kirigami.Theme.highlightColor : "transparent"
+                color: parent.marker === "done" ? Brand.signalOrange : "transparent"
                 border.width: parent.marker === "done" ? 0 : 1.5
                 border.color: block.quiet
-                QQC2.Label { anchors.centerIn: parent; visible: parent.parent.marker === "done"; text: "\u2713"; color: Kirigami.Theme.highlightedTextColor; font.pixelSize: parent.height * 0.85; font.bold: true; Accessible.ignored: true }
+                QQC2.Label { anchors.centerIn: parent; visible: parent.parent.marker === "done"; text: "\u2713"; color: Brand.carbon; font.pixelSize: parent.height * 0.85; font.bold: true; Accessible.ignored: true }
                 Accessible.role: Accessible.CheckBox
                 Accessible.name: parent.marker === "done" ? "Done" : "To do"
             }
@@ -150,8 +150,8 @@ Item {
         Rectangle {
             objectName: "inboxCode"
             implicitHeight: code.implicitHeight + block.step * 4 + (flick.contentWidth > flick.width ? bar.height : 0)
-            radius: Kirigami.Units.cornerRadius
-            color: Qt.alpha(Kirigami.Theme.textColor, 0.055)
+            radius: Look.radius
+            color: Look.hover
             border.width: 1
             border.color: block.faint
             Flickable {
@@ -173,9 +173,9 @@ Item {
                     selectByMouse: true
                     textFormat: TextEdit.PlainText
                     text: block.row.text
-                    color: Kirigami.Theme.textColor
-                    selectionColor: Kirigami.Theme.highlightColor
-                    selectedTextColor: Kirigami.Theme.highlightedTextColor
+                    color: Look.ink
+                    selectionColor: Brand.signalOrange
+                    selectedTextColor: Brand.carbon
                     font.family: "monospace"
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.98
                     Accessible.name: "Code"
@@ -320,7 +320,7 @@ Item {
                 width: Kirigami.Units.gridUnit * 1.5
                 height: width
                 radius: width / 2
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.1)
+                color: Look.hover
                 QQC2.Label {
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
@@ -376,7 +376,7 @@ Item {
             signal clicked()
             onClicked: if (block.row.url !== "") app.openLink(block.row.url)
             implicitHeight: Math.max(titleLabel.implicitHeight, chipItem.implicitHeight) + block.step * 4
-            color: hover.hovered && block.row.url !== "" ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14) : Kirigami.Theme.alternateBackgroundColor
+            color: hover.hovered && block.row.url !== "" ? Look.hover : Look.card
             activeFocusOnTab: block.row.url !== ""
             Keys.onReturnPressed: clicked()
             Keys.onSpacePressed: clicked()
@@ -387,7 +387,7 @@ Item {
             Rectangle { x: parent.width - 1; width: 1; height: parent.height; color: block.faint }
             Rectangle { width: parent.width; height: 1; color: block.faint }
             Rectangle { visible: block.row.last; y: parent.height - 1; width: parent.width; height: 1; color: block.faint }
-            Rectangle { anchors.fill: parent; anchors.margins: 1; visible: link.activeFocus; color: "transparent"; border.color: Kirigami.Theme.highlightColor }
+            Rectangle { anchors.fill: parent; anchors.margins: 1; visible: link.activeFocus; color: "transparent"; border.color: Brand.signalOrange }
             QQC2.Label {
                 id: keyLabel
                 visible: text !== ""
@@ -411,7 +411,7 @@ Item {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: block.row.title
-                color: block.row.url !== "" ? Kirigami.Theme.linkColor : Kirigami.Theme.textColor
+                color: block.row.url !== "" ? Kirigami.Theme.linkColor : Look.ink
             }
             // A ticket's file can be unpacked for an agent.
             QQC2.ToolButton {

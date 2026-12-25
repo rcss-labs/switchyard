@@ -1,55 +1,97 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// Shown over the focus pane whenever Switchyard Core cannot be reached.
 Rectangle {
     id: pane
     objectName: "disconnectedPane"
-    color: Kirigami.Theme.backgroundColor
+    color: Look.page
     readonly property bool connecting: app.connectionState === "connecting" && app.connectionError === ""
+    readonly property bool down: !connecting && !app.restarting
 
-    ColumnLayout {
-        anchors.centerIn: parent
-        width: Math.min(parent.width - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 30)
-        spacing: Kirigami.Units.largeSpacing
+    /// What went wrong, as it was said: it can be selected and copied.
+    component Output: Rectangle {
+        property alias text: words.text
+        Layout.fillWidth: true
+        implicitHeight: words.implicitHeight + Look.m * 2
+        radius: Look.radius
+        color: Look.side
+        border.color: Look.line
+        TextEdit {
+            id: words
+            x: Look.m; y: Look.m
+            width: parent.width - Look.m * 2
+            readOnly: true
+            selectByMouse: true
+            activeFocusOnTab: true
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+            color: Look.ink
+            selectionColor: Brand.signalOrange
+            selectedTextColor: Brand.carbon
+            font.family: "monospace"
+            font.pixelSize: Look.size(13)
+        }
+    }
 
-        Kirigami.PlaceholderMessage {
-            Layout.fillWidth: true
-            icon.name: app.restarting ? "system-software-update" : pane.connecting ? "network-connect" : "network-disconnect"
-            text: app.plainText(app.restarting ? "Switchyard is restarting\u2026" : pane.connecting ? "Connecting to Switchyard Core" : "Switchyard Core is not running")
-            explanation: app.plainText(app.restarting
-                ? "The update is being installed. Your agents keep running, and this page goes away when Switchyard is back."
-                : pane.connecting
-                ? "Waiting for " + app.socketPath
-                : "The app shows live agents from Switchyard Core, the background service. It could not connect to " + app.socketPath + "."
-                  + (app.connectionError !== "" ? "\n\n" + app.connectionError : ""))
-        }
-        PrimaryButton {
-            objectName: "startCoreButton"
-            Layout.alignment: Qt.AlignHCenter
-            visible: !pane.connecting && !app.restarting
-            enabled: !app.coreStarting
-            text: app.coreStarting ? "Starting..." : "Start Switchyard Core"
-            icon.name: "media-playback-start"
-            onClicked: app.startCore()
-            Accessible.description: "Runs systemctl --user start switchyard-core.service"
-        }
-        Kirigami.InlineMessage {
-            objectName: "coreStartError"
-            Layout.fillWidth: true
-            visible: app.coreStartError !== ""
-            type: Kirigami.MessageType.Error
-            text: app.plainText("Could not start Switchyard Core: " + app.coreStartError)
-        }
-        QQC2.Label {
-            Layout.fillWidth: true
-            visible: !pane.connecting && !app.restarting
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            opacity: 0.7
-            text: "The app keeps retrying and reconnects on its own once Core is up. Agents keep running meanwhile."
+    Flickable {
+        anchors.fill: parent
+        contentHeight: Math.max(height, column.implicitHeight + Look.xl * 2)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+
+        ColumnLayout {
+            id: column
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: Math.max(Look.xl, (parent.height - implicitHeight) / 2)
+            width: Math.min(parent.width - Look.xl * 2, Look.size(520))
+            spacing: Look.l
+
+            EmptyNote {
+                Layout.fillWidth: true
+                iconName: app.restarting ? "system-software-update" : pane.connecting ? "network-connect" : "network-disconnect"
+                title: app.restarting ? "Switchyard is restarting\u2026" : pane.connecting ? "Connecting to Switchyard Core" : "Switchyard Core is not running"
+                text: app.restarting
+                    ? "The update is being installed. Your agents keep running, and this page goes away when Switchyard is back."
+                    : pane.connecting
+                    ? "Waiting for " + app.socketPath
+                    : "The app shows live agents from Switchyard Core, the background service. It could not connect to " + app.socketPath + "."
+            }
+            Output {
+                objectName: "coreConnectionError"
+                visible: pane.down && app.connectionError !== ""
+                text: app.connectionError
+            }
+            ActionButton {
+                objectName: "startCoreButton"
+                kind: "primary"
+                Layout.alignment: Qt.AlignHCenter
+                visible: pane.down
+                enabled: !app.coreStarting
+                text: app.coreStarting ? "Starting..." : "Start Switchyard Core"
+                icon.name: "media-playback-start"
+                onClicked: app.startCore()
+                Accessible.description: "Runs systemctl --user start switchyard-core.service"
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: app.coreStartError !== ""
+                spacing: Look.s
+                Words { text: "Could not start Switchyard Core"; color: Look.toneInk("bad"); font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                Output {
+                    objectName: "coreStartError"
+                    text: app.coreStartError
+                }
+            }
+            Words {
+                Layout.fillWidth: true
+                visible: pane.down
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                quiet: true
+                small: true
+                text: "The app keeps retrying and reconnects on its own once Core is up. Agents keep running meanwhile."
+            }
         }
     }
 }
