@@ -711,6 +711,25 @@ async fn a_removed_agent_that_did_next_to_nothing_is_short_and_moves_no_axis() {
     assert!(from > after(280), "{got}");
 }
 
+// Only its last seconds are in the span: how long it was there is not known from them.
+#[tokio::test]
+async fn an_agent_that_the_span_cuts_is_not_short() {
+    let mut rig = rig().await;
+    let second = Duration::seconds(1);
+    record(&rig, "cut", "running", after(-120));
+    record(&rig, "cut", "done", after(0) + second * 20);
+    record(&rig, "gone", "running", after(1));
+    record(&rig, "gone", "done", after(1) + second * 20);
+    for id in ["cut", "gone"] {
+        rig.store().delete_session(id).unwrap();
+    }
+    for fit in [true, false] {
+        let got = timeline(&mut rig, json!({ "fit": fit })).await;
+        assert!(lane(&got, "cut").get("short").is_none(), "{got}");
+        assert_eq!(lane(&got, "gone")["short"], true, "{got}");
+    }
+}
+
 #[tokio::test]
 async fn a_span_over_31_days_is_refused() {
     let mut rig = rig().await;

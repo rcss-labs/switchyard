@@ -396,7 +396,7 @@ void TimelineController::rebuild()
         const QJsonArray given = lane.value("pieces").toArray();
         if (!drawn.pieces.isValid() || drawn.given != given) {
             QList<LanePiece> pieces;
-            drawn.first = drawn.all = 0;
+            drawn.first = drawn.last = drawn.all = 0;
             for (int i = 0; i < given.size(); ++i) {
                 const QJsonObject p = given.at(i).toObject();
                 const double a = secondsOf(p.value("from")), b = secondsOf(p.value("to"));
@@ -405,6 +405,7 @@ void TimelineController::rebuild()
                 if (kind == "ended" || !a || !(a < b) || a >= end) continue;
                 if (kind == "mixed") kind = QStringLiteral("worked"); // of an older Core, and too short to matter
                 if (!drawn.first) drawn.first = a;
+                drawn.last = std::max(drawn.last, b);
                 drawn.all += b - a;
                 pieces << LanePiece{a, b, kind, i, p.value("waits").toInt(1), p.value("waited_seconds").toDouble()};
             }
@@ -413,7 +414,9 @@ void TimelineController::rebuild()
         }
         if (!drawn.first) continue;
         const bool removed = lane.value("removed").toBool();
-        const bool tiny = lane.value("short").toBool() || (removed && drawn.all < shortSeconds);
+        // An older Core does not say it. One that was there when the span began is cut, not short.
+        const bool tiny = lane.value("short").toBool() || (!m_answer.value("fit").toBool() && removed && drawn.first > start && drawn.all < shortSeconds);
+        const bool before = drawn.last <= start; // the axis: it has no bar, so its row says when it was
         earliest = std::min(earliest, drawn.first);
         if (tiny) ++m_short;
         else m_begins = std::min(m_begins, drawn.first);
@@ -427,8 +430,7 @@ void TimelineController::rebuild()
         if (!host.isEmpty()) place << "on " + host;
         if (removed) place << QStringLiteral("removed");
         const qint64 waited = lane.value("waited_seconds").toInteger(), worked = lane.value("worked_seconds").toInteger(), idle = lane.value("your_turn_seconds").toInteger();
-        // The axis may begin after a short one, so its row says when it was.
-        const QString line = waited > 0 ? "waited for you " + lasted(waited) : tiny ? when(drawn.first, true) : QStringLiteral("did not wait");
+        const QString line = waited > 0 ? "waited for you " + lasted(waited) : tiny || before ? when(drawn.first, true) : QStringLiteral("did not wait");
         lanes << Lane{tiny ? 2 : removed ? 1 : 0, drawn.all,
                       {id, {{"session", id}, {"name", name}, {"place", place.join(QStringLiteral(" \u00b7 "))}, {"removed", removed},
                             {"line", line}, {"waited", waited > 0}, {"pieces", drawn.pieces},
@@ -597,13 +599,15 @@ QString TimelineController::note() const
     if (states && m_shownFrom.isValid() && double(m_shownFrom.toSecsSinceEpoch()) < states) out << "Nothing recorded before " + when(states, true) + '.';
     const int more = m_answer.value("more_lanes").toInt();
     if (more > 0) out << (more == 1 ? QStringLiteral("1 less busy agent is not shown.") : QStringLiteral("%1 less busy agents are not shown.").arg(more));
+    for (const auto &value : m_answer.value("notes").toArray())
+        if (const QString text = line(value); !text.isEmpty()) out << text;
     return out.join(' ');
 }
 
 QList<LanePiece> TimelineController::drawnOf(const QString &session) const
 {
     auto pieces = m_drawn.value(session).pieces.value<QList<LanePiece>>();
-    // The axis may begin after an agent of under a minute.
+    // The axis may begin after an agent of under a minute, or after one that only stayed finished.
     pieces.removeIf([this](const LanePiece &p) { return p.to <= m_time.from; });
     return sy::barOf(pieces, m_time, m_width);
 }

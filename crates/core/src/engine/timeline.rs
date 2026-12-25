@@ -1035,6 +1035,8 @@ fn build(input: Input) -> Timeline {
             .unwrap_or(until);
         let present = pieces.iter().filter(|p| p.kind != PieceKind::Ended);
         let present = present.fold(Duration::zero(), |sum, p| sum + (p.to - p.from));
+        // Of one that was there when the span began only the rest is known here.
+        let cut = pieces.first().is_some_and(|p| p.from <= get.from);
         let lane = Lane {
             session_id: recorded.id.clone(),
             name: session
@@ -1048,7 +1050,7 @@ fn build(input: Input) -> Timeline {
                 .map(|s| s.host.clone())
                 .filter(|host| host != LOCAL_HOST),
             removed: !recorded.live,
-            short: !recorded.live && present < Duration::seconds(SHORT_SECONDS),
+            short: !recorded.live && !cut && present < Duration::seconds(SHORT_SECONDS),
             pieces: Vec::new(),
             marks: Vec::new(),
             worked_seconds: seconds(&pieces, PieceKind::Worked),
