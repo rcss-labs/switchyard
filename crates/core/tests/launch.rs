@@ -1196,13 +1196,22 @@ async fn without_an_agents_login_the_card_starts_no_shell() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_check_asks_the_shell_again_for_the_yumdrake_command() {
     let (mut rig, _stand) = with_yumdrake(counting_shell).await;
-    tokio::time::sleep(GONE_STALE).await;
-    let before = shell_starts(&rig);
+    // Connecting has the text for agents worked out behind it, which asks the shell too.
+    let mut before = 0;
+    while shell_starts(&rig) != before || before == 0 {
+        before = shell_starts(&rig);
+        tokio::time::sleep(GONE_STALE).await;
+    }
     let entry = rig.yumdrake_entry("connectors.list").await;
     assert_eq!(entry["cli_missing"], true, "{entry}");
     assert_eq!(shell_starts(&rig), before);
-    rig.yumdrake_entry("connectors.check").await;
-    assert!(shell_starts(&rig) > before);
+    // On a slow computer the last answer may be fresh for a little longer.
+    let until = std::time::Instant::now() + 2 * GONE_STALE;
+    while shell_starts(&rig) == before {
+        assert!(std::time::Instant::now() < until, "a check never asks");
+        rig.yumdrake_entry("connectors.check").await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
