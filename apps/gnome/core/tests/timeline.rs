@@ -675,6 +675,7 @@ fn a_newer_cores_words_are_said_as_they_are() {
 fn where_the_record_begins_is_said_when_the_span_begins_before_it() {
     let mut data = timeline::read(fixture()).unwrap();
     data.more_lanes = None;
+    data.notes.clear();
     data.states_since = Some(t("16:06"));
     data.asked_from = Some(t("08:00"));
     assert_eq!(
@@ -884,4 +885,131 @@ fn over_a_band_a_short_agents_own_bar_tells_its_piece() {
     let middle = (left + right) / 2.0;
     assert!(said(middle, false).starts_with("Nothing happened"));
     assert!(said(middle, true).contains("worked"));
+}
+
+#[test]
+fn cores_notes_are_said_on_the_quiet_line() {
+    let mut data = answer(vec![]);
+    data.states_since = Some(t("09:00"));
+    data.asked_from = Some(t("08:00"));
+    data.notes = vec!["Old waits are not told apart.".into()];
+    data.more_lanes = Some(1);
+    assert_eq!(
+        timeline::note(&data, zone()).unwrap(),
+        "Nothing recorded before 23 Dec 11:00. Old waits are not told apart. \
+         1 less busy agent is not shown."
+    );
+}
+
+#[test]
+fn a_joined_wait_is_one_line() {
+    let mut joined = piece("09:00", "09:30", "waited");
+    joined["waits"] = 3.into();
+    joined["waited_seconds"] = 900.into();
+    let mut one = lane("a", vec![joined]);
+    one["marks"] = json!([{"at": t("09:10"), "kind": "question", "text": "Which?"}]);
+    let data = answer(vec![one]);
+    let axis = day_axis();
+    let found = timeline::bar(&data, &data.lanes[0], &Scale::new(&axis, 600.0));
+    assert_eq!(
+        timeline::segment_words(&data, &data.lanes[0], &found, 0, false, zone()).unwrap(),
+        "11:00 to 11:30: 3 waits, 15 min in all"
+    );
+}
+
+#[test]
+fn an_ended_piece_inside_a_bar_has_no_words() {
+    let mut data = answer(vec![lane(
+        "a",
+        vec![
+            piece("09:00", "10:00", "worked"),
+            piece("10:00", "12:00", "ended"),
+            piece("12:00", "13:00", "worked"),
+        ],
+    )]);
+    data.gaps = vec![switchyard_proto::timeline::TimeSpan {
+        from: t("11:30"),
+        to: t("12:00"),
+    }];
+    let axis = day_axis();
+    let found = timeline::bar(&data, &data.lanes[0], &Scale::new(&axis, 600.0));
+    assert_eq!(
+        timeline::segment_words(&data, &data.lanes[0], &found, 1, false, zone()),
+        None
+    );
+}
+
+#[test]
+fn a_short_agent_says_when_it_first_did_something() {
+    let data = answer(vec![lane(
+        "a",
+        vec![
+            piece("09:00", "09:01", "ended"),
+            piece("10:00", "10:01", "worked"),
+        ],
+    )]);
+    assert_eq!(
+        timeline::row_words(&data.lanes[0], true, zone()),
+        "23 Dec 12:00"
+    );
+}
+
+#[test]
+fn a_row_with_nothing_on_the_axis_stays_and_is_not_counted_as_short() {
+    let data = answer(vec![
+        lane("before", vec![piece("06:00", "07:00", "your_turn")]),
+        lane("on", vec![piece("09:30", "10:00", "worked")]),
+    ]);
+    let rows = timeline::rows(&data);
+    assert_eq!((rows.shown.len(), rows.short.len()), (2, 0));
+    assert!(timeline::off_axis(&data.lanes[0], data.from));
+    assert!(!timeline::off_axis(&data.lanes[1], data.from));
+    // It moves the axis back to nothing: that begins with what is on it.
+    let axis = timeline::axis(&data, &rows.shown, zone()).unwrap();
+    assert!(axis.from > t("09:00"), "{}", axis.from);
+    let alone = timeline::axis(&data, &[&data.lanes[0]], zone());
+    assert!(alone.is_some(), "a row alone still has its axis");
+}
+
+#[test]
+fn the_apps_own_short_rule_is_only_for_an_older_core_and_a_lane_it_saw_begin() {
+    let gone = |id: &str, from: &str, to: &str| {
+        let mut piece = piece(from, to, "worked");
+        piece["to"] = (t(to) + Duration::seconds(30)).to_rfc3339().into();
+        let mut lane = lane(id, vec![piece]);
+        lane["removed"] = true.into();
+        lane
+    };
+    // The answer begins at 08:00: "cut" was there before it.
+    let mut data = answer(vec![
+        gone("cut", "08:00", "08:00"),
+        gone("moment", "09:00", "09:00"),
+    ]);
+    let short = |data: &Answer| {
+        let rows = timeline::rows(data);
+        rows.short
+            .iter()
+            .map(|l| l.session_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(short(&data), ["moment"]);
+    data.fit = true;
+    assert!(short(&data).is_empty());
+}
+
+#[test]
+fn a_time_beside_a_break_stays_inside_the_axis() {
+    let found = labels(
+        "2026-12-23T08:00:00Z",
+        "2026-12-23T10:00:00Z",
+        &[("2026-12-23T08:20:00Z", "2026-12-23T09:59:00Z")],
+        700.0,
+        false,
+    );
+    for (kind, words, x) in &found {
+        if *kind == TickKind::Start {
+            let right = x + 4.0 + 7.0 * words.len() as f64;
+            assert!(right <= 700.0, "{words} ends at {right}");
+        }
+    }
 }

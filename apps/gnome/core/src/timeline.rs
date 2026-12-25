@@ -248,7 +248,7 @@ pub fn longest_words(timeline: &Timeline, dated: bool, zone: impl Zone) -> Optio
 }
 
 /// The quiet line under the rows: where the record begins, when what was asked for begins before
-/// it, and the agents Core left out.
+/// it, Core's notes, and the agents Core left out.
 pub fn note(answer: &Answer, zone: impl Zone) -> Option<String> {
     let mut said = vec![];
     let asked = answer.asked_from;
@@ -261,6 +261,8 @@ pub fn note(answer: &Answer, zone: impl Zone) -> Option<String> {
             stamp(at, zone, true)
         ));
     }
+    // What Core says about its own record: without it an old wait looks like rest.
+    said.extend(answer.notes.iter().map(|note| plain(note, 500)));
     match answer.more_lanes.unwrap_or(0) {
         0 => {}
         1 => said.push("1 less busy agent is not shown.".into()),
@@ -278,7 +280,8 @@ pub fn lane_name(lane: &Lane) -> String {
 
 /// What a row says under the name. A short one that never waited says when it was.
 pub fn row_words(lane: &Lane, short: bool, zone: impl Zone) -> String {
-    match (lane.waited_seconds, lane.pieces.first()) {
+    let first = lane.pieces.iter().find(|p| p.kind != PieceKind::Ended);
+    match (lane.waited_seconds, first) {
         (0, Some(first)) if short => stamp(first.from, zone, true),
         (0, _) => "did not wait".into(),
         (seconds, _) => format!("waited for you {}", duration(seconds)),
@@ -323,11 +326,20 @@ pub fn rows(timeline: &Timeline) -> Rows<'_> {
         .filter(|l| l.pieces.iter().any(|p| p.kind != PieceKind::Ended))
         .collect();
     lanes.sort_by_cached_key(|l| (l.removed, Reverse(active(l))));
-    // A Core without `fit` does not say which are short.
-    let (short, shown) = lanes
-        .into_iter()
-        .partition(|l| l.short || (l.removed && active(l) < 60));
+    // A Core without `fit` does not say which are short. What a fitting one does not call short
+    // is not; and one that was there when the span began ran for longer than is seen of it.
+    let (short, shown) = lanes.into_iter().partition(|l| {
+        let seen_to_begin = l.pieces.first().is_some_and(|p| p.from > timeline.from);
+        l.short || (!timeline.fit && seen_to_begin && l.removed && active(l) < 60)
+    });
     Rows { shown, short }
+}
+
+/// Nothing of the lane is on an axis that begins at `from`: it has a time to say, and no bar.
+pub fn off_axis(lane: &Lane, from: DateTime<Utc>) -> bool {
+    lane.pieces
+        .iter()
+        .all(|p| p.kind == PieceKind::Ended || p.to <= from)
 }
 
 pub fn short_words(count: usize) -> String {
@@ -408,9 +420,14 @@ pub fn axis(timeline: &Timeline, rows: &[&Lane], zone: impl Zone) -> Option<Axis
     let first = rows
         .iter()
         .flat_map(|l| l.pieces.iter())
-        .filter(|p| p.kind != PieceKind::Ended)
+        .filter(|p| p.kind != PieceKind::Ended && p.to > timeline.from)
         .map(|p| p.from)
-        .min()?;
+        .min();
+    if rows.is_empty() {
+        return None;
+    }
+    // Rows with nothing on the axis do not move it.
+    let first = first.unwrap_or(timeline.from);
     let to = timeline.to;
     let from = round_before(first, to - first, zone)
         .max(timeline.from)
@@ -628,7 +645,7 @@ pub fn ticks(scale: &Scale, zone: impl Zone, ends_now: bool) -> Vec<Tick> {
             let left = [Some(x + 4.0), beside]
                 .into_iter()
                 .flatten()
-                .find(|left| placed.put(*left, width, 4.0));
+                .find(|left| left + width <= scale.width && placed.put(*left, width, 4.0));
             if let Some(left) = left {
                 named.insert(date(start));
                 ticks.push(tick(left - 4.0, words, TickKind::Start));
@@ -1020,6 +1037,13 @@ fn words_near(
         |from: DateTime<Utc>, to: DateTime<Utc>| duration((to - from).num_seconds().max(0) as u64);
     let what = match part.look {
         Look::Unrecorded => {
+            // An ended agent does nothing there: nothing is said of it.
+            let ended = |p: &switchyard_proto::timeline::Piece| {
+                p.kind == PieceKind::Ended && p.from <= near && near < p.to
+            };
+            if lane.pieces.iter().any(ended) {
+                return None;
+            }
             let gap = answer
                 .gaps
                 .iter()
@@ -1035,20 +1059,21 @@ fn words_near(
         Some(reason) if part.look == Look::Waited => format!("{what}: {reason}"),
         _ => what,
     };
-    let mut lines = vec![match part.waits {
-        0 | 1 => format!(
-            "{} ({}): {what}",
+    // Several waits are one line: they have no one step and no one event.
+    if part.waits > 1 {
+        return Some(format!(
+            "{}: {} waits, {} in all",
             range(part.from, part.to),
-            long(part.from, part.to)
-        ),
-        waits => format!(
-            "{}: {waits} waits, {} in all",
-            range(part.from, part.to),
+            part.waits,
             duration(part.waited.num_seconds().max(0) as u64)
-        ),
-    }];
-    // Several waits have no one step.
-    if let Some(step) = part.step.as_ref().filter(|_| part.waits <= 1) {
+        ));
+    }
+    let mut lines = vec![format!(
+        "{} ({}): {what}",
+        range(part.from, part.to),
+        long(part.from, part.to)
+    )];
+    if let Some(step) = &part.step {
         lines.push(format!("Step: {}", plain(step, 120)));
     }
     let known = lane
