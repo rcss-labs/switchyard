@@ -12,6 +12,8 @@ ColumnLayout {
     readonly property var view: app.files.revision >= 0 ? app.files.view : ({})
     /// The path whose "Read it first" words are being looked at.
     property string telling: ""
+    readonly property string tellKey: telling !== "" ? "files:" + telling + ":" + agent.id : ""
+    Binding { target: app.tell; property: "inPanel"; value: app.panel === "files" ? tab.tellKey : "" }
 
     // Asked only while this panel is looked at.
     readonly property bool looking: app.panel === "files" && app.windowShown
@@ -21,7 +23,10 @@ ColumnLayout {
     property string shownFor: ""
     Component.onCompleted: { shownFor = agent.id || ""; watch() }
     // The words go with the field: closing the panel ends the search.
-    Component.onDestruction: if (shownFor !== "") { app.files.showFor(shownFor, false); app.files.setQuery("") }
+    Component.onDestruction: {
+        app.tell.inPanel = ""
+        if (shownFor !== "") { app.files.showFor(shownFor, false); app.files.setQuery("") }
+    }
 
     Kirigami.SearchField {
         id: search
@@ -142,7 +147,7 @@ ColumnLayout {
         active: tab.telling !== ""
         visible: active
         sourceComponent: TellField {
-            key: "files:" + tab.telling + ":" + tab.agent.id
+            key: tab.tellKey
             receiver: tab.agent.id || ""
             receiverName: tab.agent.name || ""
             prefill: "Read " + tab.telling + " before you go on."

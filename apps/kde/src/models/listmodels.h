@@ -4,6 +4,7 @@
 
 #include <QAbstractListModel>
 #include <QMap>
+#include <QSet>
 #include <functional>
 #include <QSortFilterProxyModel>
 #include <QVariantMap>
@@ -41,6 +42,36 @@ public:
         endResetModel();
     }
 
+    /// The list read anew: the same rows as setAll, reached by removals, moves and inserts, so that a view keeps
+    /// its place. An empty model is reset: there is no place to keep, and a view would answer every single insert.
+    void sync(QList<T> rows)
+    {
+        if (m_rows.isEmpty()) return setAll(std::move(rows));
+        std::stable_sort(rows.begin(), rows.end(), Traits::before);
+        QSet<QString> kept;
+        for (const T &row : std::as_const(rows)) kept.insert(Traits::id(row));
+        for (int i = int(m_rows.size()) - 1; i >= 0; --i)
+            if (!kept.contains(Traits::id(m_rows[i]))) removeAt(i);
+        for (int i = 0; i < rows.size(); ++i) {
+            int from = i;
+            while (from < m_rows.size() && Traits::id(m_rows[from]) != Traits::id(rows[i])) ++from;
+            if (from == m_rows.size()) {
+                beginInsertRows({}, i, i);
+                m_rows.insert(i, rows[i]);
+                endInsertRows();
+                continue;
+            }
+            if (from != i) {
+                beginMoveRows({}, from, from, {}, i);
+                m_rows.move(from, i);
+                endMoveRows();
+            }
+            m_rows[i] = rows[i];
+        }
+        while (m_rows.size() > rows.size()) removeAt(int(m_rows.size()) - 1); // an id that was listed twice
+        if (!m_rows.isEmpty()) emit dataChanged(index(0), index(int(m_rows.size()) - 1));
+    }
+
     void upsert(const T &item)
     {
         const int old = rowOf(Traits::id(item));
@@ -72,13 +103,17 @@ public:
     {
         const int row = rowOf(id);
         if (row < 0) return false;
-        beginRemoveRows({}, row, row);
-        m_rows.removeAt(row);
-        endRemoveRows();
+        removeAt(row);
         return true;
     }
 
 protected:
+    void removeAt(int row)
+    {
+        beginRemoveRows({}, row, row);
+        m_rows.removeAt(row);
+        endRemoveRows();
+    }
     int rowOf(const QString &id) const
     {
         for (int i = 0; i < m_rows.size(); ++i)

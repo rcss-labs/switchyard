@@ -234,8 +234,39 @@ Item {
                     onClicked: { page.picked = []; page.anchorId = itemId; list.choose(itemId); app.reader.open(itemId) }
                     onOpenLink: { list.choose(itemId); app.reader.open(itemId); app.openWebLink(url) }
                 }
+                // A row that changed its place reaches the view as a new layout of the whole list, which loses the
+                // scroll position: the rows in sight are noted before it and one of them is put back where it was.
+                property var held: []
+                property bool heldTop: true
+                function holdPlace() {
+                    held = []
+                    heldTop = atYBeginning
+                    for (let i = indexAt(1, contentY + 1); i >= 0 && i < count; ++i) {
+                        const row = itemAtIndex(i)
+                        if (!row || row.y >= contentY + height) break
+                        held.push({ id: row.itemId, from: i, offset: row.y - contentY })
+                    }
+                }
+                function keepPlace() {
+                    forceLayout()
+                    if (heldTop) return positionViewAtBeginning()
+                    const at = ({})
+                    for (let i = 0; i < count; ++i) at[app.inbox.get(i).itemId] = i
+                    // The one that shifted like most of them: the others are those that changed their place.
+                    const shifts = held.filter(h => at[h.id] !== undefined).map(h => ({ to: at[h.id], by: at[h.id] - h.from, offset: h.offset }))
+                    const alike = (s) => shifts.filter(o => o.by === s.by).length
+                    const anchor = shifts.reduce((best, s) => !best || alike(s) > alike(best) ? s : best, null)
+                    if (!anchor) return
+                    positionViewAtIndex(anchor.to, ListView.Beginning)
+                    forceLayout()
+                    contentY -= anchor.offset
+                    returnToBounds()
+                }
                 Connections {
                     target: app.inbox
+                    function onLayoutAboutToBeChanged() { list.holdPlace() }
+                    // The view takes the change after this handler does.
+                    function onLayoutChanged() { Qt.callLater(list.keepPlace) }
                     function onDataChanged() { page.refreshChosen() }
                     function onModelReset() { page.ensureChosen(); page.prunePicked() }
                     function onRowsInserted() { page.ensureChosen() }

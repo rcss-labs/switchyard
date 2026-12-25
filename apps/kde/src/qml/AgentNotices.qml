@@ -21,6 +21,7 @@ QQC2.ScrollView {
     readonly property var files: app.collisions.revision >= 0 && agent.id ? app.collisions.cardsFor(agent.id) : []
     function placed(key) {
         if (key.startsWith("circles:")) return circles.shows
+        if (key.startsWith("files:")) return key === app.tell.inPanel
         if (files.length && key === files[0].key) return files[0].action === "tell"
         return false
     }
@@ -68,7 +69,8 @@ QQC2.ScrollView {
                     QQC2.Label { objectName: "strayNote"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: "Words you wrote for this agent are not sent." }
                     QQC2.Button { objectName: "strayDiscard"; text: "Discard"; flat: true; onClicked: app.tell.forget(stray.key) }
                 }
-                function takeOver() { if (app.tell.typing === key) Qt.callLater(field.take) }
+                // Looked at a turn later: the field that had the keyboard may still be on its way to another place.
+                function takeOver() { Qt.callLater(() => { if (app.tell.typing === key) field.take() }) }
                 onKeyChanged: takeOver()
                 Component.onCompleted: takeOver()
                 TellField {

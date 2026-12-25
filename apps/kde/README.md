@@ -24,7 +24,8 @@ Consequences, all handled:
 - A widget draws above QML, so while any dialog is open (`Brand.overlayCount`) the widget is hidden, not closed.
 - For the same reason the panel over the terminal is shown by masking the widget (`TerminalSlot.coveredWidth`): the
   terminal keeps its size, so its columns and rows never change. After a mask change its widgets are repainted, because
-  with the GPU composing the window an uncovered part otherwise stays black. Tooltips beside the terminal are native.
+  with the GPU composing the window an uncovered part otherwise stays black. Menus, tooltips and drop-downs are cut
+  out of the mask in the same way (`MainWindow::uncoverPopups`), and a click on the terminal closes them.
 - Konsole deletes its part when the program exits; `TerminalHost` holds a `QPointer`, notices, and the UI shows a
   one-row "terminal ended, Open again" bar.
 - `kde_terminal_interface.h` ships with `libkf6parts-dev`; the part is loaded with `KParts::PartLoader`.

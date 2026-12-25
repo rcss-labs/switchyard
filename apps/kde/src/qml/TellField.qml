@@ -28,7 +28,10 @@ ColumnLayout {
         area.cursorPosition = area.length
     }
     onWordsChanged: fill()
-    onKeyChanged: fill()
+    onKeyChanged: {
+        fill()
+        if (area.activeFocus) app.tell.typing = key
+    }
     Component.onCompleted: fill()
     spacing: Kirigami.Units.smallSpacing
 

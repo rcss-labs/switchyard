@@ -153,6 +153,26 @@ private slots:
         QCOMPARE(inbox.unseenCount(), 1);
     }
 
+    void aListReadAnewChangesOnlyWhatDiffersAndKeepsCoresOrder()
+    {
+        InboxModel inbox;
+        QAbstractItemModelTester tester(&inbox);
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        const auto item = [&](const QString &id, int age) { SourceItem s; s.id = id; s.title = id; s.updatedAt = now.addSecs(-age); return s; };
+        inbox.setAll({item("a", 1), item("b", 2), item("c", 3), item("d", 3)});
+        const QPersistentModelIndex held = inbox.index(1);
+        QSignalSpy reset(&inbox, &QAbstractItemModel::modelReset);
+        SourceItem seen = item("b", 2);
+        seen.seen = true;
+        // One added, one gone, one marked seen, one updated to the top; "d" and "c" keep the order Core sends for equal times.
+        inbox.sync({item("e", 5), seen, item("d", 3), item("c", 3), item("a", 4)});
+        QCOMPARE(reset.size(), 0);
+        QCOMPARE(ids(&inbox, "itemId"), QStringList({"b", "d", "c", "a", "e"}));
+        QVERIFY(held.isValid());
+        QCOMPARE(held.row(), 0);
+        QCOMPARE(held.data(inbox.roleNames().key("seen")).toBool(), true);
+    }
+
     void hostsAreKeyedByName()
     {
         HostModel model;

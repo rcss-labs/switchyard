@@ -87,6 +87,12 @@ private:
     void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
     void placeTerminal();
+    /// The open menus, tooltips and drop-downs: QML draws them inside the scene, so the terminal widget above it
+    /// is cut away where they are. One rule for all of them, those added later too. Popup windows of their own were
+    /// not chosen: from a QQuickWidget their parent is a window that is never shown.
+    QList<QQuickItem *> popupItems() const;
+    void uncoverPopups();
+    QRegion m_popups; ///< in the central widget's coordinates, as the slot
     void updateTray();
     void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {},
                           const QString &questionId = {});
