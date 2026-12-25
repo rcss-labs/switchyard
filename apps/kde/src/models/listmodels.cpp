@@ -120,7 +120,7 @@ enum { Id = Qt::UserRole + 1, Source, ExternalId, Url, Title, Body, Status, Seen
 }
 QString readableId(const SourceItem &item)
 {
-    if (item.source != SourceKind::Slack) return item.externalId;
+    if (item.source != SourceKind::Slack) return shortId(item.source, item.externalId);
     for (const auto &fact : item.detail.value("facts").toArray())
         if (fact.toObject().value("label").toString() == QLatin1String("Channel")) return fact.toObject().value("text").toString();
     return QStringLiteral("Slack");

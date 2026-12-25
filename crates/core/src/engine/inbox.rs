@@ -1,12 +1,13 @@
 //! Inbox: sources, polling and the finish-time comment.
 
-use super::connectors::{jira_lacks, no_longer_accepted, service_name};
+use super::connectors::{jira_lacks, no_longer_accepted, service_name, NoLogin};
 use super::*;
 use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
 use switchyard_intake::jira::JiraSource;
 use switchyard_intake::slack::SlackSource;
+use switchyard_intake::yumdrake::YumdrakeSource;
 use switchyard_intake::{IntakeError, Source, Token};
 use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
@@ -27,12 +28,8 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
         SourceKind::Jira => "jira",
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
+        SourceKind::Yumdrake => "yumdrake",
     }
-}
-
-/// Of Slack, only what the owner marked is listed, and whatever a session works on.
-fn listed(item: &SourceItem) -> bool {
-    item.source != SourceKind::Slack || item.session_id.is_some() || item.status == "reacted"
 }
 
 /// How long `inbox.open` waits for the source.
@@ -60,7 +57,15 @@ fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailur
         other => other,
     };
     let words = match &failure {
-        PollFailure::Refused => no_longer_accepted(name),
+        // Yumdrake says with a 403 why a login that is known may not look at runs.
+        PollFailure::Refused => match error {
+            IntakeError::Refused {
+                service: "yumdrake",
+                status: 403,
+                reason,
+            } => format!("{service}: {reason}"),
+            _ => no_longer_accepted(name),
+        },
         PollFailure::Unreachable(words) => words.clone(),
         PollFailure::Query(reason) => format!("{service}: {reason}"),
         PollFailure::Other => match error {
@@ -78,6 +83,10 @@ impl Engine {
         &self,
         kind: SourceKind,
     ) -> Result<(Box<dyn Source>, Secret), String> {
+        if kind == SourceKind::Yumdrake {
+            let (source, token) = self.yumdrake_source().await?;
+            return Ok((Box::new(source), token));
+        }
         let secret = self.source_token(kind).await?;
         let token = Token::new(secret.expose());
         let settings = self.settings();
@@ -95,8 +104,30 @@ impl Engine {
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
             SourceKind::Slack => Box::new(self.slack_source(&secret)),
+            SourceKind::Yumdrake => unreachable!("made above"),
         };
         Ok((source, secret))
+    }
+
+    pub(super) async fn yumdrake_source(&self) -> Result<(YumdrakeSource, Secret), String> {
+        let name = kind_name(SourceKind::Yumdrake);
+        let generation = self.connector_generation(name);
+        let login = self.yumdrake_login(name).await.map_err(|lacks| {
+            if matches!(
+                lacks,
+                NoLogin::Server | NoLogin::OtherServer | NoLogin::SavedWithoutServer
+            ) {
+                self.lacking(name, generation, lacks.message());
+            }
+            format!("Yumdrake: {}", lacks.message())
+        })?;
+        let user_id = match login.user_id {
+            Some(id) => id,
+            None => self.identify_yumdrake(&login, generation).await?,
+        };
+        let token = Token::new(login.token.expose());
+        let source = YumdrakeSource::new(self.http.clone(), &login.server, user_id, token);
+        Ok((source, login.token))
     }
 
     pub(super) fn slack_source(&self, secret: &Secret) -> SlackSource {
@@ -110,6 +141,10 @@ impl Engine {
 
     pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
         let service = service_name(kind_name(kind));
+        // Its stored value holds the server, too: only `yumdrake_login` takes it apart.
+        if kind == SourceKind::Yumdrake {
+            return Err(format!("{service}: its token is not read this way"));
+        }
         let broker = self.broker.clone();
         let token = super::blocking(self.cfg.secret_timeout, move || {
             broker.connector_token(kind)
@@ -128,6 +163,7 @@ impl Engine {
 
     pub(crate) fn inbox_list(&self, include_dismissed: bool) -> ApiResult {
         let mut items = self.store.list_source_items().map_err(store_err)?;
+        let listed = self.listed();
         items.retain(|i| (include_dismissed || !i.dismissed) && listed(i));
         items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         for item in &mut items {
@@ -239,11 +275,32 @@ impl Engine {
             .store
             .list_source_items()
             .map(|items| {
+                let listed = self.listed();
                 let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && listed(i);
                 items.iter().filter(unseen).count() as u32
             })
             .unwrap_or(0);
         self.bus.publish(&Event::InboxChanged { unseen });
+    }
+
+    /// Takes what a source has now into the store.
+    async fn take_from(
+        &self,
+        kind: SourceKind,
+        source: Box<dyn Source>,
+        token: &Secret,
+        errors: &mut Vec<String>,
+    ) -> Result<(), IntakeError> {
+        if kind == SourceKind::Slack {
+            let slack = self.slack_source(token);
+            return self.look_at_slack(&slack, errors).await;
+        }
+        for item in source.poll().await? {
+            if let Err(e) = self.store_polled(&item) {
+                errors.push(format!("{}: {e}", service_name(kind_name(kind))));
+            }
+        }
+        Ok(())
     }
 
     /// Each poll also says whether its connection works.
@@ -259,32 +316,33 @@ impl Engine {
                     continue;
                 }
             }
-            let (source, token) = match self.source_for(kind).await {
+            // Yumdrake is looked at by its own source, which is not only polled.
+            let made = match kind {
+                SourceKind::Yumdrake => match self.yumdrake_source().await {
+                    Ok((source, token)) => Ok((self.look_at_yumdrake(&source).await, token)),
+                    Err(e) => Err(e),
+                },
+                _ => match self.source_for(kind).await {
+                    Ok((source, token)) => {
+                        let polled = self.take_from(kind, source, &token, &mut errors).await;
+                        Ok((polled, token))
+                    }
+                    Err(e) => Err(e),
+                },
+            };
+            let (polled, token) = match made {
                 Ok(made) => made,
                 Err(e) => {
                     errors.push(e);
                     continue;
                 }
             };
-            let polled = match kind {
-                SourceKind::Slack => {
-                    let slack = self.slack_source(&token);
-                    self.look_at_slack(&slack, &mut errors).await
-                }
-                _ => source.poll().await.map(|items| {
-                    for item in items {
-                        if let Err(e) = self.store_polled(&item) {
-                            errors.push(format!("{}: {e}", service_name(name)));
-                        }
-                    }
-                }),
-            };
             let failure = match polled {
                 Ok(()) => None,
                 Err(e) => {
                     let (failure, words) = failure_words(name, &e, &token);
-                    errors.push(words);
-                    Some(failure)
+                    errors.push(words.clone());
+                    Some((failure, words))
                 }
             };
             self.source_polled(kind, generation, &token, failure.as_ref())

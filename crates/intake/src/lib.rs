@@ -15,6 +15,7 @@ pub mod obsidian;
 pub mod pulls;
 pub mod slack;
 pub mod source;
+pub mod yumdrake;
 pub use switchyard_usage as usage;
 
 pub use error::IntakeError;

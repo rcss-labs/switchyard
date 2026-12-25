@@ -50,16 +50,13 @@ pub fn tone_chip(chip_of: &ItemChip) -> gtk::Label {
     l
 }
 
-/// "DEMO-142", "#57"; a Slack message has an address, not a number.
-pub fn item_number(item: &SourceItem) -> Option<&str> {
-    match item.source {
-        SourceKind::Slack => None,
-        _ => Some(
-            item.external_id
-                .rfind('#')
-                .map_or(item.external_id.as_str(), |at| &item.external_id[at..]),
-        ),
+/// "DEMO-142", "#57", "#4812"; a Slack message has an address, not a number.
+pub fn item_number(item: &SourceItem) -> Option<String> {
+    if item.source == SourceKind::Slack {
+        return None;
     }
+    let id = readable_id(item);
+    Some(id.rfind('#').map_or(&*id, |at| &id[at..]).to_string())
 }
 
 fn find(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
@@ -178,7 +175,7 @@ impl ItemView {
         clear_box(&self.page);
         clear_box(&self.rest);
         let detail = item.detail.clone().unwrap_or_default();
-        let jira_base = settings.map(|s| s.jira_base_url.as_str()).unwrap_or("");
+        let base = link_base(item.source, settings);
 
         self.page.append(&self.header(item, &detail, settings));
         self.page.append(&title(item, &detail));
@@ -209,7 +206,7 @@ impl ItemView {
             }
         }
         for section in &detail.sections {
-            self.rest.append(&self.section(item, section, jira_base));
+            self.rest.append(&self.section(item, section, base));
         }
         if let Some(widget) = focused.and_then(|name| find(self.page.upcast_ref(), &name)) {
             widget.grab_focus();
@@ -248,7 +245,7 @@ impl ItemView {
         kind.set_ellipsize(pango::EllipsizeMode::End);
         header.append(&kind);
         if let Some(number) = item_number(item) {
-            let key = label(number);
+            let key = label(&number);
             key.add_css_class("sy-key");
             key.set_selectable(true);
             key.set_ellipsize(pango::EllipsizeMode::Middle);

@@ -183,7 +183,12 @@ fn stylesheet(dark: bool) -> String {
 .sy-dot.state-failed {{ background: @error_color; }}
 .sy-plan-dot {{ min-width: 10px; min-height: 10px; border-radius: 999px; border: 2px solid alpha(currentColor, 0.45); }}
 .sy-plan-dot.state-done {{ border-color: @success_color; background: @success_color; }}
-.sy-plan-dot.state-running {{ border-color: {SIGNAL_ORANGE}; background: {SIGNAL_ORANGE}; }}
+.sy-plan-dot.state-running {{ border-color: @success_color; background: @success_color; }}
+.sy-plan-wait-card {{ border: 1px solid alpha({SIGNAL_ORANGE}, 0.7); }}
+.sy-plan-wait-card:focus-visible {{ outline: 2px solid @accent_color; outline-offset: 1px; }}
+.sy-plan-section {{ text-transform: uppercase; }}
+.sy-plan-line .sy-plan-more {{ opacity: 0; }}
+.sy-plan-line:hover .sy-plan-more, .sy-plan-line:focus-within .sy-plan-more {{ opacity: 1; }}
 .sy-plan-dot.state-waiting {{ border-color: @warning_color; }}
 .sy-plan-dot.state-failed {{ border-color: @error_color; background: @error_color; }}
 .sy-plan-dot.state-stale {{ border-style: dashed; }}
@@ -196,6 +201,9 @@ button.sy-plan-earlier {{ font-weight: normal; padding: 1px 8px; min-height: 0; 
 .sy-plan-count-done {{ color: @success_color; }}
 .sy-plan-count-running, .sy-plan-yours {{ color: {accent_text}; }}
 .sy-plan-count-failed {{ color: @error_color; }}
+
+.sy-timeline-next {{ border-top: 1px solid alpha(currentColor, 0.07); }}
+.sy-timeline-focused {{ outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; border-radius: 6px; }}
 
 .sy-reader {{ font-family: monospace; font-size: 0.92em; }}
 .sy-reader-row {{ padding: 0 8px; }}

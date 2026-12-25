@@ -37,10 +37,13 @@ Core --- ssh -T host .local/bin/switchyard-runner bridge ---> bridge --- control
 
 The link has a protocol of its own; it is not a second door to Core's whole API, because that would let another computer use this one.
 
-1. **Runner, `agent.sock`**, one for all agents of the host: `hook.event`, `hook.answer`, `creds.aws` and `creds.git` are relayed to Core. A `hook.answer` is held while the owner has not answered; such calls have a limit of their own (256) and hold nothing else up. A Runner that does not know it refuses, and the question is then answered in the terminal. Any other method is unknown there (-32601). Without a Core link the calls fail; `yard hook event` then says nothing and the agent goes on.
+1. **Runner, `agent.sock`**, one for all agents of the host: `hook.event`, `hook.answer`, `hook.status_line`, `plan.report`, `plan.step`, `plan.show`, `creds.aws`, `creds.git`, `agents.open` and `agents.list` are relayed to Core. A `hook.answer` is held while the owner has not answered; such calls have a limit of their own (256) and hold nothing else up. A Runner that does not know it refuses, and the question is then answered in the terminal. Any other method is unknown there (-32601). Without a Core link the calls fail; `yard hook event` then says nothing and the agent goes on.
 2. **Core, link handler**: a call that arrives on host `H`'s link is about `H`:
-   - besides the four above, `runs.started`, `runs.exited` and `runs.adopt` are served; any other method is unknown (-32601);
-   - a session whose host is not `H`, or that does not exist, is -32001;
+   - besides those above, `runs.started`, `runs.exited` and `runs.adopt` are served; any other method is unknown (-32601), `sessions.create` and `sessions.list` among them;
+   - a session whose host is not `H`, or that does not exist, is -32001; for `agents.*` that session is the `opener`;
+   - `agents.open` makes the new agent on `H` and `agents.list` lists the agents of `H` only. Another host, `source_item_id`, `attachments` and `bundles` (which name things of Core's computer) are -32602. The owner gets a notice of each agent opened;
+   - over a link, `agents.*` needs an `opener` that is running (else -32005), as credentials do;
+   - over a link, `agents.open` is refused (-32005) while the host has 20 agents that are not over, or after 10 were opened from it in the last 10 minutes;
    - which host it is comes from the link that carried the call, never from anything the remote sends.
 
 ## Control operations (Core to Runner)
@@ -66,8 +69,10 @@ An agent's folders, programs and logs are on the computer it runs on. Core asks 
 | `write_aws_config {path, profiles}` | Writes the host's own AWS configuration and these profiles after it; answers the names the owner already uses |
 | `usage {sessions, zone, days}` | Token totals per day and model of these sessions, for those whose logs have changed |
 | `workers {ask}`, `worker {ask, worker}` | The agent's subagents and background commands from the CLI's logs there, and one of them in detail (`docs/api.md`, "Workers"). `ask` says what Core knows of the agent. A Runner without these counts as logs that are not understood; the link protocol is unchanged, so no host has to be added again. |
+| `takes_yumdrake` | Whether an agent started there can use Core's Yumdrake login: the `yumdrake` command is on its `PATH` and the owner's shell there sets neither `YUMDRAKE_SERVER` nor `YUMDRAKE_TOKEN`. Asked before a launch that carries the login, to decide whether the agent is told of the command. A Runner without the op counts as no. |
 | `forget_session {session_id}` | Removes the whole private folder of a session that is over |
 
+- **Yumdrake.** A launch carries `YUMDRAKE_SERVER` and `YUMDRAKE_TOKEN` with the mark `SWITCHYARD_YUMDRAKE_PAIR`; the Runner removes the mark, and the pair with it when the owner's shell there sets either. No agent sees the mark. With a server on `localhost` Core sends neither: there the address is another computer.
 - **The Runner stores nothing.** When the link is down or the Runner fails, a launch fails with the reason. A Runner that does not know an operation is reported as needing an update.
 - **Usage.** The Runner reads the logs of Claude Code and Codex and sends totals; nothing that was said leaves the host. `days` holds the instants at which the days of Core's time zone begin, so days are cut as on Core's computer. An answer holds all days of a session and replaces what is recorded: nothing is counted twice after a reconnect, a resume or a Runner restart, and what was used while the link was down is in the next answer. Core asks every connected host once a minute, asks about an agent that is over once more, and again before it is removed; if that last question fails, the agent is kept with the reason.
 - **Draft pull request at finish.** The Runner runs `git push` to the repository's `origin` as it would run in a terminal there, with the git access and the hooks its user has; there is no terminal, so git cannot ask for anything. The credentials that Core hands to agents (`creds.git`) are not used. Core then opens the pull request on this computer with the owner's `gh`; only `github.com/<owner>/<name>` counts. A push that fails is a warning with git's own words, and no pull request is opened.

@@ -23,6 +23,7 @@ SettingsPane {
         continue_after_limit: settings.continue_after_limit === true,
         suggest_agent_by_limits: settings.suggest_agent_by_limits === true,
         plan_reports: settings.plan_reports !== false,
+        teach_open_agents: settings.teach_open_agents !== false,
         claude_path: settings.claude_path || "",
         codex_path: settings.codex_path || ""
     }, insight.draftFrom(settings))
@@ -42,6 +43,7 @@ SettingsPane {
         continueAfterLimit.checked = draft.continue_after_limit
         suggestByLimits.checked = draft.suggest_agent_by_limits
         planReports.checked = draft.plan_reports
+        teachOpenAgents.checked = draft.teach_open_agents
         if (claudeProgram.text !== draft.claude_path) claudeProgram.text = draft.claude_path
         if (codexProgram.text !== draft.codex_path) codexProgram.text = draft.codex_path
         insight.fill(draft)
@@ -53,7 +55,7 @@ SettingsPane {
         check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked, ticket_check: ticketCheck.checked,
         teach_suggestions: teachSuggestions.checked, notice_circles: noticeCircles.checked, limit_notices: limitNotices.checked,
         continue_after_limit: continueAfterLimit.checked, suggest_agent_by_limits: suggestByLimits.checked,
-        plan_reports: planReports.checked, claude_path: claudeProgram.text, codex_path: codexProgram.text
+        plan_reports: planReports.checked, teach_open_agents: teachOpenAgents.checked, claude_path: claudeProgram.text, codex_path: codexProgram.text
     }, insight.collect())
     clean: (patch) => {
         for (const key of ["claude_path", "codex_path"]) if (patch[key] !== undefined) patch[key] = path(patch[key])
@@ -62,7 +64,7 @@ SettingsPane {
     problem: (draft) => draft.account_marks.some(m => !insight.complete(m))
         ? "An account is incomplete. Give it its number, context or login and a name, or remove it." : ""
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
-    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus(); app.plan.readOnce() }
+    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus() }
     Component.onCompleted: { load(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.load() } }
 
@@ -132,8 +134,51 @@ SettingsPane {
             switchName: "planReportsBox"
             visible: app.plan.supported
             label: "Let agents state their plan"
-            hintName: "planTaughtText"
-            hint: app.plan.taughtText
+            hintName: "planReportsNote"
+            hint: "An agent is told how to state its plan, and the Plan screen shows it."
+        }
+        SwitchRow {
+            id: teachOpenAgents
+            switchName: "teachOpenAgentsBox"
+            visible: app.settings.teach_open_agents !== undefined // an older Core does not have the setting
+            label: "Tell agents how to open other agents"
+            hint: "An agent learns the commands yard new and yard list, to open another agent when you ask it to."
+        }
+        // All of it, as Core sends it: the plan, other agents and Yumdrake, each only when it applies.
+        SettingRow {
+            visible: app.plan.taughtText !== ""
+            label: "What agents are told"
+            below: true
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: told.implicitHeight + Look.m * 2
+                radius: Look.radius
+                color: Look.hover
+                border.width: told.activeFocus ? 2 : 0
+                border.color: Look.focus
+                TextEdit {
+                    id: told
+                    objectName: "planTaughtText"
+                    x: Look.l
+                    y: Look.m
+                    width: parent.width - Look.l * 2
+                    readOnly: true
+                    selectByMouse: true
+                    selectByKeyboard: true
+                    activeFocusOnTab: true
+                    textFormat: TextEdit.PlainText // commands with <angle brackets>: never markup
+                    wrapMode: TextEdit.Wrap
+                    text: app.plan.taughtText
+                    color: Look.ink
+                    selectionColor: Brand.signalOrange
+                    selectedTextColor: Brand.carbon
+                    font.pixelSize: Look.size(13)
+                    Accessible.name: "What agents are told"
+                    // Tab leaves the text, as in any field.
+                    Keys.onTabPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onBacktabPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+                }
+            }
         }
         SwitchRow { id: teachSuggestions; switchName: "teachSuggestionsBox"; visible: app.teach.supported; label: "Look each week for what agents should know" }
     }

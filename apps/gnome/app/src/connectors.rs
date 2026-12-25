@@ -1,4 +1,4 @@
-//! The connector cards and the one form that connects Jira, GitHub, Slack and 1Password.
+//! The connector cards and the one form that connects Jira, GitHub, Slack, 1Password and Yumdrake.
 //! The words and rules are in `app_core::connectors`. Text of a service is always plain text.
 
 use crate::ctx::Ctx;
@@ -11,7 +11,7 @@ use app_core::RpcResult;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use switchyard_proto::ConnectorStatus;
+use switchyard_proto::{ConnectorState, ConnectorStatus};
 
 /// A wrapped line of text that is never read as markup.
 pub fn plain(text: &str) -> gtk::Label {
@@ -37,6 +37,8 @@ pub struct CardView {
     glyph: gtk::Label,
     words: gtk::Label,
     note: gtk::Label,
+    info: gtk::Label,
+    cli_missing: gtk::Box,
     buttons: gtk::Box,
     parent: gtk::Widget,
     checking: Cell<bool>,
@@ -62,10 +64,27 @@ impl CardView {
         let note = plain("");
         note.add_css_class("sy-conn-problem");
         note.set_visible(false);
+        let info = plain("");
+        info.add_css_class("dim-label");
+        info.set_widget_name(&format!("sy-conn-info-{name}"));
+        info.set_visible(false);
+        let cli_missing = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let missing = plain(CLI_MISSING);
+        missing.set_widget_name(&format!("sy-conn-cli-{name}"));
+        missing.add_css_class("sy-conn-problem");
+        let releases = gtk::LinkButton::with_label(YUMDRAKE_RELEASES, CLI_RELEASES);
+        releases.set_widget_name("sy-conn-releases");
+        releases.set_halign(gtk::Align::Start);
+        releases.add_css_class("sy-link");
+        cli_missing.append(&missing);
+        cli_missing.append(&releases);
+        cli_missing.set_visible(false);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_halign(gtk::Align::End);
         column.append(&line);
         column.append(&note);
+        column.append(&info);
+        column.append(&cli_missing);
         column.append(&buttons);
         let row = adw::PreferencesRow::new();
         row.set_activatable(false);
@@ -78,6 +97,8 @@ impl CardView {
             glyph,
             words,
             note,
+            info,
+            cli_missing,
             buttons,
             parent: parent.clone().upcast(),
             checking: Cell::new(false),
@@ -92,6 +113,8 @@ impl CardView {
         self.words.set_text(words);
         self.note.set_text(note.unwrap_or_default());
         self.note.set_visible(note.is_some());
+        self.info.set_visible(false);
+        self.cli_missing.set_visible(false);
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
@@ -124,6 +147,9 @@ impl CardView {
         let now = chrono::Local::now();
         let card = card(self.service, &status, state.connect_supported, &now);
         self.say(card.shape, &card.words, card.note.as_deref());
+        self.info.set_text(card.info.as_deref().unwrap_or_default());
+        self.info.set_visible(card.info.is_some());
+        self.cli_missing.set_visible(card.cli_missing);
         for action in card.actions {
             let checking =
                 self.checking.get() && matches!(action, Action::CheckAgain | Action::CheckNow);
@@ -141,6 +167,10 @@ impl CardView {
                 Action::CheckAgain | Action::CheckNow => "check",
             };
             button.set_widget_name(&format!("sy-conn-{what}-{}", self.service.name()));
+            if self.service.is_yumdrake() {
+                let spoken = action_name(action, self.service);
+                button.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+            }
             if matches!(action, Action::Connect | Action::ReplaceToken) {
                 button.add_css_class("suggested-action");
             }
@@ -185,7 +215,7 @@ impl CardView {
 
     fn confirm_disconnect(&self) {
         let dialog = adw::AlertDialog::new(
-            Some(&format!("Disconnect {}?", self.service.title())),
+            Some(&disconnect_title(self.service)),
             Some(&disconnect_message(self.service)),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("disconnect", "Disconnect")]);
@@ -251,6 +281,10 @@ struct FieldView {
     field: Field,
     entry: gtk::Entry,
     error: gtk::Label,
+    /// Of a Yumdrake token: the page of the server where it is made.
+    cli_link: Option<gtk::LinkButton>,
+    /// What a token field may be left at.
+    hint: Option<gtk::Label>,
 }
 
 struct FormView {
@@ -278,6 +312,7 @@ impl FormView {
                 Field::Site => state.form.site = text,
                 Field::Email => state.form.email = text,
                 Field::Token => state.form.token = text,
+                Field::AgentsToken => state.form.agents_token = text,
             }
         }
     }
@@ -285,7 +320,7 @@ impl FormView {
     fn render(&self) {
         // Copied out: a widget that changes can call back here (the field that loses the keyboard
         // cuts its address), which must find the state free.
-        let (failure, checking, offers, can_submit, title) = {
+        let (failure, checking, offers, can_submit, title, cli_page) = {
             let state = self.state.borrow();
             (
                 state.failure.clone(),
@@ -293,9 +328,19 @@ impl FormView {
                 state.offers_unchecked(),
                 state.form.can_submit(),
                 state.form.submit_title(),
+                cli_page(&state.form.site),
             )
         };
         for view in &self.fields {
+            if let Some(label) = &view.hint {
+                let hint = self.state.borrow().form.hint(view.field);
+                label.set_text(hint.unwrap_or_default());
+                label.set_visible(hint.is_some());
+            }
+            if let Some(link) = &view.cli_link {
+                link.set_uri(cli_page.as_deref().unwrap_or_default());
+                link.set_visible(cli_page.is_some());
+            }
             let message = match &failure {
                 Some(Failure::Field(field, message)) if *field == view.field => Some(message),
                 _ => None,
@@ -341,18 +386,23 @@ impl FormView {
     fn send(self: &Rc<Self>, unchecked: bool) {
         // Cut before it is sent, also when the keyboard is still in the field: a change to it
         // later would take away what the answer offers.
+        let service = self.state.borrow().form.service;
         if let Some(site) = self.field(Field::Site) {
-            let host = clean_site(&site.entry.text());
+            let host = cleaned_site(service, &site.entry.text());
             if host != site.entry.text() {
                 site.entry.set_text(&host);
             }
         }
         self.read();
         let request = self.state.borrow_mut().begin(unchecked);
-        let Some(request) = request else {
-            return;
-        };
+        // Without one the form may have something to say: a server that is no address.
         self.render();
+        if let Some(request) = request {
+            self.run(request);
+        }
+    }
+
+    fn run(self: &Rc<Self>, request: ConnectRequest) {
         let (tx, rx) = async_channel::bounded::<RpcResult<()>>(1);
         let handle = self.ctx.controller.connect(request, move |result| {
             let _ = tx.send_blocking(result);
@@ -370,14 +420,22 @@ impl FormView {
         });
     }
 
-    fn answered(&self, result: RpcResult<()>) {
+    fn answered(self: &Rc<Self>, result: RpcResult<()>) {
         self.handle.borrow_mut().take();
-        let Err(error) = result else {
-            self.dialog.close();
-            return;
-        };
-        let token = self.state.borrow().form.token.clone();
-        self.state.borrow_mut().failed(&error, &token);
+        if let Err(error) = result {
+            let token = self.state.borrow().form.token.clone();
+            self.state.borrow_mut().failed(&error, &token);
+        } else {
+            // The Yumdrake form has a second login to send.
+            let next = self.state.borrow_mut().succeeded();
+            if let Some(request) = next {
+                return self.run(request);
+            }
+            if self.state.borrow().failure.is_none() {
+                self.dialog.close();
+                return;
+            }
+        }
         self.render();
         let refused = match &self.state.borrow().failure {
             Some(Failure::Field(field, _)) => Some(*field),
@@ -396,48 +454,89 @@ impl FormView {
         }
         self.state.borrow_mut().close();
         for view in &self.fields {
-            if view.field == Field::Token {
+            if matches!(view.field, Field::Token | Field::AgentsToken) {
                 view.entry.set_text("");
             }
         }
     }
 }
 
-/// The one form of all services.
+/// What the Site field holds once it is left or sent.
+fn cleaned_site(service: Service, typed: &str) -> String {
+    if service.is_yumdrake() {
+        // What is no address stays, for Core to say why.
+        clean_server(typed).unwrap_or_else(|| typed.to_string())
+    } else {
+        clean_site(typed)
+    }
+}
+
+/// The one form of all services. Both Yumdrake cards open the same one.
 pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service) {
     let snapshot = ctx.controller.snapshot();
     let status = status_of(&snapshot, service);
-    let saved = status.as_ref().is_some_and(|s| s.is_set);
+    let saved = |service| status_of(&snapshot, service).is_some_and(|s| s.is_set);
+    let yumdrake = service.is_yumdrake();
+    let mode = form_mode(status.as_ref());
     let mut form = Form::new(
-        service,
-        form_mode(status.as_ref()),
-        saved,
+        if yumdrake { Service::Yumdrake } else { service },
+        mode,
+        saved(if yumdrake { Service::Yumdrake } else { service }),
         snapshot.connect_supported,
     );
     if let (Service::Jira, Some(settings)) = (service, &snapshot.settings) {
         form.site = clean_site(&settings.jira_base_url);
         form.email = settings.jira_email.clone();
     }
+    if yumdrake {
+        form.has_saved_agents = saved(Service::YumdrakeAgents);
+        let refused = |service| {
+            status_of(&snapshot, service).is_some_and(|s| s.state == ConnectorState::Refused)
+        };
+        form.token_refused = refused(Service::Yumdrake);
+        form.agents_refused = refused(Service::YumdrakeAgents);
+        let stale = |service| status_of(&snapshot, service).is_some_and(|s| needs_token(&s));
+        form.token_stale = stale(Service::Yumdrake);
+        form.agents_stale = stale(Service::YumdrakeAgents);
+        if let Some(settings) = &snapshot.settings {
+            form.site = settings.yumdrake_url.clone();
+            form.saved_site = settings.yumdrake_url.clone();
+        }
+        if mode != Mode::Edit {
+            form.wanted = Some(service.field_of("token"));
+        }
+    }
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
     let mut fields = vec![];
-    for &field in service.fields() {
+    for &field in form.service.fields() {
         let entry = field_entry();
         entry.set_activates_default(true);
         let (title, name, text) = match field {
+            Field::Site if yumdrake => ("Server", "site", form.site.as_str()),
             Field::Site => ("Site", "site", form.site.as_str()),
             Field::Email => ("Email", "email", form.email.as_str()),
+            Field::Token if yumdrake => ("Your token", "token", ""),
             Field::Token => ("Token", "token", ""),
+            Field::AgentsToken => ("Agents' token", "agents-token", ""),
         };
         entry.set_widget_name(&format!("sy-field-{name}"));
         entry.set_text(text);
         if field == Field::Site {
-            entry.set_placeholder_text(Some("team.atlassian.net"));
+            entry.set_placeholder_text(Some(if yumdrake {
+                "https://yumdrake.example.com"
+            } else {
+                "team.atlassian.net"
+            }));
         }
-        let column = if field == Field::Token {
+        let secret = matches!(field, Field::Token | Field::AgentsToken);
+        let column = if secret {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let show = show_button(&entry);
-            show.set_widget_name("sy-field-show");
+            show.set_widget_name(match field {
+                Field::AgentsToken => "sy-field-show-agents",
+                _ => "sy-field-show",
+            });
             let shown = entry.downgrade();
             show.connect_clicked(move |button| {
                 if let Some(entry) = shown.upgrade() {
@@ -457,19 +556,30 @@ pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service
         error.set_widget_name(&format!("sy-error-{name}"));
         error.set_visible(false);
         column.append(&error);
-        if field == Field::Token {
-            if let Some(hint) = form.token_hint() {
-                let hint = plain(hint);
-                hint.add_css_class("dim-label");
-                column.append(&hint);
-            }
+        let mut cli_link = None;
+        let mut hint_label = None;
+        if secret {
+            // Whose token it is: the form of Yumdrake has one for each of its two logins.
+            let login = match field {
+                Field::AgentsToken => Service::YumdrakeAgents,
+                _ => form.service,
+            };
+            // Filled by `render`: it follows the server that is typed.
+            let hint = plain("");
+            hint.add_css_class("dim-label");
+            hint.set_widget_name(&format!("sy-hint-{name}"));
+            column.append(&hint);
+            hint_label = Some(hint);
             // Where the token is made, and what it needs, right under the field.
-            let link =
-                gtk::LinkButton::with_label(&service.token_page(), service.token_page_title());
+            let link = gtk::LinkButton::with_label(&login.token_page(), login.token_page_title());
             link.set_halign(gtk::Align::Start);
             link.add_css_class("sy-link");
             column.append(&link);
-            let help = plain(service.permissions());
+            if yumdrake {
+                link.set_widget_name(&format!("sy-link-{}", login.name()));
+                cli_link = Some(link);
+            }
+            let help = plain(login.permissions());
             help.add_css_class("dim-label");
             column.append(&help);
         }
@@ -478,10 +588,13 @@ pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service
             field,
             entry,
             error,
+            cli_link,
+            hint: hint_label,
         });
     }
 
-    let height = match (service, form.token_hint()) {
+    let height = match (service, form.hint(Field::Token)) {
+        _ if yumdrake => 640,
         (Service::Jira, None) => 530,
         (Service::Jira, Some(_)) => 560,
         _ => 360,
@@ -515,12 +628,16 @@ pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service
         let weak = Rc::downgrade(&view);
         let last = RefCell::new(field.entry.text().to_string());
         let kind = field.field;
+        let service = view.state.borrow().form.service;
         field.entry.connect_changed(move |entry| {
             let text = entry.text().to_string();
             let old = last.replace(text.clone());
             let cleaned = match kind {
+                Field::Site if service.is_yumdrake() => server_after_paste(&old, &text),
                 Field::Site => site_after_paste(&old, &text),
-                Field::Email | Field::Token => Some(clean_token(&text)).filter(|c| *c != text),
+                Field::Email | Field::Token | Field::AgentsToken => {
+                    Some(clean_token(&text)).filter(|c| *c != text)
+                }
             };
             if let Some(cleaned) = cleaned {
                 // Not from inside the change itself, which GTK does not take.
@@ -542,7 +659,7 @@ pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service
             let entry = field.entry.downgrade();
             leave.connect_leave(move |_| {
                 if let Some(entry) = entry.upgrade() {
-                    let host = clean_site(&entry.text());
+                    let host = cleaned_site(service, &entry.text());
                     if host != entry.text() {
                         entry.set_text(&host);
                     }

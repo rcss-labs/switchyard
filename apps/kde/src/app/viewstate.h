@@ -27,6 +27,8 @@ public:
     void setGroupAgentsBy(const QString &groupBy);
     QStringList recentAgents() const;        // the latest last
     void setRecentAgents(const QStringList &ids);
+    QString planAgent() const;               // the Plan screen's last pick: "all", "none" or an agent
+    void setPlanAgent(const QString &id);
     QString agentSearch() const;
     void setAgentSearch(const QString &text);
     QVariantMap skillFilters() const;        // cli, kind, scope, text

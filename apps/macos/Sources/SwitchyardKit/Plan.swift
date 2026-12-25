@@ -170,7 +170,7 @@ extension PlanGoal {
 
 extension PlanStep {
     /// What stands at the right of the step: who and since when, for what, why.
-    public func detail(now: Date, agent: Session?) -> String {
+    public func detail(now: Date, agent: Session?, alone: Bool = false) -> String {
         func time(_ date: Date) -> String { LimitClock.text(date, now: now) }
         var parts: [String] = []
         // Stated as running or waiting, and its agent does not work: nothing is claimed about it.
@@ -192,7 +192,8 @@ extension PlanStep {
             switch state {
             case .running:
                 parts.append("running")
-                if let agent { parts.append(agent.name.count > 40 ? "\(agent.name.prefix(39))…" : agent.name) }
+                // On its own page a step need not say whose it is, nor under "Next" that it is to come.
+                if let agent, !alone { parts.append(agent.name.count > 40 ? "\(agent.name.prefix(39))…" : agent.name) }
                 if let by, !title.localizedCaseInsensitiveContains(by) { parts.append(by) }
                 if let since { parts.append(Self.duration(since, now: now)) }
             case .waiting:
@@ -200,7 +201,7 @@ extension PlanStep {
                 parts.append((what.map { "waits for \($0)" } ?? "waits") + (since.map { " since \(time($0))" } ?? ""))
             case .done: parts.append(since.map { "done \(time($0))" } ?? "done")
             case .failed: parts.append(since.map { "failed \(time($0))" } ?? "failed")
-            case .todo: parts.append("to come")
+            case .todo: if !alone { parts.append("to come") }
             case .skipped: parts.append("skipped")
             }
         }
@@ -227,7 +228,7 @@ public final class PlanModel {
     /// Goals whose earlier finished steps are shown.
     public private(set) var earlier: Set<String> = []
     public var showFinished = false
-    public var showHidden = false
+    public var showHidden = false { didSet { settle() } }
     public var showChanges = false
     /// The row to scroll to.
     public var focus: String?
@@ -244,6 +245,7 @@ public final class PlanModel {
     @ObservationIgnored private var closedRead: ContinuousClock.Instant?
     @ObservationIgnored private var closedPending = false
 
+    @ObservationIgnored private var settingsShown = false
     /// The screen is shown: "seen" moves when it is left.
     @ObservationIgnored private var visible = false
     /// The last reading of the shown screen arrived: only then has the owner seen what "seen" would cover.
@@ -252,11 +254,88 @@ public final class PlanModel {
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var taken = 0
 
+    /// Everything agents are told, as Core words it: the plan and whatever else applies. Nil when there is nothing.
+    public var taughtText: String? {
+        guard supported, let text = plan?.taughtText, !text.isEmpty else { return nil }
+        return text
+    }
+
+    /// The pane of Settings that shows `taughtText` came on screen, or left it: closed, hidden or switched away.
+    public func taughtShown(_ shown: Bool) {
+        guard shown != settingsShown else { return }
+        settingsShown = shown
+        if shown { Task { await load() } }
+    }
+
+    /// What the list shows as picked: `all`, `none` or a session id; nil until the plan is read.
+    public private(set) var choice: String?
+    /// All agents was on the screen after a reading of this visit: only that shows what "seen" covers.
+    @ObservationIgnored private var sawAll = false
+    /// The owner's last pick, which is saved; never a fallback.
+    @ObservationIgnored var wanted: String?
+    @ObservationIgnored var changed: () -> Void = {}
+    /// The rule of the first opening is to be applied at the next chance.
+    @ObservationIgnored private var ruled = true
+    /// `agent/section` of what was unfolded, while the app runs.
+    private(set) var unfolded: Set<String> = []
+
+    /// A pick of the owner.
+    public func choose(_ id: String) {
+        show(id)
+        guard wanted != id else { return }
+        wanted = id
+        changed()
+    }
+
+    func show(_ id: String) {
+        ruled = false
+        choice = id
+        noteShown()
+    }
+
+    private func noteShown() {
+        if visible, shownWell, choice == PlanChoice.all { sawAll = true }
+    }
+
+    /// The row above (-1) or below (1); the list does not wrap around.
+    public func chooseNext(_ by: Int) {
+        let choices = agents.choices
+        guard let choice, let at = choices.firstIndex(of: choice), choices.indices.contains(at + by) else { return }
+        choose(choices[at + by])
+    }
+
+    public func unfold(_ section: String) {
+        guard let choice else { return }
+        let key = "\(choice)/\(section)"
+        if unfolded.remove(key) == nil { unfolded.insert(key) }
+    }
+
+    /// The choice stays while its row is there. When the screen is opened, or the row is gone: the saved pick, else
+    /// the first that needs the owner, else the first that works, else All agents.
+    public func settle() {
+        guard plan != nil else { return }
+        let list = agents, present = list.choices
+        if !ruled, let choice, present.contains(choice) { return }
+        ruled = false
+        let new: String
+        if let wanted, present.contains(wanted) {
+            new = wanted
+        } else {
+            new = list.lines.first.flatMap { $0.group == .finished ? nil : $0.id } ?? PlanChoice.all
+            ruled = new == PlanChoice.all
+        }
+        if choice != new { choice = new }
+        noteShown()
+    }
+
     public func entered() {
         // Also before Core is known to have plans: the app can start on this screen.
         guard !visible else { return }
         visible = true
         shownWell = false
+        sawAll = false
+        ruled = true
+        settle()
         Task { await load() }
     }
 
@@ -289,12 +368,12 @@ public final class PlanModel {
 
     public func action(of wait: PlanWait) -> PlanWaitAction {
         let there = store?.session(wait.sessionId) != nil
-        let nothing = PlanWaitAction.nothing(there ? nil : "this agent is gone")
+        let nothing = PlanWaitAction.nothing(there ? nil : "its agent is gone")
         switch wait.kind {
         case "question": return there ? .answer(wait.sessionId) : nothing
         case "step":
             guard let goal = wait.goal, let step = wait.step, has(goal: goal, step: step) else {
-                return .nothing(there ? "that step is no longer in the plan" : "this agent is gone")
+                return .nothing(there ? "that step is no longer in the plan" : "its agent is gone")
             }
             return .show(goal: goal, step: step)
         case "pull" where there && (wait.url == nil || Plan.holds(heldPull(wait.sessionId), wait.url)):
@@ -308,14 +387,18 @@ public final class PlanModel {
     public func left(byOwner: Bool = true) {
         guard visible else { return }
         visible = false
-        guard byOwner, plan != nil else { return }
+        guard byOwner, sawAll, plan != nil else { return }
         Task { await markSeen() }
     }
 
     private func take(_ new: Plan, at number: Int) {
         guard number > taken else { return }
         taken = number
+        let fresh = new.changes.contains { plan?.changes.contains($0) != true }
         if plan != new { plan = new }
+        settle()
+        // What All agents showed does not cover a change that came while one agent's page is up.
+        if fresh, choice != PlanChoice.all { sawAll = false }
     }
 
     private func call(_ operation: (CoreClient) async throws -> Plan) async throws {
@@ -332,9 +415,15 @@ public final class PlanModel {
             do {
                 try await call { try await $0.plan() }
                 shownWell = true
+                noteShown()
             } catch {
                 shownWell = false
             }
+            return
+        }
+        // Settings shows what agents are told: a switch changed there is answered at once, with no reading started.
+        if settingsShown {
+            try? await call { try await $0.plan(look: false) }
             return
         }
         // Only what waits is counted: Core answers from what it holds and starts no reading.
@@ -355,6 +444,9 @@ public final class PlanModel {
     /// A new connection is asked at once.
     func connected() async {
         closedRead = nil
+        // What was on the screen came from the connection that is gone.
+        sawAll = false
+        shownWell = false
         await load()
     }
 
@@ -403,6 +495,15 @@ public final class PlanModel {
         case .nothing: break
         }
         return nil
+    }
+
+    /// Whether `open` would do anything with the step, so that no button is offered that would not.
+    public func leadsSomewhere(_ step: PlanStep) -> Bool {
+        switch Plan.target(of: step, heldPull: step.sessionId.flatMap { heldPull($0) }) {
+        case .agent(let id), .worker(let id, _): store?.session(id) != nil
+        case .pull, .link: true
+        case .nothing: false
+        }
     }
 
     /// The agent's page with its question open.

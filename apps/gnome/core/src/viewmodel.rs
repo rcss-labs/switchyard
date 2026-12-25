@@ -2,6 +2,7 @@
 //! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
 
 use crate::api_types::Credential;
+use crate::connectors::clean_server;
 use crate::grouping::{sections, Grouping};
 use crate::questions::finished_turn;
 use crate::state::{AppState, Programs};
@@ -39,6 +40,7 @@ pub fn source_kind_label(kind: SourceKind) -> &'static str {
         SourceKind::Jira => "Jira",
         SourceKind::Github => "GitHub",
         SourceKind::Slack => "Slack",
+        SourceKind::Yumdrake => "Yumdrake",
     }
 }
 
@@ -183,11 +185,17 @@ fn linked_item<'a>(session: &Session, state: &'a AppState) -> Option<&'a SourceI
     state.inbox.iter().find(|i| &i.id == id)
 }
 
-/// What names an item for a person: a ticket or pull request by its number; a Slack message has
+/// What names an item for a person: a ticket, pull request or run by its number; a Slack message has
 /// only ids that nobody reads, so by its channel.
 pub fn readable_id(item: &SourceItem) -> String {
-    if item.source != SourceKind::Slack {
-        return item.external_id.clone();
+    match item.source {
+        SourceKind::Jira | SourceKind::Github => return item.external_id.clone(),
+        // `HOST[:PORT]/USER/NUMBER`: only the number means anything to a person.
+        SourceKind::Yumdrake => {
+            let number = item.external_id.rsplit('/').next().unwrap_or_default();
+            return format!("#{number}");
+        }
+        SourceKind::Slack => {}
     }
     item.detail
         .iter()
@@ -242,6 +250,12 @@ pub fn matches_search(session: &Session, query: &str) -> bool {
     .any(|field| field.to_lowercase().contains(&query))
 }
 
+/// As `matches_search`, and an agent of a Yumdrake run by its number, which its name need not hold.
+pub fn matches_agent(session: &Session, state: &AppState, search: &str) -> bool {
+    let run = linked_item(session, state).filter(|i| i.source == SourceKind::Yumdrake);
+    matches_search(session, search) || run.is_some_and(|i| readable_id(i).contains(search.trim()))
+}
+
 /// The sidebar list: only groups that have agents, newest first inside a group.
 pub fn sidebar_groups<'a>(state: &'a AppState, search: &str) -> Vec<(Group, Vec<&'a Session>)> {
     Group::ALL
@@ -250,7 +264,7 @@ pub fn sidebar_groups<'a>(state: &'a AppState, search: &str) -> Vec<(Group, Vec<
             let mut agents: Vec<&Session> = state
                 .agents
                 .values()
-                .filter(|s| group_of(s.state) == group && matches_search(s, search))
+                .filter(|s| group_of(s.state) == group && matches_agent(s, state, search))
                 .collect();
             // Newest first; finished turns below those that ask.
             agents.sort_by_key(|s| (finished_turn(s), std::cmp::Reverse(s.created_at)));
@@ -443,6 +457,7 @@ pub fn filter_inbox<'a>(
             query.is_empty()
                 || i.title.to_lowercase().contains(&query)
                 || i.external_id.to_lowercase().contains(&query)
+                || readable_id(i).to_lowercase().contains(&query)
         })
         .collect();
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -602,6 +617,7 @@ pub fn link_label(source: SourceKind) -> &'static str {
         SourceKind::Jira => "Open in Jira",
         SourceKind::Github => "Open in GitHub",
         SourceKind::Slack => "Open in Slack",
+        SourceKind::Yumdrake => "Open in Yumdrake",
     }
 }
 
@@ -613,11 +629,15 @@ pub fn has_web_scheme(uri: &str) -> bool {
 }
 
 /// Whether the owner's machine may be sent to `url`. The text of an item comes from outside, so
-/// only https qualifies; http only for an item of Jira when the configured Jira address is http
-/// and the URL is under it.
-pub fn safe_link_url(url: &str, source: Option<SourceKind>, jira_base_url: &str) -> bool {
+/// only https qualifies; http only for an item of Jira when the configured address (`link_base`)
+/// is http and the URL is under it. A run opens only at the Yumdrake server that was set up.
+pub fn safe_link_url(url: &str, source: Option<SourceKind>, base_url: &str) -> bool {
     if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
+    }
+    if source == Some(SourceKind::Yumdrake) {
+        let server = clean_server(base_url);
+        return url.contains("://") && server.is_some() && clean_server(url) == server;
     }
     let lower = url.to_ascii_lowercase();
     let has_host = |rest: &str| {
@@ -631,10 +651,7 @@ pub fn safe_link_url(url: &str, source: Option<SourceKind>, jira_base_url: &str)
     let Some(rest) = lower.strip_prefix("http://") else {
         return false;
     };
-    let base = jira_base_url
-        .trim()
-        .trim_end_matches('/')
-        .to_ascii_lowercase();
+    let base = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
     if source != Some(SourceKind::Jira) || !base.starts_with("http://") || !has_host(rest) {
         return false;
     }
@@ -643,9 +660,18 @@ pub fn safe_link_url(url: &str, source: Option<SourceKind>, jira_base_url: &str)
         .is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#']))
 }
 
+/// The address the owner set up for a source; only there may its links be plain http.
+pub fn link_base(source: SourceKind, settings: Option<&Settings>) -> &str {
+    settings.map_or("", |s| match source {
+        SourceKind::Jira => &s.jira_base_url,
+        SourceKind::Yumdrake => &s.yumdrake_url,
+        SourceKind::Github | SourceKind::Slack => "",
+    })
+}
+
 pub fn item_link(item: &SourceItem, settings: Option<&Settings>) -> Option<OpenLink> {
-    let jira_base = settings.map(|s| s.jira_base_url.as_str()).unwrap_or("");
-    safe_link_url(&item.url, Some(item.source), jira_base).then(|| OpenLink {
+    let base = link_base(item.source, settings);
+    safe_link_url(&item.url, Some(item.source), base).then(|| OpenLink {
         label: link_label(item.source).into(),
         url: item.url.clone(),
     })
@@ -1408,5 +1434,113 @@ mod tests {
         odd.name = "<b>bold</b> & **x**".into();
         let prompt = removal_prompt(&[&odd], &|_: &Session| false);
         assert!(prompt.title.contains("<b>bold</b> & **x**"));
+    }
+}
+
+#[cfg(test)]
+mod yumdrake_tests {
+    use super::*;
+
+    fn run(url: &str) -> SourceItem {
+        let mut item = crate::testing::sample_data()
+            .inbox
+            .into_iter()
+            .find(|i| i.source == SourceKind::Yumdrake)
+            .expect("a sample run");
+        item.external_id = "yum.acme.example:8443/7/4812".into();
+        item.url = url.into();
+        item
+    }
+
+    fn server(address: &str) -> Settings {
+        Settings {
+            yumdrake_url: address.into(),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_run_opens_only_at_the_server_that_was_set_up() {
+        let settings = server("https://yum.acme.example");
+        for url in [
+            "https://yum.acme.example/runs/1",
+            "https://Yum.Acme.example:443/runs/1",
+        ] {
+            assert!(item_link(&run(url), Some(&settings)).is_some(), "{url}");
+        }
+        for url in [
+            "https://evil.test/runs/1",
+            "https://yum.acme.example.evil.test/runs/1",
+            "https://yum.acme.example@evil.test/runs/1",
+            "https://yum.acme.example:444/runs/1",
+            "http://yum.acme.example/runs/1",
+            "yum.acme.example/runs/1",
+        ] {
+            assert!(item_link(&run(url), Some(&settings)).is_none(), "{url}");
+        }
+        assert!(item_link(&run("https://yum.acme.example/runs/1"), None).is_none());
+    }
+
+    #[test]
+    fn a_run_is_named_by_its_number_and_opens_in_yumdrake() {
+        let item = run("https://yum.acme.example:8443/runs/4812");
+        assert_eq!(readable_id(&item), "#4812");
+        assert_eq!(item_name(&item), "Yumdrake #4812");
+        let settings = server("https://yum.acme.example:8443");
+        assert_eq!(
+            item_link(&item, Some(&settings)).unwrap().label,
+            "Open in Yumdrake"
+        );
+        let found = filter_inbox(
+            std::slice::from_ref(&item),
+            &InboxFilter::default(),
+            "#4812",
+        );
+        assert_eq!(found.len(), 1);
+        assert!(crate::ready::stamp(&item).is_none(), "no ticket check");
+        assert_eq!(
+            crate::templates::branch_for_item(&item),
+            "run-4812-deploy-backends-staging"
+        );
+    }
+
+    #[test]
+    fn the_agent_of_a_run_is_found_by_its_number() {
+        let mut state = AppState::default();
+        let data = crate::testing::sample_data();
+        let mut agent = data.sessions[0].clone();
+        agent.source_item_id = Some("item-yd-4812".into());
+        agent.name = "Fix the deploy".into();
+        agent.branch = None;
+        state.inbox = vec![run("https://yum.acme.example/runs/4812")];
+        state.agents.insert(agent.id.clone(), agent);
+        let found = |typed: &str| {
+            sidebar_groups(&state, typed)
+                .iter()
+                .map(|(_, agents)| agents.len())
+                .sum::<usize>()
+        };
+        assert_eq!(found("#4812"), 1);
+        assert_eq!(found("#4813"), 0);
+    }
+
+    #[test]
+    fn a_sample_run_is_laid_out_as_core_sends_one() {
+        let item = run("https://yum.acme.example/runs/4812");
+        assert_eq!(item.body, "");
+        let detail = item.detail.unwrap();
+        let failed = &detail.sections[0];
+        assert!(failed.markdown.is_none() && !failed.links.is_empty());
+    }
+
+    #[test]
+    fn plain_http_is_for_a_yumdrake_the_owner_set_up_over_http() {
+        let settings = Settings {
+            yumdrake_url: "http://localhost:18280".into(),
+            ..Settings::default()
+        };
+        assert!(item_link(&run("http://localhost:18280/runs/4812"), Some(&settings)).is_some());
+        assert!(item_link(&run("http://localhost:9/runs/4812"), Some(&settings)).is_none());
+        assert!(item_link(&run("http://localhost:18280/runs/4812"), None).is_none());
     }
 }

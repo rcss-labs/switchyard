@@ -29,7 +29,7 @@ struct InboxView: View {
             HStack(spacing: 12) {
                 Picker("Source", selection: $store.inboxSource) {
                     Text("All").tag(SourceKind?.none)
-                    ForEach(store.settings.enabledSources, id: \.self) { Text($0.label).tag(SourceKind?.some($0)) }
+                    ForEach(store.filterSources, id: \.self) { Text($0.label).tag(SourceKind?.some($0)) }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Toggle("Unseen only", isOn: $store.inboxUnseenOnly).toggleStyle(.checkbox)
@@ -58,14 +58,14 @@ struct InboxView: View {
                 ContentUnavailableView {
                     Label("No sources connected", systemImage: "tray")
                 } description: {
-                    Text("Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here.")
+                    Text(store.noSourcesWords)
                 } actions: {
                     Button("Open Settings") { store.route = .settings }.buttonStyle(SignalButtonStyle())
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty && selected == nil {
                 EmptyState(title: store.inbox.isEmpty ? "Inbox is empty" : "Nothing matches", symbol: "tray",
-                           message: store.inbox.isEmpty ? "New tickets, pull requests and marked Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
+                           message: store.inbox.isEmpty ? store.emptyInboxWords : "Change the filters or the search to see more.")
             } else {
                 HStack(spacing: 0) {
                     List(items, selection: $store.listSelection) { item in
@@ -201,7 +201,7 @@ private struct InboxRow: View {
             if let chip = item.chips.first { ToneChip(chip: chip) }
             Spacer(minLength: 4)
             if time { Text(item.updatedAt.relative).font(.caption).lineLimit(1).fixedSize() }
-            if link, let original = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
+            if link, let original = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl) {
                 Link(destination: original.url) { Image(systemName: "arrow.up.right.square") }.help(original.label).accessibilityLabel(original.label)
             }
         }

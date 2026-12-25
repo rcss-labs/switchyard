@@ -17,6 +17,8 @@ import FakeCoreKit
         let store = makeStore(server: server)
         let terminal = RecordingTerminal()
         store.questions.terminal = { _ in terminal }
+        // "Seen" moves only when All agents was on the screen.
+        store.plan.wanted = PlanChoice.all
         store.start()
         #expect(await waitUntil { store.hasLoaded })
         if enabled { #expect(await waitUntil { store.plan.plan != nil }) }
@@ -133,6 +135,46 @@ import FakeCoreKit
         #expect(server.state.planSeenCount == 2)
     }
 
+    /// Settings shows everything agents are told, as Core sends it now.
+    @Test func whatAgentsAreToldFollowsCoreWhileSettingsIsOpen() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        store.route = .settings
+        store.plan.taughtShown(true)
+        var new = fixture
+        new.taughtText = "State your plan.\n\nOpen another agent with yard new."
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == new.taughtText })
+        new.taughtText = ""
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == nil })
+        new.taughtText = "Again."
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == "Again." })
+        new.taughtText = nil
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == nil })
+    }
+
+    /// A window that was closed keeps its pane: nothing is asked for it at once.
+    @Test func aHiddenSettingsWindowIsNotReadAtOnce() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        store.route = .settings
+        store.plan.taughtShown(true)
+        try await Task.sleep(for: .milliseconds(200))
+        store.plan.taughtShown(false)
+        let looks = server.state.planLooks.count
+        server.broadcast(.planChanged)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(server.state.planLooks.count == looks)
+        // Shown again, it is read without waiting.
+        store.plan.taughtShown(true)
+        #expect(await waitUntil { server.state.planLooks.count == looks + 1 })
+    }
+
     @Test func anUpdateKeepsWhatTheOwnerOpened() async throws {
         let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
         // On the screen: closed, it is read only once a minute.
@@ -236,10 +278,10 @@ import FakeCoreKit
         #expect(store.plan.action(of: waits[1]) == .show(goal: "s:s-release:upload", step: "review"))
         #expect(store.plan.action(of: waits[2]) == .pull("s-release"))
         store.sessions = []
-        #expect(store.plan.action(of: waits[0]) == .nothing("this agent is gone"))
+        #expect(store.plan.action(of: waits[0]) == .nothing("its agent is gone"))
         #expect(store.plan.action(of: waits[2]) == .link(URL(string: waits[2].url!)!))
         var newer = waits[2]; newer.kind = "approval"; newer.url = nil
-        #expect(store.plan.action(of: newer) == .nothing("this agent is gone"))
+        #expect(store.plan.action(of: newer) == .nothing("its agent is gone"))
         store.sessions = [release]
         #expect(store.plan.action(of: newer) == .nothing(nil))
         var lost = waits[1]; lost.step = "no such step"

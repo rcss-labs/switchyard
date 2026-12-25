@@ -7,10 +7,11 @@ use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, Syste
 use switchyard_intake::{brief, obsidian};
 use switchyard_proto::{
     AgentKind, CreateSession, FinishSteps, HostStatus, NoticeKind, SessionState, SourceItem,
-    TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers, WorkspaceKind,
+    SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers, WorkspaceKind,
     WorkspaceRequest, LOCAL_HOST,
 };
 use switchyard_runner::ops::CodexConversation;
+use switchyard_runner::programs::YUMDRAKE_PAIR;
 use switchyard_runner::workers::WorkersAsk;
 use switchyard_workspace::branch::plain_base;
 use switchyard_workspace::launch::{self, LaunchSpec};
@@ -40,8 +41,10 @@ fn state_path(session: &Session, file: &str) -> String {
 }
 
 impl Engine {
-    pub(crate) fn sessions_list(&self) -> ApiResult {
+    /// Every session, or those of one host.
+    pub(crate) fn sessions_list(&self, host: Option<&str>) -> ApiResult {
         let mut sessions = self.store.list_sessions().map_err(store_err)?;
+        sessions.retain(|s| host.is_none_or(|host| s.host == host));
         for s in &mut sessions {
             s.usage = self.store.usage_for_session(&s.id).unwrap_or_default();
         }
@@ -242,7 +245,7 @@ impl Engine {
                 let _one_at_a_time = lock.lock().await;
                 let branch = match (branch, &source) {
                     (Some(b), _) => b.clone(),
-                    (None, Some(item)) => git::branch_name(&item.external_id, &item.title),
+                    (None, Some(item)) => git::branch_name(branch_key(item), &item.title),
                     (None, None) => {
                         let day = self.now().format("%Y-%m-%d").to_string();
                         ws.next_scratch_branch(repo_path, &day)
@@ -285,8 +288,10 @@ impl Engine {
             .map_err(|e| e.message)?;
 
         if let Some(item) = source.clone() {
-            let item = self.item_for_brief(item).await;
-            let text = brief::render(&item, &[]);
+            let text = match item.source {
+                SourceKind::Yumdrake => self.yumdrake_brief(&item).await,
+                _ => brief::render(&self.item_for_brief(item).await, &[]),
+            };
             ws.write_file(&state_path(&session, "brief.md"), &text, 0o600)
                 .await
                 .map_err(|e| e.0)?;
@@ -317,6 +322,11 @@ impl Engine {
         created.launched = true;
         self.launch_agent(&session, &ws, &options).await?;
         self.drop_staged(id);
+        if let (Some(item), WorkspaceRequest::Worktree { repo_path, .. }) =
+            (&source, &req.workspace)
+        {
+            self.remember_repository(item, &session.host, repo_path);
+        }
         if idle {
             self.last_events.lock().unwrap().remove(id);
         }
@@ -439,10 +449,22 @@ impl Engine {
                         spec.executable.clone(),
                     )
                     .await);
-        // A Runner that is older does not know `yard plan`: its agents are told nothing.
-        let told = self.settings().plan_reports && self.runner_keeps_plans(&session.host);
-        if told {
-            let text = super::plan::plan_text(&yard);
+        let private = self.private_dir(session, ws).await?;
+        if session.agent == AgentKind::Claude {
+            let path = format!("{private}/claude-settings.json");
+            let settings = reporting::claude_settings(&yard, &session.id);
+            ws.write_file(&path, &settings.to_string(), 0o600)
+                .await
+                .map_err(|e| e.0)?;
+            spec.claude_settings_path = Some(path.into());
+        }
+        spec.env = self.credentials_env(session, ws, &yard, &private).await;
+        // An older Runner does not know some of the commands: its agents are not told of those.
+        let login =
+            spec.env.contains_key(YUMDRAKE_PAIR) && self.cli_takes_yumdrake(&session.host).await;
+        let login = login.then(|| self.signed_in_on(&session.host));
+        let parts = self.taught_on(&session.host, login);
+        if let Some(text) = super::taught::taught_text(&parts, &yard) {
             let takes = session.agent == AgentKind::Claude
                 || ws
                     .codex_takes_instructions(
@@ -461,16 +483,6 @@ impl Engine {
                     .map(|m| format!("{m}\n\n{text}"));
             }
         }
-        let private = self.private_dir(session, ws).await?;
-        if session.agent == AgentKind::Claude {
-            let path = format!("{private}/claude-settings.json");
-            let settings = reporting::claude_settings(&yard, &session.id);
-            ws.write_file(&path, &settings.to_string(), 0o600)
-                .await
-                .map_err(|e| e.0)?;
-            spec.claude_settings_path = Some(path.into());
-        }
-        spec.env = self.credentials_env(session, ws, &yard, &private).await;
         spec.env.insert("SWITCHYARD_SOCKET".into(), socket);
         if let Some(home) = &options.codex_home {
             spec.env.insert("CODEX_HOME".into(), home.clone());
@@ -937,6 +949,8 @@ impl Engine {
         if steps.comment_back {
             match &source {
                 None => warnings.push("comment skipped: no linked source item".into()),
+                // A run takes none, so there is nothing to warn of.
+                Some(item) if item.source == SourceKind::Yumdrake => {}
                 Some(item) => {
                     let summary = format!("Finished work on \"{}\".", session.name);
                     let body = tagged_comment(&summary, pr_url.as_deref());
@@ -1129,10 +1143,23 @@ pub(super) fn github_repo(url: &str) -> Option<String> {
     (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
+/// What a branch is named after. The id of a Yumdrake item holds the server's address.
+fn branch_key(item: &SourceItem) -> &str {
+    match item.source {
+        SourceKind::Yumdrake => item.external_id.rsplit('/').next().unwrap_or_default(),
+        _ => &item.external_id,
+    }
+}
+
 /// What a new agent is told first.
 fn compose_prompt(source: Option<&SourceItem>, first: Option<&str>) -> Option<String> {
-    let ticket = source
-        .map(|_| "Your task comes from a ticket. Read .switchyard/brief.md first.".to_string());
+    let ticket = source.map(|item| {
+        let from = match item.source {
+            SourceKind::Yumdrake => "a failed deploy",
+            _ => "a ticket",
+        };
+        format!("Your task comes from {from}. Read .switchyard/brief.md first.")
+    });
     let own = first.filter(|p| !p.trim().is_empty()).map(str::to_string);
     let parts: Vec<String> = ticket.into_iter().chain(own).collect();
     (!parts.is_empty()).then(|| parts.join("\n\n"))

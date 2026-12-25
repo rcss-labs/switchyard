@@ -50,6 +50,9 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// The `status` of an item nothing is left to do about.
+pub const SETTLED: &str = "settled";
+
 pub struct Store {
     conn: Mutex<Connection>,
     /// A second, read-only connection for long reads: in WAL they do not hold up writers.
@@ -213,6 +216,14 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         schema::migrate(&mut conn)?;
+        // Outside the migrations: a new one would keep an older Switchyard from opening the
+        // database, which these two tables do not.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS item_jobs (item_id TEXT PRIMARY KEY, job_id TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS job_repos (
+                server TEXT NOT NULL, job_id TEXT NOT NULL, path TEXT NOT NULL,
+                PRIMARY KEY (server, job_id));",
+        )?;
         let store = Self {
             conn: Mutex::new(conn),
             reader: None,
@@ -366,7 +377,10 @@ impl Store {
             item.title = read.title.clone();
             item.body = read.body.clone();
             item.url = read.url.clone();
-            item.status = read.status.clone();
+            // A read that began before the item was settled does not undo that.
+            if item.source != SourceKind::Yumdrake || item.status != SETTLED {
+                item.status = read.status.clone();
+            }
             item.updated_at = read.updated_at;
             item.detail = read.detail.clone();
         })
@@ -420,6 +434,45 @@ impl Store {
         session_id: Option<&str>,
     ) -> Result<SourceItem> {
         self.update_source_item(id, |item| item.session_id = session_id.map(str::to_owned))
+    }
+
+    /// Marks that nothing is left to do about an item. That is no news: the flags and the
+    /// changes stay as they are.
+    pub fn settle_source_item(&self, id: &str) -> Result<()> {
+        self.update_source_item(id, |item| item.status = SETTLED.into())?;
+        Ok(())
+    }
+
+    // ---- The jobs of Yumdrake ----
+
+    /// The job of the run an item is about, which the item itself does not hold.
+    pub fn remember_item_job(&self, item_id: &str, job_id: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO item_jobs (item_id, job_id) VALUES (?1, ?2)",
+            params![item_id, job_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn item_job(&self, item_id: &str) -> Result<Option<String>> {
+        let sql = "SELECT job_id FROM item_jobs WHERE item_id = ?1";
+        let found = self.conn().query_row(sql, [item_id], |r| r.get(0));
+        Ok(found.optional()?)
+    }
+
+    /// The repository an agent on a job of `server` last worked in.
+    pub fn remember_job_repo(&self, server: &str, job_id: &str, path: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO job_repos (server, job_id, path) VALUES (?1, ?2, ?3)",
+            params![server, job_id, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn job_repo(&self, server: &str, job_id: &str) -> Result<Option<String>> {
+        let sql = "SELECT path FROM job_repos WHERE server = ?1 AND job_id = ?2";
+        let found = self.conn().query_row(sql, [server, job_id], |r| r.get(0));
+        Ok(found.optional()?)
     }
 
     /// Changes a stored item in one transaction without comparing it: nothing becomes unseen.

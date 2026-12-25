@@ -1,6 +1,7 @@
 //! The link to a host: it carries the reports and credential calls of that host's sessions.
 
 mod common;
+use common::direct::{id_of, rig_with, RemoteHost, Rig};
 use common::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -157,6 +158,7 @@ async fn a_link_has_no_other_methods() {
     };
     for method in [
         "sessions.list",
+        "sessions.create",
         "events.subscribe",
         "hosts.add",
         "system.ping",
@@ -239,4 +241,219 @@ async fn hostile_ssh_targets_cannot_be_added() {
         .add("evil", "-oProxyCommand=touch /tmp/pwned")
         .is_err());
     assert!(r.links.add("box", "u@box").is_err(), "duplicate");
+}
+
+/// The real Core with one host, `box`, and its real Runner.
+async fn with_host() -> (Rig, RemoteHost) {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    rig.add_host("box").await;
+    (rig, host.unwrap())
+}
+
+/// A call as an agent on the host makes it, through its Runner. The whole response.
+async fn on_host(host: &RemoteHost, method: &str, params: Value) -> Value {
+    let mut yard = Client::connect(&host.run_dir.join("agent.sock")).await;
+    yard.call(1, method, params).await
+}
+
+fn opening(opener: &str, extra: Value) -> Value {
+    let mut params = json!({"opener": opener, "workspace": {"kind": "scratch"}});
+    for (key, value) in extra.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    params
+}
+
+async fn session_ids(rig: &mut Rig) -> Vec<String> {
+    let all = rig.ok("sessions.list", Value::Null).await;
+    all.as_array().unwrap().iter().map(id_of).collect()
+}
+
+#[tokio::test]
+async fn an_agent_on_a_host_opens_and_lists_agents_of_that_host_only() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    let here = id_of(&rig.scratch(json!({})).await);
+
+    let asked = opening(&opener, json!({"name": "fix"}));
+    let answer = on_host(&host, "agents.open", asked).await;
+    let opened = &answer["result"];
+    assert_eq!(opened["host"], "box", "{answer}");
+    assert_eq!(opened["name"], "fix");
+    let named = opening(&opener, json!({"host": "box"}));
+    let answer = on_host(&host, "agents.open", named).await;
+    assert_eq!(answer["result"]["host"], "box", "{answer}");
+
+    let answer = on_host(&host, "agents.list", json!({"opener": opener})).await;
+    let listed = answer["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert_eq!(listed.len(), 3, "{answer}");
+    assert!(listed.iter().all(|s| s["host"] == "box"), "{answer}");
+    assert!(!listed.iter().any(|s| s["id"] == *here), "{answer}");
+}
+
+#[tokio::test]
+async fn a_link_cannot_name_another_host_an_inbox_item_or_attachments() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    for extra in [
+        json!({"host": "local"}),
+        json!({"host": "other"}),
+        json!({"source_item_id": "item"}),
+        json!({"attachments": ["/etc/hostname"]}),
+        json!({"bundles": ["/tmp/logs.zip"]}),
+    ] {
+        let answer = on_host(&host, "agents.open", opening(&opener, extra.clone())).await;
+        assert_eq!(
+            answer["error"]["code"],
+            error_code::INVALID_PARAMS,
+            "{extra}: {answer}"
+        );
+    }
+    assert_eq!(session_ids(&mut rig).await, [opener]);
+}
+
+#[tokio::test]
+async fn an_opener_of_another_host_is_unknown() {
+    let (mut rig, host) = with_host().await;
+    let here = id_of(&rig.scratch(json!({})).await);
+    for method in ["agents.open", "agents.list"] {
+        let other = on_host(&host, method, opening(&here, json!({}))).await;
+        let missing = on_host(&host, method, opening("no-such", json!({}))).await;
+        assert_eq!(other["error"]["code"], error_code::NOT_FOUND, "{other}");
+        assert_eq!(other["error"], missing["error"], "{method}");
+    }
+    assert_eq!(session_ids(&mut rig).await, [here]);
+}
+
+fn refused(answer: &Value) -> (i64, &str) {
+    let error = &answer["error"];
+    let code = error["code"].as_i64().unwrap_or_else(|| panic!("{answer}"));
+    (code, error["message"].as_str().unwrap())
+}
+
+/// A second computer, `other`, with a Runner of its own.
+async fn second_host(rig: &mut Rig) -> RemoteHost {
+    let host = RemoteHost::start(&rig.root.join("second"), "/usr/bin/false");
+    let links = rig.core.as_ref().unwrap().engine.links().unwrap();
+    let link = switchyard_runner::ssh::UnixConnector {
+        path: host.run_dir.join("control.sock"),
+    };
+    links
+        .add_with_connector("other", "u@other", Arc::new(link))
+        .unwrap();
+    rig.wait_host("other", "connected").await;
+    host
+}
+
+#[tokio::test]
+async fn an_agent_on_a_host_that_is_over_opens_and_lists_nothing() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+        "export_to_obsidian": false, "remove_worktree": false});
+    rig.ok("sessions.finish", json!({"id": opener, "steps": steps}))
+        .await;
+    rig.wait_for(&opener, "done", |s| s["state"] == "done")
+        .await;
+    for method in ["agents.open", "agents.list"] {
+        let answer = on_host(&host, method, opening(&opener, json!({}))).await;
+        let said = (error_code::CONFLICT, "the agent that asks is not running");
+        assert_eq!(refused(&answer), said, "{method}");
+    }
+    assert_eq!(session_ids(&mut rig).await, std::slice::from_ref(&opener));
+    // On Core's own computer nothing changes.
+    rig.ok("agents.open", opening(&opener, json!({}))).await;
+    rig.ok("agents.list", json!({"opener": opener})).await;
+}
+
+#[tokio::test]
+async fn a_host_has_at_most_20_agents() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    let mut others = Vec::new();
+    for _ in 0..18 {
+        let new = json!({"workspace": {"kind": "scratch"}, "host": "box"});
+        others.push(id_of(&rig.ok("sessions.create", new).await));
+    }
+    let answer = on_host(&host, "agents.open", opening(&opener, json!({}))).await;
+    assert_eq!(answer["result"]["host"], "box", "the 20th: {answer}");
+    let answer = on_host(&host, "agents.open", opening(&opener, json!({}))).await;
+    let said = (error_code::CONFLICT, "this host already has 20 agents");
+    assert_eq!(refused(&answer), said, "the 21st");
+
+    let there = second_host(&mut rig).await;
+    let away = id_of(&rig.scratch(json!({"host": "other"})).await);
+    let answer = on_host(&there, "agents.open", opening(&away, json!({}))).await;
+    assert_eq!(answer["result"]["host"], "other", "{answer}");
+    // Core's own computer is not held to it, even for that host.
+    rig.ok("agents.open", opening(&opener, json!({}))).await;
+
+    // One that is over no longer counts.
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+        "export_to_obsidian": false, "remove_worktree": false});
+    for id in others.iter().take(2) {
+        rig.wait_for(id, "prepared", |s| s["state"] != "preparing")
+            .await;
+        rig.ok("sessions.finish", json!({"id": id, "steps": steps}))
+            .await;
+        rig.wait_for(id, "done", |s| s["state"] == "done").await;
+    }
+    let answer = on_host(&host, "agents.open", opening(&opener, json!({}))).await;
+    assert_eq!(answer["result"]["host"], "box", "{answer}");
+}
+
+#[tokio::test]
+async fn a_host_opens_at_most_10_agents_in_10_minutes() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    let said = (
+        error_code::CONFLICT,
+        "10 agents were opened from this host in the last 10 minutes; try again later",
+    );
+    // All at once: none of them may pass the count together with another.
+    let calls: Vec<_> = (0..16)
+        .map(|_| {
+            let socket = host.run_dir.join("agent.sock");
+            let asked = opening(&opener, json!({}));
+            tokio::spawn(async move {
+                let mut yard = Client::connect(&socket).await;
+                yard.call(1, "agents.open", asked).await
+            })
+        })
+        .collect();
+    let mut taken = 0;
+    for call in calls {
+        let answer = call.await.unwrap();
+        match answer.get("error") {
+            None => taken += 1,
+            Some(_) => assert_eq!(refused(&answer), said),
+        }
+    }
+    assert_eq!(taken, 10);
+    assert_eq!(session_ids(&mut rig).await.len(), 11);
+
+    let there = second_host(&mut rig).await;
+    let away = id_of(&rig.scratch(json!({"host": "other"})).await);
+    let answer = on_host(&there, "agents.open", opening(&away, json!({}))).await;
+    assert_eq!(answer["result"]["host"], "other", "{answer}");
+    rig.ok("agents.open", opening(&opener, json!({}))).await;
+
+    // A refused call does not count: after these the ten of the start still age out.
+    let clock = rig.cfg.clock_ahead.clone();
+    clock.fetch_add(300, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..10 {
+        let answer = on_host(&host, "agents.open", opening(&opener, json!({}))).await;
+        assert_eq!(refused(&answer), said, "the 11th");
+    }
+    clock.fetch_add(301, std::sync::atomic::Ordering::SeqCst);
+    let answer = on_host(&host, "agents.open", opening(&opener, json!({}))).await;
+    assert_eq!(answer["result"]["host"], "box", "{answer}");
 }

@@ -74,6 +74,15 @@ class PlanController : public QObject {
     /// [{source, count}]: how many steps come from where.
     Q_PROPERTY(QVariantList sources READ sources NOTIFY changed)
     Q_PROPERTY(int asking READ asking NOTIFY changed) // for askState()
+    /// The left column: "All agents", the agents under "Needs you", "Working" and "Finished", then "No agent".
+    Q_PROPERTY(sy::PlanRows *agentRows READ agentRows CONSTANT)
+    /// The lines of the chosen agent's page.
+    Q_PROPERTY(sy::PlanRows *agentPage READ agentPage CONSTANT)
+    /// "all", "none" or an agent's id; empty before the plan is read.
+    Q_PROPERTY(QString chosen READ chosen NOTIFY changed)
+    Q_PROPERTY(QVariantMap agentHead READ agentHead NOTIFY changed)
+    /// [{id, label}]: the left column as a drop-down, for a narrow window.
+    Q_PROPERTY(QVariantList agentChoices READ agentChoices NOTIFY changed)
 public:
     using SessionLookup = std::function<std::optional<Session>(const QString &)>;
     PlanController(RpcFunction rpc, SessionLookup session, QuestionsController *terminals, QObject *parent = nullptr);
@@ -84,6 +93,8 @@ public:
     void setShown(bool shown);
     /// Whether the window is on screen at all: nothing is read while it is not.
     void setWindowShown(bool shown);
+    /// Whether the owner sees the General page of Settings, which shows the taught text: no gap then.
+    void setSettingsShown(bool shown);
     /// The least time between two readings for the mark.
     void setIdleGap(int ms) { m_gap.setInterval(ms); }
     /// Shows or folds the done steps of a goal that is in work.
@@ -92,9 +103,6 @@ public:
     void planChanged();
     /// What the lines say of their agents depends on them; several changes make one rebuild.
     void agentsChanged();
-    /// Settings shows the taught text.
-    Q_INVOKABLE void readOnce();
-
     bool loaded() const { return m_loaded; }
     /// Whether what is on the screen was read since the owner came to it.
     bool looked() const { return m_readThisVisit; }
@@ -108,7 +116,7 @@ public:
     /// The next step of this state after the last one gone to; returns its row, -1 when there is none.
     Q_INVOKABLE int next(const QString &state);
     /// The page is about to change without the owner having looked: nothing is marked seen.
-    void keepUnseen() { m_readThisVisit = false; }
+    void keepUnseen() { m_readThisVisit = m_sawAll = false; }
     QVariantList changes() const;
     QVariantList waits() const;
     int waitCount() const { return int(m_plan.value("waits").toArray().size()); }
@@ -126,6 +134,24 @@ public:
     void setShowHidden(bool on);
     int asking() const { return m_askRevision; }
 
+    PlanRows *agentRows() { return &m_agentRows; }
+    PlanRows *agentPage() { return &m_agentPage; }
+    QString chosen() const { return m_current; }
+    QVariantMap agentHead() const { return m_head; }
+    QVariantList agentChoices() const { return m_choices; }
+    /// The owner picks a line of the left column.
+    Q_INVOKABLE void choose(const QString &id);
+    /// What was picked last, from the saved view.
+    void setChoice(const QString &id) { m_wanted = id; }
+    /// The line `by` places after the chosen one, headings left out: the arrow keys.
+    Q_INVOKABLE void chooseNext(int by);
+    /// "Show changes": all agents, without that being the pick.
+    Q_INVOKABLE void showAll();
+    /// The owner scrolled or clicked in what is shown: it is not swapped away under them.
+    Q_INVOKABLE void keep() { m_ruled = false; }
+    /// "done" or "next": the folded lines of the chosen agent's page.
+    Q_INVOKABLE void unfoldAgent(const QString &section);
+    Q_INVOKABLE void openAgent(const QString &session);
     Q_INVOKABLE void toggle(const QString &goal);
     /// Opens what is needed to have this step on screen, and says in which row it is; -1: it is not in the plan.
     Q_INVOKABLE int reveal(const QString &goal, const QString &step);
@@ -146,6 +172,7 @@ public:
 
 signals:
     void changed();
+    void chose(const QString &id);
     void markedChanged();
     void agentRequested(const QString &id, const QString &panel);
     void workerRequested(const QString &id, const QString &worker);
@@ -158,6 +185,14 @@ private:
     void seen();
     void take(int asked, const RpcResult &result, bool looked = true);
     void rebuild();
+    void rebuildAgents(const QDateTime &now);
+    void showPage(const QDateTime &now);
+    void noteSeen();
+    QList<PlanRows::Row> pageOf(const QString &agent, const QDateTime &now);
+    QVariantMap headOf(const QString &agent, const QDateTime &now) const;
+    QVariantMap goalRow(const QJsonObject &goal, const QDateTime &now) const;
+    QList<QJsonObject> goalsOf(const QString &agent) const;
+    QVariantList waitsAt(const QDateTime &now) const;
     void tick();
     void agentsTick();
     void tellAbove();
@@ -166,7 +201,7 @@ private:
     void mark(const QString &key);
     void openPullUrl(const QString &session, const QString &url);
     QJsonObject goalById(const QString &id) const;
-    QVariantMap stepRow(const QString &goal, const QJsonObject &step) const;
+    QVariantMap stepRow(const QString &goal, const QJsonObject &step, const QDateTime &now) const;
 
     RpcFunction m_rpc;
     SessionLookup m_session;
@@ -174,18 +209,24 @@ private:
     std::function<QDateTime()> m_now;
     bool m_supported = false, m_shown = false, m_loaded = false, m_finished = false, m_hidden = false;
     bool m_readThisVisit = false;
+    bool m_sawAll = false; ///< "All agents" was on screen with what was read in this visit
     int m_asked = 0, m_taken = 0, m_askRevision = 0;
     QJsonObject m_plan;
     QString m_problem, m_unread; ///< an edit that failed; a reading that did
     QSet<QString> m_unfolded;
-    bool m_window = true, m_glanceDue = false;
+    bool m_window = true, m_settings = false, m_glanceDue = false;
     QVariantList m_above;
-    PlanRows m_rows;
+    PlanRows m_rows, m_agentRows, m_agentPage;
+    QString m_wanted, m_current; ///< picked by the owner; on the screen
+    bool m_ruled = false; ///< nothing to show was found, so "all" is only for now
+    QVariantMap m_head;
+    QVariantList m_choices;
+    QSet<QString> m_sections; ///< unfolded lines of agents' pages: "agent/section"
     QHash<QString, QString> m_asShown; ///< agent -> what the lines say of it
     QHash<QString, bool> m_open; ///< goals the owner opened or closed
     QHash<QString, QString> m_askStates;
     QSet<QString> m_asks;
-    QTimer m_poll, m_later, m_unmark, m_gap;
+    QTimer m_poll, m_later, m_unmark, m_gap, m_again;
     QString m_marked;
     QHash<QString, QString> m_gone; ///< state -> the step last gone to
 };

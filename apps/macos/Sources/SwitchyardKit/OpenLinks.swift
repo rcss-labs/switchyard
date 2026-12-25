@@ -10,12 +10,18 @@ public struct ExternalLink: Equatable, Sendable {
 /// (tickets, messages), so they are plain text until they pass `safeURL`.
 public enum ExternalLinks {
     /// https with a host, and nothing else. http only for a Jira item whose address is on the
-    /// configured Jira base URL, and only when that base URL is itself http.
-    public static func safeURL(_ raw: String, source: SourceKind? = nil, jiraBaseUrl: String = "") -> URL? {
+    /// configured Jira base URL, and only when that base URL is itself http. A Yumdrake run opens only on the
+    /// configured server, which is on http only when it is this computer.
+    public static func safeURL(_ raw: String, source: SourceKind? = nil, jiraBaseUrl: String = "", yumdrakeUrl: String = "") -> URL? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
               let parts = URLComponents(string: text), let url = parts.url,
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil else { return nil }
+        if source == .yumdrake {
+            // `server` answers nil for http to another computer.
+            guard let server = ConnectorInput.server(yumdrakeUrl), parts.scheme != nil, ConnectorInput.server(text) == server else { return nil }
+            return url
+        }
         switch parts.scheme?.lowercased() {
         case "https": return url
         case "http":
@@ -31,17 +37,18 @@ public enum ExternalLinks {
         case .jira: return "Open in Jira"
         case .github: return "Open in GitHub"
         case .slack: return "Open in Slack"
+        case .yumdrake: return "Open in Yumdrake"
         }
     }
 
-    public static func link(for item: SourceItem, jiraBaseUrl: String) -> ExternalLink? {
-        safeURL(item.url, source: item.source, jiraBaseUrl: jiraBaseUrl).map { ExternalLink(label: openLabel(for: item.source), url: $0) }
+    public static func link(for item: SourceItem, jiraBaseUrl: String, yumdrakeUrl: String = "") -> ExternalLink? {
+        safeURL(item.url, source: item.source, jiraBaseUrl: jiraBaseUrl, yumdrakeUrl: yumdrakeUrl).map { ExternalLink(label: openLabel(for: item.source), url: $0) }
     }
 
     /// The agent's source item first, then its pull request.
-    public static func links(for session: Session, items: [SourceItem], jiraBaseUrl: String) -> [ExternalLink] {
+    public static func links(for session: Session, items: [SourceItem], jiraBaseUrl: String, yumdrakeUrl: String = "") -> [ExternalLink] {
         var result: [ExternalLink] = []
-        if let id = session.sourceItemId, let item = items.first(where: { $0.id == id }), let l = link(for: item, jiraBaseUrl: jiraBaseUrl) { result.append(l) }
+        if let id = session.sourceItemId, let item = items.first(where: { $0.id == id }), let l = link(for: item, jiraBaseUrl: jiraBaseUrl, yumdrakeUrl: yumdrakeUrl) { result.append(l) }
         if let pr = session.prUrl, let url = safeURL(pr) { result.append(ExternalLink(label: "Open pull request", url: url)) }
         return result
     }

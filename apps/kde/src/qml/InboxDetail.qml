@@ -11,8 +11,8 @@ ColumnLayout {
     signal send(var item)
     signal failed(string message)
     spacing: 0
-    readonly property string sourceName: item.source === "jira" ? "Jira" : item.source === "github" ? "GitHub" : "Slack"
-    readonly property string linkLabel: has ? app.linkLabel(item.source, item.url) : ""
+    readonly property string sourceName: item.source === "jira" ? "Jira" : item.source === "github" ? "GitHub" : item.source === "yumdrake" ? "Yumdrake" : "Slack"
+    readonly property string linkLabel: { app.settings.yumdrake_url; return has ? app.linkLabel(item.source, item.url) : "" }
     readonly property int step: Look.xs
     property string shownId: ""
     /// What can be done with the item. Set only when it differs, so that an open menu stays.
@@ -102,7 +102,7 @@ ColumnLayout {
                 topPadding: Look.s
                 spacing: Look.s
                 Glyph {
-                    source: detail.item.source === "slack" ? "dialog-messages" : detail.item.source === "github" ? "vcs-merge-request" : "view-task"
+                    source: detail.item.source === "slack" ? "dialog-messages" : detail.item.source === "github" ? "vcs-merge-request" : detail.item.source === "yumdrake" ? "run-build" : "view-task"
                     size: 16
                 }
                 Words {
@@ -114,7 +114,7 @@ ColumnLayout {
                     width: Math.min(Math.ceil(implicitWidth), origin.width)
                     visible: text !== ""
                     // A Slack message has no number worth reading.
-                    text: detail.item.source === "slack" ? "" : detail.item.externalId || ""
+                    text: detail.item.source === "slack" ? "" : detail.item.readableId || ""
                     elide: Text.ElideMiddle
                     quiet: true
                     font.family: "monospace"

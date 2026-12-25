@@ -3,7 +3,7 @@
 //! what has no recorded end gets none.
 
 use super::*;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, DurationRound, Utc};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use switchyard_proto::{
@@ -21,6 +21,16 @@ const PIECES_IN_ALL: usize = 6000;
 const MARKS_IN_ALL: usize = 2500;
 const AT_ONCE: usize = 1000;
 const TEXT: usize = 120;
+/// In a fitted answer an empty time longer than this percentage of the axis is folded.
+const FOLDED_PERCENT: i32 = 15;
+/// What is narrower goes into what is beside it: it cannot be read by itself.
+const PIECE_PIXELS: i32 = 7;
+/// Waits closer to each other may be one.
+const WAIT_PIXELS: i32 = 10;
+/// The least width at which the apps draw a wait.
+const LEAST_WAIT_PIXELS: i32 = 6;
+/// A removed agent that was there for less has no line of its own in the apps.
+const SHORT_SECONDS: i64 = 60;
 /// The state of a question is written a moment after the state of its agent.
 const MOMENT: Duration = Duration::seconds(5);
 
@@ -188,6 +198,11 @@ fn tags(marks: &mut Vec<LaneMark>, seen: &[(DateTime<Utc>, String)]) {
     }
 }
 
+/// The step that Core gives an agent without a plan, for all of its work: it says nothing.
+fn whole_work(step: &str) -> bool {
+    step == "work" || step.ends_with(":work")
+}
+
 /// The steps of the plan log: those that finished are marks, and those that ran are intervals.
 fn read_plan(
     log: &[PlanChange],
@@ -212,8 +227,10 @@ fn read_plan(
             .any(|p| step.starts_with(p))
             || ["pull", "checks", "merge", "release", "work", "tag"].contains(&step);
         if let Some((from, running)) = began.remove(&key) {
-            let title = plain(&running.title);
-            of.steps.push(((from, Some(change.at)), title));
+            if !whole_work(step) {
+                let title = plain(&running.title);
+                of.steps.push(((from, Some(change.at)), title));
+            }
         } else if change.from == Some(PlanState::Running) {
             of.unnamed.push((DateTime::<Utc>::MIN_UTC, Some(change.at)));
         } else if !seen
@@ -246,7 +263,7 @@ fn read_plan(
         }
     }
     for ((session, step), (from, change)) in began {
-        if running.contains(&(session.to_string(), step.to_string())) {
+        if !whole_work(step) && running.contains(&(session.to_string(), step.to_string())) {
             let of = details.entry(session.to_string()).or_default();
             of.steps.push(((from, Some(now)), plain(&change.title)));
         }
@@ -438,6 +455,8 @@ fn pieces(recorded: &RecordedLane, details: &mut Details, until: DateTime<Utc>) 
                 kind,
                 reason,
                 step: doing.then(|| step(details, from, end)).flatten(),
+                waits: None,
+                waited_seconds: None,
             });
             from = end;
         }
@@ -445,13 +464,14 @@ fn pieces(recorded: &RecordedLane, details: &mut Details, until: DateTime<Utc>) 
     same_merged(pieces)
 }
 
-/// Neighbours that say the same are one.
+/// Neighbours that say the same are one, but not a joined wait: it took in all that it may.
 fn same_merged(pieces: Vec<Piece>) -> Vec<Piece> {
     let mut merged: Vec<Piece> = Vec::new();
     for piece in pieces {
         match merged.last_mut() {
             Some(last)
                 if last.to == piece.from
+                    && last.waits.or(piece.waits).is_none()
                     && (last.kind, last.reason, &last.step)
                         == (piece.kind, piece.reason, &piece.step) =>
             {
@@ -554,14 +574,22 @@ fn joined(pieces: &[Piece], resolution: Duration) -> Vec<Piece> {
     same_merged(out)
 }
 
-/// Waits closer to each other than `resolution`, with all that is between them, are one, as
-/// long as all that one takes in stays under `resolution`. A failure is never taken in.
-fn waits_joined(pieces: Vec<Piece>, resolution: Duration) -> Vec<Piece> {
+/// A wait that may take in the next one.
+struct Joining {
+    /// Where it is in the lane.
+    index: usize,
+    count: u32,
+    waited: Duration,
+    /// What it has taken in that was no wait.
+    added: Duration,
+}
+
+/// Waits with something else between them are one where `may` says so of the joined one and of
+/// what lies between. A failure is never taken in, nor a time that was not recorded.
+fn waits_joined(pieces: Vec<Piece>, may: impl Fn(&Joining, Duration) -> bool) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
-    // Where the last wait is, while what follows it has no break.
-    let mut wait: Option<usize> = None;
-    // What that one has taken in that was no wait.
-    let mut added = Duration::zero();
+    // The last wait, while what follows it has no break.
+    let mut wait: Option<Joining> = None;
     for piece in pieces {
         let broken = out.last().is_some_and(|last| last.to != piece.from);
         if broken || piece.kind == PieceKind::Failed {
@@ -571,23 +599,42 @@ fn waits_joined(pieces: Vec<Piece>, resolution: Duration) -> Vec<Piece> {
             out.push(piece);
             continue;
         }
-        match wait.filter(|&i| added + (piece.from - out[i].to) < resolution) {
-            Some(i) => {
-                added += piece.from - out[i].to;
-                out.truncate(i + 1);
-                let first = &mut out[i];
-                if piece.to - piece.from > first.to - first.from {
+        let length = piece.to - piece.from;
+        if let Some(one) = wait.as_mut() {
+            let between = piece.from - out[one.index].to;
+            let all = Joining {
+                index: one.index,
+                // The same one goes on where only the step of the plan changed.
+                count: one.count
+                    + u32::from(
+                        between > Duration::zero() || out[one.index].reason != piece.reason,
+                    ),
+                waited: one.waited + length,
+                added: one.added + between,
+            };
+            if may(&all, between) {
+                out.truncate(one.index + 1);
+                let first = &mut out[one.index];
+                if length > first.to - first.from {
                     first.reason = piece.reason;
                 }
                 first.to = piece.to;
                 first.step = None;
-            }
-            None => {
-                wait = Some(out.len());
-                added = Duration::zero();
-                out.push(piece);
+                if all.count > 1 {
+                    first.waits = Some(all.count);
+                    first.waited_seconds = Some(all.waited.num_seconds() as u64);
+                }
+                *one = all;
+                continue;
             }
         }
+        wait = Some(Joining {
+            index: out.len(),
+            count: 1,
+            waited: length,
+            added: Duration::zero(),
+        });
+        out.push(piece);
     }
     out
 }
@@ -652,12 +699,171 @@ fn fitted<T, U>(
 fn lane_drawn(pieces: Vec<Piece>, asked: Duration, resolution: Duration) -> Vec<Piece> {
     let mut apart = asked;
     loop {
-        let drawn = joined(&waits_joined(pieces.clone(), apart), resolution);
+        let drawn = joined(
+            &waits_joined(pieces.clone(), |all, _| all.added < apart),
+            resolution,
+        );
         if drawn.len() <= PIECES || apart > LONGEST_SPAN {
             return drawn;
         }
         apart = apart * 2;
     }
+}
+
+/// The pieces of one lane of a fitted answer: only a wait is kept however short it was, several
+/// short ones are what most of them was, and a short time that was not recorded is not told.
+fn lane_fitted(pieces: Vec<Piece>, pixel: Duration, coarser: Duration) -> Vec<Piece> {
+    let narrow = (pixel * PIECE_PIXELS).max(coarser);
+    let mut whole: Vec<Piece> = Vec::new();
+    for mut piece in pieces {
+        if let Some(last) = whole.last_mut().filter(|l| piece.from - l.to < narrow) {
+            match (last.kind, piece.kind) {
+                (PieceKind::Waited, PieceKind::Waited) => {}
+                (PieceKind::Waited, _) => piece.from = last.to,
+                _ => last.to = piece.from,
+            }
+        }
+        whole.push(piece);
+    }
+    let length = |p: &Piece| p.to - p.from;
+    let mut out: Vec<Piece> = Vec::new();
+    // Of the short ones that follow each other: from, to, and the last of each kind with how long
+    // that kind was in all.
+    type Run = (DateTime<Utc>, DateTime<Utc>, Vec<(Piece, Duration)>);
+    let mut run: Option<Run> = None;
+    let end_run = |run: &mut Option<Run>, out: &mut Vec<Piece>| {
+        let Some((from, to, kinds)) = run.take() else {
+            return;
+        };
+        let most = kinds
+            .into_iter()
+            .max_by_key(|(last, all)| (*all, last.from));
+        out.extend(most.map(|(mut most, _)| {
+            if (most.from, most.to) != (from, to) {
+                most.step = None;
+            }
+            (most.from, most.to) = (from, to);
+            most
+        }));
+    };
+    // A joined wait is never more something else than a wait, unless it needs that to be seen.
+    let may = |all: &Joining, between: Duration| {
+        between < pixel * WAIT_PIXELS
+            && (all.added <= all.waited || all.added + all.waited <= pixel * LEAST_WAIT_PIXELS)
+    };
+    for piece in waits_joined(whole, may) {
+        let short = length(&piece) < narrow && piece.kind != PieceKind::Waited;
+        if !short || run.as_ref().is_some_and(|r| r.1 != piece.from) {
+            end_run(&mut run, &mut out);
+        }
+        if !short {
+            out.push(piece);
+            continue;
+        }
+        let (_, to, kinds) = run.get_or_insert_with(|| (piece.from, piece.to, Vec::new()));
+        *to = piece.to;
+        match kinds.iter_mut().find(|(last, _)| last.kind == piece.kind) {
+            Some((last, all)) => {
+                *all += length(&piece);
+                *last = piece;
+            }
+            None => kinds.push((piece.clone(), length(&piece))),
+        }
+    }
+    end_run(&mut run, &mut out);
+    // What is still narrow goes into the longer neighbour, and into a wait only if there is no other.
+    let mut drawn: Vec<Piece> = Vec::new();
+    let mut rest = out.into_iter().peekable();
+    while let Some(piece) = rest.next() {
+        if length(&piece) >= narrow || piece.kind == PieceKind::Waited {
+            drawn.push(piece);
+            continue;
+        }
+        let open = |p: &&Piece| p.kind != PieceKind::Waited;
+        let before = drawn.last().filter(|p| p.to == piece.from).filter(open);
+        let after = rest.peek().filter(|p| p.from == piece.to).filter(open);
+        match (before.map(length), after.map(length)) {
+            (Some(a), b) if b.is_none_or(|b| a >= b) => {
+                if let Some(last) = drawn.last_mut() {
+                    last.to = piece.to;
+                }
+            }
+            (_, Some(_)) => {
+                if let Some(next) = rest.peek_mut() {
+                    next.from = piece.from;
+                }
+            }
+            _ => drawn.push(piece),
+        }
+    }
+    same_merged(drawn)
+}
+
+/// The round local time before `at`: a quarter of an hour, or more on a longer axis.
+fn round_before(at: DateTime<Utc>, axis: Duration) -> DateTime<Utc> {
+    let step = match axis.num_hours() {
+        0 => 5 * 60,
+        1..=11 => 15 * 60,
+        12..=71 => 60 * 60,
+        _ => 6 * 60 * 60,
+    };
+    let offset =
+        i64::from(chrono::Offset::fix(at.with_timezone(&chrono::Local).offset()).local_minus_utc());
+    let round = (at.timestamp() + offset).div_euclid(step) * step - offset;
+    DateTime::from_timestamp(round, 0).unwrap_or(at)
+}
+
+/// Where a fitted answer begins, and the long times in it in which nothing happened.
+fn fitted_axis(
+    lanes: &[Undrawn],
+    (from, to): (DateTime<Utc>, DateTime<Utc>),
+) -> (DateTime<Utc>, Vec<TimeSpan>) {
+    // The short ones have no bar, unless there are only such.
+    let any = lanes.iter().any(|(lane, ..)| !lane.short);
+    let mut busy: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+    for (_, _, pieces, marks) in lanes.iter().filter(|(lane, ..)| !any || !lane.short) {
+        // An agent may be finished, failed or in review for days: only that it came to be so
+        // happened, not that it still was after a time that was not recorded.
+        let mut before = None;
+        for piece in pieces {
+            match piece.kind {
+                PieceKind::Worked | PieceKind::Waited | PieceKind::Limit => {
+                    busy.push((piece.from, piece.to));
+                }
+                kind if before != Some(kind) => busy.push((piece.from, piece.from)),
+                _ => {}
+            }
+            before = Some(piece.kind);
+        }
+        busy.extend(marks.iter().map(|m| (m.at, m.at)));
+    }
+    // What only goes on from before the span did not happen in it.
+    busy.retain(|b| b.1 > from && b.0 < to);
+    busy.sort();
+    let Some(first) = busy.first() else {
+        return (from, Vec::new());
+    };
+    let begins = round_before(first.0, to - first.0).max(from);
+    let axis = to - begins;
+    let mut empty = Vec::new();
+    let mut end = first.0;
+    for (began, ended) in busy.into_iter().chain([(to, to)]) {
+        if (began - end) * 100 > axis * FOLDED_PERCENT {
+            empty.push((end, began));
+        }
+        end = end.max(ended);
+    }
+    let folded = empty
+        .iter()
+        .fold(Duration::zero(), |sum, e| sum + (e.1 - e.0));
+    // Some of it stays on both sides, so that what is there does not touch the break.
+    let margin = (axis - folded) / 50;
+    let whole = |at: DateTime<Utc>| at.duration_trunc(Duration::seconds(1)).unwrap_or(at);
+    let breaks = empty.into_iter().map(|(a, b)| TimeSpan {
+        from: whole(a + margin),
+        to: whole(b - margin),
+    });
+    (begins, breaks.collect())
 }
 
 /// How many worked and waited at each change; the most of each slice when there are too many.
@@ -809,6 +1015,8 @@ fn build(input: Input) -> Timeline {
         let mut marks = of.marks;
         tags(&mut marks, &of.seen);
         marks.retain(|m| m.at < until && m.end.unwrap_or(m.at) >= get.from);
+        // Told beside a piece, not drawn: what the agent itself did, not its many helpers.
+        marks.retain(|m| !get.fit || m.kind != LaneMarkKind::Subagent);
         marks.sort_by_key(|m| m.at);
         ids.push(recorded.id.as_str());
         all_pieces.push(pieces.clone());
@@ -825,6 +1033,10 @@ fn build(input: Input) -> Timeline {
             .chain(marks.first().map(|m| m.at))
             .min()
             .unwrap_or(until);
+        let present = pieces.iter().filter(|p| p.kind != PieceKind::Ended);
+        let present = present.fold(Duration::zero(), |sum, p| sum + (p.to - p.from));
+        // Of one that was there when the span began only the rest is known here.
+        let cut = pieces.first().is_some_and(|p| p.from <= get.from);
         let lane = Lane {
             session_id: recorded.id.clone(),
             name: session
@@ -838,6 +1050,7 @@ fn build(input: Input) -> Timeline {
                 .map(|s| s.host.clone())
                 .filter(|host| host != LOCAL_HOST),
             removed: !recorded.live,
+            short: !recorded.live && !cut && present < Duration::seconds(SHORT_SECONDS),
             pieces: Vec::new(),
             marks: Vec::new(),
             worked_seconds: seconds(&pieces, PieceKind::Worked),
@@ -846,6 +1059,11 @@ fn build(input: Input) -> Timeline {
         };
         lanes.push((lane, began, pieces, marks));
     }
+    // Of all agents, also of those left out below: a break says that nothing happened.
+    let (begins, breaks) = match get.fit {
+        true => fitted_axis(&lanes, (get.from, until)),
+        false => (get.from, Vec::new()),
+    };
     let more = lanes.len().saturating_sub(LANES);
     if more > 0 {
         lanes.sort_by(|(a, ..), (b, ..)| {
@@ -865,16 +1083,26 @@ fn build(input: Input) -> Timeline {
         .map(|(_, _, pieces, _)| pieces.iter().filter(|p| stays(p.kind)).count())
         .sum();
     let in_all = PIECES_IN_ALL.max(2 * stay + lanes.len());
+    // A pixel stands for less where less is drawn.
+    let folded = breaks
+        .iter()
+        .fold(begins - get.from, |sum, b| sum + (b.to - b.from));
+    let part = (span - folded).num_seconds() as f64 / span.num_seconds() as f64;
+    let pixel = Duration::milliseconds((resolution.num_milliseconds() as f64 * part) as i64)
+        .max(Duration::seconds(1));
     let drawn = fitted(
         &lanes,
-        resolution,
+        pixel,
         (PIECES, in_all),
         span,
-        |(_, _, pieces, _), coarse| lane_drawn(pieces.clone(), resolution, coarse),
+        |(_, _, pieces, _), coarse| match get.fit {
+            true => lane_fitted(pieces.clone(), pixel, coarse),
+            false => lane_drawn(pieces.clone(), pixel, coarse),
+        },
     );
     let marked = fitted(
         &lanes,
-        resolution,
+        pixel,
         (MARKS, MARKS_IN_ALL),
         span,
         |(.., marks), resolution| clustered(marks, resolution),
@@ -918,7 +1146,7 @@ fn build(input: Input) -> Timeline {
     };
     notes.extend(clock);
     Timeline {
-        from: get.from,
+        from: begins,
         to: get.to,
         states_since: recorded.states_since,
         details_since: first_line.into_iter().chain(first_change).min(),
@@ -927,8 +1155,10 @@ fn build(input: Input) -> Timeline {
             .iter()
             .map(|&(from, to)| TimeSpan { from, to })
             .collect(),
+        fit: get.fit,
+        breaks,
         lanes,
-        at_once: at_once(&all_pieces, resolution),
+        at_once: at_once(&all_pieces, pixel),
         waited: waited(&ids, &all_pieces),
         more_lanes: (more > 0).then_some(more as u32),
         notes,
@@ -1007,6 +1237,8 @@ mod tests {
                     kind,
                     reason: (kind == PieceKind::Waited).then_some(WaitingReason::Question),
                     step: None,
+                    waits: None,
+                    waited_seconds: None,
                 }
             })
             .collect()
@@ -1035,6 +1267,46 @@ mod tests {
                 "{pieces:?} {drawn:?}"
             );
             assert!(drawn.windows(2).all(|w| w[0].to <= w[1].from), "{drawn:?}");
+        }
+    }
+
+    #[test]
+    fn a_fitted_lane_keeps_every_wait_and_has_no_narrow_piece_beside_another() {
+        let mut seed = 11;
+        for round in 0..5000 {
+            let pieces = lane(&mut seed);
+            let pixel = Duration::seconds([1, 30, 600][round % 3]);
+            let drawn = lane_fitted(pieces.clone(), pixel, pixel);
+            assert!(drawn.windows(2).all(|w| w[0].to <= w[1].from), "{drawn:?}");
+            for wait in pieces.iter().filter(|p| p.kind == PieceKind::Waited) {
+                let kept = |d: &Piece| {
+                    d.kind == PieceKind::Waited && d.from <= wait.from && wait.to <= d.to
+                };
+                assert!(drawn.iter().any(kept), "{wait:?} {drawn:?}");
+            }
+            for wait in drawn.iter().filter(|p| p.kind == PieceKind::Waited) {
+                let inside = pieces
+                    .iter()
+                    .filter(|p| wait.from <= p.from && p.to <= wait.to);
+                let inside: Vec<Piece> = inside.cloned().collect();
+                let waited = time(&inside, PieceKind::Waited);
+                let all = wait.to - wait.from;
+                assert!(
+                    all - waited <= waited || all <= pixel * LEAST_WAIT_PIXELS,
+                    "{wait:?} {pieces:?}"
+                );
+                assert!(
+                    wait.waited_seconds
+                        .is_none_or(|s| s as i64 == waited.num_seconds()),
+                    "{wait:?} {pieces:?}"
+                );
+            }
+            for pair in drawn.windows(2).filter(|w| w[0].to == w[1].from) {
+                let narrow =
+                    |p: &Piece| p.kind != PieceKind::Waited && p.to - p.from < pixel * PIECE_PIXELS;
+                let waits = pair.iter().any(|p| p.kind == PieceKind::Waited);
+                assert!(waits || !pair.iter().any(narrow), "{pieces:?} {drawn:?}");
+            }
         }
     }
 }

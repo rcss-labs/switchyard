@@ -194,11 +194,12 @@ private struct SourcesPane: View {
                 Text("React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that \(draft.defaultAgent.label) writes. Messages you marked before Slack was connected, or before you changed the emoji, stay out.")
                     .font(.caption).foregroundStyle(Brand.quietInk)
             }
+            YumdrakeCardSection(draft: $draft)
         }
     }
 }
 
-/// "Let agents state their plan", with the words they are told. Not shown for a Core without plans.
+/// "Let agents state their plan". Not shown for a Core without plans.
 private struct PlanReportsRow: View {
     @Environment(AppStore.self) private var store
     @Binding var on: Bool?
@@ -206,14 +207,22 @@ private struct PlanReportsRow: View {
     var body: some View {
         if on != nil, store.plan.supported {
             Toggle("Let agents state their plan", isOn: Binding(get: { on ?? true }, set: { on = $0 }))
-            Text("The Plan screen then also shows what is still to come. Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
+            Text("An agent is told how to state its plan, and the Plan screen shows it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let taught = store.plan.plan?.taughtText, !taught.isEmpty {
-                Text("What they are told:").font(.caption).foregroundStyle(.secondary)
-                Text(verbatim: taught).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
-            }
+        }
+    }
+}
+
+/// Core's words for everything agents are told. Not shown while there are none.
+private struct TaughtTextBlock: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if let taught = store.plan.taughtText {
+            Text("What agents are told").font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: taught).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
         }
     }
 }
@@ -233,6 +242,12 @@ private struct AgentsPane: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     PlanReportsRow(on: draft.planReports)
+                    if draft.wrappedValue.teachOpenAgents != nil {
+                        Toggle("Tell agents how to open other agents", isOn: Binding(get: { draft.wrappedValue.teachOpenAgents ?? true }, set: { draft.wrappedValue.teachOpenAgents = $0 }))
+                        Text("An agent learns the commands yard new and yard list, to open another agent when you ask it to.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    TaughtTextBlock()
                     if draft.wrappedValue.noticeCircles != nil {
                         Toggle("Notify when an agent seems to go in circles", isOn: Binding(get: { draft.wrappedValue.noticeCircles ?? true }, set: { draft.wrappedValue.noticeCircles = $0 }))
                         Text("Off: the bar is shown all the same. Nothing ever stops an agent.")
@@ -287,6 +302,10 @@ private struct AgentsPane: View {
         }
         .sheet(item: $editing) { RepoEditor(repo: $0) }
         .task { await store.loadPrograms() }
+        // What agents are told is read at once only while it can be seen.
+        .onAppear { store.plan.taughtShown(true) }
+        .onDisappear { store.plan.taughtShown(false) }
+        .background(WindowShown { store.plan.taughtShown($0) })
     }
 }
 

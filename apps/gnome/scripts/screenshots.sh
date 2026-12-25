@@ -45,7 +45,9 @@ shot() { # name scheme screen [core flags...]
     # WINDOW=WIDTHxHEIGHT opens a smaller window on the same screen.
     local window=${WINDOW:-$size}
     # GROUPING=project|computer: how the sidebar groups the agents.
-    printf '{"window_width":%d,"window_height":%d,"agent_grouping":"%s"}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" "${GROUPING:-state}" \
+    # PLAN_AGENT=all|none|ID: whose plan the Plan screen opens on; else it takes its own pick.
+    local plan=${PLAN_AGENT:+,\"plan_agent\":\"$PLAN_AGENT\"}
+    printf '{"window_width":%d,"window_height":%d,"agent_grouping":"%s"%s}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" "${GROUPING:-state}" "$plan" \
         >"$HOME/.local/state/switchyard/gnome-view.json"
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
@@ -125,6 +127,9 @@ for scheme in ${SCHEMES:-light dark}; do
     shot inbox-slack "$scheme" "inbox:item-sl-1"
     shot inbox-slack-working "$scheme" "inbox:item-sl-2"
     shot inbox-slack-failed "$scheme" "inbox:item-sl-3"
+    # A failed Yumdrake run.
+    shot inbox-yumdrake "$scheme" "inbox:item-yd-4812"
+    WINDOW=560x900 shot inbox-yumdrake-narrow "$scheme" "inbox:item-yd-4812"
     shot inbox-source-down "$scheme" "inbox:item-do-4710" --source-down
     WINDOW=560x900 shot inbox-narrow "$scheme" "inbox:item-do-4710"
     WINDOW=560x900 shot inbox-narrow-table "$scheme" "inbox:item-do-4710:900"
@@ -169,11 +174,23 @@ for scheme in ${SCHEMES:-light dark}; do
     done
     shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude
     shot settings-agents-old-core "$scheme" "settings:agents" --no-programs
+    # The block of what agents are told is low on the page: run with SIZE=1440x1600 to see it.
+    shot settings-agents-told "$scheme" "settings:agents" --plan --taught
+    WINDOW=560x1600 shot settings-agents-told-narrow "$scheme" "settings:agents" --plan --taught
+    shot settings-agents-told-none "$scheme" "settings:agents" --plan --no-taught
     shot settings-sources-old-core "$scheme" "settings:sources" --no-connectors
     # The connector cards, their form and the Inbox rows, under the names of the Mac's pictures.
     shot sources-connected-notset-unreachable "$scheme" "settings:sources" --connectors mixed
     shot sources-refused-unchecked-incomplete "$scheme" "settings:sources" --connectors bad
     WINDOW=640x900 shot sources-narrow "$scheme" "settings:sources" --connectors bad
+    # The Yumdrake card with its two logins, and its form.
+    WAIT=7 shot sources-yumdrake "$scheme" "connector:yumdrake_agents" --connectors mixed
+    WAIT=7 shot sources-yumdrake-refused "$scheme" "connector:yumdrake" --connectors bad
+    WAIT=7 WINDOW=560x900 shot sources-yumdrake-narrow "$scheme" "connector:yumdrake_agents" --connectors mixed
+    WAIT=8 shot form-yumdrake-empty "$scheme" "connect:yumdrake" --connectors form
+    yumdrake="yum.acme.example,,made-up-token,made-up-token"
+    WAIT=8 shot form-yumdrake-refused "$scheme" "connect:yumdrake:$yumdrake:submit" --connectors form
+    WAIT=8 WINDOW=560x900 shot form-yumdrake-narrow "$scheme" "connect:yumdrake:yum.acme.example" --connectors form
     shot sources-wrong-query "$scheme" "settings:sources" --connectors problems
     WAIT=7 shot sources-opened-from-inbox-slack "$scheme" "connector:slack" --connectors problems
     shot inbox-problem-rows "$scheme" inbox --connectors problems
@@ -279,9 +296,16 @@ for scheme in ${SCHEMES:-light dark}; do
     WINDOW=1100x600 WAIT=7 shot insight-low-window "$scheme" "agent:ag-docdb" --insight
     WAIT=8 shot insight-start-sheet "$scheme" "start:item-do-4710,item-gh-231,item-gh-240" --insight
     # The plan screen: every state and source, and a long run of three versions.
-    WAIT=7 shot plan "$scheme" plan --plan
-    WAIT=7 shot plan-versions "$scheme" plan --plan-versions
-    WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
+    PLAN_AGENT=all WAIT=7 shot plan "$scheme" plan --plan
+    PLAN_AGENT=all WAIT=7 shot plan-versions "$scheme" plan --plan-versions
+    PLAN_AGENT=all WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
+    # One agent at a time, on a busy day.
+    WAIT=7 shot plan-needs-you "$scheme" plan --plan-busy
+    PLAN_AGENT=yum WAIT=7 shot plan-one-agent "$scheme" plan --plan-busy
+    PLAN_AGENT=jenkins WAIT=7 shot plan-failed "$scheme" plan --plan-busy
+    PLAN_AGENT=all WAIT=7 shot plan-all-agents "$scheme" plan --plan-busy
+    PLAN_AGENT=yum WAIT=7 WINDOW=640x900 shot plan-one-agent-narrow "$scheme" plan --plan-busy
+    WAIT=7 WINDOW=360x900 shot plan-needs-you-narrow "$scheme" plan --plan-busy
     # The timeline, the reader for big logs and the tunnels.
     WAIT=7 shot timeline "$scheme" timeline --tools
     WAIT=7 shot logs "$scheme" logs:/var/log/api.log --tools

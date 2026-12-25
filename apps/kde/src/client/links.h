@@ -12,11 +12,15 @@
 namespace sy {
 
 /// The address to open for a link that came from outside (a ticket, a pull request, a message), or "" when it must not
-/// be opened. Only https; http only when it is the host of the Jira base URL the owner configured as http.
+/// be opened. Only https; http only when it is the host of the Jira base URL the owner configured as http, or a Yumdrake
+/// server on this computer.
 /// Never file:, a custom scheme or a script.
-QString linkToOpen(const QString &url, const QString &jiraBaseUrl);
+QString linkToOpen(const QString &url, const QString &jiraBaseUrl, const QString &yumdrakeUrl = {});
 
-/// "Open in Jira", "Open in GitHub", "Open in Slack".
+/// linkToOpen for the link of an inbox item: a Yumdrake item opens only at its own server, `yumdrakeUrl`.
+QString sourceLinkToOpen(SourceKind kind, const QString &url, const QString &jiraBaseUrl, const QString &yumdrakeUrl);
+
+/// "Open in Jira", "Open in GitHub", "Open in Slack", "Open in Yumdrake".
 QString sourceLinkLabel(SourceKind kind);
 
 /// The button that opens an agent's folder.

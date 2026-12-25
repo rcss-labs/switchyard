@@ -101,6 +101,8 @@ fn offered(item: &SourceItem) -> Vec<ItemAction> {
             action("reply", "Reply in thread", In::Text),
             action("done", "Done", In::None),
         ],
+        // A run is only read here.
+        SourceKind::Yumdrake => vec![],
     }
 }
 

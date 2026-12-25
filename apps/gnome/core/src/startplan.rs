@@ -345,7 +345,7 @@ impl Plan {
             let item = &line.item;
             let name = match item.source {
                 SourceKind::Slack => item.title.clone(),
-                _ => format!("{} {}", item.external_id, item.title),
+                _ => format!("{} {}", crate::viewmodel::readable_id(item), item.title),
             };
             let request = CreateSession {
                 attachments: Vec::new(),

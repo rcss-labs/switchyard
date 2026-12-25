@@ -486,6 +486,6 @@ impl Engine {
         let plan = self.plan_refresh()?;
         self.plan.kept.lock().unwrap().owner.edit(edit, &plan)?;
         self.plan_keep();
-        to_value(&self.plan_refresh()?)
+        self.plan_answer()
     }
 }

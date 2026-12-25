@@ -18,7 +18,11 @@ public enum BranchNaming {
         return name
     }
 
-    public static func suggest(for item: SourceItem) -> String { suggest(externalId: item.number ?? "", title: item.title) }
+    public static func suggest(for item: SourceItem) -> String {
+        let number = item.number ?? ""
+        // "#4812" alone does not say what is numbered.
+        return suggest(externalId: item.source == .yumdrake ? "run-" + number : number, title: item.title)
+    }
 
     public static func scratch(date: String, n: Int) -> String { "scratch/\(date)-\(n)" }
 }

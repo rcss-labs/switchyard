@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
-use switchyard_proto::{method, AgentKind, CreateSession, Session, WorkspaceRequest};
+use switchyard_proto::{
+    error_code, method, AgentKind, CreateSession, ListAgents, OpenAgent, Session, WorkspaceRequest,
+};
 
 pub const EXIT_FAILURE: i32 = 1;
 pub const EXIT_UNREACHABLE: i32 = 3;
@@ -113,7 +115,7 @@ pub struct NewArgs {
     /// Agent: claude or codex
     #[arg(long, value_parser = parse_agent)]
     pub agent: Option<AgentKind>,
-    /// Remote host name (default: local)
+    /// Remote host name (default: local; inside an agent, the host of that agent)
     #[arg(long)]
     pub host: Option<String>,
     /// First prompt for the agent
@@ -159,7 +161,8 @@ pub enum ConnectorCommand {
     /// Set a connector's token: read from a no-echo prompt on a terminal, else one line from
     /// stdin. The token is never taken from the command line.
     Set {
-        /// jira, github, slack or onepassword (the 1Password service account token)
+        /// jira, github, slack, onepassword (the 1Password service account token), yumdrake
+        /// (your own token, for the Inbox) or yumdrake_agents (the one agents get)
         name: String,
     },
     /// Show which connectors have a token (never the values)
@@ -283,6 +286,51 @@ impl Ctx {
             MAX_RESPONSE,
         )?)
     }
+
+    /// Inside an agent the call says who asks: on a host that is the only way Core takes it.
+    /// Outside one, with a Core that does not know the method, and with an id that Core's own
+    /// socket does not know, `otherwise` is called. A Runner of a host that knows neither method
+    /// is too old.
+    fn call_as_agent(
+        &self,
+        as_agent: impl FnOnce(String) -> (&'static str, Value),
+        otherwise: (&str, Value),
+    ) -> Result<Value, Failure> {
+        let Some(session) = paths::session_id(None) else {
+            return self.call(otherwise.0, otherwise.1);
+        };
+        let ask = |method: &str, params| {
+            client::call(&self.socket, method, params, DEFAULT_TIMEOUT, MAX_RESPONSE)
+        };
+        let (method, params) = as_agent(session);
+        let answer = match ask(method, params) {
+            Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {
+                ask(otherwise.0, otherwise.1)
+            }
+            // A terminal left from a removed session keeps its id. Core's own socket takes the
+            // plain call all the same; a host's link relays none, and then the id is at fault.
+            Err(CallError::Rpc(e))
+                if e.code == error_code::NOT_FOUND && e.message == "session not found" =>
+            {
+                match ask(otherwise.0, otherwise.1) {
+                    Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {
+                        return Err(Failure::new(
+                            "SWITCHYARD_SESSION_ID points to a session this Switchyard does \
+                             not have",
+                        ))
+                    }
+                    answer => answer,
+                }
+            }
+            answer => answer,
+        };
+        match answer {
+            Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => Err(Failure::new(
+                "Switchyard or its Runner on this host needs an update",
+            )),
+            answer => Ok(answer?),
+        }
+    }
 }
 
 fn require_session(flag: Option<String>) -> Result<String, Failure> {
@@ -400,9 +448,15 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         },
         attachments: Vec::new(),
     };
-    let result = ctx.call(
-        method::SESSIONS_CREATE,
-        serde_json::to_value(&request).unwrap_or(Value::Null),
+    let result = ctx.call_as_agent(
+        |opener| {
+            let asked = OpenAgent {
+                opener,
+                session: request.clone(),
+            };
+            (method::AGENTS_OPEN, json!(asked))
+        },
+        (method::SESSIONS_CREATE, json!(request)),
     )?;
     if args.json {
         return writeln!(out, "{result}").map_err(io_failure);
@@ -427,7 +481,10 @@ fn state_name(s: &Session) -> String {
 }
 
 fn list(ctx: &Ctx, as_json: bool, out: &mut dyn Write) -> Result<(), Failure> {
-    let result = ctx.call(method::SESSIONS_LIST, Value::Null)?;
+    let result = ctx.call_as_agent(
+        |opener| (method::AGENTS_LIST, json!(ListAgents { opener })),
+        (method::SESSIONS_LIST, Value::Null),
+    )?;
     if as_json {
         return writeln!(out, "{result}").map_err(io_failure);
     }
@@ -663,7 +720,7 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
             for c in list.as_array().into_iter().flatten() {
                 let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
                 let set = c.get("is_set").and_then(Value::as_bool).unwrap_or(false);
-                writeln!(out, "{:<14} {}", name, if set { "set" } else { "not set" })
+                writeln!(out, "{:<16} {}", name, if set { "set" } else { "not set" })
                     .map_err(io_failure)?;
             }
             Ok(())

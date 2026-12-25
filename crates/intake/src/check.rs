@@ -62,9 +62,20 @@ pub fn poll_failure(service: &str, error: &IntakeError) -> PollFailure {
     let cannot = |why: &str| PollFailure::Unreachable(cannot_reach(service, why));
     match error {
         IntakeError::Login { .. } => PollFailure::Refused,
+        // A Yumdrake refusal carries Yumdrake's reason: without one, something else answered.
+        IntakeError::Status {
+            service: "yumdrake",
+            status,
+        } => cannot(&answered(*status)),
         IntakeError::Status { status: 401, .. } | IntakeError::Refused { status: 401, .. } => {
             PollFailure::Refused
         }
+        // Yumdrake answers 403 only to a login that may not look at runs any more.
+        IntakeError::Refused {
+            service: "yumdrake",
+            status: 403,
+            ..
+        } => PollFailure::Refused,
         IntakeError::Api { message, .. } if SLACK_LOGIN_ERRORS.contains(&message.as_str()) => {
             PollFailure::Refused
         }
@@ -101,7 +112,7 @@ fn answered(status: u16) -> String {
 }
 
 /// Takes the token out of text that came from a server.
-fn scrubbed(text: &str, token: &Token) -> String {
+pub(crate) fn scrubbed(text: &str, token: &Token) -> String {
     match token.expose() {
         "" => text.to_string(),
         secret => text.replace(secret, "[token]"),
@@ -141,6 +152,153 @@ pub fn jira_site(pasted: &str) -> Option<String> {
     };
     let port = port.map(|p| format!(":{p}")).unwrap_or_default();
     Some(format!("https://{name}{domain}{port}"))
+}
+
+/// `scheme://host[:port]` of what was pasted, in lower case. A token travels in the clear only
+/// to this computer, so `http` to any other host is `None`.
+pub fn yumdrake_server(pasted: &str) -> Option<String> {
+    let pasted = pasted.trim();
+    let (scheme, rest) = pasted.split_once("://").unwrap_or(("https", pasted));
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .to_ascii_lowercase();
+    // The colons inside the brackets of an IPv6 address name no port.
+    let (name, port) = match host.strip_prefix('[') {
+        Some(inside) => {
+            let (address, after) = inside.split_once(']')?;
+            address.parse::<std::net::Ipv6Addr>().ok()?;
+            let port = match after {
+                "" => None,
+                after => Some(after.strip_prefix(':')?),
+            };
+            (address, port)
+        }
+        None => match host.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host.as_str(), None),
+        },
+    };
+    let port = match port {
+        Some(port) => Some(port.parse::<u16>().ok()?),
+        None => None,
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let label = |l: &str| !l.is_empty() && l.chars().all(plain);
+    if !host.starts_with('[') && !name.split('.').all(label) {
+        return None;
+    }
+    let loopback = is_loopback(name);
+    match scheme.as_str() {
+        "https" => {}
+        "http" if loopback => {}
+        _ => return None,
+    }
+    // The default port names no other server, and the apps leave it out.
+    let host = match (scheme.as_str(), port) {
+        ("https", Some(443)) | ("http", Some(80)) => host
+            .rsplit_once(':')
+            .map_or(host.as_str(), |(name, _)| name),
+        _ => host.as_str(),
+    };
+    Some(format!("{scheme}://{host}"))
+}
+
+fn is_loopback(name: &str) -> bool {
+    name == "localhost"
+        || name.ends_with(".localhost")
+        // `::ffff:127.0.0.1` is the loopback of IPv4, too.
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.to_canonical().is_loopback())
+}
+
+/// Whether a server, as [`yumdrake_server`] writes it, is on the computer that asks.
+pub fn yumdrake_on_this_computer(server: &str) -> bool {
+    let host = server.split_once("://").map_or(server, |(_, host)| host);
+    let name = match host.strip_prefix('[') {
+        Some(inside) => inside.split_once(']').map(|(address, _)| address),
+        None => host.split(':').next(),
+    };
+    name.is_some_and(is_loopback)
+}
+
+/// Who a Yumdrake token belongs to and what it may do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct YumdrakeIdentity {
+    pub identity: Identity,
+    pub user_id: i64,
+    pub token_id: Option<i64>,
+    pub read_only: bool,
+    /// Whether the token may read logs anywhere.
+    pub may_view_logs: bool,
+}
+
+pub async fn yumdrake(
+    client: &dyn HttpClient,
+    server: &str,
+    token: &Token,
+) -> Result<YumdrakeIdentity, CheckError> {
+    let site = |reason: &str| CheckError::Refused {
+        field: Field::Site,
+        reason: reason.into(),
+    };
+    let server = yumdrake_server(server).ok_or_else(|| {
+        // An address that would do with https has only the wrong scheme.
+        let rest = server.split_once("://").map_or(server, |(_, rest)| rest);
+        site(match yumdrake_server(rest) {
+            Some(_) => "The server's address has to start with https://.",
+            None => "The server's address cannot be read.",
+        })
+    })?;
+    let request = HttpRequest::get(format!("{server}/api/v1/me"))
+        .header("Authorization", format!("Bearer {}", token.expose()))
+        .header("Accept", "application/json");
+    let response = ask(client, "Yumdrake", request).await?;
+    let me = body(&response);
+    let other = || site("This address is not a Yumdrake server.");
+    match response.status {
+        200 => {}
+        // Whatever stands in front of the server can refuse too, and says it in its own way.
+        401 if me["error"]["message"].is_string() => {
+            return Err(CheckError::Login(
+                "Yumdrake no longer accepts this token.".into(),
+            ))
+        }
+        403 => {
+            let said = me["error"]["message"].as_str().ok_or_else(other)?;
+            // The token is accepted: it is the server that says why it may not be used.
+            return Err(CheckError::Refused {
+                field: Field::Token,
+                reason: shown(said, token),
+            });
+        }
+        _ => return Err(other()),
+    }
+    let name = ["name", "email"]
+        .iter()
+        .find_map(|k| me[*k].as_str().filter(|v| !v.is_empty()));
+    // Asked with a token, Yumdrake always says what that token may do.
+    let own = &me["token"];
+    let (Some(user_id), Some(name), true) = (me["id"].as_i64(), name, own.is_object()) else {
+        return Err(other());
+    };
+    let mut grants = own["grants"].as_array().into_iter().flatten();
+    Ok(YumdrakeIdentity {
+        identity: Identity {
+            account: shown(name, token),
+            place: crate::yumdrake::host_of(&server).to_string(),
+            scopes: None,
+        },
+        user_id,
+        token_id: own["id"].as_i64(),
+        read_only: own["read_only"] == true,
+        // Only a limited token lists what it may do.
+        may_view_logs: own["access"] != "limited"
+            || grants.any(|grant| grant["action"] == "view_logs"),
+    })
 }
 
 /// One request of a check: no retries, so that the owner is not kept waiting.
@@ -354,6 +512,230 @@ pub async fn slack(client: &dyn HttpClient, token: &Token) -> Result<Identity, C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_under_localhost_and_mapped_loopback_are_this_computer() {
+        for typed in [
+            "http://yum.localhost:8080",
+            "http://[::ffff:127.0.0.1]:8080",
+        ] {
+            let server = yumdrake_server(typed).unwrap_or_else(|| panic!("{typed} refused"));
+            assert!(yumdrake_on_this_computer(&server), "{typed}");
+        }
+        for typed in ["https://localhost.example.com", "https://[::ffff:10.0.0.1]"] {
+            assert!(!yumdrake_on_this_computer(typed), "{typed}");
+        }
+    }
+
+    use crate::http::FakeHttp;
+
+    const TOKEN: &str = "ymd_made_up_token";
+
+    fn me(token: Value) -> Value {
+        json!({"id": 2, "email": "dana@example.com", "name": "Dana", "source": "local",
+               "admin": false, "grants": [], "token": token})
+    }
+
+    async fn checked(status: u16, body: Value) -> Result<YumdrakeIdentity, CheckError> {
+        let fake = FakeHttp::new(move |_| HttpResponse::json(status, &body));
+        yumdrake(&fake, "https://yum.example.com:8443", &Token::new(TOKEN)).await
+    }
+
+    #[test]
+    fn a_pasted_address_becomes_one_server() {
+        for (pasted, server) in [
+            (
+                "https://Yum.Example.com:8443/runs/12?x=1",
+                "https://yum.example.com:8443",
+            ),
+            (
+                "https://me:pw@yum.example.com:8443/",
+                "https://yum.example.com:8443",
+            ),
+            (" yum.example.com ", "https://yum.example.com"),
+            ("http://localhost:18280", "http://localhost:18280"),
+            ("http://127.0.0.1:18280/cli", "http://127.0.0.1:18280"),
+            ("http://[::1]:18280", "http://[::1]:18280"),
+        ] {
+            assert_eq!(yumdrake_server(pasted).as_deref(), Some(server), "{pasted}");
+        }
+        // The default port names no other server.
+        for (pasted, server) in [
+            ("https://yum.example.com:443/cli", "https://yum.example.com"),
+            ("yum.example.com:0443", "https://yum.example.com"),
+            ("http://localhost:80", "http://localhost"),
+            ("https://[::1]:443", "https://[::1]"),
+            ("https://yum.example.com:80", "https://yum.example.com:80"),
+            ("http://localhost:443", "http://localhost:443"),
+        ] {
+            assert_eq!(yumdrake_server(pasted).as_deref(), Some(server), "{pasted}");
+        }
+        for refused in [
+            "http://yum.example.com",
+            "http://127.0.0.1.example.com",
+            "http://localhost@yum.example.com",
+            "ftp://yum.example.com",
+            "https://",
+            "https://yum.example.com:port",
+            "https://yum example.com",
+            "",
+        ] {
+            assert_eq!(yumdrake_server(refused), None, "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_says_who_it_is_and_what_it_may_do() {
+        let limited = |grants: Value| {
+            me(json!({"id": 7, "access": "limited", "read_only": true, "grants": grants}))
+        };
+        let grant = |action: &str| json!({"action": action, "label": "dev", "environment": "", "folder_id": 0});
+        let fake =
+            FakeHttp::new(move |_| HttpResponse::json(200, &limited(json!([grant("view_logs")]))));
+        let found = yumdrake(&fake, "https://yum.example.com:8443", &Token::new(TOKEN))
+            .await
+            .unwrap();
+        assert_eq!(found.identity.account, "Dana");
+        assert_eq!(found.identity.place, "yum.example.com:8443");
+        assert_eq!((found.user_id, found.token_id), (2, Some(7)));
+        assert!(found.read_only && found.may_view_logs);
+        let sent = &fake.requests()[0];
+        assert_eq!(sent.url, "https://yum.example.com:8443/api/v1/me");
+        assert_eq!(
+            sent.header_value("authorization"),
+            Some("Bearer ymd_made_up_token")
+        );
+
+        let without = checked(200, limited(json!([grant("run")]))).await.unwrap();
+        assert!(!without.may_view_logs);
+        // The grants of the person are not those of the token.
+        let mut of_person = limited(json!([]));
+        of_person["grants"] = json!([grant("view_logs")]);
+        assert!(!checked(200, of_person).await.unwrap().may_view_logs);
+        let full = me(json!({"id": 8, "access": "full", "read_only": false, "grants": []}));
+        let full = checked(200, full).await.unwrap();
+        assert!(full.may_view_logs && !full.read_only);
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_and_a_page_that_is_no_yumdrake_are_told_apart() {
+        let refused = json!({"error": {"code": "unauthorized", "message": "sign in"}});
+        assert!(matches!(
+            checked(401, refused).await,
+            Err(CheckError::Login(_))
+        ));
+        let forbidden =
+            json!({"error": {"code": "forbidden", "message": "your account is disabled"}});
+        assert_eq!(
+            checked(403, forbidden).await,
+            Err(CheckError::Refused {
+                field: Field::Token,
+                reason: "your account is disabled".into(),
+            })
+        );
+        let elsewhere = Err(CheckError::Refused {
+            field: Field::Site,
+            reason: "This address is not a Yumdrake server.".into(),
+        });
+        let page = FakeHttp::new(|_| HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: b"<html>hello</html>".to_vec(),
+        });
+        let token = Token::new(TOKEN);
+        assert_eq!(
+            yumdrake(&page, "https://yum.example.com", &token).await,
+            elsewhere
+        );
+        assert_eq!(checked(404, json!({})).await, elsewhere);
+        // A gateway in front of the server refuses too, but not in Yumdrake's words.
+        assert_eq!(
+            checked(401, json!({"message": "Unauthorized"})).await,
+            elsewhere
+        );
+        assert_eq!(checked(403, json!({})).await, elsewhere);
+        assert!(matches!(
+            checked(502, json!({})).await,
+            Err(CheckError::Unreachable(_))
+        ));
+        // Nothing is sent where the token would travel in the clear.
+        let fake = FakeHttp::new(|_| HttpResponse::json(200, &json!({})));
+        let plain = yumdrake(&fake, "http://yum.example.com", &token).await;
+        assert!(matches!(plain, Err(CheckError::Refused { .. })));
+        assert!(fake.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_token_is_not_yumdrakes() {
+        let mut answer = me(Value::Null);
+        answer.as_object_mut().unwrap().remove("token");
+        assert_eq!(
+            checked(200, answer).await,
+            Err(CheckError::Refused {
+                field: Field::Site,
+                reason: "This address is not a Yumdrake server.".into(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_address_says_what_is_wrong_with_it() {
+        let fake = FakeHttp::new(|_| HttpResponse::json(200, &json!({})));
+        let https = "The server's address has to start with https://.";
+        let unread = "The server's address cannot be read.";
+        for (address, reason) in [
+            ("http://yum.example.com", https),
+            ("ftp://yum.example.com", https),
+            ("https://yum example.com", unread),
+            ("http://yum.example.com:port", unread),
+            ("", unread),
+        ] {
+            let refused = yumdrake(&fake, address, &Token::new(TOKEN)).await;
+            let expected = CheckError::Refused {
+                field: Field::Site,
+                reason: reason.into(),
+            };
+            assert_eq!(refused, Err(expected), "{address}");
+        }
+        assert!(fake.requests().is_empty());
+    }
+
+    #[test]
+    fn a_403_of_yumdrake_refuses_the_connection() {
+        let forbidden = IntakeError::Refused {
+            service: "yumdrake",
+            status: 403,
+            reason: "you do not have permission to do this".into(),
+        };
+        assert_eq!(poll_failure("Yumdrake", &forbidden), PollFailure::Refused);
+        let down = IntakeError::Unavailable {
+            service: "yumdrake",
+            reason: None,
+        };
+        assert_eq!(down.to_string(), "Yumdrake does not answer right now");
+    }
+
+    #[test]
+    fn an_answer_that_is_not_yumdrakes_counts_as_out_of_reach() {
+        for status in [302, 401, 403, 404] {
+            let gateway = IntakeError::Status {
+                service: "yumdrake",
+                status,
+            };
+            assert_eq!(
+                poll_failure("Yumdrake", &gateway),
+                PollFailure::Unreachable(format!(
+                    "Yumdrake cannot be reached: it answered HTTP {status}."
+                )),
+            );
+        }
+        let refused = IntakeError::Refused {
+            service: "yumdrake",
+            status: 401,
+            reason: "sign in".into(),
+        };
+        assert_eq!(poll_failure("Yumdrake", &refused), PollFailure::Refused);
+    }
 
     #[test]
     fn a_503_counts_as_a_service_that_cannot_be_reached_in_its_own_words() {

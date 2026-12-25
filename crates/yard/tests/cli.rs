@@ -375,6 +375,145 @@ fn new_builds_the_create_request() {
     );
 }
 
+const AS_AGENT: &[(&str, &str)] = &[("SWITCHYARD_SESSION_ID", "sy-9")];
+
+/// The methods a fake Core was asked for, with their params.
+fn asked(core: &FakeCore) -> Vec<(String, Value)> {
+    let requests = core.requests.lock().unwrap();
+    let one = |r: &Value| (r["method"].as_str().unwrap().into(), r["params"].clone());
+    requests.iter().map(one).collect()
+}
+
+#[test]
+fn new_and_list_name_their_opener_inside_an_agent() {
+    let core = fake_core(|req| match req["method"].as_str() {
+        Some("agents.open" | "sessions.create") => Reply::Result(session_json()),
+        _ => Reply::Result(json!([session_json()])),
+    });
+    assert!(yard(&core.socket, &["new", "--name", "n"], "", AS_AGENT)
+        .status
+        .success());
+    assert!(yard(&core.socket, &["list"], "", AS_AGENT).status.success());
+    assert!(yard(&core.socket, &["new"], "", &[]).status.success());
+    assert!(yard(&core.socket, &["list"], "", &[]).status.success());
+    let asked = asked(&core);
+    let methods: Vec<&str> = asked.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(
+        methods,
+        [
+            "agents.open",
+            "agents.list",
+            "sessions.create",
+            "sessions.list"
+        ]
+    );
+    assert_eq!(asked[0].1["opener"], "sy-9");
+    assert_eq!(asked[0].1["name"], "n");
+    assert_eq!(asked[0].1["workspace"], json!({"kind": "scratch"}));
+    assert_eq!(asked[0].1["host"], json!(null));
+    assert_eq!(asked[1].1, json!({"opener": "sy-9"}));
+    assert!(asked[2].1.get("opener").is_none());
+}
+
+#[test]
+fn new_falls_back_when_core_does_not_know_agents_open() {
+    let core = fake_core(|req| match req["method"].as_str() {
+        Some("agents.open" | "agents.list") => Reply::Error(-32601, "unknown method"),
+        Some("sessions.create") => Reply::Result(session_json()),
+        _ => Reply::Result(json!([session_json()])),
+    });
+    for args in [["new"], ["list"]] {
+        let out = yard(&core.socket, &args, "", AS_AGENT);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("sy-1"));
+    }
+    let asked = asked(&core);
+    let methods: Vec<&str> = asked.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(
+        methods,
+        [
+            "agents.open",
+            "sessions.create",
+            "agents.list",
+            "sessions.list"
+        ]
+    );
+    assert!(asked[1].1.get("opener").is_none());
+
+    // Any other refusal stands.
+    let core = fake_core(|_| Reply::Error(-32602, "unknown host"));
+    let out = yard(&core.socket, &["new"], "", AS_AGENT);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(core.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_agent_is_told_to_update_when_neither_method_is_known() {
+    let core = fake_core(|_| Reply::Error(-32601, "unknown method sessions.create"));
+    for args in [["new"], ["list"]] {
+        let out = yard(&core.socket, &args, "", AS_AGENT);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("Switchyard or its Runner on this host needs an update"),
+            "{said}"
+        );
+        assert!(!said.contains("unknown method"), "{said}");
+    }
+}
+
+/// A terminal left from a removed session keeps its id. Core's own socket takes the plain
+/// calls all the same.
+#[test]
+fn an_unknown_opener_falls_back_on_cores_own_socket() {
+    for args in [["new"], ["list"]] {
+        let core = fake_core(|req| match req["method"].as_str() {
+            Some("agents.open" | "agents.list") => Reply::Error(-32001, "session not found"),
+            Some("sessions.create") => Reply::Result(session_json()),
+            _ => Reply::Result(json!([session_json()])),
+        });
+        let out = yard(&core.socket, &args, "", AS_AGENT);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("sy-1"));
+        let asked = asked(&core);
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[1].0.starts_with("sessions."), "{asked:?}");
+        assert!(asked[1].1.get("opener").is_none());
+    }
+}
+
+/// A host's link relays no `sessions.*`.
+#[test]
+fn an_unknown_opener_is_named_by_its_variable_over_a_hosts_link() {
+    let core = fake_core(|req| match req["method"].as_str() {
+        Some("agents.open" | "agents.list") => Reply::Error(-32001, "session not found"),
+        _ => Reply::Error(-32601, "unknown method"),
+    });
+    for args in [["new"], ["list"]] {
+        let out = yard(&core.socket, &args, "", AS_AGENT);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        let meant = "SWITCHYARD_SESSION_ID points to a session this Switchyard does not have";
+        assert!(said.contains(meant), "{said}");
+    }
+    // Something else that is not there keeps its own words.
+    let core = fake_core(|_| Reply::Error(-32001, "inbox item not found"));
+    let out = yard(&core.socket, &["new", "--source-item", "i"], "", AS_AGENT);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("inbox item not found"));
+    assert_eq!(core.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn json_output_is_the_whole_session() {
+    let core = fake_core(|_| Reply::Result(session_json()));
+    let args = ["new", "--source-item", "item-1", "--json"];
+    let out = yard(&core.socket, &args, "", AS_AGENT);
+    assert_eq!(stdout_json(&out), session_json());
+    let asked = asked(&core);
+    assert_eq!(asked[0].0, "agents.open");
+    assert_eq!(asked[0].1["source_item_id"], "item-1");
+}
+
 #[test]
 fn host_add_registers_the_host() {
     let core = fake_core(|_| {
@@ -477,6 +616,21 @@ fn connector_set_refuses_an_empty_token_before_calling_core() {
     let out = yard(&core.socket, &["connector", "set", "github"], "\n", &[]);
     assert!(!out.status.success());
     assert!(core.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn connector_list_keeps_the_longest_name_apart_from_its_state() {
+    let core = fake_core(|_| {
+        Reply::Result(json!([
+            {"name": "jira", "is_set": true},
+            {"name": "yumdrake_agents", "is_set": false},
+        ]))
+    });
+    let out = yard(&core.socket, &["connector", "list"], "", &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "jira             set\nyumdrake_agents  not set\n"
+    );
 }
 
 struct FakeSsh {

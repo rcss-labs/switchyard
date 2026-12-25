@@ -70,12 +70,16 @@ public:
     static QJsonObject slackConversation(const QString &state, const QString &problem = {});
     /// An issue and two more Slack messages, beside the three items of seedDemo().
     void seedInboxSamples();
+    /// Both Yumdrake logins connected, the source on, and one failed deploy ("y1") in the Inbox.
+    void seedYumdrake();
     // connectors.* (docs/api.md "Connectors"), with made-up names. What connect answers depends on words in what is sent:
     // a token with `bad` is refused, `offline` cannot be reached, `limited` lacks permissions; a site with `nosuch` does
     // not exist; a query with `===` is wrong. `connectorsMethod` false: no connectors.* at all. `connectMethod` false: an
     // older Core, with connectors.list (name and is_set) and set_token only.
     QMap<QString, QJsonObject> connectors;
     bool connectorsMethod = true, connectMethod = true;
+    /// The server each saved Yumdrake token was given for: it is refused anywhere else.
+    QMap<QString, QString> tokenSites;
     /// Puts connectors.connect back after a test replaced it.
     void reinstallConnect();
     static QJsonObject connectorEntry(const QString &name, const QString &state);
@@ -175,6 +179,7 @@ public:
     QList<QJsonObject> planAsks, planEdits;
     std::optional<QPair<int, QString>> planAskFailure, planEditFailure;
     bool planDeferred = false;
+    int planGetFailures = 0; // the next readings of the plan are refused
     int planSeenFailures = 0;
     bool quietFails = false; // sessions.circles_quiet, collisions.quiet
     QJsonArray collisions; // collisions.list

@@ -1,6 +1,7 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
 #include "models/plan.h"
+#include "planfixture.h"
 #include <functional>
 #include <QQuickView>
 #include <QJsonDocument>
@@ -39,6 +40,7 @@
 #include "app/themeapplier.h"
 #include "client/links.h"
 #include "testing/fakedaemon.h"
+#include "models/connectors.h"
 #include "models/itemactions.h"
 
 using namespace sy;
@@ -2511,6 +2513,267 @@ private slots:
         QMetaObject::invokeMethod(s.itemNamed("dismissAllButtonsAccept"), "clicked");
         QTRY_VERIFY(shown(s, "inboxActionError"));
         QCOMPARE(s.itemNamed("inboxActionError")->property("text").toString(), QString("the store is busy"));
+    }
+
+    void theYumdrakeCardSaysBothLoginsAndTheMissingCommand()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        auto agents = FakeDaemon::connectorEntry("yumdrake_agents", "connected");
+        agents["cli_missing"] = true;
+        agents["note"] = "Runs that agents start count as yours: they appear in your Inbox, and you may not be able to approve them.";
+        s.daemon.connectors["yumdrake_agents"] = agents;
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_COMPARE(textOf(s.itemNamed("connectorWords-yumdrake")), QString("Inbox: connected as Sam Example"));
+        QCOMPARE(textOf(s.itemNamed("connectorWords-yumdrake_agents")), QString("Agents: connected as deploy-bot, read-only"));
+        QVERIFY(textOf(s.itemNamed("connectorAbout-yumdrake_agents")).startsWith("Runs that agents start count as yours"));
+        QCOMPARE(textOf(s.itemNamed("yumdrakeCliMissing")), QString("The yumdrake command isn't installed here, so agents can't use it"));
+        QVERIFY(shown(s, "connector-disconnect-yumdrake") && shown(s, "connector-disconnect-yumdrake_agents"));
+        const auto says = [&](const QString &text) {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("text").toString() == text) return true;
+            return false;
+        };
+        for (const auto &[login, title] : {std::pair{"yumdrake", "Disconnect Yumdrake (Inbox)?"},
+                                           std::pair{"yumdrake_agents", "Disconnect Yumdrake (Agents)?"}}) {
+            QMetaObject::invokeMethod(s.itemNamed(QString("connector-disconnect-") + login), "clicked");
+            QTRY_VERIFY(says(title));
+            QVERIFY(QMetaObject::invokeMethod(s.itemNamed("connectorDisconnectButtons"), "rejected"));
+            QTRY_VERIFY(!says(title));
+        }
+        QMetaObject::invokeMethod(s.itemNamed("yumdrakeReleases"), "clicked");
+        QCOMPARE(opener.urls, QList<QUrl>{QUrl("https://github.com/rcss-labs/yumdrake/releases")});
+        const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card");
+        s.smallestWindow();
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-narrow");
+        // The end of the page, where the rest of the card is.
+        auto *page = s.itemNamed("yumdrakeHelp");
+        while (page && page->metaObject()->indexOfProperty("contentY") < 0) page = page->parentItem();
+        QVERIFY(page);
+        page->setProperty("contentY", qMax(0.0, page->property("contentHeight").toDouble() - page->height()));
+        s.shot(scheme + "-yumdrake-card-narrow-lower");
+        auto refused = FakeDaemon::connectorEntry("yumdrake", "refused");
+        refused["problem"] = "Yumdrake no longer accepts this token. It expired on 24 December 2026 at 23:59, or a global admin revoked it; "
+                             "make a new read-only token on the server's CLI page and save it here.";
+        auto longName = FakeDaemon::connectorEntry("yumdrake_agents", "connected");
+        longName["account"] = "svc-platform-engineering-deploy-automation-agents-eu-central-1";
+        longName["cli_missing"] = true;
+        s.daemon.connectors["yumdrake_agents"] = longName;
+        s.daemon.setConnector(refused);
+        QTRY_VERIFY(textOf(s.itemNamed("connectorWords-yumdrake")).contains("expired on 24 December"));
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-refused-narrow");
+        s.window->resize(1360, 860);
+        s.settle(400);
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-refused");
+        s.smallestWindow();
+        s.daemon.setConnector("yumdrake", "connected");
+        QTRY_VERIFY(shown(s, "connector-edit-yumdrake"));
+        QMetaObject::invokeMethod(s.itemNamed("connector-edit-yumdrake"), "clicked");
+        QTRY_VERIFY(shown(s, "connectorSite"));
+        QVERIFY(shown(s, "connectorAgentsToken"));
+        QVERIFY(shown(s, "connectorTokenPage") && shown(s, "connectorAgentsTokenPage"));
+        s.shot(scheme + "-yumdrake-form");
+        s.controller.connectors()->setSite("https://new.example.com");
+        s.settle(300);
+        s.shot(scheme + "-yumdrake-form-new-server");
+        s.controller.connectors()->setSite("");
+        QTRY_VERIFY(!shown(s, "connectorTokenPage") && !shown(s, "connectorAgentsTokenPage"));
+        s.controller.connectors()->close();
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // An older Core lists no Yumdrake: there is no card that would ask for ever.
+    void aCoreWithoutYumdrakeShowsNoCardForIt()
+    {
+        Harness s;
+        s.daemon.connectors.remove("yumdrake");
+        s.daemon.connectors.remove("yumdrake_agents");
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "connectorWords-slack"));
+        QVERIFY(!shown(s, "sourceSwitch-yumdrake"));
+    }
+
+    void theYumdrakeSwitchChangesOnlyTheSources()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "sourceSwitch-yumdrake"));
+        auto *toggle = s.itemNamed("sourceSwitch-yumdrake");
+        QVERIFY(toggle->property("checked").toBool());
+        QCOMPARE(toggle->property("text").toString(), QString("Failed runs in the Inbox"));
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        const auto before = s.daemon.settings.toJson();
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        const auto sent = paramsOf(s, "settings.save").value("settings").toObject();
+        QCOMPARE(connectors::changes(sent, before).keys(), QStringList{"enabled_sources"});
+        QVERIFY(!sent.value("enabled_sources").toArray().contains("yumdrake"));
+        QCOMPARE(s.daemon.connectors["yumdrake_agents"].value("state").toString(), QString("connected"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aYumdrakeRunIsShownByItsNumberWithOnlyItsLink()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QVERIFY(shown(s, "inboxSource-yumdrake"));
+        chooseItem(s, "y1");
+        QTRY_VERIFY(inboxText(s, "roll-backends"));
+        const auto everything = [&] {
+            QStringList out;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible()) out << item->property("text").toString();
+            return out.join('\n');
+        };
+        QVERIFY(everything().contains("#4812"));
+        QVERIFY2(!everything().contains("yum.example.com/2/4812"), qPrintable(everything()));
+        QCOMPARE(textOf(s.itemNamed("inboxKind")), QString::fromUtf8("Yumdrake \u00b7 Deploy"));
+        QCOMPARE(textOf(s.itemNamed("inboxDetailLink")), QString("Open in Yumdrake"));
+        QVERIFY(!shown(s, "readyCard"));
+        QVERIFY(!shown(s, "itemText"));
+        QCOMPARE(s.server.countOf("inbox.ready"), 0);
+        QMetaObject::invokeMethod(s.itemNamed("inboxDetailLink"), "clicked");
+        QCOMPARE(opener.urls, QList<QUrl>{QUrl("https://yum.example.com/runs/4812")});
+        const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+        s.shot(scheme + "-yumdrake-item");
+        s.smallestWindow();
+        s.shot(scheme + "-yumdrake-item-narrow");
+        QMetaObject::invokeMethod(s.itemNamed("inboxSource-yumdrake"), "clicked");
+        QTRY_COMPARE(s.itemNamed("inboxList")->property("count").toInt(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void finishingAnAgentOfARunOffersNoComment()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.sessions["s1"].sourceItemId = "y1";
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_COMPARE(s.controller.selectedAgent().value("sourceExternalId").toString(), QString("#4812"));
+        s.settle(400);
+        auto *finish = s.window->quickWidget()->rootObject()->findChild<QObject *>("finishDialog");
+        QVERIFY(finish);
+        QMetaObject::invokeMethod(finish, "open");
+        QTRY_VERIFY(shown(s, "finishCommentBox"));
+        QVERIFY(!s.itemNamed("finishCommentBox")->property("enabled").toBool());
+        QVERIFY(!s.itemNamed("finishCommentBox")->property("checked").toBool());
+        QCOMPARE(textOf(s.itemNamed("finishNoComment")), QString("Yumdrake runs take no comments."));
+    }
+
+    void searchingForARunsNumberFindsIt()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.controller.inbox()->setSearchText("#4812");
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+    }
+
+    void aRunsLinkToAnotherServerIsNotOffered()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.inbox["y1"].url = "https://evil.example/runs/4812";
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseItem(s, "y1");
+        QTRY_VERIFY(inboxText(s, "roll-backends"));
+        QVERIFY(!shown(s, "inboxDetailLink"));
+    }
+
+    // The agent's header is told when the server that decides about its link changes.
+    void theSourceLinkOfAnAgentFollowsTheServer()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.sessions["s1"].sourceItemId = "y1";
+        s.daemon.settings.yumdrakeUrl = "https://other.example.com";
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_COMPARE(s.controller.selectedAgent().value("sourceExternalId").toString(), QString("#4812"));
+        s.settle(400);
+        QCOMPARE(s.controller.selectedAgent().value("sourceLinkLabel").toString(), QString());
+        QSignalSpy changed(&s.controller, &AppController::selectedAgentChanged);
+        s.daemon.settings.yumdrakeUrl = "https://yum.example.com";
+        s.daemon.setConnector("yumdrake", "connected"); // Core says so after a connect
+        QTRY_VERIFY(!changed.isEmpty());
+        QCOMPARE(s.controller.selectedAgent().value("sourceLinkLabel").toString(), QString("Open in Yumdrake"));
+    }
+
+    void aCoreWithoutYumdrakeDoesNotNameItInTheInbox()
+    {
+        Harness s;
+        s.daemon.connectors.remove("yumdrake");
+        s.daemon.connectors.remove("yumdrake_agents");
+        s.daemon.inbox.clear();
+        s.daemon.settings.enabledSources.clear();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxSource-slack"));
+        QVERIFY(!shown(s, "inboxSource-yumdrake"));
+        QStringList texts;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible()) texts << item->property("text").toString();
+        QVERIFY2(!texts.join('\n').contains("Yumdrake", Qt::CaseInsensitive), qPrintable(texts.join('\n')));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theNoticeOfAnOpenedAgentOpensIt()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        // Without a notification server the notification is gone at once, so it is activated as soon as it is shown.
+        QString title;
+        QObject::connect(&s.controller, &AppController::notify, s.window.get(), [&] {
+            auto *shown = s.window->lastNotification();
+            QVERIFY(shown && shown->defaultAction());
+            title = shown->title();
+            emit shown->defaultAction()->activated();
+        });
+        s.daemon.pushNotice("agent_opened", "DO-4631 DocDB migration opened the agent Tune ALB health checks", "", "s2");
+        QTRY_COMPARE(s.controller.selectedAgent().value("id").toString(), QString("s2"));
+        QCOMPARE(title, QString("DO-4631 DocDB migration opened the agent Tune ALB health checks"));
+    }
+
+    void theSwitchForOpeningAgentsIsSavedAndReadBack()
+    {
+        Harness s;
+        s.daemon.settings.teachOpenAgents = true;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "teachOpenAgentsBox"));
+        auto *toggle = s.itemNamed("teachOpenAgentsBox");
+        QCOMPARE(toggle->property("text").toString(), QString("Tell agents how to open other agents"));
+        QVERIFY(toggle->property("checked").toBool());
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY(shown(s, "generalSave"));
+        const auto before = s.daemon.settings.toJson();
+        pressSave(s);
+        QTRY_VERIFY(s.daemon.settings.teachOpenAgents && !*s.daemon.settings.teachOpenAgents);
+        QCOMPARE(connectors::changes(paramsOf(s, "settings.save").value("settings").toObject(), before).keys(), QStringList{"teach_open_agents"});
+        QTRY_VERIFY(!toggle->property("checked").toBool() && !shown(s, "generalSave"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void slackSettingsAreTheSwitchAndTheTriggerEmojiOnly()
@@ -7960,12 +8223,214 @@ static void openPlanScreen(Harness &s)
     QTRY_VERIFY(shown(s, "planRow"));
     click(s, "planRow");
     QTRY_VERIFY(s.controller.plan()->looked());
+    s.controller.plan()->choose("all");
     QTRY_VERIFY(shown(s, "planList"));
     s.settle();
 }
 
+/// The busy day of planfixture.h, at its own screen.
+static void openBusyPlan(Harness &s)
+{
+    seedBusyPlan(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    s.settle(400);
+}
+
 private slots:
-    void thePlanScreenShowsWhatIsDoneRunsAndWaits()
+    void thePlanShowsOneAgentAtATime()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+    const QString dark = scheme == "dark" ? "-dark" : "";
+    QTRY_VERIFY(shown(s, "planAgents"));
+    QVERIFY(shown(s, "planAgent_yum") && shown(s, "planAgent_all") && !shown(s, "planList"));
+    QCOMPARE(::textOf(s, "planAgentName"), QString("Codex helper that writes the release notes of the next version"));
+    s.shot("needs-you" + dark);
+    click(s, "planAgent_yum");
+    QTRY_COMPARE(::textOf(s, "planAgentName"), QString("Yumdrake in Switchyard"));
+    s.settle();
+    s.shot("one-agent" + dark);
+    // Running is the green of a running agent (orange means "waits for you"), and a menu shows only where the owner is.
+    auto *step = s.itemNamed("plan_p/yum/s:apps/review");
+    auto *dot = within(step, "planStepDot");
+    auto *menu = within(step, "planMore");
+    QVERIFY(dot && menu);
+    QCOMPARE(dot->property("color").value<QColor>(), QColor("#2FA45A"));
+    QCOMPARE(menu->opacity(), 0.0);
+    QTest::mouseMove(s.window->quickWidget(), sceneRect(step).center());
+    QTRY_COMPARE(menu->opacity(), 1.0);
+    click(s, "planAgent_all");
+    QTRY_VERIFY(shown(s, "planList"));
+    s.settle();
+    s.shot("all-agents" + dark);
+    click(s, "planAgent_jenkins");
+    s.settle();
+    s.shot("failed" + dark);
+    click(s, "planAgentOpen");
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("jenkins"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+/// Forty more agents, so that the left list is longer than any window.
+static void manyAgentsOnThePlan(FakeDaemon &d)
+{
+    QJsonArray goals;
+    for (int i = 0; i < 40; ++i) {
+        const QString id = QString("more%1").arg(i);
+        Session s = d.sessions.value("eks");
+        s.id = id;
+        s.name = QString("Agent number %1").arg(i);
+        d.sessions.insert(id, s);
+        goals << QJsonObject{{"id", "o" + id}, {"title", "Goal"}, {"session_ids", QJsonArray{id}},
+                             {"steps", QJsonArray{QJsonObject{{"id", "s"}, {"title", "Work"}, {"state", "running"}, {"session_id", id}}}}};
+    }
+    QJsonArray groups = d.plan.value("groups").toArray();
+    groups << QJsonObject{{"id", "many"}, {"title", "Many"}, {"goals", goals}};
+    d.plan["groups"] = groups;
+}
+
+void thePlansLongListShowsTheSavedPickAndStaysWhereItWasScrolled()
+{
+    Harness s(false, false);
+    seedBusyPlan(s.daemon);
+    manyAgentsOnThePlan(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.plan()->setChoice("more39");
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    QTRY_VERIFY(shown(s, "planAgent_more39"));
+    auto *list = s.itemNamed("planAgents");
+    QTRY_VERIFY(sceneRect(list).contains(sceneRect(s.itemNamed("planAgent_more39")).center()));
+    // The owner looks at the top; a new reading leaves it there.
+    QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+    s.settle();
+    const double at = list->property("contentY").toDouble();
+    Session changed = s.daemon.sessions.value("more39");
+    changed.name = "Renamed";
+    s.daemon.pushSession(changed);
+    QTRY_COMPARE(s.controller.plan()->agentHead().value("name").toString(), QString("Renamed"));
+    s.daemon.plan["seen_at"] = "2026-01-01T00:00:00Z";
+    s.daemon.planChanged();
+    s.settle(600);
+    QCOMPARE(list->property("contentY").toDouble(), at);
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void thePlanOfOneAgentTellsAScreenReaderWhereItIs()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    click(s, "planAgent_yum");
+    auto *row = QAccessible::queryAccessibleInterface(s.itemNamed("planAgent_yum"));
+    QVERIFY(row);
+    QCOMPARE(row->text(QAccessible::Name), QString("Yumdrake in Switchyard, working, 7 of 11 done"));
+    QVERIFY(row->state().selected);
+    auto *helper = QAccessible::queryAccessibleInterface(s.itemNamed("planAgent_helper"));
+    QCOMPARE(helper->text(QAccessible::Name), QString("Codex helper that writes the release notes of the next version, needs you, 1 of 3 done, 2 waiting for you"));
+    QVERIFY(!helper->state().selected);
+    auto *done = s.itemNamed("planSection_done");
+    QCOMPARE(QAccessible::queryAccessibleInterface(done)->text(QAccessible::Name), QString("Done 7, closed"));
+    click(s, "planSection_done");
+    done = s.itemNamed("planSection_done");
+    QCOMPARE(QAccessible::queryAccessibleInterface(done)->text(QAccessible::Name), QString("Done 7, open"));
+}
+
+void thePlanShowsItsChangesAndKeepsItsTop()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    click(s, "planAgent_yum");
+    auto *list = s.itemNamed("planAgentList");
+    // The header grows: its top stays in view.
+    Session failed = s.daemon.sessions.value("yum");
+    failed.state = SessionState::Failed;
+    failed.failureReason = QString("The agent's terminal ended with status 1. ").repeated(5);
+    s.daemon.pushSession(failed);
+    QTRY_VERIFY(s.controller.plan()->agentHead().value("failure").toString().size() > 10);
+    s.settle(400);
+    QVERIFY(sceneRect(list).contains(sceneRect(s.itemNamed("planAgentName")).center()));
+    QCOMPARE(::textOf(s, "planAgentSeen"), QString("Mark all as seen"));
+    click(s, "planAgentChanges");
+    QTRY_VERIFY(shown(s, "planChange"));
+    QCOMPARE(s.controller.plan()->chosen(), QString("all"));
+    s.controller.setSection("inbox");
+    s.controller.setSection("plan");
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("yum"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void aClickOnAllAgentsByFallbackKeepsIt()
+{
+    Harness s(false, false);
+    seedBusyPlan(s.daemon);
+    s.daemon.plan["waits"] = QJsonArray{};
+    for (Session &session : s.daemon.sessions) {
+        session.state = SessionState::Done;
+        session.question.reset();
+    }
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    QTRY_VERIFY(shown(s, "planSince"));
+    s.settle(300);
+    click(s, "planSince");
+    s.daemon.plan["waits"] = QJsonArray{QJsonObject{{"kind", "pull"}, {"session_id", "yum"}, {"title", "Ready"}, {"url", "https://example.org/1"}}};
+    s.daemon.planChanged();
+    QTRY_VERIFY(shown(s, "planWait_pull"));
+    QCOMPARE(s.controller.plan()->chosen(), QString("all"));
+}
+
+void thePlanOfOneAgentWorksWithTheKeyboard()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    auto *view = s.window->quickWidget();
+    QTRY_VERIFY(s.itemNamed("planAgents")->hasActiveFocus());
+    QTest::keyClick(view, Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("jenkins"));
+    QTest::keyClick(view, Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("yum"));
+    QTest::keyClick(view, Qt::Key_Tab);
+    auto *page = s.itemNamed("planAgentList");
+    // Tab reaches the header's buttons first; from there on the steps.
+    for (int i = 0; i < 4 && !page->hasActiveFocus(); ++i) QTest::keyClick(view, Qt::Key_Tab);
+    QVERIFY(page->hasActiveFocus());
+    QTest::keyClick(view, Qt::Key_Down);
+    auto *menu = within(s.itemNamed("plan_p/yum/s:apps/review"), "planMore");
+    QVERIFY(menu);
+    QTRY_COMPARE(menu->opacity(), 1.0); // on the line the keyboard is on
+    // Down to "Done" and open it.
+    for (int i = 0; i < 12; ++i) QTest::keyClick(view, Qt::Key_Down);
+    QTest::keyClick(view, Qt::Key_Return);
+    QTRY_VERIFY(s.controller.plan()->agentPage()->rowOf("p/yum/s:api/types") >= 0);
+}
+
+void thePlanInANarrowWindowPicksFromADropDown()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    s.controller.plan()->choose("yum");
+    s.smallestWindow();
+    QTRY_VERIFY(shown(s, "planAgentChoice"));
+    QVERIFY(!shown(s, "planAgents"));
+    s.shot("narrow" + QString(qEnvironmentVariable("SY_COLOR_SCHEME", "light") == "dark" ? "-dark" : ""));
+    auto *choice = s.itemNamed("planAgentChoice");
+    choice->forceActiveFocus();
+    QTest::keyClick(s.window->quickWidget(), Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("timeline"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void thePlanScreenShowsWhatIsDoneRunsAndWaits()
 {
     Harness s(true, false);
     seedPlanAgents(s.daemon);
@@ -8089,6 +8554,137 @@ void theSettingsShowWhatAgentsAreTold()
     s.shot("plan-settings");
 }
 
+void whatAgentsAreToldStandsUnderBothSwitches()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.daemon.settings.teachOpenAgents = false;
+    const QString planOnly = "State your plan with yard plan set.";
+    const QString all = "State your plan with 'yard' plan set, and say when a step is <done>.\n\n"
+        "To open another agent: yard new --repo PATH --name NAME --prompt TEXT, and yard list. The new agent knows only what the prompt says; "
+        "open one when the user asks for it.\n\n"
+        "yumdrake is signed in: runs list, runs show, runs log, versions running, plan, run, each with -o json; -h for the rest. "
+        "Read freely, but start, cancel, restore, approve or reject only when the user asks.";
+    s.daemon.plan["taught_text"] = planOnly; // a Core from before the other two parts sends this alone
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.plan()->setIdleGap(10);
+    s.controller.selectAgent("");
+    s.controller.setSettingsSection("general");
+    s.controller.setSection("settings");
+    QTRY_VERIFY(shown(s, "planTaughtText"));
+    QCOMPARE(::textOf(s, "planTaughtText"), planOnly);
+    QCOMPARE(::textOf(s, "planReportsNote"), QString("An agent is told how to state its plan, and the Plan screen shows it."));
+    QCOMPARE(s.itemNamed("teachOpenAgentsBox")->property("checked").toBool(), false);
+    const auto titled = [&] {
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("text").toString() == QLatin1String("What agents are told")) return true;
+        return false;
+    };
+    QVERIFY(titled());
+    auto *text = s.itemNamed("planTaughtText");
+    QVERIFY(text->property("readOnly").toBool() && text->property("selectByMouse").toBool());
+    QCOMPARE(text->property("textFormat").toInt(), int(Qt::PlainText)); // what Core sends is never markup
+    const auto top = [&](const char *name) { return sceneRect(s.itemNamed(name)).top(); };
+    QTRY_VERIFY(shown(s, "teachOpenAgentsBox"));
+    QTRY_VERIFY2(top("planTaughtText") > top("teachOpenAgentsBox") && top("teachOpenAgentsBox") > top("planReportsBox"),
+        qPrintable(QString("%1 %2 %3").arg(top("planReportsBox")).arg(top("teachOpenAgentsBox")).arg(top("planTaughtText"))));
+
+    const auto send = [&](const QJsonValue &told) {
+        s.daemon.plan["taught_text"] = told;
+        if (told.isUndefined()) s.daemon.plan.remove("taught_text");
+        s.daemon.planChanged();
+    };
+    const auto pictures = [&](const QString &name) {
+        const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+        s.scrollTo("planReportsBox");
+        s.shot(scheme + "-general-" + name);
+        const QSize size = s.window->size();
+        s.smallestWindow();
+        s.scrollTo("planReportsBox");
+        s.shot(scheme + "-general-" + name + "-narrow");
+        s.window->resize(size);
+        s.settle(300);
+    };
+    send(all);
+    QTRY_COMPARE(::textOf(s, "planTaughtText"), all);
+    pictures("told");
+    send("");
+    QTRY_VERIFY(!shown(s, "planTaughtText"));
+    QVERIFY(!titled());
+    QCOMPARE(::textOf(s, "planTaughtText"), QString()); // the old text is gone, not only hidden
+    pictures("none");
+    send(all);
+    QTRY_VERIFY(shown(s, "planTaughtText"));
+    send(QJsonValue(QJsonValue::Undefined));
+    QTRY_VERIFY(!shown(s, "planTaughtText"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void theGeneralPageReadsWhatAgentsAreToldAtOnce()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.daemon.plan["taught_text"] = "first";
+    s.server.listen();
+    QVERIFY(s.waitConnected()); // the minute between two readings for the mark is left as it is
+    s.controller.selectAgent("");
+    s.controller.setSettingsSection("general");
+    s.controller.setSection("settings");
+    const auto shows = [&](const QString &text) { return ::textOf(s, "planTaughtText") == text; };
+    QTRY_VERIFY(shows("first"));
+    const auto change = [&](const QString &text) {
+        s.daemon.plan["taught_text"] = text;
+        s.daemon.planChanged();
+    };
+    change("second");
+    QTRY_VERIFY(shows("second"));
+    change("third");
+    QTRY_VERIFY(shows("third"));
+
+    // Appearing is enough, also when no event said anything.
+    s.controller.setSettingsSection("sources");
+    s.daemon.plan["taught_text"] = "fourth";
+    s.controller.setSettingsSection("general");
+    QTRY_VERIFY(shows("fourth"));
+
+    // A reading that failed is made again.
+    s.daemon.planGetFailures = 1;
+    change("fifth");
+    QTRY_COMPARE(s.daemon.planGetFailures, 0);
+    QTRY_VERIFY(shows("fifth"));
+
+    // With another page the minute stays, and with a hidden window nothing is read.
+    s.controller.setSettingsSection("sources");
+    int reads = s.server.countOf("plan.get");
+    change("sixth");
+    s.settle(300);
+    QCOMPARE(s.server.countOf("plan.get"), reads);
+    s.controller.setSettingsSection("general");
+    QTRY_VERIFY(shows("sixth"));
+    s.window->hide();
+    s.settle(300);
+    reads = s.server.countOf("plan.get");
+    change("seventh");
+    s.settle(300);
+    QCOMPARE(s.server.countOf("plan.get"), reads);
+    s.window->show();
+    QTRY_VERIFY(shows("seventh"));
+    QCOMPARE(s.server.countOf("plan.seen"), 0);
+
+    // Elsewhere a failed reading is made again after the gap.
+    s.controller.setSettingsSection("sources");
+    s.controller.plan()->setIdleGap(200);
+    s.controller.setSettingsSection("general"); // reads, and starts the short gap
+    s.controller.setSettingsSection("sources");
+    s.settle(400);
+    reads = s.server.countOf("plan.get");
+    s.daemon.planGetFailures = 1;
+    change("eighth");
+    QTRY_COMPARE(s.server.countOf("plan.get"), reads + 2);
+    QTRY_COMPARE(s.controller.plan()->taughtText(), QString("eighth"));
+}
+
 void anOlderCoreHasNoPlanScreen()
 {
     Harness s;
@@ -8157,45 +8753,41 @@ void theTimelineShowsWhoWaited()
     click(s, "timelineRow");
     QTRY_VERIFY(shown(s, "lane_s-retry"));
     s.settle(400);
-    QVERIFY(::textOf(s, "timelineSentence").startsWith("Agents waited for you"));
+    QCOMPARE(::textOf(s, "timelineSentence"), QString("Agents waited for you 48 min"));
     auto *lane = s.itemNamed("lane_s-retry");
-    // The axis, the ticks and the lanes are one column: a time is at one place in all three.
-    auto *strip = s.itemNamed("timelineStrip");
+    // A time is at one place on the axis and on every bar.
     auto *scale = s.itemNamed("timelineScale");
     auto *bar = within(lane, "laneBar");
-    QVERIFY(strip && scale && bar);
-    for (auto *item : {scale, bar}) {
-        QVERIFY2(qAbs(sceneRect(item).left() - sceneRect(strip).left()) <= 1 && qAbs(sceneRect(item).width() - sceneRect(strip).width()) <= 1,
-                 qPrintable(QString("%1 %2 / %3 %4").arg(sceneRect(item).left()).arg(sceneRect(item).width()).arg(sceneRect(strip).left()).arg(sceneRect(strip).width())));
-    }
-    QVERIFY(sceneRect(strip).width() > sceneRect(lane).width() / 3);
-    QList<int> ticks;
-    for (auto *item : visualItems(scale))
-        if (item->objectName() == "tick") ticks << sceneRect(item).left();
-    QCOMPARE(ticks.size(), 5);
-    std::sort(ticks.begin(), ticks.end());
-    for (int i = 1; i < ticks.size(); ++i) QVERIFY(ticks[i] - ticks[i - 1] > 40);
-    QVERIFY(ticks.first() >= sceneRect(strip).left() - 1 && ticks.last() < sceneRect(strip).right());
-    // Only a question is orange and taller; a finished turn has the sidebar's teal, and work does not.
+    QVERIFY(scale && bar);
+    QVERIFY(qAbs(sceneRect(scale).left() - sceneRect(bar).left()) <= 1 && qAbs(sceneRect(scale).width() - sceneRect(bar).width()) <= 1);
+    QVERIFY(sceneRect(bar).width() > sceneRect(s.itemNamed("timelinePage")).width() * 0.65);
     const auto rect = [bar](const char *kind) {
         QRectF out;
         QMetaObject::invokeMethod(bar, "rectOf", Q_RETURN_ARG(QRectF, out), Q_ARG(QString, QString(kind)));
         return out;
     };
-    const QRectF waited = rect("waited"), yours = rect("your_turn");
-    QVERIFY(!waited.isEmpty() && !yours.isEmpty() && !rect("worked").isEmpty() && !rect("gap").isEmpty() && !rect("mark_subagent").isEmpty());
-    QVERIFY(waited.height() > yours.height());
-    QCOMPARE(yours.height(), rect("worked").height());
+    // One bar, as high as all in it, and only a wait has the strong colour.
+    const QRectF waited = rect("waited");
+    QVERIFY(!waited.isEmpty() && !rect("worked").isEmpty() && !rect("your_turn").isEmpty());
+    QCOMPARE(waited.height(), rect("bar").height());
     const QVariantMap colors = bar->property("colors").toMap();
-    QCOMPARE(colors.value("your_turn").value<QColor>(), QColor("#14B8A6"));
-    QVERIFY(qAbs(colors.value("worked").value<QColor>().hslHue() - QColor("#14B8A6").hslHue()) > 50);
-    QVERIFY(within(lane, "laneYours"));
+    QVERIFY(colors.value("your_turn").value<QColor>().hslSaturationF() < 0.6);
+    QCOMPARE(::textOf(s, "laneLine"), QString("waited for you 48 min"));
+    // The legend names what is in the picture, and nothing else is above or below the rows.
+    QVERIFY(shown(s, "legend_waited") && !s.itemNamed("legend_ended"));
+    QVERIFY(!s.itemNamed("atOnceStrip") && !s.itemNamed("onlyWaited"));
     s.shot("timeline");
-    // A click finds the piece under it.
+    // A click keeps the piece under it.
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, bar->mapToScene(waited.center()).toPoint());
     QTRY_VERIFY(!s.controller.timeline()->picked().isEmpty());
     QVERIFY(s.controller.timeline()->picked().value("text").toString().contains("waited for you"));
     s.shot("timeline-piece");
+    // The arrow keys go through the pieces of a row.
+    auto *list = s.itemNamed("timelineList");
+    list->forceActiveFocus();
+    const QString before = s.controller.timeline()->picked().value("text").toString();
+    QTest::keyClick(s.window->quickWidget(), Qt::Key_Right);
+    QTRY_VERIFY(s.controller.timeline()->picked().value("text").toString() != before);
     s.smallestWindow();
     s.shot("timeline-small");
 }
@@ -8309,7 +8901,7 @@ void leftRunningAndTunnelsStandFirstAndHostServersAndTextFilesOpen()
     QTRY_VERIFY(!s.controller.logReader()->filtered());
 }
 
-// At the smallest window the sums and the checkbox are inside the screen.
+// At the smallest window the names and the bars are beside each other, inside the screen.
 void theTimelineFitsTheSmallestWindow()
 {
     Harness s(true, false);
@@ -8324,9 +8916,10 @@ void theTimelineFitsTheSmallestWindow()
     s.settle(500);
     s.shot("timeline-800");
     const int edge = sceneRect(s.itemNamed("timelinePage")).right();
-    QVERIFY(sceneRect(s.itemNamed("onlyWaited")).right() <= edge);
-    auto *waited = within(s.itemNamed("lane_s-retry"), "laneWaited");
-    QVERIFY(waited && sceneRect(waited).right() <= edge);
+    auto *lane = s.itemNamed("lane_s-retry");
+    QVERIFY(sceneRect(within(lane, "laneName")).right() < sceneRect(within(lane, "laneBar")).left());
+    QVERIFY(sceneRect(within(lane, "laneBar")).right() <= edge);
+    QVERIFY(sceneRect(s.itemNamed("timelineLegend")).right() <= edge);
 }
 
 // A long line is read whole: a click unfolds it, wrapped. Two logs are two tabs.
@@ -8430,6 +9023,67 @@ void theTimelineNamesThePieceUnderThePointer()
     s.shot("timeline-hover");
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, at);
     QTRY_COMPARE(s.controller.timeline()->picked().value("session").toString(), QString("a29"));
+}
+
+// The whole band tells how long nothing happened, the words under a resting pointer are those of what is shown, and a
+// drag over the axis holds the picture.
+void theTimelineTellsABreakOnItsWholeBand()
+{
+    Harness s(true, false);
+    s.daemon.seedTimeline();
+    s.daemon.timeline.insert("fit", true);
+    s.daemon.timeline.insert("from", "2026-12-23T12:00:00Z");
+    s.daemon.timeline.insert("breaks", QJsonArray{QJsonObject{{"from", "2026-12-23T20:00:00Z"}, {"to", "2026-12-24T06:00:00Z"}}});
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    auto *line = s.controller.timeline();
+    line->setClock([] { return QDateTime::fromString("2026-12-24T08:00:00Z", Qt::ISODate); });
+    s.controller.selectAgent("");
+    s.controller.setSection("timeline");
+    QTRY_VERIFY(shown(s, "lane_s-retry"));
+    s.settle(300);
+    auto *view = s.window->quickWidget();
+    auto *list = s.itemNamed("timelineList");
+    const auto words = [&] { return list->property("hoverText").toString(); };
+    const auto point = [&](const QPoint &at) {
+        QTest::mouseMove(view, at - QPoint(2, 0));
+        QTest::mouseMove(view, at);
+    };
+    // Between the bars of two rows, and beside a bar that ended before it.
+    const QRectF band = sceneRect(s.itemNamed("breakBand")), row = sceneRect(s.itemNamed("lane_s-retry"));
+    point(QPointF(band.center().x(), row.top() + 4).toPoint());
+    QTRY_COMPARE(words(), QString("Nothing happened for 10 h"));
+    point(QPointF(band.center().x(), row.center().y()).toPoint());
+    QTRY_COMPARE(words(), QString("Nothing happened for 10 h"));
+    // What arrives while the pointer rests is told after the picture was let go.
+    auto *bar = within(s.itemNamed("lane_s-retry"), "laneBar");
+    QRectF waited;
+    QMetaObject::invokeMethod(bar, "rectOf", Q_RETURN_ARG(QRectF, waited), Q_ARG(QString, QString("waited")));
+    line->setHold(300);
+    point(bar->mapToScene(waited.center()).toPoint());
+    QTRY_VERIFY(words().contains("waited for you"));
+    QJsonArray lanes = s.daemon.timeline.value("lanes").toArray();
+    QJsonObject lane = lanes.at(0).toObject();
+    QJsonArray pieces = lane.value("pieces").toArray();
+    QJsonObject piece = pieces.at(1).toObject();
+    piece.insert("kind", "limit");
+    pieces.replace(1, piece);
+    lane.insert("pieces", pieces);
+    lanes.replace(0, lane);
+    s.daemon.timeline.insert("lanes", lanes);
+    line->setEvery(50);
+    line->setSupported(true);
+    QTRY_VERIFY2(words().contains("stopped by a limit") || words().contains("limit"), qPrintable(words()));
+    // A drag that rests on the axis.
+    const QRectF axis = sceneRect(s.itemNamed("timelineDrag"));
+    QTest::mousePress(view, Qt::LeftButton, {}, QPointF(axis.left() + 100, axis.center().y()).toPoint());
+    QTest::mouseMove(view, QPointF(axis.left() + 200, axis.center().y()).toPoint());
+    s.daemon.timeline.insert("lanes", QJsonArray{});
+    QTest::qWait(500);
+    QCOMPARE(line->lanes()->rowCount(), 2);
+    QTest::mouseMove(view, QPointF(axis.left() + 101, axis.center().y()).toPoint());
+    QTest::mouseRelease(view, Qt::LeftButton, {}, QPointF(axis.left() + 101, axis.center().y()).toPoint());
+    QTRY_COMPARE(line->lanes()->rowCount(), 0);
 }
 
 // A line too tall for the view is shown whole in a pane of its own, which scrolls.

@@ -1,6 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
+use crate::yumdrake::{parse_external_id, versions, HandoffGap, Run, FAILURES_SHOWN, NO_ANSWER};
 use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
 /// Renders the brief written to `.switchyard/brief.md`.
@@ -18,11 +19,110 @@ pub fn render(item: &SourceItem, related: &[SourceItem]) -> String {
     out
 }
 
+const LONGEST_HANDOFF: usize = 60_000;
+
+/// The brief of a failed Yumdrake run. Yumdrake keeps some of what a run says from AI assistants,
+/// which only its handoff heeds. So without one, only named fields that hold no text of an error
+/// are written, and nothing of the item's detail.
+pub fn render_yumdrake(
+    item: &SourceItem,
+    run: Option<&Run>,
+    handoff: Result<&str, &HandoffGap>,
+) -> String {
+    let mut out = format!("# Task brief\n\n## Source: {}\n\n", kind_label(item));
+    let url = single_line(&item.url);
+    let gap = match handoff {
+        Ok(prompt) => {
+            let cut = prompt.char_indices().nth(LONGEST_HANDOFF);
+            let kept = cut.map_or(prompt, |(end, _)| &prompt[..end]);
+            out.push_str(&fenced(&format!("URL: {url}\n\n{kept}")));
+            if cut.is_some() {
+                let command = match parse_external_id(&item.external_id) {
+                    Some((_, _, number)) => format!("`yumdrake runs show {number}`, or "),
+                    None => String::new(),
+                };
+                out.push_str(&format!(
+                    "\nThe handoff above is cut after {LONGEST_HANDOFF} characters. \
+                     The rest: {command}{url}\n"
+                ));
+            }
+            return out;
+        }
+        Err(gap) => gap,
+    };
+    // Not the words of the server: they are text from outside too.
+    let why = match gap {
+        HandoffGap::NotKnown => "this Yumdrake server is older than handoffs",
+        HandoffGap::Off => "handoffs are turned off on this Yumdrake server",
+        HandoffGap::Failed(why) if why == NO_ANSWER => "Yumdrake did not answer in time",
+        HandoffGap::Failed(_) => "they could not be had from Yumdrake",
+    };
+    out.push_str(&format!(
+        "The details of the run were left out: {why}. Look at it at its address.\n\n"
+    ));
+    let title = single_line(&item.title);
+    let state = run.map_or(&item.status, |run| &run.state);
+    let mut text = format!(
+        "Title: {title}\nURL: {url}\nState: {}\n",
+        single_line(state)
+    );
+    match run {
+        Some(run) => text.push_str(&run_text(run)),
+        // Made by the source from numbers, versions and fixed words.
+        None => {
+            let subtitle = item.detail.as_ref().and_then(|d| d.subtitle.as_deref());
+            text.extend(subtitle.map(|s| format!("{}\n", single_line(s))));
+        }
+    }
+    out.push_str(&fenced(text.trim_end()));
+    out
+}
+
+/// What of a run may be told without its handoff: names, versions and states.
+fn run_text(run: &Run) -> String {
+    let mut text = format!(
+        "Run: {}\nEnvironment: {}\n",
+        run.number,
+        single_line(&run.environment)
+    );
+    let versions = versions(run).join(", ");
+    if !versions.is_empty() {
+        text.push_str(&format!("Versions: {}\n", single_line(&versions)));
+    }
+    if !run.services.is_empty() {
+        text.push_str("Services:\n");
+        for service in run.services.iter().take(FAILURES_SHOWN) {
+            let line = format!("{}: {}", service.service, service.state);
+            text.push_str(&format!("- {}\n", single_line(&line)));
+        }
+        text.push_str(&more(run.services.len()));
+    }
+    if !run.failures.is_empty() {
+        text.push_str("Steps that failed:\n");
+        for failure in run.failures.iter().take(FAILURES_SHOWN) {
+            let place = [failure.step.as_str(), failure.service.as_str()];
+            let place: Vec<&str> = place.into_iter().filter(|p| !p.is_empty()).collect();
+            text.push_str(&format!("- {}\n", single_line(&place.join(" / "))));
+        }
+        text.push_str(&more(run.failures.len()));
+    }
+    text
+}
+
+/// What says that a list of `all` rows was cut.
+fn more(all: usize) -> String {
+    match all.saturating_sub(FAILURES_SHOWN) {
+        0 => String::new(),
+        more => format!("- {more} more are in Yumdrake\n"),
+    }
+}
+
 fn kind_label(item: &SourceItem) -> &'static str {
     match item.source {
         SourceKind::Jira => "Jira",
         SourceKind::Github => "GitHub",
         SourceKind::Slack => "Slack",
+        SourceKind::Yumdrake => "Yumdrake",
     }
 }
 
@@ -121,6 +221,7 @@ fn fenced(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::yumdrake::{RunFailure, RunService};
     use chrono::Utc;
     use switchyard_proto::model::{
         ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink, ItemSection, SourceKind,
@@ -277,5 +378,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(row(&link), "- https://ci.example.test/job/41");
+    }
+
+    #[test]
+    fn a_brief_without_a_handoff_names_no_more_than_the_item_does() {
+        let run = Run {
+            number: 7,
+            services: (0..60)
+                .map(|n| RunService {
+                    service: format!("service-{n}"),
+                    version: "1".into(),
+                    state: "failed".into(),
+                })
+                .collect(),
+            failures: (0..55)
+                .map(|n| RunFailure {
+                    step: format!("step-{n}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let brief = render_yumdrake(&item("t", ""), Some(&run), Err(&HandoffGap::Off));
+        assert!(
+            brief.contains("- service-49: failed\n- 10 more are in Yumdrake\n"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("- step-49\n- 5 more are in Yumdrake\n"),
+            "{brief}"
+        );
+        assert!(
+            !brief.contains("service-50") && !brief.contains("step-50"),
+            "{brief}"
+        );
     }
 }

@@ -49,6 +49,8 @@ pub struct CoreConfig {
     /// How long one check of a connector's login may take.
     pub connector_check_timeout: Duration,
     pub monitor_interval: Duration,
+    /// How often the Yumdrake token that agents get is checked.
+    pub yumdrake_check_every: Duration,
     /// How long one old copy is measured before it shows as "more than".
     pub copy_measure_limit: Duration,
     /// How long the removal of a copy on a host is waited for before its outcome counts as
@@ -161,6 +163,7 @@ impl CoreConfig {
             secret_timeout: std::time::Duration::from_secs(20),
             connector_check_timeout: Duration::from_secs(20),
             monitor_interval: Duration::from_secs(2),
+            yumdrake_check_every: Duration::from_secs(3600),
             copy_measure_limit: Duration::from_secs(60),
             copy_remove_limit: Duration::from_secs(1800),
             progress_interval: Duration::from_secs(2),

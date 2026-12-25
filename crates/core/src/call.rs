@@ -351,6 +351,8 @@ calls! {
     typed {
         SessionsGet(IdParams) = "sessions.get",
         SessionsCreate(CreateSession) = "sessions.create",
+        AgentsOpen(switchyard_proto::OpenAgent) = "agents.open",
+        AgentsList(switchyard_proto::ListAgents) = "agents.list",
         SessionsAttachCommand(IdParams) = "sessions.attach_command",
         SessionsRetry(RetryParams) = "sessions.retry",
         SessionsFinish(FinishParams) = "sessions.finish",
@@ -526,6 +528,8 @@ impl Call {
             Call::PlanReport(p) => Some(&p.session_id),
             Call::PlanStep(p) => Some(&p.session_id),
             Call::PlanShow(p) => Some(&p.session_id),
+            Call::AgentsOpen(p) => Some(&p.opener),
+            Call::AgentsList(p) => Some(&p.opener),
             Call::RunsExited(r) => Some(&r.session_id),
             Call::RunsAdopt(a) => Some(&a.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
@@ -667,11 +671,11 @@ impl Call {
                     .map_err(|e| err(error_code::INVALID_PARAMS, e.to_string()))
             }
             Call::ConnectorsCheck(p) | Call::ConnectorsDisconnect(p) if !is_connector(&p.name) => {
-                bad("name must be jira, github, slack or onepassword")
+                bad(CONNECTOR_NAMES)
             }
             Call::ConnectorsConnect(c) => {
                 if !is_connector(&c.name) {
-                    return bad("name must be jira, github, slack or onepassword");
+                    return bad(CONNECTOR_NAMES);
                 }
                 if c.token
                     .as_ref()
@@ -690,7 +694,7 @@ impl Call {
             }
             Call::ConnectorsSetToken(t) => {
                 if !is_connector(&t.name) {
-                    return bad("name must be jira, github, slack or onepassword");
+                    return bad(CONNECTOR_NAMES);
                 }
                 let length = bare_token(&t.token).len();
                 if length == 0 {
@@ -712,6 +716,11 @@ impl Call {
             Call::SessionsCreate(c) if c.name.as_deref().is_some_and(|n| n.len() > 256) => {
                 bad("name is too long")
             }
+            Call::AgentsOpen(p) if p.session.name.as_deref().is_some_and(|n| n.len() > 256) => {
+                bad("name is too long")
+            }
+            Call::AgentsOpen(p) if !id_ok(&p.opener) => bad("opener must be 1 to 256 characters"),
+            Call::AgentsList(p) if !id_ok(&p.opener) => bad("opener must be 1 to 256 characters"),
             _ => Ok(()),
         }
     }
@@ -727,8 +736,14 @@ pub fn valid_host_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+const CONNECTOR_NAMES: &str =
+    "name must be jira, github, slack, onepassword, yumdrake or yumdrake_agents";
+
 fn is_connector(name: &str) -> bool {
-    matches!(name, "jira" | "github" | "slack" | "onepassword")
+    matches!(
+        name,
+        "jira" | "github" | "slack" | "onepassword" | "yumdrake" | "yumdrake_agents"
+    )
 }
 
 /// A token holds no white space: what a paste brought along is left out.
@@ -756,6 +771,11 @@ mod tests {
             ("sessions.list", Value::Null),
             ("sessions.get", id.clone()),
             ("sessions.create", json!({"workspace": {"kind": "scratch"}})),
+            (
+                "agents.open",
+                json!({"opener": "s", "workspace": {"kind": "scratch"}}),
+            ),
+            ("agents.list", json!({"opener": "s"})),
             ("bundles.add", json!({"session_id": "s", "path": "/a.zip"})),
             (
                 "bundles.from_ticket",
@@ -957,6 +977,8 @@ mod tests {
             SESSIONS_LIST,
             SESSIONS_GET,
             SESSIONS_CREATE,
+            AGENTS_OPEN,
+            AGENTS_LIST,
             SESSIONS_ATTACH_COMMAND,
             SESSIONS_RETRY,
             SESSIONS_FINISH,

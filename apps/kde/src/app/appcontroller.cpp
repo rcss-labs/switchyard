@@ -141,7 +141,10 @@ AppController::AppController(QObject *parent)
     connect(&m_connectorCards, &ConnectorsController::settingsStale, this, [this] { loadSettings(); });
     connect(&m_connectorCards, &ConnectorsController::loadFailed, this, [this](const QString &message) { setLoadError(QStringLiteral("connectors"), message); });
     connect(&m_connectorCards, &ConnectorsController::failed, this, &AppController::errorMessage);
-    connect(&m_connectorCards, &ConnectorsController::openLink, this, [this](const QString &url) { openWebLink(url); });
+    connect(&m_connectorCards, &ConnectorsController::openLink, this, [this](const QString &url, const QString &yumdrake) {
+        // The form's server may be a plain-http one on this computer that is not stored yet.
+        if (const QString allowed = linkToOpen(url, jiraBase(), yumdrake); !allowed.isEmpty()) m_opener->openUrl(QUrl(allowed));
+    });
     connect(&m_questions, &QuestionsController::openChanged, this, [this] { if (m_questions.open()) closePanel(); });
     connect(this, &AppController::panelChanged, this, [this] { if (!m_panel.isEmpty()) m_questions.close(); });
     connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
@@ -164,7 +167,7 @@ AppController::AppController(QObject *parent)
     connect(&m_templates, &TemplatesController::changed, &m_startPlan, &StartPlan::refresh);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
-    m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
+    m_inboxFiltered.setSearchRoles({"title", "externalId", "readableId", "status"});
     m_inboxFiltered.setFilters({{"dismissed", false}});
     m_inboxFiltered.setExempt([this](const QString &id, const QString &role) {
         if (id != m_heldItem) return false;
@@ -222,7 +225,8 @@ AppController::AppController(QObject *parent)
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
     connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
-    // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen.
+    // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen
+    // when "All agents" was what was shown (PlanController).
     // Each is read only while it is on screen.
     const auto instrumentsShown = [this] {
         const bool page = m_windowShown && m_selected.isEmpty();
@@ -239,11 +243,16 @@ AppController::AppController(QObject *parent)
     const auto planShown = [this] {
         m_plan.setWindowShown(m_windowShown);
         m_plan.setShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("plan"));
+        m_plan.setSettingsShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("settings")
+                                && m_settingsSection == QLatin1String("general"));
     };
     connect(this, &AppController::windowShownChanged, this, planShown);
     connect(this, &AppController::selectedAgentChanged, this, planShown);
     connect(this, &AppController::viewChanged, this, planShown);
     connect(&m_plan, &PlanController::agentRequested, this, &AppController::openAgent);
+    connect(&m_plan, &PlanController::chose, this, [this](const QString &id) {
+        if (m_view) m_view->setPlanAgent(id);
+    });
     connect(&m_agents, &QAbstractItemModel::modelReset, &m_plan, &PlanController::agentsChanged);
     connect(&m_agents, &QAbstractItemModel::dataChanged, &m_plan, &PlanController::agentsChanged);
     connect(&m_agents, &QAbstractItemModel::rowsInserted, &m_plan, &PlanController::agentsChanged);
@@ -429,8 +438,11 @@ void AppController::showConnector(const QString &service)
 void AppController::applySettings(const QJsonObject &stored)
 {
     if (stored == m_settings.received) return;
+    const QString server = m_settings.yumdrakeUrl;
     m_settings = Settings::fromJson(stored);
     Q_EMIT settingsChanged();
+    // Whether the open agent's run has a link depends on the server.
+    if (m_settings.yumdrakeUrl != server && !m_selected.isEmpty()) Q_EMIT selectedAgentChanged();
 }
 
 void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callback)
@@ -1041,7 +1053,7 @@ QVariantMap AppController::agentMap(const Session &s) const
         m["sourceUrl"] = item->url;
         m["sourceKind"] = toWire(item->source);
         m["sourceLinkLabel"] = linkLabel(toWire(item->source), item->url);
-        m["sourceExternalId"] = item->externalId;
+        m["sourceExternalId"] = shortId(item->source, item->externalId);
     } else {
         m["sourceTitle"] = QString();
         m["sourceUrl"] = QString();
@@ -1137,6 +1149,7 @@ void AppController::setViewState(ViewState *state)
     m_settingsSection = m_view->settingsSection();
     m_sidebarWidth = m_view->sidebarWidth();
     m_toolsOpen = m_view->toolsOpen();
+    m_plan.setChoice(m_view->planAgent());
     setTheme(m_view->theme());
     m_skillFilters = m_view->skillFilters();
     const auto f = m_view->inboxFilter();
@@ -1219,13 +1232,13 @@ void AppController::setSkillFilters(const QVariantMap &filters)
 QString AppController::linkLabel(const QString &sourceKind, const QString &url) const
 {
     const auto kind = fromWire<SourceKind>(sourceKind);
-    if (!kind || linkToOpen(url, jiraBase()).isEmpty()) return {};
+    if (!kind || sourceLinkToOpen(*kind, url, jiraBase(), m_settings.yumdrakeUrl).isEmpty()) return {};
     return sourceLinkLabel(*kind);
 }
 
 bool AppController::openWebLink(const QString &url)
 {
-    const QString allowed = linkToOpen(url, jiraBase());
+    const QString allowed = linkToOpen(url, jiraBase(), m_settings.yumdrakeUrl);
     return !allowed.isEmpty() && m_opener->openUrl(QUrl(allowed));
 }
 

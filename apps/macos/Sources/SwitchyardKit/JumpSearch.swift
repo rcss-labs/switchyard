@@ -84,7 +84,7 @@ public enum JumpSearch {
 extension SourceItem {
     /// What names it for a person: a Slack item has only ids that nobody reads, so its channel.
     public var readableId: String {
-        guard source == .slack else { return externalId }
+        guard source == .slack else { return number ?? externalId }
         return detail?.facts.first { $0.label == "Channel" }?.text ?? "Slack"
     }
 }

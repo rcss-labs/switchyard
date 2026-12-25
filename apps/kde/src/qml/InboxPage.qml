@@ -43,6 +43,11 @@ Item {
     property var refreshErrors: []
     property bool refreshing: false
     property string actionError: ""
+    /// A Core from before Yumdrake is not told about it.
+    readonly property bool yumdrake: app.connectors.yumdrake
+    // A filter kept from a newer Core would leave the list empty with no button to lift it.
+    readonly property bool filterGone: !yumdrake && sourceFilter === "yumdrake" && (app.connectors.cards["github"] || {}).loaded === true
+    onFilterGoneChanged: if (filterGone) sourceFilter = ""
     readonly property bool noSources: !app.settings.enabled_sources || app.settings.enabled_sources.length === 0
 
     function applyFilters() { app.setInboxFilter(sourceFilter, unseenOnly, showDismissed) }
@@ -156,7 +161,7 @@ Item {
             Segments {
                 id: sources
                 prefix: "inboxSource-"
-                options: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }]
+                options: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }].concat(page.yumdrake ? [{ id: "yumdrake", label: "Yumdrake" }] : [])
                 current: page.sourceFilter
                 onPicked: (id) => page.sourceFilter = id
             }
@@ -360,8 +365,11 @@ Item {
                 title: page.noSources ? "No sources enabled"
                     : (app.inbox.searchText !== "" || page.sourceFilter !== "" || page.unseenOnly) ? "Nothing matches these filters"
                     : "The inbox is empty"
-                text: page.noSources ? "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and marked Slack messages here."
-                    : "New Jira tickets, GitHub review requests and marked Slack messages show up here. Nothing starts until you send an item to an agent."
+                text: page.noSources
+                    ? (page.yumdrake ? "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
+                                     : "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and marked Slack messages here.")
+                    : (page.yumdrake ? "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."
+                                     : "New Jira tickets, GitHub review requests and marked Slack messages show up here. Nothing starts until you send an item to an agent.")
                 ActionButton {
                     text: page.noSources ? "Open Sources settings" : "Refresh now"
                     icon.name: page.noSources ? "configure" : "view-refresh"

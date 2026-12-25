@@ -5,6 +5,7 @@ mod account;
 mod actions;
 mod admin;
 mod agent_env;
+mod agents;
 mod attach;
 mod branches;
 mod bundles;
@@ -13,6 +14,7 @@ mod collisions;
 mod connectors;
 mod copies;
 mod creds;
+pub use creds::{YumdrakeEnv, YumdrakeGap};
 mod digest;
 mod ext;
 mod files_seen;
@@ -39,6 +41,7 @@ mod search;
 mod sessions;
 mod slack_marks;
 mod suggest;
+mod taught;
 mod teach;
 mod teach_files;
 mod tell;
@@ -51,6 +54,7 @@ mod tunnels;
 pub mod updates;
 mod usage;
 mod usage_history;
+mod yumdrake;
 
 use crate::api::{Api, Scope};
 use crate::bus::EventBus;
@@ -165,6 +169,10 @@ pub struct Engine {
     acting: Mutex<std::collections::HashSet<String>>,
     /// One lock for each repository on each computer: its worktrees are made one at a time.
     worktree_locks: Mutex<WorktreeLocks>,
+    /// What agents of each host opened lately (agents.rs).
+    openings: agents::Openings,
+    /// What is kept of the taught text (taught.rs).
+    taught: taught::Kept,
     /// Serialises read-modify-write of the settings.
     settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
@@ -181,6 +189,8 @@ pub struct Engine {
     /// The summaries of marked Slack conversations.
     digests: digest::Digests,
     slack_marks: slack_marks::SlackMarks,
+    /// One look at Yumdrake at a time: an older answer must not undo what a newer one settled.
+    yumdrake_looking: tokio::sync::Mutex<()>,
     checks: ready::Checks,
     teach: teach::Teach,
     copies: copies::OldCopies,
@@ -235,6 +245,7 @@ impl Engine {
             suggest,
             digests,
             slack_marks,
+            yumdrake_looking: Default::default(),
             checks,
             teach,
             copies,
@@ -277,6 +288,8 @@ impl Engine {
             templates,
             acting: Mutex::default(),
             worktree_locks: Mutex::default(),
+            openings: Default::default(),
+            taught: Default::default(),
             settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -356,6 +369,8 @@ impl Engine {
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
+        tasks.push(tokio::spawn(self.clone().watch_yumdrake_agents()));
+        tasks.push(tokio::spawn(taught::taught_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
@@ -507,6 +522,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_BUNDLES,
             switchyard_proto::CAPABILITY_TUNNELS,
             switchyard_proto::CAPABILITY_LOGS,
+            switchyard_proto::CAPABILITY_YUMDRAKE,
         ]
         .map(str::to_string)
         .to_vec()
@@ -526,7 +542,9 @@ impl Api for Engine {
     async fn call(&self, scope: &Scope, call: Call) -> ApiResult {
         // A remote link only reaches its own methods (the dispatcher sees to it).
         match call {
-            Call::SessionsList => self.sessions_list(),
+            Call::SessionsList => self.sessions_list(None),
+            Call::AgentsOpen(p) => self.agents_open(scope, p).await,
+            Call::AgentsList(p) => self.agents_list(scope, &p.opener),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),

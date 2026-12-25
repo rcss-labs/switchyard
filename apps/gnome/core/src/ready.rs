@@ -16,6 +16,8 @@ pub fn stamp(item: &SourceItem) -> Option<String> {
         SourceKind::Slack => digest
             .filter(|d| d.state == DigestState::Ready)
             .map(|_| item.updated_at.to_rfc3339()),
+        // What an AI may read of a run is Yumdrake's to say, so nothing of it is sent to one.
+        SourceKind::Yumdrake => None,
     }
 }
 

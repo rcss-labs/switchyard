@@ -16,15 +16,19 @@ extension FakeCoreState {
         case .jira: who = ("Sam Example", "acme.atlassian.net")
         case .github: who = ("sam-example", "github.com")
         case .slack: who = ("sam", "Acme workspace")
+        case .yumdrake: who = ("Sam Example", "yum.acme.example")
+        case .yumdrakeAgents: who = ("switchyard-agents", "yum.acme.example")
         case .onepassword: who = ("service account", "3 vaults")
         }
         switch state {
         case .notSet, .unchecked: e.checkedAt = nil
-        case .connected: e.account = who.account; e.place = who.place; e.workedAt = Date()
+        case .connected:
+            e.account = who.account; e.place = who.place; e.workedAt = Date()
+            if service.isYumdrake { e.access = .readOnly }
         case .refused: e.problem = service == .jira ? "Jira no longer accepts this email and token." : "\(service.title) no longer accepts this token."
         case .incomplete:
             e.account = who.account; e.place = who.place; e.workedAt = worked
-            e.missing = service == .slack ? ["channels:history", "users:read"] : service == .github ? ["repo"] : ["read:jira-work"]
+            e.missing = service == .slack ? ["channels:history", "users:read"] : service == .github ? ["repo"] : service.isYumdrake ? ["view_logs"] : ["read:jira-work"]
         case .unreachable: e.problem = "\(service.title) cannot be reached."; e.workedAt = worked
         }
         return e
@@ -37,6 +41,21 @@ extension FakeCoreState {
     }
 
     public func setSettings(_ new: CoreSettings) { lock.withLock { settings = new } }
+
+    /// One address for both Yumdrake logins; another one leaves both unchecked.
+    public func setYumdrake(server: String) {
+        lock.withLock {
+            guard settings.yumdrakeUrl != server else { return }
+            if !settings.yumdrakeUrl.isEmpty {
+                // The tokens that are stored stay with the server they were given for.
+                for entry in connectors where entry.configured && tokenServers[entry.name] == nil { tokenServers[entry.name] = settings.yumdrakeUrl }
+                for i in connectors.indices where connectors[i].configured && ConnectorService(rawValue: connectors[i].name)?.isYumdrake == true {
+                    connectors[i].state = .unchecked
+                }
+            }
+            settings.yumdrakeUrl = server
+        }
+    }
 
     public func setJira(site: String, email: String) {
         lock.withLock { settings.jiraBaseUrl = site; settings.jiraEmail = email }
@@ -103,8 +122,12 @@ extension FakeCoreState {
             let site = params["site"]?.stringValue ?? ""
             let unchecked = params["unchecked"] == .bool(true)
             if token.isEmpty, !current.configured { throw refused("token", "Enter a token.") }
+            if service.isYumdrake, token.isEmpty, !site.isEmpty {
+                let tied = lock.withLock { tokenServers[name] ?? settings.yumdrakeUrl }
+                if !tied.isEmpty, tied != site { throw refused("token", "Enter this token again for the new server.") }
+            }
             if !unchecked {
-                if site.contains("nosuch") { throw refused("site", "There is no Jira site at \(site).") }
+                if site.contains("nosuch") { throw refused("site", service.isYumdrake ? "This address is not a Yumdrake server." : "There is no Jira site at \(site).") }
                 if token.contains("bad") {
                     let why = service == .jira
                         ? "Jira did not accept this email and token. A token made \"with scopes\" does not work here."
@@ -118,6 +141,10 @@ extension FakeCoreState {
             if service == .jira {
                 if !site.isEmpty { setJira(site: "https://\(site)", email: params["email"]?.stringValue ?? "") }
                 if entry.place != nil, !site.isEmpty { entry.place = site }
+            }
+            if service.isYumdrake {
+                if !site.isEmpty { setYumdrake(server: site); lock.withLock { tokenServers[name] = site } }
+                if token.contains("changes"), entry.access != nil { entry.access = .changes }
             }
             turn(true)
             return try store(entry)

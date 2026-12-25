@@ -20,7 +20,9 @@ macro_rules! wire_enum {
 wire_enum!(SourceKind {
     Jira,
     Github,
-    Slack
+    Slack,
+    /// The owner's own failed runs.
+    Yumdrake
 });
 wire_enum!(AgentKind { Claude, Codex });
 wire_enum!(WorkspaceKind {
@@ -46,7 +48,11 @@ wire_enum!(
     /// `Interrupted`: the agent was stopped in the middle of a turn and waits for Continue.
     WaitingReason {
         /// The other names are reasons that version 0.1.4 and older stored.
-        #[serde(alias = "plan_ready", alias = "approval", alias = "credentials_unavailable")]
+        #[serde(
+            alias = "plan_ready",
+            alias = "approval",
+            alias = "credentials_unavailable"
+        )]
         Question,
         Terminal,
         Interrupted
@@ -123,12 +129,23 @@ wire_enum!(CredentialKind {
 });
 wire_enum!(
     /// `NeedsUpdate`: the Runner there is too old for this Core; nothing is sent to it.
-    HostStatus { Connected, Connecting, Disconnected, NeedsUpdate }
+    HostStatus {
+        Connected,
+        Connecting,
+        Disconnected,
+        NeedsUpdate
+    }
 );
 wire_enum!(ExtensionKind { Plugin, Skill });
 wire_enum!(
     /// Where an extension comes from. `Plugin` means it is part of a plugin.
-    ExtensionScope { User, Project, Local, Plugin, Builtin }
+    ExtensionScope {
+        User,
+        Project,
+        Local,
+        Plugin,
+        Builtin
+    }
 );
 wire_enum!(NoteKind {
     Plan,
@@ -909,6 +926,8 @@ pub struct Settings {
     pub jira_email: String,
     pub jira_jql: String,
     pub slack_trigger_emoji: String,
+    /// `https://yumdrake.example.com`: the server of both Yumdrake logins. Empty: none.
+    pub yumdrake_url: String,
     pub enabled_sources: Vec<SourceKind>,
     pub default_agent: AgentKind,
     pub scratch_root: String,
@@ -941,6 +960,8 @@ pub struct Settings {
     /// "Let agents state their plan": an agent that Switchyard starts or continues is told the
     /// command `yard plan`.
     pub plan_reports: bool,
+    /// "Tell agents how to open other agents": an agent is told the command `yard new`.
+    pub teach_open_agents: bool,
     /// An opened ticket is checked for what an agent would miss (`inbox.ready`). Off: nothing is
     /// sent anywhere.
     pub ticket_check: bool,
@@ -961,6 +982,7 @@ impl Default for Settings {
             jira_email: String::new(),
             jira_jql: "assignee = currentUser() AND statusCategory != Done".into(),
             slack_trigger_emoji: "robot_face".into(),
+            yumdrake_url: String::new(),
             enabled_sources: Vec::new(),
             default_agent: AgentKind::Claude,
             scratch_root: "~/switchyard/scratch".into(),
@@ -978,6 +1000,7 @@ impl Default for Settings {
             suggest_agent_by_limits: false,
             step_lists: true,
             plan_reports: true,
+            teach_open_agents: true,
             ticket_check: true,
             teach_suggestions: true,
             toolbox_names: Vec::new(),
@@ -1076,10 +1099,12 @@ wire_enum!(
     }
 );
 
+wire_enum!(ConnectorAccess { ReadOnly, Changes });
+
 /// One connector: what is stored and what the service last said. The token is never returned.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectorStatus {
-    /// `jira`, `github`, `slack` or `onepassword`.
+    /// `jira`, `github`, `slack`, `onepassword`, `yumdrake` (the Inbox) or `yumdrake_agents`.
     pub name: String,
     pub is_set: bool,
     /// An older Core sends none.
@@ -1100,6 +1125,15 @@ pub struct ConnectorStatus {
     pub checked_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worked_at: Option<DateTime<Utc>>,
+    /// What the token may do. Only the two Yumdrake entries say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<ConnectorAccess>,
+    /// A sentence to show that is no problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// `yumdrake_agents`: whether the command `yumdrake` is missing on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_missing: Option<bool>,
 }
 
 /// Result of `usage.summary`.

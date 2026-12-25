@@ -18,13 +18,17 @@ Item {
     readonly property bool isStep: row.kind === "step"
     readonly property bool isDone: row.kind === "done"
     readonly property bool marked: app.plan.marked === key
+    /// A step on the page of its own agent: no goal above it to stand under, and no word on where it comes from.
+    readonly property bool alone: row.alone === true
     readonly property color quiet: Look.quiet
     objectName: "plan_" + key
     implicitHeight: body.implicitHeight + (isGroup ? Look.l : Look.s) + (row.last ? Look.m : 0)
 
+    HoverHandler { id: hover }
+
     function mark(state) {
         if (state === "done") return Look.toneInk("teal")
-        if (state === "running") return Brand.signalOrange
+        if (state === "running") return Look.toneDot("good") // orange is for what waits for the owner
         if (state === "failed") return Look.toneInk("bad")
         if (state === "waiting" || state === "stale") return Look.toneInk("attention")
         return line.quiet
@@ -38,7 +42,7 @@ Item {
         clip: true
         Rectangle {
             anchors.fill: parent
-            anchors.topMargin: line.isGoal ? 0 : -radius
+            anchors.topMargin: line.isGoal || line.row.first === true ? 0 : -radius
             anchors.bottomMargin: line.row.last ? 0 : -radius
             radius: Look.cardRadius
             color: line.marked ? Qt.tint(Look.card, Qt.alpha(Look.focus, 0.3)) : Look.card
@@ -171,9 +175,10 @@ Item {
         RowLayout {
             visible: line.isStep
             Layout.fillWidth: true
-            Layout.leftMargin: Look.l
+            Layout.leftMargin: line.alone ? 0 : Look.l
             spacing: Look.s
             Rectangle {
+                objectName: "planStepDot"
                 implicitWidth: Look.size(10); implicitHeight: implicitWidth; radius: width / 2
                 readonly property string state: line.isStep ? line.row.state : ""
                 color: state === "done" || state === "running" || state === "failed" ? line.mark(state) : "transparent"
@@ -183,12 +188,16 @@ Item {
             Words {
                 objectName: "planStepTitle"
                 text: line.isStep ? line.row.title : ""
+                // On its agent's page a step is read whole.
+                wrapMode: line.alone ? Text.Wrap : Text.NoWrap
+                maximumLineCount: line.alone ? 3 : 1
+                elide: Text.ElideRight
                 font.strikeout: line.isStep && line.row.state === "skipped"
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
-                Layout.minimumWidth: Look.size(108)
+                Layout.minimumWidth: Look.size(line.alone ? 200 : 108)
             }
-            Words { text: line.isStep ? line.row.source : ""; quiet: true; small: true; Layout.alignment: Qt.AlignBaseline }
+            Words { visible: !line.alone; text: line.isStep ? line.row.source : ""; quiet: true; small: true; Layout.alignment: Qt.AlignBaseline }
             // Who, since when and why: only a name is cut, the rest is whole.
             RowLayout {
                 id: status
@@ -248,6 +257,8 @@ Item {
                 kind: "ghost"; tip: "More"; icon.name: "overflow-menu"
                 implicitHeight: Look.size(28); implicitWidth: implicitHeight
                 Accessible.name: line.isStep ? "Set the state of " + line.row.title : ""
+                // On its agent's page a menu shows only where the owner is; it is there for the keyboard all the same.
+                opacity: !line.alone || hover.hovered || line.current || activeFocus ? 1 : 0
                 onClicked: line.screen.menuFor(line.row)
             }
         }
@@ -256,7 +267,7 @@ Item {
             Words {
                 required property string modelData
                 Layout.fillWidth: true
-                Layout.leftMargin: Look.xl + Look.l
+                Layout.leftMargin: line.alone ? Look.xl : Look.xl + Look.l
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight

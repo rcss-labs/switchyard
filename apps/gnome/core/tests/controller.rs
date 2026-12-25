@@ -23,7 +23,7 @@ fn loads_every_list_when_the_connection_is_ready() {
         .any(|m| m.starts_with("approvals.") || m.starts_with("policies.")));
     assert_eq!(s.credentials.len(), 1);
     assert_eq!(s.hosts.len(), 3);
-    assert!(matches!(s.connectors, Connectors::Loaded(ref l) if l.len() == 4));
+    assert!(matches!(s.connectors, Connectors::Loaded(ref l) if l.len() == 6));
     assert!(s.load_errors.is_empty());
 }
 
