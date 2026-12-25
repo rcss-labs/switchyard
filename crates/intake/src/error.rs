@@ -94,6 +94,7 @@ fn name(service: &str) -> &str {
         "jira" => "Jira",
         "github" => "GitHub",
         "slack" => "Slack",
+        "yumdrake" => "Yumdrake",
         other => other,
     }
 }
