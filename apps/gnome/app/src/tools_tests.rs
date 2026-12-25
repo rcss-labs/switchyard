@@ -489,8 +489,8 @@ fn the_largest_timeline_never_holds_the_window() {
     let root: gtk::Widget = view.root.clone().upcast();
     let full = |shift| {
         let mut data = timeline_of(200, 2000, shift);
+        let from = data.from;
         for lane in &mut data.lanes {
-            let from = data.from;
             lane.marks = (0..500)
                 .map(|i| switchyard_proto::timeline::LaneMark {
                     at: from + chrono::Duration::seconds(i * 170),
@@ -577,6 +577,16 @@ fn the_timeline() {
     let piece = named(&root, "sy-timeline-piece");
     assert!(piece.is_visible());
     assert!(shows(&piece, " to ") && shows(&piece, "): worked"));
+    // Down goes to the next agent and up back; the words can be put away.
+    press(&lane, gtk::gdk::Key::Down);
+    pump_until_idle();
+    assert!(lanes_of(&root)[1].has_focus());
+    press(&lanes_of(&root)[1], gtk::gdk::Key::Up);
+    pump_until_idle();
+    assert!(lane.has_focus());
+    click(&piece, "sy-timeline-close");
+    assert!(!piece.is_visible());
+    press(&lane, gtk::gdk::Key::Right);
     // Reading again keeps the rows that are there.
     named(&root, "sy-timeline-span:7 days")
         .downcast::<gtk::ToggleButton>()
@@ -712,7 +722,7 @@ fn a_small_log_shows_its_lines_and_two_stay_open() {
     window.close();
 }
 
-fn timeline_of(lanes: usize, pieces: usize, shift: i64) -> switchyard_proto::timeline::Timeline {
+fn timeline_of(lanes: usize, pieces: usize, shift: i64) -> app_core::timeline::Answer {
     use chrono::{Duration, TimeZone, Utc};
     let from = Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap() + Duration::seconds(shift);
     let at = |i: usize| from + Duration::seconds((i * 86_400 / pieces) as i64);
