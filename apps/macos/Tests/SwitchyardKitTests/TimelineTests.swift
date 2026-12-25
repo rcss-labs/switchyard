@@ -268,8 +268,29 @@ import FakeCoreKit
     /// What a Core with `fit` keeps apart stays apart.
     @Test func waitsOfAFittedAnswerAreNotJoinedAgain() {
         var data = timeline([lane("a", [piece(0, 300, .worked), piece(300, 600, .waited), piece(600, 605, .worked), piece(605, 905, .waited)])])
-        data.breaks = []
+        data.fit = true
         #expect(picture(data).rows[0].segments.filter { $0.kind == .waited }.count == 2)
+        // Nor any other piece: they are ready to draw.
+        data.lanes[0].pieces = [piece(0, 500, .worked), piece(500, 503, .yourTurn), piece(503, 1000, .worked)]
+        #expect(picture(data).rows[0].segments.map(\.kind) == [.worked, .finished, .worked])
+    }
+
+    @Test func aWaitThatCoreJoinedSaysWhatCoreCounted() throws {
+        let joined = try CoreJSON.decoder.decode(TimelinePiece.self, from: Data(#"{"from":"2026-12-25T11:00:00Z","to":"2026-12-25T11:16:40Z","kind":"waited","reason":"question","waits":3,"waited_seconds":900}"#.utf8))
+        var data = timeline([lane("a", [joined])])
+        data.fit = true
+        let row = picture(data).rows[0]
+        #expect(row.words(row.segments[0]) == "11:00 to 11:16: waited for you: a question\n3 waits, 15 min in all")
+    }
+
+    /// Neither a failure nor a time that was not recorded is taken into a wait, and a wait no wider than
+    /// every wait is drawn takes what lies between.
+    @Test func whatAJoinedWaitMayTakeIn() {
+        func waits(_ pieces: [TimelinePiece]) -> [Int] { picture(timeline([lane("a", pieces)])).rows[0].segments.filter { $0.kind == .waited }.map(\.waits) }
+        let around = [piece(0, 100, .worked), piece(100, 130, .waited)]
+        #expect(waits(around + [piece(130, 135, .failed), piece(135, 165, .waited), piece(165, 1000, .worked)]) == [1, 1])
+        #expect(waits(around + [piece(138, 168, .waited), piece(168, 1000, .worked)]) == [1, 1])
+        #expect(waits([piece(0, 100, .worked), piece(100, 101, .waited), piece(101, 105, .worked), piece(105, 106, .waited), piece(106, 1000, .worked)]) == [2])
     }
 
     @Test func aPieceAcrossABreakIsOneAndSaysItsOwnWords() {

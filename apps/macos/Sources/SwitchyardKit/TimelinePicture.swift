@@ -223,8 +223,7 @@ public struct TimelinePicture: Equatable, Sendable {
         }
     }
 
-    /// `fitted`: the answer is one of `fit`, whose waits are not joined again.
-    public init(_ data: Timeline, width: Double, showShort: Bool, live: Bool, timeZone: TimeZone, fitted: Bool = false) {
+    public init(_ data: Timeline, width: Double, showShort: Bool, live: Bool, timeZone: TimeZone) {
         let width = max(1, width)
         let agents = data.lanes.map(Agent.init).filter { !$0.pieces.isEmpty }
         let short = agents.filter(\.short).count
@@ -245,7 +244,7 @@ public struct TimelinePicture: Equatable, Sendable {
                 if group(a) != group(b) { return group(a) < group(b) }
                 return a.busy != b.busy ? a.busy > b.busy : a.lane.sessionId < b.lane.sessionId
             }
-            .map { Self.row($0, axis, data.gaps, clock, fitted: fitted || data.breaks != nil) }
+            .map { Self.row($0, axis, data.gaps, clock, fitted: data.fit == true) }
         shortLine = short == 0 ? nil : short == 1 ? "1 agent ran for under a minute." : "\(short) agents ran for under a minute."
         let drawn = Set(rows.flatMap { $0.segments.map(\.kind) })
         legend = Kind.allCases.filter { $0 != .quiet && drawn.contains($0) }
@@ -424,8 +423,11 @@ public struct TimelinePicture: Equatable, Sendable {
             if case .other(let word) = piece.kind { other = word }
             // A piece across a folded time is one: it is painted around the band.
             parts.append(Segment(from: a, to: b, kind: Kind(piece.kind), other: other, reason: piece.reason, step: piece.step,
-                                 seconds: Int(b.timeIntervalSince(a).rounded()), x0: axis.x(a), x1: axis.x(b)))
+                                 seconds: piece.waitedSeconds ?? Int(b.timeIntervalSince(a).rounded()), waits: piece.waits ?? 1,
+                                 x0: axis.x(a), x1: axis.x(b)))
         }
+        // A Core with `fit` has joined what is to be joined.
+        if fitted { return parts }
         func isNarrow(_ part: Segment) -> Bool { part.kind != .waited && part.x1 - part.x0 < narrow }
         func stretched(_ part: Segment, from: Date, _ x0: Double, to: Date, _ x1: Double) -> Segment {
             var part = part
@@ -445,22 +447,26 @@ public struct TimelinePicture: Equatable, Sendable {
         }
 
         // Waits close to each other are one with what lies between them, as long as that is no more than was
-        // waited, or than the least width of a wait covers anyway: so they never chain into one long wait.
-        let least = leastWait / axis.pixelsPerSecond
+        // waited, or the whole is no wider than every wait is drawn: so they never chain into one long wait.
         var waits: [Segment] = []
         for part in whole {
-            guard !fitted, part.kind == .waited, let i = waits.lastIndex(where: { $0.kind == .waited }), part.x0 - waits[i].x1 < waitsApart else {
+            guard part.kind == .waited, let i = waits.lastIndex(where: { $0.kind == .waited }), part.x0 - waits[i].x1 < waitsApart else {
                 waits.append(part)
                 continue
             }
+            let between = waits[(i + 1)...]
+            let ends = [waits[i].to] + between.map(\.to), begins = between.map(\.from) + [part.from]
             let waited = waits[i].seconds + part.seconds
-            guard part.to.timeIntervalSince(waits[i].from) - Double(waited) <= max(Double(waited), least) else {
+            // Neither a failure nor a time that was not recorded is taken in.
+            guard !between.contains(where: { $0.kind == .failed }), ends == begins,
+                  part.to.timeIntervalSince(waits[i].from) <= 2 * Double(waited) || part.x1 - waits[i].x0 <= leastWait else {
                 waits.append(part)
                 continue
             }
             var one = stretched(waits[i], from: waits[i].from, waits[i].x0, to: part.to, part.x1)
             one.seconds = waited
-            one.waits += part.waits
+            // The same one goes on where only the step of the plan changed.
+            if part.from > waits[i].to || one.reason != part.reason { one.waits += part.waits }
             if one.reason != part.reason { one.reason = nil }
             one.step = one.step ?? part.step
             waits.removeSubrange(i...)

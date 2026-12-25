@@ -37,6 +37,11 @@ public struct TimelinePiece: Codable, Sendable, Equatable {
     /// `question`, `terminal`, `interrupted`, or a newer one.
     public var reason: String?
     public var step: String?
+    /// Of a wait that Core joined several into: how many, and how long without what lies between.
+    public var waits: Int?
+    public var waitedSeconds: Int?
+
+    enum CodingKeys: String, CodingKey { case from, to, kind, reason, step, waits, waitedSeconds = "waited_seconds" }
 
     public init(from: Date, to: Date, kind: PieceKind, reason: String? = nil, step: String? = nil) {
         self.from = from; self.to = to; self.kind = kind; self.reason = reason; self.step = step
@@ -123,6 +128,8 @@ public struct Timeline: Codable, Sendable, Equatable {
     public var statesSince: Date?
     public var detailsSince: Date?
     public var gaps: [TimelineRange]
+    /// The pieces are ready to draw: the answer of a Core that knows `fit`.
+    public var fit: Bool?
     /// Long times in which nothing happened. Only a Core that knows `fit` names them.
     public var breaks: [TimelineRange]?
     public var lanes: [TimelineLane]
@@ -132,7 +139,7 @@ public struct Timeline: Codable, Sendable, Equatable {
     public var notes: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case from, to, statesSince = "states_since", detailsSince = "details_since", gaps, breaks, lanes, atOnce = "at_once", waited, moreLanes = "more_lanes", notes
+        case from, to, statesSince = "states_since", detailsSince = "details_since", gaps, fit, breaks, lanes, atOnce = "at_once", waited, moreLanes = "more_lanes", notes
     }
 }
 
@@ -205,8 +212,6 @@ public final class TimelineModel {
     @ObservationIgnored private var resized: Task<Void, Never>?
     /// The newest reading failed while the pointer held the picture: it is said when it lets go.
     @ObservationIgnored private var waitingError: String?
-    /// A Core that knows `fit` has answered: its waits are not joined again.
-    @ObservationIgnored private var fits = false
     /// Counts the changes of `data`.
     @ObservationIgnored private var version = 0
     /// The last picture: it is asked for again and again while nothing changes, as in a drag.
@@ -243,7 +248,7 @@ public final class TimelineModel {
         if case .between = shownSpan ?? span { live = false }
         let key = PictureKey(version: version, width: width, showShort: showShort, live: live, zone: .current)
         if let drawn, drawn.key == key { return drawn.picture }
-        let picture = TimelinePicture(data, width: width, showShort: showShort, live: live, timeZone: key.zone, fitted: fits)
+        let picture = TimelinePicture(data, width: width, showShort: showShort, live: live, timeZone: key.zone)
         drawn = (key, picture)
         return picture
     }
@@ -330,8 +335,6 @@ public final class TimelineModel {
             guard span == self.span, number > taken else { return }
             taken = number
             waitingError = nil
-            // Only a Core that knows `fit` names breaks or short agents, or begins later than asked.
-            if answer.breaks != nil || answer.lanes.contains(where: { $0.short == true }) || answer.from.timeIntervalSince(range.from) > 1 { fits = true }
             if holding || dragged, shownSpan == span { waitingReading = (answer, range); showWhenResting() }
             else { show(answer, asked: range, for: span) }
         } catch {
