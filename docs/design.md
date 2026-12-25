@@ -83,6 +83,9 @@ Agents already write the code well. What is missing is the layer around them: in
 | Write-back | As me, clearly tagged | owner |
 | Secrets delivery | Credential helpers (AWS, git) + env vars (simple keys) | owner |
 | AWS | An SSO session assumes a role for agents; 15-min creds, auto-refresh | owner |
+| AWS in the Inbox | Tagged CloudWatch alarms and cost anomalies, read with the owner's SSO profiles, never with a role that Switchyard assumes (2026-12-25) | owner |
+| AWS alarms | Only those with the tag set in Settings | owner |
+| AWS costs | Checked once a day, listed from an amount set in Settings | owner |
 | 1Password | A service account | owner |
 | Other stores | macOS Keychain, KWallet | owner |
 | Remote secrets | Local daemon brokers everything; nothing stored on remote hosts | owner |
@@ -243,10 +246,11 @@ Each step is optional, with defaults in settings:
 - **GitHub:** PRs requesting my review; my PRs with failing checks or new review comments; issues assigned to me.
 - **Slack:** any message I react to with a trigger emoji (default `:robot_face:`) from the first poll on.
 - **Yumdrake:** my own failed deploy runs, never another person's. A run leaves the Inbox when a later deploy of the same job and environment leaves nothing to do about it, or when it was deleted in Yumdrake, or after 7 days; one an agent is on stays. The brief of an agent on a run is what Yumdrake hands to an AI, or without that only names, versions and states. Core posts nothing to Yumdrake.
+- **AWS:** CloudWatch alarms that have my tag, while they fire, and cost anomalies from an amount I set. Cost Anomaly Detection is asked at most once a day for each chosen account, as AWS charges for it. There is no token: Core runs `aws` with my SSO profiles (9.5) and changes nothing in AWS ([aws.md](aws.md)).
 - Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token, a read-only Yumdrake token) stored in Keychain / KWallet.
 - Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work, and for Yumdrake its CLI, `yumdrake` ([yumdrake.md](yumdrake.md)).
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.
-- **Connecting a source** (the contract is in [api.md](api.md), "Connectors"): Settings has one card per service (Jira, GitHub, Slack and Yumdrake under Sources, 1Password under Credentials) that says whether the login really works, as words and a shape, not by colour alone. One form asks for what the service needs and has Core check it before anything is stored; a refusal stays in the form beside its field. The token is never shown again. In the Mac and GNOME apps:
+- **Connecting a source** (the contract is in [api.md](api.md), "Connectors"): Settings has one card per service (Jira, GitHub, Slack, Yumdrake and AWS under Sources, 1Password under Credentials) that says whether the login really works, as words and a shape, not by colour alone. One form asks for what the service needs (the AWS card takes no token: it shows the SSO profiles) and has Core check it before anything is stored; a refusal stays in the form beside its field. The token is never shown again. In the Mac and GNOME apps:
   - Every field is a bordered box with its label above; a refusal puts the keyboard on the refused field with its text selected. The value editor under Credentials looks the same, and its Show keeps the lines of a key.
   - Disconnect is offered in every state but "not connected".
   - The form cleans a pasted token, takes the site out of a pasted address, and sends the check on a connection of its own, so Cancel closes it and nothing is saved.
@@ -286,6 +290,12 @@ Limits for the AI belong in the global configuration of Claude Code and Codex an
 ### 9.4 Remote hosts
 
 The local daemon is the only secrets broker. A remote agent's credential helpers call Switchyard Runner, which forwards the request over the SSH tunnel to the local daemon. Nothing is stored on the remote host. If my laptop is asleep, remote AWS credentials expire within 15 minutes.
+
+### 9.5 AWS in the Inbox
+
+- The Inbox does not use 9.2: it reads AWS with the SSO profiles of `~/.aws/config`, and the `aws` command finds and renews the login. Core reads the file, never writes it, and stores no key or token.
+- The only questions: `sts get-caller-identity`, `cloudwatch describe-alarms`, `cloudwatch list-tags-for-resource`, `ce get-anomalies`. No role is assumed and `aws sso login` is never run.
+- An agent on an alarm or a cost is told the name of the profile and nothing is added to its environment. It may do whatever that profile may do, and can use every other profile with a live login (8).
 
 ## 10. Rules: CLAUDE.md and AGENTS.md
 
