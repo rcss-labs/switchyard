@@ -27,15 +27,19 @@ import FakeCoreKit
         #expect(height(String(repeating: "Package for every desktop ", count: 6)) > height("Package") * 1.4)
     }
 
-    @Test func closingTheWindowMovesSeen() async throws {
+    /// Only All agents shows what "seen" covers: closing over one agent's page sends nothing.
+    @Test(arguments: [(all: true, sent: 1), (all: false, sent: 0)])
+    func closingTheWindowMovesSeen(all: Bool, sent: Int) async throws {
         _ = NSApplication.shared
-        let server = FakeCoreServer(socketPath: "/tmp/sy-plan-close-\(getpid()).sock")
+        let server = FakeCoreServer(socketPath: "/tmp/sy-plan-close-\(all)-\(getpid()).sock")
         server.state.planEnabled = true
         server.state.plan = FakeCoreState.planFixture("plan.json")
         try server.start(); defer { server.stop() }
         let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: SilentNotifier())
         store.start(); defer { store.stop() }
         for _ in 0..<100 where store.plan.plan == nil { try await Task.sleep(for: .milliseconds(50)) }
+        let agent = try #require(store.plan.agents.lines.first).id
+        store.plan.choose(all ? PlanChoice.all : agent)
         store.route = .plan
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -43,10 +47,12 @@ import FakeCoreKit
         window.orderFrontRegardless()
         window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
         try await Task.sleep(for: .milliseconds(500))
+        #expect(store.plan.choice == (all ? PlanChoice.all : agent))
         #expect(server.state.planSeenCount == 0)
         window.close()
-        for _ in 0..<40 where server.state.planSeenCount == 0 { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(server.state.planSeenCount == 1)
+        // The whole wait when nothing is to be sent.
+        for _ in 0..<40 where sent == 0 || server.state.planSeenCount < sent { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(server.state.planSeenCount == sent)
     }
 
     private func scrollView(_ view: NSView) -> NSScrollView? {
