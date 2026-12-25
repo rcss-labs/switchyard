@@ -216,6 +216,19 @@ static void clickTerminal(Harness &s)
 
 static QString textOf(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item ? item->property("text").toString() : QString(); }
 
+/// Whether all of the item is where the owner can see it: inside the window and cut off by no scrolled area.
+static bool wholeOnScreen(Harness &s, const QString &name)
+{
+    auto *item = s.itemNamed(name);
+    if (!item || !item->isVisible() || item->height() <= 0) return false;
+    const QRect own = sceneRect(item);
+    QRect seen = own & s.window->quickWidget()->rect();
+    for (auto *up = item->parentItem(); up; up = up->parentItem())
+        if (up->clip()) seen &= sceneRect(up);
+    return seen == own;
+}
+
+
 class TstQml : public QObject {
     Q_OBJECT
 private slots:
@@ -2754,6 +2767,62 @@ private slots:
         QVERIFY(shown(s, "sheetButtonsAccept"));
         QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
         QTRY_VERIFY(!shown(s, "sheetButtonsAccept"));
+    }
+
+    void aRefusedStartSaysWhyWithoutScrolling()
+    {
+        Harness s;
+        s.window->resize(960, 600);
+        s.daemon.createFailures << "i2";
+        s.daemon.createRefusal = "Update Switchyard on macmini to send files.";
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QTemporaryDir dir;
+        zipAndPicture(dir, qvariant_cast<QObject *>(chips->property("files")));
+        QTRY_VERIFY(shown(s, "chip_1"));
+        s.settle(300);
+        click(s, "sheetButtonsAccept");
+        QTRY_VERIFY(shown(s, "startWithoutFiles"));
+        s.settle(400);
+        QVERIFY(wholeOnScreen(s, "sheetError"));
+        QVERIFY(wholeOnScreen(s, "startWithoutFiles"));
+        QVERIFY(wholeOnScreen(s, "sheetButtonsAccept"));
+        s.shot("sheet-refused-small");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aRefusedLineOfStartSeveralIsScrolledIntoView()
+    {
+        Harness s;
+        s.window->resize(960, 600);
+        s.daemon.seedInboxSamples();
+        s.daemon.seedCare();
+        for (const char *id : {"i8", "i9"}) { // more lines than the sheet has room for
+            SourceItem more = s.daemon.inbox["i2"];
+            more.id = id;
+            s.daemon.inbox.insert(id, more);
+        }
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        const QStringList ids{"i1", "i2", "i3", "i4", "i8", "i9"};
+        s.daemon.createFailures << "i9"; // the last one
+        s.daemon.createRefusal = "the branch is already checked out";
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(ids)));
+        QObject *plan = s.controller.startPlan();
+        QTRY_VERIFY(shown(s, "startLine_i9"));
+        for (const auto &id : ids) {
+            QMetaObject::invokeMethod(plan, "setIncluded", Q_ARG(QString, id), Q_ARG(bool, true));
+            QMetaObject::invokeMethod(plan, "setRepo", Q_ARG(QString, id), Q_ARG(QString, "/home/sam/code/api"));
+        }
+        QTRY_VERIFY(plan->property("canStart").toBool());
+        s.settle(600);
+        click(s, "startButtonsAccept");
+        QTRY_VERIFY(shown(s, "startError_i9"));
+        QTRY_VERIFY(wholeOnScreen(s, "startError_i9"));
+        s.shot("start-several-refused-small");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     // ---- connecting Jira, GitHub, Slack and 1Password (docs/superpowers/specs/2026-12-23-connectors-design.md) ----

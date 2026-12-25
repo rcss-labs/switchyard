@@ -28,6 +28,21 @@ SyDialog {
         value: body.implicitHeight + sheet.contentItem.topPadding + sheet.contentItem.bottomPadding
     }
 
+    /// Brings the first line that could not start into view: its reason must not wait below the fold.
+    function showFailure() {
+        const flick = sheet.contentItem.contentItem
+        for (let i = 0; i < cards.count; ++i) {
+            const card = cards.itemAt(i)
+            if (!card || card.line.status !== "failed") continue
+            const top = card.mapToItem(flick.contentItem, 0, 0).y
+            const wanted = Math.min(top, Math.max(flick.contentY, top + card.height - flick.height))
+            flick.contentY = Math.max(0, wanted)
+            return
+        }
+    }
+
+    Timer { id: reveal; interval: 100; onTriggered: sheet.showFailure() }
+
     ColumnLayout {
         id: body
         spacing: Kirigami.Units.largeSpacing
@@ -89,6 +104,7 @@ SyDialog {
             }
         }
         Repeater {
+            id: cards
             // By count, so that a line keeps its fields while it changes.
             model: sheet.plan.lines.length
             Rectangle {
@@ -111,6 +127,9 @@ SyDialog {
                     host.currentIndex = Math.max(0, host.names.indexOf(line.host))
                 }
                 onLineChanged: fill()
+                property bool refused: line.status === "failed"
+                // Once the card has grown to hold the reason.
+                onRefusedChanged: if (refused) reveal.restart()
                 Component.onCompleted: fill()
 
                 ColumnLayout {

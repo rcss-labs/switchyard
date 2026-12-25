@@ -420,20 +420,23 @@ SyDialog {
             flat: true
             onClicked: sheet.saveAsTemplate(sheet.asTemplate())
         }
-        Kirigami.InlineMessage { id: error; objectName: "sheetError"; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
-        QQC2.Button { objectName: "startWithoutFiles"; visible: sheet.offerWithout && error.text !== ""; enabled: !sheet.busy; text: "Start without the files"; onClicked: sheet.send(false) }
     }
 
-    // Always in view: the form scrolls, the buttons do not.
-    footer: DialogButtons {
-        objectName: "sheetButtons"
-        acceptText: sheet.sourced ? "Send to agent" : "Start agent"
-        busy: sheet.busy
-        acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
-                       && (workspace.current !== "folder" || folder.text.trim() !== "")
-                       && (sheet.templateKey === "" || sheet.use.complete === true)
-        onRejected: sheet.close()
-        onAccepted: sheet.send(true)
+    // Always in view: the form scrolls; the buttons, and why a start was refused, do not.
+    footer: ColumnLayout {
+        spacing: Kirigami.Units.smallSpacing
+        Kirigami.InlineMessage { id: error; objectName: "sheetError"; Layout.fillWidth: true; Layout.leftMargin: Kirigami.Units.largeSpacing; Layout.rightMargin: Kirigami.Units.largeSpacing; visible: text !== ""; type: Kirigami.MessageType.Error }
+        QQC2.Button { objectName: "startWithoutFiles"; Layout.leftMargin: Kirigami.Units.largeSpacing; visible: sheet.offerWithout && error.text !== ""; enabled: !sheet.busy; text: "Start without the files"; onClicked: sheet.send(false) }
+        DialogButtons {
+            objectName: "sheetButtons"
+            acceptText: sheet.sourced ? "Send to agent" : "Start agent"
+            busy: sheet.busy
+            acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
+                           && (workspace.current !== "folder" || folder.text.trim() !== "")
+                           && (sheet.templateKey === "" || sheet.use.complete === true)
+            onRejected: sheet.close()
+            onAccepted: sheet.send(true)
+        }
     }
 
     FolderDialog { id: folderDialog; onAccepted: folder.text = selectedFolder.toString().replace("file://", "") }
