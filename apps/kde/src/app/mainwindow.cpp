@@ -49,6 +49,7 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_host = new TerminalHost(m_central);
     m_host->hide();
     m_bridge = new TerminalBridge(controller, m_host, this);
+    m_bridge->setToolTipParent(m_quick);
     TerminalSlot::setBridge(m_bridge);
 
     m_quick->rootContext()->setContextProperty(QStringLiteral("app"), controller);

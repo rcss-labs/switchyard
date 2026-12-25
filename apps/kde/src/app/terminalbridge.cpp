@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QFontMetrics>
+#include <QScreen>
 #include <QToolTip>
 
 TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QObject *parent)
@@ -103,9 +104,13 @@ void TerminalBridge::focusTerminal()
 
 void TerminalBridge::showToolTip(const QString &text, qreal x, qreal y)
 {
-    const int width = QFontMetrics(QToolTip::font()).horizontalAdvance(text);
+    const QFontMetrics metrics(QToolTip::font());
+    int width = 0;
+    for (const QString &line : text.split(QLatin1Char('\n'))) width = qMax(width, metrics.horizontalAdvance(line));
     // Qt puts a tooltip right of and below the point it is given.
-    QToolTip::showText(QPoint(qRound(x) - width - 24, qRound(y) - 16), text);
+    QPoint at(qRound(x) - width - 24, qRound(y) - 16);
+    if (const QScreen *screen = QGuiApplication::screenAt(QPoint(qRound(x), qRound(y)))) at.setX(qMax(at.x(), screen->availableGeometry().left()));
+    QToolTip::showText(at, text, m_toolTipParent);
 }
 
 void TerminalBridge::hideToolTip() { QToolTip::hideText(); }

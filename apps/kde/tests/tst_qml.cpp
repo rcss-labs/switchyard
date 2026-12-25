@@ -940,6 +940,34 @@ private slots:
         QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
     }
 
+    // Several lines are as wide as the longest, and Wayland places a tooltip only with the window it belongs to.
+    void aToolTipOfSeveralLinesEndsBesideItsPointAndBelongsToTheWindow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto *bridge = s.window->quickWidget()->rootContext()->contextProperty("terminals").value<QObject *>();
+        QVERIFY(bridge);
+        const QPoint at = s.window->screen()->availableGeometry().topLeft() + QPoint(600, 200); // well inside: Qt moves nothing
+        const QString line = "Claude Code: the weekly limit is used up";
+        auto tip = [](const QString &text) -> QWidget * {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (w->isVisible() && w->property("text").toString() == text) return w;
+            return nullptr;
+        };
+        const QString text = line + '\n' + line + '\n' + line;
+        QMetaObject::invokeMethod(bridge, "showToolTip", Q_ARG(QString, text), Q_ARG(qreal, at.x()), Q_ARG(qreal, at.y()));
+        QTRY_VERIFY(tip(text));
+        const QRect box = tip(text)->geometry();
+        QVERIFY2(box.right() < at.x() && box.right() > at.x() - 60, qPrintable(QString("tip ends at %1, point at %2").arg(box.right()).arg(at.x())));
+        QVERIFY(tip(text)->windowHandle()->transientParent() == s.window->windowHandle());
+        // Near the left edge of the screen it stays on it.
+        QMetaObject::invokeMethod(bridge, "hideToolTip");
+        const QPoint edge = s.window->screen()->availableGeometry().topLeft() + QPoint(5, 200);
+        QMetaObject::invokeMethod(bridge, "showToolTip", Q_ARG(QString, line), Q_ARG(qreal, edge.x()), Q_ARG(qreal, edge.y()));
+        QTRY_VERIFY(tip(line));
+        QVERIFY(tip(line)->geometry().left() >= s.window->screen()->availableGeometry().left());
+    }
+
     // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
     // the agents correctly, for as long as the short time there is allows.
     void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()
