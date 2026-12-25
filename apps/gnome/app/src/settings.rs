@@ -38,7 +38,7 @@ pub struct SettingsView {
     /// The programs group of the Agents page; its lines follow Core without a rebuild, which would
     /// lose what was typed.
     programs_group: RefCell<Option<Rc<ProgramsGroup>>>,
-    plan_row: RefCell<Option<adw::SwitchRow>>,
+    taught: RefCell<Option<Taught>>,
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
     sources_live: RefCell<Option<SourcesLive>>,
@@ -145,11 +145,42 @@ struct LaterSwitches {
     open_agents: Option<adw::SwitchRow>,
 }
 
-/// The switch of the plan, with the exact text that agents are told.
-fn show_taught(row: &adw::SwitchRow, state: &AppState) {
-    let taught = state.plan.as_ref().map(|p| p.taught_text.as_str());
-    if let Some(text) = taught.filter(|t| !t.is_empty()) {
-        row.set_subtitle(&format!("Agents that Switchyard starts are told: {text}"));
+/// The exact text that agents are told, as Core sends it with the plan.
+#[derive(Clone)]
+struct Taught {
+    group: adw::PreferencesGroup,
+    text: gtk::Label,
+}
+
+impl Taught {
+    fn new(state: &AppState) -> Taught {
+        let text = gtk::Label::builder()
+            .selectable(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .xalign(0.0)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        text.set_widget_name("sy-taught-text");
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("card");
+        card.append(&text);
+        let group = group("What agents are told", "");
+        group.add(&card);
+        let taught = Taught { group, text };
+        taught.show(state);
+        taught
+    }
+
+    fn show(&self, state: &AppState) {
+        let told = state.plan.as_ref().map_or("", |p| p.taught_text.as_str());
+        self.group.set_visible(!told.is_empty());
+        if self.text.text() != told {
+            self.text.set_text(told);
+        }
     }
 }
 
@@ -206,15 +237,10 @@ fn later_switches(state: &AppState, settings: &Settings) -> LaterSwitches {
     let plan = row(
         switchyard_proto::CAPABILITY_PLAN,
         "Let agents state their plan",
-        "",
+        "An agent is told how to state its plan, and the Plan screen shows it.",
         settings.plan_reports,
         "sy-setting-plan",
     );
-    if let Some(row) = &plan {
-        // The text holds a path and quotes: plain text.
-        row.set_use_markup(false);
-        show_taught(row, state);
-    }
     let open_agents = row(
         switchyard_proto::CAPABILITY_YUMDRAKE,
         "Tell agents how to open other agents",
@@ -340,7 +366,7 @@ impl SettingsView {
             page_signature: Cell::new(0),
             update_group: RefCell::new(None),
             programs_group: RefCell::new(None),
-            plan_row: Default::default(),
+            taught: Default::default(),
             cards: RefCell::new(vec![]),
             sources_live: RefCell::new(None),
             limits_live: RefCell::new(None),
@@ -530,9 +556,9 @@ impl SettingsView {
                 group.refresh(&state.programs);
             }
         }
-        let plan_row = self.plan_row.borrow().clone();
-        if let Some(row) = plan_row {
-            show_taught(&row, state);
+        let taught = self.taught.borrow().clone();
+        if let Some(taught) = taught {
+            taught.show(state);
         }
         for card in self.cards.borrow().iter() {
             card.refresh(state);
@@ -703,7 +729,11 @@ impl SettingsView {
         );
         let poll = spin_row(
             "Check sources every",
-            "Seconds between polls of Jira, GitHub, Slack and Yumdrake",
+            if state.has(switchyard_proto::CAPABILITY_YUMDRAKE) {
+                "Seconds between polls of Jira, GitHub, Slack and Yumdrake"
+            } else {
+                "Seconds between polls of Jira, GitHub and Slack"
+            },
             30.0,
             3600.0,
             30.0,
@@ -997,13 +1027,17 @@ impl SettingsView {
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);
             let help = later_switches(state, settings);
-            self.plan_row.replace(help.plan.clone());
+            let taught = help.plan.is_some().then(|| Taught::new(state));
+            self.taught.replace(taught.clone());
             if help.plan.is_some() && state.plan.is_none() {
                 // Once: the text comes with the plan.
                 self.ctx.controller.read_plan_quietly();
             }
             if let Some(group) = &help.group {
                 column.append(group);
+            }
+            if let Some(taught) = &taught {
+                column.append(&taught.group);
             }
             let base = Rc::new(RefCell::new(settings.clone()));
             self.save_settings_bar(&column, base, move |s| {

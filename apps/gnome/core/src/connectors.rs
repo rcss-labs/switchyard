@@ -614,6 +614,9 @@ pub struct Form {
     /// ones belong to, and the token that "Connect…" or "Replace token" was pressed for.
     pub agents_token: String,
     pub has_saved_agents: bool,
+    /// Core has refused the saved one, so it is not one to keep.
+    pub token_refused: bool,
+    pub agents_refused: bool,
     pub saved_site: String,
     /// The server Core has taken a login's token for since the form opened.
     pub token_at: Option<String>,
@@ -639,6 +642,8 @@ impl Form {
             token: String::new(),
             agents_token: String::new(),
             has_saved_agents: false,
+            token_refused: false,
+            agents_refused: false,
             saved_site: String::new(),
             token_at: None,
             agents_at: None,
@@ -668,7 +673,11 @@ impl Form {
         if !self.service.is_yumdrake() {
             return field == Field::Token && self.mode == Mode::Edit && self.has_saved_token;
         }
-        self.holds(field) && self.wanted != Some(field) && !self.moved(field)
+        let refused = match field {
+            Field::AgentsToken => self.agents_refused,
+            _ => self.token_refused,
+        };
+        self.holds(field) && !refused && self.wanted != Some(field) && !self.moved(field)
     }
 
     fn is_empty(&self, field: Field) -> bool {
@@ -874,11 +883,13 @@ impl FormState {
         let field = match request.service {
             Service::Yumdrake => {
                 form.has_saved_token = true;
+                form.token_refused = false;
                 form.token_at = request.site.clone();
                 Field::Token
             }
             Service::YumdrakeAgents => {
                 form.has_saved_agents = true;
+                form.agents_refused = false;
                 form.agents_at = request.site.clone();
                 Field::AgentsToken
             }
@@ -897,8 +908,13 @@ impl FormState {
 
     pub fn failed(&mut self, error: &RpcError, token: &str) {
         self.checking = false;
-        let mut words = without_token(&error.user_message(), &clean_token(token));
-        words = without_token(&words, &clean_token(&self.form.agents_token));
+        // The longer first: masking a part of it would leave the rest to be read.
+        let mut tokens = [clean_token(token), clean_token(&self.form.agents_token)];
+        tokens.sort_by_key(|t| std::cmp::Reverse(t.len()));
+        let mut words = error.user_message();
+        for token in &tokens {
+            words = without_token(&words, token);
+        }
         let service = self
             .current
             .take()
@@ -1033,6 +1049,15 @@ where
 }
 
 /// Whether this Core has the Yumdrake connectors.
+/// Whether Core is known to have no Yumdrake, which "not listed yet" is not.
+pub fn yumdrake_gone(connectors: &Connectors) -> bool {
+    match connectors {
+        Connectors::Unknown => false,
+        Connectors::Unsupported => true,
+        Connectors::Loaded(_) => !has_yumdrake(connectors),
+    }
+}
+
 pub fn has_yumdrake(connectors: &Connectors) -> bool {
     matches!(connectors, Connectors::Loaded(list)
         if list.iter().any(|c| c.name == Service::Yumdrake.name()))

@@ -8,7 +8,7 @@ use crate::multi_select::Multi;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::RefreshResult;
-use app_core::connectors::{has_yumdrake, source_problems, SourceProblem};
+use app_core::connectors::{has_yumdrake, source_problems, yumdrake_gone, SourceProblem};
 use app_core::markdown::preview;
 use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
@@ -466,7 +466,7 @@ impl InboxView {
         let runs = has_yumdrake(&state.connectors);
         self.yumdrake_runs.set_visible(runs);
         // A filter that was saved and has no button now would hide everything.
-        if !runs && state.loaded_once && self.yumdrake_runs.is_active() {
+        if yumdrake_gone(&state.connectors) && self.yumdrake_runs.is_active() {
             let all = self.all_sources.clone();
             gtk::glib::idle_add_local_once(move || all.set_active(true));
         }
@@ -794,7 +794,7 @@ impl InboxView {
         if sources_enabled == 0 {
             self.empty.set_title("No sources are enabled");
             self.empty.set_description(Some(if has_yumdrake(&state.connectors) {
-                "Turn on Jira, GitHub, Slack or Yumdrake to get tickets, pull requests, marked Slack messages and your failed runs here."
+                "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
             } else {
                 "Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."
             }));
@@ -808,7 +808,7 @@ impl InboxView {
         } else {
             self.empty.set_title("The inbox is empty");
             self.empty.set_description(Some(if has_yumdrake(&state.connectors) {
-                "New tickets, review requests, marked Slack messages and your failed Yumdrake runs appear here as the sources are polled."
+                "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."
             } else {
                 "New tickets, review requests and marked Slack messages appear here as the sources are polled."
             }));

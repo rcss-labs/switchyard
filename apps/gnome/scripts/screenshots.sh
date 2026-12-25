@@ -172,6 +172,10 @@ for scheme in ${SCHEMES:-light dark}; do
     done
     shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude
     shot settings-agents-old-core "$scheme" "settings:agents" --no-programs
+    # The block of what agents are told is low on the page: run with SIZE=1440x1600 to see it.
+    shot settings-agents-told "$scheme" "settings:agents" --plan --taught
+    WINDOW=560x1600 shot settings-agents-told-narrow "$scheme" "settings:agents" --plan --taught
+    shot settings-agents-told-none "$scheme" "settings:agents" --plan --no-taught
     shot settings-sources-old-core "$scheme" "settings:sources" --no-connectors
     # The connector cards, their form and the Inbox rows, under the names of the Mac's pictures.
     shot sources-connected-notset-unreachable "$scheme" "settings:sources" --connectors mixed

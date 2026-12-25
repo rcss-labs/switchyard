@@ -973,3 +973,46 @@ fn no_token_is_remembered_or_shown_once_the_form_is_done_or_closed() {
     calls_until(&mut state, None);
     assert!(!state.remembers_a_token(), "after success");
 }
+
+#[test]
+fn a_login_that_core_refused_is_not_offered_to_be_kept() {
+    for field in [Field::Token, Field::AgentsToken] {
+        let mut form = yumdrake_form("yum.example.com", "", "");
+        form.mode = Mode::Edit;
+        form.saved_site = "https://yum.example.com".into();
+        (form.has_saved_token, form.has_saved_agents) = (true, true);
+        match field {
+            Field::AgentsToken => form.agents_refused = true,
+            _ => form.token_refused = true,
+        }
+        assert_ne!(
+            form.hint(field),
+            Some("Leave empty to keep the present token")
+        );
+        // Once Core takes a new one, it is kept like any other.
+        match field {
+            Field::AgentsToken => form.agents_token = "new".into(),
+            _ => form.token = "new".into(),
+        }
+        let mut state = FormState::new(form);
+        calls_until(&mut state, None);
+        assert_eq!(
+            state.form.hint(field),
+            Some("Leave empty to keep the present token")
+        );
+    }
+}
+
+#[test]
+fn a_token_that_holds_the_other_one_is_masked_whole() {
+    for (mine, theirs) in [("abc", "abc-longer"), ("abc-longer", "abc")] {
+        let mut state = FormState::new(yumdrake_form("a.example", mine, theirs));
+        state.begin(false).unwrap();
+        state.failed(&RpcError::Local("abc-longer and abc".into()), mine);
+        let shown = format!("{:?}", state.failure);
+        assert!(
+            !shown.contains("longer") && !shown.contains("abc"),
+            "{shown}"
+        );
+    }
+}

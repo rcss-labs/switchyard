@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions] [--taught] [--no-taught]
 
 use app_core::testing::{
     enable_copies, enable_projects, enable_questions, enable_tickets, sample_data,
@@ -211,6 +211,22 @@ fn main() {
     }
     if flags.iter().any(|f| f == "--plan-versions") {
         app_core::testing::sample_plan(&mut data, true);
+    }
+    // What agents are told: all of its parts, or nothing.
+    if flags.iter().any(|f| f == "--taught") {
+        if let Some(plan) = data.plan.as_mut() {
+            plan.taught_text = concat!(
+                "State your plan: run `yard plan set` and give it the goals and their steps.\n\n",
+                "Other agents: when you are asked to, open one with `yard new`; `yard list` shows them.\n\n",
+                "Yumdrake: read a failed run with the yumdrake CLI before you change anything.",
+            )
+            .into();
+        }
+    }
+    if flags.iter().any(|f| f == "--no-taught") {
+        if let Some(plan) = data.plan.as_mut() {
+            plan.taught_text.clear();
+        }
     }
     // Timeline, tunnels and the log reader.
     if flags.iter().any(|f| f == "--tools") {
