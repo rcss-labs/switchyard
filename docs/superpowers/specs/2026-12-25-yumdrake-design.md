@@ -1,6 +1,6 @@
 # Yumdrake: failed runs in the Inbox, and tools for agents
 
-**Status.** Waits for the owner's approval. Read by a second reader against the code; the six gaps they found are settled below.
+**Status.** Approved by the owner on 2026-12-25. Read by a second reader against the code; the six gaps they found are settled below.
 
 **Why.** Switchyard follows work up to the merge, the tag and the release. What happens in a deploy is in Yumdrake, where
 no agent looks. The owner wants agents to get information from Yumdrake, open other agents and operate deploys when
@@ -160,7 +160,7 @@ Yumdrake do. An agent that reads a log with the CLI is held by the token and not
   scheme and port; a path, query and user name are cut. `https` only, except `http` to `localhost` or a loopback address. Another address
   makes both entries `unchecked`, and a saved token is never sent to a new address: `connectors.connect` with a changed `site` needs the token again.
 - `ConnectorStatus` gains `access?` (`read_only`, `changes`) and `note?` (a sentence that is no problem, such as the one about the same person).
-  `place` is the server's host. `missing` of `yumdrake` is `view_logs` when a limited token lacks it everywhere.
+  `cli_missing?` of `yumdrake_agents` is true when the CLI is not found on this computer. `place` is the server's host. `missing` of `yumdrake` is `view_logs` when a limited token lacks it everywhere.
   It is `incomplete` then, and the Inbox works all the same.
 - `agents.open {opener, ...}` with the fields of `CreateSession` answers a `Session`, and `agents.list {opener}` a `Session[]`, so `yard new` and `yard list`
   keep every option and their `--json` output. `opener` is the session that asks. Over a link: -32602 for another host, `source_item_id` or
