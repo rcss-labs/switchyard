@@ -41,6 +41,7 @@ mod search;
 mod sessions;
 mod slack_marks;
 mod suggest;
+mod taught;
 mod teach;
 mod teach_files;
 mod tell;
@@ -540,11 +541,11 @@ impl Api for Engine {
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
-            Call::PlanGet(p) => self.plan_get(p),
-            Call::PlanSeen => self.plan_seen(),
+            Call::PlanGet(p) => self.plan_get(p).await,
+            Call::PlanSeen => self.plan_seen().await,
             Call::TimelineGet(p) => self.timeline_get(p).await,
             Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
-            Call::PlanEdit(p) => self.plan_edit(p),
+            Call::PlanEdit(p) => self.plan_edit(p).await,
             Call::PlanReport(p) => self.plan_report(p),
             Call::PlanStep(p) => self.plan_step(p),
             Call::PlanShow(p) => self.plan_show(&p.session_id),

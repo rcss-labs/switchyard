@@ -187,6 +187,13 @@ impl ProgramFinder {
         search(self.ask(|_| true)).or_else(|| search(self.environment()))
     }
 
+    /// Whether an agent started here can use Switchyard's Yumdrake login: the command is there,
+    /// and the owner's shell sets neither variable, which would take the pair away. Blocks while
+    /// the shell starts.
+    pub fn takes_yumdrake(&self) -> bool {
+        self.find("yumdrake").is_some() && !sets_yumdrake(&self.environment())
+    }
+
     /// `path()` for a program chosen by its full path: what lies beside it (such as `node`) is
     /// found as well.
     pub fn path_for(&self, program: &Path) -> String {
@@ -491,6 +498,17 @@ mod tests {
         );
         assert_eq!(f.path_for(Path::new("/usr/bin/claude")), f.path());
     }
+    #[test]
+    fn the_yumdrake_login_is_of_use_where_the_command_is_and_the_shell_leaves_it_alone() {
+        for (startup, of_use) in [("", true), ("export YUMDRAKE_TOKEN=own", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let f = finder(dir.path(), startup);
+            assert!(!f.takes_yumdrake(), "{startup}");
+            script(&dir.path().join("home/.local/bin/yumdrake"), "");
+            assert_eq!(f.takes_yumdrake(), of_use, "{startup}");
+        }
+    }
+
     #[test]
     fn what_the_owner_set_about_step_lists_stays() {
         let dir = tempfile::tempdir().unwrap();

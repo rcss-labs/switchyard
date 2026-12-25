@@ -11,6 +11,7 @@ use switchyard_proto::{
     WorkspaceRequest, LOCAL_HOST,
 };
 use switchyard_runner::ops::CodexConversation;
+use switchyard_runner::programs::YUMDRAKE_PAIR;
 use switchyard_runner::workers::WorkersAsk;
 use switchyard_workspace::branch::plain_base;
 use switchyard_workspace::launch::{self, LaunchSpec};
@@ -441,10 +442,21 @@ impl Engine {
                         spec.executable.clone(),
                     )
                     .await);
-        // A Runner that is older does not know `yard plan`: its agents are told nothing.
-        let told = self.settings().plan_reports && self.runner_keeps_plans(&session.host);
-        if told {
-            let text = super::plan::plan_text(&yard);
+        let private = self.private_dir(session, ws).await?;
+        if session.agent == AgentKind::Claude {
+            let path = format!("{private}/claude-settings.json");
+            let settings = reporting::claude_settings(&yard, &session.id);
+            ws.write_file(&path, &settings.to_string(), 0o600)
+                .await
+                .map_err(|e| e.0)?;
+            spec.claude_settings_path = Some(path.into());
+        }
+        spec.env = self.credentials_env(session, ws, &yard, &private).await;
+        // An older Runner does not know some of the commands: its agents are not told of those.
+        let parts = self
+            .taught(&session.host, spec.env.contains_key(YUMDRAKE_PAIR))
+            .await;
+        if let Some(text) = super::taught::taught_text(&parts, &yard) {
             let takes = session.agent == AgentKind::Claude
                 || ws
                     .codex_takes_instructions(
@@ -463,16 +475,6 @@ impl Engine {
                     .map(|m| format!("{m}\n\n{text}"));
             }
         }
-        let private = self.private_dir(session, ws).await?;
-        if session.agent == AgentKind::Claude {
-            let path = format!("{private}/claude-settings.json");
-            let settings = reporting::claude_settings(&yard, &session.id);
-            ws.write_file(&path, &settings.to_string(), 0o600)
-                .await
-                .map_err(|e| e.0)?;
-            spec.claude_settings_path = Some(path.into());
-        }
-        spec.env = self.credentials_env(session, ws, &yard, &private).await;
         spec.env.insert("SWITCHYARD_SOCKET".into(), socket);
         if let Some(home) = &options.codex_home {
             spec.env.insert("CODEX_HOME".into(), home.clone());

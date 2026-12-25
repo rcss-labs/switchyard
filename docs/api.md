@@ -12,11 +12,13 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
 | `sessions.create` | `CreateSession` | `Session` (state `preparing`, returned at once; Core prepares in the background and ends in `running`, or `failed` with `failure_reason`) |
+| `agents.open` | `CreateSession` and `opener` | `Session` (see "Agents that open agents") |
+| `agents.list` | `{opener}` | `Session[]` |
 | `sessions.attach_command` | `{id}` | `{argv: string[]}`; `[<yard>, "run", <id>]`, with an absolute path: what a terminal has to run to host the agent, also for a remote host |
 | `sessions.continue` | `{id}` | `Session` (-32005 unless `waiting_on_me`/`interrupted`; see "Direct terminal") |
 | `sessions.retry` | `{id, start_over?}` | `Session` (see "Agents keep their state") |
@@ -103,7 +105,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `tool_files.list` | none | `ToolFile[]` (see "Files of the AI tools") |
 | `tool_files.read` | `{id}` | `{file: ToolFile, content: string, revision: string or null}` |
 | `tool_files.save` | `{id, content, revision: string or null}` | `{file, content, revision}`; -32005 if the file changed since `revision`, -32602 if a settings file would not parse |
-| `connectors.list` | none | `ConnectorStatus[]` for `jira`, `github`, `slack`, `onepassword`; never values (see "Connectors") |
+| `connectors.list` | none | `ConnectorStatus[]` for `jira`, `github`, `slack`, `onepassword`, `yumdrake`, `yumdrake_agents`; never values (see "Connectors") |
 | `connectors.connect` | `{name, token?, site?, email?, unchecked?: bool}` | `ConnectorStatus`; -32011, -32012, -32004 (see "Connectors") |
 | `connectors.check` | `{name}` | `ConnectorStatus`, after asking the service with the saved token |
 | `connectors.disconnect` | `{name}` | `ConnectorStatus` |
@@ -145,10 +147,11 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 |---|---|---|
 | `waiting_on_you` | A session starts to wait for the owner, for any reason; and a session that waits comes to show another question (the first one after "Finished, your turn", or the next in the queue). Never two notices for one `question_id`, and none when only the reason, the count or the position changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
 | `agent_finished` | The agent's program ended by itself | |
+| `agent_opened` | An agent opened another one with `agents.open`; `session_id` is the new one | "Opened by an agent"; "NAME opened the agent NAME" |
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
-| `connector_refused` | Jira, GitHub or Slack no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
+| `connector_refused` | Jira, GitHub, Slack or one of the two Yumdrake logins ("Yumdrake's Inbox login", "Yumdrake's agents' login") no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
 
 | `pull_request_checks` | Checks of a pull request failed; once for each commit | The session's name and "checks failed"; which failed |
 | `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
@@ -171,7 +174,7 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 
 ## Connectors
 
-`ConnectorStatus`: `{name, is_set, state, account?, place?, problem?, missing?: string[], checked_at?, worked_at?}`.
+`ConnectorStatus`: `{name, is_set, state, account?, place?, problem?, missing?: string[], checked_at?, worked_at?, access?, note?, cli_missing?}`; the last three are of Yumdrake.
 
 | `state` | Meaning |
 |---|---|
@@ -194,6 +197,22 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 - **`settings.save`** with another `jira_base_url` or `jira_email` makes the `jira` entry `unchecked`. It cannot tell an old value from a changed one: a client takes the settings over again after `connectors.connect` and `connectors.disconnect`, and sends the fields of a card only when the owner changed them.
 - **`connectors_changed`** follows a change of anything but the two times.
 - **`inbox.refresh`** `errors` are sentences that name the service and the reason.
+
+### Yumdrake
+
+A Core with the capability `yumdrake` has two connectors for one Yumdrake server:
+
+| `name` | Token | Used by |
+|---|---|---|
+| `yumdrake` | the owner's: limited, read-only is enough; `view_logs` for the log in a brief | Core, for the Inbox |
+| `yumdrake_agents` | of a Yumdrake `service` user | agents, as `YUMDRAKE_TOKEN` (see "Credentials") |
+
+- **The server** is the setting `yumdrake_url`, set by `connectors.connect` with `site` or by `settings.save`. It keeps scheme and port; path, query, user name and a default port are cut. `https` only, except `http` to `localhost` or a loopback address. A token is stored with the server it was given for and is never sent to another one: with another address both entries are `unchecked` and `connectors.connect` needs the token again.
+- **One token cannot serve both** (the same token, or one with the same token id on that server): -32011 with `field: "token"`, "Agents need a token of their own." Another token of the same person is accepted, and `note` of `yumdrake_agents` says what that means.
+- **The entries.** `account` is the token's user and `place` the server's host. `access` is `read_only` or `changes`. `note` is a sentence that is no problem. `cli_missing` (on `yumdrake_agents` only) is true when the `yumdrake` command is not on the `PATH` that agents of this computer get; it is looked for at every answer. `yumdrake` is `incomplete` with `missing: ["view_logs"]` when a limited token lacks it everywhere; the Inbox works all the same.
+- **Errors.** 401 is `refused` ("Yumdrake no longer accepts this token."); 403 is `refused` with Yumdrake's own message; an answer that is not Yumdrake's is "This address is not a Yumdrake server.", and nothing is saved.
+- The source `yumdrake` in `enabled_sources` means "failed runs in the Inbox". Off, nothing is polled and agents keep their access: Core checks the agents' token every hour all the same.
+- `connectors.disconnect` removes either login by itself.
 
 ## Inbox items
 
@@ -219,6 +238,16 @@ A marked message is listed at once, with `digest.state` `working`, its text as t
 - Work that a stop of Core cut off starts again after the next start. Another poll changes neither the summary nor `seen`.
 
 **The call.** One headless `claude` (model `sonnet`) or `codex` of the default agent, or the other when that is not installed, run as for `workspace.suggest` below: no tools, an empty private folder under `<data>/digest`, a small environment, limited to 90 seconds. What is sent to the AI provider: the channel name and the conversation (names, times, texts, names of files), cut at 32 KB keeping the marked message and the newest text, and marked with a code that is new for each request. No token. Of the links it answers only those that stand in the conversation are kept, and of its text only lines, lists, bold, code and links to those addresses stay Markdown; the title is plain text.
+
+### Yumdrake runs
+
+Listed are the runs that the owner of the `yumdrake` token requested (those of their schedules and triggers, and restores, too), in state `failed`, `partially_succeeded` or `needs_reconciliation`, made in the last 7 days. Nobody else's are listed or stored.
+
+- One item per run; `external_id` is `HOST[:PORT]/USER ID/RUN NUMBER`, the title `JOB NAME, ENVIRONMENT`. Only items of the connected server and user are listed, and none while the source is off or disconnected, except those a session works on.
+- **Settled**, and then listed only while a session works on it: a later deploy run of the same job and environment, whose services include all that did not succeed, succeeded, or failed and is the owner's (that one is listed instead; `needs_reconciliation` replaces nothing). A failed run without services, or whose services all succeeded, is settled only by a later success of the owner's own in the same job and environment. A `restore` covers nothing. A run that needed reconciliation settles when it is `succeeded` or `cancelled`. Older than 7 days or dismissed, it goes as well. Settling does not mark an item unseen, and when the question for later successes fails, items stay.
+- `inbox.open` reads the run: `type_label` "Deploy" or "Restore", the facts, and the section "What failed". It has no `actions`; `inbox.act` with `comment` is refused, and "Finish" offers no comment.
+- **What an AI reads.** The brief is built from Yumdrake's `/handoff`, which applies its data policy, fenced as text from outside. When that cannot be had, the brief holds only job, environment, run number, versions, step and service names, states and the link, and says why. The ticket check, the drafted comment and the headless part of `workspace.suggest` are never run on such an item.
+- **The repository.** Yumdrake does not name one. Once an agent for an item started in a worktree, `workspace.suggest` answers that repository for the same server and job.
 
 ## Changing an item
 
@@ -611,7 +640,7 @@ PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, st
 - An owner's goal is always shown: when its group is gone, in a group of its own (source `owner`) with the old title; `delete` works for both.
 - A `pull` wait's `since` is when it became ready to merge. A read of GitHub that finds nothing new sends no `plan_changed`.
 - `notes` also says, until `plan.seen`, while GitHub limits requests, from what time Core goes on; and that the plan kept before could not be read (it is set aside as `plan.json.broken`, later ones as `.broken.2` and so on).
-- `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
+- `taught_text`: the whole text that an agent of Core's computer would be told now (see "How an agent hears of it"), left out when that is nothing; Settings shows it.
 - `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
 - While the screen is closed, an app that shows the number of `waits` on its mark calls `plan.get {look: false}`, when it connects and on `plan_changed`, at most once a minute: Core answers from what it holds and starts no reading of subagents, tags, releases or pull requests.
 - An app shows a `state`, `source` or wait `kind` that it does not know by its plain word, and never fails the whole plan over one.
@@ -643,23 +672,47 @@ yard plan show         what Switchyard holds for this agent, as JSON
 
 ### How an agent hears of it
 
-While `plan_reports` is on, an agent that is started or continued is told of the command: about 100 words with the full path of `yard` on its computer, the shape of the plan and when to send it, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
+An agent that is started or continued is told of up to three things, each on its own condition, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
 
-The text, with `yard` for the full path:
+| Part | Told when |
+|---|---|
+| Plan | the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on and its Runner knows `yard plan` |
+| Other agents | the setting `teach_open_agents` ("Tell agents how to open other agents", on unless switched off) is on and its Runner relays `agents.*` |
+| Yumdrake | the agent got Switchyard's `YUMDRAKE_SERVER` and `YUMDRAKE_TOKEN`, and the `yumdrake` command is found on its computer (asked there; a Runner that cannot say counts as not) |
+
+The text about the plan, about 100 words, with `yard` for the full path:
 
 ```
 Switchyard, the app that runs you, has a screen that shows the plan of each agent. To state yours, send it as JSON on stdin to `yard plan set`: {"groups":[{"id":"","title":"","goals":[{"id":"","title":"","steps":[{"id":"","title":"","state":"todo"}]}]}]}
 state: todo, running, waiting, done, failed or skipped. A step may also have by (the subagent), waiting_for, note, pull (number), tag, release. Sending it again replaces it; `yard plan step ID STATE` changes one step. The screen is current when you call this as your plan is made and when a step changes. When a step waits for the user, set "waiting_for":"you".
 ```
 
+The other two parts follow it, each after an empty line:
+
+```
+Switchyard can open other agents. `yard new --repo PATH --name NAME --prompt TEXT` opens one in a new worktree of that repository, and `yard list` lists them. The new agent knows only what the prompt says. Open one when the user asks for it.
+```
+
+```
+The `yumdrake` command here is signed in to the user's Yumdrake, where deploys run. Use `yumdrake` with `runs list`, `runs show`, `runs log`, `versions running`, `plan` or `run`, each with `-o json`; `-h` shows the rest. Read freely, but start, cancel, restore, approve or reject only when the user asks.
+```
+
+This is guidance, not a check: what an agent may do is held by its token and by approvals and freezes in Yumdrake.
+
 A `waiting_for` that names the user in other words (`user`, `me`, `human`, `owner`, "your approval", "the owner's …" and the like) is shown as `you`, and the step is in `waits`.
 
 - Claude Code: `--append-system-prompt`.
 - Codex 0.163 or newer: `-c developer_instructions=…`. An older Codex, or a `config.toml` (the owner's, the system's or the repository's) that sets `developer_instructions` itself: the text ends the first message of a new agent instead, and a continued one gets nothing. A continued conversation keeps the instructions it was started with.
-- An agent of a host whose Runner is older gets nothing; its goals are derived. Core asks the Runner's version (`daemon_version`), not the link protocol.
-- `plan.ask` types the same text into a running agent; for an older Runner it is refused with "update Switchyard on HOST".
+- An agent of a host whose Runner is older is not told what that Runner does not have; without the plan, its goals are derived. Core asks the Runner's version (`daemon_version`), not the link protocol.
+- `plan.ask` types the text about the plan into a running agent; for an older Runner it is refused with "update Switchyard on HOST".
 
 Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary home against a stand-in API: the text reaches the model at start and on `resume`. Whether a real model then calls the command was not tried.
+
+## Agents that open agents
+
+`agents.open` is `sessions.create` asked by an agent: `opener` is its session, and the other fields are those of `CreateSession`. It answers the new `Session`; without `host` the new agent runs where its opener runs, and as every agent it starts when an app is open. `agents.list` answers the sessions. `yard new` and `yard list` use these two inside an agent (`SWITCHYARD_SESSION_ID` is set), and `sessions.create` and `sessions.list` otherwise or with a Core that does not know them. The owner gets an `agent_opened` notice for each agent opened.
+
+On Core's computer any host may be named and all sessions are listed. Over a host's link an agent opens and lists agents of its own host only, within limits: docs/remote.md, "Who may call what".
 
 ## Timeline
 
@@ -930,6 +983,8 @@ With an `aws_role`, `AWS_CONFIG_FILE` names a file that Core writes at every sta
 `creds.aws` and `creds.git` read the value when it is used, so an agent always gets a fresh one. They answer -32004 when the session is not running or the credential cannot be had, and -32001 for an unknown binding.
 
 **One that cannot be read never stops a session.** It starts without it, and a `credential_unavailable` notice names it and says why. The same notice comes when `creds.aws` or `creds.git` fails later, once until it works again. Values are never in a log, a notice, a command line, an answer of the API other than `creds.*` and `runs.claim`, or a file.
+
+**Yumdrake.** While a token is stored for `yumdrake_agents` and was not refused, every new or resumed agent gets `YUMDRAKE_SERVER` and `YUMDRAKE_TOKEN`, both or neither. They win over a sign-in made with `yumdrake login`, for agents only. Neither is added when a stored credential or the owner's shell on that computer sets one of them, nor, on a host, when the server is on `localhost`. A token that cannot be read is a `credential_unavailable` notice. The owner's `yumdrake` token is never given to an agent. The environment view names the source "Yumdrake".
 
 Core's own files of a session are in `<data>/sessions/<id>/.switchyard/`, on a host in `~/.local/share/switchyard/sessions/<id>/.switchyard/`: the settings file with the hooks and the AWS configuration.
 

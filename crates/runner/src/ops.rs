@@ -240,6 +240,8 @@ pub enum Op {
         #[serde(default)]
         codex_home: Option<String>,
     },
+    /// Whether an agent started here can use Switchyard's Yumdrake login.
+    TakesYumdrake,
     /// Token totals per day of these sessions, from the CLIs' own logs. `days` is the calendar of
     /// Core's computer, `zone` its name in the marks.
     Usage {
@@ -842,6 +844,7 @@ impl LocalBackend {
                     .unwrap_or_else(|| self.programs.codex_home(&self.home));
                 json!(takes && !crate::codex_config::names_instructions(&home, Path::new(&cwd)))
             }
+            Op::TakesYumdrake => json!(self.programs.takes_yumdrake()),
             Op::Usage {
                 sessions,
                 zone,
@@ -1288,6 +1291,10 @@ impl Workspace {
         })
         .await
         .unwrap_or(false)
+    }
+    /// False for a Runner that cannot be asked.
+    pub async fn takes_yumdrake(&self) -> bool {
+        self.typed(Op::TakesYumdrake).await.unwrap_or(false)
     }
     pub async fn find_codex_conversation(
         &self,

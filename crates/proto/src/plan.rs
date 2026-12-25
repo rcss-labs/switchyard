@@ -211,7 +211,7 @@ pub struct Plan {
     /// Said as they are: what could not be read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
-    /// The text that agents are told while `plan_reports` is on; Settings shows it.
+    /// The text that an agent of Core's computer would be told now; Settings shows it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub taught_text: String,
 }

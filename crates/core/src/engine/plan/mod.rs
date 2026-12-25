@@ -11,7 +11,7 @@ mod text;
 mod told;
 
 pub(super) use changes::plan_loop;
-pub(super) use told::plan_text;
+pub(super) use told::{plan_text, quoted};
 
 use super::*;
 use chrono::{DateTime, Utc};
@@ -685,7 +685,7 @@ impl Engine {
             notes,
             seen_at,
             changes,
-            taught_text: plan_text(&self.cfg.yard_binary.to_string_lossy()),
+            taught_text: String::new(),
         };
         self.plan_tell(&plan);
         Ok(plan)
@@ -747,11 +747,21 @@ impl Engine {
         }
     }
 
-    pub(super) fn plan_get(&self, p: switchyard_proto::PlanGet) -> ApiResult {
+    pub(super) async fn plan_get(&self, p: switchyard_proto::PlanGet) -> ApiResult {
         if p.look != Some(false) {
             self.plan_look();
         }
-        to_value(&self.plan_refresh()?)
+        self.plan_answer().await
+    }
+
+    /// The plan as an app gets it: with the text that an agent of this computer is told. What is
+    /// compared for `plan_changed` is without it.
+    async fn plan_answer(&self) -> ApiResult {
+        let mut plan = self.plan_refresh()?;
+        let yard = self.cfg.yard_binary.to_string_lossy();
+        let taught = super::taught::taught_text(&self.taught_on(LOCAL_HOST).await, &yard);
+        plan.taught_text = taught.unwrap_or_default();
+        to_value(&plan)
     }
 
     pub(super) fn plan_report(&self, p: switchyard_proto::PlanReport) -> ApiResult {

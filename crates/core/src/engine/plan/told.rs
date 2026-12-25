@@ -57,7 +57,7 @@ pub(super) fn means_owner(whom: &str) -> bool {
 }
 
 /// As a shell takes it.
-fn quoted(path: &str) -> String {
+pub(in crate::engine) fn quoted(path: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
     match !path.is_empty() && path.chars().all(plain) {
         true => path.to_string(),

@@ -672,7 +672,8 @@ async fn claude_gets_the_text_at_start_and_when_continued() {
     for said in ["/usr/bin/true plan set", "/usr/bin/true plan step"] {
         assert!(text.contains(said), "{text}");
     }
-    assert!(text.split_whitespace().count() <= 120, "{text}");
+    let plans = text.split("\n\n").next().unwrap();
+    assert!(plans.split_whitespace().count() <= 120, "{text}");
     assert_eq!(first_message(&launch), "hello");
     // Settings shows exactly this.
     let plan = rig.ok("plan.get", json!({})).await;
@@ -720,6 +721,7 @@ async fn off_adds_nothing() {
     let mut rig = rig().await;
     let mut settings = rig.ok("settings.get", Value::Null).await;
     settings["plan_reports"] = json!(false);
+    settings["teach_open_agents"] = json!(false);
     rig.ok("settings.save", json!({"settings": settings})).await;
     std::fs::write(rig.cfg.home.join(".fake-codex-version"), "0.150.0").unwrap();
     for agent in ["claude", "codex"] {
@@ -943,7 +945,7 @@ async fn the_environment_view_names_yumdrake_and_hides_the_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_card_says_when_the_yumdrake_command_is_missing() {
+async fn the_card_knows_that_the_cli_is_missing() {
     let (mut rig, _stand) = with_yumdrake(|_| {}).await;
     let entry = rig.yumdrake_entry("connectors.list").await;
     assert_eq!(entry["cli_missing"], true, "{entry}");
@@ -954,4 +956,158 @@ async fn the_card_says_when_the_yumdrake_command_is_missing() {
     std::fs::set_permissions(bin.join("yumdrake"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let entry = rig.yumdrake_entry("connectors.check").await;
     assert_eq!(entry["cli_missing"], false, "{entry}");
+}
+
+// ----- what agents are told of other agents and of Yumdrake -----
+
+const OPENS: &str = "/usr/bin/true new --repo PATH --name NAME --prompt TEXT";
+const DEPLOYS: &str = "`yumdrake`";
+
+/// Puts a `yumdrake` command where only the agents' PATH looks, or takes it away.
+fn yumdrake_cli(home: &Path, there: bool) {
+    let bin = home.join(".local/bin");
+    let cli = bin.join("yumdrake");
+    if !there {
+        let _ = std::fs::remove_file(cli);
+        return;
+    }
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+async fn teach(rig: &mut Rig, plan: bool, open_agents: bool) {
+    let settings = json!({"plan_reports": plan, "teach_open_agents": open_agents});
+    rig.ok("settings.save", json!({"settings": settings})).await;
+}
+
+/// What Settings shows: the text of an agent of this computer.
+async fn shown(rig: &mut Rig, method: &str) -> String {
+    let plan = rig.ok(method, json!({})).await;
+    plan["taught_text"].as_str().unwrap_or_default().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_part_is_told_on_its_own_condition() {
+    let (mut rig, _stand) = with_yumdrake(|_| {}).await;
+    for case in 0..8 {
+        let (plan, open, deploys) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        teach(&mut rig, plan, open).await;
+        yumdrake_cli(&rig.cfg.home, deploys);
+        let extra = json!({"agent": "claude", "first_prompt": "hello"});
+        let (_, _yard, launch) = launched(&mut rig, extra).await;
+        let text = taught(&launch);
+        assert_eq!(first_message(&launch), "hello");
+        assert_eq!(text.is_some(), plan || open || deploys, "case {case}");
+        let text = text.unwrap_or_default();
+        for (part, told) in [("plan set", plan), (OPENS, open), (DEPLOYS, deploys)] {
+            assert_eq!(text.contains(part), told, "case {case}: {text}");
+        }
+        for method in ["plan.get", "plan.seen"] {
+            assert_eq!(shown(&mut rig, method).await, text, "case {case} {method}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_two_new_parts_are_short() {
+    let (mut rig, _stand) = with_yumdrake(|_| {}).await;
+    teach(&mut rig, false, true).await;
+    yumdrake_cli(&rig.cfg.home, true);
+    let text = taught(&new_launch(&mut rig).await).expect("no text");
+    assert!(text.split_whitespace().count() < 200, "{text}");
+    for named in [
+        OPENS,
+        "/usr/bin/true list",
+        "when the user asks",
+        "runs list",
+        "runs show",
+        "runs log",
+        "versions running",
+        "`plan`",
+        "`run`",
+        "-o json",
+        "-h",
+        "cancel",
+        "restore",
+        "approve",
+        "reject",
+    ] {
+        assert!(text.contains(named), "{named}: {text}");
+    }
+}
+
+/// The launch of a new agent on the computer `box`, as `yard run --host` gets it there.
+async fn launched_on_box(rig: &mut Rig, host: &RemoteHost) -> Launch {
+    let s = rig
+        .scratch(json!({"host": "box", "agent": "claude", "first_prompt": "hello"}))
+        .await;
+    let mut here = common::Client::connect(&rig.cfg.socket_path).await;
+    let claim = json!({"session_id": id_of(&s)});
+    let answer = here.call(1, "runs.claim", claim.clone()).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let mut there = host.run_socket().await;
+    let answer = there.call(1, "runs.claim", claim).await;
+    serde_json::from_value(answer["result"].clone()).expect("no launch")
+}
+
+/// A Core with both Yumdrake logins and a computer `box` whose Runner `prepare` has seen.
+async fn with_yumdrake_and_box(
+    prepare: impl FnOnce(&mut RemoteHost),
+) -> (Rig, RemoteHost, yumdrake::Stand) {
+    let mut host = None;
+    let (mut rig, stand) = with_yumdrake(|cfg| {
+        let root = cfg.home.parent().unwrap().to_path_buf();
+        cfg.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    let mut host = host.unwrap();
+    prepare(&mut host);
+    rig.add_host("box").await;
+    (rig, host, stand)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn yumdrake_is_told_only_where_its_cli_is() {
+    let (mut rig, host, _stand) = with_yumdrake_and_box(|_| {}).await;
+    for (here, there) in [(true, false), (false, true)] {
+        yumdrake_cli(&rig.cfg.home, here);
+        yumdrake_cli(&host.home, there);
+        for (launch, has_cli) in [
+            (new_launch(&mut rig).await, here),
+            (launched_on_box(&mut rig, &host).await, there),
+        ] {
+            let text = taught(&launch).expect("no text");
+            assert_eq!(text.contains(DEPLOYS), has_cli, "{here} {there}: {text}");
+            // The variables are there all the same.
+            assert_has_the_pair(&launch);
+        }
+    }
+    // And never to an agent without the login.
+    rig.ok("connectors.disconnect", json!({"name": "yumdrake_agents"}))
+        .await;
+    yumdrake_cli(&rig.cfg.home, true);
+    let text = taught(&new_launch(&mut rig).await).expect("no text");
+    assert!(!text.contains(DEPLOYS), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_runner_is_told_nothing_of_opening_agents() {
+    let mut host = None;
+    let mut rig = rig_with(|cfg| {
+        let root = cfg.home.parent().unwrap().to_path_buf();
+        cfg.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    let mut host = host.unwrap();
+    host.stop_runner().await;
+    // Knows the plan, and not the methods that open agents.
+    host.version = Some("0.1.18".into());
+    host.start_runner();
+    rig.add_host("box").await;
+    let text = taught(&launched_on_box(&mut rig, &host).await).expect("no text");
+    assert!(text.contains("plan set"), "{text}");
+    assert!(!text.contains(" new --repo"), "{text}");
 }
