@@ -246,7 +246,7 @@ Each step is optional, with defaults in settings:
 - **GitHub:** PRs requesting my review; my PRs with failing checks or new review comments; issues assigned to me.
 - **Slack:** any message I react to with a trigger emoji (default `:robot_face:`) from the first poll on.
 - **Yumdrake:** my own failed deploy runs, never another person's. A run leaves the Inbox when a later deploy of the same job and environment leaves nothing to do about it, or when it was deleted in Yumdrake, or after 7 days; one an agent is on stays. The brief of an agent on a run is what Yumdrake hands to an AI, or without that only names, versions and states. Core posts nothing to Yumdrake.
-- **AWS:** CloudWatch alarms that have my tag, while they fire, and cost anomalies from an amount I set. Cost Anomaly Detection is asked once a day for each chosen profile, as AWS charges for it. There is no token: Core runs `aws` with my SSO profiles (9.5) and changes nothing in AWS ([aws.md](aws.md)).
+- **AWS:** CloudWatch alarms that have my tag, while they fire, and cost anomalies from an amount I set. Cost Anomaly Detection is asked at most once a day for each chosen account, as AWS charges for it. There is no token: Core runs `aws` with my SSO profiles (9.5) and changes nothing in AWS ([aws.md](aws.md)).
 - Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token, a read-only Yumdrake token) stored in Keychain / KWallet.
 - Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work, and for Yumdrake its CLI, `yumdrake` ([yumdrake.md](yumdrake.md)).
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.
@@ -295,7 +295,7 @@ The local daemon is the only secrets broker. A remote agent's credential helpers
 
 - The Inbox does not use 9.2: it reads AWS with the SSO profiles of `~/.aws/config`, and the `aws` command finds and renews the login. Core reads the file, never writes it, and stores no key or token.
 - The only questions: `sts get-caller-identity`, `cloudwatch describe-alarms`, `cloudwatch list-tags-for-resource`, `ce get-anomalies`. No role is assumed and `aws sso login` is never run.
-- An agent on an alarm or a cost is told the name of the profile and nothing is added to its environment. It may do whatever that profile may do (8).
+- An agent on an alarm or a cost is told the name of the profile and nothing is added to its environment. It may do whatever that profile may do, and can use every other profile with a live login (8).
 
 ## 10. Rules: CLAUDE.md and AGENTS.md
 

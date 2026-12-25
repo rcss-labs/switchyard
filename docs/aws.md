@@ -24,10 +24,12 @@ The names below are examples: the profile `production`, the account `11111111111
    - Check which **Profiles** are on.
    - Check the **Regions**. Empty means the regions that your profiles name, or `us-east-1` if they name none.
    - Under **Alarms in the Inbox**, fill in **Tag**, for example `switchyard`. Leave **Value** empty to accept any value.
-   - Under **Unusual costs in the Inbox**, choose the profiles under **Check with**, or switch costs off.
+   - Under **Unusual costs in the Inbox**, choose the profiles under **Check with**.
+
+   **Costs are on by default, and they are paid.** The first question is asked soon after you connect. If you do not want that, switch **Unusual costs in the Inbox** off before the next step. **Connect** saves what the card shows first.
 5. Press **Connect**.
 
-An alarm appears after it has been in `ALARM` for 2 minutes, at the next check. With a few profiles and regions, a check runs every 2 minutes. **Refresh** in the Inbox checks the alarms at once.
+An alarm appears after it has been in `ALARM` for 2 minutes, at the next check. With a few profiles and regions, a check runs every 2 minutes. **Refresh** in the Inbox starts a check at once. It waits for the check at most 20 seconds, and what is found later appears by itself.
 
 ## Tag an alarm
 
@@ -78,8 +80,8 @@ Switchyard does not look for anomalies itself. It lists those that AWS Cost Anom
 A management account can have monitors for all the accounts of your organization. If you have one with cost monitors, choose only that profile under **Check with**.
 
 - **From** is the total impact in US dollars from which a cost is shown. It is $5 unless you change it. `0` shows everything. A new amount works on the costs that are already known, without a new question to AWS.
-- Costs are asked about once a day for each profile, for the last 7 days. **Refresh** does not ask.
-- A cost becomes unread again when its impact has doubled. It leaves the Inbox 7 days after its last change.
+- Costs are asked about once a day for each account, for the last 7 days. **Refresh** does not ask, and neither does connecting again on the same day. If the computer's clock is wrong, one extra question is possible.
+- A cost becomes unread again when its impact has doubled since you saw or dismissed it. It leaves the Inbox 7 days after its last change, once a later check has had a whole answer.
 
 ## What it costs
 
@@ -130,7 +132,9 @@ Switchyard changes nothing in AWS. For this source it assumes no role. It reads 
 
 ## What an agent may do
 
-**An agent may do whatever the profile it uses can do.** Its brief names a profile and says "Change nothing in AWS; propose a change to the code." That is a request, not a limit.
+**An agent can use every AWS profile with a live login on this computer.** A read-only profile guides it but does not lock it in.
+
+An agent may do whatever the profile it uses can do. Its brief names a profile and says "Change nothing in AWS; propose a change to the code." That is a request, not a limit.
 
 The brief names the profile of the alarm's account, or of the account that spent most. When there is no profile for that account, a cost's brief names the profile that was asked about costs, and says so. When no profile is on for it at all, the brief tells the agent to say so and stop. An agent on a remote host uses the profiles and logins of that host.
 
@@ -142,7 +146,7 @@ The brief names the profile of the alarm's account, or of the account that spent
 
 The four permissions above are enough for the Inbox but not for finding a cause. For that, an agent needs to read logs and metrics too. AWS's `ReadOnlyAccess` policy covers them, and also the four. It can read a lot of data as well, such as objects in S3, and what an agent reads goes to its AI provider.
 
-**This limits the profile that the brief names, not the agent.** An agent runs with your own configuration, so it can use any other profile on the computer that has a live login. To keep it from a profile that may change things, do not leave that profile signed in where agents run, or set limits in the configuration of Claude Code or Codex.
+**This limits the profile that the brief names, not the agent.** A read-only profile guides it but does not lock it in: an agent runs with your own configuration. To keep it from a profile that may change things, do not leave that profile signed in where agents run, or set limits in the configuration of Claude Code or Codex.
 
 ## When something does not work
 
@@ -153,17 +157,17 @@ The four permissions above are enough for the Inbox but not for finding a cause.
 | "Switchyard needs the AWS CLI, version 2." | Install version 2, where Core finds it on its `PATH`. |
 | "Your AWS login has expired. Run `aws sso login --profile production`" | Press **Copy command** and run it in a terminal. Items stay in the Inbox meanwhile. |
 | "The SSO login is expired." | The same, with the command shown. |
-| "The permission NAME is missing." or "Not allowed: NAME." | Add that permission to the profile's permission set. `sso:GetRoleCredentials` means AWS no longer gives you this account with this profile. |
+| "The permission NAME is missing." | Add that permission to the profile's permission set. `sso:GetRoleCredentials` means AWS no longer gives you this account with this profile. |
 | "AWS could not be asked: …" | The rest of the sentence is what the `aws` command said. Try the same profile in a terminal. |
 | "AWS refused the cost question." | Check that Cost Explorer is enabled for the account. Switchyard asks again after 24 hours. |
-| "AWS cannot be reached: it did not answer.", "AWS does not answer." or "AWS asked to slow down." | Check your network and wait. Items stay. |
+| "AWS cannot be reached: it did not answer.", "AWS does not answer." or "AWS asked to slow down." | Check your network and wait. Items stay. A check stops asking a profile and region at the first silence or request to slow down, and tries again next time. |
 | "Set a tag to see alarms." | Fill in **Tag**. |
 | "Same account as NAME" | Nothing. To use this profile instead, switch it on. |
 | "Core did not answer." | Press **Try again**. |
 
 **An alarm is missing.** Check that it has been in `ALARM` for 2 minutes; that its tag matches, capital letters included; that its region is under **Regions**; and that the profile of its account is on.
 
-**An alarm says "OK again".** It stopped firing, lost its tag or was deleted. It stays because an agent works on it.
+**An alarm says "OK again".** It stopped firing or was deleted. It stays because an agent works on it.
 
 **Not supported.** The China and GovCloud regions, and endpoints of your own set in the AWS configuration or in `AWS_ENDPOINT_URL` variables, which Switchyard ignores.
 
