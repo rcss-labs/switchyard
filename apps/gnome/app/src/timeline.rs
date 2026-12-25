@@ -677,7 +677,15 @@ impl TimelineView {
                 .collect(),
             before: None,
             moved_axis,
-            short: rows.short.iter().map(|l| l.session_id.clone()).collect(),
+            // These say when they were instead of "did not wait".
+            short: (rows.short.iter())
+                .chain(
+                    rows.shown
+                        .iter()
+                        .filter(|l| timeline::off_axis(l, data.from)),
+                )
+                .map(|l| l.session_id.clone())
+                .collect(),
         };
         self.round.set(self.round.get() + 1);
         self.build(self.round.get());
@@ -749,6 +757,7 @@ impl TimelineView {
 
     /// Only what is in the picture.
     fn show_legend(&self) {
+        self.write_pinned_again();
         let width = self.width();
         let looks = match self.drawn() {
             Some((data, axis)) => timeline::legend(self.rows.borrow().values().flat_map(|row| {
@@ -1074,6 +1083,30 @@ impl TimelineView {
         self.offer_to_open();
         // A hole has nothing to say: no empty box, but the keyboard stays on it.
         self.pinned.set_visible(!said.is_empty());
+    }
+
+    /// The pinned words are of the answer and the width on screen.
+    fn write_pinned_again(&self) {
+        let row = self
+            .rows
+            .borrow()
+            .get(&*self.pinned_agent.borrow())
+            .cloned();
+        let chosen = row.and_then(|row| row.cursor.get().map(|m| (row, m)));
+        let (Some((row, moment)), Some((data, axis))) = (chosen, self.drawn()) else {
+            return;
+        };
+        let bar = row.bar(&data, &axis, row.canvas.width().into());
+        let dated = timeline::dated(&axis, Local);
+        let said = timeline::picked(&bar, moment).and_then(|at| {
+            timeline::segment_words(&data, &row.lane.borrow(), &bar, at, dated, Local)
+        });
+        let name = self.pinned.first_child();
+        let text = name.and_then(|n| n.next_sibling());
+        if let Some(text) = text.and_downcast::<gtk::Label>() {
+            set_text(&text, said.as_deref().unwrap_or_default());
+        }
+        self.pinned.set_visible(said.is_some());
     }
 
     /// "Open the agent" is offered while the agent exists.

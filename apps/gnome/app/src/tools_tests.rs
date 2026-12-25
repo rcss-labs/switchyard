@@ -632,9 +632,14 @@ fn timeline_day(
         .iter()
         .map(|&(a, b, kind)| serde_json::json!({"from": at(a), "to": at(b), "kind": kind}))
         .collect();
+    let waited = if pieces.iter().any(|p| p["kind"] == "waited") {
+        100
+    } else {
+        0
+    };
     let mut value = serde_json::json!({"from": from, "to": at(24), "fit": true, "gaps": [],
         "lanes": [{"session_id": "s0", "name": "agent 0", "pieces": pieces, "marks": [],
-            "worked_seconds": 100, "waited_seconds": 100, "your_turn_seconds": 100}],
+            "worked_seconds": 100, "waited_seconds": waited, "your_turn_seconds": 100}],
         "at_once": [], "waited": {"seconds": 100, "added_seconds": 100}});
     for (key, more) in more.as_object().into_iter().flatten() {
         value[key] = more.clone();
@@ -676,6 +681,14 @@ fn the_timeline_keeps_its_place() {
     pump_until_idle();
     press(&lane, gtk::gdk::Key::Right);
     assert!(shows(&piece, "): in review"));
+    // A reading writes the words under the rows again.
+    assert!(shows(&piece, "(17 h)"));
+    view.put(timeline_day(
+        &[(0, 7, "worked"), (7, 20, "review")],
+        serde_json::json!({}),
+    ));
+    pump_until_idle();
+    assert!(shows(&piece, "(13 h)"), "the words are of the old answer");
     window.close();
 }
 
@@ -750,6 +763,16 @@ fn the_timeline_names_the_short_ones_on_demand() {
     click(&root, "sy-timeline-show");
     pump_until_idle();
     assert_eq!(lanes_of(&root).len(), 3);
+    // One with nothing left on the axis is a row that says when it was, not a short one.
+    view.put(timeline_day(
+        &[(0, 1, "your_turn")],
+        serde_json::json!({"from": "2026-12-23T02:00:00Z"}),
+    ));
+    pump_until_idle();
+    assert_eq!(lanes_of(&root).len(), 1);
+    assert!(shows(&root, "23 Dec "), "its date");
+    assert!(!shows(&root, "did not wait"));
+    assert!(!shows(&root, "ran for under a minute"));
     window.close();
 }
 
