@@ -582,10 +582,65 @@ fn a_new_server_asks_for_the_saved_tokens_again() {
     host.entry("sy-field-token").set_text("mine");
     pump_until_idle();
     host.button("sy-connect-submit").emit_clicked();
-    pump_until("the agents' refusal", || {
+    pump_until("the agents' missing token", || {
         host.shown("sy-error-agents-token").is_some()
     });
+    assert_eq!(
+        host.shown("sy-error-agents-token").unwrap(),
+        "Agents: Enter this token again for the new server"
+    );
     assert!(!host.form_is_closed(), "one token is still missing");
+    assert!(host.focus_is_in(&host.entry("sy-field-agents-token")));
+    let sent: Vec<String> = host
+        .core
+        .data()
+        .requests
+        .iter()
+        .filter(|(method, params)| method == "connectors.connect" && params["site"] != "")
+        .filter_map(|(_, params)| params["name"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        sent.last().map(String::as_str),
+        Some("yumdrake"),
+        "{sent:?}"
+    );
+    assert!(!sent.iter().any(|n| n == "yumdrake_agents"), "{sent:?}");
+    host.close();
+}
+
+fn a_login_that_needs_its_token_again_says_so_on_the_card_and_in_the_form() {
+    let why = "Enter the token again: it was given for another server.";
+    let host = Host::new(|data| {
+        yumdrake_connected(data);
+        for entry in data.connectors.as_mut().unwrap() {
+            if entry.name == "yumdrake_agents" {
+                entry.state = ConnectorState::Unchecked;
+                entry.problem = Some(why.into());
+            }
+        }
+    });
+    let view = crate::settings::SettingsView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.show_page(SettingsPage::Sources);
+    pump_until_idle();
+    assert_eq!(
+        host.shown("sy-conn-words-yumdrake_agents").unwrap(),
+        "Agents: saved, not checked yet"
+    );
+    assert!(
+        all(&host.root(), &|w| w.has_css_class("sy-conn-problem")
+            && w.is_mapped()
+            && w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == why))
+        .len()
+            == 1
+    );
+    host.open(Service::Yumdrake);
+    assert_eq!(
+        host.shown("sy-hint-agents-token").unwrap(),
+        "Enter this token again for the new server"
+    );
+    assert!(!host.button("sy-connect-submit").is_sensitive());
     host.close();
 }
 
@@ -887,6 +942,7 @@ pub(crate) fn the_connector_screens() {
     nothing_names_yumdrake_to_an_older_core();
     a_saved_filter_of_runs_waits_for_the_list_of_connectors();
     a_new_server_asks_for_the_saved_tokens_again();
+    a_login_that_needs_its_token_again_says_so_on_the_card_and_in_the_form();
     a_failed_run_is_shown_by_its_number_with_nothing_to_write();
     the_switch_that_tells_agents_to_open_agents_is_saved();
     unsaved_edits_survive_a_change_of_the_connectors();

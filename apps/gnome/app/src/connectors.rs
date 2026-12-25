@@ -422,19 +422,20 @@ impl FormView {
 
     fn answered(self: &Rc<Self>, result: RpcResult<()>) {
         self.handle.borrow_mut().take();
-        let Err(error) = result else {
+        if let Err(error) = result {
+            let token = self.state.borrow().form.token.clone();
+            self.state.borrow_mut().failed(&error, &token);
+        } else {
             // The Yumdrake form has a second login to send.
             let next = self.state.borrow_mut().succeeded();
-            match next {
-                Some(request) => self.run(request),
-                None => {
-                    self.dialog.close();
-                }
+            if let Some(request) = next {
+                return self.run(request);
             }
-            return;
-        };
-        let token = self.state.borrow().form.token.clone();
-        self.state.borrow_mut().failed(&error, &token);
+            if self.state.borrow().failure.is_none() {
+                self.dialog.close();
+                return;
+            }
+        }
         self.render();
         let refused = match &self.state.borrow().failure {
             Some(Failure::Field(field, _)) => Some(*field),
@@ -494,6 +495,9 @@ pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service
         };
         form.token_refused = refused(Service::Yumdrake);
         form.agents_refused = refused(Service::YumdrakeAgents);
+        let stale = |service| status_of(&snapshot, service).is_some_and(|s| needs_token(&s));
+        form.token_stale = stale(Service::Yumdrake);
+        form.agents_stale = stale(Service::YumdrakeAgents);
         if let Some(settings) = &snapshot.settings {
             form.site = settings.yumdrake_url.clone();
             form.saved_site = settings.yumdrake_url.clone();
