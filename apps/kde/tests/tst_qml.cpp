@@ -8339,6 +8339,73 @@ void theSettingsShowWhatAgentsAreTold()
     s.shot("plan-settings");
 }
 
+void whatAgentsAreToldStandsUnderBothSwitches()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.daemon.settings.teachOpenAgents = false;
+    const QString planOnly = "State your plan with yard plan set.";
+    const QString all = "State your plan with 'yard' plan set, and say when a step is <done>.\n\n"
+        "To open another agent: yard new --repo PATH --name NAME --prompt TEXT, and yard list. The new agent knows only what the prompt says; "
+        "open one when the user asks for it.\n\n"
+        "yumdrake is signed in: runs list, runs show, runs log, versions running, plan, run, each with -o json; -h for the rest. "
+        "Read freely, but start, cancel, restore, approve or reject only when the user asks.";
+    s.daemon.plan["taught_text"] = planOnly; // a Core from before the other two parts sends this alone
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.plan()->setIdleGap(10);
+    s.controller.selectAgent("");
+    s.controller.setSettingsSection("general");
+    s.controller.setSection("settings");
+    QTRY_VERIFY(shown(s, "planTaughtText"));
+    QCOMPARE(::textOf(s, "planTaughtText"), planOnly);
+    QCOMPARE(::textOf(s, "planReportsNote"), QString("An agent is told how to state its plan, and the Plan screen shows it."));
+    QCOMPARE(s.itemNamed("teachOpenAgentsBox")->property("checked").toBool(), false);
+    const auto titled = [&] {
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("text").toString() == QLatin1String("What agents are told")) return true;
+        return false;
+    };
+    QVERIFY(titled());
+    auto *text = s.itemNamed("planTaughtText");
+    QVERIFY(text->property("readOnly").toBool() && text->property("selectByMouse").toBool());
+    QCOMPARE(text->property("textFormat").toInt(), int(Qt::PlainText)); // what Core sends is never markup
+    const auto top = [&](const char *name) { return sceneRect(s.itemNamed(name)).top(); };
+    QTRY_VERIFY(shown(s, "teachOpenAgentsBox"));
+    QTRY_VERIFY2(top("planTaughtText") > top("teachOpenAgentsBox") && top("teachOpenAgentsBox") > top("planReportsBox"),
+        qPrintable(QString("%1 %2 %3").arg(top("planReportsBox")).arg(top("teachOpenAgentsBox")).arg(top("planTaughtText"))));
+
+    const auto send = [&](const QJsonValue &told) {
+        s.daemon.plan["taught_text"] = told;
+        if (told.isUndefined()) s.daemon.plan.remove("taught_text");
+        s.daemon.planChanged();
+    };
+    const auto pictures = [&](const QString &name) {
+        const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+        s.scrollTo("planReportsBox");
+        s.shot(scheme + "-general-" + name);
+        const QSize size = s.window->size();
+        s.smallestWindow();
+        s.scrollTo("planReportsBox");
+        s.shot(scheme + "-general-" + name + "-narrow");
+        s.window->resize(size);
+        s.settle(300);
+    };
+    send(all);
+    QTRY_COMPARE(::textOf(s, "planTaughtText"), all);
+    pictures("told");
+    send("");
+    QTRY_VERIFY(!shown(s, "planTaughtText"));
+    QVERIFY(!titled());
+    QCOMPARE(::textOf(s, "planTaughtText"), QString()); // the old text is gone, not only hidden
+    pictures("none");
+    send(all);
+    QTRY_VERIFY(shown(s, "planTaughtText"));
+    send(QJsonValue(QJsonValue::Undefined));
+    QTRY_VERIFY(!shown(s, "planTaughtText"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
 void anOlderCoreHasNoPlanScreen()
 {
     Harness s;
