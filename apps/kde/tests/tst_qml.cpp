@@ -762,6 +762,63 @@ private slots:
         QVERIFY(s.window->terminalHost()->isProcessAlive("s3"));
     }
 
+    // The host keeps the page it showed last: on an agent without a terminal it must stay away, whatever moves over it.
+    void anAgentWithoutATerminalNeverShowsAnotherAgentsTerminal()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        TerminalHost *host = s.window->terminalHost();
+        auto typingReachesIt = [host] { return host->isAncestorOf(QApplication::focusWidget()); };
+        s.controller.openAgent("s6", "terminal"); // done, no terminal
+        s.settle(400);
+        QVERIFY(!host->isVisible());
+        s.controller.openAgent("s6", "info");
+        s.settle(600);
+        QVERIFY(!host->isVisible());
+        QVERIFY(!typingReachesIt());
+        s.window->resize(s.window->width() - 120, s.window->height() - 80);
+        s.settle(400);
+        QVERIFY(!host->isVisible());
+        s.controller.openAgent("s6", "terminal");
+        s.daemon.ask("s6", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(shown(s, "questionDropdown"));
+        QVERIFY(!host->isVisible());
+        QVERIFY(!typingReachesIt());
+    }
+
+    void theTerminalHasTheKeyboardAgainWhenItComesBackIntoView()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        TerminalHost *host = s.window->terminalHost();
+        QWidget *terminal = host->display("s3");
+        auto away = [&s] { s.openInbox(); s.window->quickWidget()->setFocus(); }; // as the click on the Inbox does
+        away();
+        QVERIFY(!host->isVisible());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(host->isVisible());
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        s.newAgent();
+        QVERIFY(!host->isVisible());
+        s.window->quickWidget()->setFocus();
+        s.closeSheets();
+        QTRY_VERIFY(host->isVisible());
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        // Not under a panel: what is typed there is for the panel.
+        click(s, "panelButton-info");
+        s.newAgent();
+        s.window->quickWidget()->setFocus();
+        s.closeSheets();
+        QTRY_VERIFY(host->isVisible());
+        QCOMPARE(s.controller.panel(), QString("info"));
+        s.settle(400);
+        QVERIFY(QApplication::focusWidget() != terminal);
+    }
+
     // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
     // the agents correctly, for as long as the short time there is allows.
     void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()

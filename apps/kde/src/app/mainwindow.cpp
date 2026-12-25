@@ -216,12 +216,8 @@ void MainWindow::placeTerminal()
     else m_host->setMask(left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
     for (auto *w : m_host->findChildren<QWidget *>()) w->update();
     m_host->update();
-    if (m_slotVisible && m_host->hasTerminal(m_host->currentAgent())) {
-        m_host->show();
-        m_host->raise();
-    } else if (!m_slotVisible) {
-        m_host->hide();
-    }
+    // Whether it shows is the bridge's to say (sync): the page the host has on top need not be the selected agent's.
+    m_host->raise();
 }
 
 void MainWindow::showAgent(const QString &id, const QString &tab)
