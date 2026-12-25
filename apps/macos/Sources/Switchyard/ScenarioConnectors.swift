@@ -66,7 +66,14 @@ enum ConnectorTour {
         await shot("sources-narrow")
         await size(1500, 900)
 
-        await awsCard(store: store, pane: pane, size: size, shot: shot, preview: preview)
+        // The AWS card is the last one of the page: its lower half is at the end of the scroll.
+        func toEnd() {
+            func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+            let pages = window.contentView.map(scrolls)?.filter { $0.frame.width > 600 } ?? []
+            guard let document = pages.compactMap(\.documentView).max(by: { $0.frame.height < $1.frame.height }) else { return }
+            document.scroll(NSPoint(x: 0, y: document.isFlipped ? document.frame.height : 0))
+        }
+        await awsCard(store: store, pane: pane, size: size, shot: shot, preview: preview, toEnd: toEnd)
 
         await pane("Credentials")
         preview([jira, github, slack, onePassword])
@@ -177,7 +184,7 @@ enum ConnectorTour {
 
     /// The AWS card: connected, not connected, without a profile, with an expired login, and with many long names.
     private static func awsCard(store: AppStore, pane: (String) async -> Void, size: (CGFloat, CGFloat) async -> Void,
-                                shot: (String) async -> Void, preview: ([ConnectorStatus]) -> Void) async {
+                                shot: (String) async -> Void, preview: ([ConnectorStatus]) -> Void, toEnd: () -> Void) async {
         await pane("Sources")
         await size(1500, 1500)
         guard let four = store.aws.profiles else { return }
@@ -189,13 +196,8 @@ enum ConnectorTour {
             store.focusedConnector = .aws
             await shot(name)
         }
-        // The card is the last one of the page: its lower half is at the end of the scroll.
         func end(_ name: String) async {
-            func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
-            guard let content = NSApp.windows.first(where: { $0.title != "" })?.contentView,
-                  let page = scrolls(content).filter({ $0.frame.width > 600 }).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
-                  let document = page.documentView else { return }
-            document.scroll(NSPoint(x: 0, y: document.isFlipped ? document.frame.height : 0))
+            toEnd()
             await shot(name)
         }
         await show("aws-connected", .connected, four.profiles)
