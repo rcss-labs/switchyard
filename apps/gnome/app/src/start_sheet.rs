@@ -162,7 +162,7 @@ pub fn open(
         include.update_property(&[gtk::accessible::Property::Label("Start this one")]);
         let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
         words.set_size_request(220, -1);
-        let number = crate::item_view::item_number(&line.item).unwrap_or("");
+        let number = crate::item_view::item_number(&line.item).unwrap_or_default();
         let what = label(format!("{number} {}", cut(&line.item.title, 300)).trim());
         what.set_ellipsize(gtk::pango::EllipsizeMode::End);
         what.set_max_width_chars(24);

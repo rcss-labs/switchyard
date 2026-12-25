@@ -115,6 +115,8 @@ struct Inner {
     /// The window is minimised.
     plan_paused: std::sync::atomic::AtomicBool,
     plan_mark: Mutex<plan::Mark>,
+    /// Settings shows the text that comes with the plan.
+    plan_in_settings: std::sync::atomic::AtomicBool,
     /// The window is closed or suspended.
     away: std::sync::atomic::AtomicBool,
     /// The tunnels changed while it was.
@@ -191,6 +193,7 @@ impl Controller {
                 plan_shown: Default::default(),
                 plan_paused: Default::default(),
                 plan_mark: Default::default(),
+                plan_in_settings: Default::default(),
                 away: Default::default(),
                 tunnels_stale: Default::default(),
                 filters_asked: AtomicU64::new(0),

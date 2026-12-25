@@ -125,6 +125,9 @@ for scheme in ${SCHEMES:-light dark}; do
     shot inbox-slack "$scheme" "inbox:item-sl-1"
     shot inbox-slack-working "$scheme" "inbox:item-sl-2"
     shot inbox-slack-failed "$scheme" "inbox:item-sl-3"
+    # A failed Yumdrake run.
+    shot inbox-yumdrake "$scheme" "inbox:item-yd-4812"
+    WINDOW=560x900 shot inbox-yumdrake-narrow "$scheme" "inbox:item-yd-4812"
     shot inbox-source-down "$scheme" "inbox:item-do-4710" --source-down
     WINDOW=560x900 shot inbox-narrow "$scheme" "inbox:item-do-4710"
     WINDOW=560x900 shot inbox-narrow-table "$scheme" "inbox:item-do-4710:900"
@@ -169,11 +172,23 @@ for scheme in ${SCHEMES:-light dark}; do
     done
     shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude
     shot settings-agents-old-core "$scheme" "settings:agents" --no-programs
+    # The block of what agents are told is low on the page: run with SIZE=1440x1600 to see it.
+    shot settings-agents-told "$scheme" "settings:agents" --plan --taught
+    WINDOW=560x1600 shot settings-agents-told-narrow "$scheme" "settings:agents" --plan --taught
+    shot settings-agents-told-none "$scheme" "settings:agents" --plan --no-taught
     shot settings-sources-old-core "$scheme" "settings:sources" --no-connectors
     # The connector cards, their form and the Inbox rows, under the names of the Mac's pictures.
     shot sources-connected-notset-unreachable "$scheme" "settings:sources" --connectors mixed
     shot sources-refused-unchecked-incomplete "$scheme" "settings:sources" --connectors bad
     WINDOW=640x900 shot sources-narrow "$scheme" "settings:sources" --connectors bad
+    # The Yumdrake card with its two logins, and its form.
+    WAIT=7 shot sources-yumdrake "$scheme" "connector:yumdrake_agents" --connectors mixed
+    WAIT=7 shot sources-yumdrake-refused "$scheme" "connector:yumdrake" --connectors bad
+    WAIT=7 WINDOW=560x900 shot sources-yumdrake-narrow "$scheme" "connector:yumdrake_agents" --connectors mixed
+    WAIT=8 shot form-yumdrake-empty "$scheme" "connect:yumdrake" --connectors form
+    yumdrake="yum.acme.example,,made-up-token,made-up-token"
+    WAIT=8 shot form-yumdrake-refused "$scheme" "connect:yumdrake:$yumdrake:submit" --connectors form
+    WAIT=8 WINDOW=560x900 shot form-yumdrake-narrow "$scheme" "connect:yumdrake:yum.acme.example" --connectors form
     shot sources-wrong-query "$scheme" "settings:sources" --connectors problems
     WAIT=7 shot sources-opened-from-inbox-slack "$scheme" "connector:slack" --connectors problems
     shot inbox-problem-rows "$scheme" inbox --connectors problems

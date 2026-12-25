@@ -246,6 +246,25 @@ fn slack(state: &str) -> (String, ItemDetail) {
     (body, slack_detail(state))
 }
 
+/// A deploy that failed, as Core lays a run out: plain text, no actions.
+fn run() -> (String, ItemDetail) {
+    let detail = detail(json!({
+        "type_label": "Deploy",
+        "chips": [chip("Failed, 3 of 4", "bad")],
+        "facts": [
+            fact("Run", "4812"), fact("Environment", "staging"), fact("Versions", "1.4.2"),
+            fact("Started by", "web"), fact("Started", "25 Dec 2026, 13:58"),
+            fact("Finished", "25 Dec 2026, 14:05"),
+        ],
+        "sections": [{"title": "What failed", "links": [
+            {"key": "roll-backends / orders", "title": "tasks keep stopping"},
+            {"title": "exit code 1"},
+        ]}],
+        "fetched_at": Utc::now(),
+    }));
+    (String::new(), detail)
+}
+
 /// Lays out the sample items that have a source worth showing.
 pub(super) fn lay_out(items: &mut [SourceItem]) {
     for item in items {
@@ -256,6 +275,7 @@ pub(super) fn lay_out(items: &mut [SourceItem]) {
             ("item-sl-1", _) => slack("ready"),
             ("item-sl-2", _) => slack("working"),
             ("item-sl-3", SourceKind::Slack) => slack("failed"),
+            ("item-yd-4812", _) => run(),
             _ => continue,
         };
         item.body = body;

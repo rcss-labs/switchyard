@@ -141,6 +141,9 @@ pub struct FakeData {
     /// False answers method-not-found to the calls about connectors that are newer than
     /// `connectors.list` and `connectors.set_token`, like an older Core.
     pub connect_supported: bool,
+    /// Token and server of each Yumdrake login: the very same token is not taken twice, and a
+    /// saved one is refused at another address.
+    pub tokens: HashMap<String, (String, String)>,
     /// How long the check of `connectors.connect` takes. A connection that closes meanwhile saves
     /// nothing.
     pub connect_delay: Duration,
@@ -267,6 +270,7 @@ impl Default for FakeData {
             diffs: HashMap::new(),
             connectors: None,
             connect_supported: true,
+            tokens: HashMap::new(),
             connect_delay: Duration::ZERO,
             silent: vec![],
             extensions: vec![],
@@ -966,6 +970,34 @@ fn connect(data: &mut FakeData, params: &Value, events: &mut Vec<Event>) -> Outc
             format!("{title} cannot be reached."),
         ));
     }
+    let yumdrake = matches!(service, Service::Yumdrake | Service::YumdrakeAgents);
+    if yumdrake {
+        let other = if service == Service::Yumdrake {
+            Service::YumdrakeAgents
+        } else {
+            Service::Yumdrake
+        };
+        if !token.is_empty() && data.tokens.get(other.name()).is_some_and(|t| t.0 == token) {
+            return Err(refused("token", "Agents need a token of their own."));
+        }
+        let server = text("site").unwrap_or_else(|| data.settings.yumdrake_url.clone());
+        // Logins that the data came with belong to the address it came with.
+        for login in data.connectors.iter().flatten() {
+            if login.is_set && login.name.starts_with("yumdrake") {
+                let old = (String::new(), data.settings.yumdrake_url.clone());
+                data.tokens.entry(login.name.clone()).or_insert(old);
+            }
+        }
+        // A saved token never goes to another address.
+        let elsewhere = data.tokens.get(&name).is_some_and(|t| t.1 != server);
+        if token.is_empty() && elsewhere {
+            return Err(refused("token", "Enter the token again for this address."));
+        }
+        data.settings.yumdrake_url = server.clone();
+        if !token.is_empty() {
+            data.tokens.insert(name.clone(), (token.clone(), server));
+        }
+    }
     if service == Service::Jira {
         if let Some(site) = site {
             data.settings.jira_base_url = site;
@@ -989,6 +1021,7 @@ fn connect(data: &mut FakeData, params: &Value, events: &mut Vec<Event>) -> Outc
         entry.state = ConnectorState::Incomplete;
         entry.missing = match service {
             Service::Github => vec!["repo".into()],
+            Service::Yumdrake => vec!["view_logs".into()],
             _ => vec!["channels:history".into()],
         };
     } else if !unchecked {
@@ -1006,13 +1039,22 @@ fn connect(data: &mut FakeData, params: &Value, events: &mut Vec<Event>) -> Outc
             Service::Github => ("sam-example", "github.com".into()),
             Service::Slack => ("sam", "Acme workspace".into()),
             Service::Onepassword => ("service account", "3 vaults".into()),
+            Service::Yumdrake => ("Sam Example", yumdrake_host(data)),
+            Service::YumdrakeAgents => ("switchyard-agents", yumdrake_host(data)),
         };
         entry.account = Some(account.into());
         entry.place = Some(place);
+        entry.access = yumdrake.then_some(ConnectorAccess::ReadOnly);
     }
     put_connector(data, entry.clone());
     events.push(Event::ConnectorsChanged {});
     Ok(json!(entry))
+}
+
+fn yumdrake_host(data: &FakeData) -> String {
+    let server = &data.settings.yumdrake_url;
+    let host = server.split_once("://").map_or(&**server, |(_, host)| host);
+    host.to_string()
 }
 
 fn put_connector(data: &mut FakeData, entry: ConnectorStatus) {
@@ -1077,6 +1119,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             let mut can = vec![];
             if data.direct_terminal {
                 can.extend([CAPABILITY_DIRECT_TERMINAL, crate::state::CAPABILITY_FAKE]);
+            }
+            let mut connectors = data.connectors.iter().flatten();
+            if data.direct_terminal && connectors.any(|c| c.name == "yumdrake") {
+                can.push(switchyard_proto::CAPABILITY_YUMDRAKE);
             }
             if data.pulls.is_some() {
                 can.push(CAPABILITY_PULLS);
@@ -2007,6 +2053,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     state: ConnectorState::NotSet,
                     ..ConnectorStatus::default()
                 };
+                data.tokens.remove(&n);
                 if let Some(source) = Service::from_name(&n).and_then(Service::source) {
                     data.settings.enabled_sources.retain(|s| *s != source);
                 }

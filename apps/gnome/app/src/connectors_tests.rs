@@ -436,7 +436,459 @@ fn unsaved_edits_survive_a_change_of_the_connectors() {
     host.close();
 }
 
+fn yumdrake_connected(data: &mut FakeData) {
+    data.settings.enabled_sources = vec![SourceKind::Yumdrake];
+    data.settings.yumdrake_url = "https://yum.acme.example".into();
+    for entry in data.connectors.as_mut().unwrap() {
+        if entry.name.starts_with("yumdrake") {
+            entry.is_set = true;
+            entry.state = ConnectorState::Connected;
+            entry.account = Some("Sam Example".into());
+        }
+    }
+}
+
+fn mapped(host: &Host, name: &str) -> bool {
+    all(&host.root(), &|w| w.widget_name() == name && w.is_mapped()).len() == 1
+}
+
+fn the_yumdrake_card_tells_the_two_logins() {
+    let host = Host::new(|data| {
+        yumdrake_connected(data);
+        for entry in data.connectors.as_mut().unwrap() {
+            if entry.name == "yumdrake_agents" {
+                entry.access = Some(switchyard_proto::ConnectorAccess::Changes);
+                entry.note = Some("Runs that agents start count as yours.".into());
+                entry.cli_missing = Some(true);
+            }
+        }
+    });
+    let view = crate::settings::SettingsView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.show_page(SettingsPage::Sources);
+    pump_until_idle();
+    assert_eq!(
+        host.shown("sy-conn-words-yumdrake").unwrap(),
+        "Inbox: connected as Sam Example"
+    );
+    assert_eq!(
+        host.shown("sy-conn-words-yumdrake_agents").unwrap(),
+        "Agents: connected as Sam Example, may change things"
+    );
+    assert_eq!(
+        host.shown("sy-conn-info-yumdrake_agents").unwrap(),
+        "Runs that agents start count as yours."
+    );
+    assert_eq!(
+        host.shown("sy-conn-cli-yumdrake_agents").unwrap(),
+        "The yumdrake command isn't installed here, so agents can't use it"
+    );
+    assert!(mapped(&host, "sy-conn-releases"));
+    assert!(mapped(&host, "sy-conn-disconnect-yumdrake"));
+    assert!(mapped(&host, "sy-conn-disconnect-yumdrake_agents"));
+    let switch = named(&host.root(), "sy-source-yumdrake")
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    assert_eq!(switch.title(), "Failed runs in the Inbox");
+    assert!(host
+        .shown("sy-yumdrake-help")
+        .unwrap()
+        .starts_with("Agents can read every log"));
+    assert!(switch.is_active());
+    host.close();
+}
+
+fn the_yumdrake_form_takes_both_tokens_and_says_which_was_refused() {
+    let host = Host::new(|data| data.settings.yumdrake_url = String::new());
+    host.open(Service::Yumdrake);
+    let (site, token, agents) = (
+        host.entry("sy-field-site"),
+        host.entry("sy-field-token"),
+        host.entry("sy-field-agents-token"),
+    );
+    let link = |name: &str| {
+        named(&host.root(), name)
+            .downcast::<gtk::LinkButton>()
+            .expect("a link")
+    };
+    let (mine, theirs) = (link("sy-link-yumdrake"), link("sy-link-yumdrake_agents"));
+    assert!(!mine.is_mapped() && !theirs.is_mapped(), "no server yet");
+    site.set_text("http://yum.acme.example");
+    pump_until_idle();
+    assert!(!mine.is_mapped(), "plain http to another computer");
+    token.set_text("mine");
+    pump_until_idle();
+    host.button("sy-connect-submit").emit_clicked();
+    pump_until_idle();
+    assert_eq!(
+        host.shown("sy-error-site").unwrap(),
+        "Use an https address. http works only for localhost."
+    );
+    site.set_text("https://yum.acme.example/runs/12");
+    pump_until_idle();
+    assert_eq!(site.text(), "https://yum.acme.example");
+    for link in [&mine, &theirs] {
+        assert!(link.is_mapped());
+        assert_eq!(link.uri(), "https://yum.acme.example/cli");
+    }
+    assert!(!agents.property::<bool>("visibility"), "hidden");
+    token.set_text("same-token");
+    agents.set_text("same-token");
+    pump_until_idle();
+    host.button("sy-connect-submit").emit_clicked();
+    pump_until("the refusal", || {
+        host.shown("sy-error-agents-token").is_some()
+    });
+    pump_until_idle();
+    assert_eq!(
+        host.shown("sy-error-agents-token").unwrap(),
+        "Agents: Agents need a token of their own."
+    );
+    assert_eq!(
+        (token.text().as_str(), agents.text().as_str()),
+        ("same-token", "same-token")
+    );
+    assert!(host.focus_is_in(&agents));
+    agents.set_text("another-token");
+    pump_until_idle();
+    host.button("sy-connect-submit").emit_clicked();
+    pump_until("the form to close", || host.form_is_closed());
+    let called: Vec<String> = host
+        .core
+        .data()
+        .requests
+        .iter()
+        .filter(|(method, _)| method == "connectors.connect")
+        .filter_map(|(_, params)| params["name"].as_str().map(str::to_string))
+        .collect();
+    // The first is the app's probe of Core; the owner's login is not sent twice.
+    assert_eq!(
+        &called[called.len() - 3..],
+        ["yumdrake", "yumdrake_agents", "yumdrake_agents"]
+    );
+    host.close();
+}
+
+fn a_new_server_asks_for_the_saved_tokens_again() {
+    let host = Host::new(yumdrake_connected);
+    host.open(Service::Yumdrake);
+    let site = host.entry("sy-field-site");
+    let hint = || host.shown("sy-hint-token").unwrap_or_default();
+    assert_eq!(hint(), "Leave empty to keep the present token");
+    site.set_text("https://other.example");
+    pump_until_idle();
+    assert_eq!(hint(), "Enter this token again for the new server");
+    assert!(!host.button("sy-connect-submit").is_sensitive());
+    host.entry("sy-field-token").set_text("mine");
+    pump_until_idle();
+    host.button("sy-connect-submit").emit_clicked();
+    pump_until("the agents' refusal", || {
+        host.shown("sy-error-agents-token").is_some()
+    });
+    assert!(!host.form_is_closed(), "one token is still missing");
+    host.close();
+}
+
+fn a_login_that_core_refused_is_not_offered_to_be_kept_by_the_form() {
+    for (refused, hint, other) in [
+        ("yumdrake", "sy-hint-token", "sy-hint-agents-token"),
+        ("yumdrake_agents", "sy-hint-agents-token", "sy-hint-token"),
+    ] {
+        let host = Host::new(|data| {
+            yumdrake_connected(data);
+            for entry in data.connectors.as_mut().unwrap() {
+                if entry.name == refused {
+                    entry.state = ConnectorState::Refused;
+                }
+            }
+        });
+        // Opened from the card of the login that still works.
+        host.open(if refused == "yumdrake" {
+            Service::YumdrakeAgents
+        } else {
+            Service::Yumdrake
+        });
+        let keep = "Leave empty to keep the present token";
+        assert_eq!(host.shown(other).unwrap_or_default(), keep);
+        assert_ne!(host.shown(hint).unwrap_or_default(), keep, "{refused}");
+        host.close();
+    }
+}
+
+fn the_empty_inbox_names_yumdrake_only_for_a_core_that_has_it() {
+    for (has, on, sentence) in [
+        (true, false, "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."),
+        (true, true, "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."),
+        (false, false, "Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."),
+        (false, true, "New tickets, review requests and marked Slack messages appear here as the sources are polled."),
+    ] {
+        let host = Host::new(|data| {
+            data.inbox.clear();
+            data.settings.enabled_sources = if on {
+                vec![SourceKind::Jira]
+            } else {
+                vec![]
+            };
+            if !has {
+                let list = data.connectors.as_mut().unwrap();
+                list.retain(|c| !c.name.starts_with("yumdrake"));
+            }
+        });
+        let view = crate::inbox::InboxView::new(host.ctx.clone());
+        host.window.set_content(Some(&view.root));
+        view.refresh(&host.controller.snapshot());
+        pump_until_idle();
+        let page = all(&host.root(), &|w| w.is::<adw::StatusPage>() && w.is_mapped());
+        let words = page[0]
+            .downcast_ref::<adw::StatusPage>()
+            .unwrap()
+            .description()
+            .unwrap_or_default();
+        assert_eq!(words, sentence);
+        host.close();
+    }
+}
+
+fn nothing_names_yumdrake_to_an_older_core() {
+    let host = Host::new(|data| {
+        let list = data.connectors.as_mut().unwrap();
+        list.retain(|c| !c.name.starts_with("yumdrake"));
+    });
+    let texts = |host: &Host| -> Vec<String> {
+        all(&host.root(), &|w| w.is_mapped())
+            .into_iter()
+            .filter_map(|w| {
+                if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                    Some(label.text().to_string())
+                } else {
+                    let row = w.downcast_ref::<adw::PreferencesRow>()?;
+                    Some(row.title().to_string())
+                }
+            })
+            .collect()
+    };
+    let inbox = crate::inbox::InboxView::new(host.ctx.clone());
+    host.window.set_content(Some(&inbox.root));
+    inbox.refresh(&host.controller.snapshot());
+    pump_until_idle();
+    let shown = texts(&host);
+    assert!(shown.iter().any(|t| t == "Slack"), "the filters are there");
+    assert!(shown.iter().all(|t| t != "Yumdrake"), "the filter button");
+    let view = crate::settings::SettingsView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    for page in [
+        SettingsPage::Sources,
+        SettingsPage::Agents,
+        SettingsPage::General,
+    ] {
+        view.show_page(page);
+        pump_until_idle();
+        let shown = texts(&host);
+        assert!(
+            shown.iter().all(|t| !t.contains("Yumdrake")),
+            "{page:?}: {shown:?}"
+        );
+        let switch = all(&host.root(), &|w| {
+            w.widget_name() == "sy-setting-open-agents"
+        });
+        assert!(switch.is_empty(), "{page:?}: no switch for opening agents");
+    }
+    let poll = all(&host.root(), &|w| {
+        w.downcast_ref::<adw::SpinRow>()
+            .is_some_and(|r| r.title() == "Check sources every")
+    });
+    let poll = poll[0].downcast_ref::<adw::SpinRow>().unwrap();
+    assert_eq!(
+        poll.subtitle().unwrap_or_default(),
+        "Seconds between polls of Jira, GitHub and Slack"
+    );
+    host.close();
+}
+
+fn a_saved_filter_of_runs_waits_for_the_list_of_connectors() {
+    use app_core::state::Connectors;
+    for has in [true, false] {
+        let host = Host::new(|data| {
+            yumdrake_connected(data);
+            if !has {
+                let list = data.connectors.as_mut().unwrap();
+                list.retain(|c| !c.name.starts_with("yumdrake"));
+            }
+        });
+        host.ctx.view.borrow_mut().inbox_source = Some("yumdrake".into());
+        let view = crate::inbox::InboxView::new(host.ctx.clone());
+        host.window.set_content(Some(&view.root));
+        let loaded = host.controller.snapshot();
+        let mut unknown = loaded.clone();
+        unknown.connectors = Connectors::Unknown;
+        let kept = |host: &Host| host.ctx.view.borrow().inbox_source.clone();
+        view.refresh(&unknown);
+        pump_until_idle();
+        assert_eq!(kept(&host).as_deref(), Some("yumdrake"), "not known yet");
+        view.refresh(&loaded);
+        pump_until_idle();
+        assert_eq!(kept(&host).as_deref(), has.then_some("yumdrake"), "{has}");
+        host.close();
+    }
+}
+
+fn a_failed_run_is_shown_by_its_number_with_nothing_to_write() {
+    let host = Host::new(|data| {
+        yumdrake_connected(data);
+        data.inbox.retain(|i| i.source == SourceKind::Yumdrake);
+    });
+    let view = crate::inbox::InboxView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    pump_until("the run", || {
+        view.refresh(&host.controller.snapshot());
+        !all(&host.root(), &|w| w.widget_name() == "sy-item-open").is_empty()
+    });
+    pump_until_idle();
+    let texts: Vec<String> = all(&host.root(), &|w| w.is::<gtk::Label>() && w.is_mapped())
+        .into_iter()
+        .map(|w| w.downcast::<gtk::Label>().unwrap().text().to_string())
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "#4812 \u{b7} Deploy"),
+        "{texts:?}"
+    );
+    assert!(texts.iter().all(|t| !t.contains("yum.acme.example/7")));
+    assert!(texts.iter().any(|t| t == "Open in Yumdrake"));
+    assert!(texts.iter().any(|t| t == "Yumdrake"), "the filter");
+    assert!(!mapped(&host, "sy-act-draft"));
+    assert!(all(&host.root(), &|w| w.widget_name() == "sy-act-text"
+        && w.is_mapped())
+    .is_empty());
+    // A run takes no comment when its agent is finished.
+    let mut agent = host
+        .controller
+        .snapshot()
+        .agents
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    agent.source_item_id = Some("item-yd-4812".into());
+    crate::dialogs::finish(&host.ctx, &host.root(), &agent);
+    pump_until_idle();
+    let comment = all(&host.root(), &|w| {
+        w.downcast_ref::<adw::SwitchRow>()
+            .is_some_and(|r| r.title() == "Comment back on the source")
+    });
+    let comment = comment
+        .first()
+        .and_then(|w| w.downcast_ref::<adw::SwitchRow>())
+        .expect("the switch");
+    assert!(!comment.is_sensitive());
+    assert_eq!(
+        comment.subtitle().unwrap_or_default(),
+        "Yumdrake runs take no comments."
+    );
+    host.close();
+}
+
+fn the_switch_that_tells_agents_to_open_agents_is_saved() {
+    let host = Host::new(|_| {});
+    let view = crate::settings::SettingsView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.show_page(SettingsPage::Agents);
+    pump_until_idle();
+    let switch = named(&host.root(), "sy-setting-open-agents")
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    assert_eq!(switch.title(), "Tell agents how to open other agents");
+    assert!(switch.is_active(), "on at first");
+    switch.set_active(false);
+    host.button("sy-settings-save").emit_clicked();
+    pump_until("the save", || !host.core.data().settings.teach_open_agents);
+    host.close();
+}
+
+const TOLD: &str = "State your plan with `yard plan set`.\n\nOther agents: <yard new> & `yard list`.\n\nFailed runs: use the yumdrake CLI.";
+
+fn what_agents_are_told_has_its_own_block() {
+    use switchyard_proto::Event;
+    let host = Host::new(|data| {
+        app_core::testing::sample_plan(data, false);
+        data.plan.as_mut().unwrap().taught_text = TOLD.into();
+    });
+    let view = crate::settings::SettingsView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.show_page(SettingsPage::Agents);
+    let block = || {
+        view.refresh(&host.controller.snapshot());
+        all(&host.root(), &|w| {
+            w.widget_name() == "sy-taught-text" && w.is_mapped()
+        })
+        .first()
+        .and_then(|w| w.downcast_ref::<gtk::Label>())
+        .map(|l| (l.text().to_string(), l.is_selectable(), l.wraps()))
+    };
+    let told = |text: &str| Some((text.to_string(), true, true));
+    pump_until("the text", || block() == told(TOLD));
+    let title = all(&host.root(), &|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text() == "What agents are told" && w.is_mapped())
+    });
+    assert_eq!(title.len(), 1);
+    let plan = named(&host.root(), "sy-setting-plan")
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    assert_eq!(
+        plan.subtitle().unwrap_or_default(),
+        "An agent is told how to state its plan, and the Plan screen shows it."
+    );
+
+    let change = |text: &str| {
+        host.core.data().plan.as_mut().unwrap().taught_text = text.into();
+        host.core.push_event(&Event::PlanChanged {});
+    };
+    let wait = |what: &str, want: Option<(String, bool, bool)>| {
+        pump_until(what, || block() == want);
+    };
+    // An older Core tells of the plan only.
+    change("State your plan.");
+    wait("the plan part alone", told("State your plan."));
+    change("");
+    wait("no block", None);
+    let title = all(&host.root(), &|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text() == "What agents are told" && w.is_mapped())
+    });
+    assert!(title.is_empty(), "nor its title");
+    change(TOLD);
+    wait("it is back", told(TOLD));
+
+    // What changed while another page showed is read when this one appears.
+    view.show_page(SettingsPage::Sources);
+    pump_until_idle();
+    host.core.data().plan.as_mut().unwrap().taught_text = "Since then.".into();
+    view.show_page(SettingsPage::Agents);
+    wait("the text of now", told("Since then."));
+
+    // A read that failed is made again.
+    host.core.data().failing_methods = vec!["plan.get".into()];
+    change("After a failure.");
+    pump_until("the failure", || {
+        host.controller.snapshot().plan_error.is_some()
+    });
+    host.core.data().failing_methods.clear();
+    host.controller.plan_tick(std::time::Instant::now());
+    wait("the next read", told("After a failure."));
+    host.close();
+}
+
 pub(crate) fn the_connector_screens() {
+    what_agents_are_told_has_its_own_block();
+    the_yumdrake_card_tells_the_two_logins();
+    the_yumdrake_form_takes_both_tokens_and_says_which_was_refused();
+    a_login_that_core_refused_is_not_offered_to_be_kept_by_the_form();
+    the_empty_inbox_names_yumdrake_only_for_a_core_that_has_it();
+    nothing_names_yumdrake_to_an_older_core();
+    a_saved_filter_of_runs_waits_for_the_list_of_connectors();
+    a_new_server_asks_for_the_saved_tokens_again();
+    a_failed_run_is_shown_by_its_number_with_nothing_to_write();
+    the_switch_that_tells_agents_to_open_agents_is_saved();
     unsaved_edits_survive_a_change_of_the_connectors();
     the_offer_to_save_unchecked_stays_when_the_site_field_is_left();
     return_in_the_site_field_reduces_the_address_and_connects();

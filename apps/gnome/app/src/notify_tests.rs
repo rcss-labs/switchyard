@@ -110,7 +110,27 @@ impl Rig {
     }
 }
 
+fn the_notice_of_an_opened_agent_opens_it() {
+    let rig = rig(|_| {});
+    rig.notifications.show(
+        &Notice {
+            kind: NoticeKind::AgentOpened,
+            title: "infra opened the agent fix".into(),
+            body: String::new(),
+            session_id: Some("new-agent".into()),
+            connector: None,
+            question_id: None,
+        },
+        None,
+    );
+    let (_, posted) = rig.last();
+    let (action, target) = posted.default.expect("it opens something");
+    assert_eq!(action, "open-agent");
+    assert_eq!(target.unwrap().get::<String>().unwrap(), "new-agent");
+}
+
 pub fn the_notifications_of_questions() {
+    the_notice_of_an_opened_agent_opens_it();
     a_button_answers_the_question_shown_and_the_notification_goes();
     a_question_that_ends_takes_its_notification_and_its_buttons_send_nothing();
     a_failure_is_said();

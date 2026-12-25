@@ -90,6 +90,10 @@ fn item(
             SourceKind::Jira => format!("https://example.atlassian.net/browse/{external}"),
             SourceKind::Github => format!("https://github.com/rcss-labs/infra/pull/{}", external.trim_start_matches('#')),
             SourceKind::Slack => "https://example.slack.com/archives/C01/p1700000000".into(),
+            SourceKind::Yumdrake => format!(
+                "https://yum.acme.example/runs/{}",
+                external.rsplit('/').next().unwrap_or_default()
+            ),
         },
         title: title.into(),
         body: format!("{title}.\n\nAcceptance criteria:\n- change is applied in dev only\n- rollback documented in the PR"),
@@ -310,6 +314,17 @@ pub fn sample_data() -> FakeData {
             None,
             410,
         ),
+        item(
+            "item-yd-4812",
+            SourceKind::Yumdrake,
+            "yum.acme.example/7/4812",
+            "Deploy backends, staging",
+            "failed",
+            false,
+            &[],
+            None,
+            55,
+        ),
     ];
     let mut dismissed = item(
         "item-gh-old",
@@ -349,6 +364,7 @@ pub fn sample_data() -> FakeData {
         jira_base_url: "https://example.atlassian.net".into(),
         jira_email: "dev@example.com".into(),
         enabled_sources: vec![SourceKind::Jira, SourceKind::Github],
+        yumdrake_url: "https://yum.acme.example".into(),
         ..Settings::default()
     };
     data.repos = vec![RepoConfig {
@@ -570,6 +586,21 @@ pub fn sample_data() -> FakeData {
         },
         ConnectorStatus {
             name: "onepassword".into(),
+            is_set: false,
+            state: ConnectorState::NotSet,
+            ..ConnectorStatus::default()
+        },
+        ConnectorStatus {
+            name: "yumdrake".into(),
+            is_set: true,
+            state: ConnectorState::Connected,
+            account: Some("Sam Example".into()),
+            place: Some("yum.acme.example".into()),
+            access: Some(ConnectorAccess::ReadOnly),
+            ..ConnectorStatus::default()
+        },
+        ConnectorStatus {
+            name: "yumdrake_agents".into(),
             is_set: false,
             state: ConnectorState::NotSet,
             ..ConnectorStatus::default()

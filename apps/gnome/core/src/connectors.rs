@@ -1,13 +1,16 @@
-//! Connecting Jira, GitHub, Slack and 1Password: the words, buttons and rules, without any screen.
+//! Connecting Jira, GitHub, Slack, 1Password and Yumdrake: the words, buttons and rules, without any screen.
 //! docs/superpowers/specs/2026-12-23-connectors-design.md. The Mac's `Connectors.swift` is the model.
 
 use crate::error::RpcError;
 use crate::secret::Secret;
-use crate::state::Notice;
+use crate::state::{Connectors, Notice};
 use chrono::{DateTime, TimeZone};
 use serde_json::{json, Map, Value};
+use std::collections::VecDeque;
 use std::fmt;
-use switchyard_proto::{error_code, ConnectorState, ConnectorStatus, Settings, SourceKind};
+use switchyard_proto::{
+    error_code, ConnectorAccess, ConnectorState, ConnectorStatus, Settings, SourceKind,
+};
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +21,10 @@ pub enum Service {
     Github,
     Slack,
     Onepassword,
+    /// Yumdrake's login of the owner, for the Inbox. Its form holds both Yumdrake logins.
+    Yumdrake,
+    /// Yumdrake's login of agents.
+    YumdrakeAgents,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,17 +32,28 @@ pub enum Field {
     Site,
     Email,
     Token,
+    AgentsToken,
 }
+
+/// Where the Yumdrake command is downloaded.
+pub const YUMDRAKE_RELEASES: &str = "https://github.com/rcss-labs/yumdrake/releases";
+pub const CLI_MISSING: &str = "The yumdrake command isn't installed here, so agents can't use it";
+pub const CLI_RELEASES: &str = "Yumdrake CLI releases";
+/// Under the Yumdrake card: a log an agent reads is not held by Yumdrake's data policy.
+pub const YUMDRAKE_HELP: &str = "Agents can read every log their token allows. Give view_logs only for environments whose logs an AI may read.";
+pub const ADDRESS_PROBLEM: &str = "Use an https address. http works only for localhost.";
 
 /// A Slack app with the user scopes intake needs (docs/slack.md).
 const SLACK_MANIFEST: &str = "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - chat:write\n";
 
 impl Service {
-    pub const ALL: [Service; 4] = [
+    pub const ALL: [Service; 6] = [
         Service::Jira,
         Service::Github,
         Service::Slack,
         Service::Onepassword,
+        Service::Yumdrake,
+        Service::YumdrakeAgents,
     ];
 
     pub fn name(self) -> &'static str {
@@ -44,6 +62,8 @@ impl Service {
             Service::Github => "github",
             Service::Slack => "slack",
             Service::Onepassword => "onepassword",
+            Service::Yumdrake => "yumdrake",
+            Service::YumdrakeAgents => "yumdrake_agents",
         }
     }
 
@@ -57,16 +77,31 @@ impl Service {
             Service::Github => "GitHub",
             Service::Slack => "Slack",
             Service::Onepassword => "1Password",
+            Service::Yumdrake | Service::YumdrakeAgents => "Yumdrake",
         }
     }
 
-    /// The Inbox source it feeds; 1Password feeds none.
+    /// Which of the two logins of one server this is.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Service::Yumdrake => Some("Inbox"),
+            Service::YumdrakeAgents => Some("Agents"),
+            _ => None,
+        }
+    }
+
+    pub fn is_yumdrake(self) -> bool {
+        self.label().is_some()
+    }
+
+    /// The Inbox source it feeds; 1Password and the agents' login feed none.
     pub fn source(self) -> Option<SourceKind> {
         match self {
             Service::Jira => Some(SourceKind::Jira),
             Service::Github => Some(SourceKind::Github),
             Service::Slack => Some(SourceKind::Slack),
-            Service::Onepassword => None,
+            Service::Onepassword | Service::YumdrakeAgents => None,
+            Service::Yumdrake => Some(SourceKind::Yumdrake),
         }
     }
 
@@ -74,6 +109,9 @@ impl Service {
     pub fn fields(self) -> &'static [Field] {
         match self {
             Service::Jira => &[Field::Site, Field::Email, Field::Token],
+            Service::Yumdrake | Service::YumdrakeAgents => {
+                &[Field::Site, Field::Token, Field::AgentsToken]
+            }
             _ => &[Field::Token],
         }
     }
@@ -83,6 +121,7 @@ impl Service {
         let field = match sent {
             "site" => Field::Site,
             "email" => Field::Email,
+            _ if self == Service::YumdrakeAgents => Field::AgentsToken,
             _ => Field::Token,
         };
         if self.fields().contains(&field) {
@@ -92,7 +131,7 @@ impl Service {
         }
     }
 
-    /// Where the token is made.
+    /// Where the token is made. Yumdrake's page is on the owner's server: `cli_page`.
     pub fn token_page(self) -> String {
         match self {
             Service::Jira => "https://id.atlassian.com/manage-profile/security/api-tokens".into(),
@@ -115,6 +154,7 @@ impl Service {
             Service::Onepassword => {
                 "https://developer.1password.com/docs/service-accounts/get-started".into()
             }
+            Service::Yumdrake | Service::YumdrakeAgents => String::new(),
         }
     }
 
@@ -124,6 +164,7 @@ impl Service {
             Service::Github => "Create a token",
             Service::Slack => "Create the Slack app",
             Service::Onepassword => "How to create a service account",
+            Service::Yumdrake | Service::YumdrakeAgents => "Open the token page",
         }
     }
 
@@ -133,6 +174,8 @@ impl Service {
             Service::Github => "Needs the repo scope.",
             Service::Slack => "Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read and groups:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token.",
             Service::Onepassword => "A service account that may read the vaults your credentials are in.",
+            Service::Yumdrake => "Your own read-only token. Allow view_logs, so that an agent you start on a run gets its log.",
+            Service::YumdrakeAgents => "A token of a service user. A global admin of Yumdrake creates it. Start with read-only.",
         }
     }
 }
@@ -168,6 +211,14 @@ impl Action {
     }
 }
 
+/// The accessible name of a card's button: the two Yumdrake lines have the same buttons.
+pub fn action_name(action: Action, service: Service) -> String {
+    match service.label() {
+        Some(login) => format!("{} ({login})", action.title()),
+        None => action.title().into(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub shape: Shape,
@@ -175,6 +226,10 @@ pub struct Card {
     pub actions: Vec<Action>,
     /// What is wrong although the login works.
     pub note: Option<String>,
+    /// A sentence of Core that is no problem.
+    pub info: Option<String>,
+    /// The `yumdrake` command is not on this computer.
+    pub cli_missing: bool,
 }
 
 fn filled(text: &Option<String>) -> Option<&str> {
@@ -191,6 +246,7 @@ fn permission(scope: &str) -> &str {
         "im:history" => "direct messages (im:history)",
         "mpim:history" => "group messages (mpim:history)",
         "users:read" => "people's names (users:read)",
+        "view_logs" => "run logs (view_logs)",
         other => other,
     }
 }
@@ -214,12 +270,49 @@ pub fn card<Z: TimeZone>(
 where
     Z::Offset: fmt::Display,
 {
+    let mut card = state_card(service, status, checks, now);
+    let Some(label) = service.label() else {
+        return card;
+    };
+    // The two logins share a card, so each line says which it is.
+    let mut words = std::mem::take(&mut card.words);
+    if ["Not ", "Connected", "Saved"]
+        .iter()
+        .any(|start| words.starts_with(start))
+    {
+        words[..1].make_ascii_lowercase();
+    }
+    if service == Service::YumdrakeAgents && status.state == ConnectorState::Connected {
+        words += match status.access {
+            Some(ConnectorAccess::ReadOnly) => ", read-only",
+            Some(ConnectorAccess::Changes) => ", may change things",
+            None => "",
+        };
+    }
+    card.words = format!("{label}: {words}");
+    card.info = filled(&status.note).map(str::to_string);
+    card.cli_missing = status.cli_missing == Some(true);
+    card
+}
+
+/// The state without which of the two Yumdrake logins it is.
+fn state_card<Z: TimeZone>(
+    service: Service,
+    status: &ConnectorStatus,
+    checks: bool,
+    now: &DateTime<Z>,
+) -> Card
+where
+    Z::Offset: fmt::Display,
+{
     use Action::*;
     let made = |shape, words: String, actions: &[Action]| Card {
         shape,
         words,
         actions: actions.to_vec(),
         note: None,
+        info: None,
+        cli_missing: false,
     };
     let state = match status.state {
         ConnectorState::Unchecked if !status.is_set => ConnectorState::NotSet,
@@ -238,7 +331,8 @@ where
             if let Some(account) = filled(&status.account) {
                 words += &format!(" as {account}");
             }
-            if let Some(place) = filled(&status.place) {
+            // The server of the two Yumdrake logins is one, and the form shows it.
+            if let Some(place) = filled(&status.place).filter(|_| !service.is_yumdrake()) {
                 words += &format!(" · {place}");
             }
             let mut card = made(Shape::Filled, words, &[Edit, Disconnect]);
@@ -350,11 +444,65 @@ pub fn clean_site(pasted: &str) -> String {
     host
 }
 
+/// `scheme://host[:port]` of a pasted or typed Yumdrake address, as Core keeps it. None for
+/// what is no address, and for plain http to another computer.
+pub fn clean_server(pasted: &str) -> Option<String> {
+    let lower = clean_token(pasted).to_lowercase();
+    let (scheme, rest) = lower.split_once("://").unwrap_or(("https", &lower));
+    let rest = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let rest = rest.rsplit('@').next().unwrap_or("");
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, Some(port)),
+        _ => (rest, None),
+    };
+    let host = host.trim_end_matches('.');
+    let ipv6 = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .and_then(|h| h.parse::<std::net::Ipv6Addr>().ok());
+    let named = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !(named || ipv6.is_some()) || port.is_some_and(|p| p.parse::<u16>().is_err()) {
+        return None;
+    }
+    let loopback = host == "localhost"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        || ipv6.is_some_and(|ip| ip.is_loopback());
+    if !(scheme == "https" || (scheme == "http" && loopback)) {
+        return None;
+    }
+    let usual = if scheme == "https" { 443 } else { 80 };
+    let port = port
+        .and_then(|p| p.parse::<u16>().ok())
+        .filter(|p| *p != usual)
+        .map(|p| format!(":{p}"))
+        .unwrap_or_default();
+    Some(format!("{scheme}://{host}{port}"))
+}
+
+/// The page of a Yumdrake server where tokens are made.
+pub fn cli_page(site: &str) -> Option<String> {
+    clean_server(site).map(|server| format!("{server}/cli"))
+}
+
 /// What the site field should hold after a change, when the change was a paste of an address. More
 /// than one character at once is a paste; typing "https://team" is left alone until the field is left.
 pub fn site_after_paste(old: &str, new: &str) -> Option<String> {
     let pasted = new.chars().count() > old.chars().count() + 1 && new.contains('/');
     pasted.then(|| clean_site(new)).filter(|site| site != new)
+}
+
+/// As `site_after_paste`, for a Yumdrake address.
+pub fn server_after_paste(old: &str, new: &str) -> Option<String> {
+    let pasted = new.chars().count() > old.chars().count() + 1 && new.contains('/');
+    pasted
+        .then(|| clean_server(new))
+        .flatten()
+        .filter(|server| server != new)
 }
 
 /// An emptied query is the default one again.
@@ -387,6 +535,15 @@ pub enum Mode {
     Replace,
 }
 
+/// The heading of what Disconnect asks.
+pub fn disconnect_title(service: Service) -> String {
+    match service {
+        Service::Yumdrake => "Disconnect Yumdrake (Inbox)?".into(),
+        Service::YumdrakeAgents => "Disconnect Yumdrake (Agents)?".into(),
+        _ => format!("Disconnect {}?", service.title()),
+    }
+}
+
 /// What Disconnect asks before it does.
 pub fn disconnect_message(service: Service) -> String {
     match service {
@@ -396,6 +553,8 @@ pub fn disconnect_message(service: Service) -> String {
             service.title()
         ),
         Service::Onepassword => "The token is deleted.".into(),
+        Service::Yumdrake => "Your token is deleted and failed runs leave the Inbox. Agents keep their own login.".into(),
+        Service::YumdrakeAgents => "The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays.".into(),
     }
 }
 
@@ -451,6 +610,18 @@ pub struct Form {
     pub site: String,
     pub email: String,
     pub token: String,
+    /// The Yumdrake form only: the agents' token, whether one is saved, the server the saved
+    /// ones belong to, and the token that "Connect…" or "Replace token" was pressed for.
+    pub agents_token: String,
+    pub has_saved_agents: bool,
+    /// Core has refused the saved one, so it is not one to keep.
+    pub token_refused: bool,
+    pub agents_refused: bool,
+    pub saved_site: String,
+    /// The server Core has taken a login's token for since the form opened.
+    pub token_at: Option<String>,
+    pub agents_at: Option<String>,
+    pub wanted: Option<Field>,
 }
 
 impl fmt::Debug for Form {
@@ -469,11 +640,44 @@ impl Form {
             site: String::new(),
             email: String::new(),
             token: String::new(),
+            agents_token: String::new(),
+            has_saved_agents: false,
+            token_refused: false,
+            agents_refused: false,
+            saved_site: String::new(),
+            token_at: None,
+            agents_at: None,
+            wanted: None,
         }
     }
 
-    fn keeps_saved_token(&self) -> bool {
-        self.mode == Mode::Edit && self.has_saved_token
+    /// Core ties a token to the server it was given for.
+    fn moved(&self, field: Field) -> bool {
+        let at = match field {
+            Field::AgentsToken => &self.agents_at,
+            _ => &self.token_at,
+        };
+        clean_server(at.as_ref().unwrap_or(&self.saved_site)) != clean_server(&self.site)
+    }
+
+    fn holds(&self, field: Field) -> bool {
+        match field {
+            Field::Token => self.has_saved_token,
+            Field::AgentsToken => self.has_saved_agents,
+            Field::Site | Field::Email => false,
+        }
+    }
+
+    /// Whether the field of a token may stay empty, because one is saved.
+    fn keeps_saved(&self, field: Field) -> bool {
+        if !self.service.is_yumdrake() {
+            return field == Field::Token && self.mode == Mode::Edit && self.has_saved_token;
+        }
+        let refused = match field {
+            Field::AgentsToken => self.agents_refused,
+            _ => self.token_refused,
+        };
+        self.holds(field) && !refused && self.wanted != Some(field) && !self.moved(field)
     }
 
     fn is_empty(&self, field: Field) -> bool {
@@ -481,19 +685,31 @@ impl Form {
             Field::Site => clean_site(&self.site).is_empty(),
             Field::Email => clean_token(&self.email).is_empty(),
             Field::Token => clean_token(&self.token).is_empty(),
+            Field::AgentsToken => clean_token(&self.agents_token).is_empty(),
         }
     }
 
     pub fn first_empty_field(&self) -> Option<Field> {
         let fields = self.service.fields().iter();
-        fields.copied().find(|&f| self.is_empty(f))
+        fields
+            .copied()
+            .find(|&f| self.is_empty(f) && !(self.service.is_yumdrake() && self.keeps_saved(f)))
     }
 
     pub fn can_submit(&self) -> bool {
+        if self.service.is_yumdrake() {
+            // Either login works without the other.
+            let tokens = [Field::Token, Field::AgentsToken];
+            return !self.is_empty(Field::Site)
+                && self.wanted.is_none_or(|f| !self.is_empty(f))
+                && tokens
+                    .iter()
+                    .any(|&f| !self.is_empty(f) || self.keeps_saved(f));
+        }
         self.service
             .fields()
             .iter()
-            .all(|&f| !self.is_empty(f) || (f == Field::Token && self.keeps_saved_token()))
+            .all(|&f| !self.is_empty(f) || self.keeps_saved(f))
     }
 
     pub fn title(&self) -> String {
@@ -513,9 +729,15 @@ impl Form {
         }
     }
 
-    pub fn token_hint(&self) -> Option<&'static str> {
-        self.keeps_saved_token()
-            .then_some("Leave empty to keep the present token")
+    pub fn hint(&self, field: Field) -> Option<&'static str> {
+        if self.service.is_yumdrake() && self.holds(field) && self.moved(field) {
+            Some("Enter this token again for the new server")
+        } else if self.keeps_saved(field) {
+            Some("Leave empty to keep the present token")
+        } else {
+            // The agents' token is the one that need not be there.
+            (field == Field::AgentsToken && self.wanted != Some(field)).then_some("Optional")
+        }
     }
 
     pub fn request(&self, unchecked: bool) -> ConnectRequest {
@@ -529,6 +751,46 @@ impl Form {
             unchecked,
         }
     }
+
+    /// What is sent, in this order: one call, or one for each Yumdrake login, the owner's first.
+    pub fn requests(&self, unchecked: bool) -> Vec<ConnectRequest> {
+        if !self.service.is_yumdrake() {
+            return vec![self.request(unchecked)];
+        }
+        let server = clean_server(&self.site).unwrap_or_default();
+        let logins = [
+            (Service::Yumdrake, &self.token, Field::Token),
+            (
+                Service::YumdrakeAgents,
+                &self.agents_token,
+                Field::AgentsToken,
+            ),
+        ];
+        let request = |service, token: &str| ConnectRequest {
+            service,
+            token: (!token.is_empty()).then(|| Secret::new(token.to_string())),
+            site: Some(server.clone()),
+            email: None,
+            unchecked,
+        };
+        let changed: Vec<ConnectRequest> = logins
+            .iter()
+            .filter_map(|&(service, typed, field)| {
+                let token = clean_token(typed);
+                (!token.is_empty() || (self.holds(field) && self.moved(field)))
+                    .then(|| request(service, &token))
+            })
+            .collect();
+        if !changed.is_empty() {
+            return changed;
+        }
+        // Nothing typed: the saved logins are checked again.
+        logins
+            .iter()
+            .filter(|(_, _, field)| self.holds(*field))
+            .map(|&(service, ..)| request(service, ""))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -540,6 +802,14 @@ pub enum Failure {
     Other(String),
 }
 
+/// A call as it is remembered once Core took it.
+fn taken(request: &ConnectRequest) -> ConnectRequest {
+    ConnectRequest {
+        unchecked: false,
+        ..request.clone()
+    }
+}
+
 /// One opening of the form.
 #[derive(Debug)]
 pub struct FormState {
@@ -548,6 +818,11 @@ pub struct FormState {
     pub failure: Option<Failure>,
     /// Cancelled or saved: nothing more is sent.
     closed: bool,
+    /// The call that runs, those still to make, and those Core took.
+    current: Option<ConnectRequest>,
+    queue: VecDeque<ConnectRequest>,
+    /// The last call Core took of each login, while the form still says the same.
+    done: Vec<ConnectRequest>,
 }
 
 impl FormState {
@@ -557,6 +832,9 @@ impl FormState {
             checking: false,
             failure: None,
             closed: false,
+            current: None,
+            queue: VecDeque::new(),
+            done: vec![],
         }
     }
 
@@ -566,17 +844,87 @@ impl FormState {
             return None;
         }
         self.failure = None;
+        if self.form.service.is_yumdrake() && clean_server(&self.form.site).is_none() {
+            self.failure = Some(Failure::Field(Field::Site, ADDRESS_PROBLEM.into()));
+            return None;
+        }
         self.checking = true;
-        Some(self.form.request(unchecked))
+        let all = self.form.requests(unchecked);
+        // What Core took already is not sent again, unless nothing else would be.
+        self.queue = all
+            .iter()
+            .filter(|r| !self.done.contains(&taken(r)))
+            .cloned()
+            .collect();
+        if self.queue.is_empty() {
+            self.queue = all.into();
+        }
+        self.current = self.queue.pop_front();
+        self.current.clone()
+    }
+
+    /// Core took the running call: the next one to send, or none when the form is done.
+    pub fn succeeded(&mut self) -> Option<ConnectRequest> {
+        if let Some(request) = self.current.take() {
+            self.took(&request);
+        }
+        self.current = self.queue.pop_front();
+        self.checking = self.current.is_some();
+        if self.current.is_none() {
+            self.done.clear();
+        }
+        self.current.clone()
+    }
+
+    fn took(&mut self, request: &ConnectRequest) {
+        self.done.retain(|d| d.service != request.service);
+        self.done.push(taken(request));
+        let form = &mut self.form;
+        let field = match request.service {
+            Service::Yumdrake => {
+                form.has_saved_token = true;
+                form.token_refused = false;
+                form.token_at = request.site.clone();
+                Field::Token
+            }
+            Service::YumdrakeAgents => {
+                form.has_saved_agents = true;
+                form.agents_refused = false;
+                form.agents_at = request.site.clone();
+                Field::AgentsToken
+            }
+            _ => return,
+        };
+        if form.wanted == Some(field) {
+            form.wanted = None;
+        }
+    }
+
+    /// Whether a token that was sent is still held for the next send.
+    pub fn remembers_a_token(&self) -> bool {
+        let calls = self.done.iter().chain(&self.queue).chain(&self.current);
+        calls.into_iter().any(|r| r.token.is_some())
     }
 
     pub fn failed(&mut self, error: &RpcError, token: &str) {
         self.checking = false;
-        let words = without_token(&error.user_message(), &clean_token(token));
+        // The longer first: masking a part of it would leave the rest to be read.
+        let mut tokens = [clean_token(token), clean_token(&self.form.agents_token)];
+        tokens.sort_by_key(|t| std::cmp::Reverse(t.len()));
+        let mut words = error.user_message();
+        for token in &tokens {
+            words = without_token(&words, token);
+        }
+        let service = self
+            .current
+            .take()
+            .map_or(self.form.service, |request| request.service);
+        self.queue.clear();
+        if let Some(whose) = service.label() {
+            words = format!("{whose}: {words}");
+        }
         self.failure = Some(match error {
-            RpcError::Refused { field, .. } => {
-                Failure::Field(self.form.service.field_of(field), words)
-            }
+            RpcError::Refused { field, .. } => Failure::Field(service.field_of(field), words),
             RpcError::Rpc { code, .. } if *code == error_code::CONNECTOR_UNREACHABLE => {
                 Failure::Unreachable(words)
             }
@@ -588,6 +936,16 @@ impl FormState {
     pub fn edited(&mut self) {
         if !self.checking {
             self.failure = None;
+            let form = &self.form;
+            let server = clean_server(&form.site);
+            self.done.retain(|d| {
+                let typed = match d.service {
+                    Service::YumdrakeAgents => &form.agents_token,
+                    _ => &form.token,
+                };
+                let sent = d.token.as_ref().map_or("", Secret::expose);
+                d.site == server && sent == clean_token(typed)
+            });
         }
     }
 
@@ -599,6 +957,10 @@ impl FormState {
         self.closed = true;
         self.checking = false;
         self.form.token.clear();
+        self.form.agents_token.clear();
+        self.current = None;
+        self.queue.clear();
+        self.done.clear();
     }
 }
 
@@ -667,7 +1029,14 @@ where
         .filter_map(|service| {
             service.source().filter(|s| enabled.contains(s))?;
             let status = connectors.iter().find(|c| c.name == service.name())?;
-            let card = card(service, status, true, now);
+            // Without view_logs the runs arrive all the same: the card alone says it.
+            if service == Service::Yumdrake
+                && status.state == ConnectorState::Incomplete
+                && status.missing == ["view_logs"]
+            {
+                return None;
+            }
+            let card = state_card(service, status, true, now);
             let words = match status.state {
                 ConnectorState::Refused | ConnectorState::Incomplete => card.words,
                 // Signed in, and something is still wrong: Jira does not accept the query.
@@ -677,6 +1046,21 @@ where
             Some(SourceProblem { service, words })
         })
         .collect()
+}
+
+/// Whether Core is known to have no Yumdrake, which "not listed yet" is not.
+pub fn yumdrake_gone(connectors: &Connectors) -> bool {
+    match connectors {
+        Connectors::Unknown => false,
+        Connectors::Unsupported => true,
+        Connectors::Loaded(_) => !has_yumdrake(connectors),
+    }
+}
+
+/// Whether this Core has the Yumdrake connectors.
+pub fn has_yumdrake(connectors: &Connectors) -> bool {
+    matches!(connectors, Connectors::Loaded(list)
+        if list.iter().any(|c| c.name == Service::Yumdrake.name()))
 }
 
 /// Which card the notice of a refused login opens: the connector it names, else the one its title

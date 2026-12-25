@@ -1,4 +1,4 @@
-//! Inbox (design 12.5 screen 1): items from Jira, GitHub and Slack with filters and "Send to agent".
+//! Inbox (design 12.5 screen 1): items from Jira, GitHub, Slack and Yumdrake with filters and "Send to agent".
 //! The list is here; the open item is `item_view`.
 
 use crate::connectors::plain;
@@ -8,7 +8,7 @@ use crate::multi_select::Multi;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::RefreshResult;
-use app_core::connectors::{source_problems, SourceProblem};
+use app_core::connectors::{has_yumdrake, source_problems, yumdrake_gone, SourceProblem};
 use app_core::markdown::preview;
 use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
@@ -58,6 +58,8 @@ pub struct InboxView {
     filter: RefCell<InboxFilter>,
     /// The toggles that are undone when they hide an item that is asked for.
     all_sources: gtk::ToggleButton,
+    /// The filter of Yumdrake, shown for a Core that has its connectors.
+    yumdrake_runs: gtk::ToggleButton,
     unseen_only: gtk::CheckButton,
     show_dismissed: gtk::CheckButton,
     refresh_errors: RefCell<Vec<String>>,
@@ -75,8 +77,9 @@ impl InboxView {
         let saved_filter = {
             let v = ctx.view.borrow();
             InboxFilter {
-                source: [SourceKind::Jira, SourceKind::Github, SourceKind::Slack]
-                    .into_iter()
+                source: SourceKind::ALL
+                    .iter()
+                    .copied()
                     .find(|k| Some(format!("{k:?}").to_lowercase()) == v.inbox_source),
                 unseen_only: v.inbox_unseen_only,
                 show_dismissed: v.inbox_show_dismissed,
@@ -96,6 +99,7 @@ impl InboxView {
             (Some(SourceKind::Jira), "Jira"),
             (Some(SourceKind::Github), "GitHub"),
             (Some(SourceKind::Slack), "Slack"),
+            (Some(SourceKind::Yumdrake), "Yumdrake"),
         ] {
             let button = gtk::ToggleButton::with_label(text);
             if let Some(first) = &group {
@@ -199,6 +203,7 @@ impl InboxView {
             refresh_button,
             dismiss_all,
             all_sources: buttons[0].1.clone(),
+            yumdrake_runs: buttons[4].1.clone(),
             unseen_only: unseen.clone(),
             show_dismissed: dismissed.clone(),
             dismissable: RefCell::new(vec![]),
@@ -458,6 +463,13 @@ impl InboxView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        let runs = has_yumdrake(&state.connectors);
+        self.yumdrake_runs.set_visible(runs);
+        // A filter that was saved and has no button now would hide everything.
+        if yumdrake_gone(&state.connectors) && self.yumdrake_runs.is_active() {
+            let all = self.all_sources.clone();
+            gtk::glib::idle_add_local_once(move || all.set_active(true));
+        }
         let filter = self.filter.borrow().clone();
         let errors = self.refresh_errors.borrow().clone();
         let load_error = state.load_errors.get(&Area::Inbox).cloned();
@@ -472,7 +484,10 @@ impl InboxView {
             }
             _ => vec![],
         };
-        let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
+        let link_bases = state
+            .settings
+            .as_ref()
+            .map(|s| (&s.jira_base_url, &s.yumdrake_url));
         let mut items = self.listed(state, &filter);
         self.keep_written_on(state, &filter, &mut items);
         // The first unseen item is selected as soon as the inbox is there; when the selected one
@@ -509,7 +524,8 @@ impl InboxView {
             &load_error,
             sources_enabled,
             state.loaded_once,
-            jira_base,
+            link_bases,
+            runs,
         ));
         if sig != self.last_signature.get() {
             self.last_signature.set(sig);
@@ -657,12 +673,15 @@ impl InboxView {
         self.detail.set_reading(reading.is_some_and(|r| r.opening));
         self.detail.sync_actions();
         self.detail.sync_ready(&item, state, false);
-        let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
+        let link_bases = state
+            .settings
+            .as_ref()
+            .map(|s| (&s.jira_base_url, &s.yumdrake_url));
         // Being seen and being read change nothing on the page.
         let mut drawn = item.clone();
         drawn.seen = true;
         drawn.changes.clear();
-        let sig = signature(&(&drawn, reading.map(|r| (&r.error, &r.changes)), jira_base));
+        let sig = signature(&(&drawn, reading.map(|r| (&r.error, &r.changes)), link_bases));
         let changing = self.detail.changing();
         changing.set_gone(self.gone.borrow().contains(id));
         // An open list stays open: the page is drawn when it closes.
@@ -774,7 +793,11 @@ impl InboxView {
         self.empty.set_icon_name(Some("mail-unread-symbolic"));
         if sources_enabled == 0 {
             self.empty.set_title("No sources are enabled");
-            self.empty.set_description(Some("Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."));
+            self.empty.set_description(Some(if has_yumdrake(&state.connectors) {
+                "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
+            } else {
+                "Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."
+            }));
             let button = pill_button("Open source settings", true);
             button.set_halign(gtk::Align::Center);
             let ctx = self.ctx.clone();
@@ -784,7 +807,11 @@ impl InboxView {
             self.empty.set_child(Some(&button));
         } else {
             self.empty.set_title("The inbox is empty");
-            self.empty.set_description(Some("New tickets, review requests and marked Slack messages appear here as the sources are polled."));
+            self.empty.set_description(Some(if has_yumdrake(&state.connectors) {
+                "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."
+            } else {
+                "New tickets, review requests and marked Slack messages appear here as the sources are polled."
+            }));
         }
     }
 

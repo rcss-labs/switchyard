@@ -223,7 +223,7 @@ impl Multi {
             row.set_use_markup(false);
             row.set_title(&cut(&item.title, 300));
             row.set_title_lines(1);
-            let number = crate::item_view::item_number(item).unwrap_or("");
+            let number = crate::item_view::item_number(item).unwrap_or_default();
             row.set_subtitle(&match item.session_id {
                 Some(_) => format!("{number} \u{b7} Has an agent"),
                 None => number.to_string(),

@@ -885,6 +885,11 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
     let has_source = agent.source_item_id.is_some();
+    // Yumdrake takes no comments: its runs are only read.
+    let of_run = state
+        .inbox
+        .iter()
+        .any(|i| agent.source_item_id.as_ref() == Some(&i.id) && i.source == SourceKind::Yumdrake);
     let make = |title: &str, subtitle: &str, active: bool, enabled: bool| {
         let row = adw::SwitchRow::new();
         row.set_title(title);
@@ -902,13 +907,15 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     );
     let comment = make(
         "Comment back on the source",
-        if has_source {
+        if of_run {
+            "Yumdrake runs take no comments."
+        } else if has_source {
             "Summary and PR link, tagged as via Switchyard"
         } else {
             "Link a ticket first to enable this"
         },
         defaults.comment_back,
-        has_source,
+        has_source && !of_run,
     );
     let remove = make(
         "Remove the worktree",
