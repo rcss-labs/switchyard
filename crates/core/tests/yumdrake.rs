@@ -39,6 +39,8 @@ struct World {
     disabled: bool,
     /// Every read of one run is answered with "too many requests".
     busy_reads: bool,
+    /// Every read of one run is answered by a gateway's page that is not there.
+    lost_reads: bool,
     /// What was asked for, after `/api/v1/`.
     asked: Vec<String>,
 }
@@ -101,6 +103,13 @@ impl HttpClient for Yumdrake {
             if what.is_empty() && world.busy_reads {
                 let busy = HttpResponse::json(429, &json!({}));
                 return Ok(busy.with_header("retry-after", "3600"));
+            }
+            if what.is_empty() && world.lost_reads {
+                return Ok(HttpResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: b"<html>not found</html>".to_vec(),
+                });
             }
             let found = world.runs.iter().find(|run| run["id"] == number).cloned();
             match what {
@@ -787,4 +796,64 @@ async fn a_busy_server_is_not_asked_for_one_run_after_another() {
         .count();
     assert_eq!(reads, 1);
     assert_eq!(rig.listed().await, [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn what_was_read_of_a_run_stays_until_it_is_read_again() {
+    let mut rig = rig().await;
+    rig.runs(vec![failed(4812, 7)]);
+    rig.poll().await;
+    rig.ok("inbox.open", json!({"id": ITEM})).await;
+    rig.poll().await;
+    // The list is slim: what was read is in the stored item.
+    let stored = |rig: &Rig| rig.stored()[0].detail.clone().unwrap();
+    let kept = stored(&rig);
+    assert!(!kept.facts.is_empty(), "{kept:?}");
+    assert!(format!("{kept:?}").contains("DETAIL-ERROR"), "{kept:?}");
+    let mut again = failed(4812, 7);
+    again["summary"]["failures"][0]["detail"] = json!("NEWER-ERROR");
+    rig.runs(vec![again]);
+    rig.ok("inbox.open", json!({"id": ITEM})).await;
+    let now = format!("{:?}", stored(&rig));
+    assert!(
+        now.contains("NEWER-ERROR") && !now.contains("DETAIL-ERROR"),
+        "{now}"
+    );
+}
+
+#[tokio::test]
+async fn a_long_handoff_says_that_it_was_cut() {
+    for (length, cut) in [(60_000, false), (60_001, true)] {
+        let mut rig = rig().await;
+        rig.runs(vec![failed(4812, 7)]);
+        rig.world().prompt = "x".repeat(length);
+        rig.poll().await;
+        let brief = rig.brief(ITEM).await;
+        let said = "The handoff above is cut after 60000 characters. The rest: \
+                    `yumdrake runs show 4812`, or https://yumdrake.test/runs/4812";
+        assert_eq!(brief.contains(said), cut, "{length}");
+        assert!(brief.matches('x').count() >= 60_000);
+    }
+}
+
+#[tokio::test]
+async fn a_run_deleted_in_yumdrake_leaves_the_inbox() {
+    let mut rig = rig().await;
+    rig.runs(vec![failed(4812, 7)]);
+    rig.poll().await;
+    rig.runs(vec![]);
+    // A gateway's page says nothing about the run.
+    rig.world().lost_reads = true;
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, [4812]);
+    rig.world().lost_reads = false;
+    rig.poll().await;
+    assert_eq!(rig.listed().await, [0i64; 0]);
+    rig.world().asked.clear();
+    rig.poll().await;
+    let asked = rig.world().asked.clone();
+    assert!(
+        !asked.iter().any(|path| path.starts_with("runs/")),
+        "{asked:?}"
+    );
 }

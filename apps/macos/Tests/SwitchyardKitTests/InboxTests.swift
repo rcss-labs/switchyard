@@ -142,6 +142,28 @@ import FakeCoreKit
         #expect(sample.detail?.chips.map(\.text) == ["Failed, 3 of 4"])
     }
 
+    /// A filter that was saved would leave the list empty, with nothing on screen to take it off.
+    @Test func theYumdrakeFilterIsDroppedOnceCoreIsKnownToLackIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.inboxSource = .yumdrake
+        store.previewConnectors([FakeCoreState.entry("yumdrake", .connected)])
+        #expect(store.inboxSource == .yumdrake)
+        await store.reloadConnectors()
+        #expect(store.inboxSource == .yumdrake)
+        server.override = { method, _ in method == "connectors.list" ? .failure(RPCFailure(-32603, "disk full")) : nil }
+        store.previewConnectors([])
+        #expect(store.inboxSource == nil)
+        store.inboxSource = .yumdrake
+        await store.reloadConnectors()
+        #expect(store.inboxSource == .yumdrake, "a failed reading says nothing")
+        server.override = { method, _ in method == "connectors.list" ? .failure(RPCFailure(-32601, "method not found")) : nil }
+        await store.reloadConnectors()
+        #expect(store.inboxSource == nil)
+        store.inboxSource = .jira
+        await store.reloadConnectors()
+        #expect(store.inboxSource == .jira)
+    }
+
     @Test func aRunTakesNoCommentAndNoTicketCheck() async throws {
         #expect(!run.takesComments)
         #expect(SourceItem(id: "i", source: .jira, externalId: "DO-1", url: "", title: "t", body: "", status: "").takesComments)

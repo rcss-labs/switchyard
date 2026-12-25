@@ -302,7 +302,10 @@ private struct AgentsPane: View {
         }
         .sheet(item: $editing) { RepoEditor(repo: $0) }
         .task { await store.loadPrograms() }
-        .task { await store.plan.load() }
+        // What agents are told is read at once only while it can be seen.
+        .onAppear { store.plan.taughtShown(true) }
+        .onDisappear { store.plan.taughtShown(false) }
+        .background(WindowShown { store.plan.taughtShown($0) })
     }
 }
 

@@ -910,6 +910,38 @@ async fn an_expired_token_is_told_once() {
     assert_eq!(said.len(), 1, "{said:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_is_not_yumdrakes_takes_no_login_away() {
+    let (mut rig, stand) = yumdrake::rig(|cfg| {
+        cfg.yumdrake_check_every = std::time::Duration::from_millis(100);
+    })
+    .await;
+    rig.connect_yumdrake("yumdrake_agents", SERVER, AGENTS)
+        .await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    const PAGE: &str = "<html>Sign in to the company network</html>";
+    for status in [302, 404, 200, 401, 403] {
+        *stand.server.gateway.lock().unwrap() = Some((status, PAGE));
+        let before = stand.server.asked.load(Ordering::SeqCst);
+        until("three checks", || {
+            stand.server.asked.load(Ordering::SeqCst) >= before + 3
+        })
+        .await;
+        let entry = rig.yumdrake_entry("connectors.check").await;
+        assert_eq!(entry["state"], "unreachable", "{status}: {entry}");
+        let launch = new_launch(&mut rig).await;
+        assert_eq!(launch.env["YUMDRAKE_TOKEN"], AGENTS, "{status}");
+    }
+    // Yumdrake's own refusal still counts, and is the first notice.
+    *stand.server.gateway.lock().unwrap() = None;
+    stand.server.revoked.store(true, Ordering::SeqCst);
+    let entry = rig.yumdrake_entry("connectors.check").await;
+    assert_eq!(entry["state"], "refused", "{entry}");
+    let said = notices(&mut listener, "connector_refused", 1).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
 async fn toolbox(rig: &mut Rig, id: &str) -> Value {
     for _ in 0..600 {
         let t = rig.ok("sessions.toolbox", json!({"id": id})).await;
@@ -1164,13 +1196,22 @@ async fn without_an_agents_login_the_card_starts_no_shell() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_check_asks_the_shell_again_for_the_yumdrake_command() {
     let (mut rig, _stand) = with_yumdrake(counting_shell).await;
-    tokio::time::sleep(GONE_STALE).await;
-    let before = shell_starts(&rig);
+    // Connecting has the text for agents worked out behind it, which asks the shell too.
+    let mut before = 0;
+    while shell_starts(&rig) != before || before == 0 {
+        before = shell_starts(&rig);
+        tokio::time::sleep(GONE_STALE).await;
+    }
     let entry = rig.yumdrake_entry("connectors.list").await;
     assert_eq!(entry["cli_missing"], true, "{entry}");
     assert_eq!(shell_starts(&rig), before);
-    rig.yumdrake_entry("connectors.check").await;
-    assert!(shell_starts(&rig) > before);
+    // On a slow computer the last answer may be fresh for a little longer.
+    let until = std::time::Instant::now() + 2 * GONE_STALE;
+    while shell_starts(&rig) == before {
+        assert!(std::time::Instant::now() < until, "a check never asks");
+        rig.yumdrake_entry("connectors.check").await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

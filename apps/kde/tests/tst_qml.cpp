@@ -2531,6 +2531,18 @@ private slots:
         QVERIFY(textOf(s.itemNamed("connectorAbout-yumdrake_agents")).startsWith("Runs that agents start count as yours"));
         QCOMPARE(textOf(s.itemNamed("yumdrakeCliMissing")), QString("The yumdrake command isn't installed here, so agents can't use it"));
         QVERIFY(shown(s, "connector-disconnect-yumdrake") && shown(s, "connector-disconnect-yumdrake_agents"));
+        const auto says = [&](const QString &text) {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("text").toString() == text) return true;
+            return false;
+        };
+        for (const auto &[login, title] : {std::pair{"yumdrake", "Disconnect Yumdrake (Inbox)?"},
+                                           std::pair{"yumdrake_agents", "Disconnect Yumdrake (Agents)?"}}) {
+            QMetaObject::invokeMethod(s.itemNamed(QString("connector-disconnect-") + login), "clicked");
+            QTRY_VERIFY(says(title));
+            QVERIFY(QMetaObject::invokeMethod(s.itemNamed("connectorDisconnectButtons"), "rejected"));
+            QTRY_VERIFY(!says(title));
+        }
         QMetaObject::invokeMethod(s.itemNamed("yumdrakeReleases"), "clicked");
         QCOMPARE(opener.urls, QList<QUrl>{QUrl("https://github.com/rcss-labs/yumdrake/releases")});
         const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");

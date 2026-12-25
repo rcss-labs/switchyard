@@ -242,7 +242,7 @@ Each step is optional, with defaults in settings:
 - **Jira:** open issues assigned to me (JQL editable in settings, default `assignee = currentUser() AND statusCategory != Done`).
 - **GitHub:** PRs requesting my review; my PRs with failing checks or new review comments; issues assigned to me.
 - **Slack:** any message I react to with a trigger emoji (default `:robot_face:`) from the first poll on.
-- **Yumdrake:** my own failed deploy runs, never another person's. A run leaves the Inbox when a later deploy of the same job and environment leaves nothing to do about it, or after 7 days; one an agent is on stays. The brief of an agent on a run is what Yumdrake hands to an AI, or without that only names, versions and states. Core posts nothing to Yumdrake.
+- **Yumdrake:** my own failed deploy runs, never another person's. A run leaves the Inbox when a later deploy of the same job and environment leaves nothing to do about it, or when it was deleted in Yumdrake, or after 7 days; one an agent is on stays. The brief of an agent on a run is what Yumdrake hands to an AI, or without that only names, versions and states. Core posts nothing to Yumdrake.
 - Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token, a read-only Yumdrake token) stored in Keychain / KWallet.
 - Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work, and for Yumdrake its CLI, `yumdrake` ([yumdrake.md](yumdrake.md)).
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.

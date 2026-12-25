@@ -244,6 +244,7 @@ public final class PlanModel {
     @ObservationIgnored private var closedRead: ContinuousClock.Instant?
     @ObservationIgnored private var closedPending = false
 
+    @ObservationIgnored private var settingsShown = false
     /// The screen is shown: "seen" moves when it is left.
     @ObservationIgnored private var visible = false
     /// The last reading of the shown screen arrived: only then has the owner seen what "seen" would cover.
@@ -256,6 +257,13 @@ public final class PlanModel {
     public var taughtText: String? {
         guard supported, let text = plan?.taughtText, !text.isEmpty else { return nil }
         return text
+    }
+
+    /// The pane of Settings that shows `taughtText` came on screen, or left it: closed, hidden or switched away.
+    public func taughtShown(_ shown: Bool) {
+        guard shown != settingsShown else { return }
+        settingsShown = shown
+        if shown { Task { await load() } }
     }
 
     public func entered() {
@@ -344,7 +352,7 @@ public final class PlanModel {
             return
         }
         // Settings shows what agents are told: a switch changed there is answered at once, with no reading started.
-        if store?.route == .settings {
+        if settingsShown {
             try? await call { try await $0.plan(look: false) }
             return
         }

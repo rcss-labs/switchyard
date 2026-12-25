@@ -156,6 +156,16 @@ fn a_state_of_a_newer_core_reads_as_unchecked() {
 }
 
 #[test]
+fn an_access_of_a_newer_core_is_left_out_and_the_list_stays() {
+    let mut list = json!([{"name": "yumdrake", "is_set": true, "access": "admin"},
+                          {"name": "yumdrake_agents", "is_set": true, "access": "changes"}]);
+    tolerate_states(&mut list);
+    let list: Vec<ConnectorStatus> = serde_json::from_value(list).unwrap();
+    assert_eq!(list[0].access, None);
+    assert_eq!(list[1].access, Some(ConnectorAccess::Changes));
+}
+
+#[test]
 fn a_pasted_token_loses_white_space_and_what_cannot_be_seen() {
     for pasted in [
         " ghp_abc123 ",
@@ -716,13 +726,10 @@ fn an_edited_yumdrake_form_sends_what_changed_and_a_new_address_needs_both_again
         calls(saved("", "", "https://yum.example.com")),
         [("yumdrake", None), ("yumdrake_agents", None)]
     );
-    // Core refuses the saved token at a new address, and the form says whose it is.
+    // At a new address the saved token of the other login is not sent for Core to refuse.
     assert_eq!(
         calls(saved("new", "", "https://other.example.com")),
-        [
-            ("yumdrake", Some("new".to_string())),
-            ("yumdrake_agents", None)
-        ]
+        [("yumdrake", Some("new".to_string()))]
     );
 }
 
@@ -1014,5 +1021,94 @@ fn a_token_that_holds_the_other_one_is_masked_whole() {
             !shown.contains("longer") && !shown.contains("abc"),
             "{shown}"
         );
+    }
+}
+
+#[test]
+fn a_new_server_names_the_login_whose_token_is_still_missing() {
+    for (field, whose) in [(Field::Token, "Inbox"), (Field::AgentsToken, "Agents")] {
+        let mut form = yumdrake_form("https://other.example.com", "", "");
+        form.mode = Mode::Edit;
+        form.saved_site = "https://yum.example.com".into();
+        (form.has_saved_token, form.has_saved_agents) = (true, true);
+        match field {
+            Field::Token => form.agents_token = "theirs".into(),
+            _ => form.token = "mine".into(),
+        }
+        let mut state = FormState::new(form);
+        state.begin(false).unwrap();
+        assert_eq!(state.succeeded(), None);
+        let words = format!("{whose}: Enter this token again for the new server");
+        assert_eq!(state.failure, Some(Failure::Field(field, words)));
+        assert!(!state.checking);
+        // Pressed again with nothing more: what Core took is not sent twice.
+        assert_eq!(state.begin(false), None);
+        assert!(matches!(state.failure, Some(Failure::Field(f, _)) if f == field));
+        match field {
+            Field::Token => state.form.token = "mine".into(),
+            _ => state.form.agents_token = "theirs".into(),
+        }
+        state.edited();
+        let missing = state.begin(false).unwrap();
+        assert_eq!(
+            sent(&missing).0,
+            if field == Field::Token {
+                "yumdrake"
+            } else {
+                "yumdrake_agents"
+            }
+        );
+        assert_eq!(state.succeeded(), None);
+        assert_eq!(state.failure, None);
+        assert!(!state.remembers_a_token());
+    }
+}
+
+#[test]
+fn an_unchecked_login_with_a_problem_shows_it_under_its_line() {
+    let why = "Enter the token again: it was given for another server.";
+    for name in ["yumdrake", "yumdrake_agents"] {
+        let service = if name == "yumdrake" {
+            Service::Yumdrake
+        } else {
+            Service::YumdrakeAgents
+        };
+        let mut status = yumdrake(name, ConnectorState::Unchecked);
+        assert_eq!(shown(service, &status).note, None);
+        assert!(!needs_token(&status));
+        status.problem = Some(why.into());
+        let card = shown(service, &status);
+        assert!(card.words.ends_with("saved, not checked yet"));
+        assert_eq!(card.note.as_deref(), Some(why));
+        assert!(needs_token(&status));
+    }
+}
+
+#[test]
+fn a_login_that_needs_its_token_again_is_not_saved_without_it() {
+    for field in [Field::Token, Field::AgentsToken] {
+        let mut form = yumdrake_form("yum.example.com", "", "");
+        form.mode = Mode::Edit;
+        form.saved_site = "https://yum.example.com".into();
+        (form.has_saved_token, form.has_saved_agents) = (true, true);
+        match field {
+            Field::Token => form.token_stale = true,
+            _ => form.agents_stale = true,
+        }
+        assert_eq!(
+            form.hint(field),
+            Some("Enter this token again for the new server")
+        );
+        assert!(!form.can_submit(), "{field:?}");
+        assert_eq!(form.first_empty_field(), Some(field));
+        match field {
+            Field::Token => form.token = "new".into(),
+            _ => form.agents_token = "new".into(),
+        }
+        assert!(form.can_submit());
+        let mut state = FormState::new(form);
+        state.begin(false).unwrap();
+        assert_eq!(state.succeeded(), None);
+        assert_eq!(state.failure, None, "taken: nothing more is missing");
     }
 }

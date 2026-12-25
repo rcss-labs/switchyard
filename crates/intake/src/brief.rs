@@ -1,7 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
-use crate::yumdrake::{versions, HandoffGap, Run, FAILURES_SHOWN, NO_ANSWER};
+use crate::yumdrake::{parse_external_id, versions, HandoffGap, Run, FAILURES_SHOWN, NO_ANSWER};
 use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
 /// Renders the brief written to `.switchyard/brief.md`.
@@ -19,6 +19,8 @@ pub fn render(item: &SourceItem, related: &[SourceItem]) -> String {
     out
 }
 
+const LONGEST_HANDOFF: usize = 60_000;
+
 /// The brief of a failed Yumdrake run. Yumdrake keeps some of what a run says from AI assistants,
 /// which only its handoff heeds. So without one, only named fields that hold no text of an error
 /// are written, and nothing of the item's detail.
@@ -31,7 +33,19 @@ pub fn render_yumdrake(
     let url = single_line(&item.url);
     let gap = match handoff {
         Ok(prompt) => {
-            out.push_str(&fenced(&format!("URL: {url}\n\n{prompt}")));
+            let cut = prompt.char_indices().nth(LONGEST_HANDOFF);
+            let kept = cut.map_or(prompt, |(end, _)| &prompt[..end]);
+            out.push_str(&fenced(&format!("URL: {url}\n\n{kept}")));
+            if cut.is_some() {
+                let command = match parse_external_id(&item.external_id) {
+                    Some((_, _, number)) => format!("`yumdrake runs show {number}`, or "),
+                    None => String::new(),
+                };
+                out.push_str(&format!(
+                    "\nThe handoff above is cut after {LONGEST_HANDOFF} characters. \
+                     The rest: {command}{url}\n"
+                ));
+            }
             return out;
         }
         Err(gap) => gap,

@@ -153,7 +153,10 @@ private:
     /// Whether the saved token of this login is for another server than the one in the form: it has to be typed again.
     bool moved(const QString &login) const;
     QString yumdrakeHint(const QString &login) const;
+    /// Whether a token is typed for this login that Core has not taken yet.
+    bool typed(const QString &login) const;
     void submitYumdrake(bool unchecked);
+    void finishYumdrake();
     void sendLogins(QStringList logins, const QString &server, bool unchecked);
 
     RpcFunction m_rpc;
