@@ -6710,11 +6710,117 @@ void theNewTunnelFormStaysUntilCoreAnswered()
     click(s, "tunnelOpenNew");
     QTRY_VERIFY(!shown(s, "tunnelOpenNew"));
 }
+
+// ---- the tool pages: what the list of KDE bugs says about them ------------------------------------------------------
+
+static void addSkills(FakeDaemon &d, int count)
+{
+    for (int i = 0; i < count; ++i)
+        d.extensions.append(QJsonObject{{"id", QString("claude:skill:extra%1").arg(i)}, {"agent", "claude"}, {"kind", "skill"}, {"name", QString("extra-%1").arg(i)},
+                                        {"description", "One more."}, {"scope", "user"}, {"enabled", true}, {"can_toggle", true}, {"can_remove", true},
+                                        {"path", "/home/sam/.claude/skills/extra"}});
+}
+
+/// The visible scroll bar inside `parent` that has something to scroll.
 static QQuickItem *scrollBarIn(QQuickItem *parent)
 {
     for (auto *item : visualItems(parent))
         if (item->property("orientation").toInt() == Qt::Vertical && item->property("size").isValid() && item->isVisible() && item->width() > 0 && item->property("size").toDouble() < 1) return item;
     return nullptr;
+}
+
+void theSkillsListKeepsItsPlaceAndTheDetailIsNotReadForNothing()
+{
+    Harness s;
+    addSkills(s.daemon, 30);
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 38);
+    s.openSkills();
+    auto *page = s.itemNamed("skillsPage");
+    page->setProperty("selectedId", "claude:plugin:superpowers");
+    s.settle(700);
+    auto *list = s.itemNamed("extensionList");
+    list->setProperty("contentY", 300.0);
+    s.settle(200);
+    const double at = list->property("contentY").toDouble();
+    QVERIFY(at > 100);
+    const int read = s.server.countOf("extensions.get");
+    QVERIFY(read >= 1);
+    s.controller.refreshExtensions(); // what every change and every notification of Core does
+    s.settle(700);
+    QCOMPARE(list->property("contentY").toDouble(), at);
+    QCOMPARE(s.server.countOf("extensions.get"), read);
+    // What did change is read again, and what was shown stays meanwhile.
+    for (auto &e : s.daemon.extensions) if (e.value("id").toString() == "claude:plugin:superpowers") e.insert("enabled", false);
+    s.controller.refreshExtensions();
+    QTRY_COMPARE(s.server.countOf("extensions.get"), read + 1);
+    QCOMPARE(list->property("contentY").toDouble(), at);
+}
+
+void theSkillsListHasAScrollBar()
+{
+    Harness s;
+    addSkills(s.daemon, 30);
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 38);
+    s.openSkills();
+    QVERIFY(scrollBarIn(s.itemNamed("extensionList")));
+}
+
+void theSkillDetailFitsTheSmallestWindow()
+{
+    Harness s;
+    // Long values of the kind a real plugin has: a name without a space, a deep path, a sentence.
+    for (int i = 0; i < s.daemon.extensions.size(); ++i) {
+        auto e = s.daemon.extensions[i];
+        if (e.value("id").toString() != "claude:plugin:superpowers") continue;
+        e["source"] = "git+https://example.com/organisation/" + QString("a-very-long-marketplace-name-").repeated(3) + ".git";
+        e["description"] = QString("Planning, test driven development and review workflows. ").repeated(4);
+        e["path"] = "/home/sam/.claude/plugins/cache/" + QString("superpowers-marketplace/").repeated(4);
+        s.daemon.extensions[i] = e;
+    }
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 8);
+    s.openSkills();
+    s.smallestWindow();
+    s.itemNamed("skillsPage")->setProperty("selectedId", "claude:plugin:superpowers");
+    s.settle(800);
+    s.shot("skills-detail-small");
+    auto *detail = s.itemNamed("extensionDetail");
+    const int edge = sceneRect(detail).right();
+    for (const char *name : {"toggleButton", "updateButton", "removeButton", "runsCodeWarning"}) {
+        auto *item = s.itemNamed(name);
+        QVERIFY2(item && item->isVisible(), name);
+        QVERIFY2(sceneRect(item).right() <= edge, qPrintable(QString("%1 ends at %2, the pane at %3").arg(name).arg(sceneRect(item).right()).arg(edge)));
+    }
+    for (auto *item : visualItems(detail)) {
+        if (!item->isVisible() || item->width() <= 0 || item->property("text").toString().isEmpty()) continue;
+        QVERIFY2(sceneRect(item).right() <= edge + 1, qPrintable(QString("\"%1\" ends at %2, the pane at %3").arg(item->property("text").toString().left(40)).arg(sceneRect(item).right()).arg(edge)));
+    }
+}
+
+void theSkillDetailNeverDrawsNamesFromOutsideAsMarkup()
+{
+    Harness s;
+    const QString evil = "<img src=\"file:///x.png\">";
+    s.daemon.extensions.append(QJsonObject{{"id", "claude:plugin:" + evil}, {"agent", "claude"}, {"kind", "plugin"}, {"name", "host"}, {"description", evil},
+                                           {"scope", "user"}, {"enabled", true}, {"path", "/p"}});
+    s.daemon.extensions.append(QJsonObject{{"id", "claude:skill:child"}, {"agent", "claude"}, {"kind", "skill"}, {"name", evil}, {"description", evil},
+                                           {"scope", "plugin"}, {"plugin_id", "claude:plugin:" + evil}, {"enabled", true}, {"path", "/p/s"}});
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(s.controller.extensions().size() == 10);
+    s.openSkills();
+    for (const QString &id : {"claude:plugin:" + evil, QString("claude:skill:child")}) {
+        s.itemNamed("skillsPage")->setProperty("selectedId", id);
+        s.settle(700);
+        int seen = 0;
+        for (auto *item : visualItems(s.itemNamed("extensionDetail"))) {
+            if (!item->isVisible() || !item->property("textFormat").isValid() || !item->property("text").toString().contains("<img")) continue;
+            ++seen;
+            QVERIFY2(item->property("textFormat").toInt() == int(Qt::PlainText), qPrintable(item->property("text").toString()));
+        }
+        QVERIFY(seen > 0);
+    }
 }
 
 void teachDoesNotStayOnLookingAfterAFailedLoad()
@@ -6804,6 +6910,24 @@ void theBranchCopyButtonIsClearOfTheScrollBar()
     QVERIFY(line);
     const qreal before = sceneRect(line).left() - sceneRect(list).left(), after = sceneRect(list).right() - sceneRect(line).right();
     QVERIFY2(before >= 24 && qAbs(before - after) <= 8, qPrintable(QString("%1 before, %2 after").arg(before).arg(after)));
+}
+
+void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
+{
+    Harness s;
+    QVERIFY(s.waitConnected());
+    s.openSkills();
+    click(s, "filesTab");
+    QTRY_VERIFY(s.controller.toolFiles()->property("state").toString() == "ready");
+    s.settle(300);
+    auto *editor = s.itemNamed("fileEditor");
+    QTRY_VERIFY(editor && editor->isVisible());
+    editor->setProperty("text", "changed and not saved");
+    s.settle(200);
+    click(s, "skillsTab"); // asks first: the files are still what is open
+    QVERIFY(s.itemNamed("toolFilesPane")->isVisible());
+    QVERIFY(s.itemNamed("filesTab")->property("checked").toBool());
+    QVERIFY(!s.itemNamed("skillsTab")->property("checked").toBool());
 }
 
 };
