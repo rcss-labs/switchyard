@@ -209,7 +209,16 @@ fn a_replaced_log_is_neither_given_nor_copied() {
             .iter()
             .any(|s| s == "The file was replaced. Nothing was copied.")
     });
-    assert_eq!(sent("logs.lines"), 2);
+    // The refusal is followed by a read of the new file, which may have gone out already: the
+    // copy's own question, for all that was chosen, is the one to look at.
+    let copy = page
+        ._core
+        .data()
+        .requests
+        .iter()
+        .rfind(|(method, params)| method == "logs.lines" && params["count"] == 400)
+        .map(|(_, params)| params["generation"].clone());
+    assert_eq!(copy, Some(2.into()));
     pump_until("read anew again", || {
         sent("logs.lines") == 3 && view.held() > 0
     });
