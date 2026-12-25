@@ -3,11 +3,14 @@
 mod common;
 
 use common::direct::{
-    created_for, id_of, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
+    created_for, id_of, rig_on, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
 };
+use common::yumdrake::{self, AGENTS, OWNERS, SERVER};
 use common::Client;
 use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
+use switchyard_core::engine::YumdrakeGap;
 use switchyard_proto::error_code;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -106,12 +109,175 @@ async fn a_remote_agent_gets_the_environment_of_its_own_computer() {
     let (mut rig, host) = remote().await;
     let run = running(&mut rig, &host).await;
     let env = &run.launch["env"];
-    assert_eq!(env["HOME"], host.home.display().to_string(), "{env}");
+    assert_eq!(env["HOME"], host.home.display().to_string());
     assert_eq!(env["MARKER_TOKEN"], MARKER_SECRET);
     assert_eq!(env["SWITCHYARD_SESSION_ID"], run.id);
     assert!(env["PATH"].as_str().unwrap().contains("/usr/bin"));
     let socket = host.run_dir.join("agent.sock").display().to_string();
-    assert_eq!(env["SWITCHYARD_SOCKET"], socket, "{env}");
+    assert_eq!(env["SWITCHYARD_SOCKET"], socket);
+}
+
+/// A Core with both Yumdrake logins for `server`, and a host.
+async fn remote_with_yumdrake(server: &str) -> (Rig, RemoteHost) {
+    let (_, services) = yumdrake::Stand::new();
+    let mut host = None;
+    let mut rig = rig_on(
+        |c| {
+            let root = c.home.parent().unwrap().to_path_buf();
+            c.ssh_binary = RemoteHost::ssh(&root);
+            host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+            with_secret(c);
+        },
+        Some(services),
+    )
+    .await;
+    rig.add_host("box").await;
+    rig.connect_yumdrake("yumdrake", server, OWNERS).await;
+    rig.connect_yumdrake("yumdrake_agents", server, AGENTS)
+        .await;
+    (rig, host.unwrap())
+}
+
+#[tokio::test]
+async fn an_agent_on_a_host_gets_its_own_yumdrake_login() {
+    let (mut rig, host) = remote_with_yumdrake(SERVER).await;
+    let run = running(&mut rig, &host).await;
+    let env = &run.launch["env"];
+    assert_eq!(env["YUMDRAKE_SERVER"], SERVER);
+    assert_eq!(env["YUMDRAKE_TOKEN"], AGENTS);
+    assert!(!run.launch.to_string().contains(OWNERS));
+    // What Core tells the Runner about the two is not the agent's to see.
+    assert!(env.get("SWITCHYARD_YUMDRAKE_PAIR").is_none());
+}
+
+#[tokio::test]
+async fn a_localhost_server_is_not_given_to_agents_on_a_host() {
+    let (mut rig, host) = remote_with_yumdrake("http://localhost:8080").await;
+    let run = running(&mut rig, &host).await;
+    let env = &run.launch["env"];
+    assert!(env.get("YUMDRAKE_SERVER").is_none());
+    assert!(env.get("YUMDRAKE_TOKEN").is_none());
+
+    let here = rig.scratch(json!({"first_prompt": "x"})).await;
+    let launch = rig.yard(&id_of(&here)).await.launch();
+    assert_eq!(launch.env["YUMDRAKE_TOKEN"], AGENTS);
+}
+
+/// Neither variable, nor the marker. Values are never printed.
+fn assert_no_yumdrake(launch: &Value) {
+    for name in [
+        "YUMDRAKE_SERVER",
+        "YUMDRAKE_TOKEN",
+        "SWITCHYARD_YUMDRAKE_PAIR",
+    ] {
+        assert!(launch["env"].get(name).is_none(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_agent_on_a_host_gets_its_own_yumdrake_login_again() {
+    let (mut rig, host) = remote_with_yumdrake(SERVER).await;
+    let conversations = host.home.join(".claude/projects/fake");
+    std::fs::create_dir_all(&conversations).unwrap();
+    let mut run = running(&mut rig, &host).await;
+    let id = run.id.clone();
+    rig.make_it(&id, "idle").await;
+    std::fs::write(conversations.join(format!("{id}.jsonl")), "{}\n").unwrap();
+    let exit = json!({"session_id": id, "run_id": run.run_id, "cause": "terminal_closed",
+                      "exit_code": 0});
+    ok(&mut run.here, "runs.exited", exit.clone()).await;
+    ok(&mut run.there, "runs.exited", exit).await;
+    drop(run);
+    rig.wait_terminal(&id, "none").await;
+
+    let again = started(&rig, &host, &id).await;
+    let argv = again.launch["argv"].as_array().unwrap();
+    assert!(argv.contains(&json!("--resume")));
+    let env = &again.launch["env"];
+    assert_eq!(env["YUMDRAKE_SERVER"], SERVER);
+    assert_eq!(env["YUMDRAKE_TOKEN"], AGENTS);
+    assert!(env.get("SWITCHYARD_YUMDRAKE_PAIR").is_none());
+    assert!(!again.launch.to_string().contains(OWNERS));
+}
+
+#[tokio::test]
+async fn agents_of_a_runner_that_does_not_know_the_marker_get_neither_variable() {
+    let (mut rig, mut host) = remote_with_yumdrake(SERVER).await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    host.version = Some("0.1.1".into());
+    host.start_runner();
+    rig.wait_host("box", "connected").await;
+    let run = running(&mut rig, &host).await;
+    assert_no_yumdrake(&run.launch);
+}
+
+async fn tools_of(rig: &mut Rig, id: &str) -> Value {
+    for _ in 0..600 {
+        let t = rig.ok("sessions.toolbox", json!({"id": id})).await;
+        if t["state"] != "reading" {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the tools are not read");
+}
+
+#[tokio::test]
+async fn a_host_whose_shell_sets_one_variable_keeps_it_and_gets_neither_of_ours() {
+    let (mut rig, mut host) = remote_with_yumdrake(SERVER).await;
+    let shell = host.home.join("shell");
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\nexport YUMDRAKE_SERVER=https://theirs.example.com\n\
+         for last; do :; done\neval \"$last\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    host.shell = Some(shell);
+    host.start_runner();
+    rig.wait_host("box", "connected").await;
+
+    let run = running(&mut rig, &host).await;
+    let env = &run.launch["env"];
+    assert_eq!(env["YUMDRAKE_SERVER"], "https://theirs.example.com");
+    assert!(env.get("YUMDRAKE_TOKEN").is_none());
+    assert!(env.get("SWITCHYARD_YUMDRAKE_PAIR").is_none());
+
+    // The environment view says whose the variable is, also after a restart of Core.
+    for restarted in [false, true] {
+        if restarted {
+            rig.stop_core().await;
+            rig.start_core().await;
+            rig.wait_host("box", "connected").await;
+        }
+        let view = tools_of(&mut rig, &run.id).await;
+        let rows: Vec<(&str, &str)> = view["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| Some((v["name"].as_str()?, v["source"].as_str()?)))
+            .filter(|(name, _)| name.starts_with("YUMDRAKE_"))
+            .collect();
+        assert_eq!(
+            rows,
+            [("YUMDRAKE_SERVER", "from your shell")],
+            "restarted: {restarted}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_is_not_connected_is_not_called_old() {
+    let (mut rig, mut host) = remote_with_yumdrake(SERVER).await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    let engine = &rig.core.as_ref().unwrap().engine;
+    // The gap only: the answer beside it holds the token where there is one.
+    let gap = engine.yumdrake_env("box").await.gap;
+    assert_eq!(gap, Some(YumdrakeGap::NotConnected));
 }
 
 #[tokio::test]

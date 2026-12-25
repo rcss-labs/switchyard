@@ -138,6 +138,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         monitor_interval: Duration::from_secs(3600),
         copy_measure_limit: Duration::from_secs(60),
         copy_remove_limit: Duration::from_secs(1800),
+        yumdrake_check_every: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
         running_interval: None,
