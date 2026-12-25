@@ -1,6 +1,7 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
 #include "models/plan.h"
+#include "planfixture.h"
 #include <functional>
 #include <QQuickView>
 #include <QJsonDocument>
@@ -8222,12 +8223,214 @@ static void openPlanScreen(Harness &s)
     QTRY_VERIFY(shown(s, "planRow"));
     click(s, "planRow");
     QTRY_VERIFY(s.controller.plan()->looked());
+    s.controller.plan()->choose("all");
     QTRY_VERIFY(shown(s, "planList"));
     s.settle();
 }
 
+/// The busy day of planfixture.h, at its own screen.
+static void openBusyPlan(Harness &s)
+{
+    seedBusyPlan(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    s.settle(400);
+}
+
 private slots:
-    void thePlanScreenShowsWhatIsDoneRunsAndWaits()
+    void thePlanShowsOneAgentAtATime()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+    const QString dark = scheme == "dark" ? "-dark" : "";
+    QTRY_VERIFY(shown(s, "planAgents"));
+    QVERIFY(shown(s, "planAgent_yum") && shown(s, "planAgent_all") && !shown(s, "planList"));
+    QCOMPARE(::textOf(s, "planAgentName"), QString("Codex helper that writes the release notes of the next version"));
+    s.shot("needs-you" + dark);
+    click(s, "planAgent_yum");
+    QTRY_COMPARE(::textOf(s, "planAgentName"), QString("Yumdrake in Switchyard"));
+    s.settle();
+    s.shot("one-agent" + dark);
+    // Running is the green of a running agent (orange means "waits for you"), and a menu shows only where the owner is.
+    auto *step = s.itemNamed("plan_p/yum/s:apps/review");
+    auto *dot = within(step, "planStepDot");
+    auto *menu = within(step, "planMore");
+    QVERIFY(dot && menu);
+    QCOMPARE(dot->property("color").value<QColor>(), QColor("#2FA45A"));
+    QCOMPARE(menu->opacity(), 0.0);
+    QTest::mouseMove(s.window->quickWidget(), sceneRect(step).center());
+    QTRY_COMPARE(menu->opacity(), 1.0);
+    click(s, "planAgent_all");
+    QTRY_VERIFY(shown(s, "planList"));
+    s.settle();
+    s.shot("all-agents" + dark);
+    click(s, "planAgent_jenkins");
+    s.settle();
+    s.shot("failed" + dark);
+    click(s, "planAgentOpen");
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("jenkins"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+/// Forty more agents, so that the left list is longer than any window.
+static void manyAgentsOnThePlan(FakeDaemon &d)
+{
+    QJsonArray goals;
+    for (int i = 0; i < 40; ++i) {
+        const QString id = QString("more%1").arg(i);
+        Session s = d.sessions.value("eks");
+        s.id = id;
+        s.name = QString("Agent number %1").arg(i);
+        d.sessions.insert(id, s);
+        goals << QJsonObject{{"id", "o" + id}, {"title", "Goal"}, {"session_ids", QJsonArray{id}},
+                             {"steps", QJsonArray{QJsonObject{{"id", "s"}, {"title", "Work"}, {"state", "running"}, {"session_id", id}}}}};
+    }
+    QJsonArray groups = d.plan.value("groups").toArray();
+    groups << QJsonObject{{"id", "many"}, {"title", "Many"}, {"goals", goals}};
+    d.plan["groups"] = groups;
+}
+
+void thePlansLongListShowsTheSavedPickAndStaysWhereItWasScrolled()
+{
+    Harness s(false, false);
+    seedBusyPlan(s.daemon);
+    manyAgentsOnThePlan(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.plan()->setChoice("more39");
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    QTRY_VERIFY(shown(s, "planAgent_more39"));
+    auto *list = s.itemNamed("planAgents");
+    QTRY_VERIFY(sceneRect(list).contains(sceneRect(s.itemNamed("planAgent_more39")).center()));
+    // The owner looks at the top; a new reading leaves it there.
+    QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+    s.settle();
+    const double at = list->property("contentY").toDouble();
+    Session changed = s.daemon.sessions.value("more39");
+    changed.name = "Renamed";
+    s.daemon.pushSession(changed);
+    QTRY_COMPARE(s.controller.plan()->agentHead().value("name").toString(), QString("Renamed"));
+    s.daemon.plan["seen_at"] = "2026-01-01T00:00:00Z";
+    s.daemon.planChanged();
+    s.settle(600);
+    QCOMPARE(list->property("contentY").toDouble(), at);
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void thePlanOfOneAgentTellsAScreenReaderWhereItIs()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    click(s, "planAgent_yum");
+    auto *row = QAccessible::queryAccessibleInterface(s.itemNamed("planAgent_yum"));
+    QVERIFY(row);
+    QCOMPARE(row->text(QAccessible::Name), QString("Yumdrake in Switchyard, working, 7 of 11 done"));
+    QVERIFY(row->state().selected);
+    auto *helper = QAccessible::queryAccessibleInterface(s.itemNamed("planAgent_helper"));
+    QCOMPARE(helper->text(QAccessible::Name), QString("Codex helper that writes the release notes of the next version, needs you, 1 of 3 done, 2 waiting for you"));
+    QVERIFY(!helper->state().selected);
+    auto *done = s.itemNamed("planSection_done");
+    QCOMPARE(QAccessible::queryAccessibleInterface(done)->text(QAccessible::Name), QString("Done 7, closed"));
+    click(s, "planSection_done");
+    done = s.itemNamed("planSection_done");
+    QCOMPARE(QAccessible::queryAccessibleInterface(done)->text(QAccessible::Name), QString("Done 7, open"));
+}
+
+void thePlanShowsItsChangesAndKeepsItsTop()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    click(s, "planAgent_yum");
+    auto *list = s.itemNamed("planAgentList");
+    // The header grows: its top stays in view.
+    Session failed = s.daemon.sessions.value("yum");
+    failed.state = SessionState::Failed;
+    failed.failureReason = QString("The agent's terminal ended with status 1. ").repeated(5);
+    s.daemon.pushSession(failed);
+    QTRY_VERIFY(s.controller.plan()->agentHead().value("failure").toString().size() > 10);
+    s.settle(400);
+    QVERIFY(sceneRect(list).contains(sceneRect(s.itemNamed("planAgentName")).center()));
+    QCOMPARE(::textOf(s, "planAgentSeen"), QString("Mark all as seen"));
+    click(s, "planAgentChanges");
+    QTRY_VERIFY(shown(s, "planChange"));
+    QCOMPARE(s.controller.plan()->chosen(), QString("all"));
+    s.controller.setSection("inbox");
+    s.controller.setSection("plan");
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("yum"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void aClickOnAllAgentsByFallbackKeepsIt()
+{
+    Harness s(false, false);
+    seedBusyPlan(s.daemon);
+    s.daemon.plan["waits"] = QJsonArray{};
+    for (Session &session : s.daemon.sessions) {
+        session.state = SessionState::Done;
+        session.question.reset();
+    }
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    QTRY_VERIFY(shown(s, "planSince"));
+    s.settle(300);
+    click(s, "planSince");
+    s.daemon.plan["waits"] = QJsonArray{QJsonObject{{"kind", "pull"}, {"session_id", "yum"}, {"title", "Ready"}, {"url", "https://example.org/1"}}};
+    s.daemon.planChanged();
+    QTRY_VERIFY(shown(s, "planWait_pull"));
+    QCOMPARE(s.controller.plan()->chosen(), QString("all"));
+}
+
+void thePlanOfOneAgentWorksWithTheKeyboard()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    auto *view = s.window->quickWidget();
+    QTRY_VERIFY(s.itemNamed("planAgents")->hasActiveFocus());
+    QTest::keyClick(view, Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("jenkins"));
+    QTest::keyClick(view, Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("yum"));
+    QTest::keyClick(view, Qt::Key_Tab);
+    auto *page = s.itemNamed("planAgentList");
+    // Tab reaches the header's buttons first; from there on the steps.
+    for (int i = 0; i < 4 && !page->hasActiveFocus(); ++i) QTest::keyClick(view, Qt::Key_Tab);
+    QVERIFY(page->hasActiveFocus());
+    QTest::keyClick(view, Qt::Key_Down);
+    auto *menu = within(s.itemNamed("plan_p/yum/s:apps/review"), "planMore");
+    QVERIFY(menu);
+    QTRY_COMPARE(menu->opacity(), 1.0); // on the line the keyboard is on
+    // Down to "Done" and open it.
+    for (int i = 0; i < 12; ++i) QTest::keyClick(view, Qt::Key_Down);
+    QTest::keyClick(view, Qt::Key_Return);
+    QTRY_VERIFY(s.controller.plan()->agentPage()->rowOf("p/yum/s:api/types") >= 0);
+}
+
+void thePlanInANarrowWindowPicksFromADropDown()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    s.controller.plan()->choose("yum");
+    s.smallestWindow();
+    QTRY_VERIFY(shown(s, "planAgentChoice"));
+    QVERIFY(!shown(s, "planAgents"));
+    s.shot("narrow" + QString(qEnvironmentVariable("SY_COLOR_SCHEME", "light") == "dark" ? "-dark" : ""));
+    auto *choice = s.itemNamed("planAgentChoice");
+    choice->forceActiveFocus();
+    QTest::keyClick(s.window->quickWidget(), Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("timeline"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void thePlanScreenShowsWhatIsDoneRunsAndWaits()
 {
     Harness s(true, false);
     seedPlanAgents(s.daemon);
