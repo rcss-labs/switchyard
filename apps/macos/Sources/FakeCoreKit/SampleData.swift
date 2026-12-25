@@ -77,6 +77,7 @@ extension FakeCoreState {
         if moreCases {
             let bug = InboxSamples.issue(now: now), working = InboxSamples.slack(.working, now: now), failed = InboxSamples.slack(.failed, now: now)
             inbox += [
+                InboxSamples.yumdrake(now: now),
                 SourceItem(id: "i10", source: .github, externalId: "acme/infra#228", url: "https://github.com/acme/infra/issues/228",
                            title: "Poller gives up after the first rate limit", body: bug.body, status: "Open", updatedAt: ago(180), detail: bug.detail),
                 SourceItem(id: "i11", source: .slack, externalId: "C07/1734.902", url: "https://acme.slack.com/archives/C07/p1734902",
@@ -101,9 +102,18 @@ extension FakeCoreState {
         settings.jiraBaseUrl = "https://acme.atlassian.net"
         settings.jiraEmail = "me@acme.example"
         settings.remoteControl = true
+        settings.teachOpenAgents = true
+        if moreCases {
+            settings.enabledSources.append(.yumdrake)
+            settings.yumdrakeUrl = "https://yum.acme.example"
+        }
         let state = FakeCoreState(sessions: sessions, inbox: inbox,
                                   credentials: creds, hosts: hosts, repos: repos, settings: settings)
-        if moreCases { state.openProblems["i4"] = "Jira did not answer in 15 seconds." }
+        if moreCases {
+            state.openProblems["i4"] = "Jira did not answer in 15 seconds."
+            state.setConnector("yumdrake", .connected)
+            state.setConnector("yumdrake_agents", .connected)
+        }
         state.connectorsEnabled = connectors
         state.extensionsEnabled = extensions
         func skill(_ id: String, _ agent: AgentKind, _ scope: ExtensionScope, _ name: String, _ desc: String, plugin: String? = nil, toggle: Bool = true, remove: Bool = true, path: String? = nil) -> Extension {

@@ -94,7 +94,8 @@ listed, because nothing could settle them; they are back when it is on again. An
 The title is `JOB NAME, ENVIRONMENT`.
 
 **When it goes.** An item is settled, and no longer listed unless a session works on it, when:
-- a later deploy run *covers* it and succeeded, whoever started it, or covers it and failed as well (then that one, if the owner's, is listed instead; another person's failure settles nothing). A run
+- a later deploy run *covers* it and succeeded, whoever started it, or covers it and failed as well (then that one, if the owner's, is listed instead; another person's failure settles nothing). Failed means here `failed` or
+  `partially_succeeded`: one that still `needs_reconciliation` may end as cancelled, so it hides nothing yet. A run
   covers an earlier one of the same job and environment when its services include all services that did not succeed in
   the earlier one. A run without services, such as one that failed while it was planned, covers nothing, and only a later success of
   the owner's own in the same job and environment settles it. The same goes for a failed run whose services all

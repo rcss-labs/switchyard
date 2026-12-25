@@ -103,7 +103,7 @@ private struct ChoiceButton: View {
                     ChoiceRow(text: option.label, chosen: chosen, opens: option.url.map { _ in ExternalLinks.openLabel(for: item.source) }) {
                         shown.wrappedValue = false
                         if let url = option.url {
-                            if let url = ExternalLinks.safeURL(url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) { NSWorkspace.shared.open(url) }
+                            if let url = ExternalLinks.safeURL(url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl) { NSWorkspace.shared.open(url) }
                         } else if !chosen {
                             Task { await store.itemActions.send(action, value: option.value, on: item.id) }
                         }

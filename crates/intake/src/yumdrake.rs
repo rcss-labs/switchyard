@@ -2,7 +2,9 @@
 //! Every text of a run comes from outside and is plain text, never Markdown.
 
 use crate::error::IntakeError;
-use crate::http::{send_checked, HttpClient, HttpRequest, HttpResponse, RetryPolicy};
+use crate::http::{
+    percent_encode, send_checked, HttpClient, HttpRequest, HttpResponse, RetryPolicy,
+};
 use crate::source::{ensure_kind, truncate_title, Source, Token};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -17,10 +19,12 @@ pub(crate) const SERVICE: &str = "yumdrake";
 /// The states of a run that make it the owner's business.
 pub const FAILED_STATES: [&str; 3] = ["failed", "partially_succeeded", "needs_reconciliation"];
 const HANDOFF_WAIT: Duration = Duration::from_secs(10);
+/// The `HandoffGap::Failed` of a server that stayed silent.
+pub(crate) const NO_ANSWER: &str = "no answer in time";
 const LONGEST_PROMPT: usize = 60_000;
 const LONGEST_NAME: usize = 200;
 const LONGEST_DETAIL: usize = 1000;
-const FAILURES_SHOWN: usize = 50;
+pub(crate) const FAILURES_SHOWN: usize = 50;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Run {
@@ -28,6 +32,8 @@ pub struct Run {
     /// "deploy" or "restore".
     pub kind: String,
     pub job_id: String,
+    /// The number the server files the job under; 0 when it names none.
+    pub job_source_id: i64,
     pub job_name: String,
     pub environment: String,
     pub state: String,
@@ -88,8 +94,10 @@ pub fn settles(later: &Run, earlier: &Run, owner: i64) -> bool {
     let covers = unfinished
         .iter()
         .all(|service| later.services.iter().any(|l| l.service == service.service));
-    // A newer failure of the owner's takes the older one's place in the Inbox.
-    covers && (succeeded || (own && FAILED_STATES.contains(&later.state.as_str())))
+    // A newer failure of the owner's takes the older one's place in the Inbox. One that needs
+    // reconciliation may still end as cancelled, with nothing deployed, so it hides nothing yet.
+    let failed = matches!(later.state.as_str(), "failed" | "partially_succeeded");
+    covers && (succeeded || (own && failed))
 }
 
 /// `HOST[:PORT]/USER ID/RUN NUMBER`.
@@ -170,7 +178,27 @@ impl YumdrakeSource {
     /// The runs of everybody that were made in the last 7 days and are in one of `states`.
     pub async fn runs(&self, states: &[&str]) -> Result<Vec<Run>, IntakeError> {
         let states: String = states.iter().map(|s| format!("&state={s}")).collect();
-        let first = format!("/api/v1/runs?since=7d&limit=100{states}");
+        self.pages(&states, 0).await
+    }
+
+    /// The succeeded runs of one job and environment that may be later than the run `after`.
+    pub async fn successes(
+        &self,
+        job_source_id: i64,
+        environment: &str,
+        after: i64,
+    ) -> Result<Vec<Run>, IntakeError> {
+        let mut filter = "&state=succeeded".to_string();
+        if job_source_id > 0 {
+            filter.push_str(&format!("&job={job_source_id}"));
+        }
+        filter.push_str(&format!("&environment={}", percent_encode(environment)));
+        self.pages(&filter, after).await
+    }
+
+    /// The pages of a list, newest first, until one reaches the run `after`.
+    async fn pages(&self, filter: &str, after: i64) -> Result<Vec<Run>, IntakeError> {
+        let first = format!("/api/v1/runs?since=7d&limit=100{filter}");
         let mut runs = Vec::new();
         let mut before: Option<i64> = None;
         loop {
@@ -185,7 +213,9 @@ impl YumdrakeSource {
             runs.extend(rows.iter().filter_map(read_run));
             // Each page is older than the one before it, or the reading would never end.
             match page["next_before"].as_i64() {
-                Some(next) if before.is_none_or(|before| next < before) => before = Some(next),
+                Some(next) if next > after && before.is_none_or(|before| next < before) => {
+                    before = Some(next)
+                }
                 _ => return Ok(runs),
             }
         }
@@ -201,7 +231,7 @@ impl YumdrakeSource {
         let path = format!("/api/v1/runs/{number}/handoff");
         let answer = tokio::time::timeout(HANDOFF_WAIT, self.get(&path))
             .await
-            .map_err(|_| HandoffGap::Failed("no answer in time".into()))?;
+            .map_err(|_| HandoffGap::Failed(NO_ANSWER.into()))?;
         let found =
             answer.map_err(|error| match error {
                 IntakeError::Status { status: 404, .. }
@@ -220,8 +250,20 @@ impl YumdrakeSource {
         format!("{}/runs/{number}", self.server)
     }
 
+    /// Whose runs are listed.
+    pub fn user_id(&self) -> i64 {
+        self.user_id
+    }
+
+    /// The number of the run `item` is about, when the item is of this server and user.
+    pub fn number_of(&self, item: &SourceItem) -> Option<i64> {
+        parse_external_id(&item.external_id)
+            .filter(|(host, user, _)| host == host_of(&self.server) && *user == self.user_id)
+            .map(|(_, _, number)| number)
+    }
+
     /// The item of a run, with what a row of the list shows of it.
-    fn item(&self, run: &Run) -> SourceItem {
+    pub fn item(&self, run: &Run) -> SourceItem {
         let external_id = external_id(&self.server, self.user_id, run.number);
         let job = match run.job_name.as_str() {
             "" => &run.job_id,
@@ -261,12 +303,9 @@ impl Source for YumdrakeSource {
 
     async fn detail(&self, item: &SourceItem) -> Result<SourceItem, IntakeError> {
         ensure_kind(item, SourceKind::Yumdrake)?;
-        let number = parse_external_id(&item.external_id)
-            .filter(|(host, user, _)| host == host_of(&self.server) && *user == self.user_id)
-            .map(|(_, _, number)| number)
-            .ok_or_else(|| {
-                IntakeError::Invalid(format!("item {} is of another Yumdrake login", item.id))
-            })?;
+        let number = self.number_of(item).ok_or_else(|| {
+            IntakeError::Invalid(format!("item {} is of another Yumdrake login", item.id))
+        })?;
         let run = self.run(number).await?;
         if run.number != number || run.requested_by != self.user_id {
             return Err(not_understood("it is not the run that was asked for"));
@@ -341,6 +380,7 @@ fn read_run(found: &Value) -> Option<Run> {
         number: found["id"].as_i64()?,
         kind: line(&found["kind"]),
         job_id: line(&found["job_id"]),
+        job_source_id: found["job_source_id"].as_i64().unwrap_or(0),
         job_name: line(&found["job_name"]),
         environment: line(&found["environment"]),
         state: line(&found["state"]),
@@ -403,7 +443,7 @@ fn rank(state: &str) -> u8 {
 }
 
 /// The versions of a run, each once.
-fn versions(run: &Run) -> Vec<&str> {
+pub(crate) fn versions(run: &Run) -> Vec<&str> {
     let mut versions: Vec<&str> = Vec::new();
     for service in &run.services {
         let version = service.version.as_str();
@@ -650,6 +690,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn successes_are_read_of_one_job_and_environment_down_to_the_open_run() {
+        let fake = Arc::new(FakeHttp::new(|request| {
+            match request.url.contains("before=") {
+                false => page(vec![row(30, 1, "succeeded")], Some(30)),
+                true => page(
+                    vec![row(20, 1, "succeeded"), row(8, 1, "succeeded")],
+                    Some(8),
+                ),
+            }
+        }));
+        let runs = source(&fake).successes(3, "qa & eu", 10).await.unwrap();
+        assert_eq!(runs.len(), 3);
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 2, "no page below the open run");
+        assert_eq!(
+            requests[0].url,
+            "https://yum.example.com/api/v1/runs?since=7d&limit=100&state=succeeded\
+             &job=3&environment=qa%20%26%20eu"
+        );
+    }
+
+    #[tokio::test]
     async fn an_answer_that_is_not_yumdrakes_is_an_error() {
         let fake = Arc::new(FakeHttp::new(|_| {
             HttpResponse::json(200, &json!({"hello": "world"}))
@@ -885,6 +947,12 @@ mod tests {
             (
                 "covers and failed, another's",
                 later(BAD, 1, &both),
+                &earlier,
+                false,
+            ),
+            (
+                "needs reconciliation, the owner's, hides nothing yet",
+                later("needs_reconciliation", 2, &both),
                 &earlier,
                 false,
             ),

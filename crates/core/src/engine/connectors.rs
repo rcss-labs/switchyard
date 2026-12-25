@@ -110,7 +110,7 @@ fn unbind(stored: &Secret) -> (String, Secret) {
 }
 
 /// The server of both Yumdrake logins; `None` when none that may be asked is set.
-fn yumdrake_url(settings: &Settings) -> Option<String> {
+pub(super) fn yumdrake_url(settings: &Settings) -> Option<String> {
     check::yumdrake_server(&settings.yumdrake_url)
 }
 
@@ -295,21 +295,21 @@ impl Record {
     }
 
     /// What a poll of the inbox found.
-    fn polled(&mut self, name: &str, failure: Option<&PollFailure>, now: DateTime<Utc>) {
+    fn polled(&mut self, failure: Option<&(PollFailure, String)>, now: DateTime<Utc>) {
         self.checked_at = Some(now);
-        match failure {
+        match failure.map(|(failure, words)| (failure, words.as_str())) {
             None => {
                 self.state = ConnectorState::Connected;
                 self.problem = None;
                 self.worked_at = Some(now);
                 self.failures = 0;
             }
-            Some(PollFailure::Refused) => {
+            Some((PollFailure::Refused, words)) => {
                 self.state = ConnectorState::Refused;
-                self.problem = Some(no_longer_accepted(name));
+                self.problem = Some(words.to_string());
                 self.failures = 0;
             }
-            Some(PollFailure::Unreachable(why)) => {
+            Some((PollFailure::Unreachable(why), _)) => {
                 self.failures = self.failures.saturating_add(1);
                 let still_counts =
                     self.state == ConnectorState::Connected && self.failures < UNREACHABLE_AFTER;
@@ -319,13 +319,13 @@ impl Record {
                 }
             }
             // Only a login that is accepted is told what is wrong with its query.
-            Some(PollFailure::Query(reason)) => {
+            Some((PollFailure::Query(reason), _)) => {
                 self.state = ConnectorState::Connected;
                 self.problem = Some(reason.clone());
                 self.failures = 0;
             }
             // It answered, so the failures to reach it are not in a row any more.
-            Some(PollFailure::Other) => self.failures = 0,
+            Some((PollFailure::Other, _)) => self.failures = 0,
         }
     }
 }
@@ -1036,6 +1036,10 @@ impl Engine {
         self.new_generation(name);
         saved?;
         self.bus.publish(&Event::ConnectorsChanged {});
+        // Which runs are listed follows the Inbox's login, which a move of the agents' clears.
+        if name == YUMDRAKE || (name == YUMDRAKE_AGENTS && moved) {
+            self.publish_unseen();
+        }
         to_value(&self.status(name).await?)
     }
 
@@ -1102,6 +1106,13 @@ impl Engine {
         }
         if yumdrake_url(before) != yumdrake_url(after) {
             self.forget_yumdrake(&[YUMDRAKE, YUMDRAKE_AGENTS]);
+        }
+        let shown = |s: &Settings| {
+            let on = s.enabled_sources.contains(&SourceKind::Yumdrake);
+            (on, yumdrake_url(s))
+        };
+        if shown(before) != shown(after) {
+            self.publish_unseen();
         }
         let site = |s: &Settings| (s.jira_base_url.clone(), s.jira_email.clone());
         if site(before) != site(after) {
@@ -1200,6 +1211,10 @@ impl Engine {
         self.new_generation(name);
         deleted?;
         self.bus.publish(&Event::ConnectorsChanged {});
+        // Its items are not listed without it.
+        if name == YUMDRAKE {
+            self.publish_unseen();
+        }
         to_value(&self.status(name).await?)
     }
 
@@ -1238,11 +1253,11 @@ impl Engine {
         kind: SourceKind,
         generation: u64,
         token: &Secret,
-        failure: Option<&PollFailure>,
+        failure: Option<&(PollFailure, String)>,
     ) {
         let name = kind_name(kind);
         let now = self.now();
-        if !self.update_record(name, Some(generation), |r| r.polled(name, failure, now)) {
+        if !self.update_record(name, Some(generation), |r| r.polled(failure, now)) {
             return;
         }
         // A token that was saved without a check is not named yet: ask once who it belongs to.
@@ -1252,7 +1267,7 @@ impl Engine {
             record.is_none_or(|r| r.account.is_none())
         };
         let answered = matches!(
-            failure,
+            failure.map(|(failure, _)| failure),
             None | Some(PollFailure::Query(_)) | Some(PollFailure::Other)
         );
         // A Yumdrake login is named before its source is made, and its token goes to no other site.

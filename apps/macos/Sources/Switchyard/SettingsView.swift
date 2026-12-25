@@ -194,6 +194,7 @@ private struct SourcesPane: View {
                 Text("React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that \(draft.defaultAgent.label) writes. Messages you marked before Slack was connected, or before you changed the emoji, stay out.")
                     .font(.caption).foregroundStyle(Brand.quietInk)
             }
+            YumdrakeCardSection(draft: $draft)
         }
     }
 }
@@ -233,6 +234,11 @@ private struct AgentsPane: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     PlanReportsRow(on: draft.planReports)
+                    if draft.wrappedValue.teachOpenAgents != nil {
+                        Toggle("Tell agents how to open other agents", isOn: Binding(get: { draft.wrappedValue.teachOpenAgents ?? true }, set: { draft.wrappedValue.teachOpenAgents = $0 }))
+                        Text("An agent learns the commands yard new and yard list, to open another agent when you ask it to.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     if draft.wrappedValue.noticeCircles != nil {
                         Toggle("Notify when an agent seems to go in circles", isOn: Binding(get: { draft.wrappedValue.noticeCircles ?? true }, set: { draft.wrappedValue.noticeCircles = $0 }))
                         Text("Off: the bar is shown all the same. Nothing ever stops an agent.")

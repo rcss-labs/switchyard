@@ -54,6 +54,7 @@ mod tunnels;
 pub mod updates;
 mod usage;
 mod usage_history;
+mod yumdrake;
 
 use crate::api::{Api, Scope};
 use crate::bus::EventBus;
@@ -186,6 +187,8 @@ pub struct Engine {
     /// The summaries of marked Slack conversations.
     digests: digest::Digests,
     slack_marks: slack_marks::SlackMarks,
+    /// One look at Yumdrake at a time: an older answer must not undo what a newer one settled.
+    yumdrake_looking: tokio::sync::Mutex<()>,
     checks: ready::Checks,
     teach: teach::Teach,
     copies: copies::OldCopies,
@@ -240,6 +243,7 @@ impl Engine {
             suggest,
             digests,
             slack_marks,
+            yumdrake_looking: Default::default(),
             checks,
             teach,
             copies,

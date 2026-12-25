@@ -35,6 +35,8 @@ public final class FakeCoreState: @unchecked Sendable {
     public private(set) var repos: [RepoConfig]
     public internal(set) var settings: CoreSettings
     private var counter = 100
+    /// The server each Yumdrake token was given for, as Core ties them.
+    var tokenServers: [String: String] = [:]
     public var connectorsEnabled = true
     public var connectEnabled = true
     public var silentConnectors = false
@@ -320,6 +322,7 @@ public final class FakeCoreState: @unchecked Sendable {
     public internal(set) var connectors: [ConnectorStatus] = [
         FakeCoreState.entry("jira", .connected), FakeCoreState.entry("github", .notSet),
         FakeCoreState.entry("slack", .notSet), FakeCoreState.entry("onepassword", .notSet),
+        FakeCoreState.entry("yumdrake", .notSet), FakeCoreState.entry("yumdrake_agents", .notSet),
     ]
 
     public init(sessions: [Session], inbox: [SourceItem],

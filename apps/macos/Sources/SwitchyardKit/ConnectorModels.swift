@@ -17,6 +17,10 @@ public final class ConnectorFormModel: Identifiable {
         get { typed }
         set {
             guard !checking, newValue != typed else { return }
+            // What Core took stands only for the same address and the same token of that login.
+            if (ConnectorInput.server(newValue.site) ?? newValue.site) != (ConnectorInput.server(typed.site) ?? typed.site) { taken = [:] }
+            if newValue.token != typed.token { taken[ConnectorService.yumdrake.rawValue] = nil }
+            if newValue.agentsToken != typed.agentsToken { taken[ConnectorService.yumdrakeAgents.rawValue] = nil }
             typed = newValue
             // What Core said was about what was sent then.
             failure = nil
@@ -33,6 +37,9 @@ public final class ConnectorFormModel: Identifiable {
     /// The check that runs. Cancelling it closes its connection, and Core saves nothing.
     @ObservationIgnored private var sending: Task<ConnectorStatus, Error>?
     private let store: AppStore
+    /// The last request Core has taken of each login, so that another try after the second of two calls failed does
+    /// not send the first again. It holds tokens, and goes with the form.
+    @ObservationIgnored private(set) var taken: [String: ConnectorRequest] = [:]
 
     init(_ form: ConnectorForm, store: AppStore) { typed = form; self.store = store }
 
@@ -45,30 +52,57 @@ public final class ConnectorFormModel: Identifiable {
         guard !closed, !checking, form.canSubmit else { return }
         form.normalizeSite()
         failure = nil
+        if form.service.isYumdrake && ConnectorInput.server(form.site) == nil {
+            failure = .field(.site, "Use an https address. http works only for localhost.")
+            refusals += 1
+            return
+        }
         checking = true
-        let request = form.request(unchecked: unchecked)
         let store = store
-        let sending = Task { try await store.sendConnect(request) }
-        self.sending = sending
-        do {
-            let entry = try await sending.value
-            guard !closed else { return }
-            await store.tookConnector(entry)
-            guard !closed else { return }
-            checking = false
-            form.token = ""
-            finished = true
-        } catch {
-            guard !closed else { return }
-            checking = false
-            let words = ConnectorInput.withoutToken(error.localizedDescription, request.token ?? "")
-            switch error {
-            case CoreError.refused(let field, _):
-                failure = .field(form.service.field(of: field), words)
-                refusals += 1
-            case CoreError.rpc(CoreError.unreachableCode, _): failure = .unreachable(words)
-            default: failure = .other(words)
+        for request in form.requests(unchecked: unchecked) {
+            var checked = request
+            checked.unchecked = false
+            if taken[request.name] == checked { continue }
+            let sending = Task { try await store.sendConnect(request) }
+            self.sending = sending
+            do {
+                let entry = try await sending.value
+                guard !closed else { return }
+                taken[request.name] = checked
+                if typed.service.isYumdrake { typed.took(request) }
+                await store.tookConnector(entry)
+                guard !closed else { return }
+            } catch {
+                guard !closed else { return }
+                checking = false
+                fail(error, on: request)
+                return
             }
+        }
+        checking = false
+        // Not done while a saved login still has no token for the new server.
+        if let field = form.missingAtNewServer {
+            let login = field == .token ? "Inbox: " : "Agents: "
+            failure = .field(field, login + ConnectorForm.enterAgainWords)
+            refusals += 1
+            return
+        }
+        form.token = ""
+        form.agentsToken = ""
+        taken = [:]
+        finished = true
+    }
+
+    private func fail(_ error: Error, on request: ConnectorRequest) {
+        var words = form.masked(error.localizedDescription)
+        // Two logins in one form: what was refused says which.
+        if form.service.isYumdrake { words = (request.name == ConnectorService.yumdrake.rawValue ? "Inbox: " : "Agents: ") + words }
+        switch error {
+        case CoreError.refused(let field, _):
+            failure = .field(form.field(of: field, login: request.name), words)
+            refusals += 1
+        case CoreError.rpc(CoreError.unreachableCode, _): failure = .unreachable(words)
+        default: failure = .other(words)
         }
     }
 
@@ -77,6 +111,8 @@ public final class ConnectorFormModel: Identifiable {
         sending?.cancel()
         checking = false
         form.token = ""
+        form.agentsToken = ""
+        taken = [:]
     }
 }
 

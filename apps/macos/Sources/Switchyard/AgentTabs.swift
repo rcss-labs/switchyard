@@ -26,7 +26,7 @@ struct BriefTab: View {
                             Text("\(item.source.label) \(item.readableId)").font(.headline)
                             Badge(text: item.status)
                             Spacer()
-                            if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) { Link("Open source", destination: url) }
+                            if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl) { Link("Open source", destination: url) }
                         }
                         if !item.changes.isEmpty {
                             Label("Changed: " + item.changes.joined(separator: "; "), systemImage: "arrow.triangle.2.circlepath").font(.callout).foregroundStyle(Brand.orangeText)
@@ -251,7 +251,7 @@ struct InfoTab: View {
         GridRow {
             Text("Source").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
             if let item = store.sourceItem(session.sourceItemId) {
-                if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) {
+                if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl) {
                     Link(destination: url) { Label("\(item.source.label) \(item.readableId)", systemImage: item.source.symbol) }
                 } else {
                     Text("\(item.source.label) \(item.readableId)").textSelection(.enabled)
