@@ -269,6 +269,8 @@ public final class PlanModel {
 
     /// What the list shows as picked: `all`, `none` or a session id; nil until the plan is read.
     public private(set) var choice: String?
+    /// All agents was on the screen after a reading of this visit: only that shows what "seen" covers.
+    @ObservationIgnored private var sawAll = false
     /// The owner's last pick, which is saved; never a fallback.
     @ObservationIgnored var wanted: String?
     @ObservationIgnored var changed: () -> Void = {}
@@ -279,11 +281,20 @@ public final class PlanModel {
 
     /// A pick of the owner.
     public func choose(_ id: String) {
-        ruled = false
-        choice = id
+        show(id)
         guard wanted != id else { return }
         wanted = id
         changed()
+    }
+
+    func show(_ id: String) {
+        ruled = false
+        choice = id
+        noteShown()
+    }
+
+    private func noteShown() {
+        if visible, shownWell, choice == PlanChoice.all { sawAll = true }
     }
 
     /// The row above (-1) or below (1); the list does not wrap around.
@@ -314,6 +325,7 @@ public final class PlanModel {
             ruled = new == PlanChoice.all
         }
         if choice != new { choice = new }
+        noteShown()
     }
 
     public func entered() {
@@ -321,6 +333,7 @@ public final class PlanModel {
         guard !visible else { return }
         visible = true
         shownWell = false
+        sawAll = false
         ruled = true
         settle()
         Task { await load() }
@@ -355,12 +368,12 @@ public final class PlanModel {
 
     public func action(of wait: PlanWait) -> PlanWaitAction {
         let there = store?.session(wait.sessionId) != nil
-        let nothing = PlanWaitAction.nothing(there ? nil : "this agent is gone")
+        let nothing = PlanWaitAction.nothing(there ? nil : "its agent is gone")
         switch wait.kind {
         case "question": return there ? .answer(wait.sessionId) : nothing
         case "step":
             guard let goal = wait.goal, let step = wait.step, has(goal: goal, step: step) else {
-                return .nothing(there ? "that step is no longer in the plan" : "this agent is gone")
+                return .nothing(there ? "that step is no longer in the plan" : "its agent is gone")
             }
             return .show(goal: goal, step: step)
         case "pull" where there && (wait.url == nil || Plan.holds(heldPull(wait.sessionId), wait.url)):
@@ -374,7 +387,7 @@ public final class PlanModel {
     public func left(byOwner: Bool = true) {
         guard visible else { return }
         visible = false
-        guard byOwner, plan != nil else { return }
+        guard byOwner, sawAll, plan != nil else { return }
         Task { await markSeen() }
     }
 
@@ -399,6 +412,7 @@ public final class PlanModel {
             do {
                 try await call { try await $0.plan() }
                 shownWell = true
+                noteShown()
             } catch {
                 shownWell = false
             }
