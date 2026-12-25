@@ -503,6 +503,7 @@ start_core() {
   chmod 700 "$work/run" "$work/bin/"*
   ln -s "$cli" "$work/bin/yumdrake"
   # The login shell that Core asks for the agents' PATH reads this.
+  # shellcheck disable=SC2016 # $PATH is for the shell that reads the file.
   printf 'export PATH="%s:$PATH"\n' "$work/bin" >"$work/home/.profile"
   printf '[user]\n\tname = e2e\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n' >"$work/home/.gitconfig"
   core_socket="$work/run/core.sock"
@@ -707,7 +708,8 @@ main() {
   # Containers read files of the checkout as other users. What is secret is in $work, which mktemp makes private.
   umask 022
   mkdir -p "$cache"
-  work="$(mktemp -d)"
+  # Core's sockets are in it, and their paths must stay short whatever TMPDIR is.
+  work="$(mktemp -d /tmp/sy-yumdrake.XXXXXX)"
   checkout
   build_core
   start_yumdrake
