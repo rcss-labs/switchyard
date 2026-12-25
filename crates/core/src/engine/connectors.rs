@@ -330,6 +330,19 @@ impl Record {
     }
 }
 
+/// An answer about a saved login. One that is not Yumdrake's, such as a gateway's sign-in page,
+/// says nothing about the login: only the connect form takes it as a wrong address.
+fn of_saved_login(name: &str, answer: Result<Who, CheckError>) -> Result<Who, CheckError> {
+    match answer {
+        Err(CheckError::Refused {
+            field: Field::Site, ..
+        }) if is_yumdrake(name) => Err(CheckError::Unreachable(
+            "Yumdrake cannot be reached: the answer at its address is not Yumdrake's.".into(),
+        )),
+        answer => answer,
+    }
+}
+
 /// What has to be entered before Jira can be asked at all.
 pub(super) fn jira_lacks(settings: &Settings) -> Option<&'static str> {
     if settings.jira_base_url.trim().is_empty() {
@@ -631,6 +644,7 @@ impl Engine {
         let answer = self
             .ask_service(YUMDRAKE, &login.token, &login.server, "")
             .await;
+        let answer = of_saved_login(YUMDRAKE, answer);
         let now = self.now();
         let kept = self.update_record(YUMDRAKE, Some(generation), |record| {
             record.checked(YUMDRAKE, &answer, true, now)
@@ -1053,6 +1067,8 @@ impl Engine {
         site: Option<String>,
         email: Option<String>,
     ) -> Result<(), RpcError> {
+        // Without a token the saved login is only checked again: a source that is off stays off.
+        let new_login = token.is_some();
         let replaced = match token {
             Some(token) => {
                 let previous = self.saved_token(name).await.ok();
@@ -1078,7 +1094,7 @@ impl Engine {
                     settings.jira_email = email;
                 }
             }
-            if let Some(kind) = kind {
+            if let Some(kind) = kind.filter(|_| new_login) {
                 if !settings.enabled_sources.contains(&kind) {
                     settings.enabled_sources.push(kind);
                 }
@@ -1204,6 +1220,7 @@ impl Engine {
             let answer = self
                 .ask_service(name, &token, &site, &settings.jira_email)
                 .await;
+            let answer = of_saved_login(name, answer);
             let now = self.now();
             self.update_record(name, Some(generation), |record| {
                 record.checked(name, &answer, true, now)

@@ -62,15 +62,16 @@ pub fn poll_failure(service: &str, error: &IntakeError) -> PollFailure {
     let cannot = |why: &str| PollFailure::Unreachable(cannot_reach(service, why));
     match error {
         IntakeError::Login { .. } => PollFailure::Refused,
+        // A Yumdrake refusal carries Yumdrake's reason: without one, something else answered.
+        IntakeError::Status {
+            service: "yumdrake",
+            status,
+        } => cannot(&answered(*status)),
         IntakeError::Status { status: 401, .. } | IntakeError::Refused { status: 401, .. } => {
             PollFailure::Refused
         }
         // Yumdrake answers 403 only to a login that may not look at runs any more.
-        IntakeError::Status {
-            service: "yumdrake",
-            status: 403,
-        }
-        | IntakeError::Refused {
+        IntakeError::Refused {
             service: "yumdrake",
             status: 403,
             ..
@@ -260,7 +261,8 @@ pub async fn yumdrake(
     let other = || site("This address is not a Yumdrake server.");
     match response.status {
         200 => {}
-        401 => {
+        // Whatever stands in front of the server can refuse too, and says it in its own way.
+        401 if me["error"]["message"].is_string() => {
             return Err(CheckError::Login(
                 "Yumdrake no longer accepts this token.".into(),
             ))
@@ -646,6 +648,12 @@ mod tests {
             elsewhere
         );
         assert_eq!(checked(404, json!({})).await, elsewhere);
+        // A gateway in front of the server refuses too, but not in Yumdrake's words.
+        assert_eq!(
+            checked(401, json!({"message": "Unauthorized"})).await,
+            elsewhere
+        );
+        assert_eq!(checked(403, json!({})).await, elsewhere);
         assert!(matches!(
             checked(502, json!({})).await,
             Err(CheckError::Unreachable(_))
@@ -705,6 +713,28 @@ mod tests {
             reason: None,
         };
         assert_eq!(down.to_string(), "Yumdrake does not answer right now");
+    }
+
+    #[test]
+    fn an_answer_that_is_not_yumdrakes_counts_as_out_of_reach() {
+        for status in [302, 401, 403, 404] {
+            let gateway = IntakeError::Status {
+                service: "yumdrake",
+                status,
+            };
+            assert_eq!(
+                poll_failure("Yumdrake", &gateway),
+                PollFailure::Unreachable(format!(
+                    "Yumdrake cannot be reached: it answered HTTP {status}."
+                )),
+            );
+        }
+        let refused = IntakeError::Refused {
+            service: "yumdrake",
+            status: 401,
+            reason: "sign in".into(),
+        };
+        assert_eq!(poll_failure("Yumdrake", &refused), PollFailure::Refused);
     }
 
     #[test]

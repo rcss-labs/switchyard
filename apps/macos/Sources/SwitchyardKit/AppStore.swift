@@ -543,6 +543,7 @@ public final class AppStore {
         usage.changed = { [unowned self] in persist() }
         machine.changed = { [unowned self] in persist() }
         bundles.changed = { [unowned self] in persist() }
+        plan.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
@@ -568,6 +569,7 @@ public final class AppStore {
         restoring = true
         route = Route(saved: s.route)
         inboxSource = s.inboxSource.flatMap(SourceKind.init(rawValue:))
+        plan.wanted = s.planAgent
         inboxUnseenOnly = s.inboxUnseenOnly
         includeDismissed = s.includeDismissed
         var f = ExtensionFilter()
@@ -595,6 +597,7 @@ public final class AppStore {
         var s = ViewState()
         s.route = route.saved
         s.inboxSource = inboxSource?.rawValue
+        s.planAgent = plan.wanted
         s.inboxUnseenOnly = inboxUnseenOnly
         s.includeDismissed = includeDismissed
         s.extensionAgent = extensionFilter.agent?.rawValue
@@ -1018,6 +1021,7 @@ public final class AppStore {
         connectorsAt = asked
         connectors = list
         connectorsSupported = true
+        dropUnknownFilter()
     }
 
     public func reloadConnectors() async {
@@ -1029,12 +1033,19 @@ public final class AppStore {
             connectorsAt = mine
             connectors = list
             connectorsSupported = true
+            dropUnknownFilter()
         } catch let e as CoreError where e.isMethodNotFound {
             guard mine > connectorsAt else { return }
             connectorsAt = mine
             connectors = []
             connectorsSupported = false
+            dropUnknownFilter()
         } catch {}
+    }
+
+    /// A saved "Yumdrake" filter would leave the list of a Core without it empty. Only for a list that was read.
+    private func dropUnknownFilter() {
+        if inboxSource == .yumdrake && !knowsYumdrake { inboxSource = nil }
     }
 
     private func reloadSettings() async {
@@ -1616,8 +1627,11 @@ public final class AppStore {
         var broken: Set<ConnectorField> = []
         if mine?.state == .refused { broken.insert(.token) }
         if agents?.state == .refused { broken.insert(.agentsToken) }
+        var unsent: Set<ConnectorField> = []
+        for (status, field) in [(mine, ConnectorField.token), (agents, .agentsToken)]
+        where status?.state == .unchecked && status?.problem?.isEmpty == false { unsent.insert(field) }
         var form = ConnectorForm(pressed, mode: mode, hasSavedToken: mine?.configured == true, hasSavedAgentsToken: agents?.configured == true,
-                                 broken: broken, savedSite: settings.yumdrakeUrl, checks: checks)
+                                 broken: broken, unsent: unsent, savedSite: settings.yumdrakeUrl, checks: checks)
         form.site = settings.yumdrakeUrl
         return form
     }

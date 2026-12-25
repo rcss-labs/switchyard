@@ -137,6 +137,7 @@ import FakeCoreKit
     @Test func whatAgentsAreToldFollowsCoreWhileSettingsIsOpen() async throws {
         let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
         store.route = .settings
+        store.plan.taughtShown(true)
         var new = fixture
         new.taughtText = "State your plan.\n\nOpen another agent with yard new."
         server.state.plan = new
@@ -154,6 +155,22 @@ import FakeCoreKit
         server.state.plan = new
         server.broadcast(.planChanged)
         #expect(await waitUntil { store.plan.taughtText == nil })
+    }
+
+    /// A window that was closed keeps its pane: nothing is asked for it at once.
+    @Test func aHiddenSettingsWindowIsNotReadAtOnce() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        store.route = .settings
+        store.plan.taughtShown(true)
+        try await Task.sleep(for: .milliseconds(200))
+        store.plan.taughtShown(false)
+        let looks = server.state.planLooks.count
+        server.broadcast(.planChanged)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(server.state.planLooks.count == looks)
+        // Shown again, it is read without waiting.
+        store.plan.taughtShown(true)
+        #expect(await waitUntil { server.state.planLooks.count == looks + 1 })
     }
 
     @Test func anUpdateKeepsWhatTheOwnerOpened() async throws {

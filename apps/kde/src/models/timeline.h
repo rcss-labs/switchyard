@@ -12,19 +12,39 @@
 
 namespace sy {
 
-/// A piece or a mark of a lane, in seconds since 1970: it stays where it is while the span moves on.
+/// A piece of a lane, in seconds since 1970: it stays where it is while the span moves on.
 struct LanePiece {
     double from = 0, to = 0;
     QString kind;
-    int index = 0; ///< in Core's answer
+    int index = 0; ///< in Core's answer; of the longest where several are one
     bool operator==(const LanePiece &) const = default;
 };
-struct LaneMark {
-    double at = 0, end = 0; ///< end 0 when it is a moment
-    QString kind;
-    int index = 0;
-    bool operator==(const LaneMark &) const = default;
+
+/// Where a time lies on the axis, from 0 to 1. A break, a long time with nothing to show, has a fixed narrow width.
+struct TimeAxis {
+    struct Break {
+        double from = 0, to = 0; ///< seconds since 1970
+        double x = 0, width = 0; ///< on the axis
+        bool operator==(const Break &) const = default;
+    };
+    double from = 0, to = 0;
+    QList<Break> breaks; ///< in the order of time, apart from each other
+    double scale = 0;    ///< of the axis for a second outside the breaks
+
+    TimeAxis() = default;
+    /// `each` is the wanted width of a break. All together have at most a third of the axis.
+    TimeAxis(double from, double to, const QList<QPair<double, double>> &breaks, double each);
+    double place(double time) const;
+    double time(double place) const;
+    const Break *breakAt(double place) const;
+    bool operator==(const TimeAxis &) const = default;
 };
+
+/// The pieces as they are drawn on `width` pixels: what is too narrow to be read is part of what is beside it, never a
+/// wait, and waits close to each other are one. What Core has joined already stays as it is.
+QList<LanePiece> barOf(const QList<LanePiece> &pieces, const TimeAxis &axis, double width);
+/// A wait is never narrower.
+inline constexpr double narrowestWait = 6;
 
 class TimelineController : public QObject {
     Q_OBJECT
@@ -33,14 +53,15 @@ class TimelineController : public QObject {
     Q_PROPERTY(sy::PlanRows *lanes READ lanes CONSTANT)
     /// "6h", "24h", "7d", "30d" or "custom" (dragged).
     Q_PROPERTY(QString span READ span WRITE setSpan NOTIFY changed)
-    Q_PROPERTY(bool onlyWaited READ onlyWaited WRITE setOnlyWaited NOTIFY changed)
-    /// {gaps: [{x, width}], atOnce: [{x, width, working, waiting}], most, ticks: [{x, text}]}; x and width from 0 to 1.
+    /// {time: TimeAxis, breaks: [{x, width, tip}], ticks: [{x, text, tip}], kinds: [string]}; x and width from 0 to 1.
+    /// `kinds` are those that are in the picture.
     Q_PROPERTY(QVariantMap axis READ axis NOTIFY changed)
     Q_PROPERTY(QString sentence READ sentence NOTIFY changed)
-    /// The waits added up over the agents, which the sentence does not say.
-    Q_PROPERTY(QString sentenceTip READ sentenceTip NOTIFY changed)
-    Q_PROPERTY(QString since READ since NOTIFY changed)
-    Q_PROPERTY(QStringList notes READ notes NOTIFY changed)
+    Q_PROPERTY(QString longest READ longest NOTIFY changed)
+    /// "2 agents ran for under a minute."; empty without such. toggleShort() lists them after the others.
+    Q_PROPERTY(QString shortWords READ shortWords NOTIFY changed)
+    Q_PROPERTY(bool shortOpen READ shortOpen NOTIFY changed)
+    Q_PROPERTY(QString note READ note NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
     /// The piece clicked: {session, title, text, open}; empty when none.
     Q_PROPERTY(QVariantMap picked READ picked NOTIFY pickedChanged)
@@ -54,26 +75,29 @@ public:
     PlanRows *lanes() { return &m_lanes; }
     QString span() const { return m_span; }
     void setSpan(const QString &span);
-    bool onlyWaited() const { return m_onlyWaited; }
-    void setOnlyWaited(bool on);
     QVariantMap axis() const { return m_axis; }
-    QString sentence() const { return m_sentence; }
-    QString sentenceTip() const;
-    QString since() const;
-    QStringList notes() const;
+    QString sentence() const;
+    QString longest() const;
+    QString shortWords() const;
+    bool shortOpen() const { return m_shortOpen; }
+    QString note() const;
     QString problem() const { return m_problem; }
     QVariantMap picked() const { return m_picked; }
 
     /// The pixels the time axis has: what one stands for goes to Core.
-    Q_INVOKABLE void setWidth(int pixels);
+    /// `letters` is how much larger than usual they are written.
+    Q_INVOKABLE void setWidth(int pixels, double letters = 1);
+    /// Shows the agents with next to nothing one by one, or as one line again.
+    Q_INVOKABLE void toggleShort();
     /// A span dragged over the axis, as two places from 0 to 1.
     Q_INVOKABLE void zoom(double from, double to);
-    Q_INVOKABLE void pick(const QString &session, int piece);
-    /// What is at a place of a lane: x and y from 0 to 1, `pixel` the width of one pixel. {tip, index}; index is
-    /// -1 where there is no piece.
-    Q_INVOKABLE QVariantMap at(const QString &session, double x, double y, double pixel) const;
-    QVariantList piecesOf(const QString &session) const; ///< [{index, kind, x, width, tip}]
-    QVariantList marksOf(const QString &session) const;  ///< [{kind, x, width, tip}]
+    /// Keeps what is at a place of a lane, as `at` says it.
+    Q_INVOKABLE void pick(const QString &session, double x);
+    /// Keeps the piece after the one that is kept of this lane, or before it.
+    Q_INVOKABLE void step(const QString &session, int by);
+    /// The words for a place of a lane, x from 0 to 1: the piece and what happened in it. Empty beside the bar.
+    Q_INVOKABLE QString at(const QString &session, double x) const;
+    QVariantList barOf(const QString &session) const; ///< [{kind, x, width}]
     Q_INVOKABLE void unpick();
     Q_INVOKABLE void open(const QString &session);
     /// The pointer is over the lanes: what arrives waits, so nothing moves under it.
@@ -90,15 +114,17 @@ signals:
 private:
     void read();
     void rebuild();
-    void take(const QJsonObject &answer);
-    qint64 spanSeconds() const;
-    QString pieceTip(const QJsonObject &piece) const;
-    QString markTip(const QJsonObject &mark) const;
-    /// A lane's pieces and marks, kept while Core says the same.
+    void rebuildAxis();
+    QVariantList ticks() const;
+    void take(const QJsonObject &answer, const QDateTime &from);
+    bool dated() const; ///< the axis has more than one day
+    QList<LanePiece> drawnOf(const QString &session) const;
+    QString words(const QString &session, const LanePiece &piece) const;
+    /// A lane's pieces, kept while Core says the same.
     struct Drawn {
-        QJsonArray pieces, marks;
-        QVariant piecesValue, marksValue;
-        double first = 0;
+        QJsonArray given;
+        QVariant pieces;
+        double first = 0, all = 0; ///< when it began, and how long its pieces are
     };
     QHash<QString, Drawn> m_drawn;
     QHash<QString, QJsonObject> m_lane; ///< Core's answer by agent
@@ -106,18 +132,27 @@ private:
     RpcFunction m_rpc;
     PlanController::SessionLookup m_session;
     std::function<QDateTime()> m_now;
-    bool m_supported = false, m_shown = false, m_onlyWaited = false, m_held = false;
-    QString m_span = "24h", m_problem, m_sentence;
+    bool m_supported = false, m_shown = false, m_held = false;
+    QString m_span = "24h", m_problem;
     QDateTime m_from, m_to; ///< of a dragged span
+    TimeAxis m_time;
+    bool m_shortOpen = false;
+    int m_short = 0;      ///< agents of under a minute
+    double m_begins = 0;  ///< of the axis
+    QDateTime m_askedFrom, m_shownFrom; ///< the beginning last asked for, and that of what is shown
+    double m_pickedAt = 0; ///< the middle of the piece that is kept
+    double m_letters = 1;
+    int m_readWidth = 0; ///< that the last reading was asked for
     int m_width = 800, m_asked = 0, m_taken = 0, m_first = 0; ///< m_first: the first reading of this span
     QJsonObject m_answer;
-    std::optional<QJsonObject> m_later; ///< arrived while the pointer was over the lanes
+    std::optional<std::pair<QJsonObject, QDateTime>> m_later; ///< arrived while the pointer was over the lanes
     QVariantMap m_axis, m_picked;
     PlanRows m_lanes;
+    QTimer m_resized; ///< reads again when the axis has another width for a moment
     QTimer m_poll, m_release; ///< m_release: a resting pointer holds the picture only so long
 };
 
 } // namespace sy
 
+Q_DECLARE_METATYPE(sy::TimeAxis)
 Q_DECLARE_METATYPE(sy::LanePiece)
-Q_DECLARE_METATYPE(sy::LaneMark)

@@ -292,7 +292,15 @@ where
     card.words = format!("{label}: {words}");
     card.info = filled(&status.note).map(str::to_string);
     card.cli_missing = status.cli_missing == Some(true);
+    if needs_token(status) {
+        card.note = filled(&status.problem).map(str::to_string);
+    }
     card
+}
+
+/// Whether Core keeps a login's token and will not use it until it is typed again.
+pub fn needs_token(status: &ConnectorStatus) -> bool {
+    status.is_set && status.state == ConnectorState::Unchecked && filled(&status.problem).is_some()
 }
 
 /// The state without which of the two Yumdrake logins it is.
@@ -392,12 +400,18 @@ where
 }
 
 /// A state of a newer Core says nothing about whether it works: read it as unchecked, so that the
-/// list is not lost over it.
+/// list is not lost over it. An access it has newly is left out for the same reason.
 pub fn tolerate_states(list: &mut Value) {
     let Some(entries) = list.as_array_mut() else {
         return;
     };
     for entry in entries {
+        if let Some(fields) = entry.as_object_mut() {
+            let known = |v: &Value| serde_json::from_value::<ConnectorAccess>(v.clone()).is_ok();
+            if fields.get("access").is_some_and(|v| !known(v)) {
+                fields.remove("access");
+            }
+        }
         let Some(state) = entry.get_mut("state") else {
             continue;
         };
@@ -617,6 +631,9 @@ pub struct Form {
     /// Core has refused the saved one, so it is not one to keep.
     pub token_refused: bool,
     pub agents_refused: bool,
+    /// Core will not use the saved one until it is typed again.
+    pub token_stale: bool,
+    pub agents_stale: bool,
     pub saved_site: String,
     /// The server Core has taken a login's token for since the form opened.
     pub token_at: Option<String>,
@@ -644,6 +661,8 @@ impl Form {
             has_saved_agents: false,
             token_refused: false,
             agents_refused: false,
+            token_stale: false,
+            agents_stale: false,
             saved_site: String::new(),
             token_at: None,
             agents_at: None,
@@ -657,6 +676,13 @@ impl Form {
             Field::AgentsToken => &self.agents_at,
             _ => &self.token_at,
         };
+        let stale = match field {
+            Field::AgentsToken => self.agents_stale,
+            _ => self.token_stale,
+        };
+        if at.is_none() && stale {
+            return true;
+        }
         clean_server(at.as_ref().unwrap_or(&self.saved_site)) != clean_server(&self.site)
     }
 
@@ -689,6 +715,16 @@ impl Form {
         }
     }
 
+    /// A saved login that still wants its token typed for this server.
+    pub fn missing_at_new_server(&self) -> Option<Field> {
+        if !self.service.is_yumdrake() {
+            return None;
+        }
+        [Field::Token, Field::AgentsToken]
+            .into_iter()
+            .find(|&f| self.holds(f) && self.moved(f) && self.is_empty(f))
+    }
+
     pub fn first_empty_field(&self) -> Option<Field> {
         let fields = self.service.fields().iter();
         fields
@@ -700,7 +736,11 @@ impl Form {
         if self.service.is_yumdrake() {
             // Either login works without the other.
             let tokens = [Field::Token, Field::AgentsToken];
+            // For a login that wants its token again, one of the two has to be typed.
+            let waits =
+                tokens.iter().all(|&f| self.is_empty(f)) && self.missing_at_new_server().is_some();
             return !self.is_empty(Field::Site)
+                && !waits
                 && self.wanted.is_none_or(|f| !self.is_empty(f))
                 && tokens
                     .iter()
@@ -759,12 +799,8 @@ impl Form {
         }
         let server = clean_server(&self.site).unwrap_or_default();
         let logins = [
-            (Service::Yumdrake, &self.token, Field::Token),
-            (
-                Service::YumdrakeAgents,
-                &self.agents_token,
-                Field::AgentsToken,
-            ),
+            (Service::Yumdrake, &self.token),
+            (Service::YumdrakeAgents, &self.agents_token),
         ];
         let request = |service, token: &str| ConnectRequest {
             service,
@@ -775,10 +811,9 @@ impl Form {
         };
         let changed: Vec<ConnectRequest> = logins
             .iter()
-            .filter_map(|&(service, typed, field)| {
+            .filter_map(|&(service, typed)| {
                 let token = clean_token(typed);
-                (!token.is_empty() || (self.holds(field) && self.moved(field)))
-                    .then(|| request(service, &token))
+                (!token.is_empty()).then(|| request(service, &token))
             })
             .collect();
         if !changed.is_empty() {
@@ -787,8 +822,8 @@ impl Form {
         // Nothing typed: the saved logins are checked again.
         logins
             .iter()
-            .filter(|(_, _, field)| self.holds(*field))
-            .map(|&(service, ..)| request(service, ""))
+            .filter(|(service, _)| self.holds(service.field_of("token")))
+            .map(|&(service, _)| request(service, ""))
             .collect()
     }
 }
@@ -857,6 +892,10 @@ impl FormState {
             .cloned()
             .collect();
         if self.queue.is_empty() {
+            if self.name_missing() {
+                self.checking = false;
+                return None;
+            }
             self.queue = all.into();
         }
         self.current = self.queue.pop_front();
@@ -870,10 +909,27 @@ impl FormState {
         }
         self.current = self.queue.pop_front();
         self.checking = self.current.is_some();
-        if self.current.is_none() {
+        // Not done while a saved login still has no token for the new server: what Core took
+        // is kept, so that it is not sent again.
+        if self.current.is_none() && !self.name_missing() {
             self.done.clear();
         }
         self.current.clone()
+    }
+
+    /// Says under its field which login still wants its token.
+    fn name_missing(&mut self) -> bool {
+        let Some(field) = self.form.missing_at_new_server() else {
+            return false;
+        };
+        let whose = match field {
+            Field::AgentsToken => Service::YumdrakeAgents,
+            _ => Service::Yumdrake,
+        };
+        let whose = whose.label().unwrap_or_default();
+        let words = format!("{whose}: Enter this token again for the new server");
+        self.failure = Some(Failure::Field(field, words));
+        true
     }
 
     fn took(&mut self, request: &ConnectRequest) {
