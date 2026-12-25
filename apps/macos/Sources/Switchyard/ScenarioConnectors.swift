@@ -39,6 +39,9 @@ enum ConnectorTour {
         let github = entry("github", .connected, account: "sam-example", place: "github.com")
         let slack = entry("slack", .connected, account: "sam", place: "Acme workspace")
         let onePassword = entry("onepassword", .connected, account: "service account", place: "3 vaults")
+        let yumdrake = entry("yumdrake", .connected, account: "Sam Example", place: "yum.acme.example")
+        let yumdrakeAgents = ConnectorStatus(name: "yumdrake_agents", configured: true, state: .connected, account: "switchyard-agents",
+                                             place: "yum.acme.example", access: .readOnly, cliMissing: true)
 
         await pane("Sources")
         store.previewConnectors([jira, entry("github", .notSet), entry("slack", .unreachable), onePassword])
@@ -46,6 +49,15 @@ enum ConnectorTour {
         store.previewConnectors([entry("jira", .refused, problem: "Jira no longer accepts this email and token."),
                                  entry("github", .unchecked), entry("slack", .incomplete, account: "sam", missing: ["channels:history", "users:read"]), onePassword])
         await shot("sources-refused-unchecked-incomplete")
+        store.previewConnectors([jira, github, slack, onePassword, yumdrake, yumdrakeAgents])
+        await shot("sources-yumdrake")
+        await size(1000, 900)
+        await shot("sources-yumdrake-narrow")
+        await size(1500, 900)
+        store.openConnectorForm(.yumdrake)
+        await shot("form-yumdrake")
+        store.closeConnectorForm()
+        await wait(0.8)
         await size(1000, 900)
         await shot("sources-narrow")
         await size(1500, 900)
@@ -147,7 +159,10 @@ enum ConnectorTour {
         store.searchText = "zzzz"
         await shot("inbox-empty-with-problem")
         store.searchText = ""
+        store.chooseInboxItem("i13")
+        await shot("inbox-yumdrake-run")
         await size(1000, 620)
+        await shot("inbox-yumdrake-run-narrow")
         store.route = .settings
         store.focusedConnector = .slack
         await shot("sources-opened-from-inbox-slack")

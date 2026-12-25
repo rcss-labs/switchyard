@@ -69,6 +69,104 @@ import FakeCoreKit
         #expect(store.inbox.contains { $0.id == "i6" })
     }
 
+    // MARK: Yumdrake
+
+    private let run = SourceItem(id: "y1", source: .yumdrake, externalId: "yum.acme.example:8443/7/4812", url: "https://yum.acme.example:8443/runs/4812",
+                                 title: "Deploy backends, staging", body: "", status: "Failed")
+
+    @Test func aRunIsNamedByItsNumber() {
+        #expect(run.number == "#4812")
+        #expect(run.readableId == "#4812")
+        #expect(run.numberedTitle(separator: " ") == "#4812 Deploy backends, staging")
+        #expect(BranchNaming.suggest(for: run) == "run-4812-deploy-backends-staging")
+    }
+
+    /// Only an address of the server that is set is opened.
+    @Test func aRunIsOpenedInYumdrake() {
+        let server = "https://yum.acme.example:8443"
+        #expect(ExternalLinks.link(for: run, jiraBaseUrl: "", yumdrakeUrl: server)?.label == "Open in Yumdrake")
+        func opens(_ url: String, _ set: String, _ source: SourceKind = .yumdrake) -> Bool {
+            ExternalLinks.safeURL(url, source: source, yumdrakeUrl: set) != nil
+        }
+        #expect(!opens(server + "/runs/1", ""))
+        #expect(!opens("https://evil.example:8443/runs/1", server))
+        #expect(!opens("https://yum.acme.example/runs/1", server))
+        #expect(!opens("http://yum.acme.example:8443/runs/1", server))
+        #expect(opens("https://YUM.acme.example:443/runs/1", "https://yum.acme.example"))
+        // A server on this computer is on http; no other is.
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            #expect(opens("http://\(host):18280/runs/1", "http://\(host):18280"), "\(host)")
+            #expect(!opens("http://\(host):18280/runs/1", "http://\(host):18280", .github), "\(host)")
+        }
+        #expect(!opens("http://yum.acme.example/runs/1", "http://yum.acme.example"))
+    }
+
+    @Test func theFilterOffersYumdrakeOnlyWithACoreThatKnowsIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        var settings = store.settings
+        settings.enabledSources = [.jira, .yumdrake]
+        #expect(await store.saveSettings(settings))
+        #expect(store.filterSources == [.jira, .yumdrake])
+        store.previewConnectors([FakeCoreState.entry("jira", .connected)])
+        #expect(store.filterSources == [.jira])
+    }
+
+    @Test func anAgentIsFoundByTheNumberOfItsRun() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.addInboxItem(run)
+        #expect(await waitUntil { store.inbox.contains { $0.id == "y1" } })
+        var agent = Session(id: "s9", name: "n", host: localHostName, path: "/tmp/s9")
+        agent.sourceItemId = "y1"
+        store.searchText = "#4812"
+        #expect(store.matchesSearch(agent))
+    }
+
+    @Test func theEmptyInboxNamesYumdrakeOnlyWithACoreThatKnowsIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.previewConnectors([FakeCoreState.entry("yumdrake", .notSet)])
+        #expect(store.noSourcesWords == "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here.")
+        #expect(store.emptyInboxWords.hasPrefix("New tickets, pull requests, marked Slack messages and your failed Yumdrake runs appear here after the next poll (every "))
+        store.previewConnectors([FakeCoreState.entry("jira", .connected)])
+        #expect(store.noSourcesWords == "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here.")
+        #expect(store.emptyInboxWords.hasPrefix("New tickets, pull requests and marked Slack messages appear here after the next poll (every "))
+    }
+
+    /// Core sends what failed as plain rows and no body.
+    @Test func theSampleRunIsShapedAsCoreSendsIt() throws {
+        let sample = InboxSamples.yumdrake(now: Date())
+        #expect(sample.body.isEmpty)
+        let section = try #require(sample.detail?.sections.first)
+        #expect(section.title == "What failed" && section.markdown == nil)
+        #expect(section.links.map(\.key) == ["roll-backends / orders", nil])
+        #expect(section.links.first?.title == "tasks keep stopping, exit code 1")
+        #expect(sample.detail?.chips.map(\.text) == ["Failed, 3 of 4"])
+    }
+
+    @Test func aRunTakesNoCommentAndNoTicketCheck() async throws {
+        #expect(!run.takesComments)
+        #expect(SourceItem(id: "i", source: .jira, externalId: "DO-1", url: "", title: "t", body: "", status: "").takesComments)
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.ticketChecks.supported = true
+        #expect(!store.ticketChecks.isShown(for: run))
+    }
+
+    @Test func aRunIsFoundByItsNumberAndFilteredByItsSource() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.addInboxItem(run)
+        #expect(await waitUntil { store.inbox.contains { $0.id == "y1" } })
+        store.searchText = "#4812"
+        #expect(store.shownInbox.map(\.id) == ["y1"])
+        store.searchText = ""; store.inboxSource = .yumdrake
+        #expect(store.shownInbox.map(\.id) == ["y1"])
+    }
+
+    @Test func theNoticeOfAnOpenedAgentOpensIt() async throws {
+        #expect(try CoreJSON.decoder.decode([NoticeKind].self, from: Data(#"["agent_opened"]"#.utf8)) == [.agentOpened])
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.openFromNotice(kind: .agentOpened, sessionId: "s2")
+        #expect(store.route == .agent("s2"))
+    }
+
     // MARK: The selection
 
     /// The pauses of the wait before an item that the app selected is read; `at` runs during a pause.

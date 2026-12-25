@@ -97,6 +97,7 @@ extension SourceKind {
         case .jira: return "ticket"
         case .github: return "arrow.triangle.pull"
         case .slack: return "number"
+        case .yumdrake: return "shippingbox"
         }
     }
 }

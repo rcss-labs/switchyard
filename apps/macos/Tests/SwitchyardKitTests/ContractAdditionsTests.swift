@@ -69,7 +69,7 @@ import FakeCoreKit
         _ = await client.states.first { $0 == .connected }
 
         let before = try await client.listConnectors()
-        #expect(before.map(\.name) == ["jira", "github", "slack", "onepassword"])
+        #expect(before.map(\.name) == ["jira", "github", "slack", "onepassword", "yumdrake", "yumdrake_agents"])
         #expect(before.first { $0.name == "github" }?.configured == false)
         try await client.setConnectorToken("github", token: "t")
         #expect(try await client.listConnectors().first { $0.name == "github" }?.configured == true)

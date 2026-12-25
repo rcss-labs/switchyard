@@ -5,6 +5,7 @@ import SwitchyardKit
 struct InboxDetailHeader: View {
     let item: SourceItem
     let jiraBaseUrl: String
+    var yumdrakeUrl = ""
     var reading = false
 
     var body: some View {
@@ -19,7 +20,7 @@ struct InboxDetailHeader: View {
                     .help("Reading it from \(item.source.label)…").accessibilityLabel("Reading it from \(item.source.label)")
             }
             Spacer(minLength: 8)
-            if let link = ExternalLinks.link(for: item, jiraBaseUrl: jiraBaseUrl) {
+            if let link = ExternalLinks.link(for: item, jiraBaseUrl: jiraBaseUrl, yumdrakeUrl: yumdrakeUrl) {
                 Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }.lineLimit(1).fixedSize()
             }
         }
@@ -50,7 +51,7 @@ struct InboxDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                InboxDetailHeader(item: item, jiraBaseUrl: store.settings.jiraBaseUrl, reading: store.openingItems.contains(item.id))
+                InboxDetailHeader(item: item, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl, reading: store.openingItems.contains(item.id))
                 Text(item.title).font(.system(size: 22, weight: .semibold)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .followingDirection(of: item.title)
@@ -237,7 +238,7 @@ private struct InboxLinks: View {
     }
 
     @ViewBuilder private func title(_ link: ItemLink) -> some View {
-        if let url = link.url.flatMap({ ExternalLinks.safeURL($0, source: source, jiraBaseUrl: store.settings.jiraBaseUrl) }) {
+        if let url = link.url.flatMap({ ExternalLinks.safeURL($0, source: source, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl) }) {
             Link(destination: url) { Text(link.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) }
         } else {
             Text(link.title).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
