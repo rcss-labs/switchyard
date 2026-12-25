@@ -556,9 +556,13 @@ impl Controller {
                             Ok(saved) => saved,
                             Err(e) => return done(Err(e)),
                         };
-                        if let Ok(settings) = serde_json::from_value::<Settings>(saved) {
-                            after.update(|s| s.settings = Some(settings));
-                        }
+                        let ticket = after.ticket();
+                        after.update(|s| {
+                            s.aws_saved_at = ticket;
+                            if let Ok(settings) = serde_json::from_value::<Settings>(saved) {
+                                s.settings = Some(settings);
+                            }
+                        });
                         after.load_aws_then(move || done(Ok(())));
                     },
                 );

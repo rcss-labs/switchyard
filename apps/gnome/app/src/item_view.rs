@@ -58,9 +58,10 @@ pub fn aws_icon() -> gtk::Image {
     icon
 }
 
-/// "DEMO-142", "#57", "#4812"; a Slack message has an address, not a number.
+/// "DEMO-142", "#57", "#4812"; a Slack message has an address, not a number, and an alarm or a cost
+/// has nothing a person knows it by.
 pub fn item_number(item: &SourceItem) -> Option<String> {
-    if item.source == SourceKind::Slack {
+    if matches!(item.source, SourceKind::Slack | SourceKind::Aws) {
         return None;
     }
     let id = readable_id(item);

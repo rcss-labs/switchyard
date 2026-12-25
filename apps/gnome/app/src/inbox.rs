@@ -1,7 +1,7 @@
 //! Inbox (design 12.5 screen 1): items from Jira, GitHub, Slack, Yumdrake and AWS with filters and "Send to agent".
 //! The list is here; the open item is `item_view`.
 
-use crate::connectors::plain;
+use crate::connectors::{plain, set_code, set_mono};
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::item_view::{item_number, tone_chip, ItemView};
 use crate::multi_select::Multi;
@@ -30,6 +30,9 @@ pub struct InboxView {
     /// A source that is on and needs the owner, above everything, an empty inbox included.
     problems: gtk::Box,
     problems_scroll: gtk::ScrolledWindow,
+    /// The expired logins while they are few: outside the scroller, which gave a row that wraps
+    /// only the height of one line.
+    logins: gtk::Box,
     stack: gtk::Stack,
     list: gtk::ListBox,
     detail: ItemView,
@@ -144,6 +147,8 @@ impl InboxView {
         banner.set_use_markup(false);
         banner.set_button_label(Some("Dismiss"));
         root.append(&banner);
+        let logins = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&logins);
         let problems = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let problems_scroll = scrolled(&problems);
         // Three rows of a small window scroll rather than push the list away.
@@ -190,6 +195,7 @@ impl InboxView {
             banner,
             problems,
             problems_scroll,
+            logins,
             stack,
             list,
             detail,
@@ -776,15 +782,18 @@ impl InboxView {
     }
 
     /// An expired AWS login: the command to run, which Switchyard never runs itself.
-    fn login_row(&self, at: usize, command: &str) {
+    fn login_row(&self, at: usize, command: &str, into: &gtk::Box) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.add_css_class("sy-problem");
         let glyph = gtk::Label::new(Some("▲"));
         glyph.add_css_class("sy-conn-problem");
         glyph.set_valign(gtk::Align::Center);
-        let words = plain(&login_line(command));
+        let line = login_line(command);
+        let words = plain("");
+        let mono = line.len() - command.len()..line.len();
+        set_mono(&words, &line, std::slice::from_ref(&mono));
         words.set_hexpand(true);
-        words.set_selectable(true);
+        // Not selectable: a selectable label that wraps got too little height in a narrow window.
         words.set_widget_name(&format!("sy-aws-login-{at}"));
         let copy = gtk::Button::with_label(COPY_COMMAND);
         copy.set_valign(gtk::Align::Center);
@@ -799,16 +808,23 @@ impl InboxView {
         row.append(&glyph);
         row.append(&words);
         row.append(&copy);
-        self.problems.append(&row);
+        into.append(&row);
     }
 
     fn show_problems(&self, problems: &[SourceProblem], logins: &[String]) {
         clear_box(&self.problems);
-        self.problems_scroll
-            .set_visible(!problems.is_empty() || !logins.is_empty());
+        clear_box(&self.logins);
+        // Many logins scroll with the other problems rather than push the list away.
+        let into = if logins.len() <= 2 {
+            &self.logins
+        } else {
+            &self.problems
+        };
         for (at, command) in logins.iter().enumerate() {
-            self.login_row(at, command);
+            self.login_row(at, command, into);
         }
+        self.problems_scroll
+            .set_visible(self.problems.first_child().is_some() || !problems.is_empty());
         for problem in problems {
             let name = problem.service.name();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -816,7 +832,8 @@ impl InboxView {
             let glyph = gtk::Label::new(Some("▲"));
             glyph.add_css_class("sy-conn-problem");
             glyph.set_valign(gtk::Align::Center);
-            let words = plain(&problem.line());
+            let words = plain("");
+            set_code(&words, &problem.line());
             words.set_hexpand(true);
             words.set_widget_name(&format!("sy-problem-{name}"));
             let open = gtk::Button::with_label(&problem.button());

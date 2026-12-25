@@ -892,7 +892,7 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
         .find(|i| agent.source_item_id.as_ref() == Some(&i.id))
         .and_then(|i| match i.source {
             SourceKind::Yumdrake => Some("Yumdrake runs take no comments."),
-            SourceKind::Aws => Some("AWS alarms and costs take no comments."),
+            SourceKind::Aws => Some("AWS items take no comments."),
             _ => None,
         });
     let make = |title: &str, subtitle: &str, active: bool, enabled: bool| {

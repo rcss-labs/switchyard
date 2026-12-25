@@ -109,23 +109,37 @@ impl Host {
 fn the_card_lists_the_profiles_and_save_sends_only_the_owners_choices() {
     let host = Host::new(|_| {});
     let view = host.sources();
-    let row = |name: &str| host.widget::<adw::SwitchRow>(&format!("sy-aws-profile-{name}"));
+    let row = |name: &str| host.widget::<gtk::Switch>(&format!("sy-aws-profile-{name}"));
     assert!(row("production").is_active() && row("staging").is_active());
     assert!(!row("production-admin").is_active() && !row("sandbox").is_active());
     assert_eq!(
-        row("production-admin").subtitle().unwrap(),
+        host.text("sy-aws-detail-production-admin"),
         "1111\u{2026}1111 \u{b7} Same account as production"
     );
-    assert!(row("staging")
-        .subtitle()
-        .unwrap()
-        .contains("The SSO login is expired."));
-    // The command of a login is said once.
-    assert_eq!(
-        host.text("sy-aws-command-0"),
-        "Run aws sso login --profile staging"
-    );
-    assert!(!host.there("sy-aws-command-1"));
+    // A problem stands out, and its command is in its row, ready to copy.
+    let problem: gtk::Label = host.widget("sy-aws-problem-staging");
+    assert_eq!(problem.text(), "\u{25b2} The SSO login is expired.");
+    assert!(problem.has_css_class("sy-conn-problem"));
+    assert!(!host.there("sy-aws-problem-production"));
+    let command: gtk::Label = host.widget("sy-aws-command-staging");
+    assert_eq!(command.text(), "aws sso login --profile staging");
+    assert!(command.has_css_class("monospace"));
+    assert!(host.there("sy-aws-copy-of-staging"));
+    assert!(host.text("sy-conn-words-aws").starts_with("Connected"));
+    // The four headings are headings.
+    let headings: Vec<String> = all(&host.root(), &|w| w.is::<adw::PreferencesGroup>())
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::PreferencesGroup>().ok())
+        .map(|g| g.title().to_string())
+        .collect();
+    for title in [
+        "Profiles",
+        "Regions",
+        "Alarms in the Inbox",
+        "Unusual costs in the Inbox",
+    ] {
+        assert!(headings.iter().any(|h| h == title), "{title}: {headings:?}");
+    }
     row("staging").set_active(false);
     // The second profile of an account takes over from the first.
     row("production-admin").set_active(true);
@@ -164,7 +178,10 @@ fn the_card_lists_the_profiles_and_save_sends_only_the_owners_choices() {
 fn the_card_says_what_alarms_and_costs_need_and_takes_an_amount() {
     let host = Host::new(|data| data.settings.aws.tag_key = String::new());
     let view = host.sources();
-    assert_eq!(host.text("sy-aws-alarm-line"), "Set a tag to see alarms.");
+    assert_eq!(
+        host.text("sy-aws-alarm-line"),
+        "Set a tag to see alarms. Checked about every 2 minutes"
+    );
     assert!(host
         .text("sy-aws-cost-line")
         .starts_with("Once a day: about $0.60 a month. Next: "));
@@ -195,8 +212,7 @@ fn the_card_says_what_alarms_and_costs_need_and_takes_an_amount() {
     let tick: gtk::CheckButton = host.widget("sy-aws-cost-staging");
     assert!(tick.is_active());
     tick.set_active(false);
-    host.widget::<adw::SwitchRow>("sy-aws-costs")
-        .set_active(false);
+    host.widget::<gtk::Switch>("sy-aws-costs").set_active(false);
     host.save();
     let saved = host.saved(1);
     assert_eq!(saved["tag_key"], "switchyard");
@@ -308,15 +324,30 @@ fn connecting_needs_no_token_and_a_refusal_is_said_on_the_card() {
     let view = host.sources();
     assert_eq!(
         host.text("sy-aws-none"),
-        "No SSO profile found. Run `aws configure sso`."
+        "No SSO profile found. Run aws configure sso."
     );
+    assert!(!host.there("sy-conn-connect-aws"), "nothing to connect");
+    let mut expired = app_core::testing::aws_profiles();
+    expired.profiles.truncate(2);
+    expired.profiles[0].problem = expired.profiles[1].problem.clone();
+    expired.profiles[0].command = expired.profiles[1].command.clone();
+    host.core.data().aws = Some(expired);
+    host.controller.load_aws();
+    pump_until("the profiles", || {
+        host.follow(&view);
+        host.there("sy-conn-connect-aws")
+    });
     let connect: gtk::Button = host.widget("sy-conn-connect-aws");
     assert_eq!(connect.label().unwrap(), "Connect");
     connect.emit_clicked();
     pump_until("the refusal", || host.there("sy-conn-failed-aws"));
-    assert!(host
-        .text("sy-conn-failed-aws")
-        .starts_with("No SSO profile"));
+    assert_eq!(
+        host.text("sy-conn-failed-aws"),
+        "\u{25b2} The SSO login is expired."
+    );
+    // One command for the login, on the first profile that has it.
+    assert!(host.there("sy-aws-command-production"));
+    assert!(!host.there("sy-aws-command-staging"));
     host.core.data().aws = Some(app_core::testing::aws_profiles());
     host.widget::<gtk::Button>("sy-conn-connect-aws")
         .emit_clicked();
@@ -325,6 +356,51 @@ fn connecting_needs_no_token_and_a_refusal_is_said_on_the_card() {
         host.there("sy-conn-disconnect-aws")
     });
     assert!(!host.there("sy-conn-failed-aws"));
+    host.close();
+}
+
+fn a_saved_switch_stays_and_what_is_put_right_is_no_longer_said() {
+    let host = Host::new(|_| {});
+    let view = host.sources();
+    let from: adw::EntryRow = host.widget("sy-aws-from");
+    from.set_text("five");
+    host.widget::<gtk::Button>("sy-conn-check-aws")
+        .emit_clicked();
+    pump_until("the reason", || host.there("sy-conn-failed-aws"));
+    host.save();
+    pump_until_idle();
+    assert!(host.says("Enter an amount in US dollars, 0 or more."));
+    from.set_text("5");
+    pump_until_idle();
+    assert!(!host.there("sy-conn-failed-aws"), "corrected");
+    assert!(!host.says("Enter an amount in US dollars, 0 or more."));
+    // Core takes the save and then cannot say what it made of the profiles.
+    host.core.data().failing_methods.push("aws.profiles".into());
+    let staging: gtk::Switch = host.widget("sy-aws-profile-staging");
+    staging.set_active(false);
+    host.save();
+    pump_until("saved", || host.says("Saved"));
+    host.follow(&view);
+    assert!(!staging.is_active(), "the saved choice stays");
+    host.core.data().failing_methods.clear();
+    host.controller.load_aws();
+    pump_until("Core's answer", || {
+        host.follow(&view);
+        !host.there("sy-aws-again")
+    });
+    assert!(!staging.is_active());
+    host.close();
+}
+
+fn costs_without_a_chosen_profile_that_is_on_say_so() {
+    let host = Host::new(|data| data.settings.aws.cost_profiles = vec!["sandbox".into()]);
+    let view = host.sources();
+    let check: adw::ExpanderRow = host.widget("sy-aws-check-with");
+    let words = "None of these profiles is on, so costs are not checked.";
+    assert_eq!(check.subtitle(), words);
+    host.widget::<gtk::Switch>("sy-aws-costs").set_active(false);
+    host.follow(&view);
+    assert_ne!(check.subtitle(), words, "costs are off");
     host.close();
 }
 
@@ -345,7 +421,10 @@ fn long_names_and_many_profiles_fit_the_smallest_window() {
     let (least, ..) = card.measure(gtk::Orientation::Horizontal, -1);
     assert!(least <= 328, "{least} pixels wide at the least");
     // Every control can be reached by keyboard and has a name.
-    for name in ["sy-aws-alarms", "sy-aws-costs", "sy-aws-tag", "sy-aws-from"] {
+    for name in ["sy-aws-alarms", "sy-aws-costs"] {
+        assert!(host.widget::<gtk::Switch>(name).is_focusable(), "{name}");
+    }
+    for name in ["sy-aws-tag", "sy-aws-from"] {
         let row: adw::PreferencesRow = host.widget(name);
         assert!(
             row.is_focusable() || row.child_focus(gtk::DirectionType::TabForward),
@@ -478,6 +557,14 @@ fn every_fact_of_an_alarm_is_drawn_whole() {
         view.refresh(&host.controller.snapshot());
         host.there("sy-facts")
     });
+    // The header says "AWS · Alarm" and no number: an alarm has none a person knows.
+    assert!(host.says("AWS \u{b7} Alarm"));
+    let keys = all(&host.root(), &|w| {
+        w.has_css_class("sy-key") && w.is_mapped()
+    });
+    assert!(!keys.iter().any(|w| w
+        .downcast_ref::<gtk::Label>()
+        .is_some_and(|l| l.text() == "AWS")));
     let facts: gtk::Widget = host.widget("sy-facts");
     for text in ["production", "eu-west-1", long.as_str(), rule.as_str()] {
         let label = all(&facts, &|w| {
@@ -498,6 +585,8 @@ pub(crate) fn the_aws_screens() {
     the_card_says_what_alarms_and_costs_need_and_takes_an_amount();
     connect_saves_what_the_card_shows_first();
     connecting_needs_no_token_and_a_refusal_is_said_on_the_card();
+    a_saved_switch_stays_and_what_is_put_right_is_no_longer_said();
+    costs_without_a_chosen_profile_that_is_on_say_so();
     a_core_that_does_not_answer_leaves_the_list();
     long_names_and_many_profiles_fit_the_smallest_window();
     an_older_core_has_no_card();

@@ -1,9 +1,8 @@
 //! The AWS card of Settings. The words and what is saved are in `app_core::aws`. Every name of a
 //! profile comes from the owner's AWS configuration and is shown as plain text.
 
-use crate::connectors::{plain, CardView};
+use crate::connectors::{plain, set_code, CardView};
 use crate::ctx::{on_main, signature, Ctx};
-use crate::settings::switch_row;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::aws::*;
@@ -19,20 +18,18 @@ pub struct AwsCard {
     pub root: gtk::Box,
     pub status: Rc<CardView>,
     profiles: adw::PreferencesGroup,
-    profile_rows: RefCell<Vec<(String, adw::SwitchRow)>>,
+    profile_rows: RefCell<Vec<ProfileRow>>,
     /// Why there are no profiles, or that Core did not answer.
     none: gtk::Label,
     none_row: adw::PreferencesRow,
     again: gtk::Button,
-    /// "Run COMMAND", once for each expired login.
-    commands: gtk::Box,
     regions: adw::EntryRow,
-    alarms: adw::SwitchRow,
+    alarms: gtk::Switch,
     tag: adw::EntryRow,
     value: adw::EntryRow,
     alarm_line: gtk::Label,
     alarm_line_row: adw::PreferencesRow,
-    costs: adw::SwitchRow,
+    costs: gtk::Switch,
     check_with: adw::ExpanderRow,
     cost_rows: RefCell<Vec<(String, adw::ActionRow, gtk::CheckButton)>>,
     from: adw::EntryRow,
@@ -40,9 +37,93 @@ pub struct AwsCard {
     cost_line: gtk::Label,
     /// What the owner changed and has not saved.
     draft: RefCell<AwsDraft>,
+    /// Told when an amount that could not be saved was corrected.
+    amount_fixed: RefCell<Option<Box<dyn Fn()>>>,
     /// Set while the card draws, so that its own changes are not taken for the owner's.
     drawing: Cell<bool>,
     last: Cell<u64>,
+}
+
+/// One profile: its name and switch, and under them what is wrong with it.
+struct ProfileRow {
+    name: String,
+    row: adw::PreferencesRow,
+    switch: gtk::Switch,
+    detail: gtk::Label,
+    problem: gtk::Label,
+    command_line: gtk::Box,
+    command: gtk::Label,
+}
+
+impl ProfileRow {
+    fn new(ctx: &Rc<Ctx>, name: &str) -> ProfileRow {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        column.set_margin_top(8);
+        column.set_margin_bottom(8);
+        column.set_margin_start(12);
+        column.set_margin_end(12);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        words.set_hexpand(true);
+        let detail = plain("");
+        detail.add_css_class("dim-label");
+        detail.add_css_class("caption");
+        detail.set_widget_name(&format!("sy-aws-detail-{name}"));
+        words.append(&plain(name));
+        words.append(&detail);
+        let switch = gtk::Switch::new();
+        switch.set_valign(gtk::Align::Center);
+        switch.set_widget_name(&format!("sy-aws-profile-{name}"));
+        switch.update_property(&[gtk::accessible::Property::Label(name)]);
+        line.append(&words);
+        line.append(&switch);
+        let problem = plain("");
+        problem.add_css_class("sy-conn-problem");
+        problem.set_widget_name(&format!("sy-aws-problem-{name}"));
+        let command_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let command = plain("");
+        command.add_css_class("monospace");
+        command.set_selectable(true);
+        command.set_hexpand(true);
+        command.set_widget_name(&format!("sy-aws-command-{name}"));
+        let copy = gtk::Button::with_label(COPY_COMMAND);
+        copy.set_valign(gtk::Align::Center);
+        copy.set_widget_name(&format!("sy-aws-copy-of-{name}"));
+        let (ctx, said) = (ctx.clone(), command.clone());
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&said.text());
+            ctx.toast("Command copied");
+        });
+        command_line.append(&command);
+        command_line.append(&copy);
+        column.append(&line);
+        column.append(&problem);
+        column.append(&command_line);
+        let row = adw::PreferencesRow::new();
+        row.set_activatable(false);
+        row.set_focusable(false);
+        row.set_child(Some(&column));
+        ProfileRow {
+            name: name.to_string(),
+            row,
+            switch,
+            detail,
+            problem,
+            command_line,
+            command,
+        }
+    }
+}
+
+/// The switch beside a heading, which names it.
+fn heading_switch(group: &adw::PreferencesGroup, name: &str) -> gtk::Switch {
+    let switch = gtk::Switch::new();
+    switch.set_valign(gtk::Align::Center);
+    switch.set_widget_name(name);
+    let title = group.title();
+    switch.update_property(&[gtk::accessible::Property::Label(&title)]);
+    group.set_header_suffix(Some(&switch));
+    switch
 }
 
 fn entry(title: &str, name: &str) -> adw::EntryRow {
@@ -119,17 +200,13 @@ impl AwsCard {
         none_row.set_child(Some(&why));
         profiles.add(&none_row);
         root.append(&profiles);
-        let commands = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        root.append(&commands);
-        root.append(&note(ONLY_SSO, "sy-aws-only-sso"));
-
-        let regions = entry(REGIONS, "sy-aws-regions");
-        let of_regions = group("", "");
+        let regions = entry(REGION_NAMES, "sy-aws-regions");
+        let of_regions = group(REGIONS, REGIONS_HINT);
         of_regions.add(&regions);
         root.append(&of_regions);
 
-        let alarms = switch_row(ALARMS, "", true);
-        alarms.set_widget_name("sy-aws-alarms");
+        let of_alarms = group(ALARMS, "");
+        let alarms = heading_switch(&of_alarms, "sy-aws-alarms");
         let tag = entry(TAG, "sy-aws-tag");
         let value = entry(VALUE, "sy-aws-value");
         value.update_property(&[gtk::accessible::Property::Placeholder(ANY)]);
@@ -139,15 +216,13 @@ impl AwsCard {
         value.add_suffix(&any);
         value.connect_changed(move |row| any.set_visible(row.text().is_empty()));
         let (alarm_line, alarm_line_row) = line_row("sy-aws-alarm-line");
-        let of_alarms = group("", "");
-        of_alarms.add(&alarms);
         of_alarms.add(&tag);
         of_alarms.add(&value);
         of_alarms.add(&alarm_line_row);
         root.append(&of_alarms);
 
-        let costs = switch_row(COSTS, "", true);
-        costs.set_widget_name("sy-aws-costs");
+        let of_costs = group(COSTS, "");
+        let costs = heading_switch(&of_costs, "sy-aws-costs");
         let check_with = adw::ExpanderRow::new();
         check_with.set_use_markup(false);
         check_with.set_title(CHECK_WITH);
@@ -160,14 +235,13 @@ impl AwsCard {
         amount_error.add_css_class("sy-conn-problem");
         amount_error_row.set_visible(false);
         let (cost_line, cost_line_row) = line_row("sy-aws-cost-line");
-        let of_costs = group("", "");
-        of_costs.add(&costs);
         of_costs.add(&check_with);
         of_costs.add(&from);
         of_costs.add(&amount_error_row);
         of_costs.add(&cost_line_row);
         root.append(&of_costs);
         root.append(&note(MANAGEMENT, "sy-aws-management"));
+        root.append(&note(NO_MONITOR, "sy-aws-no-monitor"));
         let monitor = gtk::LinkButton::with_label(MONITOR_PAGE, MONITOR_TITLE);
         monitor.set_halign(gtk::Align::Start);
         monitor.add_css_class("sy-link");
@@ -182,7 +256,6 @@ impl AwsCard {
             none,
             none_row,
             again,
-            commands,
             regions,
             alarms,
             tag,
@@ -196,6 +269,7 @@ impl AwsCard {
             amount_error_row,
             cost_line,
             draft: RefCell::default(),
+            amount_fixed: RefCell::default(),
             drawing: Cell::new(false),
             last: Cell::new(0),
         });
@@ -220,15 +294,15 @@ impl AwsCard {
         });
 
         type Switch = fn(&mut AwsDraft, bool);
-        let switches: [(&adw::SwitchRow, Switch); 2] = [
+        let switches: [(&gtk::Switch, Switch); 2] = [
             (&self.alarms, |d, on| d.alarms = Some(on)),
             (&self.costs, |d, on| d.costs = Some(on)),
         ];
-        for (row, change) in switches {
+        for (switch, change) in switches {
             let weak = Rc::downgrade(self);
-            row.connect_active_notify(move |row| {
+            switch.connect_active_notify(move |switch| {
                 if let Some(card) = weak.upgrade() {
-                    card.edit(|draft, _| change(draft, row.is_active()));
+                    card.edit(|draft, _| change(draft, switch.is_active()));
                 }
             });
         }
@@ -257,6 +331,7 @@ impl AwsCard {
             return;
         }
         let state = self.ctx.controller.snapshot();
+        let was_wrong = self.amount_is_wrong();
         {
             let mut draft = self.draft.borrow_mut();
             change(&mut draft, &state);
@@ -286,6 +361,22 @@ impl AwsCard {
             }
         }
         self.refresh(&state);
+        if was_wrong && !self.amount_is_wrong() {
+            self.status.clear_save_failure();
+            if let Some(fixed) = self.amount_fixed.borrow().as_ref() {
+                fixed();
+            }
+        }
+    }
+
+    pub fn set_amount_fixed(&self, fixed: impl Fn() + 'static) {
+        *self.amount_fixed.borrow_mut() = Some(Box::new(fixed));
+    }
+
+    fn amount_is_wrong(&self) -> bool {
+        let draft = self.draft.borrow();
+        let typed = draft.amount.as_ref();
+        typed.is_some_and(|typed| parse_amount(typed, decimal_sign()).is_none())
     }
 
     /// Saves what the owner changed, and answers when Core's answer counts again.
@@ -305,6 +396,7 @@ impl AwsCard {
             move |result: RpcResult<()>| {
                 if result.is_ok() {
                     card.draft.borrow_mut().saved(&sent);
+                    card.status.clear_save_failure();
                 }
                 card.refresh(&card.ctx.controller.snapshot());
                 done(result);
@@ -313,6 +405,11 @@ impl AwsCard {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        if !state.aws_is_older_than_the_save() {
+            self.draft.borrow_mut().answered();
+        }
+        let none = state.aws.as_ref().is_some_and(|a| a.profiles.is_empty());
+        self.status.set_no_connect(none);
         self.status.refresh(state);
         let settings = stored(state);
         let draft = self.draft.borrow().clone();
@@ -330,7 +427,7 @@ impl AwsCard {
             return;
         }
         self.drawing.set(true);
-        self.draw(state, &settings, &draft, entry.as_ref(), &now);
+        self.draw(state, &settings, &draft, &now);
         self.drawing.set(false);
     }
 
@@ -339,7 +436,6 @@ impl AwsCard {
         state: &AppState,
         settings: &AwsSettings,
         draft: &AwsDraft,
-        entry: Option<&ConnectorStatus>,
         now: &chrono::DateTime<chrono::Local>,
     ) {
         let answer = state.aws.as_ref();
@@ -351,10 +447,9 @@ impl AwsCard {
             (None, None) => Some("Loading...".into()),
             (None, Some(a)) => a.profiles.is_empty().then(|| NO_PROFILE.to_string()),
         };
-        self.none.set_text(why.as_deref().unwrap_or_default());
+        set_code(&self.none, why.as_deref().unwrap_or_default());
         self.none_row.set_visible(why.is_some());
         self.again.set_visible(state.aws_error.is_some());
-        self.show_commands(&commands(entry, profiles));
 
         let text = |row: &adw::EntryRow, typed: &Option<String>, core: &str| {
             let shown = typed.as_deref().unwrap_or(core);
@@ -363,11 +458,14 @@ impl AwsCard {
                 row.set_text(shown);
             }
         };
-        text(
-            &self.regions,
-            &draft.regions,
-            &regions_in_use(state, settings),
-        );
+        let in_use = regions_in_use(state, settings);
+        text(&self.regions, &draft.regions, &in_use);
+        let own = match &draft.regions {
+            Some(typed) => !typed.is_empty(),
+            None => !settings.regions.is_empty(),
+        };
+        self.regions
+            .set_title(if own { REGION_NAMES } else { FROM_PROFILES });
         self.alarms
             .set_active(draft.alarms.unwrap_or(settings.alarms));
         text(&self.tag, &draft.tag_key, &settings.tag_key);
@@ -409,45 +507,47 @@ impl AwsCard {
         }
     }
 
-    fn show_commands(&self, commands: &[String]) {
-        clear_box(&self.commands);
-        self.commands.set_visible(!commands.is_empty());
-        for (at, command) in commands.iter().enumerate() {
-            let line = plain(&format!("Run {command}"));
-            line.set_widget_name(&format!("sy-aws-command-{at}"));
-            line.set_selectable(true);
-            line.add_css_class("sy-conn-problem");
-            self.commands.append(&line);
-        }
-    }
-
     fn show_profiles(self: &Rc<Self>, profiles: &[AwsProfile], draft: &AwsDraft) {
         let names = || profiles.iter().map(|p| &p.name);
-        if !self.profile_rows.borrow().iter().map(|r| &r.0).eq(names()) {
-            for (_, row) in self.profile_rows.take() {
-                self.profiles.remove(&row);
+        if !self
+            .profile_rows
+            .borrow()
+            .iter()
+            .map(|r| &r.name)
+            .eq(names())
+        {
+            for row in self.profile_rows.take() {
+                self.profiles.remove(&row.row);
             }
             for name in names() {
-                let row = adw::SwitchRow::new();
-                row.set_use_markup(false);
-                row.set_title(name);
-                row.set_widget_name(&format!("sy-aws-profile-{name}"));
+                let row = ProfileRow::new(&self.ctx, name);
                 let (weak, of) = (Rc::downgrade(self), name.clone());
-                row.connect_active_notify(move |row| {
+                row.switch.connect_active_notify(move |switch| {
                     let Some(card) = weak.upgrade() else { return };
                     card.edit(|draft, state| {
                         if let Some(answer) = &state.aws {
-                            draft.switch(&answer.profiles, &of, row.is_active());
+                            let costs = stored(state).cost_profiles;
+                            draft.switch(&answer.profiles, &costs, &of, switch.is_active());
                         }
                     });
                 });
-                self.profiles.add(&row);
-                self.profile_rows.borrow_mut().push((name.clone(), row));
+                self.profiles.add(&row.row);
+                self.profile_rows.borrow_mut().push(row);
             }
         }
-        for ((_, row), profile) in self.profile_rows.borrow().iter().zip(profiles) {
-            row.set_subtitle(&profile_lines(profile));
-            row.set_active(draft.on(profile));
+        // A command of one login is said on the first profile that has it.
+        let mut said: Vec<&String> = vec![];
+        for (row, profile) in self.profile_rows.borrow().iter().zip(profiles) {
+            row.detail.set_text(&profile_lines(profile));
+            row.switch.set_active(draft.on(profile));
+            let problem = profile.problem.as_ref().map(|p| format!("▲ {p}"));
+            set_code(&row.problem, problem.as_deref().unwrap_or_default());
+            row.problem.set_visible(problem.is_some());
+            let command = profile.command.as_ref().filter(|c| !said.contains(c));
+            said.extend(command);
+            row.command
+                .set_text(command.map(String::as_str).unwrap_or_default());
+            row.command_line.set_visible(command.is_some());
         }
     }
 
@@ -498,7 +598,15 @@ impl AwsCard {
             .filter(|row| row.1)
             .map(|row| row.0.as_str())
             .collect();
-        self.check_with.set_subtitle(&asked.join(", "));
+        let costs = self.costs.is_active();
+        let unasked = costs && none_on(chosen, &on);
+        if unasked {
+            self.check_with.set_subtitle(NONE_ON);
+            self.check_with.add_css_class("sy-conn-problem");
+        } else {
+            self.check_with.set_subtitle(&asked.join(", "));
+            self.check_with.remove_css_class("sy-conn-problem");
+        }
     }
 }
 
@@ -508,7 +616,9 @@ fn stored(state: &AppState) -> AwsSettings {
 }
 
 fn regions_in_use(state: &AppState, settings: &AwsSettings) -> String {
-    let answer = state.aws.as_ref();
+    // An answer from before the save does not take back what was saved.
+    let stale = state.aws_is_older_than_the_save() && !settings.regions.is_empty();
+    let answer = state.aws.as_ref().filter(|_| !stale);
     answer.map_or(&settings.regions, |a| &a.regions).join(", ")
 }
 

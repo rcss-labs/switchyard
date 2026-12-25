@@ -4,6 +4,7 @@
 use crate::ctx::Ctx;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::aws::CHECKING;
 use app_core::connectors::*;
 use app_core::controller::ConnectHandle;
 use app_core::state::{AppState, Area, Connectors};
@@ -32,6 +33,24 @@ fn shape_glyph(shape: Shape) -> (&'static str, &'static str) {
 /// Saves what the card holds and answers, before Core is asked to ask the service.
 type BeforeAsking = Rc<dyn Fn(Box<dyn FnOnce(RpcResult<()>)>)>;
 
+/// The words with their commands, written in backticks, in the monospace font.
+pub fn set_code(label: &gtk::Label, words: &str) {
+    let (text, spans) = app_core::aws::code_spans(words);
+    set_mono(label, &text, &spans);
+}
+
+pub fn set_mono(label: &gtk::Label, text: &str, spans: &[std::ops::Range<usize>]) {
+    let attributes = gtk::pango::AttrList::new();
+    for span in spans {
+        let mut mono = gtk::pango::AttrString::new_family("monospace");
+        mono.set_start_index(span.start as u32);
+        mono.set_end_index(span.end as u32);
+        attributes.insert(mono);
+    }
+    label.set_text(text);
+    label.set_attributes(Some(&attributes));
+}
+
 /// The state of one connector with what can be done about it: the first row of its card.
 pub struct CardView {
     ctx: Rc<Ctx>,
@@ -49,6 +68,10 @@ pub struct CardView {
     connecting: RefCell<Option<ConnectHandle>>,
     failed: gtk::Label,
     before_asking: RefCell<Option<BeforeAsking>>,
+    /// The message is of a save that failed, which a later save can put right.
+    failed_to_save: Cell<bool>,
+    /// AWS without a profile has nothing to connect.
+    no_connect: Cell<bool>,
     last: Cell<u64>,
 }
 
@@ -117,6 +140,8 @@ impl CardView {
             connecting: RefCell::default(),
             failed,
             before_asking: RefCell::default(),
+            failed_to_save: Cell::new(false),
+            no_connect: Cell::new(false),
             last: Cell::new(0),
         })
     }
@@ -125,8 +150,8 @@ impl CardView {
         let (glyph, css) = shape_glyph(shape);
         self.glyph.set_text(glyph);
         self.glyph.set_css_classes(&[css]);
-        self.words.set_text(words);
-        self.note.set_text(note.unwrap_or_default());
+        set_code(&self.words, words);
+        set_code(&self.note, note.unwrap_or_default());
         self.note.set_visible(note.is_some());
         self.info.set_visible(false);
         self.cli_missing.set_visible(false);
@@ -142,6 +167,7 @@ impl CardView {
             error,
             self.checking.get(),
             self.connecting.borrow().is_some(),
+            self.no_connect.get(),
         ));
         if sig == self.last.replace(sig) {
             return;
@@ -163,15 +189,18 @@ impl CardView {
         let now = chrono::Local::now();
         let card = card(self.service, &status, state.connect_supported, &now);
         self.say(card.shape, &card.words, card.note.as_deref());
-        if status.is_set {
+        if status.is_set && status.state == ConnectorState::Connected {
             self.failed.set_visible(false);
         }
         self.info.set_text(card.info.as_deref().unwrap_or_default());
         self.info.set_visible(card.info.is_some());
         self.cli_missing.set_visible(card.cli_missing);
+        let aws = self.service == Service::Aws;
+        if aws && self.checking.get() {
+            self.words.set_text(CHECKING);
+        }
         if self.connecting.borrow().is_some() {
-            let busy = gtk::Button::with_label("Checking…");
-            busy.set_sensitive(false);
+            self.words.set_text(CHECKING);
             let cancel = gtk::Button::with_label("Cancel");
             cancel.set_widget_name(&format!("sy-conn-cancel-{}", self.service.name()));
             let weak = Rc::downgrade(self);
@@ -183,11 +212,13 @@ impl CardView {
                     card.redraw();
                 }
             });
-            self.buttons.append(&busy);
             self.buttons.append(&cancel);
             return;
         }
         for action in card.actions {
+            if action == Action::Connect && self.no_connect.get() {
+                continue;
+            }
             let checking =
                 self.checking.get() && matches!(action, Action::CheckAgain | Action::CheckNow);
             let button = gtk::Button::with_label(if checking {
@@ -245,6 +276,17 @@ impl CardView {
         }
     }
 
+    pub fn set_no_connect(&self, none: bool) {
+        self.no_connect.set(none);
+    }
+
+    /// What a save could not do is done now.
+    pub fn clear_save_failure(&self) {
+        if self.failed_to_save.replace(false) {
+            self.failed.set_visible(false);
+        }
+    }
+
     pub fn set_before_asking(&self, save: impl Fn(Box<dyn FnOnce(RpcResult<()>)>) + 'static) {
         *self.before_asking.borrow_mut() = Some(Rc::new(save));
     }
@@ -252,6 +294,7 @@ impl CardView {
     /// Runs `then` once what the card holds is saved; when it cannot be, the card says why.
     fn after_saving(self: &Rc<Self>, then: fn(&Rc<Self>)) {
         self.failed.set_visible(false);
+        self.failed_to_save.set(false);
         let Some(save) = self.before_asking.borrow().clone() else {
             return then(self);
         };
@@ -262,8 +305,9 @@ impl CardView {
             match result {
                 Ok(()) => then(&card),
                 Err(error) => {
-                    card.failed.set_text(&error.user_message());
+                    set_code(&card.failed, &error.user_message());
                     card.failed.set_visible(true);
+                    card.failed_to_save.set(true);
                 }
             }
         }));
@@ -300,8 +344,10 @@ impl CardView {
             };
             card.connecting.take();
             if let Err(error) = result {
-                card.failed.set_text(&error.user_message());
+                set_code(&card.failed, &format!("▲ {}", error.user_message()));
                 card.failed.set_visible(true);
+                // The profiles say which login it is about, and what to run.
+                card.ctx.controller.load_aws();
             }
             card.redraw();
         });

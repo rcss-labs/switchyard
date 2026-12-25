@@ -37,7 +37,8 @@ pub fn aws_items() -> [SourceItem; 2] {
             "detail": {"type_label": "Alarm", "chips": [{"text": "Alarm", "tone": "bad"}],
                 "facts": [{"label": "Account", "text": "production"}, {"label": "Region", "text": "eu-west-1"},
                     {"label": "Description", "text": "More than 1% of the requests to the orders service have failed for five minutes. Look at the last deployment first."},
-                    {"label": "Since", "text": "25 December, 13:58"}],
+                    {"label": "Rule", "text": "5XXError > 5 for 3 minutes"},
+                    {"label": "Since", "text": "2026-12-25 11:58 UTC"}],
                 "sections": []}
         }),
         7,

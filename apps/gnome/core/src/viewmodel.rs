@@ -1588,4 +1588,25 @@ mod aws_tests {
         assert_eq!(fill.message(), "Look at Amazon EC2 costs more than usual");
         assert_eq!(crate::ready::stamp(&alarm), None);
     }
+
+    #[test]
+    fn a_title_without_latin_letters_or_digits_leaves_no_dash_at_the_end() {
+        let [mut alarm, mut cost] = aws_items();
+        for title in ["\u{5ea}\u{5e7}\u{5dc}\u{5d4} !!", "!!!", "-", ""] {
+            alarm.title = title.into();
+            cost.title = title.into();
+            assert_eq!(branch_for_item(&alarm), "alarm", "{title:?}");
+            assert_eq!(branch_for_item(&cost), "cost");
+            for pattern in ["alarm/{ticket}", "fix-{ticket}", "{ticket}"] {
+                let template: Template = serde_json::from_value(serde_json::json!(
+                    {"name": "Look", "workspace": "worktree", "first_prompt": "x",
+                     "branch_pattern": pattern}
+                ))
+                .unwrap();
+                let branch = Fill::new(&template, Some(&alarm), None).branch();
+                let end = branch.unwrap_or_default();
+                assert!(!end.ends_with(['-', '/']), "{title:?} {pattern}: {end}");
+            }
+        }
+    }
 }

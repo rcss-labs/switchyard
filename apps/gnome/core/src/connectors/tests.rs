@@ -1142,6 +1142,9 @@ mod aws {
             let card = card(Service::Aws, &entry(state, None), true, &Utc::now());
             assert_eq!(card.actions, actions, "{state:?}");
         }
+        let unchecked = entry(ConnectorState::Unchecked, None);
+        let card = card(Service::Aws, &unchecked, true, &Utc::now());
+        assert_eq!(card.words, "Connected, not checked yet");
         assert!(Service::Aws.fields().is_empty());
         assert_eq!(Service::Aws.title(), "AWS");
         assert_eq!(Service::Aws.source(), Some(SourceKind::Aws));

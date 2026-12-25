@@ -49,7 +49,7 @@ fn stored() -> AwsSettings {
 fn switching_on_the_second_profile_of_an_account_swaps_them() {
     let profiles = fixture().profiles;
     let mut draft = AwsDraft::default();
-    draft.switch(&profiles, "production-admin", true);
+    draft.switch(&profiles, &[], "production-admin", true);
     assert!(draft.on(&profiles[2]) && !draft.on(&profiles[0]));
     assert_eq!(
         draft.changes(&stored(), '.').unwrap(),
@@ -59,7 +59,7 @@ fn switching_on_the_second_profile_of_an_account_swaps_them() {
         ]
     );
     // And back again: nothing is left to save.
-    draft.switch(&profiles, "production", true);
+    draft.switch(&profiles, &[], "production", true);
     assert!(draft.is_empty(), "{draft:?}");
 }
 
@@ -67,13 +67,15 @@ fn switching_on_the_second_profile_of_an_account_swaps_them() {
 fn a_switch_shows_cores_answer_until_the_owner_changes_it() {
     let mut profiles = fixture().profiles;
     let mut draft = AwsDraft::default();
-    draft.switch(&profiles, "staging", false);
+    draft.switch(&profiles, &[], "staging", false);
     profiles[0].on = false;
     assert!(!draft.on(&profiles[0]), "Core's answer");
     assert!(!draft.on(&profiles[1]), "the owner's");
     let sent = draft.clone();
     draft.tag_key = Some("team".into());
     draft.saved(&sent);
+    assert!(!draft.on(&profiles[1]), "kept until Core has answered");
+    draft.answered();
     assert!(draft.on(&profiles[1]), "Core's answer counts again");
     assert_eq!(draft.tag_key.as_deref(), Some("team"), "written meanwhile");
 }
@@ -104,10 +106,7 @@ fn only_what_differs_is_saved_and_a_bad_amount_saves_nothing() {
 fn a_profile_shows_its_account_its_twin_and_its_problem() {
     let profiles = fixture().profiles;
     assert_eq!(profile_lines(&profiles[0]), "1111\u{2026}1111");
-    assert_eq!(
-        profile_lines(&profiles[1]),
-        "2222\u{2026}2222\nThe SSO login is expired."
-    );
+    assert_eq!(profile_lines(&profiles[1]), "2222\u{2026}2222");
     assert_eq!(
         profile_lines(&profiles[2]),
         "1111\u{2026}1111 \u{b7} Same account as production"
@@ -178,7 +177,11 @@ fn regions_are_read_from_a_list() {
 
 #[test]
 fn alarms_need_a_tag_and_say_how_often_they_are_checked() {
-    assert_eq!(alarm_line("", Some(120)).as_deref(), Some(NO_TAG));
+    assert_eq!(
+        alarm_line("", Some(120)).as_deref(),
+        Some("Set a tag to see alarms. Checked about every 2 minutes")
+    );
+    assert_eq!(alarm_line("", None).as_deref(), Some(NO_TAG));
     assert_eq!(
         alarm_line("switchyard", Some(120)).as_deref(),
         Some("Checked about every 2 minutes")
@@ -259,4 +262,37 @@ fn the_empty_inbox_names_aws_where_it_names_the_other_sources() {
         let (none, empty) = empty_words(yumdrake, false);
         assert!(!none.contains("AWS") && !empty.contains("AWS"));
     }
+}
+
+#[test]
+fn a_swap_takes_the_old_name_out_of_the_cost_profiles() {
+    let profiles = fixture().profiles;
+    let chosen = names(&["production", "staging"]);
+    let mut draft = AwsDraft::default();
+    draft.switch(&profiles, &chosen, "production-admin", true);
+    assert_eq!(
+        draft.cost_profiles,
+        Some(names(&["production-admin", "staging"]))
+    );
+    draft.switch(&profiles, &chosen, "production", true);
+    assert!(draft.is_empty(), "{draft:?}");
+    // All that are on stays all that are on.
+    draft.switch(&profiles, &[], "production-admin", true);
+    assert_eq!(draft.cost_profiles, None);
+}
+
+#[test]
+fn chosen_profiles_that_are_all_off_are_said() {
+    let on = names(&["production"]);
+    assert!(none_on(&names(&["sandbox"]), &on));
+    assert!(!none_on(&[], &on), "all that are on");
+    assert!(!none_on(&names(&["sandbox", "production"]), &on));
+}
+
+#[test]
+fn a_command_in_a_sentence_is_shown_as_one() {
+    let (text, spans) = code_spans(NO_PROFILE);
+    assert_eq!(text, "No SSO profile found. Run aws configure sso.");
+    assert_eq!(&text[spans[0].clone()], "aws configure sso");
+    assert_eq!(code_spans("a ` b"), ("a ` b".into(), vec![]));
 }

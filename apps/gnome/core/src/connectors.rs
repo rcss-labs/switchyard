@@ -289,6 +289,9 @@ where
         }
         // The card says the command itself, once for all the profiles of a login.
         card.note = None;
+        if status.state == ConnectorState::Unchecked && status.is_set {
+            card.words = "Connected, not checked yet".into();
+        }
     }
     let Some(label) = service.label() else {
         return card;
@@ -593,7 +596,7 @@ pub fn disconnect_message(service: Service) -> String {
         ),
         Service::Onepassword => "The token is deleted.".into(),
         Service::Yumdrake => "Your token is deleted and failed runs leave the Inbox. Agents keep their own login.".into(),
-        Service::Aws => "AWS is turned off. Nothing is deleted.".into(),
+        Service::Aws => "AWS is turned off. Nothing is deleted, and your AWS configuration is not changed.".into(),
         Service::YumdrakeAgents => "The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays.".into(),
     }
 }

@@ -22,6 +22,12 @@ pub const ONLY_SSO: &str =
 pub const AMOUNT_PROBLEM: &str = "Enter an amount in US dollars, 0 or more.";
 pub const MANAGEMENT: &str =
     "If you have a management account with cost monitors, choose only that one.";
+pub const NO_MONITOR: &str = "An account without a cost monitor finds nothing.";
+pub const NONE_ON: &str = "None of these profiles is on, so costs are not checked.";
+pub const REGIONS_HINT: &str = "Where alarms are looked for. Separate them with commas. Empty: the regions your profiles name.";
+pub const FROM_PROFILES: &str = "From your profiles";
+pub const REGION_NAMES: &str = "Region names";
+pub const CHECKING: &str = "Checking your profiles\u{2026}";
 pub const MONITOR_PAGE: &str =
     "https://docs.aws.amazon.com/cost-management/latest/userguide/getting-started-ad.html";
 pub const MONITOR_TITLE: &str = "Set up a cost monitor";
@@ -90,22 +96,46 @@ pub struct AwsDraft {
     pub costs: Option<bool>,
     pub cost_profiles: Option<Vec<String>>,
     pub amount: Option<String>,
+    /// Switches that were saved, until Core has answered about the profiles since.
+    pub kept: Vec<(String, bool)>,
 }
 
 impl AwsDraft {
-    pub fn is_empty(&self) -> bool {
-        *self == AwsDraft::default()
+    /// Core has answered about the profiles since the last save: its answer counts.
+    pub fn answered(&mut self) {
+        self.kept.clear();
     }
 
-    /// Whether a profile's switch is on: the owner's unsaved choice, else Core's.
+    /// Nothing to save.
+    pub fn is_empty(&self) -> bool {
+        let unsaved = AwsDraft {
+            kept: vec![],
+            ..self.clone()
+        };
+        unsaved == AwsDraft::default()
+    }
+
+    /// Whether a profile's switch is on: the owner's unsaved choice, else what was saved last
+    /// and Core has not answered about, else Core's.
     pub fn on(&self, profile: &AwsProfile) -> bool {
         let chosen = self.profiles.iter().find(|(n, _)| *n == profile.name);
-        chosen.map_or(profile.on, |(_, on)| *on)
+        chosen.map_or_else(|| self.stored_on(profile), |(_, on)| *on)
+    }
+
+    fn stored_on(&self, profile: &AwsProfile) -> bool {
+        let kept = self.kept.iter().find(|(n, _)| *n == profile.name);
+        kept.map_or(profile.on, |(_, on)| *on)
     }
 
     /// The switch of `name`. Switching on a profile whose account another one is on for swaps the
-    /// two. What is as Core has it again is no change.
-    pub fn switch(&mut self, profiles: &[AwsProfile], name: &str, on: bool) {
+    /// two, in the profiles asked about costs too. What is as stored again is no change.
+    pub fn switch(
+        &mut self,
+        profiles: &[AwsProfile],
+        cost_profiles: &[String],
+        name: &str,
+        on: bool,
+    ) {
         let Some(profile) = profiles.iter().find(|p| p.name == name) else {
             return;
         };
@@ -115,13 +145,28 @@ impl AwsDraft {
             .map(|p| p.name.as_str())
             .collect();
         self.choose(name, on);
-        for other in others {
+        for other in &others {
             self.choose(other, false);
         }
-        self.profiles.retain(|(n, on)| {
-            let core = profiles.iter().find(|p| p.name == *n);
-            core.is_none_or(|p| p.on != *on)
-        });
+        let mut chosen = self
+            .cost_profiles
+            .clone()
+            .unwrap_or_else(|| cost_profiles.to_vec());
+        for other in others {
+            if let Some(at) = chosen.iter().position(|n| n == other) {
+                if chosen.iter().any(|n| n == name) {
+                    chosen.remove(at);
+                } else {
+                    chosen[at] = name.to_string();
+                }
+            }
+        }
+        self.cost_profiles = Some(chosen).filter(|c| c != cost_profiles);
+        let stored: Vec<(String, bool)> = profiles
+            .iter()
+            .map(|p| (p.name.clone(), self.stored_on(p)))
+            .collect();
+        self.profiles.retain(|choice| !stored.contains(choice));
     }
 
     fn choose(&mut self, name: &str, on: bool) {
@@ -186,6 +231,10 @@ impl AwsDraft {
                 *now = None;
             }
         }
+        for (name, on) in &sent.profiles {
+            self.kept.retain(|(n, _)| n != name);
+            self.kept.push((name.clone(), *on));
+        }
         self.profiles.retain(|c| !sent.profiles.contains(c));
         drop_sent(&mut self.regions, &sent.regions);
         drop_sent(&mut self.alarms, &sent.alarms);
@@ -195,6 +244,27 @@ impl AwsDraft {
         drop_sent(&mut self.cost_profiles, &sent.cost_profiles);
         drop_sent(&mut self.amount, &sent.amount);
     }
+}
+
+/// Profiles are chosen for costs, and none of them is on.
+pub fn none_on(chosen: &[String], on: &[String]) -> bool {
+    !chosen.is_empty() && !chosen.iter().any(|n| on.contains(n))
+}
+
+/// A sentence with `commands` in backticks as it is shown: without them, and where they were.
+pub fn code_spans(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let pieces: Vec<&str> = text.split('`').collect();
+    if pieces.len() % 2 == 0 {
+        return (text.to_string(), vec![]);
+    }
+    let (mut plain, mut spans) = (String::new(), vec![]);
+    for (at, piece) in pieces.iter().enumerate() {
+        if at % 2 == 1 {
+            spans.push(plain.len()..plain.len() + piece.len());
+        }
+        plain.push_str(piece);
+    }
+    (plain, spans)
 }
 
 /// "1234…9012".
@@ -216,9 +286,6 @@ pub fn profile_lines(profile: &AwsProfile) -> String {
     let mut lines = short_account(&profile.account_id);
     if let Some(other) = &profile.same_as {
         lines += &format!(" \u{b7} Same account as {other}");
-    }
-    if let Some(problem) = &profile.problem {
-        lines += &format!("\n{problem}");
     }
     lines
 }
@@ -286,12 +353,16 @@ pub fn regions_from(text: &str) -> Vec<String> {
 
 /// The line under the tag.
 pub fn alarm_line(tag_key: &str, round_seconds: Option<u64>) -> Option<String> {
-    if tag_key.is_empty() {
-        return Some(NO_TAG.into());
+    let every = round_seconds.map(|seconds| {
+        let minutes = (seconds + 30) / 60;
+        let unit = if minutes == 1 { "minute" } else { "minutes" };
+        format!("Checked about every {minutes} {unit}")
+    });
+    match (tag_key.is_empty(), every) {
+        (true, Some(every)) => Some(format!("{NO_TAG} {every}")),
+        (true, None) => Some(NO_TAG.into()),
+        (false, every) => every,
     }
-    let minutes = (round_seconds? + 30) / 60;
-    let unit = if minutes == 1 { "minute" } else { "minutes" };
-    Some(format!("Checked about every {minutes} {unit}"))
 }
 
 /// What the cost checks cost and when the next one is, both as Core says.
@@ -359,7 +430,7 @@ pub fn empty_words(yumdrake: bool, aws: bool) -> (&'static str, &'static str) {
         ),
         (true, true) => (
             "Enable Jira, GitHub, Slack, Yumdrake or AWS in Settings to see assigned tickets, review requests, marked Slack messages, your failed runs, alarms and unusual costs here.",
-            "New Jira tickets, GitHub review requests, marked Slack messages, your failed Yumdrake runs, AWS alarms and unusual costs show up here. Nothing starts until you send an item to an agent.",
+            "New Jira tickets, GitHub review requests, marked Slack messages, your failed Yumdrake runs and AWS alarms and unusual costs show up here. Nothing starts until you send an item to an agent.",
         ),
     }
 }

@@ -106,6 +106,15 @@ fn what_could_not_be_read_again_leaves_the_last_answer() {
     rig.controller.load_aws();
     wait_for_state(&rig.controller, "the failure", |s| s.aws_error.is_some());
     assert_eq!(rig.controller.snapshot().aws.unwrap().profiles.len(), 4);
+    // A save whose answer about the profiles fails says that what is shown is from before it.
+    save(&rig, vec![AwsChange::Alarms(false)]);
+    let state = rig.controller.snapshot();
+    assert!(state.aws_is_older_than_the_save());
+    rig.core.data().failing_methods.clear();
+    rig.controller.load_aws();
+    wait_for_state(&rig.controller, "a new answer", |s| {
+        !s.aws_is_older_than_the_save()
+    });
 }
 
 #[test]

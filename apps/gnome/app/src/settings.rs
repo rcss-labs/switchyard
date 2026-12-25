@@ -273,7 +273,7 @@ fn later_switches(state: &AppState, settings: &Settings) -> LaterSwitches {
     }
 }
 
-pub fn switch_row(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
+fn switch_row(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
     let row = adw::SwitchRow::new();
     row.set_title(title);
     if !subtitle.is_empty() {
@@ -618,6 +618,17 @@ impl SettingsView {
             status.set_text("");
             let (button, status, base) = (button.clone(), status.clone(), base.clone());
             let ctx = ctx.clone();
+            if let Some(card) = &aws {
+                let status = status.downgrade();
+                card.set_amount_fixed(move || {
+                    let Some(status) = status.upgrade() else {
+                        return;
+                    };
+                    if status.text() == app_core::aws::AMOUNT_PROBLEM {
+                        status.set_text("");
+                    }
+                });
+            }
             // What the AWS card holds goes first: a bad amount there saves nothing.
             let then = move |aws_saved: app_core::RpcResult<()>| {
                 if let Err(e) = aws_saved {
