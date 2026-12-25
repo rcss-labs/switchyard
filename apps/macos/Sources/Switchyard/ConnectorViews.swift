@@ -40,12 +40,7 @@ struct ConnectorCardSection<Options: View>: View {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking Core…").foregroundStyle(Brand.quietInk) }
             }
             if let draft, let source = service.source {
-                Toggle("Show \(service.title) in the Inbox", isOn: Binding(
-                    get: { draft.wrappedValue.enabledSources.contains(source) },
-                    set: { on in
-                        draft.wrappedValue.enabledSources.removeAll { $0 == source }
-                        if on { draft.wrappedValue.enabledSources.append(source) }
-                    }))
+                Toggle("Show \(service.title) in the Inbox", isOn: draft.shows(source))
             }
             options
         } header: {
@@ -55,6 +50,42 @@ struct ConnectorCardSection<Options: View>: View {
     }
 
     @State private var disconnect: ConfirmationQuestion?
+}
+
+/// One card for the two Yumdrake logins, a line for each. Not shown for a Core that does not know them.
+struct YumdrakeCardSection: View {
+    @Environment(AppStore.self) private var store
+    @Binding var draft: CoreSettings
+    @State private var disconnect: ConfirmationQuestion?
+
+    var body: some View {
+        if store.connector(ConnectorService.yumdrake.rawValue) != nil {
+            Section {
+                ForEach([ConnectorService.yumdrake, .yumdrakeAgents]) { service in
+                    if let status = store.connector(service.rawValue) {
+                        ConnectorStateRow(service: service, status: status) { asked in disconnect = asked }
+                    }
+                }
+                Toggle("Failed runs in the Inbox", isOn: $draft.shows(.yumdrake))
+                Text(ConnectorCard.yumdrakeHelp).font(.caption).foregroundStyle(Brand.quietInk).fixedSize(horizontal: false, vertical: true)
+            } header: {
+                Text("Yumdrake")
+            }
+            .confirmation(disconnect, onEnded: { disconnect = nil })
+        }
+    }
+}
+
+private extension Binding where Value == CoreSettings {
+    /// Whether a source is on. Changes `enabled_sources` and nothing else.
+    @MainActor func shows(_ source: SourceKind) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { wrappedValue.enabledSources.contains(source) },
+            set: { on in
+                wrappedValue.enabledSources.removeAll { $0 == source }
+                if on { wrappedValue.enabledSources.append(source) }
+            })
+    }
 }
 
 /// Scrolls the page so that this view is seen. ScrollViewReader does not find rows inside a grouped Form.
@@ -116,6 +147,12 @@ private struct ConnectorStateRow: View {
                 }
             }
             if let note = card.note { ProblemLine(text: note) }
+            if let info = card.info { ProblemLine(text: info, symbol: "info.circle", ink: Brand.quietInk) }
+            if let missing = card.cliMissing {
+                ProblemLine(text: missing)
+                Link(destination: ConnectorCard.releasesPage) { Label(ConnectorCard.releasesTitle, systemImage: "arrow.up.right.square") }
+                    .font(.callout).foregroundStyle(Brand.orangeText)
+            }
         }
         // The Inbox and the notification send the owner here.
         .background(ScrollHere(wanted: store.focusedConnector == service) { store.focusedConnector = nil })
@@ -125,10 +162,10 @@ private struct ConnectorStateRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: symbol(card.shape)).foregroundStyle(ink(card.shape)).accessibilityHidden(true)
             // No fixedSize here: the Credentials pane measures the card narrow, and would grow past the window.
-            Text(card.words).fontWeight(.medium).textSelection(.enabled).lineLimit(4).help(card.words)
+            Text(card.line).fontWeight(.medium).textSelection(.enabled).lineLimit(4).help(card.line)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(service.title): \(card.words)")
+        .accessibilityLabel("\(service.buttonName): \(card.line)")
     }
 
     private func buttons(_ card: ConnectorCard, checking: Bool) -> some View {
@@ -137,17 +174,17 @@ private struct ConnectorStateRow: View {
                 switch action {
                 case .connect, .replaceToken:
                     Button(action.title) { store.openConnectorForm(service) }.buttonStyle(SignalButtonStyle(compact: true))
-                        .accessibilityLabel("\(action.title) \(service.title)")
+                        .accessibilityLabel("\(action.title) \(service.buttonName)")
                 case .checkAgain, .checkNow:
                     Button { Task { await store.checkConnector(service) } } label: {
                         HStack(spacing: 5) { if checking { ProgressView().controlSize(.small) }; Text(checking ? "Checking…" : action.title) }
                     }
                     .disabled(checking)
-                    .accessibilityLabel(checking ? "Checking \(service.title)" : "\(action.title): \(service.title)")
+                    .accessibilityLabel(checking ? "Checking \(service.buttonName)" : "\(action.title): \(service.buttonName)")
                 case .edit:
-                    Button(action.title) { store.openConnectorForm(service) }.accessibilityLabel("Edit \(service.title)")
+                    Button(action.title) { store.openConnectorForm(service) }.accessibilityLabel("Edit \(service.buttonName)")
                 case .disconnect:
-                    Button(action.title) { ask(store.disconnectQuestion(service)) }.accessibilityLabel("Disconnect \(service.title)")
+                    Button(action.title) { ask(store.disconnectQuestion(service)) }.accessibilityLabel("Disconnect \(service.buttonName)")
                 }
             }
         }
@@ -211,6 +248,7 @@ struct ConnectorFormView: View {
     @Environment(AppStore.self) private var store
     let model: ConnectorFormModel
     @State private var revealed = false
+    @State private var agentsRevealed = false
     @State private var window = WindowReader.Ref()
     @FocusState private var focused: ConnectorField?
 
@@ -219,19 +257,25 @@ struct ConnectorFormView: View {
         let service = model.form.service
         VStack(alignment: .leading, spacing: 18) {
             Text(model.form.title).font(.headline)
-            if service.fields.contains(.site) {
-                BoxedField(label: "Site", value: $model.form.site, prompt: "team.atlassian.net", key: ConnectorField.site,
+            if service.isYumdrake {
+                BoxedField(label: "Server", value: $model.form.site, prompt: "https://yumdrake.example.com", key: ConnectorField.site,
                            focus: $focused, error: refusal(.site))
-                BoxedField(label: "Email", value: $model.form.email, prompt: "you@example.com", key: ConnectorField.email,
-                           focus: $focused, error: refusal(.email))
-            }
-            BoxedField(label: "Token", value: $model.form.token, prompt: "Paste the token", key: ConnectorField.token, focus: $focused,
-                       revealed: $revealed, showDisabled: model.checking, error: refusal(.token), monospaced: true) {
-                VStack(alignment: .leading, spacing: 3) {
-                    if let hint = model.form.tokenHint { Text(hint).font(.caption).foregroundStyle(Brand.quietInk) }
-                    Link(destination: service.tokenPage) { Label(service.tokenPageTitle, systemImage: "arrow.up.right.square") }
-                        .font(.callout).foregroundStyle(Brand.orangeText)
-                    Text(service.permissions).font(.caption).foregroundStyle(Brand.quietInk).fixedSize(horizontal: false, vertical: true)
+                yumdrakeToken(.token, "Your token", $model.form.token, $revealed, login: .yumdrake)
+                yumdrakeToken(.agentsToken, "Agents' token", $model.form.agentsToken, $agentsRevealed, login: .yumdrakeAgents)
+            } else {
+                if service.fields.contains(.site) {
+                    BoxedField(label: "Site", value: $model.form.site, prompt: "team.atlassian.net", key: ConnectorField.site,
+                               focus: $focused, error: refusal(.site))
+                    BoxedField(label: "Email", value: $model.form.email, prompt: "you@example.com", key: ConnectorField.email,
+                               focus: $focused, error: refusal(.email))
+                }
+                BoxedField(label: "Token", value: $model.form.token, prompt: "Paste the token", key: ConnectorField.token, focus: $focused,
+                           revealed: $revealed, showDisabled: model.checking, error: refusal(.token), monospaced: true) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let hint = model.form.tokenHint { Text(hint).font(.caption).foregroundStyle(Brand.quietInk) }
+                        if let page = model.form.tokenPage { tokenLink(service, page) }
+                        Text(service.permissions).font(.caption).foregroundStyle(Brand.quietInk).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             switch model.failure {
@@ -263,6 +307,25 @@ struct ConnectorFormView: View {
         .onChange(of: model.refusals) { select() }
         .onChange(of: model.finished) { _, finished in if finished { store.closeConnectorForm() } }
         .onDisappear { model.close() }
+    }
+
+    /// One of the two Yumdrake tokens. Each login works without the other.
+    private func yumdrakeToken(_ field: ConnectorField, _ label: String, _ value: Binding<String>, _ revealed: Binding<Bool>,
+                               login: ConnectorService) -> some View {
+        BoxedField(label: label, value: value, prompt: "Paste the token", key: field,
+                   focus: $focused, revealed: revealed, showDisabled: model.checking, error: refusal(field), monospaced: true) {
+            VStack(alignment: .leading, spacing: 3) {
+                if let hint = model.form.hint(for: field) { Text(hint).font(.caption).foregroundStyle(Brand.quietInk) }
+                // Only once the address is one: the page is on that server.
+                if let page = model.form.tokenPage { tokenLink(login, page) }
+                Text(login.permissions).font(.caption).foregroundStyle(Brand.quietInk).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func tokenLink(_ service: ConnectorService, _ page: URL) -> some View {
+        Link(destination: page) { Label(service.tokenPageTitle, systemImage: "arrow.up.right.square") }
+            .font(.callout).foregroundStyle(Brand.orangeText)
     }
 
     private func refusal(_ field: ConnectorField) -> String? {

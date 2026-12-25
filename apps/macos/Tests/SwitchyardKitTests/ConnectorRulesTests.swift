@@ -266,16 +266,17 @@ struct ConnectorRulesTests {
     // MARK: Links
 
     @Test func theLinksOpenWhereTheTokenIsMade() throws {
-        #expect(ConnectorService.jira.tokenPage.absoluteString == "https://id.atlassian.com/manage-profile/security/api-tokens")
-        #expect(ConnectorService.github.tokenPage.absoluteString == "https://github.com/settings/tokens/new?description=Switchyard&scopes=repo")
-        #expect(ConnectorService.onepassword.tokenPage.absoluteString == "https://developer.1password.com/docs/service-accounts/get-started")
-        let slack = try #require(URLComponents(url: ConnectorService.slack.tokenPage, resolvingAgainstBaseURL: false))
+        #expect(ConnectorService.jira.tokenPage?.absoluteString == "https://id.atlassian.com/manage-profile/security/api-tokens")
+        #expect(ConnectorService.github.tokenPage?.absoluteString == "https://github.com/settings/tokens/new?description=Switchyard&scopes=repo")
+        #expect(ConnectorService.onepassword.tokenPage?.absoluteString == "https://developer.1password.com/docs/service-accounts/get-started")
+        let page = try #require(ConnectorService.slack.tokenPage)
+        let slack = try #require(URLComponents(url: page, resolvingAgainstBaseURL: false))
         #expect(slack.host == "api.slack.com" && slack.path == "/apps")
         #expect(slack.queryItems?.first { $0.name == "new_app" }?.value == "1")
         let manifest = try #require(slack.queryItems?.first { $0.name == "manifest_yaml" }?.value)
         #expect(manifest == "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - im:read\n      - mpim:read\n      - chat:write\n")
         // Sent encoded: a bare colon, line break or space would not arrive as written.
-        #expect(!ConnectorService.slack.tokenPage.absoluteString.contains("reactions:read"))
+        #expect(!page.absoluteString.contains("reactions:read"))
     }
 
     // MARK: Inbox
@@ -346,5 +347,220 @@ struct ConnectorRulesTests {
         #expect(merged.jiraJql == "project = ABC")
         #expect(Set(merged.enabledSources) == [.jira, .slack])
         #expect(Set(merged.changes(from: new).keys) == ["jira_jql", "enabled_sources"])
+    }
+
+    // MARK: Yumdrake (docs/superpowers/specs/2026-12-25-yumdrake-design.md)
+
+    private func login(_ service: ConnectorService, _ state: ConnectorState, account: String? = "Sam", missing: [String] = [],
+                       access: ConnectorAccess? = nil, note: String? = nil, cliMissing: Bool = false) -> ConnectorCard {
+        card(service, ConnectorStatus(name: service.rawValue, configured: state != .notSet, state: state, account: account,
+                                      place: "yum.acme.example", missing: missing, access: access, note: note, cliMissing: cliMissing))
+    }
+
+    @Test(arguments: [
+        (ConnectorState.notSet, "Inbox: not connected", "Agents: not connected"),
+        (.connected, "Inbox: connected as Sam", "Agents: connected as Sam, read-only"),
+        (.refused, "Inbox: Yumdrake no longer accepts this token.", "Agents: Yumdrake no longer accepts this token."),
+        (.unreachable, "Inbox: Yumdrake cannot be reached.", "Agents: Yumdrake cannot be reached."),
+        (.unchecked, "Inbox: saved, not checked yet", "Agents: saved, not checked yet"),
+    ])
+    func theTwoLinesOfYumdrake(state: ConnectorState, inbox: String, agents: String) {
+        #expect(login(.yumdrake, state, access: .readOnly).line == inbox)
+        #expect(login(.yumdrakeAgents, state, access: .readOnly).line == agents)
+    }
+
+    @Test func whatEachLoginMayDo() {
+        #expect(login(.yumdrakeAgents, .connected, access: .changes).line == "Agents: connected as Sam, may change things")
+        #expect(login(.yumdrakeAgents, .connected).line == "Agents: connected as Sam")
+        #expect(login(.yumdrake, .incomplete, missing: ["view_logs"]).line == "Inbox: connected as Sam, but it may not read run logs (view_logs).")
+        // The line of another service is its words.
+        let github = card(.github, status("github", .connected, account: "sam-example"))
+        #expect(github.line == github.words)
+    }
+
+    @Test func eachLoginHasItsOwnDisconnect() {
+        for service in [ConnectorService.yumdrake, .yumdrakeAgents] {
+            #expect(login(service, .connected).actions.contains(.disconnect))
+            #expect(login(service, .refused).actions.contains(.disconnect))
+        }
+        #expect(ConnectorService.yumdrake.title == "Yumdrake" && ConnectorService.yumdrakeAgents.title == "Yumdrake")
+        #expect(ConnectorService.yumdrake.source == .yumdrake && ConnectorService.yumdrakeAgents.source == nil)
+    }
+
+    @Test func theNoteOfCoreIsNoWarning() {
+        let note = "Runs that agents start count as yours: they appear in your Inbox, and you may not be able to approve them."
+        let c = login(.yumdrakeAgents, .connected, note: note)
+        #expect(c.info == note)
+        #expect(c.note == nil && c.shape == .filled)
+    }
+
+    @Test func aMissingCommandIsSaidOnTheAgentsLine() {
+        #expect(login(.yumdrakeAgents, .connected, cliMissing: true).cliMissing == "The yumdrake command isn't installed here, so agents can't use it")
+        #expect(login(.yumdrakeAgents, .notSet, cliMissing: true).cliMissing != nil)
+        #expect(login(.yumdrakeAgents, .connected).cliMissing == nil)
+        #expect(ConnectorCard.releasesPage.absoluteString == "https://github.com/rcss-labs/yumdrake/releases")
+    }
+
+    @Test func theNewFieldsOfAStatusAreReadAndUnknownValuesLeftOut() throws {
+        let sent = Data(#"[{"name":"yumdrake_agents","is_set":true,"state":"connected","access":"changes","note":"n","cli_missing":true},{"name":"yumdrake","is_set":true,"access":"admin"}]"#.utf8)
+        let read = try CoreJSON.decoder.decode([ConnectorStatus].self, from: sent)
+        #expect(read.map(\.access) == [.changes, nil])
+        #expect(read.map(\.note) == ["n", nil])
+        #expect(read.map(\.cliMissing) == [true, false])
+    }
+
+    @Test(arguments: [
+        ("https://Yum.Example.com:8443/runs/12?x=1", "https://yum.example.com:8443"),
+        ("https://me:pw@yum.example.com:8443/", "https://yum.example.com:8443"),
+        ("  yum.example.com\n", "https://yum.example.com"),
+        ("https://yum.example.com:443/", "https://yum.example.com"),
+        ("http://localhost:18280", "http://localhost:18280"),
+        ("http://127.0.0.1:8080/x", "http://127.0.0.1:8080"),
+        ("http://[::1]:8080", "http://[::1]:8080"),
+        ("http://yum.example.com", nil),
+        ("http://127.0.0.1.evil.example", nil),
+        ("http://localhost@evil.example", nil),
+        ("ftp://yum.example.com", nil),
+        ("https://yum.example.com:99999", nil),
+        ("https://", nil),
+        ("", nil),
+    ] as [(String, String?)])
+    func anAddressOfYumdrakeIsCleaned(pasted: String, server: String?) {
+        #expect(ConnectorInput.server(pasted) == server)
+    }
+
+    private func yumdrake(_ pressed: ConnectorService = .yumdrake, mode: ConnectorForm.Mode = .connect, saved: Bool = false, agentsSaved: Bool = false,
+                          broken: Set<ConnectorField> = [], stored: String = "https://yum.acme.example", site: String = "https://yum.acme.example",
+                          token: String = "", agents: String = "") -> ConnectorForm {
+        var f = ConnectorForm(pressed, mode: mode, hasSavedToken: saved, hasSavedAgentsToken: agentsSaved, broken: broken, savedSite: stored)
+        f.site = site; f.token = token; f.agentsToken = agents
+        return f
+    }
+
+    private func sends(_ name: String, _ token: String?) -> ConnectorRequest {
+        ConnectorRequest(name: name, token: token, site: "https://yum.acme.example", email: nil, unchecked: false)
+    }
+
+    @Test func theYumdrakeFormSendsTheOwnersLoginFirst() {
+        #expect(ConnectorService.yumdrake.fields == [.site, .token, .agentsToken])
+        #expect(ConnectorService.yumdrakeAgents.fields == [.site, .token, .agentsToken])
+        #expect(yumdrake(site: "https://yum.acme.example/runs/1", token: "mine\n", agents: " theirs").requests(unchecked: false)
+                == [sends("yumdrake", "mine"), sends("yumdrake_agents", "theirs")])
+        #expect(yumdrake(token: "mine").requests(unchecked: false) == [sends("yumdrake", "mine")])
+        #expect(yumdrake(agents: "theirs").requests(unchecked: false) == [sends("yumdrake_agents", "theirs")])
+        // An edit that types nothing checks the saved logins again.
+        #expect(yumdrake(mode: .edit, saved: true, agentsSaved: true).requests(unchecked: false) == [sends("yumdrake", nil), sends("yumdrake_agents", nil)])
+        #expect(yumdrake(mode: .edit, agentsSaved: true).requests(unchecked: false) == [sends("yumdrake_agents", nil)])
+        #expect(yumdrake(mode: .edit, saved: true, agentsSaved: true, agents: "t").requests(unchecked: false) == [sends("yumdrake_agents", "t")])
+    }
+
+    /// Each login works without the other: the one that was clicked needs its token unless it is saved.
+    @Test func whatTheYumdrakeFormNeeds() {
+        #expect(!yumdrake().canSubmit)
+        #expect(yumdrake(token: "t").canSubmit)
+        #expect(!yumdrake(agents: "t").canSubmit)
+        #expect(yumdrake(.yumdrakeAgents, agents: "t").canSubmit)
+        #expect(!yumdrake(.yumdrakeAgents, token: "t").canSubmit)
+        #expect(!yumdrake(site: " ", token: "t").canSubmit)
+        // An address that is none is said when it is sent.
+        #expect(yumdrake(site: "http://yum.acme.example", token: "t").canSubmit)
+        #expect(yumdrake(mode: .edit, saved: true).canSubmit)
+        #expect(yumdrake(mode: .edit, saved: true, agentsSaved: true, agents: "t").canSubmit)
+        #expect(!yumdrake(mode: .replace, saved: true).canSubmit)
+        // "Connect…" on the line that is not saved, while the other one is.
+        #expect(!yumdrake(.yumdrakeAgents, saved: true).canSubmit)
+        #expect(yumdrake().firstEmptyField == .token)
+        #expect(yumdrake(.yumdrakeAgents, token: "t").firstEmptyField == .agentsToken)
+        #expect(yumdrake(token: "t").firstEmptyField == nil)
+        #expect(yumdrake(site: "").firstEmptyField == .site)
+    }
+
+    /// Core ties each token to the server it was given for.
+    @Test func aSavedTokenStaysWithItsServer() {
+        let again = "Enter this token again for the new server"
+        let keep = "Leave empty to keep the present token"
+        let moved = yumdrake(mode: .edit, saved: true, agentsSaved: true, site: "https://other.acme.example")
+        #expect(moved.hint(for: .token) == again && moved.hint(for: .agentsToken) == again)
+        #expect(!moved.canSubmit)
+        #expect(moved.requests(unchecked: false).isEmpty)
+        // The same server, written another way, is no change.
+        let same = yumdrake(mode: .edit, saved: true, site: "yum.acme.example:443/runs")
+        #expect(same.hint(for: .token) == keep)
+        var one = yumdrake(mode: .edit, saved: true, agentsSaved: true, site: "https://other.acme.example", token: "t")
+        #expect(one.canSubmit)
+        #expect(one.requests(unchecked: false).map(\.name) == ["yumdrake"])
+        #expect(one.missingAtNewServer == .agentsToken)
+        one.agentsToken = "a"
+        #expect(one.missingAtNewServer == nil)
+    }
+
+    @Test func whatAnEmptyTokenFieldOfYumdrakeSays() {
+        let keep = "Leave empty to keep the present token"
+        #expect(yumdrake().hint(for: .token) == nil)
+        #expect(yumdrake().hint(for: .agentsToken) == "Optional")
+        let saved = yumdrake(mode: .edit, saved: true, agentsSaved: true)
+        #expect(saved.hint(for: .token) == keep && saved.hint(for: .agentsToken) == keep)
+        let refused = yumdrake(mode: .replace, saved: true, agentsSaved: true, broken: [.token])
+        #expect(refused.hint(for: .token) == nil && refused.hint(for: .agentsToken) == keep)
+    }
+
+    @Test func theWordsOfTheYumdrakeForm() {
+        #expect(ConnectorService.yumdrake.tokenPageTitle == "Open the token page")
+        #expect(ConnectorService.yumdrakeAgents.tokenPageTitle == "Open the token page")
+        #expect(ConnectorService.yumdrake.permissions == "Your own read-only token. Allow view_logs, so that an agent you start on a run gets its log.")
+        #expect(ConnectorService.yumdrakeAgents.permissions == "A token of a service user. A global admin of Yumdrake creates it. Start with read-only.")
+        #expect(ConnectorCard.releasesTitle == "Yumdrake CLI releases")
+        #expect(ConnectorCard.yumdrakeHelp == "Agents can read every log their token allows. Give view_logs only for environments whose logs an AI may read.")
+        #expect(ConnectorService.yumdrake.buttonName == "Yumdrake (Inbox)" && ConnectorService.yumdrakeAgents.buttonName == "Yumdrake (Agents)")
+    }
+
+    @Test func theLinksOfYumdrakeFollowTheAddress() {
+        #expect(yumdrake(site: "yum.acme.example:8443/runs/3").tokenPage?.absoluteString == "https://yum.acme.example:8443/cli")
+        #expect(yumdrake(site: "http://yum.acme.example").tokenPage == nil)
+        #expect(yumdrake(site: "").tokenPage == nil)
+        #expect(ConnectorService.yumdrake.tokenPage == nil)
+    }
+
+    @Test func aPastedYumdrakeAddressBecomesTheServerAtOnce() {
+        var form = ConnectorForm(.yumdrake, mode: .connect, hasSavedToken: false)
+        form.site = "https://Yum.Acme.example:8443/runs/12"
+        #expect(form.site == "https://yum.acme.example:8443")
+        form.site = ""
+        form.site = "http://yum.acme.example/x"
+        #expect(form.site == "http://yum.acme.example/x")   // not valid: left as it was pasted
+        form.agentsToken = " ydr_made\nup "
+        #expect(form.agentsToken == "ydr_madeup")
+        var printed = "\(form) \(String(reflecting: form))"
+        dump(form, to: &printed)
+        #expect(!printed.contains("ydr_madeup"))
+    }
+
+    @Test func theInboxRowOfYumdrakeNamesItOnce() {
+        let rows = SourceProblem.all([status("yumdrake", .refused), status("yumdrake_agents", .refused)], enabled: [.yumdrake], now: now)
+        #expect(rows.map(\.service) == [.yumdrake])
+        #expect(rows.map(\.line) == ["Yumdrake no longer accepts this token."])
+        #expect(rows.map(\.button) == ["Open Yumdrake settings"])
+    }
+
+    /// Without `view_logs` the Inbox works all the same.
+    @Test func aMissingViewLogsPutsNoRowInTheInbox() {
+        let lacking = status("yumdrake", .incomplete, account: "sam", missing: ["view_logs"])
+        #expect(SourceProblem.all([lacking], enabled: [.yumdrake], now: now).isEmpty)
+        #expect(card(.yumdrake, lacking).shape == .warning)
+        #expect(SourceProblem.all([status("yumdrake", .incomplete, missing: ["view_logs", "other"])], enabled: [.yumdrake], now: now).count == 1)
+    }
+
+    @Test func theSettingsOfYumdrake() throws {
+        let read = try CoreJSON.decoder.decode(CoreSettings.self, from: Data(#"{"yumdrake_url":"https://yum.acme.example","teach_open_agents":false,"enabled_sources":["yumdrake"]}"#.utf8))
+        #expect(read.yumdrakeUrl == "https://yum.acme.example" && read.teachOpenAgents == false && read.enabledSources == [.yumdrake])
+        // An older Core has neither, and is sent neither.
+        let old = try CoreJSON.decoder.decode(CoreSettings.self, from: Data("{}".utf8))
+        #expect(old.teachOpenAgents == nil && old.yumdrakeUrl.isEmpty)
+        var draft = read
+        draft.enabledSources = []
+        #expect(Set(draft.changes(from: read).keys) == ["enabled_sources"])
+        draft = read
+        draft.teachOpenAgents = true
+        #expect(Set(draft.changes(from: read).keys) == ["teach_open_agents"])
     }
 }

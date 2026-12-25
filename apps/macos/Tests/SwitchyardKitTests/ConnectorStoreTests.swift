@@ -26,6 +26,135 @@ import FakeCoreKit
 
     private func sent(_ server: FakeCoreServer, _ method: String) -> Int { server.receivedMethods.filter { $0 == method }.count }
 
+    // MARK: Yumdrake
+
+    private func yumdrakeForm(_ store: AppStore, token: String, agents: String) throws -> ConnectorFormModel {
+        store.openConnectorForm(.yumdrake)
+        let model = try #require(store.connectorForm)
+        model.form.site = "https://yum.acme.example/runs/4"
+        model.form.token = token
+        model.form.agentsToken = agents
+        return model
+    }
+
+    @Test func yumdrakeIsConnectedWithTwoCalls() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "mine-made-up", agents: "theirs-made-up")
+        await model.submit()
+        #expect(model.finished && model.form.token.isEmpty && model.form.agentsToken.isEmpty)
+        #expect(sent(server, "connectors.connect") == 2)
+        #expect(store.connector("yumdrake")?.state == .connected)
+        #expect(store.connector("yumdrake_agents")?.access == .readOnly)
+        #expect(store.settings.yumdrakeUrl == "https://yum.acme.example")
+        #expect(store.settings.enabledSources.contains(.yumdrake))
+        // The form opens again with the address that is stored.
+        store.openConnectorForm(.yumdrakeAgents)
+        #expect(store.connectorForm?.form.site == "https://yum.acme.example")
+        #expect(store.connectorForm?.form.mode == .edit)
+    }
+
+    @Test func aRefusedAgentsTokenSaysWhichLoginAndKeepsWhatWasTyped() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "mine-made-up", agents: "bad-made-up")
+        await model.submit()
+        #expect(!model.finished)
+        #expect(model.failure == .field(.agentsToken, "Agents: Yumdrake did not accept this token."))
+        #expect(model.form.token == "mine-made-up" && model.form.agentsToken == "bad-made-up")
+        #expect(store.connector("yumdrake")?.state == .connected)
+        #expect(store.connector("yumdrake_agents")?.state == .notSet)
+        // The owner's login is not sent a second time.
+        model.form.agentsToken = "theirs-made-up"
+        await model.submit()
+        #expect(model.finished)
+        #expect(sent(server, "connectors.connect") == 3)
+    }
+
+    @Test func aRefusedOwnersTokenSendsNothingMore() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "bad-made-up", agents: "theirs-made-up")
+        await model.submit()
+        #expect(model.failure == .field(.token, "Inbox: Yumdrake did not accept this token."))
+        #expect(sent(server, "connectors.connect") == 1)
+        #expect(model.form.agentsToken == "theirs-made-up")
+    }
+
+    @Test func aNewServerNeedsEverySavedTokenBeforeTheSaveIsDone() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        await (try yumdrakeForm(store, token: "mine-made-up", agents: "theirs-made-up")).submit()
+        store.openConnectorForm(.yumdrake)
+        let model = try #require(store.connectorForm)
+        model.form.site = "https://other.acme.example"
+        model.form.token = "mine-made-up"
+        await model.submit()
+        #expect(!model.finished)
+        #expect(model.failure == .field(.agentsToken, "Agents: Enter this token again for the new server"))
+        #expect(sent(server, "connectors.connect") == 3)
+        #expect(await waitUntil { store.connector("yumdrake_agents")?.state == .unchecked })
+        model.form.agentsToken = "theirs-made-up"
+        await model.submit()
+        #expect(model.finished)
+        #expect(sent(server, "connectors.connect") == 4)
+    }
+
+    @Test func theFakeCoreRefusesASavedTokenAtAnotherServer() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        await (try yumdrakeForm(store, token: "mine-made-up", agents: "")).submit()
+        await #expect(throws: CoreError.self) {
+            _ = try await store.client.connectService(ConnectorRequest(name: "yumdrake", token: nil, site: "https://other.acme.example", email: nil, unchecked: false))
+        }
+        #expect(server.state.settings.yumdrakeUrl == "https://yum.acme.example")
+    }
+
+    @Test func connectOnALineOpensAConnectForm() async throws {
+        let (server, store) = try await loaded { $0.setConnector("yumdrake", .connected); $0.setConnector("yumdrake_agents", .notSet) }
+        defer { store.stop(); server.stop() }
+        store.openConnectorForm(.yumdrakeAgents)
+        #expect(store.connectorForm?.form.mode == .connect)
+        #expect(store.connectorForm?.form.title == "Connect Yumdrake")
+        store.openConnectorForm(.yumdrake)
+        #expect(store.connectorForm?.form.mode == .edit)
+    }
+
+    @Test func anAddressThatIsNoneIsSaidAndNothingIsSent() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "mine-made-up", agents: "")
+        model.form.site = "http://yum.acme.example"
+        await model.submit()
+        #expect(model.failure == .field(.site, "Use an https address. http works only for localhost."))
+        #expect(!model.finished && model.form.token == "mine-made-up" && model.refusals == 1)
+        #expect(sent(server, "connectors.connect") == 0)
+    }
+
+    @Test func eachYumdrakeLoginIsDisconnectedByItself() async throws {
+        let (server, store) = try await loaded { $0.setConnector("yumdrake", .connected); $0.setConnector("yumdrake_agents", .connected) }
+        defer { store.stop(); server.stop() }
+        let mine = store.disconnectQuestion(.yumdrake), agents = store.disconnectQuestion(.yumdrakeAgents)
+        #expect(mine.title == "Disconnect Yumdrake (Inbox)?")
+        #expect(mine.message == "Your token is deleted and failed runs leave the Inbox. Agents keep their own login.")
+        #expect(agents.title == "Disconnect Yumdrake (Agents)?")
+        #expect(agents.message == "The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays.")
+        await store.disconnectConnector(.yumdrakeAgents)
+        #expect(store.connector("yumdrake_agents")?.state == .notSet)
+        #expect(store.connector("yumdrake")?.state == .connected)
+    }
+
+    @Test func theSwitchForTellingAgentsIsSavedAndReadBack() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        var draft = store.settings
+        #expect(draft.teachOpenAgents == true)
+        draft.teachOpenAgents = false
+        #expect(await store.saveSettings(draft))
+        #expect(server.state.settings.teachOpenAgents == false)
+        #expect(try await store.client.getSettings().teachOpenAgents == false)
+    }
+
     @Test func connectingChecksSavesAndTakesOverTheSettings() async throws {
         let (server, store) = try await loaded { $0.setConnector("jira", .notSet) }
         defer { store.stop(); server.stop() }

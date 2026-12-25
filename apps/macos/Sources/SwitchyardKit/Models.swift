@@ -2,7 +2,7 @@ import Foundation
 
 // Mirrors crates/proto/src/model.rs. Wire names are snake_case.
 
-public enum SourceKind: String, Codable, Sendable, CaseIterable, Hashable { case jira, github, slack }
+public enum SourceKind: String, Codable, Sendable, CaseIterable, Hashable { case jira, github, slack, yumdrake }
 public enum AgentKind: String, Codable, Sendable, CaseIterable, Hashable { case claude, codex }
 extension AgentKind {
     public var label: String { self == .claude ? "Claude Code" : "Codex" }
@@ -131,6 +131,8 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case pullRequestChecks = "pull_request_checks", pullRequestReview = "pull_request_review"
     case pullRequestReady = "pull_request_ready", pullRequestMerged = "pull_request_merged"
     case agentInCircles = "agent_in_circles", agentsSameFile = "agents_same_file"
+    /// An agent opened another one.
+    case agentOpened = "agent_opened"
     case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued", limitWaits = "limit_waits"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
@@ -169,8 +171,18 @@ public struct TokenUsage: Codable, Sendable, Equatable, Hashable {
 }
 
 public extension SourceItem {
-    /// The ticket or pull request number. A Slack message has only ids that nobody reads.
-    var number: String? { source == .slack ? nil : externalId }
+    /// The ticket, pull request or run number. A Slack message has only ids that nobody reads.
+    var number: String? {
+        switch source {
+        case .slack: return nil
+        // `HOST[:PORT]/USER/NUMBER`: only the run's own number is for people.
+        case .yumdrake: return "#" + (externalId.split(separator: "/").last.map(String.init) ?? externalId)
+        case .jira, .github: return externalId
+        }
+    }
+
+    /// Whether something can be written back to its source.
+    var takesComments: Bool { source != .yumdrake }
 
     func numberedTitle(separator: String) -> String { number.map { $0 + separator + title } ?? title }
 }
@@ -573,6 +585,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var jiraEmail = ""
     public var jiraJql = "assignee = currentUser() AND statusCategory != Done"
     public var slackTriggerEmoji = "robot_face"
+    /// The server of both Yumdrake logins. Empty: none.
+    public var yumdrakeUrl = ""
     public var enabledSources: [SourceKind] = []
     public var defaultAgent: AgentKind = .claude
     public var scratchRoot = "~/switchyard/scratch"
@@ -602,6 +616,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var suggestAgentByLimits: Bool?
     /// Agents are told the command that states their plan. nil from an older Core.
     public var planReports: Bool?
+    /// Agents are told how to open other agents. nil from an older Core.
+    public var teachOpenAgents: Bool?
     /// Instruments on agents. nil from an older Core.
     public var askAwsIdentity: Bool?
     public var accountMarks: [AccountMark]?
@@ -617,7 +633,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
         case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
-        case planReports = "plan_reports"
+        case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
     }
     public init(from d: Decoder) throws {
@@ -629,6 +645,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         jiraJql = try c.decodeIfPresent(String.self, forKey: .jiraJql) ?? def.jiraJql
         slackTriggerEmoji = try c.decodeIfPresent(String.self, forKey: .slackTriggerEmoji) ?? def.slackTriggerEmoji
         enabledSources = try c.decodeIfPresent([SourceKind].self, forKey: .enabledSources) ?? def.enabledSources
+        yumdrakeUrl = try c.decodeIfPresent(String.self, forKey: .yumdrakeUrl) ?? def.yumdrakeUrl
         defaultAgent = try c.decodeIfPresent(AgentKind.self, forKey: .defaultAgent) ?? def.defaultAgent
         scratchRoot = try c.decodeIfPresent(String.self, forKey: .scratchRoot) ?? def.scratchRoot
         graduateRoot = try c.decodeIfPresent(String.self, forKey: .graduateRoot) ?? def.graduateRoot
@@ -647,6 +664,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         continueAfterLimit = (try? c.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)) ?? nil
         suggestAgentByLimits = (try? c.decodeIfPresent(Bool.self, forKey: .suggestAgentByLimits)) ?? nil
         planReports = (try? c.decodeIfPresent(Bool.self, forKey: .planReports)) ?? nil
+        teachOpenAgents = (try? c.decodeIfPresent(Bool.self, forKey: .teachOpenAgents)) ?? nil
         askAwsIdentity = (try? c.decodeIfPresent(Bool.self, forKey: .askAwsIdentity)) ?? nil
         accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil

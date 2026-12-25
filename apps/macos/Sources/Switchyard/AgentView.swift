@@ -88,7 +88,7 @@ private struct HeaderRow: View {
             }
             StateChip(session: session).fixedSize()
             Spacer(minLength: 8)
-            ForEach(ExternalLinks.links(for: session, items: store.inbox, jiraBaseUrl: store.settings.jiraBaseUrl), id: \.url) { link in
+            ForEach(ExternalLinks.links(for: session, items: store.inbox, jiraBaseUrl: store.settings.jiraBaseUrl, yumdrakeUrl: store.settings.yumdrakeUrl), id: \.url) { link in
                 Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }.font(.callout)
             }
             let folder = WorkspaceOpener.action(for: session)
@@ -245,6 +245,9 @@ struct FinishSheet: View {
     @State private var warnings: [String] = []
     @State private var finished = false
 
+    /// A source that is not loaded may well take one; Core refuses what it cannot post.
+    private var takesComments: Bool { store.sourceItem(session.sourceItemId)?.takesComments ?? true }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Finish \"\(session.name)\"").font(.headline)
@@ -255,8 +258,9 @@ struct FinishSheet: View {
             } else {
                 Toggle("Open a draft pull request", isOn: $steps.openDraftPr)
                 Toggle("Comment on the source ticket with a summary", isOn: $steps.commentBack)
-                    .disabled(session.sourceItemId == nil)
+                    .disabled(session.sourceItemId == nil || !takesComments)
                 if session.sourceItemId == nil { Text("Link a ticket first to enable comment-back.").font(.caption).foregroundStyle(.secondary) }
+                else if !takesComments { Text("Yumdrake runs take no comments.").font(.caption).foregroundStyle(.secondary) }
                 Toggle("Remove the worktree", isOn: $steps.removeWorktree)
                 Toggle("Export plan, decisions and summary to Obsidian", isOn: $steps.exportToObsidian)
                 HStack {
@@ -279,7 +283,7 @@ struct FinishSheet: View {
         .padding(20).frame(width: 460)
         .onAppear {
             steps = store.settings.finishDefaults
-            if session.sourceItemId == nil { steps.commentBack = false }
+            if session.sourceItemId == nil || !takesComments { steps.commentBack = false }
         }
     }
 }

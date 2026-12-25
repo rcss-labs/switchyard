@@ -716,11 +716,15 @@ public final class AppStore {
 
     public func matchesSearch(_ i: SourceItem) -> Bool {
         let q = searchText.trimmingCharacters(in: .whitespaces).lowercased()
-        return q.isEmpty || [i.title, i.externalId, i.body].contains { $0.lowercased().contains(q) }
+        return q.isEmpty || [i.title, i.externalId, i.readableId, i.body].contains { $0.lowercased().contains(q) }
     }
 
     /// The items the inbox page lists: its source and unseen filters and the search applied.
     public var shownInbox: [SourceItem] { inbox.filter(isListed) }
+    /// The sources the Inbox filters by. A Core from before Yumdrake lists no such login, and has no runs.
+    public var filterSources: [SourceKind] {
+        settings.enabledSources.filter { $0 != .yumdrake || connector(ConnectorService.yumdrake.rawValue) != nil }
+    }
     private func isListed(_ item: SourceItem) -> Bool {
         (inboxSource == nil || item.source == inboxSource) && (!inboxUnseenOnly || !item.seen) && matchesSearch(item)
     }
@@ -750,7 +754,10 @@ public final class AppStore {
 
     /// The agent's name without a leading copy of its key.
     public func title(for s: Session) -> String {
-        AgentTitle.display(name: s.name, key: sourceItem(s.sourceItemId)?.externalId ?? AgentKey.fallback(forId: s.id))
+        let item = sourceItem(s.sourceItemId)
+        // A run's `external_id` names server and user, which no agent is called after.
+        let key = item.map { $0.source == .yumdrake ? $0.readableId : $0.externalId }
+        return AgentTitle.display(name: s.name, key: key ?? AgentKey.fallback(forId: s.id))
     }
 
     // MARK: Loading and events
@@ -1580,11 +1587,26 @@ public final class AppStore {
         let saved = status?.configured == true
         let mode: ConnectorForm.Mode = !saved ? .connect : status?.state == .refused || status?.state == .incomplete ? .replace : .edit
         var form = ConnectorForm(service, mode: mode, hasSavedToken: saved, checks: status == nil || status?.state != nil)
+        if service.isYumdrake { form = yumdrakeForm(service, checks: form.checks) }
         if service == .jira {
             form.site = ConnectorInput.site(settings.jiraBaseUrl)
             form.email = settings.jiraEmail
         }
         connectorForm = ConnectorFormModel(form, store: self)
+    }
+
+    /// One form for the two logins: it needs to know about both. Title and mode are the clicked one's.
+    private func yumdrakeForm(_ pressed: ConnectorService, checks: Bool) -> ConnectorForm {
+        let mine = connector(ConnectorService.yumdrake.rawValue), agents = connector(ConnectorService.yumdrakeAgents.rawValue)
+        let clicked = pressed == .yumdrake ? mine : agents
+        let mode: ConnectorForm.Mode = clicked?.configured != true ? .connect : clicked?.state == .refused || clicked?.state == .incomplete ? .replace : .edit
+        var broken: Set<ConnectorField> = []
+        if mine?.state == .refused { broken.insert(.token) }
+        if agents?.state == .refused { broken.insert(.agentsToken) }
+        var form = ConnectorForm(pressed, mode: mode, hasSavedToken: mine?.configured == true, hasSavedAgentsToken: agents?.configured == true,
+                                 broken: broken, savedSite: settings.yumdrakeUrl, checks: checks)
+        form.site = settings.yumdrakeUrl
+        return form
     }
 
     public func closeConnectorForm() {
@@ -1621,6 +1643,8 @@ public final class AppStore {
     /// Core's answer after a change: the card shows it, and the site, email and switches it saved are taken over.
     func tookConnector(_ entry: ConnectorStatus) async {
         apply(entry)
+        // The two Yumdrake logins share an address: a call about one can change the other.
+        if ConnectorService(rawValue: entry.name)?.isYumdrake == true { await reloadConnectors() }
         await reloadSettings()
     }
 
@@ -1643,9 +1667,17 @@ public final class AppStore {
         switch service {
         case .jira: message = "The token is deleted and Jira is turned off. Site, email and JQL are kept. Items in the Inbox stay."
         case .github, .slack: message = "The token is deleted and \(service.title) is turned off. Items in the Inbox stay."
+        case .yumdrake: message = "Your token is deleted and failed runs leave the Inbox. Agents keep their own login."
+        case .yumdrakeAgents: message = "The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays."
         case .onepassword: message = "The token is deleted."
         }
-        return ConfirmationQuestion(title: "Disconnect \(service.title)?", message: message, buttons: [
+        let title: String
+        switch service {
+        case .yumdrake: title = "Disconnect Yumdrake (Inbox)?"
+        case .yumdrakeAgents: title = "Disconnect Yumdrake (Agents)?"
+        case .jira, .github, .slack, .onepassword: title = "Disconnect \(service.title)?"
+        }
+        return ConfirmationQuestion(title: title, message: message, buttons: [
             ConfirmationButton(title: "Disconnect", role: .destructive) { [weak self] in Task { await self?.disconnectConnector(service) } },
             ConfirmationButton(title: "Cancel", role: .cancel) {},
         ])
