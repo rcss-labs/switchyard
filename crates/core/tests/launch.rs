@@ -1304,7 +1304,7 @@ async fn an_agent_on_a_host_is_told_to_check_whose_login_it_has() {
         yumdrake_cli(&host.home, true);
         let there = taught(&launched_on_box(&mut rig, &host).await).expect("no text");
         let check = match known {
-            true => "Check with `yumdrake whoami` first: it must name Somebody.",
+            true => "Check with `yumdrake whoami` first: it must name \"Somebody\".",
             false => "Check with `yumdrake whoami` first whose login it is.",
         };
         assert!(there.ends_with(&format!("{DATA} {check}")), "{there}");
@@ -1314,4 +1314,16 @@ async fn an_agent_on_a_host_is_told_to_check_whose_login_it_has() {
         let here = taught(&new_launch(&mut rig).await).expect("no text");
         assert!(here.contains(DEPLOYS) && !here.contains("whoami"), "{here}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_of_the_taught_text_are_told_no_oftener_than_those_of_the_plan() {
+    let mut rig = rig().await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    teach(&mut rig, false, true).await;
+    assert!(plan_changed(&mut listener, 10_000).await, "the first");
+    teach(&mut rig, false, false).await;
+    assert!(!plan_changed(&mut listener, 1_500).await, "at once");
+    assert!(plan_changed(&mut listener, 10_000).await, "later");
 }

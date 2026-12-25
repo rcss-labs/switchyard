@@ -118,13 +118,24 @@ impl Engine {
             plan.notes.clone(),
             plan.seen_at,
         );
-        let wait = {
+        {
             let mut told = self.plan.told.lock().unwrap();
             if told.last.as_ref() == Some(&shown) {
                 return;
             }
             // The first look after a start is not a change.
-            if told.last.replace(shown).is_none() || told.due {
+            if told.last.replace(shown).is_none() {
+                return;
+            }
+        }
+        self.plan_changed();
+    }
+
+    /// Sends `plan_changed`, now or when the last one is long enough ago.
+    pub(in crate::engine) fn plan_changed(&self) {
+        let wait = {
+            let mut told = self.plan.told.lock().unwrap();
+            if told.due {
                 return;
             }
             let wait = told
