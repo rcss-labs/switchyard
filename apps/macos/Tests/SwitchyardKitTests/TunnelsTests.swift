@@ -149,4 +149,11 @@ import FakeCoreKit
         #expect(pages.opened.isEmpty)
         #expect(store.toast?.message == "127.0.0.1:15432 is open.")
     }
+
+    /// The sheet closes only for nil: what was typed stays with Core's words.
+    @Test func aRefusedTunnelComesBackWithCoresWords() async throws {
+        let (server, store, _, _) = try await loaded(); defer { server.stop(); store.stop() }
+        server.override = { method, _ in method == "tunnels.open" ? .failure(RPCFailure(-32005, "port 3000 is taken")) : nil }
+        #expect(await store.tunnels.open(request) == "port 3000 is taken")
+    }
 }

@@ -6,9 +6,10 @@ import FakeCoreKit
 @MainActor @Suite struct LogReaderTests {
     private let million10 = 10_000_000
 
-    private func opened(_ lines: Int = 10_000_000) async throws -> (FakeCoreServer, AppStore, RecordingTerminal, LogTab) {
+    private func opened(_ lines: Int = 10_000_000, generations: Bool = true) async throws -> (FakeCoreServer, AppStore, RecordingTerminal, LogTab) {
         let (server, store, terminal) = try await reachStore()
         server.state.reach.logLines = lines
+        server.state.reach.generations = generations
         store.logReader.setShown(true)
         #expect(await store.logReader.open("/var/log/app.log") == nil)
         let tab = try #require(store.logReader.current)
@@ -169,7 +170,8 @@ import FakeCoreKit
     }
 
     @Test(arguments: [false, true]) func aReplacedFileForgetsItsLinesAndBringsThePlaceBackIntoIt(filtered: Bool) async throws {
-        let (server, store, _, tab) = try await opened(10_000); defer { server.stop(); store.stop() }
+        // A Core that does not count its readings: what shrank was replaced.
+        let (server, store, _, tab) = try await opened(10_000, generations: false); defer { server.stop(); store.stop() }
         if filtered {
             var query = LogQuery(); query.levels = [.error]
             await store.logReader.apply(query, to: tab)
@@ -276,5 +278,142 @@ import FakeCoreKit
     @Test func theFilesTabOffersToReadWhatLooksLikeALog() {
         for path in ["logs/app.log", "out.txt", "server.log.1", "a.jsonl", "old.log.gz", "nohup.out"] { #expect(LogBundle.looksLikeLog(path), "\(path)") }
         for path in ["src/main.swift", "README.md", "a.tar.gz", "photo.png"] { #expect(!LogBundle.looksLikeLog(path), "\(path)") }
+    }
+
+    /// The file is read anew as `generation`, with other lines.
+    private func replace(_ server: FakeCoreServer, _ tab: LogTab, generation: Int, lines: Int) {
+        server.state.reach.rewritten = " v\(generation)"
+        server.broadcast(.logChanged(file: server.state.reach.changeLog(tab.file.id) { $0.generation = generation; $0.lines = lines; $0.readBytes = lines * 80; $0.bytes = lines * 80 }))
+    }
+
+    @Test func twoReplacementsByBiggerFilesAreEachReadAnew() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        for (generation, lines) in [(2, 2000), (3, 3000)] {
+            store.logReader.select(5, extending: false, in: tab)
+            replace(server, tab, generation: generation, lines: lines)
+            #expect(await waitUntil { tab.lines[1]?.text.hasSuffix(" v\(generation)") == true && tab.total == lines })
+            #expect(tab.selection == nil && tab.clicked == nil)
+        }
+    }
+
+    @Test func aReplacementForgetsTheFiltersCountsUntilTheyComeAgain() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        var query = LogQuery(); query.levels = [.error]
+        await store.logReader.apply(query, to: tab)
+        #expect(tab.total == 10)
+        replace(server, tab, generation: 2, lines: 2000)
+        #expect(await waitUntil { tab.total == 0 && tab.lines.isEmpty })
+        var again = try #require(tab.filter)
+        again.matches = 20
+        again.generation = 2
+        server.state.reach.putFilter(again)
+        server.broadcast(.logFilterChanged(id: tab.file.id, filter: again))
+        #expect(await waitUntil { tab.total == 20 && tab.lines[20]?.text.hasSuffix(" v2") == true })
+    }
+
+    @Test func whatSpeaksOfAnOlderReadingIsDropped() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        var old = tab.file
+        replace(server, tab, generation: 2, lines: 2000)
+        #expect(await waitUntil { tab.total == 2000 })
+        old.lines = 10
+        server.broadcast(.logChanged(file: old))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(tab.total == 2000 && tab.file.generation == 2)
+    }
+
+    @Test func linesOfAnOlderReadingAreNeitherCopiedNorGiven() async throws {
+        let (server, store, terminal, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        let agent = try #require(store.sessions.first { $0.question == nil })
+        // Core read the file anew and its event is not here yet; the lines on screen happen to read the same.
+        func replacedUnheard(_ generation: Int) { _ = server.state.reach.changeLog(tab.file.id) { $0.generation = generation } }
+        store.logReader.select(3, extending: false, in: tab)
+        replacedUnheard(2)
+        #expect(await store.logReader.copyText(tab) == nil)
+        #expect(store.toast?.message == "The file was replaced. Nothing was copied.")
+        #expect(await waitUntil { tab.file.generation == 2 && tab.selection == nil && tab.lines[3] != nil })
+        store.logReader.select(3, extending: false, in: tab)
+        replacedUnheard(3)
+        await store.logReader.give(tab, to: agent.id)
+        #expect(store.toast?.message == "The file was replaced. Nothing was given.")
+        #expect(terminal.typed.isEmpty)
+        #expect(await waitUntil { tab.file.generation == 3 && tab.selection == nil })
+    }
+
+    @Test func linesChosenUnderAFilterAreGivenAsMatches() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        let agent = try #require(store.sessions.first { $0.question == nil })
+        var query = LogQuery(); query.levels = [.error]
+        await store.logReader.apply(query, to: tab)
+        #expect(await waitUntil { tab.lines[4] != nil })
+        store.logReader.select(2, extending: false, in: tab)
+        store.logReader.select(4, extending: true, in: tab)
+        await store.logReader.give(tab, to: agent.id)
+        let asked = try #require(server.state.reach.called("logs.give").last)
+        #expect(asked["filter_id"]?.stringValue == tab.filter?.filterId)
+        #expect(asked["from_line"] == .number(2) && asked["to_line"] == .number(4))
+        #expect(await store.logReader.copyText(tab) == [200, 300, 400].map { FakeReach.line($0).text }.joined(separator: "\n"))
+    }
+
+    /// `from` moves while a file is read: the tab, its lines and its selection stay.
+    @Test func aLogWhoseFirstTimeMovesIsTheSameLog() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        store.logReader.select(5, extending: false, in: tab)
+        let key = tab.key
+        server.broadcast(.logChanged(file: server.state.reach.changeLog(tab.file.id) { $0.from = FakeReach.logStart - 3600 }))
+        #expect(await waitUntil { tab.file.from == FakeReach.logStart - 3600 })
+        #expect(store.logReader.current?.key == key && tab.selection == 5...5 && tab.lines[5] != nil)
+    }
+
+    @Test func aLogOpenedAgainKeepsFilterSelectionAndFollow() async throws {
+        let (server, store, _, tab) = try await opened(10_000); defer { server.stop(); store.stop() }
+        var query = LogQuery(); query.levels = [.error]
+        await store.logReader.apply(query, to: tab)
+        store.logReader.setFollow(true, of: tab)
+        #expect(await waitUntil { tab.lines[80] != nil })
+        store.logReader.select(80, extending: false, in: tab)
+        let old = tab.file.id
+        server.state.reach.forgetLogs()
+        await store.logReader.refresh()
+        #expect(tab.file.id != old)
+        #expect(await waitUntil { tab.lines[80]?.n == 8000 })
+        #expect(tab.query == query && tab.total == 100 && tab.top == 71)
+        #expect(tab.follow && tab.selection == 80...80 && tab.clicked == 80)
+        // Following finds it out by itself.
+        let second = tab.file.id
+        server.state.reach.forgetLogs()
+        await store.logReader.poll()
+        #expect(tab.file.id != second && tab.follow)
+    }
+
+    @Test func thePlaceWaitsWhileTheFileOpenedAgainIsStillRead() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        store.logReader.scroll(to: 400, of: tab)
+        #expect(await waitUntil { tab.lines[400] != nil })
+        server.state.reach.forgetLogs()
+        server.state.reach.opensReading = true
+        await store.logReader.refresh()
+        server.broadcast(.logChanged(file: server.state.reach.changeLog(tab.file.id) { $0.lines = 100; $0.readBytes = 8000 }))
+        #expect(await waitUntil { tab.total == 100 })
+        #expect(tab.top == 400)
+        server.broadcast(.logChanged(file: server.state.reach.changeLog(tab.file.id) { $0.lines = 1000; $0.readBytes = 80_000; $0.state = .ready }))
+        #expect(await waitUntil { tab.top == 400 && tab.lines[400]?.n == 400 })
+    }
+
+    @Test func aRefusedPatternDoesNotStandOverTheOldMatches() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        store.logReader.scroll(to: 400, of: tab)
+        var query = LogQuery(); query.levels = [.error]
+        await store.logReader.apply(query, to: tab)
+        #expect(await waitUntil { tab.lines[1] != nil })
+        query.text = "("; query.pattern = true
+        await store.logReader.apply(query, to: tab)
+        #expect(tab.problem == "regex parse error: unclosed group")
+        #expect(tab.query == query && tab.total == 0 && tab.lines.isEmpty && tab.matchWords == nil)
+        #expect(store.logReader.giveTitle(tab) == nil)
+        // Clear: every line again, at the place from before the refusal.
+        await store.logReader.apply(LogQuery(), to: tab)
+        #expect(await waitUntil { tab.top == 100 && tab.lines[100]?.n == 100 })
+        #expect(tab.problem == nil && tab.total == 1000)
     }
 }
