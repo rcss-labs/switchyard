@@ -8406,6 +8406,70 @@ void whatAgentsAreToldStandsUnderBothSwitches()
     QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
 }
 
+void theGeneralPageReadsWhatAgentsAreToldAtOnce()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.daemon.plan["taught_text"] = "first";
+    s.server.listen();
+    QVERIFY(s.waitConnected()); // the minute between two readings for the mark is left as it is
+    s.controller.selectAgent("");
+    s.controller.setSettingsSection("general");
+    s.controller.setSection("settings");
+    const auto shows = [&](const QString &text) { return ::textOf(s, "planTaughtText") == text; };
+    QTRY_VERIFY(shows("first"));
+    const auto change = [&](const QString &text) {
+        s.daemon.plan["taught_text"] = text;
+        s.daemon.planChanged();
+    };
+    change("second");
+    QTRY_VERIFY(shows("second"));
+    change("third");
+    QTRY_VERIFY(shows("third"));
+
+    // Appearing is enough, also when no event said anything.
+    s.controller.setSettingsSection("sources");
+    s.daemon.plan["taught_text"] = "fourth";
+    s.controller.setSettingsSection("general");
+    QTRY_VERIFY(shows("fourth"));
+
+    // A reading that failed is made again.
+    s.daemon.planGetFailures = 1;
+    change("fifth");
+    QTRY_COMPARE(s.daemon.planGetFailures, 0);
+    QTRY_VERIFY(shows("fifth"));
+
+    // With another page the minute stays, and with a hidden window nothing is read.
+    s.controller.setSettingsSection("sources");
+    int reads = s.server.countOf("plan.get");
+    change("sixth");
+    s.settle(300);
+    QCOMPARE(s.server.countOf("plan.get"), reads);
+    s.controller.setSettingsSection("general");
+    QTRY_VERIFY(shows("sixth"));
+    s.window->hide();
+    s.settle(300);
+    reads = s.server.countOf("plan.get");
+    change("seventh");
+    s.settle(300);
+    QCOMPARE(s.server.countOf("plan.get"), reads);
+    s.window->show();
+    QTRY_VERIFY(shows("seventh"));
+    QCOMPARE(s.server.countOf("plan.seen"), 0);
+
+    // Elsewhere a failed reading is made again after the gap.
+    s.controller.setSettingsSection("sources");
+    s.controller.plan()->setIdleGap(200);
+    s.controller.setSettingsSection("general"); // reads, and starts the short gap
+    s.controller.setSettingsSection("sources");
+    s.settle(400);
+    reads = s.server.countOf("plan.get");
+    s.daemon.planGetFailures = 1;
+    change("eighth");
+    QTRY_COMPARE(s.server.countOf("plan.get"), reads + 2);
+    QTRY_COMPARE(s.controller.plan()->taughtText(), QString("eighth"));
+}
+
 void anOlderCoreHasNoPlanScreen()
 {
     Harness s;

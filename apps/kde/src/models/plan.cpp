@@ -158,6 +158,12 @@ PlanController::PlanController(RpcFunction rpc, SessionLookup session, Questions
     connect(&m_gap, &QTimer::timeout, this, [this] {
         if (m_glanceDue) glance();
     });
+    // A failed reading for Settings is made again sooner: the owner is looking at what it should replace.
+    m_again.setSingleShot(true);
+    m_again.setInterval(2000);
+    connect(&m_again, &QTimer::timeout, this, [this] {
+        if (m_glanceDue) glance();
+    });
     m_later.setSingleShot(true);
     m_later.setInterval(100);
     connect(&m_later, &QTimer::timeout, this, &PlanController::agentsTick);
@@ -254,11 +260,18 @@ void PlanController::setWindowShown(bool shown)
     if (shown && m_glanceDue && !m_shown) glance();
 }
 
+void PlanController::setSettingsShown(bool shown)
+{
+    if (shown == m_settings) return;
+    m_settings = shown;
+    if (shown) glance();
+}
+
 // For the mark and the Settings while the screen is closed: Core answers from what it holds and reads nothing.
 void PlanController::glance()
 {
     if (!m_supported || m_shown) return;
-    m_glanceDue = !m_window || m_gap.isActive();
+    m_glanceDue = !m_window || (!m_settings && m_gap.isActive());
     if (m_glanceDue) return;
     m_gap.start();
     const int asked = ++m_asked;
@@ -296,8 +309,6 @@ void PlanController::planChanged()
 }
 
 
-void PlanController::readOnce() { glance(); }
-
 void PlanController::read()
 {
     if (!m_supported) return;
@@ -322,6 +333,11 @@ void PlanController::take(int asked, const RpcResult &result, bool looked)
     const QString unread = !result.ok ? result.errorMessage
         : !plan.value("groups").isArray() ? QStringLiteral("The plan could not be read.") : QString();
     if (!unread.isEmpty()) {
+        if (!looked) { // a quiet reading is not forgotten: nothing else would make it again
+            m_glanceDue = true;
+            if (m_settings) m_again.start();
+            else if (!m_gap.isActive()) m_gap.start();
+        }
         if (m_unread == unread) return;
         m_unread = unread; // what was read before stays
         emit changed();

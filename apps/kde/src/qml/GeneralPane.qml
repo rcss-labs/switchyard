@@ -64,7 +64,7 @@ SettingsPane {
     problem: (draft) => draft.account_marks.some(m => !insight.complete(m))
         ? "An account is incomplete. Give it its number, context or login and a name, or remove it." : ""
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
-    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus(); app.plan.readOnce() }
+    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus() }
     Component.onCompleted: { load(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.load() } }
 

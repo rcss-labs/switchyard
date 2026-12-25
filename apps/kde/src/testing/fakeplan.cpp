@@ -20,6 +20,10 @@ void FakeDaemon::installPlan()
 {
     m_server.setHandler("plan.get", [this](const QJsonObject &) {
         if (planDeferred) return FakeReply::defer();
+        if (planGetFailures > 0) {
+            --planGetFailures;
+            return FakeReply::error(-32004, "not now");
+        }
         return FakeReply::ok(plan);
     });
     m_server.setHandler("plan.seen", [this](const QJsonObject &) {

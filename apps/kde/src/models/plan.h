@@ -84,6 +84,8 @@ public:
     void setShown(bool shown);
     /// Whether the window is on screen at all: nothing is read while it is not.
     void setWindowShown(bool shown);
+    /// Whether the owner sees the General page of Settings, which shows the taught text: no gap then.
+    void setSettingsShown(bool shown);
     /// The least time between two readings for the mark.
     void setIdleGap(int ms) { m_gap.setInterval(ms); }
     /// Shows or folds the done steps of a goal that is in work.
@@ -92,9 +94,6 @@ public:
     void planChanged();
     /// What the lines say of their agents depends on them; several changes make one rebuild.
     void agentsChanged();
-    /// Settings shows the taught text.
-    Q_INVOKABLE void readOnce();
-
     bool loaded() const { return m_loaded; }
     /// Whether what is on the screen was read since the owner came to it.
     bool looked() const { return m_readThisVisit; }
@@ -178,14 +177,14 @@ private:
     QJsonObject m_plan;
     QString m_problem, m_unread; ///< an edit that failed; a reading that did
     QSet<QString> m_unfolded;
-    bool m_window = true, m_glanceDue = false;
+    bool m_window = true, m_settings = false, m_glanceDue = false;
     QVariantList m_above;
     PlanRows m_rows;
     QHash<QString, QString> m_asShown; ///< agent -> what the lines say of it
     QHash<QString, bool> m_open; ///< goals the owner opened or closed
     QHash<QString, QString> m_askStates;
     QSet<QString> m_asks;
-    QTimer m_poll, m_later, m_unmark, m_gap;
+    QTimer m_poll, m_later, m_unmark, m_gap, m_again;
     QString m_marked;
     QHash<QString, QString> m_gone; ///< state -> the step last gone to
 };

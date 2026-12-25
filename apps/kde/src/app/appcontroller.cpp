@@ -242,6 +242,8 @@ AppController::AppController(QObject *parent)
     const auto planShown = [this] {
         m_plan.setWindowShown(m_windowShown);
         m_plan.setShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("plan"));
+        m_plan.setSettingsShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("settings")
+                                && m_settingsSection == QLatin1String("general"));
     };
     connect(this, &AppController::windowShownChanged, this, planShown);
     connect(this, &AppController::selectedAgentChanged, this, planShown);
