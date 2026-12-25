@@ -16,6 +16,7 @@
 #include <QMenu>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QApplication>
 #include <QFileInfo>
@@ -57,6 +58,8 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_quick->setClearColor(palette().window().color());
 
     qApp->installEventFilter(this);
+    // A popup that opens, moves or goes draws a frame. Queued: the frame is finished first.
+    connect(m_quick->quickWindow(), &QQuickWindow::beforeSynchronizing, this, &MainWindow::uncoverPopups, Qt::QueuedConnection);
     connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered, int coveredTop) {
         m_slotRect = rect;
         m_slotVisible = visible;
@@ -107,6 +110,9 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // The scene goes after this and reports its terminal's place once more, when m_popups is gone.
+    disconnect(m_bridge, nullptr, this, nullptr);
+    disconnect(m_quick->quickWindow(), nullptr, this, nullptr);
     closeNotices();
     saveGeometryNow();
 }
@@ -194,6 +200,10 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         if (widget && widget->window() == this) {
             const QPoint at = m_central->mapFromGlobal(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
             if (type == QEvent::MouseButtonPress) {
+                // The terminal is not the scene's: a menu or drop-down would not learn of a click there.
+                if (widget == m_host || m_host->isAncestorOf(widget))
+                    for (auto *item : popupItems())
+                        if (auto *popup = item->parent()) QMetaObject::invokeMethod(popup, "close");
                 // Not while a dialog is open: the terminal is hidden then, and the click is the dialog's.
                 m_pressedOnTerminal = m_slotVisible && !m_controller->panel().isEmpty() && m_slotRect.adjusted(0, 0, -m_slotCovered, 0).contains(at);
             } else if (m_pressedOnTerminal) {
@@ -206,14 +216,40 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
+QList<QQuickItem *> MainWindow::popupItems() const
+{
+    QList<QQuickItem *> out;
+    for (auto *layer : m_quick->quickWindow()->contentItem()->childItems()) {
+        if (!layer->inherits("QQuickOverlay")) continue;
+        for (auto *item : layer->childItems()) // the dimmers of modal popups are not popups: those hide the terminal
+            if (item->isVisible() && item->inherits("QQuickPopupItem")) out << item;
+    }
+    return out;
+}
+
+void MainWindow::uncoverPopups()
+{
+    QRegion popups;
+    for (const auto *item : popupItems()) popups += item->mapRectToScene(item->boundingRect()).toAlignedRect();
+    if (popups == m_popups) return;
+    m_popups = popups;
+    placeTerminal();
+}
+
 void MainWindow::placeTerminal()
 {
     m_quick->setGeometry(m_central->rect());
     m_host->setGeometry(m_slotRect);
     // The size stays; only what is drawn and clickable ends where a panel or the question's dropdown starts.
     const int left = m_slotRect.width() - m_slotCovered, below = m_slotRect.height() - m_slotCoveredTop;
-    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0) m_host->clearMask();
-    else m_host->setMask(left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
+    const QRegion popups = m_popups.translated(-m_slotRect.topLeft()) & QRect(QPoint(), m_slotRect.size());
+    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0 && popups.isEmpty()) {
+        m_host->clearMask();
+    } else {
+        QRegion seen = left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion();
+        seen -= popups;
+        m_host->setMask(seen.isEmpty() ? QRegion(-1, -1, 1, 1) : seen); // an empty region would clear the mask
+    }
     for (auto *w : m_host->findChildren<QWidget *>()) w->update();
     m_host->update();
     if (m_slotVisible && m_host->hasTerminal(m_host->currentAgent())) {

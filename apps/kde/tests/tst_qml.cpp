@@ -212,6 +212,35 @@ static void openTerminalRunning(Harness &s, const QString &script)
     s.settle(600);
 }
 
+/// Where the open menus, tooltips and drop-downs are drawn.
+static QList<QRect> popupRects(Harness &s)
+{
+    QList<QRect> out;
+    for (auto *layer : s.window->quickWidget()->quickWindow()->contentItem()->childItems()) {
+        if (!layer->inherits("QQuickOverlay")) continue;
+        for (auto *item : layer->childItems())
+            if (item->isVisible() && item->inherits("QQuickPopupItem")) out << sceneRect(item);
+    }
+    return out;
+}
+
+/// The one open popup lies over the terminal's place, and the terminal is cut away there and nowhere far from it.
+/// Returns a point of the popup that the terminal would otherwise have.
+static void popupIsSeenOverTheTerminal(Harness &s, QPoint *point)
+{
+    QTRY_COMPARE(popupRects(s).size(), 1);
+    s.settle(400); // it has faded in and stands still
+    const QRect popup = popupRects(s).first();
+    const QRect over = popup.intersected(s.window->terminalHost()->geometry());
+    QVERIFY2(over.width() > 4 && over.height() > 4, qPrintable(QString("the popup %1,%2 %3x%4 does not cross the terminal at %5: the test says nothing").arg(popup.x()).arg(popup.y()).arg(popup.width()).arg(popup.height()).arg(s.window->terminalHost()->x())));
+    const QRect inner = over.adjusted(1, 1, -1, -1);
+    for (const QPoint &at : {inner.topLeft(), inner.topRight(), inner.bottomLeft(), inner.bottomRight(), inner.center()})
+        QTRY_VERIFY2(!terminalAt(s, at), qPrintable(QString("terminal over the popup at %1,%2").arg(at.x()).arg(at.y())));
+    QVERIFY(s.window->terminalHost()->isVisible());
+    QVERIFY(terminalAt(s, s.window->terminalHost()->geometry().bottomRight() - QPoint(20, 20)));
+    *point = inner.center();
+}
+
 /// The widget that takes the mouse in the left part of the terminal, which no panel of this size reaches.
 static void clickTerminal(Harness &s)
 {
@@ -5695,6 +5724,59 @@ private slots:
         // And back in the panel they stand in one place again.
         click(s, "panelButton-files");
         QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+    }
+
+    void menusAndTooltipsAreNotHiddenBehindTheTerminal()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedCollisions();
+        s.daemon.sessions["s3"].circles.reset();
+        openTerminalRunning(s, "exec sleep 100000");
+        QPoint at;
+        const auto goes = [&](const char *what) {
+            QTRY_VERIFY2(popupRects(s).isEmpty(), what);
+            QTRY_VERIFY2(terminalAt(s, at), what);
+        };
+        // The sidebar's "group by" menu.
+        click(s, "groupByButton");
+        popupIsSeenOverTheTerminal(s, &at);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        goes("group by menu");
+        // A sidebar row's context menu, opened near the sidebar's edge.
+        auto *row = s.itemNamed("row_s3");
+        QVERIFY(row);
+        const QPoint spot(sceneRect(row).right() - 10, sceneRect(row).center().y());
+        QCursor::setPos(s.window->quickWidget()->mapToGlobal(spot)); // the menu opens where the pointer is
+        QTest::mouseClick(s.window->quickWidget(), Qt::RightButton, Qt::NoModifier, spot);
+        popupIsSeenOverTheTerminal(s, &at);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        goes("row menu");
+        // A tooltip at the sidebar's edge.
+        auto *button = s.itemNamed("groupByButton");
+        QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.show('Some words that are long enough to reach past the sidebar')").evaluate();
+        popupIsSeenOverTheTerminal(s, &at);
+        QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.hide()").evaluate();
+        goes("tooltip");
+        // The "..." menu of the card about a changed file, which opens down over the terminal.
+        QTRY_VERIFY(shown(s, "collisionMore"));
+        click(s, "collisionMore");
+        popupIsSeenOverTheTerminal(s, &at);
+        s.shot("menu-over-terminal");
+        // A click on the terminal beside it closes it, as a click beside any menu does.
+        QWidget *konsole = s.window->centralWidget()->childAt(s.window->terminalHost()->geometry().bottomRight() - QPoint(20, 20));
+        QVERIFY(konsole);
+        QTest::mouseClick(konsole, Qt::LeftButton);
+        goes("collision menu");
+        // A drop-down in a panel: the panel has the terminal cut back already, the list stays clear of it too.
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filesAgainst"));
+        s.settle(600);
+        click(s, "filesAgainst");
+        QTRY_COMPARE(popupRects(s).size(), 1);
+        const QRect list = popupRects(s).first();
+        for (const QPoint &point : {list.topLeft(), list.topRight(), list.bottomLeft(), list.bottomRight(), list.center()})
+            QTRY_VERIFY(!terminalAt(s, point));
     }
 
     void closingTheFilesPanelForgetsTheSearch()
