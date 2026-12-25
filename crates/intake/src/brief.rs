@@ -1,7 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
-use crate::aws::{alarm_url, anomaly_url, cost_title, line, Alarm, Anomaly, AskedProfile};
+use crate::aws::{alarm_url, anomaly_url, cost_title, dollars, line, Alarm, Anomaly, AskedProfile};
 use crate::yumdrake::{parse_external_id, versions, HandoffGap, Run, FAILURES_SHOWN, NO_ANSWER};
 use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
@@ -88,15 +88,14 @@ pub fn render_alarm(alarm: &Alarm, profile: &str) -> String {
         text.push_str(&format!("Description: {}\n", alarm.description));
     }
     text.push_str(&format!(
-        "Account: {}\nRegion: {}\nState: ALARM\nReason: {}\nSince: {}\nRule: {}\nURL: {}",
-        alarm.account_id,
-        alarm.region,
-        alarm.reason,
-        alarm.since.format("%Y-%m-%d %H:%M UTC"),
-        alarm.rule,
-        alarm_url(alarm)
+        "Account: {}\nRegion: {}\nState: ALARM\nReason: {}\n",
+        alarm.account_id, alarm.region, alarm.reason
     ));
-    aws_brief(&text, profile, None)
+    if let Some(since) = alarm.since {
+        text.push_str(&format!("Since: {}\n", since.format("%Y-%m-%d %H:%M UTC")));
+    }
+    text.push_str(&format!("Rule: {}\nURL: {}", alarm.rule, alarm_url(alarm)));
+    aws_brief(&text, profile, Spender::Known)
 }
 
 /// The brief of an unusual cost. `spent` is the owner's profile for the account that spent most;
@@ -110,7 +109,7 @@ pub fn render_anomaly(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&st
     if let Some(end) = anomaly.end {
         text.push_str(&format!("Last seen: {end}\n"));
     }
-    text.push_str(&format!("Total impact: ${:.2}\n", anomaly.impact_usd));
+    text.push_str(&format!("Total impact: {}\n", dollars(anomaly.impact_usd)));
     if !anomaly.causes.is_empty() {
         text.push_str("Causes:\n");
     }
@@ -120,7 +119,7 @@ pub fn render_anomaly(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&st
             (id, "") => format!("account {id}"),
             (id, name) => format!("account {id} ({name})"),
         };
-        let amount = format!("${:.2}", cause.contribution_usd);
+        let amount = dollars(cause.contribution_usd);
         let parts = [
             account.as_str(),
             &cause.region,
@@ -136,34 +135,47 @@ pub fn render_anomaly(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&st
         text.push_str(&format!("- {more} more are in AWS\n"));
     }
     text.push_str(&format!("URL: {}", anomaly_url(anomaly)));
-    let account = anomaly.account();
-    match spent {
-        Some(profile) => aws_brief(&text, profile, None),
-        None => {
-            let other = account.filter(|account| *account != asked.account_id);
-            aws_brief(&text, &asked.profile, other)
+    match (anomaly.account(), spent) {
+        (None, _) => aws_brief(&text, &asked.profile, Spender::NotNamed),
+        (Some(_), Some(profile)) => aws_brief(&text, profile, Spender::Known),
+        (Some(account), None) if account == asked.account_id => {
+            aws_brief(&text, &asked.profile, Spender::Known)
         }
+        (Some(account), None) => aws_brief(&text, &asked.profile, Spender::NoProfile(account)),
     }
 }
 
-/// Fences what AWS said and adds what is asked of the agent. `no_profile_for` is the account that
-/// spent most when `profile` is not one of its.
-fn aws_brief(text: &str, profile: &str, no_profile_for: Option<&str>) -> String {
+/// What the agent must be told about the account that spent the money.
+enum Spender<'a> {
+    /// The profile it gets is one of that account, or there is nothing to say of one.
+    Known,
+    NoProfile(&'a str),
+    NotNamed,
+}
+
+/// Fences what AWS said and adds what is asked of the agent.
+fn aws_brief(text: &str, profile: &str, spender: Spender) -> String {
     let profile = line(profile);
     let mut out = format!("# Task brief\n\n## Source: AWS\n\n{}", fenced(text));
     out.push_str(&format!("\nUse the AWS profile {profile}.\n"));
-    if let Some(account) = no_profile_for {
-        // Outside the fence, so only a number is repeated.
-        let number = account.len() == 12 && account.chars().all(|c| c.is_ascii_digit());
-        let account = if number {
-            format!("account {account}, which")
-        } else {
-            "the account that".into()
-        };
-        out.push_str(&format!(
-            "There is no profile for {account} spent most: {profile} is the profile that was \
-             asked about costs.\n"
-        ));
+    let asked = format!("{profile} is the profile that was asked about costs.\n");
+    match spender {
+        Spender::Known => {}
+        Spender::NoProfile(account) => {
+            // Outside the fence, so only a number is repeated.
+            let number = account.len() == 12 && account.chars().all(|c| c.is_ascii_digit());
+            let account = if number {
+                format!("account {account}, which")
+            } else {
+                "the account that".into()
+            };
+            out.push_str(&format!(
+                "There is no profile for {account} spent most: {asked}"
+            ));
+        }
+        Spender::NotNamed => out.push_str(&format!(
+            "AWS did not name the account that spent it: {asked}"
+        )),
     }
     out.push_str("Find the cause. Change nothing in AWS; propose a change to the code.\n");
     out
