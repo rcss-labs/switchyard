@@ -118,6 +118,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         sweep: switchyard_core::config::sweep_session,
         home: root.join("home"),
         data_dir: root.join("data"),
+        aws_config_file: root.join("home/.aws/config"),
         socket_path: root.join("run/core.sock"),
         yard_binary: "/usr/bin/true".into(),
         ssh_binary: "/usr/bin/ssh".into(),
