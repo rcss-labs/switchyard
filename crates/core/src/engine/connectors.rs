@@ -481,6 +481,7 @@ impl Engine {
         };
         if before.told() != after.told() {
             self.bus.publish(&Event::ConnectorsChanged {});
+            self.taught_stale();
         }
         let refused = |r: &Record| r.state == ConnectorState::Refused;
         let told_of = source_kind(name).is_some() || name == YUMDRAKE_AGENTS;
@@ -546,6 +547,12 @@ impl Engine {
         entry
     }
 
+    /// The name of the agents' login, once Yumdrake said it.
+    pub(super) fn yumdrake_agents_account(&self) -> Option<String> {
+        let table = self.connectors.table.lock().unwrap();
+        table.records.get(YUMDRAKE_AGENTS)?.account.clone()
+    }
+
     /// Whether the service listed the token's permissions and `scope` is not among them.
     pub(super) fn token_lacks(&self, name: &str, scope: &str) -> bool {
         let table = self.connectors.table.lock().unwrap();
@@ -605,6 +612,8 @@ impl Engine {
             // a key store that fails is asked next time.
             if !self.settings().yumdrake_url.trim().is_empty() {
                 let _ = self.check_login(YUMDRAKE_AGENTS).await;
+                // Also when nothing changed: the command may have been installed since.
+                self.taught_stale();
             }
             tokio::time::sleep(every).await;
         }
@@ -1028,6 +1037,7 @@ impl Engine {
         self.new_generation(name);
         saved?;
         self.bus.publish(&Event::ConnectorsChanged {});
+        self.taught_stale();
         // Which runs are listed follows the Inbox's login, which a move of the agents' clears.
         if name == YUMDRAKE || (name == YUMDRAKE_AGENTS && moved) {
             self.publish_unseen();
@@ -1093,6 +1103,7 @@ impl Engine {
 
     /// What is known follows the settings that were saved.
     pub(super) fn settings_changed(&self, before: &Settings, after: &Settings) {
+        self.taught_stale();
         if before.suggest_agent_by_limits != after.suggest_agent_by_limits {
             self.publish_limits_now();
         }
@@ -1143,6 +1154,7 @@ impl Engine {
         self.new_generation(name);
         stored?;
         self.bus.publish(&Event::ConnectorsChanged {});
+        self.taught_stale();
         empty()
     }
 
@@ -1161,6 +1173,7 @@ impl Engine {
         let mut entry = self.status(name).await?;
         // The owner asked: a command installed just now is looked for again.
         self.look_for_cli(&mut entry, true).await;
+        self.taught_stale();
         to_value(&entry)
     }
 
@@ -1212,6 +1225,7 @@ impl Engine {
         self.new_generation(name);
         deleted?;
         self.bus.publish(&Event::ConnectorsChanged {});
+        self.taught_stale();
         // Its items are not listed without it.
         if name == YUMDRAKE {
             self.publish_unseen();

@@ -747,20 +747,18 @@ impl Engine {
         }
     }
 
-    pub(super) async fn plan_get(&self, p: switchyard_proto::PlanGet) -> ApiResult {
+    pub(super) fn plan_get(&self, p: switchyard_proto::PlanGet) -> ApiResult {
         if p.look != Some(false) {
             self.plan_look();
         }
-        self.plan_answer().await
+        self.plan_answer()
     }
 
     /// The plan as an app gets it: with the text that an agent of this computer is told. What is
     /// compared for `plan_changed` is without it.
-    async fn plan_answer(&self) -> ApiResult {
+    fn plan_answer(&self) -> ApiResult {
         let mut plan = self.plan_refresh()?;
-        let yard = self.cfg.yard_binary.to_string_lossy();
-        let taught = super::taught::taught_text(&self.taught_on(LOCAL_HOST).await, &yard);
-        plan.taught_text = taught.unwrap_or_default();
+        plan.taught_text = self.local_taught_text();
         to_value(&plan)
     }
 

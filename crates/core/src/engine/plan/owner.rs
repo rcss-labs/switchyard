@@ -478,7 +478,7 @@ fn title_of(title: &str) -> Result<String, RpcError> {
 }
 
 impl Engine {
-    pub(in crate::engine) async fn plan_edit(&self, edit: PlanEdit) -> ApiResult {
+    pub(in crate::engine) fn plan_edit(&self, edit: PlanEdit) -> ApiResult {
         if let PlanEdit::Assign { session_id, .. } = &edit {
             self.session(session_id)?;
         }
@@ -486,6 +486,6 @@ impl Engine {
         let plan = self.plan_refresh()?;
         self.plan.kept.lock().unwrap().owner.edit(edit, &plan)?;
         self.plan_keep();
-        self.plan_answer().await
+        self.plan_answer()
     }
 }

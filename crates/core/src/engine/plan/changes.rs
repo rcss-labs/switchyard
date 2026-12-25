@@ -153,11 +153,11 @@ impl Engine {
     }
 
     /// The owner has looked.
-    pub(in crate::engine) async fn plan_seen(&self) -> ApiResult {
+    pub(in crate::engine) fn plan_seen(&self) -> ApiResult {
         let now = self.now();
         self.plan.kept.lock().unwrap().seen_at = Some(now);
         self.plan.broken.lock().unwrap().take();
         self.plan_keep();
-        self.plan_answer().await
+        self.plan_answer()
     }
 }

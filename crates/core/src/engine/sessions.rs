@@ -460,9 +460,10 @@ impl Engine {
         }
         spec.env = self.credentials_env(session, ws, &yard, &private).await;
         // An older Runner does not know some of the commands: its agents are not told of those.
-        let parts = self
-            .taught(&session.host, spec.env.contains_key(YUMDRAKE_PAIR))
-            .await;
+        let login =
+            spec.env.contains_key(YUMDRAKE_PAIR) && self.cli_takes_yumdrake(&session.host).await;
+        let login = login.then(|| self.signed_in_on(&session.host));
+        let parts = self.taught_on(&session.host, login);
         if let Some(text) = super::taught::taught_text(&parts, &yard) {
             let takes = session.agent == AgentKind::Claude
                 || ws

@@ -171,6 +171,8 @@ pub struct Engine {
     worktree_locks: Mutex<WorktreeLocks>,
     /// What agents of each host opened lately (agents.rs).
     openings: agents::Openings,
+    /// What is kept of the taught text (taught.rs).
+    taught: taught::Kept,
     /// Serialises read-modify-write of the settings.
     settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
@@ -287,6 +289,7 @@ impl Engine {
             acting: Mutex::default(),
             worktree_locks: Mutex::default(),
             openings: Default::default(),
+            taught: Default::default(),
             settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -367,6 +370,7 @@ impl Engine {
         tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(self.clone().watch_yumdrake_agents()));
+        tasks.push(tokio::spawn(taught::taught_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
@@ -545,11 +549,11 @@ impl Api for Engine {
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
-            Call::PlanGet(p) => self.plan_get(p).await,
-            Call::PlanSeen => self.plan_seen().await,
+            Call::PlanGet(p) => self.plan_get(p),
+            Call::PlanSeen => self.plan_seen(),
             Call::TimelineGet(p) => self.timeline_get(p).await,
             Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
-            Call::PlanEdit(p) => self.plan_edit(p).await,
+            Call::PlanEdit(p) => self.plan_edit(p),
             Call::PlanReport(p) => self.plan_report(p),
             Call::PlanStep(p) => self.plan_step(p),
             Call::PlanShow(p) => self.plan_show(&p.session_id),

@@ -132,11 +132,13 @@ impl Engine {
             })?;
         }
         self.store.upsert_credential(&binding).map_err(store_err)?;
+        self.taught_stale();
         to_value(&binding)
     }
 
     pub(crate) fn credentials_delete(&self, name: &str) -> ApiResult {
         self.store.delete_credential(name).map_err(store_err)?;
+        self.taught_stale();
         empty()
     }
 
