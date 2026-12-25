@@ -220,6 +220,8 @@ public struct ConnectorCard: Equatable, Sendable {
             // Without a state Core cannot check either.
             (shape, words, actions) = status.state == nil ? (.empty, "Saved, not checked", [.edit]) : (.empty, "Saved, not checked yet", [.checkNow, .edit, .disconnect])
         }
+        // Core keeps a token it does not send, one given for another server for instance, and says why.
+        if service.isYumdrake, status.state == .unchecked, let problem = status.problem.nonEmpty { (shape, note) = (.warning, problem) }
         info = status.note.nonEmpty
         cliMissing = service == .yumdrakeAgents && status.cliMissing ? Self.cliMissingWords : nil
         line = words
@@ -369,6 +371,8 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
     public private(set) var hasSavedAgentsToken: Bool
     private var broken: Set<ConnectorField>
     private var savedAt: [ConnectorField: String] = [:]
+    /// The token fields whose saved token Core does not send: it has to be entered again.
+    private var unsent: Set<ConnectorField>
     /// The logins Core has taken a token of while this form was open.
     private var takenHere: Set<ConnectorField> = []
     public static let enterAgainWords = "Enter this token again for the new server"
@@ -386,9 +390,9 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
     public var agentsToken = "" { didSet { let kept = ConnectorInput.token(agentsToken); if kept != agentsToken { agentsToken = kept } } }
 
     public init(_ service: ConnectorService, mode: Mode, hasSavedToken: Bool, hasSavedAgentsToken: Bool = false,
-                broken: Set<ConnectorField> = [], savedSite: String = "", checks: Bool = true) {
+                broken: Set<ConnectorField> = [], unsent: Set<ConnectorField> = [], savedSite: String = "", checks: Bool = true) {
         self.service = service; self.mode = mode; self.hasSavedToken = hasSavedToken; self.checks = checks
-        self.hasSavedAgentsToken = hasSavedAgentsToken; self.broken = broken
+        self.hasSavedAgentsToken = hasSavedAgentsToken; self.broken = broken; self.unsent = unsent
         let server = ConnectorInput.server(savedSite)
         if hasSavedToken { savedAt[.token] = server }
         if hasSavedAgentsToken { savedAt[.agentsToken] = server }
@@ -407,6 +411,7 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
         if field == .token { hasSavedToken = true } else { hasSavedAgentsToken = true }
         broken.remove(field)
         takenHere.insert(field)
+        unsent.remove(field)
         savedAt[field] = request.site.flatMap(ConnectorInput.server)
     }
     /// A saved login whose token is not typed again for the new server.
@@ -435,6 +440,7 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
         // The clicked login needs its token unless it is saved; a new server needs one to be typed at all.
         return !isEmpty(.site) && (!isEmpty(pressed) || ((mode == .edit || takenHere.contains(pressed)) && hasSaved(pressed)))
             && !(missingAtNewServer != nil && token.isEmpty && agentsToken.isEmpty)
+            && unsent.allSatisfy { !isEmpty($0) }
     }
 
     /// Where a token is made: for Yumdrake a page of the server, once the address is one.
@@ -445,7 +451,7 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
 
     /// What is said under a token field of Yumdrake.
     public func hint(for field: ConnectorField) -> String? {
-        if moved(field) { return Self.enterAgainWords }
+        if moved(field) || unsent.contains(field) { return Self.enterAgainWords }
         if hasSaved(field) && !broken.contains(field) && !(mode == .replace && !takenHere.contains(field) && field == (service == .yumdrakeAgents ? .agentsToken : .token)) {
             return "Leave empty to keep the present token"
         }

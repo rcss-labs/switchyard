@@ -451,6 +451,15 @@ struct ConnectorRulesTests {
         #expect(form.masked("no: mine-made-up, theirs-made-up") == "no: •••, •••")
     }
 
+    @Test func aSavedYumdrakeLoginWithAProblemShowsItAsAThingToActOn() {
+        var status = ConnectorStatus(name: "yumdrake", configured: true, state: .unchecked)
+        status.problem = "Enter the token again: it was given for another server."
+        let card = ConnectorCard(.yumdrake, status)
+        #expect(card.shape == .warning && card.line == "Inbox: saved, not checked yet")
+        #expect(card.note == status.problem)
+        #expect(card.actions == [.checkNow, .edit, .disconnect])
+    }
+
     @Test func theYumdrakeFormSendsTheOwnersLoginFirst() {
         #expect(ConnectorService.yumdrake.fields == [.site, .token, .agentsToken])
         #expect(ConnectorService.yumdrakeAgents.fields == [.site, .token, .agentsToken])

@@ -176,6 +176,42 @@ import FakeCoreKit
         #expect(sent(server, "connectors.connect") == 3)
     }
 
+    /// Core keeps a token it does not send, and says why on a login that looks saved.
+    @Test func aSavedTokenWithAProblemIsAskedForAgain() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        await (try yumdrakeForm(store, token: "mine-made-up", agents: "theirs-made-up")).submit()
+        var stale = FakeCoreState.entry("yumdrake", .unchecked)
+        stale.problem = "Enter the token again: it was given for another server."
+        store.previewConnectors([stale, FakeCoreState.entry("yumdrake_agents", .connected)])
+        for pressed in [ConnectorService.yumdrake, .yumdrakeAgents] {
+            store.openConnectorForm(pressed)
+            let model = try #require(store.connectorForm)
+            #expect(model.form.hint(for: .token) == ConnectorForm.enterAgainWords)
+            #expect(model.form.hint(for: .agentsToken) == "Leave empty to keep the present token")
+            #expect(!model.form.canSubmit)
+            model.form.token = "mine-made-up"
+            #expect(model.form.canSubmit)
+        }
+    }
+
+    /// The other login having been taken is no token for the one the form was opened for.
+    @Test func theUnsavedPressedLoginStillNeedsItsToken() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        store.openConnectorForm(.yumdrakeAgents)
+        let model = try #require(store.connectorForm)
+        model.form.site = "https://yum.acme.example"
+        model.form.token = "mine-made-up"
+        model.form.agentsToken = "bad-made-up"
+        await model.submit()
+        #expect(model.taken["yumdrake"] != nil && model.taken["yumdrake_agents"] == nil)
+        model.form.agentsToken = ""
+        #expect(!model.form.canSubmit)
+        model.form.token = ""
+        #expect(!model.form.canSubmit)
+    }
+
     @Test func aClosedFormHoldsNoToken() async throws {
         let (server, store) = try await loaded()
         defer { store.stop(); server.stop() }
