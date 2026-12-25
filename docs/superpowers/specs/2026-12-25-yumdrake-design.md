@@ -97,7 +97,8 @@ The title is `JOB NAME, ENVIRONMENT`.
 - a later deploy run *covers* it and succeeded, whoever started it, or covers it and failed as well (then that one, if the owner's, is listed instead; another person's failure settles nothing). A run
   covers an earlier one of the same job and environment when its services include all services that did not succeed in
   the earlier one. A run without services, such as one that failed while it was planned, covers nothing, and only a later success of
-  the owner's own in the same job and environment settles it. A `restore` run covers nothing;
+  the owner's own in the same job and environment settles it. The same goes for a failed run whose services all
+  succeeded: what failed was a step outside them. A `restore` run covers nothing;
 - it needed reconciliation and is now `succeeded` or `cancelled`: Core reads such a run by its number when a poll no longer returns it;
 - it is older than 7 days, or the owner dismissed it.
 
