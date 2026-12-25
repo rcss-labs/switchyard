@@ -211,11 +211,13 @@ QList<LaneStrip::Box> LaneStrip::boxes() const
     QList<Box> out{Box{QStringLiteral("bar"), {left, 0, right - left, h}}}, asking;
     for (const sy::LanePiece &p : pieces) {
         const bool asks = p.kind == QLatin1String("waited");
-        const double wide = std::max(asks ? sy::narrowestWait : 1.0, place(p.to) - place(p.from));
+        const double end = &p == &pieces.last() ? right : place(p.to); // the last one fills the bar
+        const double wide = std::max(asks ? sy::narrowestWait : 1.0, end - place(p.from));
         (asks ? asking : out) << Box{p.kind, {std::max(left, std::min(place(p.from), right - wide)), 0, wide, h}};
     }
     out += asking;
     for (const auto &one : axis.breaks) {
+        if (one.holds(pieces.first().from, pieces.last().to)) continue; // an agent of a moment: the band would hide it
         const QRectF rect = QRectF(one.x * w, 0, one.width * w, h) & out.first().rect;
         if (!rect.isEmpty()) out << Box{QStringLiteral("break"), rect};
     }

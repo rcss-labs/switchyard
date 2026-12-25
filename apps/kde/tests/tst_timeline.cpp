@@ -4,6 +4,9 @@
 #include "coreenv.h"
 #include "models/timeline.h"
 
+#include <QRegularExpression>
+#include <array>
+
 using namespace sy;
 
 class TstTimeline : public QObject {
@@ -21,6 +24,22 @@ class TstTimeline : public QObject {
             env.controller.selectAgent("");
             env.controller.setSection("timeline");
             QTRY_VERIFY(line->loaded());
+        }
+        /// One agent with these pieces, as "24T08:00" of December, and these breaks.
+        void give(const QString &from, const QString &to, const QList<std::array<QString, 3>> &pieces, const QList<std::array<QString, 2>> &breaks = {}, bool fit = true)
+        {
+            QJsonArray all, folded;
+            for (const auto &p : pieces) all << QJsonObject{{"from", "2026-12-" + p[0] + ":00Z"}, {"to", "2026-12-" + p[1] + ":00Z"}, {"kind", p[2]}};
+            for (const auto &b : breaks) folded << QJsonObject{{"from", "2026-12-" + b[0] + ":00Z"}, {"to", "2026-12-" + b[1] + ":00Z"}};
+            env.daemon.timeline = QJsonObject{{"from", "2026-12-" + from + ":00Z"}, {"to", "2026-12-" + to + ":00Z"}, {"breaks", folded}, {"fit", fit}, {"gaps", QJsonArray{}}, {"at_once", QJsonArray{}},
+                                              {"lanes", QJsonArray{QJsonObject{{"session_id", "one"}, {"name", "one"}, {"pieces", all}, {"marks", QJsonArray{}}, {"worked_seconds", 60}, {"waited_seconds", 0}, {"your_turn_seconds", 0}}}},
+                                              {"waited", QJsonObject{{"seconds", 0}, {"added_seconds", 0}}}};
+        }
+        QStringList labels() const
+        {
+            QStringList out;
+            for (const QVariant &tick : line->axis().value("ticks").toList()) out << tick.toMap().value("text").toString();
+            return out;
         }
         QVariantMap lane(const QString &id) const { return line->lanes()->at(line->lanes()->rowOf(id)); }
     };
@@ -89,6 +108,172 @@ private slots:
         QCOMPARE(bar({{1000, 1050, wait}, {1050, 1060, work}, {1060, 1070, wait}}), QString("waited 1000-1050, worked 1050-1060, waited 1060-1070"));
         QCOMPARE(bar({{1000, 1050, wait}, {1050, 1053, idle}, {1053, 1100, work}}), QString("waited 1000-1050, worked 1050-1100"));
         QCOMPARE(bar({{1000, 1050, work}, {1080, 1100, work}}), QString("worked 1000-1050, worked 1080-1100")); // not recorded between them
+    }
+
+    // A chain of short waits is not one long wait: what is joined was mostly waited for.
+    void aJoinedWaitTakesInNoMoreThanWasWaited()
+    {
+        const auto waits = [](const QList<LanePiece> &pieces, const TimeAxis &axis) {
+            QList<LanePiece> out = barOf(pieces, axis, 1000);
+            out.removeIf([](const LanePiece &p) { return p.kind != "waited"; });
+            return out;
+        };
+        const auto chain = [](int count, double every, double length) {
+            QList<LanePiece> out;
+            for (int i = 0; i < count; ++i) {
+                out << LanePiece{i * every, i * every + length, "waited"};
+                out << LanePiece{i * every + length, (i + 1) * every, "worked"};
+            }
+            return out;
+        };
+        const TimeAxis seconds(0, 1000, {}, 0), hours(0, 1000 * 3600, {}, 0); // that a pixel is
+        const auto one = waits(chain(3, 7, 5), seconds);
+        QCOMPARE(one.size(), 1);
+        QCOMPARE(one.first().to, 19.0);
+        QCOMPARE(one.first().waits, 3);
+        QCOMPARE(one.first().waited, 15.0);
+        QCOMPARE(waits(chain(20, 8, 1), seconds).size(), 20);
+        // 5 minutes asked every 3 hours, 40 times: each joined one is no wider than any wait is drawn.
+        const auto many = waits(chain(40, 3 * 3600, 300), hours);
+        QVERIFY2(many.size() >= 13, qPrintable(QString::number(many.size())));
+        for (const LanePiece &p : many) QVERIFY2(p.to - p.from <= 6 * 3600 + 1, qPrintable(QString::number(p.to - p.from)));
+        // A failure between two waits is not hidden.
+        QCOMPARE(waits({{0, 50, "waited"}, {50, 58, "failed"}, {58, 100, "waited"}}, seconds).size(), 2);
+        // What Core has fitted is drawn as it came.
+        TimeAxis fitted = seconds;
+        fitted.fitted = true;
+        const QList<LanePiece> given = chain(3, 7, 5);
+        QCOMPARE(barOf(given, fitted, 1000), given);
+    }
+
+    void aWaitThatCoreJoinedSaysHowManyItIs()
+    {
+        Env e;
+        e.line->setWidth(1000);
+        e.give("24T00:00", "24T08:00", {{"24T00:00", "24T04:00", "worked"}, {"24T04:00", "24T04:19", "waited"}, {"24T04:19", "24T04:20", "worked"}, {"24T04:20", "24T04:40", "waited"}, {"24T04:40", "24T08:00", "worked"}});
+        QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
+        QJsonObject lane = lanes.at(0).toObject();
+        QJsonArray pieces = lane.value("pieces").toArray();
+        QJsonObject joined = pieces.at(1).toObject();
+        joined.insert("reason", "question");
+        joined.insert("waits", 3);
+        joined.insert("waited_seconds", 900);
+        pieces.replace(1, joined);
+        lane.insert("pieces", pieces);
+        lanes.replace(0, lane);
+        e.env.daemon.timeline.insert("lanes", lanes);
+        e.show();
+        const auto bar = e.line->barOf("one");
+        QCOMPARE(bar.size(), 5); // none is joined again
+        const QString tip = e.line->at("one", bar.at(1).toMap().value("x").toDouble() + 0.005);
+        QVERIFY2(tip.endsWith(": 3 waits, 15 min in all"), qPrintable(tip));
+    }
+
+    // Beside "now" the length of a break moves aside, and "now" goes when there is no room for both.
+    void theLengthOfABreakIsAlwaysWritten()
+    {
+        Env e;
+        e.give("23T08:00", "24T08:00", {{"23T08:00", "23T12:00", "worked"}, {"23T12:00", "24T08:00", "your_turn"}}, {{"23T12:05", "24T07:55"}});
+        e.line->setWidth(1000);
+        e.show();
+        QVERIFY2(e.labels().contains("20 h") && e.labels().contains("now"), qPrintable(e.labels().join(", ")));
+        for (const int width : {60, 120, 300, 700, 1600}) {
+            e.line->setWidth(width);
+            QVERIFY2(e.labels().contains("20 h"), qPrintable(QString("%1: %2").arg(width).arg(e.labels().join(", "))));
+        }
+    }
+
+    void eachStretchBetweenBreaksBeginsWithItsDate()
+    {
+        Env e;
+        // Work on two afternoons of a week.
+        e.give("17T12:00", "24T08:00", {{"17T12:10", "17T16:00", "worked"}, {"17T16:00", "20T13:00", "your_turn"}, {"20T13:00", "20T17:00", "worked"}, {"20T17:00", "24T08:00", "your_turn"}},
+               {{"17T16:10", "20T12:50"}, {"20T17:10", "24T07:50"}});
+        e.line->setSpan("7d");
+        for (const int width : {500, 1000, 1600}) {
+            e.line->setWidth(width);
+            e.show();
+            const QStringList labels = e.labels();
+            const QString all = QString("%1: %2").arg(width).arg(labels.join(", "));
+            QCOMPARE(labels.filter(QRegularExpression("^\\d+ h$|^\\d+ d$")).size(), 2);
+            QVERIFY2(labels.filter("17 Dec ").size() == 1 && labels.filter("20 Dec ").size() == 1, qPrintable(all));
+            QVERIFY2(labels.filter(QRegularExpression("^\\d\\d:\\d\\d$")).size() >= (width < 1000 ? 0 : 2), qPrintable(all));
+        }
+    }
+
+    // A piece that goes on through a break has its middle in it, and still tells what it is.
+    void theKeyboardReachesAPieceAcrossABreak()
+    {
+        Env e;
+        e.give("23T08:00", "24T08:00", {{"23T08:00", "23T10:00", "worked"}, {"23T10:00", "24T07:00", "your_turn"}, {"24T07:00", "24T08:00", "worked"}}, {{"23T10:10", "24T06:50"}});
+        e.line->setWidth(1000);
+        e.show();
+        const auto text = [&] { return e.line->picked().value("text").toString(); };
+        e.line->step("one", 1);
+        const QString first = text();
+        e.line->step("one", 1);
+        QVERIFY2(text().contains("(21 h)") || text().contains("(21 h 0 min)"), qPrintable(text()));
+        QVERIFY2(!text().contains("Nothing happened"), qPrintable(text()));
+        e.line->step("one", 1);
+        QVERIFY2(text().contains("): worked") && text() != first, qPrintable(text()));
+        e.line->step("one", -1);
+        e.line->step("one", -1);
+        QCOMPARE(text(), first);
+        // The band says how long it is, also where no bar is.
+        const QVariantMap band = e.line->axis().value("breaks").toList().first().toMap();
+        const double x = band.value("x").toDouble() + band.value("width").toDouble() / 2;
+        QCOMPARE(e.line->at("one", x), QString("Nothing happened for 21 h"));
+        QCOMPARE(e.line->at("", x), QString("Nothing happened for 21 h"));
+        QVERIFY(e.line->at("", 0.01).isEmpty());
+    }
+
+    void anAgentInsideABreakTellsItself()
+    {
+        Env e;
+        e.give("23T08:00", "24T08:00", {{"23T20:00", "23T20:01", "failed"}}, {{"23T10:10", "24T06:50"}});
+        QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
+        QJsonObject brief = lanes.at(0).toObject(), other = brief;
+        brief.insert("removed", true);
+        brief.insert("short", true);
+        other.insert("session_id", "two");
+        other.insert("pieces", QJsonArray{QJsonObject{{"from", "2026-12-23T08:00:00Z"}, {"to", "2026-12-23T10:00:00Z"}, {"kind", "worked"}}});
+        e.env.daemon.timeline.insert("lanes", QJsonArray{brief, other});
+        e.line->setWidth(1000);
+        e.show();
+        e.line->toggleShort();
+        const QVariantMap bar = e.line->barOf("one").first().toMap();
+        QVERIFY2(e.line->at("one", bar.value("x").toDouble() + 0.002).contains("): failed"), qPrintable(e.line->at("one", bar.value("x").toDouble() + 0.002)));
+    }
+
+    void aFailedReadingMovesNothingUnderThePointer()
+    {
+        Env e;
+        e.line->setEvery(20);
+        e.show();
+        e.line->hold(true);
+        e.env.server.setHandler("timeline.get", [](const QJsonObject &) { return FakeReply::error(-32000, "the disk is full"); });
+        const int asked = e.env.server.countOf("timeline.get");
+        QTRY_VERIFY(e.env.server.countOf("timeline.get") > asked + 3);
+        QVERIFY(e.line->problem().isEmpty());
+        e.line->hold(false);
+        QCOMPARE(e.line->problem(), QString("the disk is full"));
+        QCOMPARE(e.line->lanes()->rowCount(), 2);
+    }
+
+    void aDragOverTheAxisHoldsThePictureUntilItEnds()
+    {
+        Env e;
+        e.line->setEvery(20);
+        e.line->setHold(50);
+        e.show();
+        e.line->drag(true);
+        e.line->hold(true); // the pointer passes over the lanes
+        e.line->hold(false);
+        e.env.daemon.timeline.insert("lanes", QJsonArray{});
+        QTest::qWait(200);
+        QCOMPARE(e.line->lanes()->rowCount(), 2);
+        e.line->drag(false);
+        QCOMPARE(e.line->lanes()->rowCount(), 0);
     }
 
     void aPlaceOnTheBarTellsWhatHappenedThere()
