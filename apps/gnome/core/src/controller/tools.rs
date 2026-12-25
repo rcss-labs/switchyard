@@ -68,7 +68,7 @@ impl Controller {
     pub fn timeline_get(
         &self,
         params: Value,
-        done: impl FnOnce(RpcResult<switchyard_proto::timeline::Timeline>) + Send + 'static,
+        done: impl FnOnce(RpcResult<crate::timeline::Answer>) + Send + 'static,
     ) {
         self.request::<Value>(method::TIMELINE_GET, params, move |answer| {
             done(answer.and_then(|value| crate::timeline::read(value).map_err(RpcError::Local)));
