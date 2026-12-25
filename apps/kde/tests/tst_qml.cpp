@@ -6717,6 +6717,72 @@ static QQuickItem *scrollBarIn(QQuickItem *parent)
     return nullptr;
 }
 
+void teachDoesNotStayOnLookingAfterAFailedLoad()
+{
+    Harness s;
+    s.daemon.seedCare();
+    QVERIFY(s.waitConnected());
+    s.server.setHandler("teach.list", [](const QJsonObject &) { return FakeReply::error(error_code::NotFound, "no such folder"); });
+    QMetaObject::invokeMethod(s.mainView(), "openTeach", Q_ARG(QVariant, QVariant("/home/sam/IdeaProjects/gone")));
+    QTRY_VERIFY(shown(s, "teachProblem"));
+    s.settle(300);
+    QCOMPARE(::textOf(s, "teachEmpty"), QString("The last look did not work."));
+}
+
+void aLogOfThisComputerCanBeChosen()
+{
+    Harness s(true, false);
+    s.daemon.seedLogs();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("logs");
+    QTRY_VERIFY(shown(s, "logPath"));
+    QVERIFY2(shown(s, "logChoose"), "there is no Choose button");
+    auto *chooser = s.window->quickWidget()->rootObject()->findChild<QObject *>("logChooser");
+    QVERIFY(chooser);
+    QFile chosen(s.dir.filePath("api.log")); // the dialog takes only a file that is there
+    QVERIFY(chosen.open(QIODevice::WriteOnly));
+    chooser->setProperty("selectedFile", QUrl::fromLocalFile(chosen.fileName()));
+    QMetaObject::invokeMethod(chooser, "accepted");
+    QTRY_COMPARE(s.server.countOf("logs.open"), 1);
+    // A file dialog chooses on this computer only.
+    auto *host = s.itemNamed("logHost");
+    QVERIFY(host && host->isVisible());
+    host->setProperty("currentIndex", 1);
+    QTRY_VERIFY(!shown(s, "logChoose"));
+}
+
+void aSearchSnippetIsNeverCutThroughALine()
+{
+    Harness s(true, false);
+    s.daemon.seedSearch();
+    QString text;
+    for (int i = 0; i < 80; ++i) text += "the multipart upload is sent again and again\n";
+    s.daemon.conversations[2].messages[0].second = text;
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.search()->setPauseMs(20);
+    s.controller.selectAgent("");
+    s.controller.setSection("search");
+    QTRY_VERIFY(shown(s, "searchWords"));
+    s.itemNamed("searchWords")->setProperty("text", "multipart");
+    QTRY_VERIFY(shown(s, "read_k3"));
+    s.settle(400);
+    int snippets = 0;
+    for (auto *item : visualItems(s.itemNamed("searchResults"))) {
+        if (item->objectName() != "snippet" || !item->isVisible()) continue;
+        ++snippets;
+        int at = 0;
+        QRectF last;
+        QVERIFY(QMetaObject::invokeMethod(item, "positionAt", Q_RETURN_ARG(int, at), Q_ARG(qreal, 1.0), Q_ARG(qreal, item->height() - 1)));
+        QVERIFY(QMetaObject::invokeMethod(item, "positionToRectangle", Q_RETURN_ARG(QRectF, last), Q_ARG(int, at)));
+        QVERIFY2(qAbs(last.bottom() - item->height()) <= 1.0, qPrintable(QString("shown to %1, the last line in sight ends at %2").arg(item->height()).arg(last.bottom())));
+        QVERIFY(item->height() < 70); // two lines, not the whole message
+    }
+    QVERIFY(snippets > 0);
+}
+
 void theBranchCopyButtonIsClearOfTheScrollBar()
 {
     Harness s;

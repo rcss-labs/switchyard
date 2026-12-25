@@ -6,6 +6,8 @@ Item {
     id: h
     property string title
     property string sub
+    /// The object name of the title, for a title that tests read.
+    property string titleName
     default property alias actions: a.data
     Layout.fillWidth: true
     implicitHeight: Look.header
@@ -14,7 +16,7 @@ Item {
         spacing: Look.l
         ColumnLayout {
             Layout.fillWidth: true; spacing: 3
-            Words { text: h.title; font.pixelSize: Look.size(20); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            Words { objectName: h.titleName; text: h.title; font.pixelSize: Look.size(20); font.weight: Font.DemiBold; Layout.fillWidth: true }
             Words { visible: text !== ""; text: h.sub; quiet: true; Layout.fillWidth: true }
         }
         RowLayout { id: a; spacing: Look.s }
