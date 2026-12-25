@@ -9,7 +9,7 @@ SyDialog {
     objectName: "templateDialog"
     property string key: ""
     title: "Save as template"
-    preferredWidth: Kirigami.Units.gridUnit * 40
+    preferredWidth: Look.size(680)
     function propose(values) {
         const before = key
         key = app.templates.add(values)
@@ -25,11 +25,11 @@ SyDialog {
 
     ColumnLayout {
         TemplateEditor { Layout.fillWidth: true; key: dialog.key }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: app.templates.problem !== ""; type: Kirigami.MessageType.Error; text: app.plainText(app.templates.problem) }
     }
     footer: DialogButtons {
         objectName: "templateDialogButtons"
         acceptText: "Save"
+        error: app.plainText(app.templates.problem)
         onRejected: dialog.close()
         onAccepted: app.templates.save(dialog.key)
     }

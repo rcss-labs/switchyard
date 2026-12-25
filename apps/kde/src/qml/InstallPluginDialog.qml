@@ -7,7 +7,7 @@ import org.kde.kirigami as Kirigami
 SyDialog {
     id: dialog
     title: "Install a plugin"
-    preferredWidth: Kirigami.Units.gridUnit * 42
+    preferredWidth: Look.size(720)
     property var plugins: []
     property string error: ""
     property bool loading: false
@@ -31,11 +31,10 @@ SyDialog {
         spacing: Kirigami.Units.largeSpacing
         RowLayout {
             Layout.fillWidth: true
-            QQC2.ComboBox { id: cli; model: ["All CLIs", "Claude Code", "Codex"]; onActivated: dialog.search() }
-            Kirigami.SearchField { id: query; Layout.fillWidth: true; placeholderText: "Search plugins"; onAccepted: dialog.search(); onTextChanged: searchTimer.restart() }
+            Dropdown { id: cli; model: ["All CLIs", "Claude Code", "Codex"]; implicitWidth: Look.size(150); Accessible.name: "CLI"; onActivated: dialog.search() }
+            EntryField { id: query; Layout.fillWidth: true; iconName: "search"; placeholderText: "Search plugins"; Accessible.name: placeholderText; onAccepted: dialog.search(); onTextChanged: searchTimer.restart() }
             Timer { id: searchTimer; interval: 300; onTriggered: dialog.search() }
         }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
         QQC2.Label {
             textFormat: Text.PlainText
             visible: !dialog.loading && dialog.error === "" && dialog.plugins.length === 0
@@ -62,7 +61,7 @@ SyDialog {
                     QQC2.Label { textFormat: Text.PlainText; text: modelData.description; wrapMode: Text.Wrap; Layout.fillWidth: true; opacity: 0.85 }
                 }
                 QQC2.Label { visible: modelData.installed; text: "Installed"; opacity: 0.7 }
-                QQC2.Button {
+                ActionButton {
                     visible: !modelData.installed
                     text: "Install..."
                     icon.name: "download"
@@ -70,10 +69,6 @@ SyDialog {
                 }
             }
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
-            QQC2.Button { text: "Close"; onClicked: dialog.close() }
-        }
     }
+    footer: DialogButtons { objectName: "installButtons"; cancelText: "Close"; acceptText: ""; error: app.plainText(dialog.error); onRejected: dialog.close() }
 }

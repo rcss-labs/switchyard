@@ -8,8 +8,8 @@ SyDialog {
     id: dialog
     objectName: "collisionsPanel"
     title: "Two agents, one file"
-    preferredWidth: Kirigami.Units.gridUnit * 36
-    preferredHeight: Kirigami.Units.gridUnit * 30
+    preferredWidth: Look.size(640)
+    preferredHeight: Look.size(540)
     readonly property bool wanted: app.collisions.panelOpen
     onWantedChanged: wanted ? open() : close()
     onClosed: app.collisions.panelOpen = false

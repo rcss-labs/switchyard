@@ -14,7 +14,7 @@ SyDialog {
     signal discardRequested()
     signal cancelled()
     title: "Unsaved changes"
-    preferredWidth: Kirigami.Units.gridUnit * 28
+    preferredWidth: Look.size(500)
     property bool answered: false
     onOpened: { answered = false; error = "" }
     onClosed: if (!answered) cancelled()
@@ -28,13 +28,16 @@ SyDialog {
             wrapMode: Text.Wrap
             text: "You changed " + dialog.fileName + " and did not save it. Save the changes first, or leave without them."
         }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
-        RowLayout {
-            Layout.fillWidth: true
-            QQC2.Button { objectName: "unsavedCancel"; text: "Keep editing"; onClicked: dialog.close() }
-            Item { Layout.fillWidth: true }
-            QQC2.Button { objectName: "unsavedDiscard"; text: "Discard changes"; icon.name: "edit-delete"; enabled: !dialog.busy; onClicked: { dialog.answered = true; dialog.discardRequested(); dialog.close() } }
-            PrimaryButton { objectName: "unsavedSave"; text: dialog.busy ? "Saving..." : "Save"; enabled: !dialog.busy; onClicked: dialog.saveRequested() }
-        }
+    }
+    footer: DialogButtons {
+        acceptName: "unsavedSave"
+        cancelName: "unsavedCancel"
+        cancelText: "Keep editing"
+        acceptText: "Save"
+        busy: dialog.busy
+        error: app.plainText(dialog.error)
+        onRejected: dialog.close()
+        onAccepted: dialog.saveRequested()
+        ActionButton { objectName: "unsavedDiscard"; kind: "danger"; text: "Discard changes"; icon.name: "edit-delete"; enabled: !dialog.busy; onClicked: { dialog.answered = true; dialog.discardRequested(); dialog.close() } }
     }
 }

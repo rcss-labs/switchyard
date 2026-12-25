@@ -13,21 +13,16 @@ SyDialog {
     readonly property bool wanted: !!c.title
     onWantedChanged: wanted ? open() : close()
     onClosed: app.copies.cancel()
-    onOpened: cancel.forceActiveFocus()
+    onOpened: buttons.focusCancel()
     title: c.title || ""
 
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
         QQC2.Label { textFormat: Text.PlainText; text: dialog.c.warning || ""; Layout.fillWidth: true; wrapMode: Text.Wrap }
-        QQC2.ScrollView {
-            id: scroll
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(list.implicitHeight, Kirigami.Units.gridUnit * 16)
-            contentWidth: availableWidth
-            clip: true
+        // The dialog scrolls: a list that scrolls by itself inside it would be two scrolls for one.
             ColumnLayout {
                 id: list
-                width: scroll.availableWidth
+                Layout.fillWidth: true
                 spacing: Kirigami.Units.largeSpacing
                 Repeater {
                     model: dialog.rows.length
@@ -60,29 +55,22 @@ SyDialog {
                     }
                 }
             }
-        }
         QQC2.Label { textFormat: Text.PlainText; visible: text !== ""; text: dialog.c.finishing || ""; font.bold: true }
         RowLayout {
             visible: !!dialog.c.changed
             Layout.fillWidth: true
             QQC2.Label { textFormat: Text.PlainText; text: "The list changed while you were looking."; color: Kirigami.Theme.neutralTextColor; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            QQC2.Button { objectName: "copiesNewList"; text: "Show the new list"; onClicked: app.copies.showNewList() }
+            ActionButton { objectName: "copiesNewList"; text: "Show the new list"; onClicked: app.copies.showNewList() }
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
-            QQC2.Button { id: cancel; objectName: "copiesConfirmCancel"; text: "Cancel"; onClicked: dialog.close() }
-            PrimaryButton {
-                objectName: "copiesConfirmFree"
-                fill: "#DA4453"
-                text: dialog.c.button || "Free"
-                enabled: !!dialog.c.canFree && app.connectionState === "connected"
-                onClicked: app.copies.confirm()
-                // Folders are deleted by a click or by Space on this button, never by Return or another key.
-                Keys.onReturnPressed: {}
-                Keys.onEnterPressed: {}
-                Keys.onSelectPressed: {}
-            }
-        }
+    }
+    footer: DialogButtons {
+        id: buttons
+        acceptName: "copiesConfirmFree"
+        cancelName: "copiesConfirmCancel"
+        acceptText: dialog.c.button || "Free"
+        destructive: true // folders are deleted by a click or by Space on the button, never by Return or another key
+        acceptEnabled: !!dialog.c.canFree && app.connectionState === "connected"
+        onRejected: dialog.close()
+        onAccepted: app.copies.confirm()
     }
 }

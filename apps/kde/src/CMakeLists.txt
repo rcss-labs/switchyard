@@ -83,7 +83,7 @@ qt_add_qml_module(switchyard_ui
     QML_FILES
         qml/Look.qml qml/Words.qml qml/Glyph.qml qml/ActionButton.qml qml/Pill.qml qml/Toggle.qml qml/EntryField.qml qml/EntryArea.qml
         qml/Dropdown.qml qml/Segments.qml qml/Card.qml qml/SettingRow.qml qml/NavRow.qml qml/PageHeader.qml qml/PageBody.qml
-        qml/ThinBar.qml qml/AnswerChoice.qml qml/EmptyNote.qml
+        qml/ThinBar.qml qml/AnswerChoice.qml qml/EmptyNote.qml qml/LabeledField.qml qml/EditableDropdown.qml
         qml/AgentBanner.qml qml/QuestionDropdown.qml
         qml/Badge.qml
         qml/TextBlock.qml
