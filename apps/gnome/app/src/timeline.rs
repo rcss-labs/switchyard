@@ -22,8 +22,6 @@ const ROW_HEIGHT: i32 = 64;
 const MARGIN: i32 = 24;
 const NARROW_HEIGHT: i32 = 36;
 const BAR: f64 = 24.0;
-/// The least a bar is wide.
-const LEAST_BAR: f64 = 8.0;
 /// The width that is reckoned with before the window has given one.
 const GUESS: f64 = 736.0;
 /// The seconds between two readings while the screen is shown.
@@ -58,8 +56,8 @@ struct Row {
     short: Cell<bool>,
     lane: RefCell<Lane>,
     parts: RefCell<Option<Parts>>,
-    /// The part the keyboard or a click is on.
-    cursor: Cell<Option<usize>>,
+    /// The moment the keyboard or a click is on: the parts change with a width or a reading.
+    cursor: Cell<Option<DateTime<Utc>>>,
 }
 
 impl Row {
@@ -895,11 +893,11 @@ impl TimelineView {
             let Some((data, axis)) = view.drawn() else {
                 return glib::Propagation::Proceed;
             };
-            let count = row.bar(&data, &axis, row.canvas.width().into()).len();
-            let Some(last) = count.checked_sub(1) else {
+            let bar = row.bar(&data, &axis, row.canvas.width().into());
+            let Some(last) = bar.len().checked_sub(1) else {
                 return glib::Propagation::Proceed;
             };
-            let at = row.cursor.get();
+            let at = row.cursor.get().and_then(|m| timeline::picked(&bar, m));
             match key {
                 gdk::Key::Right => view.pin(&row, at.map_or(0, |i| (i + 1).min(last))),
                 gdk::Key::Left => {
@@ -915,12 +913,19 @@ impl TimelineView {
         });
         row.canvas.add_controller(keys);
         let focus = gtk::EventControllerFocus::new();
-        let canvas = row.canvas.downgrade();
-        focus.connect_leave(move |_| {
-            if let Some(canvas) = canvas.upgrade() {
-                canvas.queue_draw();
+        let shown = |row: &Weak<Row>, focused: bool| {
+            if let Some(row) = row.upgrade() {
+                match focused {
+                    true => row.root.add_css_class("sy-timeline-focused"),
+                    false => row.root.remove_css_class("sy-timeline-focused"),
+                }
+                row.canvas.queue_draw();
             }
-        });
+        };
+        let weak = Rc::downgrade(row);
+        focus.connect_enter(move |_| shown(&weak, true));
+        let weak = Rc::downgrade(row);
+        focus.connect_leave(move |_| shown(&weak, false));
         row.canvas.add_controller(focus);
     }
 
@@ -992,7 +997,7 @@ impl TimelineView {
         // A hole that Core recorded all the same has nothing to say.
         let said = timeline::segment_words(&data, &lane, &bar, at, dated, Local);
         let said = said.unwrap_or_default();
-        row.cursor.set(Some(at));
+        row.cursor.set(bar.get(at).map(timeline::middle));
         row.canvas.queue_draw();
         row.canvas
             .update_property(&[gtk::accessible::Property::Description(&said)]);
@@ -1178,13 +1183,12 @@ fn draw_row(
     }
     let _ = cr.fill();
     let bar = row.bar(data, axis, width);
-    let (Some(first), Some(last)) = (bar.first(), bar.last()) else {
+    if bar.is_empty() {
         return;
-    };
-    let left = scale.x(first.from);
-    let right = timeline::drawn(last, &scale).1.max(left + LEAST_BAR);
-    let left = left.min(right.min(width) - LEAST_BAR);
-    let wide = right.min(width) - left;
+    }
+    let (left, _) = timeline::extent(&bar, 0, &scale);
+    let (_, right) = timeline::extent(&bar, bar.len() - 1, &scale);
+    let wide = right - left;
     let top = (height - BAR) / 2.0;
 
     cr.push_group();
@@ -1194,11 +1198,6 @@ fn draw_row(
     colour(area, cr, Look::Unrecorded);
     cr.rectangle(left, top, wide, BAR);
     let _ = cr.fill();
-    // A bar of one short part fills the least a bar is wide.
-    let extent = |part: &Segment| match bar.len() {
-        1 => (left, left + wide),
-        _ => timeline::drawn(part, &scale),
-    };
     // One fill a colour: a bar may have hundreds of parts. Waits last: the least width of one
     // covers what follows it.
     for look in [
@@ -1209,8 +1208,8 @@ fn draw_row(
         Look::Review,
         Look::Waited,
     ] {
-        for part in bar.iter().filter(|p| p.look == look) {
-            let (from, to) = extent(part);
+        for at in (0..bar.len()).filter(|&at| bar[at].look == look) {
+            let (from, to) = timeline::extent(&bar, at, &scale);
             cr.rectangle(from, top, to - from, BAR);
         }
         colour(area, cr, look);
@@ -1236,12 +1235,13 @@ fn draw_row(
     let removed = row.lane.borrow().removed;
     let _ = cr.paint_with_alpha(if removed { 0.6 } else { 1.0 });
 
-    let chosen = row.cursor.get().and_then(|at| bar.get(at));
-    if let Some(part) = chosen.filter(|_| area.has_focus()) {
-        let (from, to) = timeline::drawn(part, &scale);
+    let chosen = row.cursor.get().and_then(|m| timeline::picked(&bar, m));
+    if let Some(at) = chosen.filter(|_| area.has_focus()) {
+        let (from, to) = timeline::extent(&bar, at, &scale);
         ink(area, 0.9, cr);
         cr.set_line_width(2.0);
-        rounded(cr, from, top - 2.0, (to - from).max(4.0), BAR + 4.0, 4.0);
+        let wide = (to - from).max(4.0);
+        rounded(cr, from.min(width - wide), top - 2.0, wide, BAR + 4.0, 4.0);
         let _ = cr.stroke();
     }
 }

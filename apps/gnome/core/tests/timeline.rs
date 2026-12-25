@@ -718,3 +718,116 @@ fn kinds_of_a_later_core_never_break_the_timeline() {
     assert_eq!(t.lanes[0].marks.len(), 7);
     assert!(timeline::read(json!({"lanes": 3})).is_err());
 }
+
+fn day_axis() -> timeline::Axis {
+    timeline::Axis {
+        from: t("08:00"),
+        to: t("18:00"),
+        breaks: vec![],
+    }
+}
+
+#[test]
+fn a_fitting_core_has_made_the_parts_and_none_is_joined() {
+    let step = |from, to, step: &str| {
+        let mut p = piece(from, to, "worked");
+        p["step"] = step.into();
+        p
+    };
+    let mut data = answer(vec![lane(
+        "a",
+        vec![
+            step("09:00", "10:00", "Write tests"),
+            step("10:00", "11:00", "Deploy"),
+            piece("11:00", "11:06", "failed"),
+            // Not recorded from 11:06 to 11:10.
+            piece("11:10", "12:00", "worked"),
+        ],
+    )]);
+    data.fit = true;
+    let found = timeline::bar(&data, &data.lanes[0], &Scale::new(&day_axis(), 600.0));
+    let steps: Vec<_> = found.iter().map(|p| p.step.as_deref()).collect();
+    assert_eq!(
+        steps,
+        [Some("Write tests"), Some("Deploy"), None, None, None]
+    );
+    assert_eq!(found[2].look, Look::Failed);
+    assert_eq!(found[3].look, Look::Unrecorded);
+}
+
+#[test]
+fn a_tiny_bar_is_hit_where_it_is_painted() {
+    for pieces in [
+        vec![piece("17:59", "18:00", "worked")],
+        vec![
+            piece("17:58", "17:59", "waited"),
+            piece("17:59", "18:00", "worked"),
+        ],
+    ] {
+        let data = answer(vec![lane("a", pieces)]);
+        let axis = day_axis();
+        let scale = Scale::new(&axis, 600.0);
+        let found = timeline::bar(&data, &data.lanes[0], &scale);
+        let (left, _) = timeline::extent(&found, 0, &scale);
+        let (_, right) = timeline::extent(&found, found.len() - 1, &scale);
+        assert_eq!((left, right), (592.0, 600.0));
+        assert_eq!(timeline::segment_at(&found, &scale, 592.5), Some(0));
+        assert_eq!(timeline::segment_at(&found, &scale, 591.0), None);
+    }
+}
+
+#[test]
+fn the_chosen_moment_finds_its_part_on_any_scale() {
+    let data = answer(vec![lane(
+        "a",
+        vec![
+            piece("09:00", "09:05", "worked"),
+            piece("09:05", "09:08", "your_turn"),
+            piece("09:08", "12:00", "review"),
+        ],
+    )]);
+    let wide = timeline::bar(&data, &data.lanes[0], &Scale::new(&day_axis(), 6000.0));
+    let moment = timeline::middle(&wide[2]);
+    let narrow = timeline::bar(&data, &data.lanes[0], &Scale::new(&day_axis(), 100.0));
+    assert!(narrow.len() < wide.len());
+    let at = timeline::picked(&narrow, moment).unwrap();
+    assert_eq!(narrow[at].look, Look::Review);
+    assert_eq!(timeline::picked(&narrow, t("13:00")), None);
+}
+
+#[test]
+fn a_failure_or_a_hole_is_not_swallowed_by_a_joined_wait() {
+    let looks = |pieces| bar(pieces).into_iter().map(|p| p.0).collect::<Vec<_>>();
+    assert_eq!(
+        looks(vec![
+            piece("09:00", "09:02", "waited"),
+            piece("09:02", "09:03", "failed"),
+            piece("09:03", "09:05", "waited"),
+        ]),
+        [Look::Waited, Look::Failed, Look::Waited]
+    );
+    assert_eq!(
+        looks(vec![
+            piece("09:00", "09:02", "waited"),
+            piece("09:03", "09:05", "waited"),
+        ]),
+        [Look::Waited, Look::Unrecorded, Look::Waited]
+    );
+}
+
+#[test]
+fn the_stretch_after_a_short_break_still_begins_with_its_time() {
+    let found = labels(
+        "2026-12-23T08:00:00Z",
+        "2026-12-23T10:00:00Z",
+        &[("2026-12-23T08:40:00Z", "2026-12-23T09:36:00Z")],
+        700.0,
+        false,
+    );
+    let starts: Vec<&str> = found
+        .iter()
+        .filter(|l| l.0 == TickKind::Start)
+        .map(|l| l.1.as_str())
+        .collect();
+    assert_eq!(starts, ["10:00", "11:36"]);
+}

@@ -55,6 +55,7 @@ pub(crate) fn the_timeline_the_log_reader_and_the_tunnels() {
     the_largest_timeline_never_holds_the_window();
     the_timeline();
     the_timeline_names_the_short_ones_on_demand();
+    the_timeline_keeps_its_place();
     the_tunnels();
 }
 
@@ -606,6 +607,65 @@ fn the_timeline() {
     pump_until_idle();
     assert_eq!(lanes_of(&root).len(), 5);
     view.set_shown(false);
+    window.close();
+}
+
+/// An answer of a fitting Core with one agent, its pieces given in hours of a day.
+fn timeline_day(
+    pieces: &[(u32, u32, &str)],
+    more: serde_json::Value,
+) -> app_core::timeline::Answer {
+    use chrono::{Duration, TimeZone, Utc};
+    let from = Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap();
+    let at = |hour: u32| from + Duration::hours(hour.into());
+    let pieces: Vec<serde_json::Value> = pieces
+        .iter()
+        .map(|&(a, b, kind)| serde_json::json!({"from": at(a), "to": at(b), "kind": kind}))
+        .collect();
+    let mut value = serde_json::json!({"from": from, "to": at(24), "fit": true, "gaps": [],
+        "lanes": [{"session_id": "s0", "name": "agent 0", "pieces": pieces, "marks": [],
+            "worked_seconds": 100, "waited_seconds": 100, "your_turn_seconds": 100}],
+        "at_once": [], "waited": {"seconds": 100, "added_seconds": 100}});
+    for (key, more) in more.as_object().into_iter().flatten() {
+        value[key] = more.clone();
+    }
+    app_core::timeline::read(value).unwrap()
+}
+
+/// The keyboard's row is seen, and the chosen piece stays chosen when the answer changes.
+fn the_timeline_keeps_its_place() {
+    let page = Page::new(900, sample_tools);
+    let view = TimelineView::new(page.ctx.clone());
+    let window = window(&view.root, 1000);
+    let root: gtk::Widget = view.root.clone().upcast();
+    view.put(timeline_day(
+        &[(0, 6, "worked"), (6, 7, "waited"), (7, 24, "review")],
+        serde_json::json!({}),
+    ));
+    pump_until_idle();
+    let lane = lanes_of(&root)[0].clone();
+    let row = lane.parent().unwrap();
+    assert!(!row.has_css_class("sy-timeline-focused"));
+    lane.grab_focus();
+    pump_until_idle();
+    assert!(row.has_css_class("sy-timeline-focused"));
+    press(&lane, gtk::gdk::Key::Right);
+    press(&lane, gtk::gdk::Key::Right);
+    let piece = named(&root, "sy-timeline-piece");
+    assert!(shows(&piece, "waited for you"));
+    view.put(timeline_day(
+        &[
+            (0, 2, "worked"),
+            (2, 4, "your_turn"),
+            (4, 6, "failed"),
+            (6, 7, "waited"),
+            (7, 24, "review"),
+        ],
+        serde_json::json!({}),
+    ));
+    pump_until_idle();
+    press(&lane, gtk::gdk::Key::Right);
+    assert!(shows(&piece, "): in review"));
     window.close();
 }
 

@@ -614,15 +614,23 @@ pub fn ticks(scale: &Scale, zone: impl Zone, ends_now: bool) -> Vec<Tick> {
     let mut named = HashSet::new();
     if !breaks.is_empty() {
         let ends = breaks.iter().map(|b| b.3);
-        for start in std::iter::once(axis.from).chain(ends) {
+        for (nth, start) in std::iter::once(axis.from).chain(ends).enumerate() {
             if axis.breaks.iter().any(|&(a, b)| a <= start && start < b) || start >= axis.to {
                 continue;
             }
             let words = stamp(start, zone, several);
             let x = scale.x(start);
-            if placed.put(x + 4.0, wide(&words), 4.0) {
+            let width = wide(&words);
+            // A break's length may be wider than its band: the time moves just past it.
+            let beside = nth.checked_sub(1).and_then(|at| placed.0.get(at));
+            let beside = beside.map(|l| l.1 + 4.0).filter(|b| *b - x <= 2.0 * APART);
+            let left = [Some(x + 4.0), beside]
+                .into_iter()
+                .flatten()
+                .find(|left| placed.put(*left, width, 4.0));
+            if let Some(left) = left {
                 named.insert(date(start));
-                ticks.push(tick(x, words, TickKind::Start));
+                ticks.push(tick(left - 4.0, words, TickKind::Start));
             }
         }
     }
@@ -754,9 +762,14 @@ pub fn bar(answer: &Answer, lane: &Lane, scale: &Scale) -> Vec<Segment> {
     let there = |p: &&switchyard_proto::timeline::Piece| {
         p.kind != PieceKind::Ended && p.to > scale.axis.from
     };
+    // A Core that fits has made the parts: they are only mapped, and the holes added.
+    let add = |parts: &mut Vec<Segment>, part| match answer.fit {
+        true => parts.push(part),
+        false => push(parts, part),
+    };
     for piece in lane.pieces.iter().filter(there) {
         if let Some(end) = parts.last().map(|p| p.to).filter(|end| *end < piece.from) {
-            push(&mut parts, Segment::new(end, piece.from, Look::Unrecorded));
+            add(&mut parts, Segment::new(end, piece.from, Look::Unrecorded));
         }
         let of = || (lane.session_id.clone(), piece.from);
         let word = match piece.kind {
@@ -787,18 +800,23 @@ pub fn bar(answer: &Answer, lane: &Lane, scale: &Scale) -> Vec<Segment> {
             None if answer.newer.reasons.is_empty() => None,
             None => answer.newer.reasons.get(&of()).map(|w| plain(w, 60)),
         };
-        push(&mut parts, part);
+        add(&mut parts, part);
+    }
+    if answer.fit {
+        return parts;
     }
 
     // Waits that stand close are one, as long as that one takes in no more other time than was
     // waited in it, or is no wider than every wait is drawn.
     let mut joined: Vec<Segment> = Vec::with_capacity(parts.len());
-    // A Core that fits has joined what may be joined.
-    let join = !answer.fit;
     // The place of the last wait, and the pixels really waited in it.
     let mut wait: Option<(usize, f64)> = None;
     for part in parts {
-        if part.look == Look::Waited && join {
+        // What went wrong, or was not seen, stays between the waits.
+        if matches!(part.look, Look::Failed | Look::Unrecorded) {
+            wait = None;
+        }
+        if part.look == Look::Waited {
             let (left, right) = (scale.x(part.from), scale.x(part.to));
             let own = right - left;
             let fits = wait.filter(|&(at, waited)| {
@@ -881,6 +899,8 @@ pub fn bar(answer: &Answer, lane: &Lane, scale: &Scale) -> Vec<Segment> {
 
 /// The least a wait is drawn wide, so that it is seen.
 const WAIT_DRAWN: f64 = 6.0;
+/// The least a bar is wide.
+const LEAST_BAR: f64 = 8.0;
 
 /// The left and right pixel a part is drawn over.
 pub fn drawn(part: &Segment, scale: &Scale) -> (f64, f64) {
@@ -896,12 +916,43 @@ pub fn drawn(part: &Segment, scale: &Scale) -> (f64, f64) {
 
 /// The part under a pixel; a wait is over what it covers.
 pub fn segment_at(bar: &[Segment], scale: &Scale, x: f64) -> Option<usize> {
-    let under = |part: &Segment| {
-        let (left, right) = drawn(part, scale);
+    let under = |at: usize| {
+        let (left, right) = extent(bar, at, scale);
         left <= x && x < right
     };
-    let waits = bar.iter().position(|p| p.look == Look::Waited && under(p));
-    waits.or_else(|| bar.iter().position(under))
+    let waits = (0..bar.len()).find(|&i| bar[i].look == Look::Waited && under(i));
+    waits.or_else(|| (0..bar.len()).find(|&i| under(i)))
+}
+
+/// The left and right pixel a part of a bar is painted over, hit and outlined: inside the width,
+/// and the first and last part fill a bar that is drawn wider than its time.
+pub fn extent(bar: &[Segment], at: usize, scale: &Scale) -> (f64, f64) {
+    let (Some(first), Some(last)) = (bar.first(), bar.last()) else {
+        return (0.0, 0.0);
+    };
+    let start = scale.x(first.from);
+    let right = drawn(last, scale)
+        .1
+        .max(start + LEAST_BAR)
+        .min(scale.width());
+    let left = start.min(right - LEAST_BAR).max(0.0);
+    let (mut a, mut b) = drawn(&bar[at], scale);
+    if at == 0 {
+        a = left;
+    }
+    if at + 1 == bar.len() {
+        b = right;
+    }
+    (a.clamp(left, right), b.clamp(left, right))
+}
+
+/// The moment a chosen part is kept by: the parts change with the width and the reading.
+pub fn middle(part: &Segment) -> DateTime<Utc> {
+    part.from + (part.to - part.from) / 2
+}
+
+pub fn picked(bar: &[Segment], moment: DateTime<Utc>) -> Option<usize> {
+    bar.iter().position(|p| p.from <= moment && moment < p.to)
 }
 
 const EVENTS: usize = 4;
