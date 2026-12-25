@@ -122,7 +122,8 @@ pub(crate) fn host_of(server: &str) -> &str {
 }
 
 /// Takes the token out of every answer as it arrives: a reason made from it is cut to a length,
-/// and part of a token is not found again.
+/// and part of a token is not found again. A refusal that is not in Yumdrake's words, such as a
+/// gateway's, is emptied, so that no reason is read from it.
 struct Scrubbed {
     client: Arc<dyn HttpClient>,
     token: Token,
@@ -133,7 +134,13 @@ impl HttpClient for Scrubbed {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
         let mut response = self.client.send(request).await?;
         let body = String::from_utf8_lossy(&response.body);
-        response.body = crate::check::scrubbed(&body, &self.token).into_bytes();
+        let own = (200..300).contains(&response.status)
+            || serde_json::from_str::<Value>(&body)
+                .is_ok_and(|body| body["error"]["message"].is_string());
+        response.body = match own {
+            true => crate::check::scrubbed(&body, &self.token).into_bytes(),
+            false => Vec::new(),
+        };
         Ok(response)
     }
 }
@@ -828,6 +835,23 @@ mod tests {
         item.external_id = external_id(SERVER, 3, 12);
         assert!(source(&fake).detail(&item).await.is_err());
         assert_eq!(fake.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_yumdrakes_own_error_is_a_refusal_with_a_reason() {
+        for (body, own) in [
+            (json!({"error": {"message": "no"}}), true),
+            (json!({"message": "Unauthorized"}), false),
+            (json!({"errors": [{"message": "denied"}]}), false),
+        ] {
+            let fake = Arc::new(FakeHttp::new(move |_| HttpResponse::json(401, &body)));
+            let failed = source(&fake).run(12).await.unwrap_err();
+            assert_eq!(
+                matches!(failed, IntakeError::Refused { .. }),
+                own,
+                "{failed:?}"
+            );
+        }
     }
 
     #[tokio::test]

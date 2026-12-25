@@ -330,6 +330,19 @@ impl Record {
     }
 }
 
+/// An answer about a saved login. One that is not Yumdrake's, such as a gateway's sign-in page,
+/// says nothing about the login: only the connect form takes it as a wrong address.
+fn of_saved_login(name: &str, answer: Result<Who, CheckError>) -> Result<Who, CheckError> {
+    match answer {
+        Err(CheckError::Refused {
+            field: Field::Site, ..
+        }) if is_yumdrake(name) => Err(CheckError::Unreachable(
+            "Yumdrake cannot be reached: the answer at its address is not Yumdrake's.".into(),
+        )),
+        answer => answer,
+    }
+}
+
 /// What has to be entered before Jira can be asked at all.
 pub(super) fn jira_lacks(settings: &Settings) -> Option<&'static str> {
     if settings.jira_base_url.trim().is_empty() {
@@ -631,6 +644,7 @@ impl Engine {
         let answer = self
             .ask_service(YUMDRAKE, &login.token, &login.server, "")
             .await;
+        let answer = of_saved_login(YUMDRAKE, answer);
         let now = self.now();
         let kept = self.update_record(YUMDRAKE, Some(generation), |record| {
             record.checked(YUMDRAKE, &answer, true, now)
@@ -1204,6 +1218,7 @@ impl Engine {
             let answer = self
                 .ask_service(name, &token, &site, &settings.jira_email)
                 .await;
+            let answer = of_saved_login(name, answer);
             let now = self.now();
             self.update_record(name, Some(generation), |record| {
                 record.checked(name, &answer, true, now)
