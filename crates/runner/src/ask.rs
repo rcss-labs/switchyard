@@ -145,9 +145,13 @@ pub fn answer(ask: &Ask, programs: &ProgramFinder) -> serde_json::Result<Value> 
         Question::Toolbox { extra, sources } => {
             let terminal = programs.environment_in(cwd);
             let mut sources = sources.clone();
-            // The pair gave way to this computer's shell: what is there is the owner's.
+            // The pair gave way to this computer's shell: what is there is the owner's. A known
+            // environment is what the agent was started with, whatever the shell sets now.
             let added = &ask.env.added;
-            if added.contains_key(YUMDRAKE_PAIR) && sets_yumdrake(&programs.environment()) {
+            if ask.env.whole.is_none()
+                && added.contains_key(YUMDRAKE_PAIR)
+                && sets_yumdrake(&programs.environment())
+            {
                 sources.retain(|name, _| !YUMDRAKE_VARIABLES.contains(&name.as_str()));
             }
             serde_json::to_value(toolbox(&env, terminal.as_ref(), cwd, ask, extra, &sources))
@@ -829,7 +833,8 @@ mod tests {
         let shell = d.path().join("shell");
         std::fs::write(
             &shell,
-            "#!/bin/sh\nexport YUMDRAKE_SERVER=theirs\nfor last; do :; done\neval \"$last\"\n",
+            "#!/bin/sh\nunset YUMDRAKE_SERVER YUMDRAKE_TOKEN\nexport YUMDRAKE_SERVER=theirs\n\
+             for last; do :; done\neval \"$last\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -841,12 +846,56 @@ mod tests {
             ..Default::default()
         };
         let env = ask.resolve(&finder);
-        assert_eq!(
-            env.get("YUMDRAKE_SERVER").map(String::as_str),
-            Some("theirs")
-        );
+        // Values are never printed: they could be a real token.
+        let server = env.get("YUMDRAKE_SERVER").map(String::as_str);
+        assert!(server == Some("theirs"), "the server is not the owner's");
         assert!(!env.contains_key("YUMDRAKE_TOKEN"));
         assert!(!env.contains_key(YUMDRAKE_PAIR));
+    }
+
+    /// An agent that was started keeps what it was given, whatever the shell sets now.
+    #[test]
+    fn a_known_environment_keeps_its_yumdrake_label() {
+        use crate::programs::ProgramFinder;
+        let d = tempfile::tempdir().unwrap();
+        let shell = d.path().join("shell");
+        // No tools are found in this PATH, so none is asked for its version.
+        let script = format!(
+            "#!/bin/sh\nexport YUMDRAKE_SERVER=theirs PATH='{}'\n\
+             for last; do :; done\neval \"$last\"\n",
+            d.path().display()
+        );
+        std::fs::write(&shell, script).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let finder = ProgramFinder::new(d.path(), Some(shell), "".into());
+        let pair = ["YUMDRAKE_SERVER", "YUMDRAKE_TOKEN"];
+        let given = |names: &[&str]| -> Env {
+            names
+                .iter()
+                .map(|name| (name.to_string(), "ours".to_string()))
+                .collect()
+        };
+        let ask = Ask {
+            cwd: d.path().display().to_string(),
+            env: AskEnv {
+                whole: Some(given(&pair)),
+                added: given(&[pair[0], pair[1], YUMDRAKE_PAIR]),
+                program: None,
+            },
+            question: Question::Toolbox {
+                extra: Vec::new(),
+                sources: pair
+                    .map(|name| (name.to_string(), "Yumdrake".to_string()))
+                    .into(),
+            },
+        };
+        let toolbox: Toolbox = serde_json::from_value(answer(&ask, &finder).unwrap()).unwrap();
+        let sources: Vec<Option<&str>> = toolbox
+            .variables
+            .iter()
+            .map(|v| v.source.as_deref())
+            .collect();
+        assert_eq!(sources, [Some("Yumdrake"), Some("Yumdrake")]);
     }
 
     fn said(outcome: Outcome) -> Said {
