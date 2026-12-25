@@ -73,7 +73,29 @@ enum ConnectorTour {
             guard let document = pages.compactMap(\.documentView).max(by: { $0.frame.height < $1.frame.height }) else { return }
             document.scroll(NSPoint(x: 0, y: document.isFlipped ? document.frame.height : 0))
         }
-        await awsCard(store: store, pane: pane, size: size, shot: shot, preview: preview, toEnd: toEnd)
+        // The whole page from its top, also what a screen is too low for.
+        func wholePage(_ name: String) async {
+            await wait()
+            func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+            let pages = window.contentView.map(scrolls)?.filter { $0.frame.width > 600 } ?? []
+            guard let document = pages.compactMap(\.documentView).max(by: { $0.frame.height < $1.frame.height }) else { return }
+            Snapshotter.write(document, to: "\(dir)/\(name).png")
+        }
+        // Typed as the owner would, so that the page itself refuses it.
+        func typeAmount(_ text: String, leave: Bool) async {
+            func fields(_ view: NSView) -> [NSTextField] {
+                if let field = view as? NSTextField, field.isEditable { return [field] }
+                return view.subviews.flatMap(fields)
+            }
+            let all = window.contentView.map(fields) ?? []
+            guard let field = all.first(where: { $0.stringValue == "5" || $0.stringValue == "1.000" }), window.makeFirstResponder(field),
+                  let editor = window.firstResponder as? NSTextView else { print("no amount field"); return }
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            await wait(0.5)
+            if leave { window.makeFirstResponder(nil) }
+        }
+        await awsCard(store: store, pane: pane, size: size, shot: shot, preview: preview, toEnd: toEnd, wholePage: wholePage, typeAmount: typeAmount)
 
         await pane("Credentials")
         preview([jira, github, slack, onePassword])
@@ -184,7 +206,8 @@ enum ConnectorTour {
 
     /// The AWS card: connected, not connected, without a profile, with an expired login, and with many long names.
     private static func awsCard(store: AppStore, pane: (String) async -> Void, size: (CGFloat, CGFloat) async -> Void,
-                                shot: (String) async -> Void, preview: ([ConnectorStatus]) -> Void, toEnd: () -> Void) async {
+                                shot: (String) async -> Void, preview: ([ConnectorStatus]) -> Void, toEnd: () -> Void,
+                                wholePage: (String) async -> Void, typeAmount: (String, Bool) async -> Void) async {
         await pane("Sources")
         await size(1500, 1500)
         guard let four = store.aws.profiles else { return }
@@ -202,6 +225,15 @@ enum ConnectorTour {
         }
         await show("aws-connected", .connected, four.profiles)
         await end("aws-connected-end")
+        await wholePage("aws-sources-page")
+        await typeAmount("1.000", false)
+        await end("aws-bad-amount")
+        await typeAmount("5", true)
+        preview([ConnectorStatus(name: "aws", configured: false, state: .notSet)])
+        store.aws.preview(four, failure: AwsFailure(words: "The SSO login is expired.", command: "aws sso login --profile production"))
+        store.focusedConnector = .aws
+        await shot("aws-connect-failed")
+        store.aws.preview(four)
         await show("aws-not-connected", .notSet, four.profiles)
         await show("aws-no-profile", .notSet, [])
         let command = "aws sso login --profile staging"

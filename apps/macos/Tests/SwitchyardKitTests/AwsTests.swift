@@ -272,6 +272,21 @@ import Testing
         #expect(ExternalLinks.safeURL("http://console.aws.amazon.com", source: .aws) == nil)
     }
 
+    @Test func aBadAmountSaysWhyNothingCanBeSaved() {
+        let en = Locale(identifier: "en_US")
+        #expect(AwsAmount.whyNotSaved(nil, locale: en) == nil)
+        #expect(AwsAmount.whyNotSaved("2.5", locale: en) == nil)
+        for typed in ["-3", "1,000", "", "a lot"] { #expect(AwsAmount.whyNotSaved(typed, locale: en) == AwsAmount.refusal) }
+    }
+
+    @Test func factsKeepTheirOrderAndShortOnesShareALineOnlyWithNeighbours() {
+        let long = String(repeating: "x", count: 41)
+        let facts = [ItemFact("Account", "production"), ItemFact("Region", "eu-west-1"), ItemFact("Description", long),
+                     ItemFact("Rule", long), ItemFact("Since", "2026-12-25 13:58 UTC")]
+        #expect(ItemFact.lines(facts).map { $0.map(\.label) } == [["Account", "Region"], ["Description"], ["Rule"], ["Since"]])
+        #expect(ItemFact.lines([]).isEmpty)
+    }
+
     @Test func aBranchStartsWithTheKindAndNamesNoAccount() {
         #expect(BranchNaming.suggest(for: alarm()) == "alarm-orders-5xx-rate")
         #expect(BranchNaming.suggest(for: cost()) == "cost-amazon-ec2-costs-more-than-usual")

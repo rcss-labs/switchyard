@@ -203,6 +203,11 @@ public enum AwsAmount {
         return amount
     }
 
+    /// Why the page cannot be saved with what is typed, or nil. nil typed: nothing is being typed.
+    public static func whyNotSaved(_ typed: String?, locale: Locale = .current) -> String? {
+        typed.flatMap { parse($0, locale: locale) == nil ? refusal : nil }
+    }
+
     /// As it is stored, with the locale's decimal mark: no grouping, no added zeros.
     public static func text(_ amount: Double, locale: Locale = .current) -> String {
         amount == amount.rounded() && abs(amount) < 1e15 ? String(Int(amount))

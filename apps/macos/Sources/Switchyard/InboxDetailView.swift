@@ -117,16 +117,17 @@ struct InboxDetail: View {
 private struct InboxFacts: View {
     let facts: [ItemFact]
 
-    /// A description or a rule would stand as a narrow, tall column in the grid.
-    private static func isLong(_ fact: ItemFact) -> Bool { fact.text.count > 40 }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 12) {
-                ForEach(Array(facts.filter { !Self.isLong($0) }.enumerated()), id: \.offset) { _, fact in cell(fact) }
-            }
-            ForEach(Array(facts.filter(Self.isLong).enumerated()), id: \.offset) { _, fact in
-                cell(fact).frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(ItemFact.lines(facts).enumerated()), id: \.offset) { _, line in
+                // One alone takes the width it needs: a column of the grid would break a time in two.
+                if line.count == 1, let fact = line.first {
+                    cell(fact).frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 12) {
+                        ForEach(Array(line.enumerated()), id: \.offset) { _, fact in cell(fact) }
+                    }
+                }
             }
         }
         .padding(14)
