@@ -32,42 +32,30 @@ private slots:
         e.show();
         QCOMPARE(e.line->lanes()->rowCount(), 2);
         QCOMPARE(e.lane("s-retry").value("name").toString(), QString("retry-api"));
-        QCOMPARE(e.lane("s-retry").value("waited").toString(), QString("waited for you 48 min"));
-        QCOMPARE(e.lane("s-retry").value("worked").toString(), QString("worked 2 h 12 min"));
-        QVERIFY(e.line->sentence().startsWith("Agents waited for you "));
-        QVERIFY(e.line->sentence().contains("(retry-api, "));
-        // Its turn is apart from a question, and no part of the headline.
-        QCOMPARE(e.lane("s-retry").value("yours").toString(), QString("your turn 40 min"));
-        const auto pieces = e.line->piecesOf("s-retry");
-        QCOMPARE(pieces.last().toMap().value("kind").toString(), QString("your_turn"));
-        QVERIFY(pieces.last().toMap().value("tip").toString().contains("your turn: it finished"));
-        QCOMPARE(e.lane("s-retry").value("under").toString(), QString("api"));
-        bool several = false;
-        for (const QVariant &m : e.line->marksOf("s-retry"))
-            several = several || m.toMap().value("tip").toString().contains("Find the callers (3 in all)");
-        QVERIFY(several);
+        QCOMPARE(e.lane("s-retry").value("line").toString(), QString("waited for you 48 min"));
+        QCOMPARE(e.lane("s-retry").value("spoken").toString(), QString("retry-api: waited for you 48 min, worked 2 h 12 min, finished and idle 40 min"));
+        QCOMPARE(e.lane("s-gone").value("line").toString(), QString("did not wait"));
         QVERIFY(e.lane("s-gone").value("removed").toBool());
-        QCOMPARE(e.line->axis().value("gaps").toList().size(), 1);
-        QVERIFY(e.line->notes().join(' ').contains("3 more agents"));
-        e.line->setOnlyWaited(true);
-        QCOMPARE(e.line->lanes()->rowCount(), 1);
+        QCOMPARE(e.line->sentence(), QString("Agents waited for you 48 min"));
+        QVERIFY2(e.line->longest().startsWith("Longest: 48 min (retry-api, "), qPrintable(e.line->longest()));
+        QVERIFY(e.line->note().contains("3 less busy agents"));
+        QVERIFY(!e.line->note().contains("Nothing recorded")); // it was recorded all the time
+        // The legend has what is in the picture: nothing was drawn as ended, and nothing is called mixed.
+        QCOMPARE(e.line->axis().value("kinds").toStringList(), QStringList({"worked", "waited", "your_turn", "failed", "limit", "review"}));
     }
 
-    // The headline is the time in which anyone waited; the sum over the agents is only in its tooltip.
-    void theAddedTimeIsOnlyInTheTooltip()
+    void whenNobodyWaitedAndNothingWasRecordedItSaysSo()
     {
         Env e;
-        QJsonObject waited = e.env.daemon.timeline.value("waited").toObject();
-        waited.insert("seconds", 2880);
-        waited.insert("added_seconds", 7200);
-        e.env.daemon.timeline.insert("waited", waited);
+        e.env.daemon.timeline.insert("waited", QJsonObject{{"seconds", 0}, {"added_seconds", 0}});
+        e.env.daemon.timeline.insert("states_since", "2026-12-23T12:00:00Z");
         e.show();
-        QVERIFY(e.line->sentence().startsWith("Agents waited for you 48 min in this span"));
-        QVERIFY(!e.line->sentence().contains("2 h"));
-        QCOMPARE(e.line->sentenceTip(), QString("Added up over the agents: 2 h 0 min"));
+        QCOMPARE(e.line->sentence(), QString("No agent waited for you."));
+        QVERIFY(e.line->longest().isEmpty());
+        QVERIFY(e.line->note().startsWith("Nothing recorded before 23 Dec "));
     }
 
-    void kindsAndMarksThisAppDoesNotKnowBreakNothing()
+    void aKindThisAppDoesNotKnowBreaksNothing()
     {
         Env e;
         QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
@@ -78,8 +66,74 @@ private slots:
         lanes.replace(0, lane);
         e.env.daemon.timeline.insert("lanes", lanes);
         e.show();
-        QCOMPARE(e.line->piecesOf("s-retry").size(), 1); // the one that ends before it begins is left out
-        QVERIFY(e.line->piecesOf("s-retry").first().toMap().value("tip").toString().contains("dreaming"));
+        const auto bar = e.line->barOf("s-retry");
+        QCOMPARE(bar.size(), 1); // the one that ends before it begins is left out
+        const QString tip = e.line->at("s-retry", bar.first().toMap().value("x").toDouble() + 0.01);
+        QVERIFY2(tip.contains("dreaming") && tip.contains("sang"), qPrintable(tip));
+    }
+
+    // What is too narrow to be read is part of what is beside it, but a wait never is.
+    void narrowPiecesAreJoinedAndWaitsStay()
+    {
+        const TimeAxis axis(1000, 2000, {}, 0); // a pixel is a second
+        const auto bar = [&](const QList<LanePiece> &pieces) {
+            QStringList out;
+            for (const LanePiece &p : barOf(pieces, axis, 1000)) out << QString("%1 %2-%3").arg(p.kind).arg(p.from).arg(p.to);
+            return out.join(", ");
+        };
+        const QString work = "worked", wait = "waited", idle = "your_turn";
+        QCOMPARE(bar({{1000, 1100, work}, {1100, 1106, idle}, {1106, 1200, work}}), QString("worked 1000-1200"));
+        QCOMPARE(bar({{1000, 1100, work}, {1100, 1108, idle}, {1108, 1200, work}}), QString("worked 1000-1100, your_turn 1100-1108, worked 1108-1200"));
+        QCOMPARE(bar({{1000, 1100, work}, {1100, 1101, wait}, {1101, 1200, work}}), QString("worked 1000-1100, waited 1100-1101, worked 1101-1200"));
+        QCOMPARE(bar({{1000, 1050, wait}, {1050, 1059, work}, {1059, 1070, wait}}), QString("waited 1000-1070"));
+        QCOMPARE(bar({{1000, 1050, wait}, {1050, 1060, work}, {1060, 1070, wait}}), QString("waited 1000-1050, worked 1050-1060, waited 1060-1070"));
+        QCOMPARE(bar({{1000, 1050, wait}, {1050, 1053, idle}, {1053, 1100, work}}), QString("waited 1000-1050, worked 1050-1100"));
+        QCOMPARE(bar({{1000, 1050, work}, {1080, 1100, work}}), QString("worked 1000-1050, worked 1080-1100")); // not recorded between them
+    }
+
+    void aPlaceOnTheBarTellsWhatHappenedThere()
+    {
+        Env e;
+        e.show();
+        const auto bar = e.line->barOf("s-retry");
+        const auto middle = [&](int i) { const QVariantMap p = bar.at(i).toMap(); return p.value("x").toDouble() + p.value("width").toDouble() / 2; };
+        const QString waited = e.line->at("s-retry", middle(1));
+        QVERIFY2(waited.contains(" (48 min): waited for you: it asked in its terminal\n"), qPrintable(waited));
+        QVERIFY(waited.contains("asked: Allow terraform fmt?"));
+        QVERIFY(e.line->at("s-retry", middle(0)).contains("Step: Retry the upstream call"));
+        QVERIFY(!e.line->at("s-retry", middle(0)).contains("Find the callers")); // subagents are not told
+        const int review = int(std::find_if(bar.begin(), bar.end(), [](const QVariant &p) { return p.toMap().value("kind") == "review"; }) - bar.begin());
+        QVERIFY(e.line->at("s-retry", middle(review)).contains("checks failed: #41"));
+        QVERIFY(e.line->at("s-retry", 1).isEmpty()); // beside the bar
+        // What is kept, and the way to the next piece by the keyboard.
+        e.line->pick("s-retry", middle(1));
+        QCOMPARE(e.line->picked().value("text").toString(), waited);
+        e.line->step("s-retry", 1);
+        QVERIFY2(e.line->picked().value("text").toString().contains("): worked"), qPrintable(e.line->picked().value("text").toString()));
+        e.line->step("s-retry", -1);
+        QCOMPARE(e.line->picked().value("text").toString(), waited);
+        e.line->unpick();
+        QVERIFY(e.line->picked().isEmpty());
+    }
+
+    void thoseThatAreThereComeFirstAndTheBusiestOfThem()
+    {
+        Env e;
+        QJsonArray lanes;
+        const auto lane = [&](const QString &id, bool removed, int hours) {
+            lanes << QJsonObject{{"session_id", id}, {"name", id}, {"removed", removed}, {"marks", QJsonArray{}}, {"worked_seconds", hours * 3600}, {"waited_seconds", 0}, {"your_turn_seconds", 0},
+                                 {"pieces", QJsonArray{QJsonObject{{"from", "2026-12-23T10:00:00Z"}, {"to", QString("2026-12-23T1%1:00:00Z").arg(hours)}, {"kind", "worked"}}}}};
+        };
+        lane("gone", true, 9);
+        lane("little", false, 1);
+        lane("much", false, 5);
+        e.env.daemon.timeline.insert("lanes", lanes);
+        e.show();
+        QStringList order;
+        for (int i = 0; i < 3; ++i) order << e.line->lanes()->at(i).value("session").toString();
+        QCOMPARE(order, QStringList({"much", "little", "gone"}));
+        // An older Core answers the whole span: the axis begins at the first thing all the same.
+        QVERIFY(e.line->barOf("much").first().toMap().value("x").toDouble() < 0.05);
     }
 
     void itIsReadOnlyOnScreenAndNothingMovesUnderThePointer()
@@ -158,42 +212,29 @@ private slots:
         e.env.daemon.timeline.insert("lanes", lanes);
         e.show();
         QCOMPARE(e.lane("s-retry").value("name").toString(), QString("a\\u{202e}b"));
-        QVERIFY(!e.line->sentence().contains(QChar(0x202E)));
+        QVERIFY(!e.line->longest().contains(QChar(0x202E)));
     }
 
-    void thePlaceUnderThePointerIsFoundFromItsTime()
-    {
-        Env e;
-        e.show();
-        const auto pieces = e.line->piecesOf("s-retry");
-        const QVariantMap last = pieces.last().toMap();
-        const double mid = last.value("x").toDouble() + last.value("width").toDouble() / 2;
-        const QVariantMap hit = e.line->at("s-retry", mid, 0.4, 0.001);
-        QCOMPARE(hit.value("index"), last.value("index"));
-        QCOMPARE(hit.value("tip"), last.value("tip"));
-        QVERIFY(e.line->at("s-retry", -1, 0.4, 0.001).value("tip").toString().isEmpty());
-    }
-
-    // Core names the long times with nothing to show; each is a narrow break, and the rest gets their room.
+    // Core names the long times in which nothing happened; each is a narrow break, and the rest gets their room.
     void aBreakIsNarrowAndTheTimesBesideItStayRight()
     {
         Env e;
-        e.env.daemon.timeline.insert("gaps", QJsonArray{});
+        e.env.daemon.timeline.insert("from", "2026-12-23T12:00:00Z");
         e.env.daemon.timeline.insert("breaks", QJsonArray{QJsonObject{{"from", "2026-12-23T20:00:00Z"}, {"to", "2026-12-24T06:00:00Z"}}});
         e.line->setWidth(1000);
         e.show();
         QVERIFY(e.env.server.requests().last().second.value("fit").toBool());
-        // 14 hours share 964 pixels, and the 10 of the break have 36.
-        const auto near = [](double a, double b) { return qAbs(a - b) < 0.002; };
-        const QVariantMap first = e.line->piecesOf("s-retry").first().toMap(); // from 12:00
-        QVERIFY2(near(first.value("x").toDouble(), 4 * 0.964 / 14), qPrintable(first.value("x").toString()));
-        const double middle = 12 * 0.964 / 14 + 0.018;
-        QVERIFY(e.line->at("s-retry", middle, 0.5, 0.001).value("tip").toString().startsWith("Nothing to show"));
+        // 10 hours share 972 pixels, and the 10 of the break have 28.
+        const QVariantMap wait = e.line->barOf("s-retry").at(1).toMap(); // from 13:14
+        QVERIFY2(qAbs(wait.value("x").toDouble() - 0.972 * 74 / 600) < 0.002, qPrintable(wait.value("x").toString()));
+        const QVariantMap band = e.line->axis().value("breaks").toList().first().toMap();
+        QCOMPARE(band.value("tip").toString(), QString("Nothing happened for 10 h"));
+        QCOMPARE(band.value("width").toDouble(), 0.028);
         QStringList labels;
         for (const QVariant &tick : e.line->axis().value("ticks").toList()) labels << tick.toMap().value("text").toString();
-        QVERIFY2(labels.contains("10 h not shown"), qPrintable(labels.join(' ')));
+        QCOMPARE(labels.count("10 h"), 1);
         // A drag to the right of it chooses the time that is drawn there.
-        e.line->zoom(middle + 0.018, 1);
+        e.line->zoom(band.value("x").toDouble() + 0.028, 1);
         QTRY_COMPARE(e.env.server.requests().last().second.value("from").toString().left(16), QString("2026-12-24T06:00"));
     }
 
@@ -236,26 +277,41 @@ private slots:
         QCOMPARE(e.env.server.requests().last().second.value("resolution_seconds").toInt(), 172);
     }
 
-    void agentsWithNextToNothingAreOneLineThatOpens()
+    void agentsOfUnderAMinuteAreOneLineThatOpens()
     {
         Env e;
         QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
-        for (int i = 0; i < 3; ++i)
-            lanes << QJsonObject{{"session_id", QString("x%1").arg(i)}, {"name", QString("try %1").arg(i)}, {"project", "api"}, {"removed", true}, {"short", true},
+        for (int i = 0; i < 3; ++i) // one is not called short, as by an older Core
+            lanes << QJsonObject{{"session_id", QString("x%1").arg(i)}, {"name", QString("try %1").arg(i)}, {"removed", true}, {"short", i > 0},
                                  {"pieces", QJsonArray{QJsonObject{{"from", QString("2026-12-24T07:0%1:00Z").arg(i)}, {"to", QString("2026-12-24T07:0%1:20Z").arg(i)}, {"kind", "worked"}}}},
                                  {"marks", QJsonArray{}}, {"worked_seconds", 20}, {"waited_seconds", 0}, {"your_turn_seconds", 0}};
         e.env.daemon.timeline.insert("lanes", lanes);
         e.show();
-        QCOMPARE(e.line->lanes()->rowCount(), 3);
-        QCOMPARE(e.line->lanes()->at(2).value("name").toString(), QString("3 short agents"));
-        const QString key = e.line->lanes()->at(2).value("session").toString();
-        QCOMPARE(e.line->piecesOf(key).size(), 3);
-        QVERIFY(e.line->piecesOf(key).at(1).toMap().value("tip").toString().startsWith("try 1"));
-        QMetaObject::invokeMethod(e.line, "toggleShort");
-        QCOMPARE(e.line->lanes()->rowCount(), 6);
-        QCOMPARE(e.lane("x0").value("name").toString(), QString("try 0"));
-        QMetaObject::invokeMethod(e.line, "toggleShort");
-        QCOMPARE(e.line->lanes()->rowCount(), 3);
+        QCOMPARE(e.line->lanes()->rowCount(), 2);
+        QCOMPARE(e.line->shortWords(), QString("3 agents ran for under a minute."));
+        e.line->toggleShort();
+        QCOMPARE(e.line->lanes()->rowCount(), 5);
+        QVERIFY(e.lane("x0").value("line").toString().startsWith("24 Dec "));
+        QCOMPARE(e.line->barOf("x0").size(), 1);
+        e.line->toggleShort();
+        QCOMPARE(e.line->lanes()->rowCount(), 2);
+    }
+
+    // Core begins the axis at the others, so a short one may lie before it: it is counted and has no bar.
+    void aShortAgentBeforeTheAxisIsStillCounted()
+    {
+        Env e;
+        QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
+        lanes << QJsonObject{{"session_id", "x"}, {"name", "early"}, {"removed", true}, {"short", true}, {"marks", QJsonArray{}},
+                             {"pieces", QJsonArray{QJsonObject{{"from", "2026-12-23T09:00:00Z"}, {"to", "2026-12-23T09:00:20Z"}, {"kind", "failed"}}}}};
+        e.env.daemon.timeline.insert("lanes", lanes);
+        e.env.daemon.timeline.insert("from", "2026-12-23T12:00:00Z");
+        e.show();
+        QCOMPARE(e.line->shortWords(), QString("1 agent ran for under a minute."));
+        e.line->toggleShort();
+        QVERIFY(e.lane("x").value("line").toString().startsWith("23 Dec "));
+        QVERIFY(e.line->barOf("x").isEmpty());
+        QVERIFY(e.line->at("x", 0.001).isEmpty());
     }
 
     void anAnswerForAnotherSpanIsDropped()
@@ -276,20 +332,14 @@ private slots:
         QVERIFY(p.value("resolution_seconds").toInt() > 60);
     }
 
-    void aDraggedSpanAndAClickedPiece()
+    void aDraggedSpanIsReadAndLeavesNoSpanChosen()
     {
         Env e;
         e.show();
         e.line->zoom(0.5, 0.25);
         QCOMPARE(e.line->span(), QString("custom"));
-        QTRY_COMPARE(e.env.server.requests().last().second.value("from").toString(), QString("2026-12-23T14:00:00Z"));
-        QCOMPARE(e.env.server.requests().last().second.value("to").toString(), QString("2026-12-23T20:00:00Z"));
-        e.line->setSpan("24h");
-        QTRY_COMPARE(e.line->lanes()->rowCount(), 2);
-        e.line->pick("s-retry", 1);
-        QVERIFY(e.line->picked().value("text").toString().contains("waited for you: it asked in its terminal"));
-        e.line->unpick();
-        QVERIFY(e.line->picked().isEmpty());
+        QTRY_COMPARE(e.env.server.requests().last().second.value("from").toString(), QString("2026-12-23T17:00:00Z")); // the axis begins at 12:00
+        QCOMPARE(e.env.server.requests().last().second.value("to").toString(), QString("2026-12-23T22:00:00Z"));
     }
 };
 

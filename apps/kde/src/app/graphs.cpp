@@ -199,50 +199,25 @@ LaneStrip::LaneStrip(QQuickItem *parent) : QQuickPaintedItem(parent)
     connect(this, &LaneStrip::drawnChanged, this, [this] { update(); });
 }
 
-// What is drawn, in the order it is painted: a question stands above the rest, however short it was.
 QList<LaneStrip::Box> LaneStrip::boxes() const
 {
-    QList<Box> out, asking;
-    const double w = width(), h = height();
     const auto axis = m_axis.value<sy::TimeAxis>();
-    const bool lane = m_atOnce.isEmpty() && axis.from < axis.to;
-    for (const auto &value : m_atOnce) {
-        const QVariantMap m = value.toMap();
-        const double x = m.value("x").toDouble() * w, wide = std::max(1.0, m.value("width").toDouble() * w);
-        const double unit = h / std::max(1, m_most);
-        const double waiting = m.value("waiting").toInt() ? std::max(3.0, m.value("waiting").toInt() * unit) : 0;
-        const double working = m.value("working").toInt() * unit;
-        if (working > 0) out << Box{QStringLiteral("atOnce_working"), {x, std::max(0.0, h - waiting - working), wide, working}};
-        if (waiting > 0) asking << Box{QStringLiteral("atOnce_waiting"), {x, h - waiting, wide, waiting}};
-    }
-    // From the top: the moments, the pieces with the waits standing out, the subagents.
+    const double w = width(), h = height();
+    if (!(axis.from < axis.to) || w <= 0) return {};
+    const auto pieces = sy::barOf(m_pieces.value<QList<sy::LanePiece>>(), axis, w);
     const auto place = [&](double t) { return axis.place(t) * w; };
-    if (lane) {
-        for (const sy::LanePiece &p : m_pieces.value<QList<sy::LanePiece>>()) {
-            const bool asks = p.kind == QLatin1String("waited");
-            const double x = place(p.from);
-            const double wide = std::max(asks ? 3.0 : p.kind == QLatin1String("failed") ? 2.0 : 1.0, place(p.to) - x);
-            const Box box{p.kind, {std::min(x, w - wide), h * (asks ? 0.31 : 0.38), wide, h * (asks ? 0.52 : 0.38)}};
-            (asks ? asking : out) << box;
-        }
-        for (const auto &value : m_gaps) {
-            const QVariantMap gap = value.toMap();
-            out << Box{QStringLiteral("gap"), {gap.value("x").toDouble() * w, h * 0.38, gap.value("width").toDouble() * w, h * 0.38}};
-        }
+    if (pieces.isEmpty() || pieces.last().to <= axis.from) return {};
+    const double left = std::min(place(pieces.first().from), w - 8), right = std::max(left + 8, place(pieces.last().to));
+    QList<Box> out{Box{QStringLiteral("bar"), {left, 0, right - left, h}}}, asking;
+    for (const sy::LanePiece &p : pieces) {
+        const bool asks = p.kind == QLatin1String("waited");
+        const double wide = std::max(asks ? sy::narrowestWait : 1.0, place(p.to) - place(p.from));
+        (asks ? asking : out) << Box{p.kind, {std::max(left, std::min(place(p.from), right - wide)), 0, wide, h}};
     }
     out += asking;
-    for (const auto &one : axis.breaks) out << Box{QStringLiteral("break"), {one.x * w, 0, one.width * w, h}};
-    if (!lane) return out;
-    const double side = std::min(8.0, h * 0.2), high = std::min(12.0, h * 0.3);
-    for (const sy::LaneMark &m : m_marks.value<QList<sy::LaneMark>>()) {
-        const double x = place(m.at);
-        if (m.kind == QLatin1String("subagent")) {
-            out << Box{"mark_" + m.kind, {x, h * 0.91, std::max(3.0, (m.end ? place(m.end) : x) - x), 3}};
-            continue;
-        }
-        // One that stands for several is a number.
-        const double wide = m.count > 1 ? (m.count > 9 ? 18 : 14) : side, tall = m.count > 1 ? high : side;
-        out << Box{"mark_" + m.kind, {std::clamp(x - wide / 2, 0.0, std::max(0.0, w - wide)), (high - tall) / 2, wide, tall}, m.count};
+    for (const auto &one : axis.breaks) {
+        const QRectF rect = QRectF(one.x * w, 0, one.width * w, h) & out.first().rect;
+        if (!rect.isEmpty()) out << Box{QStringLiteral("break"), rect};
     }
     return out;
 }
@@ -256,44 +231,22 @@ QRectF LaneStrip::rectOf(const QString &kind) const
 
 void LaneStrip::paint(QPainter *painter)
 {
-    const auto color = [this](const QString &name) { return m_colors.value(name).value<QColor>(); };
+    const auto drawn = boxes();
+    if (drawn.isEmpty()) return;
+    // Each piece is cut out of the rounded bar: a clip would have rough corners.
+    painter->setRenderHint(QPainter::Antialiasing);
     painter->setPen(Qt::NoPen);
-    for (const Box &box : boxes()) {
-        if (box.kind == QLatin1String("gap")) {
-            painter->save();
-            painter->setClipRect(box.rect);
-            painter->setPen(QPen(color(QStringLiteral("hatch")), 1));
-            for (double x = box.rect.left() - box.rect.height(); x < box.rect.right(); x += 7)
-                painter->drawLine(QPointF(x, box.rect.bottom()), QPointF(x + box.rect.height(), box.rect.top()));
-            painter->restore();
-        } else if (box.kind == QLatin1String("break")) {
-            // What is drawn there is of no length: nothing happened in it.
-            painter->fillRect(box.rect, color(QStringLiteral("card")));
-            painter->fillRect(box.rect, color(QStringLiteral("fold")));
-        } else if (box.kind.startsWith(QLatin1String("mark_")) && box.kind != QLatin1String("mark_subagent")) {
-            const QPointF c = box.rect.center();
-            const double r = box.rect.width() / 2;
-            const bool bad = box.kind == QLatin1String("mark_checks_failed") || box.kind == QLatin1String("mark_circles");
-            painter->setBrush(color(bad ? QStringLiteral("bad") : QStringLiteral("mark")));
-            if (box.count > 1) {
-                painter->drawRoundedRect(box.rect, box.rect.height() / 2, box.rect.height() / 2);
-                QFont font = painter->font();
-                font.setPixelSize(std::max(7, int(box.rect.height() * 0.8)));
-                font.setBold(true);
-                painter->setFont(font);
-                painter->setPen(color(QStringLiteral("number")));
-                painter->drawText(box.rect, Qt::AlignCenter, QString::number(box.count));
-                painter->setPen(Qt::NoPen);
-                continue;
-            }
-            painter->drawPolygon(QPolygonF{c + QPointF(0, -r), c + QPointF(r, 0), c + QPointF(0, r), c + QPointF(-r, 0)});
-        } else {
-            QString name = box.kind;
-            if (name == QLatin1String("mark_subagent")) name = QStringLiteral("mark");
-            else if (name == QLatin1String("atOnce_working")) name = QStringLiteral("worked");
-            else if (name == QLatin1String("atOnce_waiting")) name = QStringLiteral("waited");
-            const QColor fill = color(name);
-            painter->fillRect(box.rect, fill.isValid() ? fill : color(QStringLiteral("other")));
+    QPainterPath bar;
+    bar.addRoundedRect(drawn.first().rect, 6, 6);
+    for (const Box &box : drawn) {
+        const QColor color = m_colors.value(box.kind).value<QColor>();
+        const QColor fill = color.isValid() ? color : m_colors.value(QStringLiteral("none")).value<QColor>();
+        if (box.kind == QLatin1String("bar")) {
+            painter->fillPath(bar, fill);
+            continue;
         }
+        QPainterPath piece;
+        piece.addRect(box.rect.adjusted(0, 0, 0.7, 0)); // under the next one: no seam between them
+        painter->fillPath(bar.intersected(piece), fill);
     }
 }
