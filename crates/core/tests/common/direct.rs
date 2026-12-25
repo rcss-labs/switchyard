@@ -13,7 +13,7 @@ use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
 use switchyard_core::engine::updates::UpdateConfig;
-use switchyard_intake::{FakeHttp, HttpResponse};
+use switchyard_intake::{FakeHttp, HttpClient, HttpResponse};
 use switchyard_proto::Launch;
 use switchyard_secrets::{Broker, CommandOutput, CommandRunner, CommandSpec, Platform, Secret};
 use switchyard_store::Store;
@@ -89,7 +89,11 @@ pub struct Rig {
     pub cfg: CoreConfig,
     pub core: Option<CoreHandle>,
     pub client: Client,
+    /// What a restarted Core is given in place of the usual stand-ins.
+    services: Option<Services>,
 }
+
+pub type Services = (Arc<Broker>, Arc<dyn HttpClient>);
 
 pub fn config(root: &Path) -> CoreConfig {
     let cli = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -123,6 +127,7 @@ pub fn config(root: &Path) -> CoreConfig {
         monitor_interval: Duration::from_millis(150),
         copy_measure_limit: Duration::from_secs(60),
         copy_remove_limit: Duration::from_secs(1800),
+        yumdrake_check_every: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
         running_interval: None,
@@ -140,15 +145,20 @@ pub async fn rig() -> Rig {
 }
 
 pub async fn rig_with(tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
+    rig_on(tweak, None).await
+}
+
+pub async fn rig_on(tweak: impl FnOnce(&mut CoreConfig), services: Option<Services>) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
     let mut cfg = config(&root);
     tweak(&mut cfg);
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
-    let core = start_core(&cfg).await;
+    let core = start_core_on(&cfg, services.clone()).await;
     let client = Client::connect(&cfg.socket_path).await;
     Rig {
+        services,
         _dir: dir,
         root,
         cfg,
@@ -158,9 +168,16 @@ pub async fn rig_with(tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
 }
 
 pub async fn start_core(cfg: &CoreConfig) -> CoreHandle {
+    start_core_on(cfg, None).await
+}
+
+async fn start_core_on(cfg: &CoreConfig, services: Option<Services>) -> CoreHandle {
     let store = Arc::new(Store::open(cfg.data_dir.join("switchyard.db")).unwrap());
-    let broker = Arc::new(Broker::new(Arc::new(NoCommands)).with_platform(Platform::MacOs));
-    let http = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
+    let (broker, http) = services.unwrap_or_else(|| {
+        let broker = Broker::new(Arc::new(NoCommands)).with_platform(Platform::MacOs);
+        let http = FakeHttp::new(|_| HttpResponse::json(200, &json!({})));
+        (Arc::new(broker), Arc::new(http))
+    });
     app::start(cfg.clone(), store, broker, http)
         .await
         .unwrap_or_else(|e| panic!("{e}"))
@@ -211,7 +228,7 @@ impl Rig {
     }
 
     pub async fn start_core(&mut self) {
-        self.core = Some(start_core(&self.cfg).await);
+        self.core = Some(start_core_on(&self.cfg, self.services.clone()).await);
         self.client = Client::connect(&self.cfg.socket_path).await;
     }
 

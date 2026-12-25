@@ -97,7 +97,9 @@ impl AskEnv {
             Some(program) => programs.environment_for(&program, self.added.clone()),
             None => {
                 let mut env = programs.environment();
-                env.extend(self.added.clone());
+                let mut added = self.added.clone();
+                crate::programs::yield_yumdrake(&env, &mut added);
+                env.extend(added);
                 env
             }
         }

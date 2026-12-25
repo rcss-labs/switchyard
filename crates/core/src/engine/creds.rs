@@ -3,13 +3,40 @@
 //! profiles, and `git:<host>` secrets through a git credential helper for that host. The last two
 //! are read when they are used: `creds.aws` and `creds.git`.
 
+use super::connectors::{NoLogin, YUMDRAKE_AGENTS};
 use super::*;
 use crate::call::{CredsAwsParams, CredsGitParams};
 use std::collections::BTreeMap;
 use std::path::Path;
-use switchyard_proto::{CredentialBinding, CredentialKind, NoticeKind};
+use switchyard_intake::check::yumdrake_on_this_computer;
+use switchyard_proto::{ConnectorState, CredentialBinding, CredentialKind, NoticeKind, LOCAL_HOST};
 use switchyard_runner::ops::AwsProfile;
+use switchyard_runner::programs::{sets_yumdrake, YUMDRAKE_PAIR, YUMDRAKE_VARIABLES};
 use switchyard_secrets::{GitHostGrant, SecretsError};
+
+/// What an agent on one computer gets of the agents' Yumdrake login.
+pub struct YumdrakeEnv {
+    /// Both variables, or neither.
+    pub vars: BTreeMap<String, String>,
+    /// Why there are none.
+    pub gap: Option<YumdrakeGap>,
+}
+
+/// Why agents do not get Yumdrake from Switchyard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YumdrakeGap {
+    NotSet,
+    Refused,
+    /// The stored credential of this name sets one of the two variables.
+    OwnCredential(String),
+    /// The owner's shell on this computer sets one of them.
+    OwnVariable,
+    /// The server is on this computer, and the agent is not.
+    LoopbackServer,
+    Unreadable(String),
+    /// The token was given for another server than the one set now.
+    OldAddress,
+}
 
 /// `git:<host>` bindings answer git for that host.
 fn git_host_of(binding: &CredentialBinding) -> Option<&str> {
@@ -138,8 +165,93 @@ impl Engine {
             }
         }
 
+        let yumdrake = self.yumdrake_env(&session.host).await;
+        if let Some(YumdrakeGap::Unreadable(why)) = &yumdrake.gap {
+            self.credential_unavailable(session, "Yumdrake", why);
+        }
+        if !yumdrake.vars.is_empty() {
+            env.extend(yumdrake.vars);
+            env.insert(YUMDRAKE_PAIR.into(), "1".into());
+        }
+
         env.extend(git_helper_env(&bindings, yard));
         env
+    }
+
+    /// The name of a stored credential that sets one of the Yumdrake variables, and which one.
+    pub(super) fn own_yumdrake_credential(&self) -> Option<(String, String)> {
+        let bindings = self.store.list_credentials().unwrap_or_default();
+        bindings.into_iter().find_map(|b| {
+            let var = b.env_var.filter(|_| b.kind != CredentialKind::AwsRole)?;
+            YUMDRAKE_VARIABLES
+                .contains(&var.as_str())
+                .then_some((b.name, var))
+        })
+    }
+
+    async fn owners_shell_sets_yumdrake(&self) -> bool {
+        let programs = self.cfg.programs.clone();
+        // A shell that cannot be asked here is asked again where the agent starts.
+        tokio::task::spawn_blocking(move || sets_yumdrake(&programs.environment()))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// The Yumdrake variables for an agent on `host`, from the agents' login alone. What the
+    /// shell of another computer sets is seen by the Runner there, which then drops both.
+    pub async fn yumdrake_env(&self, host: &str) -> YumdrakeEnv {
+        match self.yumdrake_pair(host).await {
+            Ok(vars) => YumdrakeEnv { vars, gap: None },
+            Err(gap) => YumdrakeEnv {
+                vars: BTreeMap::new(),
+                gap: Some(gap),
+            },
+        }
+    }
+
+    async fn yumdrake_pair(&self, host: &str) -> Result<BTreeMap<String, String>, YumdrakeGap> {
+        if let Some((name, _)) = self.own_yumdrake_credential() {
+            return Err(YumdrakeGap::OwnCredential(name));
+        }
+        // Without a server the key store is not read: who never set Yumdrake up hears nothing
+        // of it.
+        if self.settings().yumdrake_url.trim().is_empty() {
+            return Err(YumdrakeGap::NotSet);
+        }
+        let login = self
+            .yumdrake_login(YUMDRAKE_AGENTS)
+            .await
+            .map_err(|lacks| match lacks {
+                NoLogin::Server | NoLogin::Token => YumdrakeGap::NotSet,
+                NoLogin::OtherServer | NoLogin::SavedWithoutServer => YumdrakeGap::OldAddress,
+                NoLogin::Unreadable(why) => YumdrakeGap::Unreadable(why),
+            })?;
+        // A token that could not be checked is handed out: only a refusal takes it away.
+        if login.state == ConnectorState::Refused {
+            return Err(YumdrakeGap::Refused);
+        }
+        if host != LOCAL_HOST && yumdrake_on_this_computer(&login.server) {
+            return Err(YumdrakeGap::LoopbackServer);
+        }
+        if host == LOCAL_HOST && self.owners_shell_sets_yumdrake().await {
+            return Err(YumdrakeGap::OwnVariable);
+        }
+        let values = [login.server, login.token.expose().to_string()];
+        Ok(YUMDRAKE_VARIABLES
+            .map(str::to_string)
+            .into_iter()
+            .zip(values)
+            .collect())
+    }
+
+    /// Whether an agent started on `host` now would get the two variables, as far as that is
+    /// known without reading the token.
+    pub(super) async fn yumdrake_expected(&self, host: &str) -> bool {
+        let local = host == LOCAL_HOST;
+        let usable = self.yumdrake_agents_may_get(local).await;
+        usable
+            && self.own_yumdrake_credential().is_none()
+            && !(local && self.owners_shell_sets_yumdrake().await)
     }
 
     fn running_session(&self, session_id: &str) -> Result<Session, RpcError> {

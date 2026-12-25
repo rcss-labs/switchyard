@@ -189,10 +189,7 @@ pub fn yumdrake_server(pasted: &str) -> Option<String> {
     if !host.starts_with('[') && !name.split('.').all(label) {
         return None;
     }
-    let loopback = name == "localhost"
-        || name
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
+    let loopback = is_loopback(name);
     match scheme.as_str() {
         "https" => {}
         "http" if loopback => {}
@@ -206,6 +203,23 @@ pub fn yumdrake_server(pasted: &str) -> Option<String> {
         _ => host.as_str(),
     };
     Some(format!("{scheme}://{host}"))
+}
+
+fn is_loopback(name: &str) -> bool {
+    name == "localhost"
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// Whether a server, as [`yumdrake_server`] writes it, is on the computer that asks.
+pub fn yumdrake_on_this_computer(server: &str) -> bool {
+    let host = server.split_once("://").map_or(server, |(_, host)| host);
+    let name = match host.strip_prefix('[') {
+        Some(inside) => inside.split_once(']').map(|(address, _)| address),
+        None => host.split(':').next(),
+    };
+    name.is_some_and(is_loopback)
 }
 
 /// Who a Yumdrake token belongs to and what it may do.

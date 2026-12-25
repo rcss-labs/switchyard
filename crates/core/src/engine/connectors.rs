@@ -8,6 +8,7 @@ use crate::dispatch::Conn;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Duration;
 use switchyard_intake::check::{self, CheckError, Field, Identity, PollFailure, YumdrakeIdentity};
 use switchyard_intake::Token;
 use switchyard_proto::{ConnectorAccess, ConnectorState, ConnectorStatus, NoticeKind, SourceKind};
@@ -25,7 +26,7 @@ const CONNECTORS: [&str; 6] = [
 /// The owner's own login, which fills the Inbox.
 const YUMDRAKE: &str = "yumdrake";
 /// The login that agents get.
-const YUMDRAKE_AGENTS: &str = "yumdrake_agents";
+pub(super) const YUMDRAKE_AGENTS: &str = "yumdrake_agents";
 const SHARED_TOKEN: &str = "Agents need a token of their own.";
 const SAME_PERSON: &str = "Runs that agents start count as yours: they appear in your Inbox, \
      and you may not be able to approve them.";
@@ -119,7 +120,6 @@ pub(super) struct YumdrakeLogin {
     pub server: String,
     pub token: Secret,
     /// For the agents' environment: a refused token is not handed out.
-    #[allow(dead_code)]
     pub state: ConnectorState,
     /// Who the token belongs to, once the server was asked.
     pub user_id: Option<i64>,
@@ -283,6 +283,10 @@ impl Record {
                 self.state = ConnectorState::Refused;
                 self.problem = Some(reason.clone());
             }
+            // A server that does not answer says nothing new about a token it refused, and
+            // agents must not get that one again.
+            Err(CheckError::Unreachable(_))
+                if name == YUMDRAKE_AGENTS && self.state == ConnectorState::Refused => {}
             Err(CheckError::Unreachable(why)) => {
                 self.state = ConnectorState::Unreachable;
                 self.problem = Some(why.clone());
@@ -513,8 +517,18 @@ impl Engine {
             true => ConnectorAccess::ReadOnly,
             false => ConnectorAccess::Changes,
         });
-        if name == YUMDRAKE_AGENTS && record.user_id.is_some() && record.user_id == owner {
-            entry.note = Some(SAME_PERSON.into());
+        if name == YUMDRAKE_AGENTS {
+            let mut notes = Vec::new();
+            if let Some((credential, var)) = self.own_yumdrake_credential() {
+                notes.push(format!(
+                    "Your credential {credential} sets {var}, so Switchyard gives agents \
+                     neither YUMDRAKE_SERVER nor YUMDRAKE_TOKEN."
+                ));
+            }
+            if record.user_id.is_some() && record.user_id == owner {
+                notes.push(SAME_PERSON.into());
+            }
+            entry.note = (!notes.is_empty()).then(|| notes.join(" "));
         }
         entry.state = record.state;
         if record.state == ConnectorState::Connected {
@@ -579,6 +593,35 @@ impl Engine {
             state: record.state,
             user_id: record.user_id,
         })
+    }
+
+    /// Whether the stored agents' login may be handed to an agent, told without reading it.
+    pub(super) async fn yumdrake_agents_may_get(&self, local: bool) -> bool {
+        let Some(server) = yumdrake_url(&self.settings()) else {
+            return false;
+        };
+        let stored = self
+            .secrets(|b| Slot::YumdrakeAgents.has(b))
+            .await
+            .unwrap_or(false);
+        let table = self.connectors.table.lock().unwrap();
+        let refused = table
+            .records
+            .get(YUMDRAKE_AGENTS)
+            .is_some_and(|r| r.state == ConnectorState::Refused);
+        stored && !refused && (local || !check::yumdrake_on_this_computer(&server))
+    }
+
+    /// Checks the agents' token now and then, also while the Inbox does not ask Yumdrake: an
+    /// expired one is told of once and is not handed out.
+    pub(super) async fn watch_yumdrake_agents(self: Arc<Self>) {
+        let every = self.cfg.yumdrake_check_every;
+        tokio::time::sleep(every.min(Duration::from_secs(5))).await;
+        loop {
+            // With no token there is nothing to ask; a key store that fails is asked next time.
+            let _ = self.connectors_check(YUMDRAKE_AGENTS).await;
+            tokio::time::sleep(every).await;
+        }
     }
 
     /// Who the Inbox's token belongs to, asked of Yumdrake for a token that nothing has named yet,
@@ -769,17 +812,30 @@ impl Engine {
             return Err(invalid("no such connector"));
         };
         let is_set = self.is_set(&CONNECTORS).await?;
-        Ok(self.entry(name, is_set[at]))
+        let mut entry = self.entry(name, is_set[at]);
+        self.look_for_cli(&mut entry).await;
+        Ok(entry)
+    }
+
+    /// Says on the agents' entry whether the `PATH` that agents get has the `yumdrake` command.
+    async fn look_for_cli(&self, entry: &mut ConnectorStatus) {
+        if entry.name != YUMDRAKE_AGENTS {
+            return;
+        }
+        let programs = self.cfg.programs.clone();
+        let found = tokio::task::spawn_blocking(move || programs.find("yumdrake")).await;
+        entry.cli_missing = found.ok().map(|path| path.is_none());
     }
 
     pub(crate) async fn connectors_list(&self) -> ApiResult {
         let is_set = self.is_set(&CONNECTORS).await?;
-        let entries = CONNECTORS.iter().zip(is_set);
-        to_value(
-            &entries
-                .map(|(name, set)| self.entry(name, set))
-                .collect::<Vec<_>>(),
-        )
+        let mut entries = Vec::new();
+        for (name, set) in CONNECTORS.iter().zip(is_set) {
+            let mut entry = self.entry(name, set);
+            self.look_for_cli(&mut entry).await;
+            entries.push(entry);
+        }
+        to_value(&entries)
     }
 
     /// Asks the service who a token belongs to, for no longer than one check may take.

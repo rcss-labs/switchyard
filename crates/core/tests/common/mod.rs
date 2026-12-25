@@ -3,6 +3,7 @@ pub mod direct;
 #[path = "../../src/engine/machine/docker/fake.rs"]
 pub mod docker_fake;
 pub mod insight;
+pub mod yumdrake;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
