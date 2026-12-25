@@ -165,8 +165,8 @@ fn seen_moves_when_the_screen_is_left_and_not_before() {
     pause();
     assert_eq!(gets(&r, "plan.seen"), 0);
     look(&r);
-    r.controller.plan_whole_shown(true);
-    r.controller.plan_whole_shown(false);
+    whole(&r);
+    r.controller.plan_whole_shown(None);
     r.controller.plan_hide();
     wait_for_state(&r.controller, "seen", |s| {
         s.plan.as_ref().is_some_and(|p| p.changes.is_empty())
@@ -178,17 +178,78 @@ fn seen_moves_when_the_screen_is_left_and_not_before() {
 fn the_whole_plan_shown_before_its_reading_counts_when_the_reading_comes() {
     let r = rig(data());
     start_and_load(&r);
-    r.controller.plan_whole_shown(true);
+    whole(&r);
     look(&r);
     r.controller.plan_hide();
     wait_until("seen", || gets(&r, "plan.seen") == 1);
     // Shown before the reading of a visit, and left for an agent before it came: not seen.
     r.controller.plan_show();
-    r.controller.plan_whole_shown(false);
+    r.controller.plan_whole_shown(None);
     pause();
     r.controller.plan_hide();
     pause();
     assert_eq!(gets(&r, "plan.seen"), 1);
+}
+
+/// A look with the whole plan shown, and then an agent picked: what `then` brings decides whether
+/// leaving marks it seen.
+fn seen_after(then: impl FnOnce(&Rig)) -> usize {
+    let r = rig(data());
+    start_and_load(&r);
+    look(&r);
+    whole(&r);
+    r.controller.plan_whole_shown(None);
+    then(&r);
+    r.controller.plan_hide();
+    pause();
+    gets(&r, "plan.seen")
+}
+
+#[test]
+fn new_changes_while_one_agent_is_shown_were_not_seen() {
+    let brought = seen_after(|r| {
+        let mut change = r.core.data().plan.as_ref().unwrap().changes[0].clone();
+        change.title = "Another step".into();
+        r.core.data().plan.as_mut().unwrap().changes.push(change);
+        r.core.push_event(&Event::PlanChanged {});
+        wait_for_state(&r.controller, "the change", |s| {
+            s.plan
+                .as_ref()
+                .is_some_and(|p| p.changes.iter().any(|c| c.title == "Another step"))
+        });
+        pause();
+    });
+    assert_eq!(brought, 0);
+    let late = seen_after(|r| {
+        let before = r.controller.snapshot().plan.map(|p| p.number);
+        let mut change = r.core.data().plan.as_ref().unwrap().changes[0].clone();
+        change.title = "Another step".into();
+        r.core.data().plan.as_mut().unwrap().changes.push(change);
+        r.core.push_event(&Event::PlanChanged {});
+        wait_for_state(&r.controller, "the change", |s| {
+            s.plan.as_ref().map(|p| p.number) != before
+        });
+        pause();
+        r.controller.plan_whole_shown(before);
+    });
+    assert_eq!(late, 0);
+    // A reading with nothing new takes nothing back.
+    let same = seen_after(|r| {
+        r.core.push_event(&Event::PlanChanged {});
+        pause();
+    });
+    assert_eq!(same, 1);
+}
+
+#[test]
+fn a_new_connection_takes_back_that_the_whole_plan_was_shown() {
+    let seen = seen_after(|r| {
+        let before = gets(r, "plan.get");
+        r.core.kick_clients();
+        wait_until("read again", || gets(r, "plan.get") > before);
+        pause();
+    });
+    assert_eq!(seen, 0);
 }
 
 #[test]
@@ -438,6 +499,13 @@ fn the_mark_counts_the_waits_of_the_plan() {
 }
 
 /// Shows the screen and waits until the look has been answered.
+/// The screen says that it shows the whole plan.
+fn whole(r: &Rig) {
+    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    let number = r.controller.snapshot().plan.map(|p| p.number);
+    r.controller.plan_whole_shown(number);
+}
+
 fn look(r: &Rig) {
     let before = gets(r, "plan.get");
     r.controller.plan_show();
@@ -451,7 +519,7 @@ fn a_look_that_could_not_be_told_is_not_told_later() {
     data.failing_methods.push("plan.seen".into());
     let r = rig(data);
     start_and_load(&r);
-    r.controller.plan_whole_shown(true);
+    whole(&r);
     look(&r);
     r.controller.plan_hide();
     wait_until("the one try", || gets(&r, "plan.seen") == 1);
@@ -474,7 +542,7 @@ fn a_look_that_could_not_be_told_is_not_told_later() {
 fn leaving_after_a_reading_that_failed_tells_nothing() {
     let r = rig(data());
     start_and_load(&r);
-    r.controller.plan_whole_shown(true);
+    whole(&r);
     wait_for_state(&r.controller, "the mark", |s| s.plan.is_some());
     // What is on the screen is what the mark has read: the look itself fails.
     r.core.data().failing_methods.push("plan.get".into());
@@ -498,7 +566,7 @@ fn leaving_after_a_reading_that_failed_tells_nothing() {
 fn what_changed_while_the_window_was_minimised_is_not_told_as_seen() {
     let r = rig(data());
     start_and_load(&r);
-    r.controller.plan_whole_shown(true);
+    whole(&r);
     look(&r);
     r.controller.plan_pause(true);
     r.core.push_event(&Event::PlanChanged {});
@@ -512,7 +580,7 @@ fn what_changed_while_the_window_was_minimised_is_not_told_as_seen() {
 fn leaving_without_having_looked_tells_nothing() {
     let r = rig(data());
     start_and_load(&r);
-    r.controller.plan_whole_shown(true);
+    whole(&r);
     r.controller.plan_show();
     wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
     r.controller.plan_close();

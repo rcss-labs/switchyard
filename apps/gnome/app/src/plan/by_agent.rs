@@ -58,6 +58,7 @@ pub(super) struct ByAgent {
     pub root: adw::BreakpointBin,
     list_side: gtk::Box,
     list: gtk::ListBox,
+    list_scroll: gtk::ScrolledWindow,
     rows: RefCell<HashMap<String, Rc<ListRow>>>,
     drop_side: gtk::Box,
     drop: gtk::DropDown,
@@ -253,7 +254,7 @@ impl ByAgent {
         footer_line.append(&since);
         let changes = flat("Show changes", "sy-plan-show-changes");
         footer_line.append(&changes);
-        let seen = flat("Mark as seen", "sy-plan-agent-seen");
+        let seen = flat("Mark all as seen", "sy-plan-agent-seen");
         footer_line.append(&seen);
         footer.append(&footer_line);
         let agent_page = column(0);
@@ -286,6 +287,7 @@ impl ByAgent {
             root,
             list_side,
             list,
+            list_scroll,
             rows: RefCell::default(),
             drop_side,
             drop,
@@ -428,7 +430,9 @@ impl PlanView {
         by.changes.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.show_changes.set(true);
-                view.choose(ALL);
+                // Looked at, not picked: the saved pick stays.
+                view.by_agent.pick.borrow_mut().choose(ALL);
+                view.redraw();
             }
         });
 
@@ -495,6 +499,8 @@ impl PlanView {
     /// The screen is opened: the saved pick counts again, and the keyboard is on the list.
     pub(super) fn open_by_agent(&self) {
         self.by_agent.pick.borrow_mut().reopened();
+        // The same choice as before still counts as new on a screen that opens.
+        self.by_agent.drawn.borrow_mut().clear();
         let me = self.me.clone();
         glib::idle_add_local_once(move || {
             let Some(view) = me.upgrade() else { return };
@@ -533,6 +539,7 @@ impl PlanView {
             // Nothing is chosen before the plan is read; the whole screen says that it reads.
             self.draw_list(&Left::default(), false);
             by.stack.set_visible_child_name(ALL);
+            self.ctx.controller.plan_whole_shown(None);
             return;
         };
         let left = plan::left(state, plan, self.show_hidden.get());
@@ -540,6 +547,10 @@ impl PlanView {
         by.pick.borrow_mut().read(&left, saved.as_deref());
         self.draw_list(&left, true);
         let agent = by.current();
+        // Said only now: a reading may have moved the choice.
+        self.ctx
+            .controller
+            .plan_whole_shown((agent == ALL).then_some(plan.number));
         let changed = *by.drawn.borrow() != agent;
         if changed {
             *by.drawn.borrow_mut() = agent.clone();
@@ -554,10 +565,26 @@ impl PlanView {
             }
         }
         if changed {
+            self.scroll_to_choice();
             if let Some(told) = self.told.borrow().as_ref() {
                 told(self.subtitle());
             }
         }
+    }
+
+    /// Brings the chosen row into the list's view, once it has its place.
+    fn scroll_to_choice(&self) {
+        let me = self.me.clone();
+        glib::idle_add_local_once(move || {
+            let Some(view) = me.upgrade() else { return };
+            let by = &view.by_agent;
+            let row = by.list.selected_row();
+            let bounds = row.and_then(|row| row.compute_bounds(&by.list));
+            if let Some(bounds) = bounds {
+                let (top, height) = (f64::from(bounds.y()), f64::from(bounds.height()));
+                by.list_scroll.vadjustment().clamp_page(top, top + height);
+            }
+        });
     }
 
     fn draw_list(&self, left: &Left, read: bool) {
@@ -606,13 +633,11 @@ impl PlanView {
             if let Some(class) = agent.and_then(|a| tone_class(a.tone)) {
                 row.dot.add_css_class(class);
             }
-            let mut said = name.clone();
-            if let Some(count) = &count {
-                said += &format!(", {} done", count);
-            }
-            if badge > 0 {
-                said += &format!(", {badge} waiting for you");
-            }
+            let said = match (agent, &count) {
+                (Some(agent), _) => agent.spoken(),
+                (None, Some(count)) => format!("{name}, {count} done"),
+                (None, None) => name.clone(),
+            };
             name_for_readers(&row.row, &said);
             let heading = agent.map(|a| a.group.heading());
             headings_moved |= row.heading.replace(heading) != heading;
@@ -624,6 +649,13 @@ impl PlanView {
             new.insert(id.to_string(), row);
         }
         let focused = by.list.focus_child().is_some();
+        // Rows that move must not take the list along.
+        let port = by.list.parent().and_downcast::<gtk::Viewport>();
+        let scroll = by.list_scroll.vadjustment();
+        let place = scroll.value();
+        if let Some(port) = &port {
+            port.set_scroll_to_focus(false);
+        }
         for row in old.values() {
             by.list.remove(&row.row);
         }
@@ -648,6 +680,10 @@ impl PlanView {
                 row.row.grab_focus();
             }
         }
+        if let Some(port) = &port {
+            port.set_scroll_to_focus(true);
+        }
+        scroll.set_value(place);
         by.rows.replace(new);
         let same = *by.ids.borrow() == ids
             && entries
@@ -986,7 +1022,7 @@ impl PlanView {
                         let step = goal.steps.iter().find(|step| step.id == *s)?;
                         Some((goal.id.clone(), step.clone()))
                     });
-                let heading = plan::plain(&wait.title, 120);
+                let heading = card.title.clone();
                 title.set_text(&heading);
                 text.set_visible(!card.text.is_empty());
                 text.set_text(&card.text);

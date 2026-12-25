@@ -960,7 +960,58 @@ fn the_list_scrolls_to_the_choice_only_when_it_changes_or_the_screen_opens() {
     s.close();
 }
 
+/// Another agent's step fails while one agent is shown: that was not seen.
+fn a_change_brought_while_one_agent_is_shown_is_not_marked_seen() {
+    let s = busy(1200, Some("yum"), |_| {});
+    s.until("the look", |s| s.called(method::PLAN_GET) >= 2);
+    s.choose("all");
+    s.choose("yum");
+    s.change_plan(|p| {
+        let mut change = p.changes[1].clone();
+        change.title = "Another step".into();
+        p.changes.push(change);
+    });
+    s.until("the change", |s| {
+        let plan = s.page.controller.snapshot().plan.unwrap();
+        plan.changes.len() == 3
+    });
+    s.plan.set_shown(false);
+    pump_until_idle();
+    assert_eq!(s.called(method::PLAN_SEEN), 0);
+    s.close();
+}
+
+/// "All agents" stood in only until the reading named an agent.
+fn a_reading_that_moves_the_choice_off_all_agents_marks_nothing() {
+    let s = busy(1200, None, |data| {
+        data.plan.as_mut().unwrap().waits.clear();
+        for session in &mut data.sessions {
+            session.state = SessionState::Done;
+            (session.question, session.waiting_reason) = (None, None);
+        }
+    });
+    s.until("the look", |s| s.called(method::PLAN_GET) >= 2);
+    assert_eq!(s.chosen(), "all");
+    s.change_plan(|p| {
+        let mut change = p.changes[1].clone();
+        change.title = "Another step".into();
+        p.changes.push(change);
+        p.waits.push(
+            serde_json::from_value(serde_json::json!({"kind": "step", "session_id": "yum",
+                "title": "Look at it", "since": "2026-12-25T10:00:00Z"}))
+            .unwrap(),
+        );
+    });
+    s.until("the choice", |s| s.chosen() == "yum");
+    s.plan.set_shown(false);
+    pump_until_idle();
+    assert_eq!(s.called(method::PLAN_SEEN), 0);
+    s.close();
+}
+
 pub(crate) fn the_plan_screen() {
+    a_change_brought_while_one_agent_is_shown_is_not_marked_seen();
+    a_reading_that_moves_the_choice_off_all_agents_marks_nothing();
     looking_at_single_agents_marks_nothing_as_seen();
     the_list_scrolls_to_the_choice_only_when_it_changes_or_the_screen_opens();
     the_screen_opens_on_the_agent_that_needs_you();

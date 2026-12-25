@@ -28,24 +28,28 @@ impl Controller {
         self.inner.plan_shown.store(true, Ordering::SeqCst);
         // Seen is what an answer to this look shows.
         self.inner.plan_looked.store(false, Ordering::SeqCst);
-        self.inner.plan_whole_seen.store(false, Ordering::SeqCst);
+        self.inner.plan_whole_seen.store(0, Ordering::SeqCst);
         self.load_plan();
     }
 
-    /// Whether the whole plan, with its changes, is what the screen shows. Looking at single agents
-    /// is not looking at what changed.
-    pub fn plan_whole_shown(&self, shown: bool) {
-        self.inner.plan_whole.store(shown, Ordering::SeqCst);
-        if shown && self.inner.plan_looked.load(Ordering::SeqCst) {
-            self.inner.plan_whole_seen.store(true, Ordering::SeqCst);
+    /// The number of the plan that the screen shows whole, with its changes. Looking at single
+    /// agents is not looking at what changed.
+    pub fn plan_whole_shown(&self, number: Option<u64>) {
+        let number = number.unwrap_or(0);
+        self.inner.plan_whole.store(number, Ordering::SeqCst);
+        if number > 0 && self.inner.plan_looked.load(Ordering::SeqCst) {
+            self.inner.plan_whole_seen.store(number, Ordering::SeqCst);
         }
     }
 
     pub fn plan_hide(&self) {
         let was = self.inner.plan_shown.swap(false, Ordering::SeqCst);
         // What was not read was not seen.
+        // A screen drawn before the newest changes did not show them.
+        let whole = self.inner.plan_whole_seen.load(Ordering::SeqCst);
         let seen = self.inner.plan_looked.load(Ordering::SeqCst)
-            && self.inner.plan_whole_seen.load(Ordering::SeqCst);
+            && whole > 0
+            && whole >= self.inner.plan_changes_from.load(Ordering::SeqCst);
         if was && seen {
             self.mark_plan_seen();
         }
@@ -78,6 +82,7 @@ impl Controller {
 
     /// After a connect: the Core that is there now may keep no plan.
     pub(super) fn plan_after_connect(&self) {
+        self.inner.plan_whole_seen.store(0, Ordering::SeqCst);
         if crate::plan::supported(&self.snapshot().capabilities) {
             // A new connection is read at once.
             self.inner.plan_mark.lock().unwrap().read_at = None;
@@ -142,14 +147,11 @@ impl Controller {
     /// `look`: for the screen, so that what comes is what the owner sees.
     fn get_plan(&self, params: Value, look: bool) {
         let this = self.clone();
-        self.take_plan(method::PLAN_GET, params, move |answer| {
+        self.take_plan(method::PLAN_GET, params, look, move |answer| {
             if look {
                 this.inner
                     .plan_looked
                     .store(answer.is_ok(), Ordering::SeqCst);
-                if answer.is_ok() && this.inner.plan_whole.load(Ordering::SeqCst) {
-                    this.inner.plan_whole_seen.store(true, Ordering::SeqCst);
-                }
             } else if answer.is_err() {
                 // What it should have brought is still to be read.
                 this.inner.plan_mark.lock().unwrap().stale = true;
@@ -165,13 +167,28 @@ impl Controller {
     }
 
     pub fn mark_plan_seen(&self) {
-        self.take_plan(method::PLAN_SEEN, json!({}), |_| {});
+        self.take_plan(method::PLAN_SEEN, json!({}), false, |_| {});
     }
 
     pub fn edit_plan(&self, edit: PlanEdit, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
         match serde_json::to_value(edit) {
-            Ok(params) => self.take_plan(method::PLAN_EDIT, params, done),
+            Ok(params) => self.take_plan(method::PLAN_EDIT, params, false, done),
             Err(e) => done(Err(RpcError::Local(e.to_string()))),
+        }
+    }
+
+    /// What a reading means for "seen", before the screen draws it.
+    fn note_reading(&self, look: bool, same: bool, new_changes: Option<u64>) {
+        if look {
+            self.inner.plan_looked.store(true, Ordering::SeqCst);
+        }
+        if let Some(number) = new_changes {
+            self.inner.plan_changes_from.store(number, Ordering::SeqCst);
+        }
+        // The same plan is not drawn again, so the screen does not say it again.
+        let whole = self.inner.plan_whole.load(Ordering::SeqCst);
+        if look && same && whole > 0 {
+            self.inner.plan_whole_seen.store(whole, Ordering::SeqCst);
         }
     }
 
@@ -180,6 +197,7 @@ impl Controller {
         &self,
         method: &str,
         params: Value,
+        look: bool,
         done: impl FnOnce(RpcResult<()>) + Send + 'static,
     ) {
         if !crate::plan::supported(&self.snapshot().capabilities) {
@@ -194,7 +212,11 @@ impl Controller {
                     return;
                 }
                 let state = this.snapshot();
-                let same = state.plan.as_deref().is_some_and(|kept| kept.same(&plan));
+                let kept = state.plan.as_deref();
+                let same = kept.is_some_and(|kept| kept.same(&plan));
+                let new_changes =
+                    kept.is_some_and(|kept| plan.changes.iter().any(|c| !kept.changes.contains(c)));
+                this.note_reading(look, same, new_changes.then_some(asked));
                 if !same || state.plan_error.is_some() {
                     plan.number = asked;
                     this.update(|s| {

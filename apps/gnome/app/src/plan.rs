@@ -621,7 +621,7 @@ impl PlanView {
             self.keep_unseen.set(false);
             self.open_by_agent();
             // Said again once the screen is drawn.
-            self.ctx.controller.plan_whole_shown(false);
+            self.ctx.controller.plan_whole_shown(None);
             self.ctx.controller.plan_show();
         } else if self.keep_unseen.replace(false) {
             self.ctx.controller.plan_close();
