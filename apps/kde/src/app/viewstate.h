@@ -39,6 +39,9 @@ public:
     QString theme() const;                   // "system", "light" or "dark"
     void setTheme(const QString &theme);
 
+    bool toolsOpen() const;                  // the sidebar's "Tools", closed at first
+    void setToolsOpen(bool open);
+
     int sidebarWidth() const;                // 0 when never set
     void setSidebarWidth(int width);
     QByteArray windowGeometry() const;

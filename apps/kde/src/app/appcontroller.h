@@ -108,6 +108,7 @@ class AppController : public QObject {
     // Restored view (see ViewState). Without a ViewState these still work, they just are not saved.
     Q_PROPERTY(QString section READ section WRITE setSection NOTIFY viewChanged)
     Q_PROPERTY(QString settingsSection READ settingsSection WRITE setSettingsSection NOTIFY viewChanged)
+    Q_PROPERTY(bool toolsOpen READ toolsOpen WRITE setToolsOpen NOTIFY viewChanged)
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY viewChanged)
     Q_PROPERTY(QVariantMap inboxFilter READ inboxFilter NOTIFY viewChanged)
     Q_PROPERTY(QString agentSearch READ agentSearch NOTIFY viewChanged)
@@ -169,6 +170,8 @@ public:
     void setSettingsSection(const QString &section);
     int sidebarWidth() const { return m_sidebarWidth; }
     void setSidebarWidth(int width);
+    bool toolsOpen() const { return m_toolsOpen; }
+    void setToolsOpen(bool open);
     QVariantMap inboxFilter() const { return m_inboxFilterState; }
     QString agentSearch() const { return m_agentSearch; }
     QVariantMap skillFilters() const { return m_skillFilters; }
@@ -523,6 +526,7 @@ private:
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;
     int m_sidebarWidth = 0;
+    bool m_toolsOpen = false;
     QVariantMap m_inboxFilterState, m_skillFilters;
     QVariantList m_extensions, m_marketplaces;
     bool m_extensionsSupported = true;

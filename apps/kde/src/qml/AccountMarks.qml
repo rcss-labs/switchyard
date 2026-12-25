@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls as QQC2
-import org.kde.kirigami as Kirigami
 
 /// Which account an agent works in, as short marks: the owner's name and colour for one that has them.
 Flow {
@@ -13,7 +12,7 @@ Flow {
         ? app.account.marks(account, app.settings.account_marks || []) : []
     readonly property var chips: namedOnly ? all.filter(m => m.name !== "") : all
     visible: chips.length > 0
-    spacing: Kirigami.Units.smallSpacing
+    spacing: Look.xs
     Repeater {
         model: marks.chips
         QQC2.Label {
@@ -23,12 +22,13 @@ Flow {
             text: modelData.name !== "" ? modelData.name + " \u00b7 " + modelData.text : modelData.text
             width: Math.min(implicitWidth, marks.width || implicitWidth)
             elide: Text.ElideRight
-            font: Kirigami.Theme.smallFont
-            leftPadding: Kirigami.Units.smallSpacing
-            rightPadding: Kirigami.Units.smallSpacing
+            font.pixelSize: Look.small
+            color: Look.ink
+            leftPadding: Look.xs
+            rightPadding: Look.xs
             background: Rectangle {
-                radius: 4
-                color: modelData.colour ? Qt.alpha(Brand.projectColor(modelData.colour), 0.28) : Qt.alpha(Kirigami.Theme.textColor, 0.08)
+                radius: Look.xs
+                color: modelData.colour ? Qt.alpha(Brand.projectColor(modelData.colour), 0.28) : Qt.alpha(Look.ink, 0.08)
                 border.width: modelData.colour ? 1 : 0
                 border.color: modelData.colour ? Brand.projectColor(modelData.colour) : "transparent"
             }

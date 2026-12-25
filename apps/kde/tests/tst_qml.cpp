@@ -187,6 +187,13 @@ static QByteArray fileContent(const QString &path)
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
+/// The sidebar's "Tools" is closed at first.
+static void openTools(Harness &s)
+{
+    QTRY_VERIFY(shown(s, "toolsRow"));
+    if (!shown(s, "usageRow")) click(s, "toolsRow");
+}
+
 /// Where the panel is while it is open; empty when there is none.
 static QRect panelRect(Harness &s) { return shown(s, "agentPanel") ? sceneRect(s.itemNamed("agentPanel")) : QRect(); }
 
@@ -3500,7 +3507,7 @@ private slots:
         QCOMPARE(::textOf(s, "askVerb"), QString("Answer"));
         QVERIFY2(!shown(s, "bannerMessage"), "the old words are still there");
         QCOMPARE(s.itemNamed("headerChip")->property("label").toString(), QString("Wants to run a command"));
-        QVERIFY2(visibleText(s).contains(" - Wants to run a command"), "the sidebar");
+        QCOMPARE(::textOf(s, "rowLine_s3"), QString("Wants to run a command")); // the sidebar
         QVERIFY2(!shown(s, "questionDropdown"), "it is not opened by itself");
 
         Question choice;
@@ -4630,6 +4637,7 @@ private slots:
         s.daemon.seedSearch();
         QVERIFY(s.waitConnected());
         s.controller.search()->setPauseMs(20);
+        openTools(s);
         QTRY_VERIFY(shown(s, "searchRow"));
         click(s, "searchRow");
         QTRY_VERIFY(shown(s, "searchWords"));
@@ -5984,6 +5992,7 @@ private slots:
         Harness s;
         s.daemon.seedInsight();
         QVERIFY(s.waitConnected());
+        openTools(s);
         QTRY_VERIFY(shown(s, "branchesRow"));
         click(s, "branchesRow");
         QTRY_VERIFY(shown(s, "branchesList"));
@@ -6064,7 +6073,7 @@ private slots:
         Harness s;
         s.daemon.seedInsight();
         QVERIFY(s.waitConnected());
-        QTRY_VERIFY(shown(s, "branchesRow"));
+        QTRY_VERIFY(shown(s, "toolsRow"));
         s.smallestWindow();
         QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
         auto *list = s.itemNamed("agentList");
@@ -6079,7 +6088,156 @@ private slots:
         s.shot("sidebar-smallest");
         QVERIFY2(whole >= 4, qPrintable(QString("%1 agents in %2").arg(whole).arg(viewport.height())));
         // The plan screen adds a row of its own: there is room for it beside four agents.
-        QVERIFY2(viewport.bottom() - lowest >= s.itemNamed("branchesRow")->height(), qPrintable(QString::number(viewport.bottom() - lowest)));
+        QVERIFY2(viewport.bottom() - lowest >= s.itemNamed("toolsRow")->height(), qPrintable(QString::number(viewport.bottom() - lowest)));
+    }
+
+    // ---- the sidebar of the new look (docs/superpowers/specs/2026-12-25-kde-look-design.md) ------------------------
+
+    static void toolsSidebar(Harness &s)
+    {
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "toolsRow"));
+    }
+
+    void toolsIsClosedAtFirstOpensOnAClickAndForItsOwnPage()
+    {
+        Harness s;
+        toolsSidebar(s);
+        QVERIFY(!shown(s, "machineRow"));
+        QVERIFY(!shown(s, "usageRow"));
+        QVERIFY(!shown(s, "hostsRow"));
+        s.openMachine(); // by another way than the sidebar: it opens by itself
+        QTRY_VERIFY(shown(s, "machineRow"));
+        QVERIFY(s.itemNamed("machineRow")->property("highlighted").toBool());
+        s.openInbox();
+        QTRY_VERIFY(!shown(s, "machineRow")); // the owner never opened it
+        click(s, "toolsRow");
+        QVERIFY(shown(s, "machineRow"));
+        QVERIFY(s.controller.property("toolsOpen").toBool());
+        s.openInbox();
+        QVERIFY(shown(s, "machineRow"));
+        click(s, "toolsRow");
+        QVERIFY(!shown(s, "machineRow"));
+        QVERIFY(!s.controller.property("toolsOpen").toBool());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aClosedToolsShowsThatSomethingInItNeedsAttention()
+    {
+        Harness s;
+        s.daemon.warnings = {"A plugin could not be read", "A marketplace could not be read"};
+        toolsSidebar(s);
+        QTRY_COMPARE(s.itemNamed("toolsRow")->property("count").toString(), QString("2"));
+        QVERIFY(s.itemNamed("toolsRow")->property("loud").toBool());
+        click(s, "toolsRow");
+        QCOMPARE(s.itemNamed("toolsRow")->property("count").toString(), QString()); // the row itself says it now
+        QCOMPARE(s.itemNamed("skillsRow")->property("count").toString(), QString("2"));
+    }
+
+    void theAgentListKeepsItsShareAndNothingTouchesTheSidebarsEdges()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedCollisions();
+        s.daemon.seedLimits();
+        toolsSidebar(s);
+        s.smallestWindow();
+        click(s, "toolsRow");
+        auto *bar = s.itemNamed("sidebar");
+        QVERIFY(bar);
+        auto *list = s.itemNamed("agentList");
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        s.shot("sidebar-tools-open");
+        QVERIFY2(list->height() >= bar->height() * 0.4, qPrintable(QString("%1 of %2").arg(list->height()).arg(bar->height())));
+        const QRect edge = sceneRect(bar);
+        for (const char *name : {"newAgentButton", "agentSearchField", "inboxNav", "planRow", "settingsRow", "coreStatus", "agentList", "lowerPart"}) {
+            auto *item = s.itemNamed(name);
+            QVERIFY2(item && item->isVisible(), name);
+            const QRect r = sceneRect(item);
+            QVERIFY2(r.left() - edge.left() >= 12 && edge.right() - r.right() >= 12 && edge.bottom() - r.bottom() >= 8,
+                     qPrintable(QString("%1: %2..%3 in %4..%5").arg(name).arg(r.left()).arg(r.right()).arg(edge.left()).arg(edge.right())));
+        }
+        // Every place to go is as high as the others and starts where they do.
+        const QRect first = sceneRect(s.itemNamed("inboxNav"));
+        for (const char *name : {"planRow", "toolsRow", "timelineRow", "branchesRow", "searchRow", "logsRow", "usageRow", "machineRow", "skillsRow", "settingsRow"}) {
+            auto *row = s.itemNamed(name);
+            QVERIFY2(row && row->isVisible(), name);
+            QVERIFY2(row->height() == first.height() && sceneRect(row).left() == first.left() && sceneRect(row).width() == first.width(), name);
+        }
+    }
+
+    void theSidebarsHandleIsEasyToGrabAndLeavesTheTerminalAlone()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        auto *handle = s.itemNamed("sidebarHandle");
+        auto *bar = s.itemNamed("sidebar");
+        const QRect grab = sceneRect(handle);
+        const int left = s.window->terminalHost()->geometry().left();
+        QVERIFY2(std::min(grab.right() + 1, left) - grab.left() >= 9, qPrintable(QString("%1..%2, terminal at %3").arg(grab.left()).arg(grab.right()).arg(left)));
+        QVERIFY2(left - (sceneRect(bar).right() + 1) <= 1, "the handle looks thicker than a line");
+        const auto drag = [&](int to) {
+            const QPoint from = sceneRect(handle).center();
+            QTest::mousePress(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(s.window->quickWidget(), QPoint(to, from.y()));
+            QTest::mouseRelease(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, QPoint(to, from.y()));
+            s.settle(300);
+        };
+        drag(1300);
+        // What is remembered is what was seen, and the page keeps its room.
+        QCOMPARE(s.controller.sidebarWidth(), qRound(bar->width()));
+        QVERIFY2(bar->width() <= s.window->quickWidget()->width() * 0.35, qPrintable(QString::number(bar->width())));
+        drag(2);
+        QCOMPARE(s.controller.sidebarWidth(), qRound(bar->width()));
+        QVERIFY2(bar->width() >= 200, qPrintable(QString::number(bar->width())));
+    }
+
+    void anAgentsRowSaysWhatMattersNow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "row_s7"));
+        QVERIFY(::textOf(s, "rowLine_s7").startsWith("git worktree add failed"));
+        // Coloured words are readable on the picked row too.
+        s.controller.openAgent("s1", "terminal");
+        QTRY_VERIFY(s.itemNamed("row_s1")->property("highlighted").toBool());
+        QQmlExpression pick(qmlContext(s.itemNamed("row_s1")), s.itemNamed("row_s1"), "String(Look.pick)");
+        const auto lum = [](const QColor &c) {
+            const auto f = [](double v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * f(c.redF()) + 0.7152 * f(c.greenF()) + 0.0722 * f(c.blueF());
+        };
+        const double ground = lum(QColor(pick.evaluate().toString())), ink = lum(s.itemNamed("rowLine_s1")->property("color").value<QColor>());
+        QVERIFY2((std::max(ground, ink) + 0.05) / (std::min(ground, ink) + 0.05) >= 4.5, "the words of the picked row");
+        QCOMPARE(::textOf(s, "rowLine_s6"), QString::fromUtf8("Done \u00b7 Codex"));
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(::textOf(s, "rowLine_s3"), QString("Wants to run a command"));
+        Session away = s.daemon.sessions["s5"];
+        away.host = "build-box";
+        s.daemon.pushSession(away);
+        QTRY_COMPARE(::textOf(s, "rowLine_s5"), QString::fromUtf8("build-box \u00b7 Review \u00b7 Claude"));
+        QVERIFY(s.itemNamed("row_s5")->property("tip").toString().contains("build-box"));
+        QVERIFY(s.itemNamed("row_s5")->property("tip").toString().contains("feat/eks-autoscaling"));
+        QCOMPARE(s.itemNamed("rowLine_s7")->property("textFormat").toInt(), int(Qt::PlainText));
+    }
+
+    void theUpdateBannerStandsClearOfTheWindowsEdges()
+    {
+        Harness s;
+        beginUpdate(s);
+        QVERIFY(s.waitConnected());
+        s.daemon.offerUpdate("0.2.0", "- Faster start", "https://github.com/rcss-labs/switchyard/releases/tag/v0.2.0");
+        QTRY_VERIFY(shown(s, "updateMessage"));
+        s.settle(400);
+        const QRect card = sceneRect(s.itemNamed("updateMessage"));
+        const int width = s.window->quickWidget()->width();
+        QVERIFY2(card.left() >= 12 && card.top() >= 8 && width - card.right() >= 12, qPrintable(QString("%1,%2..%3 of %4").arg(card.left()).arg(card.top()).arg(card.right()).arg(width)));
+        for (const char *name : {"updateNowButton", "laterButton"}) {
+            QVERIFY2(shown(s, name), name);
+            QVERIFY2(sceneRect(s.itemNamed("updateMessage")).adjusted(8, 4, -8, -4).contains(sceneRect(s.itemNamed(name))), name);
+        }
+        click(s, "laterButton");
+        QTRY_VERIFY(!shown(s, "updateBanner"));
     }
 
     void whyNothingWasPastedIsSaidAboveTheTerminalAndGoes()
@@ -6329,6 +6487,7 @@ private slots:
         QVERIFY(s.waitConnected());
         s.controller.selectAgent("s1");
         QTRY_VERIFY(shown(s, "panelButton-info"));
+        openTools(s); // its rows are not there to be seen while it is closed
         for (const char *name : {"panelButton-files", "panelButton-environment", "panelButton-bundles", "branchesRow", "agentAccount"})
             QVERIFY2(!shown(s, name), name);
     }
@@ -6377,6 +6536,7 @@ private slots:
         Harness s;
         s.daemon.seedInsight();
         QVERIFY(s.waitConnected());
+        openTools(s);
         QTRY_VERIFY(shown(s, "branchesRow"));
         QTRY_VERIFY(shown(s, "runningCount_s1"));
         s.settle(400);
@@ -6668,6 +6828,7 @@ void theTimelineShowsWhoWaited()
     QVERIFY(s.waitConnected());
     s.controller.timeline()->setClock([] { return QDateTime::fromString("2026-12-24T08:00:00Z", Qt::ISODate); });
     s.controller.selectAgent("");
+    openTools(s);
     QTRY_VERIFY(shown(s, "timelineRow"));
     click(s, "timelineRow");
     QTRY_VERIFY(shown(s, "lane_s-retry"));
@@ -6754,6 +6915,7 @@ void theLogReaderScrollsTenMillionLines()
     s.server.listen();
     QVERIFY(s.waitConnected());
     s.controller.selectAgent("");
+    openTools(s);
     QTRY_VERIFY(shown(s, "logsRow"));
     click(s, "logsRow");
     QTRY_VERIFY(shown(s, "logPath"));
