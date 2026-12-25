@@ -440,9 +440,16 @@ QJsonObject awsWithProfile(const QJsonObject &draft, const QJsonObject &stored, 
     for (const AwsProfile &chosen : profiles.list) {
         if (chosen.name != name) continue;
         choose(out, stored, chosen, on);
-        // One profile of an account is asked, so that nothing is asked twice.
-        for (const AwsProfile &other : profiles.list)
-            if (on && other.name != name && other.accountId == chosen.accountId && switchedOn(other, profiles, out, stored)) choose(out, stored, other, false);
+        if (!on) continue;
+        // One profile of an account is asked, so that nothing is asked twice. It takes the other's place for costs too.
+        QStringList costs = strings(out.value("cost_profiles"));
+        for (const AwsProfile &other : profiles.list) {
+            if (other.name == name || other.accountId != chosen.accountId) continue;
+            if (switchedOn(other, profiles, out, stored)) choose(out, stored, other, false);
+            costs.replaceInStrings(QRegularExpression(QRegularExpression::anchoredPattern(QRegularExpression::escape(other.name))), name);
+        }
+        costs.removeDuplicates();
+        if (costs != strings(out.value("cost_profiles"))) out.insert("cost_profiles", QJsonArray::fromStringList(costs));
     }
     return out;
 }
@@ -517,13 +524,12 @@ QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft, con
     QList<AwsRow> out;
     for (const AwsProfile &p : profiles.list) {
         const QString account = p.accountId.size() > 8 ? p.accountId.left(4) + QChar(0x2026) + p.accountId.right(4) : p.accountId;
-        AwsRow row{p.name, account, on.contains(p.name), {}};
-        if (!p.problem.isEmpty()) {
-            const bool fresh = !p.command.isEmpty() && !said.contains(p.command);
-            row.lines << (fresh ? p.problem + " Run " + p.command : p.problem);
-            if (fresh) said << p.command;
+        AwsRow row{p.name, account, on.contains(p.name), p.problem, {}, {}};
+        if (!p.problem.isEmpty() && !p.command.isEmpty() && !said.contains(p.command)) {
+            row.command = p.command;
+            said << p.command;
         }
-        if (!row.on && on.contains(p.sameAs)) row.lines << "Same account as " + p.sameAs;
+        if (!row.on && on.contains(p.sameAs)) row.sameAs = "Same account as " + p.sameAs;
         out << row;
     }
     return out;
@@ -537,6 +543,13 @@ QList<AwsCostRow> awsCostRows(const AwsProfiles &profiles, const QJsonObject &dr
     if (std::count_if(out.begin(), out.end(), [](const AwsCostRow &r) { return r.checked; }) == 1)
         for (AwsCostRow &row : out) row.last = row.checked;
     return out;
+}
+
+bool awsCostsIdle(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored)
+{
+    if (!draft.value("costs").toBool(true) || profiles.list.isEmpty()) return false;
+    const QList<AwsCostRow> rows = awsCostRows(profiles, draft, stored);
+    return std::none_of(rows.begin(), rows.end(), [](const AwsCostRow &r) { return r.checked; });
 }
 
 QString awsRoundSentence(int roundSeconds)

@@ -351,7 +351,12 @@ static QJsonObject awsFixture()
 static QJsonArray choices(const QJsonObject &setting) { return setting.value("profiles").toArray(); }
 static QStringList lines(const QList<AwsRow> &rows, const QString &name)
 {
-    for (const auto &r : rows) if (r.name == name) return r.lines;
+    for (const auto &r : rows) {
+        if (r.name != name) continue;
+        QStringList out{r.problem, r.command, r.sameAs};
+        out.removeAll(QString());
+        return out;
+    }
     return {"no such row"};
 }
 static bool isOn(const QList<AwsRow> &rows, const QString &name)
@@ -383,7 +388,7 @@ private Q_SLOTS:
         QCOMPARE(rows[0].account, QString::fromUtf8("1111\u20261111"));
         QVERIFY(rows[0].on && rows[1].on && !rows[2].on && !rows[3].on);
         QCOMPARE(lines(rows, "production"), QStringList());
-        QCOMPARE(lines(rows, "staging"), QStringList{"The SSO login is expired. Run aws sso login --profile staging"});
+        QCOMPARE(lines(rows, "staging"), (QStringList{"The SSO login is expired.", "aws sso login --profile staging"}));
         QCOMPARE(lines(rows, "production-admin"), QStringList{"Same account as production"});
     }
     void aSwitchSavesOnlyThatProfile()
@@ -556,13 +561,38 @@ private Q_SLOTS:
         QCOMPARE(awsCommands(p, nullptr), (QStringList{"aws sso login --profile 'My Prod'", "aws sso login --profile staging"}));
         QCOMPARE(awsLoginLine("aws sso login --profile staging"), "Your AWS login has expired. Run aws sso login --profile staging");
     }
+    void aSwapTakesTheOldNamesPlaceInTheCostCheck()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture()); // production and production-admin share an account
+        const auto stored = awsSetting({{"cost_profiles", QJsonArray{"production"}}});
+        const auto swapped = awsWithProfile(stored, stored, p, "production-admin", true);
+        QCOMPARE(swapped.value("cost_profiles").toArray(), QJsonArray{"production-admin"});
+        QVERIFY(!awsCostsIdle(p, swapped, stored));
+        // Back again is what is stored.
+        QCOMPARE(awsWithProfile(swapped, stored, p, "production", true).value("cost_profiles").toArray(), QJsonArray{"production"});
+        // The old one switched off first, the new one then on.
+        const auto off = awsWithProfile(stored, stored, p, "production", false);
+        QCOMPARE(awsWithProfile(off, stored, p, "production-admin", true).value("cost_profiles").toArray(), QJsonArray{"production-admin"});
+        // Switching off alone replaces nothing.
+        QCOMPARE(off.value("cost_profiles").toArray(), QJsonArray{"production"});
+    }
+    void costsWithNoChosenProfileOnAreSaidToBeIdle()
+    {
+        const auto p = AwsProfiles::fromJson(awsFixture());
+        const auto none = awsSetting({{"cost_profiles", QJsonArray{"sandbox"}}}); // sandbox is off
+        QVERIFY(awsCostsIdle(p, none, none));
+        QVERIFY(!awsCostsIdle(p, awsSetting({}), awsSetting({})));
+        const auto costsOff = awsSetting({{"cost_profiles", QJsonArray{"sandbox"}}, {"costs", false}});
+        QVERIFY(!awsCostsIdle(p, costsOff, costsOff));
+        QVERIFY(!awsCostsIdle(AwsProfiles(), none, none)); // nothing is known yet
+    }
     void aCommandIsSaidOnceOnTheCard()
     {
         auto p = AwsProfiles::fromJson(awsFixture());
         p.list[0].problem = p.list[1].problem;
         p.list[0].command = p.list[1].command;
         const auto rows = awsRows(p, awsSetting({}), awsSetting({}));
-        QCOMPARE(lines(rows, "production"), QStringList{"The SSO login is expired. Run aws sso login --profile staging"});
+        QCOMPARE(lines(rows, "production"), (QStringList{"The SSO login is expired.", "aws sso login --profile staging"}));
         QCOMPARE(lines(rows, "staging"), QStringList{"The SSO login is expired."});
     }
     void theCardsWordsAndButtons()

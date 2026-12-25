@@ -892,9 +892,10 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String(method::InboxRefresh) || method == QLatin1String(method::InboxDismissMany)) {
         refreshInbox();
     } else if (method == QLatin1String(method::SettingsSave)) {
+        const QJsonObject aws = m_connectorCards.settings().value("aws").toObject();
         applySettings(result.toObject());
         // The profiles' switches, the regions and the price follow what was saved.
-        m_connectorCards.refreshAws();
+        m_connectorCards.awsSaved(aws);
         if (m_programsState != QLatin1String("idle") && m_programsState != QLatin1String("unsupported")) refreshPrograms();
     } else if (method == QLatin1String(method::CredentialsSave) || method == QLatin1String(method::CredentialsDelete)) {
         load(method::CredentialsList, "credentials", {}, [this](const QJsonValue &v) {

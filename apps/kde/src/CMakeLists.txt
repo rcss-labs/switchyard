@@ -114,7 +114,7 @@ qt_add_qml_module(switchyard_ui
         qml/BriefTab.qml
         qml/Chip.qml
         qml/ColourMenu.qml
-        qml/AwsCard.qml
+        qml/AwsCard.qml qml/CommandText.qml
         qml/ConnectorCard.qml
         qml/ConnectorForm.qml
         qml/FormField.qml

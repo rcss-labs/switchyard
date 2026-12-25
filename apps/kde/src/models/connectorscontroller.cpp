@@ -122,11 +122,20 @@ void ConnectorsController::refresh()
         m_supported = true;
         m_statuses.clear();
         for (const auto &x : r.result.toArray()) m_statuses << Status::fromJson(x.toObject());
+        forgetAwsFailure();
         emit loadFailed({});
         emit changed();
         // A login that expires or works again changes the profiles with it.
         refreshAws();
     });
+}
+
+void ConnectorsController::forgetAwsFailure()
+{
+    const Status *entry = status(QStringLiteral("aws"));
+    if (!entry || entry->state != connectors::State::Connected) return;
+    m_awsFailure.clear();
+    m_awsCommand.clear();
 }
 
 void ConnectorsController::apply(const QJsonObject &entry)
@@ -138,6 +147,7 @@ void ConnectorsController::apply(const QJsonObject &entry)
     for (Status &s : m_statuses)
         if (s.name == status.name) { s = status; found = true; }
     if (!found) m_statuses << status;
+    forgetAwsFailure();
     emit changed();
 }
 
@@ -516,6 +526,20 @@ void ConnectorsController::setAwsSupported(bool supported)
     refreshAws();
 }
 
+void ConnectorsController::awsSaved(const QJsonObject &before)
+{
+    const QJsonArray was = before.value("profiles").toArray(), now = m_settings.value("aws").toObject().value("profiles").toArray();
+    for (const auto &x : now) {
+        if (was.contains(x)) continue;
+        const QJsonObject choice = x.toObject();
+        for (auto &p : m_aws.list)
+            if (p.name == choice.value("name").toString()) p.on = choice.value("on").toBool();
+    }
+    m_awsAt = m_awsAsked; // an answer that was asked for before the save says nothing of it
+    emit changed();
+    refreshAws();
+}
+
 void ConnectorsController::refreshAws()
 {
     if (!m_awsSupported) return;
@@ -566,7 +590,8 @@ void ConnectorsController::cancelAws()
 
 QVariantMap ConnectorsController::awsState() const
 {
-    return {{"loaded", m_aws.loaded}, {"none", m_aws.loaded && m_aws.list.isEmpty()}, {"error", m_awsError},
+    const connectors::Status *entry = status(QStringLiteral("aws"));
+    return {{"connected", entry && entry->state == connectors::State::Connected}, {"loaded", m_aws.loaded}, {"none", m_aws.loaded && m_aws.list.isEmpty()}, {"error", m_awsError},
             {"interval", connectors::awsRoundSentence(m_aws.roundSeconds)},
             {"schedule", m_aws.list.isEmpty() ? QString()
                  : connectors::awsCostSentence(m_aws, m_settings.value("aws").toObject().value("costs").toBool(true),
@@ -598,13 +623,15 @@ QVariantMap ConnectorsController::awsView(const QVariantMap &draft, const QVaria
                       theirs = connectors::awsSetting(QJsonObject::fromVariantMap(stored));
     QVariantList profiles, costs;
     for (const auto &row : connectors::awsRows(m_aws, mine, theirs))
-        profiles << QVariantMap{{"name", row.name}, {"account", row.account}, {"on", row.on}, {"lines", (QStringList{row.account} + row.lines).join('\n')}};
+        profiles << QVariantMap{{"name", row.name}, {"account", row.account}, {"on", row.on},
+                                {"lines", row.sameAs.isEmpty() ? row.account : row.account + '\n' + row.sameAs},
+                                {"problem", row.problem}, {"command", row.command}};
     for (const auto &row : connectors::awsCostRows(m_aws, mine, theirs))
         costs << QVariantMap{{"name", row.name}, {"checked", row.checked}, {"last", row.last}};
     QStringList commands;
     for (const auto &p : m_aws.list)
         if (!p.command.isEmpty()) commands << p.command;
-    return {{"profiles", profiles}, {"costs", costs}, {"commands", commands}, {"regions", connectors::awsRegionsText(mine, theirs, m_aws)},
+    return {{"profiles", profiles}, {"costs", costs}, {"commands", commands}, {"costsIdle", connectors::awsCostsIdle(m_aws, mine, theirs)}, {"regions", connectors::awsRegionsText(mine, theirs, m_aws)},
             {"tagMissing", mine.value("alarms").toBool() && mine.value("tag_key").toString().isEmpty()}};
 }
 

@@ -79,6 +79,9 @@ public:
     bool testable() const;
     QString focused() const { return m_focused; }
     bool awsSupported() const { return m_awsSupported; }
+    QJsonObject settings() const { return m_settings; }
+    /// The settings were saved, `before` being the `aws` they had: the changed choices show until Core answers anew.
+    void awsSaved(const QJsonObject &before);
     bool awsSource() const;
     bool awsGone() const { return !m_settings.isEmpty() && !awsSource(); }
     void setAwsSupported(bool supported);
@@ -93,7 +96,7 @@ public:
     Q_INVOKABLE void copyCommand(const QString &command) { emit copyRequested(command); }
     /// The card's draft of `Settings.aws` (connectors.h).
     Q_INVOKABLE QVariantMap awsSetting(const QVariantMap &stored) const;
-    /// {profiles: [{name, account, on, lines}], costs: [{name, checked, last}], commands, regions, tagMissing}
+    /// {profiles: [{name, account, on, lines, problem, command}], costs: [{name, checked, last}], costsIdle, commands, regions, tagMissing}
     Q_INVOKABLE QVariantMap awsView(const QVariantMap &draft, const QVariantMap &stored) const;
     /// `draft` with one field set.
     Q_INVOKABLE QVariantMap awsWith(const QVariantMap &draft, const QString &key, const QVariant &value) const;
@@ -185,6 +188,8 @@ private:
         QStringList done;
         QMap<QString, QString> tokenAt;
     };
+    /// What a failed Connect of AWS said goes once its entry says connected.
+    void forgetAwsFailure();
     void apply(const QJsonObject &entry);
     void finished(const RpcResult &result);
     void connectOnOlderCore(const QJsonObject &params, const RpcResult &missing);

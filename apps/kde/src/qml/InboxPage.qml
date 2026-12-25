@@ -242,12 +242,13 @@ Item {
                         Layout.fillWidth: true
                         spacing: Look.m
                         Words { text: "\u25b2"; color: Look.toneInk("attention"); Accessible.ignored: true }
-                        Words {
+                        CommandText {
                             objectName: "awsLogin-" + login.index
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            wrapMode: Text.Wrap
-                            text: login.info.line
+                            // The sentence ends with the command.
+                            before: login.info.line.slice(0, login.info.line.length - login.info.command.length).trim()
+                            command: login.info.command
                         }
                         ActionButton {
                             objectName: "awsLoginCopy-" + login.index

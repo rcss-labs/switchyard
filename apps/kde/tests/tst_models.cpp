@@ -180,6 +180,10 @@ private slots:
         const QString cost = "cost/111111111111/anomaly-made-up";
         QCOMPARE(defaultBranch("aws", arn, "orders-5xx-rate"), QString("alarm-orders-5xx-rate"));
         QCOMPARE(defaultBranch("aws", cost, "Amazon EC2 costs more than usual"), QString("cost-amazon-ec2-costs-more-than-usual"));
+        // No Latin letter or digit, or a cut at a dash: never a name that ends in "-".
+        QCOMPARE(defaultBranch("aws", arn, QString::fromUtf8("\u05d0\u05d6\u05e2\u05e7\u05d4")), QString("alarm"));
+        QCOMPARE(defaultBranch("aws", cost, "!!!"), QString("cost"));
+        QCOMPARE(defaultBranch("aws", arn, QString(39, 'a') + " b"), "alarm-" + QString(39, 'a'));
         QCOMPARE(itemValues({{"source", "aws"}, {"externalId", arn}, {"title", "orders-5xx-rate"}}).value("ticket").toString(), QString("orders-5xx-rate"));
         SourceItem item;
         item.source = SourceKind::Aws;

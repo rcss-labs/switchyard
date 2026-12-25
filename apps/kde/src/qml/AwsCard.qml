@@ -25,6 +25,8 @@ ConnectorCard {
     property string saveFailure: ""
     property bool savingFirst: false
     readonly property string failure: saveFailure !== "" ? saveFailure : app.connectors.awsFailure
+    /// The command of a failed Connect that no profile's row says.
+    readonly property string failureCommand: view && view.commands.indexOf(app.connectors.awsFailureCommand) < 0 ? app.connectors.awsFailureCommand : ""
     // Core asks the profiles, and for costs, as it has them stored: what the card shows is stored first.
     connectLogin: (login) => {
         if (savingFirst) return
@@ -38,6 +40,10 @@ ConnectorCard {
             else card.saveFailure = message
         })
     }
+    // What a failed Connect or save said goes with its cause.
+    onAmountBadChanged: if (!amountBad && saveFailure === amountProblem) saveFailure = ""
+    readonly property bool connected: said !== undefined && said.connected === true
+    onConnectedChanged: if (connected) saveFailure = ""
     function fill(next) {
         if (next === undefined) return
         stored = app.connectors.awsSetting(app.settings.aws || {})
@@ -85,6 +91,12 @@ ConnectorCard {
         Layout.bottomMargin: Look.m
         wrapMode: Text.Wrap
     }
+    component Heading: Line {
+        font.weight: Font.DemiBold
+        font.pixelSize: Look.size(16)
+        Accessible.role: Accessible.Heading
+        Accessible.name: text
+    }
     component Divider: Rectangle {
         Layout.fillWidth: true
         Layout.leftMargin: Look.l
@@ -107,25 +119,27 @@ ConnectorCard {
             Accessible.role: Accessible.AlertMessage
             Accessible.name: card.failure
         }
-        Words {
+        // A command is said once on the card: where a profile's row says it, it is copied there.
+        CommandText {
+            objectName: "awsFailureCommand"
             Layout.fillWidth: true
-            // A command is said once on the card: a profile's line may say it already.
-            visible: app.connectors.awsFailureCommand !== "" && card.view.commands.indexOf(app.connectors.awsFailureCommand) < 0
-            wrapMode: Text.Wrap
-            text: "Run " + app.connectors.awsFailureCommand
+            Layout.minimumWidth: 0
+            visible: card.failureCommand !== ""
+            before: "Run"
+            command: card.failureCommand
         }
         ActionButton {
             objectName: "awsCopyCommand"
-            visible: app.connectors.awsFailureCommand !== ""
+            visible: card.failureCommand !== ""
             text: "Copy command"
-            Accessible.name: "Copy command: " + app.connectors.awsFailureCommand
-            onClicked: app.connectors.copyCommand(app.connectors.awsFailureCommand)
+            Accessible.name: "Copy command: " + card.failureCommand
+            onClicked: app.connectors.copyCommand(card.failureCommand)
         }
     }
 
     // ---- profiles ----
     Divider {}
-    Line { Layout.topMargin: Look.m; Layout.bottomMargin: 0; text: "Profiles"; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading; Accessible.name: text }
+    Heading { objectName: "awsHeading-profiles"; Layout.topMargin: Look.m; Layout.bottomMargin: 0; text: "Profiles" }
     ColumnLayout {
         visible: card.said.error !== ""
         Layout.fillWidth: true
@@ -140,26 +154,58 @@ ConnectorCard {
         }
         ActionButton { objectName: "awsRetry"; text: "Try again"; icon.name: "view-refresh"; onClicked: app.connectors.refreshAws() }
     }
-    Line {
+    CommandText {
         objectName: "awsNoProfile"
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.margins: Look.l
         Layout.topMargin: Look.s
         visible: card.said.none === true
-        // Constant words only: the markup sets the command apart.
-        textFormat: Text.StyledText
-        text: "No SSO profile found. Run <code>aws configure sso</code>."
-        Accessible.role: Accessible.StaticText
-        Accessible.name: "No SSO profile found. Run aws configure sso."
+        before: "No SSO profile found. Run"
+        command: "aws configure sso."
     }
     Repeater {
         model: card.view.profiles.length
         SwitchRow {
             id: profile
             required property int index
-            readonly property var info: card.view.profiles[index] || ({ name: "", lines: "", on: false })
+            readonly property var info: card.view.profiles[index] || ({ name: "", lines: "", on: false, problem: "", command: "" })
             label: info.name
             hint: info.lines
             hintName: "awsProfileLines-" + info.name
             switchName: "awsProfile-" + info.name
+            more: [
+                Words {
+                    objectName: "awsProfileProblem-" + profile.info.name
+                    visible: profile.info.problem !== ""
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Look.size(13)
+                    color: Look.toneInk("attention")
+                    text: "\u25b2 " + profile.info.problem
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: profile.info.name + ": " + profile.info.problem
+                },
+                RowLayout {
+                    visible: profile.info.command !== ""
+                    Layout.fillWidth: true
+                    spacing: Look.s
+                    CommandText {
+                        objectName: "awsProfileCommand-" + profile.info.name
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        before: "Run"
+                        command: profile.info.command
+                    }
+                    ActionButton {
+                        objectName: "awsProfileCopy-" + profile.info.name
+                        text: "Copy command"
+                        Accessible.name: "Copy command: " + profile.info.command
+                        onClicked: app.connectors.copyCommand(profile.info.command)
+                    }
+                }
+            ]
             onToggled: card.draft = app.connectors.awsWithProfile(card.draft, card.stored, info.name, checked)
             Binding { target: profile; property: "checked"; value: profile.info.on; restoreMode: Binding.RestoreNone }
         }
@@ -173,6 +219,8 @@ ConnectorCard {
 
     SettingRow {
         label: "Regions"
+        heading: true
+        labelName: "awsHeading-regions"
         hint: "Where alarms are looked for. Separate them with commas. Empty: the regions your profiles name."
         below: true
         EntryField {
@@ -192,6 +240,8 @@ ConnectorCard {
         id: alarms
         switchName: "awsAlarms"
         label: "Alarms in the Inbox"
+        heading: true
+        labelName: "awsHeading-alarms"
         onToggled: card.set("alarms", checked)
         Binding { target: alarms; property: "checked"; value: card.draft.alarms === true; restoreMode: Binding.RestoreNone }
     }
@@ -227,17 +277,27 @@ ConnectorCard {
             onTextEdited: card.set("tag_value", text)
         }
     }
-    Line {
-        objectName: "awsNoTag"
-        visible: card.view.tagMissing
-        text: "Set a tag to see alarms."
-        color: Look.toneInk("attention")
-    }
-    Line {
-        objectName: "awsInterval"
-        visible: card.draft.alarms === true && !card.view.tagMissing && text !== ""
-        quiet: true
-        text: card.said.interval
+    Flow {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.leftMargin: Look.l
+        Layout.rightMargin: Look.l
+        Layout.bottomMargin: visible ? Look.m : 0
+        visible: card.view.tagMissing || (card.draft.alarms === true && card.said.interval !== "")
+        spacing: Look.m
+        Words {
+            objectName: "awsNoTag"
+            visible: card.view.tagMissing
+            text: "Set a tag to see alarms."
+            color: Look.toneInk("attention")
+        }
+        Words {
+            id: interval
+            objectName: "awsInterval"
+            visible: card.draft.alarms === true && text !== ""
+            quiet: true
+            text: card.said.interval
+        }
     }
 
     // ---- costs ----
@@ -245,10 +305,29 @@ ConnectorCard {
         id: costs
         switchName: "awsCosts"
         label: "Unusual costs in the Inbox"
+        heading: true
+        labelName: "awsHeading-costs"
         onToggled: card.set("costs", checked)
         Binding { target: costs; property: "checked"; value: card.draft.costs === true; restoreMode: Binding.RestoreNone }
     }
-    Line { Layout.bottomMargin: Look.s; visible: card.view.costs.length > 0; text: "Check with" }
+    Flow {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.leftMargin: Look.l
+        Layout.rightMargin: Look.l
+        Layout.bottomMargin: Look.s
+        visible: card.view.costs.length > 0 || card.view.costsIdle
+        spacing: Look.m
+        Words { text: "Check with" }
+        Words {
+            objectName: "awsCostsIdle"
+            visible: card.view.costsIdle
+            width: Math.min(implicitWidth, parent.width)
+            wrapMode: Text.Wrap
+            color: Look.toneInk("attention")
+            text: "None of these profiles is on, so costs are not checked."
+        }
+    }
     Repeater {
         model: card.view.costs.length
         Tick {

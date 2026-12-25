@@ -208,6 +208,14 @@ static QStringList cutOff(QQuickItem *card)
     return out;
 }
 
+/// The visible text below `item` that says exactly `text`, in the monospace font.
+static bool inMono(QQuickItem *item, const QString &text)
+{
+    if (!item) return false;
+    for (auto *child : visualItems(item))
+        if (child->isVisible() && child->property("text").toString() == text && child->property("font").value<QFont>().family() == "monospace") return true;
+    return false;
+}
 static QString schemeName() { return qEnvironmentVariable("SY_COLOR_SCHEME", "light"); }
 /// A picture in the usual window and one in the smallest, with `item` at the top.
 static void pictures(Harness &s, const QString &name, const QString &item = {})
@@ -2664,8 +2672,28 @@ private slots:
         QTRY_VERIFY(shown(s, "awsProfile-production"));
         QCOMPARE(::textOf(s, "connectorWords-aws"), QString("Connected"));
         QCOMPARE(::textOf(s, "awsProfileLines-production"), QString::fromUtf8("1111\u20261111"));
-        QCOMPARE(::textOf(s, "awsProfileLines-staging"),
-                 QString::fromUtf8("2222\u20262222\nThe SSO login is expired. Run aws sso login --profile staging"));
+        QCOMPARE(::textOf(s, "awsProfileLines-staging"), QString::fromUtf8("2222\u20262222"));
+        // The expired login is no ordinary detail: the attention colour, the sign, and the command with its button.
+        QCOMPARE(::textOf(s, "awsProfileProblem-staging"), QString::fromUtf8("\u25b2 The SSO login is expired."));
+        QCOMPARE(s.itemNamed("awsProfileProblem-staging")->property("color"), s.itemNamed("awsNoTag")->property("color"));
+        QCOMPARE(::textOf(s, "awsProfileCommand-staging"), QString("Run aws sso login --profile staging"));
+        QVERIFY(inMono(s.itemNamed("awsProfileCommand-staging"), "aws sso login --profile staging"));
+        QVERIFY(!shown(s, "awsProfileProblem-production") && !shown(s, "awsProfileCommand-production") && !shown(s, "awsProfileCopy-production"));
+        QGuiApplication::clipboard()->clear();
+        QVERIFY(spokenName(s.itemNamed("awsProfileCopy-staging")).contains("aws sso login --profile staging"));
+        QMetaObject::invokeMethod(s.itemNamed("awsProfileCopy-staging"), "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("aws sso login --profile staging"));
+        // Four headings in one style, which no profile and no field has.
+        const auto style = [&](QQuickItem *item) { const QFont f = item->property("font").value<QFont>(); return std::pair{f.pixelSize(), int(f.weight())}; };
+        for (const char *name : {"awsHeading-profiles", "awsHeading-regions", "awsHeading-alarms", "awsHeading-costs"}) {
+            QVERIFY2(s.itemNamed(name), name);
+            QCOMPARE(style(s.itemNamed(name)), style(s.itemNamed("awsHeading-profiles")));
+        }
+        for (auto *item : visualItems(s.itemNamed("awsCard"))) {
+            const QString text = item->property("text").toString();
+            if (text == "production" || text == "Tag" || text == "From" || text == "Check with")
+                QVERIFY2(style(item) != style(s.itemNamed("awsHeading-profiles")), qPrintable(text));
+        }
         QCOMPARE(::textOf(s, "awsProfileLines-production-admin"), QString::fromUtf8("1111\u20261111\nSame account as production"));
         QVERIFY(s.itemNamed("awsProfile-production")->property("checked").toBool());
         QVERIFY(!s.itemNamed("awsProfile-sandbox")->property("checked").toBool());
@@ -2673,6 +2701,7 @@ private slots:
         QCOMPARE(::textOf(s, "awsTagKey"), QString("switchyard"));
         QCOMPARE(s.itemNamed("awsTagValue")->property("placeholderText").toString(), QString("(any)"));
         QCOMPARE(::textOf(s, "awsInterval"), QString("Checked about every 2 minutes"));
+        QVERIFY(shown(s, "awsInterval"));
         QCOMPARE(::textOf(s, "awsSchedule"), QString("Once a day: about $0.60 a month. Next: tomorrow, 09:10"));
         QCOMPARE(::textOf(s, "awsAmount"), QString("5"));
         QVERIFY(!shown(s, "awsNoTag") && !shown(s, "awsAmountError"));
@@ -2723,7 +2752,8 @@ private slots:
         type("awsTagKey", "");
         QTRY_VERIFY(shown(s, "awsNoTag"));
         QCOMPARE(::textOf(s, "awsNoTag"), QString("Set a tag to see alarms."));
-        QVERIFY(!shown(s, "awsInterval")); // nothing is checked for
+        QCOMPARE(::textOf(s, "awsInterval"), QString("Checked about every 2 minutes"));
+        QTRY_COMPARE(s.itemNamed("awsInterval")->mapToScene({0, 0}).y(), s.itemNamed("awsNoTag")->mapToScene({0, 0}).y());
         for (const QString bad : {"abc", "-3"}) {
             type("awsAmount", bad);
             QTRY_VERIFY(shown(s, "awsAmountError"));
@@ -2771,14 +2801,21 @@ private slots:
         QCOMPARE(::textOf(s, "connectorWords-aws"), QString("Not connected"));
         QCOMPARE(s.itemNamed("connector-connect-aws")->property("text").toString(), QString("Connect"));
         QCOMPARE(::textOf(s, "awsInterval"), QString("Checked about every 2 minutes"));
+        QVERIFY(shown(s, "awsInterval")); // before connecting, too
         QVERIFY(::textOf(s, "awsSchedule").startsWith("Once a day: about $"));
         pictures(s, "card-not-connected", "awsCard");
         QMetaObject::invokeMethod(s.itemNamed("connector-connect-aws"), "clicked");
         QTRY_VERIFY(shown(s, "awsFailure"));
         QCOMPARE(::textOf(s, "awsFailure"), QString::fromUtf8("\u25b2 The SSO login is expired."));
+        // The staging row says this command and copies it: not a second time above.
+        QVERIFY(!shown(s, "awsCopyCommand") && !shown(s, "awsFailureCommand"));
+        s.daemon.awsRefusal = {"Another login is expired.", "aws sso login --profile elsewhere"};
+        QMetaObject::invokeMethod(s.itemNamed("connector-connect-aws"), "clicked");
+        QTRY_VERIFY(shown(s, "awsCopyCommand"));
+        QVERIFY(inMono(s.itemNamed("awsFailureCommand"), "aws sso login --profile elsewhere"));
         QGuiApplication::clipboard()->clear();
         click(s, "awsCopyCommand");
-        QCOMPARE(QGuiApplication::clipboard()->text(), QString("aws sso login --profile staging"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("aws sso login --profile elsewhere"));
         pictures(s, "card-expired-login", "awsCard");
         s.daemon.awsRefusal = {};
         QMetaObject::invokeMethod(s.itemNamed("connector-connect-aws"), "clicked");
@@ -2790,6 +2827,7 @@ private slots:
         QTRY_VERIFY(shown(s, "awsNoProfile"));
         QVERIFY(::textOf(s, "awsNoProfile").contains("No SSO profile found. Run "));
         QVERIFY(::textOf(s, "awsNoProfile").contains("aws configure sso"));
+        QVERIFY(inMono(s.itemNamed("awsNoProfile"), "aws configure sso."));
         QVERIFY(!shown(s, "connector-connect-aws"));
         pictures(s, "card-no-profile", "awsCard");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
@@ -2816,6 +2854,8 @@ private slots:
         QVERIFY2(cutOff(card).isEmpty(), qPrintable(cutOff(card).join("\n")));
         s.scrollTo("awsCard");
         s.shot(schemeName() + "-card-twelve-small");
+        pictureOfTheEnd(s, "card-twelve");
+        s.smallestWindow();
 
         const auto stops = tabStops(card);
         QVERIFY(stops.size() >= 12 + 12 + 7); // switches, cost boxes, the fields, the kinds and the buttons
@@ -2851,6 +2891,7 @@ private slots:
         QCOMPARE(s.itemNamed("awsLoginCopy-0")->property("text").toString(), QString("Copy command"));
         QVERIFY(spokenName(s.itemNamed("awsLoginCopy-0")).contains("aws sso login --profile staging"));
         QVERIFY(s.itemNamed("awsLoginCopy-0")->activeFocusOnTab());
+        QVERIFY(inMono(s.itemNamed("awsLogin-0"), "aws sso login --profile staging"));
         pictures(s, "inbox-expired-login");
         // A second login, with a name that needs quotes: a second row.
         s.daemon.awsFile[0].insert("command", "aws sso login --profile 'My <b>Prod</b>'");
@@ -2989,6 +3030,10 @@ private slots:
         QVERIFY(shown(s, "awsProfile-production"));
         s.scrollTo("awsCard");
         s.shot(schemeName() + "-card-no-answer");
+        s.smallestWindow();
+        s.settle(300);
+        s.scrollTo("awsCard");
+        s.shot(schemeName() + "-card-no-answer-small");
         s.server.setHandler("aws.profiles", [&](const QJsonObject &) { return FakeReply::ok(s.daemon.awsProfiles()); });
         click(s, "awsRetry");
         QTRY_VERIFY(!shown(s, "awsProfilesError"));
@@ -3061,7 +3106,133 @@ private slots:
                      qPrintable(value->property("text").toString()));
         }
         pictures(s, "inbox-alarm-long-facts");
+        // The end of it, in the smallest window.
+        auto *detail = s.itemNamed("inboxScroll");
+        while (detail && detail->metaObject()->indexOfProperty("contentY") < 0) detail = detail->childItems().value(0);
+        QVERIFY(detail);
+        detail->setProperty("contentY", qMax(0.0, detail->property("contentHeight").toDouble() - detail->height()));
+        s.settle(100);
+        s.shot(schemeName() + "-inbox-alarm-long-facts-end-small");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aSwapKeepsTheCostCheckAndNoChosenProfileIsSaid()
+    {
+        Harness s;
+        s.daemon.seedAws();
+        QJsonObject stored = s.daemon.settings.toJson(), aws = stored.value("aws").toObject();
+        aws.insert("cost_profiles", QJsonArray{"sandbox"});
+        aws.insert("profiles", QJsonArray{QJsonObject{{"name", "sandbox"}, {"on", false}}});
+        stored.insert("aws", aws);
+        s.daemon.settings = Settings::fromJson(stored);
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "awsCostsIdle"));
+        QCOMPARE(::textOf(s, "awsCostsIdle"), QString("None of these profiles is on, so costs are not checked."));
+        s.scrollTo("awsCostsIdle");
+        s.shot(schemeName() + "-card-costs-idle");
+        s.itemNamed("awsCostProfile-production")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_VERIFY(!shown(s, "awsCostsIdle"));
+        s.itemNamed("awsProfile-production-admin")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_VERIFY(s.itemNamed("awsCostProfile-production-admin") && s.itemNamed("awsCostProfile-production-admin")->property("checked").toBool());
+        click(s, "sourcesSave");
+        QTRY_COMPARE(storedAws(s).value("cost_profiles").toArray(), (QJsonArray{"sandbox", "production-admin"}));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aSavedSwitchStaysUntilCoreAnswersAgain()
+    {
+        Harness s;
+        s.daemon.seedAws();
+        QJsonObject stored = s.daemon.settings.toJson(), aws = stored.value("aws").toObject();
+        aws.insert("profiles", QJsonArray{QJsonObject{{"name", "sandbox"}, {"on", false}}});
+        stored.insert("aws", aws);
+        s.daemon.settings = Settings::fromJson(stored);
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "awsProfile-sandbox"));
+        auto *sandbox = s.itemNamed("awsProfile-sandbox");
+        QVERIFY(!sandbox->property("checked").toBool());
+        s.server.setHandler("aws.profiles", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "busy"); });
+        sandbox->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        click(s, "sourcesSave");
+        QTRY_VERIFY(!shown(s, "sourcesSave"));
+        QTRY_VERIFY(shown(s, "awsProfilesError"));
+        QVERIFY(sandbox->property("checked").toBool());
+        // The next answer counts again.
+        s.server.setHandler("aws.profiles", [&](const QJsonObject &) {
+            QJsonObject answer = s.daemon.awsProfiles();
+            QJsonArray profiles = answer.value("profiles").toArray();
+            for (qsizetype i = 0; i < profiles.size(); ++i) {
+                QJsonObject p = profiles[i].toObject();
+                if (p.value("name") == "sandbox") p.insert("on", false);
+                profiles.replace(i, p);
+            }
+            answer.insert("profiles", profiles);
+            return FakeReply::ok(answer);
+        });
+        QMetaObject::invokeMethod(s.itemNamed("awsRetry"), "clicked");
+        QTRY_VERIFY(!sandbox->property("checked").toBool());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theMessagesOfAFailedConnectOrSaveGoWithTheirCause()
+    {
+        Harness s;
+        s.daemon.seedAws("not_set");
+        s.daemon.awsRefusal = {"The SSO login is expired.", "aws sso login --profile staging"};
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "connector-connect-aws"));
+        auto *amount = s.itemNamed("awsAmount");
+        const auto type = [&](const QString &text) {
+            amount->forceActiveFocus(Qt::TabFocusReason);
+            QMetaObject::invokeMethod(amount, "selectAll");
+            for (const QChar c : text) QTest::keyClick(s.window->quickWidget(), c.toLatin1());
+            s.settle(100);
+        };
+        // A bad amount: Connect and Save say it; corrected, both are quiet.
+        type("-3");
+        QMetaObject::invokeMethod(s.itemNamed("connector-connect-aws"), "clicked");
+        QTRY_VERIFY(shown(s, "awsFailure"));
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        type("7");
+        QTRY_VERIFY(!shown(s, "awsFailure"));
+        QCOMPARE(::textOf(s, "sourcesSaveState"), QString("You have unsaved changes"));
+        // A refused connect goes once the entry says connected, however that came about.
+        QMetaObject::invokeMethod(s.itemNamed("connector-connect-aws"), "clicked");
+        QTRY_VERIFY(shown(s, "awsFailure"));
+        s.daemon.setConnector("aws", "connected");
+        QTRY_COMPARE(::textOf(s, "connectorWords-aws"), QString("Connected"));
+        QTRY_VERIFY(!shown(s, "awsFailure"));
+        // And so does a failed save.
+        s.daemon.setConnector("aws", "not_set");
+        QTRY_VERIFY(shown(s, "connector-connect-aws"));
+        type("8");
+        s.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+        QMetaObject::invokeMethod(s.itemNamed("connector-connect-aws"), "clicked");
+        QTRY_VERIFY(shown(s, "awsFailure"));
+        s.daemon.setConnector("aws", "connected");
+        QTRY_VERIFY(!shown(s, "awsFailure"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theSuggestedBranchOfAnAwsItemNeverEndsWithADash()
+    {
+        Harness s;
+        s.daemon.seedAws();
+        s.daemon.inbox["a1"].title = QString::fromUtf8("\u05d0\u05d6\u05e2\u05e7\u05d4");
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseItem(s, "a1");
+        QTRY_VERIFY(shown(s, "inboxSend"));
+        click(s, "inboxSend");
+        QTRY_VERIFY(s.itemNamed("branchField"));
+        QTRY_COMPARE(s.itemNamed("branchField")->property("placeholderText").toString(), QString("alarm"));
     }
 
     void aCoreWithoutAwsShowsNoCardAndIsSentNothingOfIt()

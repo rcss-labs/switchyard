@@ -122,11 +122,13 @@ QString awsAmountText(double amount, const QLocale &locale);
 struct AwsRow {
     QString name, account;
     bool on = false;
-    QStringList lines; ///< its problem, or whose account it shares
+    QString problem, command, sameAs; ///< `command` renews its login; `sameAs` is "Same account as NAME"
 };
 /// A switch is Core's answer, except where the owner changed it in `draft` and `stored` does not say so yet. A command
 /// that renews a login is said once.
 QList<AwsRow> awsRows(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored);
+/// Whether costs are on and none of the profiles chosen for them is.
+bool awsCostsIdle(const AwsProfiles &profiles, const QJsonObject &draft, const QJsonObject &stored);
 /// A profile that can be asked about costs: those that are on.
 struct AwsCostRow {
     QString name;

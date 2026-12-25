@@ -23,7 +23,12 @@ QString defaultBranch(const QString &source, const QString &externalId, const QS
     if (source == "slack") return slug(title).isEmpty() ? QStringLiteral("slack") : slug(title);
     static const QRegularExpression other(QStringLiteral("[^A-Za-z0-9._-]+"));
     // An alarm's id is an ARN and a cost's holds the account: neither is put into a branch.
-    if (source == "aws") return (externalId.startsWith(QLatin1String("cost/")) ? "cost-" : "alarm-") + slug(title);
+    if (source == "aws") {
+        const QString kind = externalId.startsWith(QLatin1String("cost/")) ? QStringLiteral("cost") : QStringLiteral("alarm");
+        QString name = slug(title);
+        while (name.endsWith('-')) name.chop(1);
+        return name.isEmpty() ? kind : kind + '-' + name;
+    }
     // A run's id names a server and a user: its number is what says which one it is.
     if (source == "yumdrake") return "run-" + externalId.section('/', -1) + '-' + slug(title);
     return QString(externalId).replace(other, QStringLiteral("-")) + '-' + slug(title);

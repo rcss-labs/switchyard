@@ -20,6 +20,7 @@ Item {
     property var problem: (draft) => ""
     /// Why nothing can be saved as the fields are now, said beside the button without pressing it.
     property string blocked: ""
+    onBlockedChanged: if (blocked === "") error = ""
     property var clean: (patch) => patch
     /// Runs just before the fields are stored.
     property var prepare: () => {}

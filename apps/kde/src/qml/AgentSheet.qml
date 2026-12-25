@@ -121,8 +121,11 @@ SyDialog {
         if (sourced && sheet.sourceItem.source === "yumdrake")
             return "run-" + sheet.sourceItem.externalId.split("/").pop() + "-" + slug(sheet.sourceItem.title)
         // An alarm's id is an ARN and a cost's holds the account: neither is put into a branch.
-        if (sourced && sheet.sourceItem.source === "aws")
-            return (sheet.sourceItem.externalId.startsWith("cost/") ? "cost-" : "alarm-") + slug(sheet.sourceItem.title)
+        if (sourced && sheet.sourceItem.source === "aws") {
+            const kind = sheet.sourceItem.externalId.startsWith("cost/") ? "cost" : "alarm"
+            const name = slug(sheet.sourceItem.title).replace(/-+$/, "")
+            return name ? kind + "-" + name : kind
+        }
         if (sourced) return sheet.sourceItem.externalId.replace(/[^A-Za-z0-9._-]+/g, "-") + "-" + slug(sheet.sourceItem.title)
         const d = new Date()
         return "scratch/" + d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2) + "-1"

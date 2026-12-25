@@ -11,6 +11,11 @@ Item {
     property bool below: false
     /// The name the explanation is found by.
     property alias hintName: note.objectName
+    /// The name is the heading of a part of a card, not of one field.
+    property bool heading: false
+    property alias labelName: title.objectName
+    /// What more there is to say, under the explanation.
+    property alias more: under.data
     default property alias control: right.data
     Layout.fillWidth: true
     implicitHeight: Math.max(Look.size(56), g.implicitHeight + 24)
@@ -25,8 +30,9 @@ Item {
             Layout.fillWidth: true
             Layout.columnSpan: row.iconName !== "" || row.below ? 1 : 2
             spacing: 3
-            Words { text: row.label; Layout.fillWidth: true; font.weight: Font.Medium; wrapMode: Text.Wrap; lineHeight: 1 }
+            Words { id: title; text: row.label; Layout.fillWidth: true; font.weight: row.heading ? Font.DemiBold : Font.Medium; font.pixelSize: row.heading ? Look.size(16) : Look.text; wrapMode: Text.Wrap; lineHeight: 1 }
             Words { id: note; visible: text !== ""; text: row.hint; quiet: true; font.pixelSize: Look.size(13); wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.maximumWidth: 520 }
+            ColumnLayout { id: under; visible: children.length > 0; Layout.fillWidth: true; spacing: Look.xs }
         }
         RowLayout { id: right; spacing: Look.s; Layout.fillWidth: row.below; Layout.alignment: Qt.AlignVCenter }
     }
