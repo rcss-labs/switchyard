@@ -40,8 +40,8 @@ with both tokens, and checks:
   - a deploy whose container crashes really fails, and the owner's run is in the Inbox while
     another user's is not
   - the brief of an agent on it holds Yumdrake's handoff
-  - that agent's yumdrake reads the log of the run, with the agents' token and not the owner's,
-    and is refused to start a run (exit 6)
+  - that agent's yumdrake is signed in as the agents' user, with its token and not the owner's,
+    reads the log of the run, and is refused to start a run (exit 6)
   - a later deploy of a good version takes the item out of the Inbox
 
 What can be told to be this run's is removed at the end; what Floci names the same for every
@@ -484,6 +484,8 @@ hash() { printf '%s' "\$1" | sha256sum | cut -d' ' -f1; }
 for name in \$(compgen -e); do hash "\${!name}"; done >"\$out/env.sha"
 hash "\${YUMDRAKE_TOKEN:-}" >"\$out/token.sha"
 printf '%s\n' "\${YUMDRAKE_SERVER:-}" >"\$out/server"
+code=0; yumdrake whoami >"\$out/whoami" 2>&1 || code=\$?
+echo "\$code" >"\$out/whoami.code"
 code=0; yumdrake runs log "\$run" -o json >"\$out/log.json" 2>"\$out/log.err" || code=\$?
 echo "\$code" >"\$out/log.code"
 code=0; yumdrake run deploy-api --env dev --set api=1.4.2 --yes >"\$out/run.out" 2>&1 || code=\$?
@@ -592,7 +594,7 @@ scenario_inbox() {
 # An agent on the item, in a terminal as an app opens one: `yard run` on a pty.
 scenario_agent() {
   echo "$run_a" >"$work/agent/run"
-  local before after session state path _
+  local before session state path _
   before="$(api inbox GET '/api/v1/runs?limit=100' | jq '.runs | length')"
   session="$(jq -n --arg item "$item" '{workspace:{kind:"scratch"},source_item_id:$item}' | rpc sessions.create | jq -r .id)" ||
     abort "no agent was started on the item"
@@ -639,11 +641,12 @@ with open(sys.argv[3], "wb", buffering=0) as screen:
     abort "the agent did not finish"
   fi
   check_agent "$before"
-  after="$session"
-  # The item is free again, so that only a later run can take it out of the Inbox.
-  jq -n --arg id "$after" '{id:$id,steps:{open_draft_pr:false,comment_back:false,export_to_obsidian:false,remove_worktree:false}}' |
-    rpc sessions.finish >/dev/null
-  jq -n --arg id "$after" '{id:$id}' | rpc sessions.discard >/dev/null
+  # The item is listed as long as an agent is on it, so that agent is finished and removed: only
+  # the later run can then take the item out of the Inbox.
+  jq -n --arg id "$session" '{id:$id,steps:{open_draft_pr:false,comment_back:false,export_to_obsidian:false,remove_worktree:false}}' |
+    rpc sessions.finish >/dev/null || abort "the agent was not finished"
+  jq -n --arg id "$session" '{ids:[$id]}' | rpc sessions.remove | jq -e --arg id "$session" '.removed == [$id]' >/dev/null ||
+    abort "the agent was not removed"
 }
 
 check_agent() { # runs before the agent
@@ -654,6 +657,11 @@ check_agent() { # runs before the agent
     pass "the agent has the server and the agents' token, and the owner's token in no variable"
   else
     fail "the agent's variables are not the server and the agents' token alone (server: '$(cat "$out/server")')"
+  fi
+  if [[ "$(cat "$out/whoami.code")" == 0 ]] && grep -qE '^Name: +Switchyard Agents$' "$out/whoami"; then
+    pass "the agent's yumdrake whoami names the agents' login"
+  else
+    fail "the agent's yumdrake whoami: exit $(cat "$out/whoami.code"): $(head -n 4 "$out/whoami")"
   fi
   if [[ "$(cat "$out/log.code")" == 0 ]] && jq -e '[.lines[].text | select(test("exit"; "i"))] | length > 0' "$out/log.json" >/dev/null; then
     pass "the agent's yumdrake runs log $run_a -o json gives it the log"
