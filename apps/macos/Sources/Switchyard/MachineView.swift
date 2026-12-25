@@ -161,6 +161,7 @@ struct MachineView: View {
                 if board.isCollecting {
                     collecting(board)
                     if store.running.supported { UpTo(height: 260) { ScrollView { LeftRunningCard(visible: windowVisible).padding(16) } } }
+                    if store.tunnels.supported { UpTo(height: 260) { ScrollView { TunnelsCard(visible: windowVisible).padding(16) } } }
                 } else { content(board, model) }
             } else {
                 InsightMessage(phase: model.phase, unsupportedTitle: "Machine load is not available",
@@ -169,12 +170,14 @@ struct MachineView: View {
             }
         }
         .navigationTitle("Machine")
+        .sheet(isPresented: Binding(get: { store.tunnels.adding }, set: { store.tunnels.adding = $0 })) { NewTunnelSheet() }
         .background(WindowVisibility { windowVisible = $0 })
         .onAppear { if model.board == nil { Task { await model.refresh() } }; model.setVisible(windowVisible); store.running.watch(windowVisible) }
         .onChange(of: windowVisible) { _, visible in model.setVisible(visible); store.running.watch(visible) }
         .onDisappear { model.setVisible(false); store.running.watch(false) }
     }
 
+    private var runningFirst: Bool { store.running.supported && !store.running.shownRows.isEmpty }
     private var knownAgents: Set<String> { Set(store.sessions.map(\.id)) }
     private func agentName(_ id: String) -> String { store.session(id)?.name ?? "Not available" }
 
@@ -197,7 +200,9 @@ struct MachineView: View {
         let graphHeight: CGFloat = wide ? max(180, (viewHeight - 560) / 2) : 130
         return ScrollView {
             VStack(spacing: 20) {
-                if store.running.supported && !store.running.shownRows.isEmpty { LeftRunningCard(visible: windowVisible) }
+                if runningFirst { LeftRunningCard(visible: windowVisible) }
+                // "Left running" leads while it has rows; the tunnels come after it.
+                if runningFirst && store.tunnels.supported { TunnelsCard(visible: windowVisible) }
                 SideBySide(rightWidth: 320, threshold: 1040) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2), spacing: 12) {
                         ForEach(board.graphs) { ResourceGraph(graph: $0, selectedName: board.selectedName, height: graphHeight).equatable() }
@@ -207,6 +212,7 @@ struct MachineView: View {
                         if let note = OtherComputers.machineNote(store.sessions) { Text(note).font(.caption).foregroundStyle(.secondary).padding(.top, 6) }
                     }
                     if store.running.supported && store.running.shownRows.isEmpty { LeftRunningCard(visible: windowVisible) }
+                    if store.tunnels.supported && !runningFirst { TunnelsCard(visible: windowVisible) }
                     if let docker = model.docker, docker.state == .running { containers(docker, model) }
                 } right: {
                     if let id = model.selectedContainerId, let c = model.docker?.containers.first(where: { $0.id == id }) {

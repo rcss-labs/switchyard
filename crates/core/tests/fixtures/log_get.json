@@ -2,6 +2,7 @@
   "file": {
     "id": "l1",
     "path": "/var/log/app/api.log",
+    "generation": 3,
     "host": "build-box",
     "bytes": 9400000000,
     "read_bytes": 3100000000,
@@ -33,6 +34,7 @@
   "filter": {
     "filter_id": "f1",
     "state": "searching",
+    "generation": 3,
     "matches": 1240,
     "matched_bytes": 310000,
     "searched_bytes": 3100000000,

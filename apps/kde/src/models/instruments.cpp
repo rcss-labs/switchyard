@@ -274,6 +274,16 @@ void RunningController::stop(const QString &id, bool force)
     });
 }
 
+QString readablePath(const QString &folder, const QString &path)
+{
+    static const QSet<QString> binary{"png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "tar", "tgz", "7z", "xz", "bz2", "zst",
+                                      "jar", "class", "so", "o", "a", "bin", "exe", "dll", "dylib", "core", "dump", "pcap", "db",
+                                      "sqlite", "woff", "woff2", "ttf", "mp3", "mp4", "mov"};
+    if (path.isEmpty() || binary.contains(path.section('.', -1).toLower())) return {};
+    if (path.startsWith('/')) return path;
+    return folder.isEmpty() ? QString() : folder + '/' + path;
+}
+
 void RunningController::rebuild()
 {
     QList<QJsonObject> rows;
@@ -322,6 +332,15 @@ void RunningController::rebuild()
                 const QString url = QStringLiteral("http://%1:%2").arg(at).arg(number);
                 if (number && sy::isSafeLink(url)) urls << QVariantMap{{"port", number}, {"url", url}};
             }
+        // A server on a host is reached through a tunnel, at the address it listens on there.
+        QVariantList here;
+        if (!host.isEmpty() && !m_ended.contains(id) && !gone.contains(id))
+            for (const auto &v : row.value("ports").toArray()) {
+                const int number = v.toObject().value("port").toInt();
+                QString at = str(v.toObject(), "address");
+                if (at.isEmpty() || at == "0.0.0.0" || at == "::" || at == "*") at = QStringLiteral("127.0.0.1");
+                if (number) here << QVariantMap{{"port", number}, {"target", at}};
+            }
         const QString agent = plain(row, "session_name");
         const bool byFolder = str(row, "by") == "folder";
         QString owner;
@@ -341,7 +360,7 @@ void RunningController::rebuild()
             {"image", plain(row.value("container").toObject(), "image")}, {"container", str(row, "kind") == "container"},
             {"owner", owner}, {"byFolder", byFolder}, {"sessionId", str(row, "session_id")},
             {"below", below == 0 ? QString() : below == 1 ? QStringLiteral("1 process below it will go on") : QStringLiteral("%1 processes below it will go on").arg(below)},
-            {"urls", urls},
+            {"urls", urls}, {"here", here}, {"hostName", host},
             {"address", !port ? QString() : (host.isEmpty() ? QStringLiteral("localhost") : host) + QLatin1Char(':') + QString::number(port)},
             {"canForce", row.value("can_force").toBool() && !m_ended.contains(id) && !gone.contains(id)}, {"stopping", m_stopping.contains(id)},
             {"ended", m_ended.contains(id) || gone.contains(id)},
@@ -453,7 +472,7 @@ void FilesController::rebuild()
         if (!workers.isEmpty()) detail << "by " + workers.join(", ");
         if (outside) detail << QStringLiteral("outside the folder");
         out << QVariantMap{{"id", QLatin1String(list) + QLatin1Char(':') + path}, {"kind", "file"}, {"path", path}, {"shown", shownText(path)},
-                           {"detail", detail.join(" \u00b7 ")}, {"outside", outside}, {"canOpen", local},
+                           {"detail", detail.join(" \u00b7 ")}, {"outside", outside}, {"canOpen", local}, {"read", s ? readablePath(s->path, path) : QString()},
                            {"canTell", never && shownText(path) == path}}; // a path with line breaks is not typed anywhere
     };
     auto section = [&](const char *key, const QString &title, const QJsonArray &list, int total, bool paths) {
@@ -995,8 +1014,18 @@ void BundlesController::tellAgent(const QString &agent, const QString &id)
 void BundlesController::rebuild()
 {
     QList<QVariantMap> out;
-    for (const QJsonObject &b : m_bundles.value(m_agent)) out << bundleRow(b);
     const auto s = m_session(m_agent);
+    for (const QJsonObject &b : m_bundles.value(m_agent)) {
+        QVariantMap row = bundleRow(b);
+        const QString folder = s && !s->path.isEmpty() ? readablePath(s->path, str(b, "path")) : QString();
+        for (const auto &[from, to] : {std::pair{"errors", "errorReads"}, std::pair{"largest", "largestReads"}}) {
+            QStringList reads;
+            for (const auto &v : b.value(QLatin1String(from)).toArray())
+                reads << (folder.isEmpty() ? QString() : readablePath(folder, str(v.toObject(), "path")));
+            row.insert(QLatin1String(to), reads);
+        }
+        out << row;
+    }
     m_view = {{"agent", m_agent}, {"empty", out.isEmpty()}, {"problem", m_problems.value(m_agent)},
               {"host", s && !s->host.isEmpty() && s->host != "local" ? shownText(s->host) : QString()}};
     show(out);

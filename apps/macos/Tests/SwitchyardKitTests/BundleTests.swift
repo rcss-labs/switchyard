@@ -5,6 +5,15 @@ import FakeCoreKit
 
 /// docs/api.md, "Log bundles".
 @MainActor @Suite(.serialized) struct BundleTests {
+    @Test func everyListedTextFileCanBeReadAndNoArchiveOrPicture() {
+        for text in ["var/log/api.log", "var/log/api.log.1", "etc/hosts", "logs/api.log.gz", "dump.json", "Messages"] {
+            #expect(LogBundle.offersRead(text), "\(text)")
+        }
+        for other in ["a.zip", "b.tar.gz", "c.TGZ", "shot.png", "heap.hprof", "net.pcap", "data.sqlite", "app.jar", "x.so", "core.7z"] {
+            #expect(!LogBundle.offersRead(other), "\(other)")
+        }
+    }
+
     private func ready(_ id: String = "b1", state: String = "ready") -> JSONValue {
         FakeInstruments.json(#"{"id":"\#(id)","name":"logs","path":".switchyard/bundles/logs","state":"\#(state)","files":3,"bytes":10}"#)
     }

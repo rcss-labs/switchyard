@@ -84,6 +84,9 @@ pub struct LogFile {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// 1 when the file is opened, one more each time it is read anew.
+    #[serde(default)]
+    pub generation: u64,
     pub bytes: u64,
     pub read_bytes: u64,
     pub state: LogState,
@@ -111,6 +114,9 @@ pub struct LogsLines {
     pub count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter_id: Option<String>,
+    /// The `generation` the line numbers belong to; with another one the call is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137,6 +143,9 @@ pub struct LogLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogLines {
     pub lines: Vec<LogLine>,
+    /// The generation of the file the lines were read from.
+    #[serde(default)]
+    pub generation: u64,
     /// The `from_line` that `lines[0]` answers.
     pub first: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +182,9 @@ pub enum LogFilterState {
 pub struct LogFilter {
     pub filter_id: String,
     pub state: LogFilterState,
+    /// The generation of the file whose lines are matched.
+    #[serde(default)]
+    pub generation: u64,
     pub matches: u64,
     /// The bytes of the matching lines: what "give everything" would write.
     #[serde(default)]
@@ -208,6 +220,9 @@ pub struct LogsGive {
     pub to_line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter_id: Option<String>,
+    /// The `generation` the line numbers belong to; with another one the call is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 /// Result of `logs.give`.

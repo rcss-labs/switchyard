@@ -515,7 +515,7 @@ private struct PlanWaitRow: View {
 }
 
 /// Tells whether the window that holds it is shown: a closed or hidden window keeps its views.
-private struct WindowShown: NSViewRepresentable {
+struct WindowShown: NSViewRepresentable {
     let changed: (Bool) -> Void
     func makeNSView(context: Context) -> Watcher { Watcher() }
     func updateNSView(_ view: Watcher, context: Context) { view.changed = changed }

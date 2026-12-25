@@ -715,6 +715,7 @@ Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, 
 - `name` has at most 100 characters (-32602).
 - `tunnels.open` to the host, target and port of a `lost` row replaces that row ("Open again"). Removing a host closes its tunnels.
 - A tunnel carries its one port only: nothing the owner's SSH configuration forwards for the host is opened by it, so their own `ssh` is not disturbed.
+- When a port Core chose moves after the tunnel was open, the `open` row says so in `reason` ("moved from 53493").
 - When the tunnel's own port cannot be bound, a port Core chose gives way to the next one; a named one is tried again. A port that does not answer within 20 seconds ends that try. Both count as tries.
 - Event `tunnels_changed {}`, at most once a second.
 - Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
@@ -726,15 +727,15 @@ Capability `logs`. A reader for big logs, on this computer or a host.
 ```
 logs.open {path, host?} -> LogFile                    (at once; then the event `log_changed {file: LogFile}`)
 logs.get {id, filter_id?} -> {file: LogFile, filter?: LogFilter}
-logs.lines {id, from_line, count, filter_id?} -> {lines: LogLine[], first, total?}
+logs.lines {id, from_line, count, filter_id?, generation?} -> {lines: LogLine[], first, total?, generation}
 logs.filter {id, words?, pattern?, levels?: string[], from?, to?} -> LogFilter      (then the event `log_filter_changed {id, filter: LogFilter}`)
 logs.at {id, time, filter_id?} -> {line}
-logs.give {id, session_id, from_line?, to_line?, filter_id?} -> {file: AttachedFile, cut?: bool, type: Step[]}
+logs.give {id, session_id, from_line?, to_line?, filter_id?, generation?} -> {file: AttachedFile, cut?: bool, type: Step[]}
 logs.close {id} -> {}
-LogFile   {id, path, host?, bytes, read_bytes, state, lines, from?, to?, format: {time?, level?, json?},
+LogFile   {id, path, host?, generation, bytes, read_bytes, state, lines, from?, to?, format: {time?, level?, json?},
            buckets?: {start, seconds, counts: [all, errors, warnings][]}, growing?, notes?: string[]}
 LogLine   {n, at?, level?, text, cut?, more?, fields?}
-LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
+LogFilter {filter_id, state, generation, matches, matched_bytes, searched_bytes, buckets?}
 ```
 
 - **Times** (`at`, `from`, `to`, `buckets.start`, `time`) are the clock as the log wrote it, encoded as if it were UTC: an offset written in the log is not applied and no zone is guessed. A client formats them in UTC, and so shows what the log says.
@@ -742,6 +743,7 @@ LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
 - The events `log_changed` and `log_filter_changed` carry the whole object, at most twice a second for each, and always once at the end of a reading or a search. `logs.get` answers the same, for a client that reconnected; `filter` is absent without `filter_id`, or when another filter has replaced it. -32001 for a log that is closed.
 - Every `logs.open` gives an id of its own, also for a path that is open already, and `logs.close` ends only that one. An open log belongs to no app: after a reconnect the app goes on with its id.
 - `level`: `error`, `warning`, `info`, `debug`, `other` (the line names none). `levels` empty or absent is every level. `format.time`: `iso`, `syslog`, `common_log`, `epoch`, `apache`, `redis`, `day_month`, `klog`; `format.level`: `word`, `field`.
+- `generation` is 1 when the file is opened and goes up each time it is read anew: replaced, shrunk, rewritten in place, or opened again by Core after a Runner was started again. Line and match numbers belong to one generation: when it changes, ask for the lines again. `logs.lines` and `logs.give` take the `generation` their numbers belong to; with another one than now they are refused with -32013 and nothing is given. Without it they answer from the file as it is now. It only ever goes up for one `id`, not necessarily by one.
 - Lines and matches are numbered from 1. `from_line` of `logs.lines` is a line number, or with `filter_id` the number of a match; `first` is the number `lines[0]` answers, `total` how many there are. `n` is always the line number in the file.
 - `logs.lines`: at most 500 lines and 512 KB an answer.
 - `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line belongs to the entry before it. That is a line with neither a time nor a level of its own, and any line that begins with a blank, `at ` or `Caused by:`.
@@ -756,7 +758,7 @@ LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
 - At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so: so is one that was emptied and filled again (logrotate's `copytruncate`), seen by its size, its first 4 KB and the last 4 KB that were read. One that is refilled between two looks with the very same bytes in both places cannot be told from a file that grew. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks. Of a file that was deleted what was read stays, and `notes` says it is no longer there.
 - A byte order mark is not part of the text. A UTF-16 file with one is turned into UTF-8 in the cache, and so shown and given as it was when it was opened; `bytes` counts the UTF-8.
 - A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start. Of a damaged or cut one what could be unpacked is shown, and `notes` says so.
-- Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32012 not connected, or the host did not answer within 12 seconds. `logs.close` answers at once.
+- Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32013 the file was read anew since the `generation` that was sent; -32012 not connected, or the host did not answer within 12 seconds. `logs.close` answers at once.
 
 ## Updates
 

@@ -151,6 +151,22 @@ public:
     QJsonObject limits;               // limits.get
     QList<QJsonObject> typedAnswers;  // terminals.typed
     bool limitsDeferred = false;
+    // 0.1.19 (fake019.cpp). `seedX` reads Core's fixtures and adds the capability.
+    void install019();
+    void seedTimeline();
+    void seedTunnels();
+    void seedLogs();
+    void tunnelsChanged();
+    void logChanged(const QJsonObject &file);
+    void logFilterChanged(const QString &id, const QJsonObject &filter);
+    QJsonObject logLine(qint64 n) const;
+    QJsonObject logLines(const QJsonObject &params) const;
+    QJsonObject timeline, tunnels, logFile, logMatches;
+    qint64 logTotal = 0;
+    int logsOpened = 0, filtersAsked = 0;
+    QMap<QString, QJsonObject> logsOpen; // id -> LogFile as opened
+    bool timelineDeferred = false, logLinesDeferred = false, logGone = false, logGiveCut = false;
+    std::optional<QPair<int, QString>> tunnelFailure;
     // 0.1.15 (fakeplan.cpp).
     void installPlan();
     void seedPlan(const QString &fixture); // a fixture of crates/core/tests/fixtures; adds the capability

@@ -59,13 +59,29 @@ ColumnLayout {
                 id: lines
                 property string title
                 property var texts: []
+                /// Beside a text file: its path, for "Read".
+                property var reads: []
+                property string readName
                 visible: texts.length > 0
                 Layout.fillWidth: true
                 spacing: 0
                 QQC2.Label { text: lines.title; font.bold: true }
                 Repeater {
                     model: lines.texts
-                    PlainLine { required property string modelData; Layout.fillWidth: true; text: modelData }
+                    RowLayout {
+                        id: one
+                        required property string modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        PlainLine { Layout.fillWidth: true; text: one.modelData }
+                        QQC2.ToolButton {
+                            objectName: lines.readName + (one.index ? "_" + one.index : "")
+                            visible: app.logReader.supported && !!lines.reads[one.index]
+                            text: "Read"
+                            Accessible.name: "Read " + one.modelData + " in the log reader"
+                            onClicked: app.readFile(tab.agent.id, lines.reads[one.index])
+                        }
+                    }
                 }
             }
             Panel {
@@ -83,11 +99,11 @@ ColumnLayout {
                 PlainLine { Layout.fillWidth: true; text: delegate.row.span || "" }
                 PlainLine { Layout.fillWidth: true; color: Kirigami.Theme.neutralTextColor; text: delegate.row.stopped || "" }
                 Lines { title: "Left out"; texts: delegate.row.leftOut || [] }
-                Lines { title: "Errors and warnings"; texts: delegate.row.errors || [] }
+                Lines { title: "Errors and warnings"; texts: delegate.row.errors || []; reads: delegate.row.errorReads || []; readName: "bundleRead_" + delegate.copyId }
                 PlainLine { Layout.fillWidth: true; text: delegate.row.noErrors || "" }
                 PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: delegate.row.counted || "" }
                 Lines { title: "Folders"; texts: delegate.row.folders || [] }
-                Lines { title: "Largest files"; texts: delegate.row.largest || [] }
+                Lines { title: "Largest files"; texts: delegate.row.largest || []; reads: delegate.row.largestReads || []; readName: "bundleReadLarge_" + delegate.copyId }
                 Repeater {
                     model: delegate.row.notes || []
                     PlainLine { required property string modelData; Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: modelData }

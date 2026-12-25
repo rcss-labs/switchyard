@@ -20,6 +20,8 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     public static let conflictCode = -32005
     /// `sessions.answer`: that question is not open any more.
     public static let questionGoneCode = -32009
+    /// `logs.lines`, `logs.give`: the file was read anew since the `generation` that was sent.
+    public static let logReplacedCode = -32013
     /// `sessions.answer`: no hook waits for an answer.
     public static let noHookCode = -32010
 

@@ -63,6 +63,17 @@ Panel {
                         onClicked: app.openLink(modelData.url)
                     }
                 }
+                Repeater {
+                    model: app.tunnels.supported ? delegate.row.here || [] : []
+                    QQC2.Button {
+                        required property var modelData
+                        required property int index
+                        objectName: "runningHere_" + delegate.copyId + (index ? "_" + modelData.port : "")
+                        text: (delegate.row.here || []).length > 1 ? "Open here :" + modelData.port : "Open here"
+                        icon.name: "internet-services"
+                        onClicked: app.tunnels.openHere(delegate.row.hostName, modelData.target, modelData.port)
+                    }
+                }
                 QQC2.Button { objectName: "runningCopy_" + delegate.copyId; visible: !!delegate.row.address; text: "Copy address"; icon.name: "edit-copy"; onClicked: app.running.copyAddress(delegate.copyId) }
                 QQC2.Button { objectName: "runningStop_" + delegate.copyId; text: delegate.row.stopping ? "Stopping\u2026" : "Stop"; icon.name: "process-stop"; onClicked: app.running.stop(delegate.copyId) }
                 QQC2.Button { objectName: "runningForce_" + delegate.copyId; visible: delegate.row.canForce === true; text: "Stop by force"; onClicked: app.running.stop(delegate.copyId, true) }
