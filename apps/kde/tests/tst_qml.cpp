@@ -1026,6 +1026,104 @@ private slots:
         QCOMPARE(bridge->property("error").toString(), QString("s3 cannot be attached"));
     }
 
+    // As on the Mac: a click below the dropdown closes it and is the terminal's; what was typed stays.
+    void aClickOnTheTerminalClosesTheQuestionDropdownAndKeepsTheDraft()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        TerminalHost *host = s.window->terminalHost();
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        for (const char c : QByteArray("not yet")) QTest::keyClick(QApplication::focusWidget(), c);
+        const QPoint below(40, host->height() - 30);
+        auto *target = host->childAt(below);
+        QVERIFY(target);
+        QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(host, below));
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QTRY_COMPARE(QApplication::focusWidget(), host->display("s3"));
+        click(s, "askBar");
+        QTRY_COMPARE(::textOf(s, "answerField"), QString("not yet"));
+    }
+
+    // From a notification or the Plan page no click gives the window's QML the keyboard.
+    void aDropdownOpenedWithoutAClickTakesTheKeyboardFromTheTerminal()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        clickTerminal(s);
+        s.controller.question()->toggle(); // what activating the notification does
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+        for (const char c : QByteArray("no")) QTest::keyClick(QApplication::focusWidget(), c);
+        s.settle(400);
+        QCOMPARE(fileContent(typed), QByteArray());
+        QCOMPARE(::textOf(s, "answerField"), QString("no"));
+    }
+
+    void anAgentOpenedOnAPanelDoesNotGiveItsTerminalTheKeyboard()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        TerminalHost *host = s.window->terminalHost();
+        s.controller.openAgent("s4", "terminal");
+        QTRY_COMPARE(host->currentAgent(), QString("s4"));
+        // Another agent than the one last shown, then the same one.
+        for (const char *id : {"s3", "s3"}) {
+            s.openInbox();
+            s.window->quickWidget()->setFocus(); // as the click there does
+            s.controller.openAgent(id, "info");
+            QTRY_VERIFY(host->isVisible());
+            s.settle(400);
+            QCOMPARE(s.controller.panel(), QString("info"));
+            QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+        }
+        // From one agent's panel to another's.
+        s.controller.openAgent("s4", "info");
+        s.settle(400);
+        QCOMPARE(host->currentAgent(), QString("s4"));
+        QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+    }
+
+    // Several lines are as wide as the longest, and Wayland places a tooltip only with the window it belongs to.
+    void aToolTipOfSeveralLinesEndsBesideItsPointAndBelongsToTheWindow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto *bridge = s.window->quickWidget()->rootContext()->contextProperty("terminals").value<QObject *>();
+        QVERIFY(bridge);
+        const QPoint at = s.window->screen()->availableGeometry().topLeft() + QPoint(600, 200); // well inside: Qt moves nothing
+        const QString line = "Claude Code: the weekly limit is used up";
+        auto tip = [](const QString &text) -> QWidget * {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (w->isVisible() && w->property("text").toString() == text) return w;
+            return nullptr;
+        };
+        const QString text = line + '\n' + line + '\n' + line;
+        QMetaObject::invokeMethod(bridge, "showToolTip", Q_ARG(QString, text), Q_ARG(qreal, at.x()), Q_ARG(qreal, at.y()));
+        QTRY_VERIFY(tip(text));
+        const QRect box = tip(text)->geometry();
+        QVERIFY2(box.right() < at.x() && box.right() > at.x() - 60, qPrintable(QString("tip ends at %1, point at %2").arg(box.right()).arg(at.x())));
+        QVERIFY(tip(text)->windowHandle()->transientParent() == s.window->windowHandle());
+        // Near the left edge of the screen it stays on it.
+        QMetaObject::invokeMethod(bridge, "hideToolTip");
+        const QPoint edge = s.window->screen()->availableGeometry().topLeft() + QPoint(5, 200);
+        QMetaObject::invokeMethod(bridge, "showToolTip", Q_ARG(QString, line), Q_ARG(qreal, edge.x()), Q_ARG(qreal, edge.y()));
+        QTRY_VERIFY(tip(line));
+        QVERIFY(tip(line)->geometry().left() >= s.window->screen()->availableGeometry().left());
+    }
+
     // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
     // the agents correctly, for as long as the short time there is allows.
     void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()

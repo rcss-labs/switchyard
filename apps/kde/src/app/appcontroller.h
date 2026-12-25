@@ -435,6 +435,8 @@ Q_SIGNALS:
     void errorMessage(const QString &text);
 
 private:
+    /// selectAgent with the panel the agent is opened on.
+    void select(const QString &id, const QString &panel);
     void setPanel(const QString &name);
     void onReady();
     void restoreView();

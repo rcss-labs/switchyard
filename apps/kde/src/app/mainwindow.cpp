@@ -50,6 +50,7 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_host = new TerminalHost(m_central);
     m_host->hide();
     m_bridge = new TerminalBridge(controller, m_host, this);
+    m_bridge->setToolTipParent(m_quick);
     TerminalSlot::setBridge(m_bridge);
 
     // A question asked in a window hidden in the tray is never seen. Connected before the screens are loaded,
@@ -93,6 +94,10 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(&m_restoreJump, &QTimer::timeout, this, [this] {
         const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
         if (before && before->isVisible()) before->setFocus();
+    });
+    // The dropdown takes the keyboard in QML; opened without a click (a notification, the Plan page), Konsole still has it.
+    connect(controller->question(), &sy::QuestionsController::openChanged, this, [this] {
+        if (m_controller->question()->open()) m_quick->setFocus();
     });
     connect(controller, &AppController::jumpRequested, this, [this] {
         m_restoreJump.stop(); // the keyboard stays with the field; where it was before is still to be given back
@@ -212,11 +217,13 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
                     for (auto *item : popupItems())
                         if (auto *popup = item->parent()) QMetaObject::invokeMethod(popup, "close");
                 // Not while a dialog is open: the terminal is hidden then, and the click is the dialog's.
-                m_pressedOnTerminal = m_slotVisible && !m_controller->panel().isEmpty() && m_slotRect.adjusted(0, 0, -m_slotCovered, 0).contains(at);
+                m_pressedOnTerminal = m_slotVisible && (!m_controller->panel().isEmpty() || m_controller->question()->open())
+                                      && m_slotRect.adjusted(0, m_slotCoveredTop, -m_slotCovered, 0).contains(at);
             } else if (m_pressedOnTerminal) {
                 m_pressedOnTerminal = false;
                 // The click goes on to what is there first: a card moves back when the panel goes.
                 QMetaObject::invokeMethod(m_controller, &AppController::closePanel, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(m_controller->question(), &sy::QuestionsController::close, Qt::QueuedConnection);
             }
         }
     }

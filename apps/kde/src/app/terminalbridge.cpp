@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QFontMetrics>
+#include <QScreen>
 #include <QToolTip>
 
 TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QObject *parent)
@@ -10,7 +11,8 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     connect(controller, &AppController::selectedAgentChanged, this, &TerminalBridge::sync);
     // However a panel is closed, typing goes to the agent again.
     connect(controller, &AppController::panelChanged, this, [this] {
-        if (m_controller->panel().isEmpty() && !m_controller->question()->open()) focusTerminal();
+        // Not when it closes for another agent: sync decides about that one's terminal.
+        if (m_controller->panel().isEmpty() && !m_controller->question()->open() && m_host->currentAgent() == m_controller->selectedAgentId()) focusTerminal();
     });
     // The dropdown of the orange bar, too.
     sy::QuestionsController *question = controller->question();
@@ -102,9 +104,13 @@ void TerminalBridge::focusTerminal()
 
 void TerminalBridge::showToolTip(const QString &text, qreal x, qreal y)
 {
-    const int width = QFontMetrics(QToolTip::font()).horizontalAdvance(text);
+    const QFontMetrics metrics(QToolTip::font());
+    int width = 0;
+    for (const QString &line : text.split(QLatin1Char('\n'))) width = qMax(width, metrics.horizontalAdvance(line));
     // Qt puts a tooltip right of and below the point it is given.
-    QToolTip::showText(QPoint(qRound(x) - width - 24, qRound(y) - 16), text);
+    QPoint at(qRound(x) - width - 24, qRound(y) - 16);
+    if (const QScreen *screen = QGuiApplication::screenAt(QPoint(qRound(x), qRound(y)))) at.setX(qMax(at.x(), screen->availableGeometry().left()));
+    QToolTip::showText(at, text, m_toolTipParent);
 }
 
 void TerminalBridge::hideToolTip() { QToolTip::hideText(); }
@@ -124,7 +130,8 @@ void TerminalBridge::sync()
     const bool appears = visible && m_host->isHidden() && m_controller->panel().isEmpty() && !m_controller->question()->open() && !m_holding;
     const bool another = has && m_host->currentAgent() != id;
     m_host->setVisible(visible);
-    if (another || appears) m_host->showTerminal(id);
+    // Under a panel or the dropdown the keys are theirs, also when the terminal is another agent's by now.
+    if (another || appears) m_host->showTerminal(id, m_controller->panel().isEmpty() && !m_controller->question()->open());
     // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.
     const QString status = id + QLatin1Char('|') + mode() + QLatin1Char(ready() ? '1' : '0') + QLatin1Char(exited() ? '1' : '0') + QLatin1Char(starting() ? '1' : '0') + error();
     if (status != m_lastStatus) {

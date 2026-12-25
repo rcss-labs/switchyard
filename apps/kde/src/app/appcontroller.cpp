@@ -947,7 +947,9 @@ void AppController::registerTerminalHost()
     m_client.call(QLatin1String(method::TerminalsRegister), params, this, [](const RpcResult &) {});
 }
 
-void AppController::selectAgent(const QString &id)
+void AppController::selectAgent(const QString &id) { select(id, {}); }
+
+void AppController::select(const QString &id, const QString &panel)
 {
     if (m_selected == id) return;
     m_selected = id;
@@ -960,13 +962,17 @@ void AppController::selectAgent(const QString &id)
         if (m_view) m_view->setRecentAgents(m_recent);
     }
     closePanel(); // before the new agent is told, so it is never drawn with the last one's panel
+    // Known to whoever is told of the agent: its terminal does not take the keyboard under a panel.
+    m_panel = panel;
     Q_EMIT selectedAgentChanged();
+    if (!panel.isEmpty()) Q_EMIT panelChanged();
 }
 
 void AppController::openAgent(const QString &id, const QString &panel)
 {
-    selectAgent(id);
-    setPanel(panel == QLatin1String("terminal") ? QString() : panel);
+    const QString name = panel == QLatin1String("terminal") ? QString() : panel;
+    if (id != m_selected) select(id, name);
+    else setPanel(name);
 }
 
 void AppController::togglePanel(const QString &name)
