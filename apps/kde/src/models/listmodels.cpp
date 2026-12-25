@@ -42,7 +42,7 @@ int groupOrder(const QString &group)
 namespace AgentRole {
 enum { Id = Qt::UserRole + 1, Name, Agent, Host, WorkspaceKind, Branch, State, StateLabel, Group, WaitingReason,
        SourceItemId, PrUrl, IsScratch, Path, WaitingWords, FinishedTurn, Pinned, RepoPath, ProjectColor, Account, Running, FilesSeen,
-       ProgressLine, ProgressDone, ProgressTotal, WorkingSince, Circling };
+       ProgressLine, ProgressDone, ProgressTotal, WorkingSince, Circling, FailureReason, SinceAt };
 }
 
 bool AgentTraits::before(const Session &a, const Session &b)
@@ -62,7 +62,8 @@ QHash<int, QByteArray> AgentTraits::roles()
             {AgentRole::SourceItemId, "sourceItemId"}, {AgentRole::PrUrl, "prUrl"},
             {AgentRole::IsScratch, "isScratch"}, {AgentRole::Path, "path"},
             {AgentRole::ProgressLine, "progressLine"}, {AgentRole::ProgressDone, "progressDone"}, {AgentRole::ProgressTotal, "progressTotal"},
-            {AgentRole::WorkingSince, "workingSince"}, {AgentRole::Circling, "circling"}};
+            {AgentRole::WorkingSince, "workingSince"}, {AgentRole::Circling, "circling"},
+            {AgentRole::FailureReason, "failureReason"}, {AgentRole::SinceAt, "sinceAt"}};
 }
 QVariant AgentTraits::data(const Session &s, int role)
 {
@@ -93,6 +94,11 @@ QVariant AgentTraits::data(const Session &s, int role)
         return s.circles && !s.circlesQuiet && s.state != SessionState::Done && s.state != SessionState::Failed;
     case AgentRole::WorkingSince:
         return s.progress && s.progress->workingSince.isValid() ? double(s.progress->workingSince.toMSecsSinceEpoch()) : 0.0;
+    case AgentRole::FailureReason: return s.failureReason;
+    case AgentRole::SinceAt: { // since when it has waited, for its question or else for the owner
+        const QDateTime at = s.question && s.question->askedAt.isValid() ? s.question->askedAt : s.lastEventAt;
+        return at.isValid() ? double(at.toMSecsSinceEpoch()) : 0.0;
+    }
     case Qt::DisplayRole: return s.name;
     }
     return {};

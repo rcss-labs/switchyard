@@ -7,6 +7,8 @@ T.ItemDelegate {
     id: n
     property string count: ""
     property bool loud: false
+    /// The objectName of the number, for one that is looked for by name.
+    property string countName: ""
     property bool on: false
     implicitHeight: Look.control; hoverEnabled: true
     Layout.fillWidth: true
@@ -21,7 +23,7 @@ T.ItemDelegate {
             visible: n.count !== ""; Layout.rightMargin: 8
             implicitWidth: Math.max(22, ct.implicitWidth + 12); implicitHeight: Look.size(20); radius: height / 2
             color: n.loud ? Brand.signalOrange : Look.pick
-            Words { id: ct; anchors.centerIn: parent; small: true; text: n.count; font.weight: Font.DemiBold; color: n.loud ? Brand.carbon : Look.ink }
+            Words { id: ct; objectName: n.countName; anchors.centerIn: parent; small: true; text: n.count; font.weight: Font.DemiBold; color: n.loud ? Brand.carbon : Look.ink }
         }
     }
     background: Rectangle { radius: Look.radius; color: n.on ? Look.pick : n.hovered ? Look.hover : "transparent"; border.width: n.visualFocus ? 2 : 0; border.color: Look.focus }

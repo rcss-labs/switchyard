@@ -1133,6 +1133,7 @@ void AppController::setViewState(ViewState *state)
     m_section = m_view->section();
     m_settingsSection = m_view->settingsSection();
     m_sidebarWidth = m_view->sidebarWidth();
+    m_toolsOpen = m_view->toolsOpen();
     setTheme(m_view->theme());
     m_skillFilters = m_view->skillFilters();
     const auto f = m_view->inboxFilter();
@@ -1196,6 +1197,13 @@ void AppController::setSidebarWidth(int width)
     if (m_sidebarWidth == width) return;
     m_sidebarWidth = width;
     if (m_view) m_view->setSidebarWidth(width);
+    Q_EMIT viewChanged();
+}
+void AppController::setToolsOpen(bool open)
+{
+    if (m_toolsOpen == open) return;
+    m_toolsOpen = open;
+    if (m_view) m_view->setToolsOpen(open);
     Q_EMIT viewChanged();
 }
 void AppController::setSkillFilters(const QVariantMap &filters)

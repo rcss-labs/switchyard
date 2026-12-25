@@ -174,7 +174,7 @@ qt_add_qml_module(switchyard_ui
         qml/RulesTab.qml
         qml/SettingsPage.qml
         qml/SettingsPane.qml
-        qml/Sidebar.qml
+        qml/Sidebar.qml qml/SidebarNav.qml qml/SidebarTools.qml qml/AgentList.qml qml/AgentRow.qml
         qml/SourcesPane.qml
         qml/StateChip.qml
         qml/Swatch.qml

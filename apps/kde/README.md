@@ -36,8 +36,9 @@ Tests that prove it: `tst_terminal` (programs run inside the part, switching kee
 
 ## Layout
 
-Sidebar (New agent, search, Inbox, agents grouped Waiting on me / Running / Review / Done, Hosts, Settings, Core
-status) and a focus pane. The agent page is: one header row, at most one banner row (interrupted, terminal,
+Sidebar (New agent, search, Inbox, Questions, Plan, agents grouped Waiting on me / Running / Review / Done, "Tools",
+Settings, Core status) and a focus pane. "Tools" holds the pages opened now and then; it is closed at first, remembered,
+and opens for its own page. Hosts is in Settings. The agent page is: one header row, at most one banner row (interrupted, terminal,
 credentials, question, waiting, failed, preparing, review), then the terminal with a thin strip of icons on its right.
 Brief, Diff, Rules and Info open in a panel over the terminal (`AgentPanel.qml`, listed in `AgentPage.qml`); the branch
 or folder and the source are at the top of Info.

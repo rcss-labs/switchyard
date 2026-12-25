@@ -1,6 +1,4 @@
 import QtQuick
-import QtQuick.Controls as QQC2
-import org.kde.kirigami as Kirigami
 
 /// Small state label. `state` is the wire value (waiting_on_me, running, ...).
 Rectangle {
@@ -10,23 +8,22 @@ Rectangle {
     /// The turn ended and nothing is asked: teal.
     property bool finishedTurn: false
     readonly property bool waiting: state === "waiting_on_me"
-    implicitHeight: text.implicitHeight + Kirigami.Units.smallSpacing
-    implicitWidth: text.implicitWidth + Kirigami.Units.largeSpacing * 1.6
+    implicitHeight: Look.size(24)
+    implicitWidth: text.implicitWidth + Look.xl
     radius: height / 2
     color: waiting ? Brand.askMark(finishedTurn)
-         : state === "failed" ? Kirigami.Theme.negativeBackgroundColor
-         : state === "review" ? Qt.rgba(Brand.infoBlue.r, Brand.infoBlue.g, Brand.infoBlue.b, 0.22)
-         : state === "done" ? Kirigami.Theme.alternateBackgroundColor
-         : Kirigami.Theme.positiveBackgroundColor
-    QQC2.Label {
-        textFormat: Text.PlainText
+         : state === "failed" ? Look.toneWash("bad")
+         : state === "review" ? Look.toneWash("info")
+         : state === "done" ? Look.hover
+         : Look.toneWash("good")
+    Words {
         id: text
         anchors.centerIn: parent
-        width: Math.min(implicitWidth, chip.width - Kirigami.Units.largeSpacing)
+        width: Math.min(implicitWidth, chip.width - Look.l)
         horizontalAlignment: Text.AlignHCenter
-        elide: Text.ElideRight
+        small: true
         text: chip.label
-        font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
-        color: chip.waiting ? Brand.carbon : Kirigami.Theme.textColor
+        font.weight: Font.DemiBold
+        color: chip.waiting ? Brand.carbon : Look.ink
     }
 }
