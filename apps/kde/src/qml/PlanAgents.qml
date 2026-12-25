@@ -26,6 +26,8 @@ Rectangle {
         Accessible.name: "Agents on the plan"
         Keys.onUpPressed: app.plan.chooseNext(-1)
         Keys.onDownPressed: app.plan.chooseNext(1)
+        property int picked: -1
+        function reveal() { positionViewAtIndex(picked, ListView.Contain) }
         delegate: T.ItemDelegate {
             id: item
             required property var row
@@ -38,7 +40,8 @@ Rectangle {
             hoverEnabled: true
             focusPolicy: Qt.NoFocus
             onClicked: { list.forceActiveFocus(); app.plan.choose(row.id) }
-            onPickedChanged: if (picked) list.positionViewAtIndex(index, ListView.Contain)
+            // Later: a delegate is made while the list lays out, and moving the list then frees rows it still holds (a crash).
+            onPickedChanged: if (picked) { list.picked = index; Qt.callLater(list.reveal) }
             required property int index
             Accessible.role: head ? Accessible.StaticText : Accessible.Button
             Accessible.name: head ? row.name : row.name + (row.count ? ", " + row.count + " done" : "") + (row.badge ? ", " + row.badge + " waiting for you" : "")
