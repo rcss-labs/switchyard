@@ -75,6 +75,8 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_tray->setTitle(QStringLiteral("Switchyard"));
     m_trayMenu = new QMenu(this);
     m_tray->setContextMenu(m_trayMenu);
+    // Without this the item adds its own Quit when the menu opens, which skips asking and stopping the agents.
+    m_tray->setStandardActionsEnabled(false);
     // What a click does is decided here. Left to itself the item would also act, on a window it may have taken over.
     m_tray->setAssociatedWindow(nullptr);
     connect(m_tray, &KStatusNotifierItem::activateRequested, this, &MainWindow::toggleFromTray);

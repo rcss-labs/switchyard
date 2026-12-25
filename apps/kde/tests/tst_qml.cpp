@@ -5159,6 +5159,24 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // KStatusNotifierItem adds a Quit of its own when the menu opens, and that one stops no agent.
+    void theTrayMenuHasOneQuitAndItIsOurs()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMenu *menu = s.window->tray()->contextMenu();
+        QMetaObject::invokeMethod(menu, "aboutToShow"); // what the desktop does before it draws the menu
+        QStringList entries;
+        for (auto *action : menu->actions())
+            if (!action->isSeparator()) entries << action->text();
+        QCOMPARE(entries.filter("Quit").size(), 1);
+        QCOMPARE(entries.last(), QString("Quit"));
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        menu->actions().last()->trigger();
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+    }
+
     void quittingTakesTheQuestionNotificationsAway_data()
     {
         QTest::addColumn<bool>("sessionEnds");
