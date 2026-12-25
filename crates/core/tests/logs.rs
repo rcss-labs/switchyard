@@ -338,18 +338,15 @@ async fn an_old_generation_is_refused_and_nothing_is_given() {
     let there = write(&host.home, "b.log", "one\n");
     let id = open(&mut rig, &there, Some("box")).await;
     host.stop_runner().await;
+    // The link to the stopped Runner lives on for a while, and would still answer.
+    rig.wait_host_down("box").await;
     host.start_runner();
     rig.wait_host("box", "connected").await;
     let ask = json!({"id": id, "from_line": 1, "count": 1});
-    let mut lines = Value::Null;
-    for _ in 0..200 {
-        lines = rig.client.call(1, "logs.lines", ask.clone()).await["result"].clone();
-        if lines["generation"] == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let lines = rig.ok("logs.lines", ask).await;
     assert_eq!(lines["generation"], 2, "{lines}");
+    // A small file is read before the first call is answered.
+    assert_eq!(lines["lines"][0]["text"], "one", "{lines}");
 }
 
 #[tokio::test]
