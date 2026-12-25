@@ -9,7 +9,7 @@ use crate::engine::connectors::cancelled;
 use crate::engine::*;
 use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use switchyard_proto::{
     AwsProfile, AwsProfiles, AwsSettings, ConnectorState, ConnectorStatus, NoticeKind, SourceKind,
@@ -24,6 +24,8 @@ const NONE_ON: &str = "No SSO profile is on.";
 const NEEDS_CLI: &str = "Switchyard needs the AWS CLI, version 2.";
 const SILENT: &str = "AWS cannot be reached: it did not answer.";
 const AT_ONCE: usize = 4;
+/// Rounds in a row without an answer before the entry says so, as for the other sources.
+const SILENT_ROUNDS: u32 = 3;
 /// $0.01 for one question a day, in cents a month.
 const CENTS_A_MONTH: usize = 30;
 
@@ -34,20 +36,44 @@ struct Kept {
     connected: bool,
     /// The expired logins, each with the profile that found it out, for the command.
     expired: BTreeMap<String, String>,
-    /// What is wrong with a profile.
+    /// Why a profile could not say who it is: it does not work.
+    identity: BTreeMap<String, String>,
+    /// What the rounds found wrong with a profile, such as a permission it lacks.
     problems: BTreeMap<String, String>,
-    /// The profiles that SSO itself refused: nothing can be asked with them.
-    barred: BTreeSet<String>,
     unreachable: Option<String>,
     checked_at: Option<DateTime<Utc>>,
     worked_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Inner {
     kept: Kept,
     /// Counts the disconnects, so that an answer asked before one is dropped.
     generation: u64,
+    /// Numbers the questions, so that a late answer does not overwrite a newer one.
+    questions: u64,
+    /// The number of the newest answer taken of each login.
+    heard: HashMap<String, u64>,
+    /// Rounds in a row in which nobody answered.
+    silent: u32,
+}
+
+impl Inner {
+    fn question(&mut self) -> u64 {
+        self.questions += 1;
+        self.questions
+    }
+
+    /// AWS answered now: what was asked before says nothing new of this login.
+    fn answered(&mut self, login: Option<String>, now: DateTime<Utc>) {
+        let number = self.question();
+        if let Some(login) = login {
+            self.heard.insert(login, number);
+        }
+        self.silent = 0;
+        self.kept.unreachable = None;
+        self.kept.checked_at = Some(now);
+    }
 }
 
 pub(in crate::engine) struct AwsState {
@@ -69,21 +95,39 @@ impl AwsState {
             file,
             inner: Mutex::new(Inner {
                 kept,
-                generation: 0,
+                ..Inner::default()
             }),
             told: Mutex::new(None),
         }
     }
 
-    fn save(&self, kept: &Kept) {
+    fn write(&self, kept: &Kept) -> std::io::Result<()> {
         let new = self.file.with_extension("json.new");
-        let written = serde_json::to_vec(kept)
-            .map_err(std::io::Error::other)
-            .and_then(|text| std::fs::write(&new, text))
-            .and_then(|()| std::fs::rename(&new, &self.file));
-        if let Err(e) = written {
-            tracing::warn!("cannot remember what is known of AWS: {e}");
+        let text = serde_json::to_vec(kept).map_err(std::io::Error::other)?;
+        std::fs::write(&new, text)?;
+        std::fs::rename(&new, &self.file)
+    }
+
+    /// Puts the file back to what was read of it before; `None` when there was none.
+    fn restore(&self, was: Option<Vec<u8>>) {
+        let restored = match was {
+            Some(text) => std::fs::write(&self.file, text),
+            None => std::fs::remove_file(&self.file),
+        };
+        if let Err(e) = restored {
+            tracing::warn!("cannot put back what was known of AWS: {e}");
         }
+    }
+}
+
+/// `aws` is in `enabled_sources` exactly when it is connected and alarms or costs are on.
+fn keep_source(settings: &mut Settings, connected: bool) {
+    let on = connected && (settings.aws.alarms || settings.aws.costs);
+    let sources = &mut settings.enabled_sources;
+    if !on {
+        sources.retain(|k| *k != SourceKind::Aws);
+    } else if !sources.contains(&SourceKind::Aws) {
+        sources.push(SourceKind::Aws);
     }
 }
 
@@ -195,21 +239,23 @@ fn entry_of(kept: &Kept, profiles: &[SsoProfile], settings: &AwsSettings) -> Con
     }
     entry.checked_at = kept.checked_at;
     entry.worked_at = kept.worked_at;
-    if let Some(why) = &kept.unreachable {
-        entry.state = ConnectorState::Unreachable;
-        entry.problem = Some(why.clone());
-        return entry;
-    }
     let asked = only_on(profiles, settings);
     let expired = |p: &SsoProfile| kept.expired.contains_key(&login_key(&p.login));
-    if !asked
-        .iter()
-        .all(|p| expired(p) || kept.barred.contains(&p.name))
-    {
-        entry.state = match kept.worked_at {
-            Some(_) => ConnectorState::Connected,
-            None => ConnectorState::Unchecked,
-        };
+    let works = |p: &SsoProfile| !expired(p) && !kept.identity.contains_key(&p.name);
+    // Silence does not hide that no login works.
+    if asked.iter().any(works) {
+        match &kept.unreachable {
+            Some(why) => {
+                entry.state = ConnectorState::Unreachable;
+                entry.problem = Some(why.clone());
+            }
+            None => {
+                entry.state = match kept.worked_at {
+                    Some(_) => ConnectorState::Connected,
+                    None => ConnectorState::Unchecked,
+                }
+            }
+        }
         return entry;
     }
     entry.state = ConnectorState::Refused;
@@ -219,7 +265,7 @@ fn entry_of(kept: &Kept, profiles: &[SsoProfile], settings: &AwsSettings) -> Con
         entry.command = Some(command_for(&key, &kept.expired[&key], profiles));
     } else {
         entry.problem = match asked.first() {
-            Some(p) => kept.problems.get(&p.name).cloned(),
+            Some(p) => kept.identity.get(&p.name).cloned(),
             None if profiles.is_empty() => Some(NO_PROFILE.into()),
             None => Some(NONE_ON.into()),
         };
@@ -232,34 +278,8 @@ fn denied(action: &str) -> String {
     format!("The permission {action} is missing.")
 }
 
-type Answers = Vec<(SsoProfile, Result<String, AwsError>)>;
-
-/// Asks who each profile is, at most four at once and in the file's order. Dropping it starts no
-/// further question.
-async fn identities(cli: AwsCli, profiles: Vec<SsoProfile>) -> Answers {
-    let mut waiting = profiles.into_iter().enumerate();
-    let mut running = tokio::task::JoinSet::new();
-    let mut answers = Vec::new();
-    loop {
-        while running.len() < AT_ONCE {
-            let Some((at, profile)) = waiting.next() else {
-                break;
-            };
-            let cli = cli.clone();
-            running.spawn_blocking(move || {
-                let answer = cli.identity(&profile.name);
-                (at, profile, answer)
-            });
-        }
-        match running.join_next().await {
-            Some(Ok(done)) => answers.push(done),
-            Some(Err(e)) => tracing::warn!("a question to AWS was lost: {e}"),
-            None => break,
-        }
-    }
-    answers.sort_by_key(|(at, ..)| *at);
-    answers.into_iter().map(|(_, p, a)| (p, a)).collect()
-}
+/// The profile asked, the number of the question and its answer.
+type Answers = Vec<(SsoProfile, u64, Result<String, AwsError>)>;
 
 /// Why none of the profiles that were asked connects.
 fn refusal(answers: &Answers) -> RpcError {
@@ -278,7 +298,7 @@ fn refusal(answers: &Answers) -> RpcError {
     let found = |wanted: fn(&AwsError) -> bool| {
         let failed = answers
             .iter()
-            .filter_map(|(p, a)| Some((p, a.as_ref().err()?)));
+            .filter_map(|(p, _, a)| Some((p, a.as_ref().err()?)));
         failed.into_iter().find(|(_, e)| wanted(e))
     };
     if found(|e| matches!(e, AwsError::Missing | AwsError::OldCli)).is_some() {
@@ -303,13 +323,14 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// When the next cost question is due, from the times of the last ones. A profile that was
-    /// never asked has none, and one whose login is expired is not asked.
+    /// When the next cost question is due, from the times of the last ones: a profile that was
+    /// never asked is due at `now`. One whose login is expired is not asked.
     fn aws_next_cost_check(
         &self,
         kept: &Kept,
         settings: &AwsSettings,
         asked: &[SsoProfile],
+        now: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
         if !kept.connected || !settings.costs {
             return None;
@@ -317,12 +338,15 @@ impl Engine {
         asked
             .iter()
             .filter(|p| !kept.expired.contains_key(&login_key(&p.login)))
-            .filter_map(|p| self.store.cost_asked_at(&p.name).ok().flatten())
-            .map(|at| at + TimeDelta::hours(24))
+            .filter_map(|p| match self.store.cost_asked_at(&p.name) {
+                Ok(Some(at)) => Some(at + TimeDelta::hours(24)),
+                Ok(None) => Some(now),
+                Err(_) => None,
+            })
             .min()
     }
 
-    fn aws_answer(&self, kept: &Kept, settings: &AwsSettings) -> AwsProfiles {
+    fn aws_answer(&self, kept: &Kept, settings: &AwsSettings, now: DateTime<Utc>) -> AwsProfiles {
         let profiles = self.aws_file();
         let on = switched_on(&profiles, settings);
         let costs = cost_profiles(&profiles, settings);
@@ -341,7 +365,12 @@ impl Engine {
                 .map(|found_by| command_for(&key, found_by, &profiles));
             let problem = match command {
                 Some(_) => Some(EXPIRED.to_string()),
-                None => kept.problems.get(&p.name).filter(|_| *is_on).cloned(),
+                None => kept
+                    .identity
+                    .get(&p.name)
+                    .or_else(|| kept.problems.get(&p.name))
+                    .filter(|_| *is_on)
+                    .cloned(),
             };
             let same_as = profiles
                 .iter()
@@ -363,7 +392,7 @@ impl Engine {
             profiles: listed.collect(),
             round_seconds: (12 * asked_on as u64 * regions.len() as u64).max(120),
             regions,
-            next_cost_check: self.aws_next_cost_check(kept, settings, &costs),
+            next_cost_check: self.aws_next_cost_check(kept, settings, &costs, now),
             cost_per_month_usd: (CENTS_A_MONTH * costs.len()) as f64 / 100.0,
         }
     }
@@ -374,7 +403,9 @@ impl Engine {
         let mut entry = entry_of(&kept, &self.aws_file(), &settings.aws);
         entry.checked_at = None;
         entry.worked_at = None;
-        (entry, self.aws_answer(&kept, &settings.aws))
+        // "Due now" stays the same answer however late it is read.
+        let due = DateTime::UNIX_EPOCH;
+        (entry, self.aws_answer(&kept, &settings.aws, due))
     }
 
     /// Changes what is known of AWS, when `of` is still the generation, and tells the apps when
@@ -383,7 +414,7 @@ impl Engine {
         &self,
         before: &Settings,
         of: Option<u64>,
-        change: impl FnOnce(&mut Kept) -> T,
+        change: impl FnOnce(&mut Inner) -> T,
     ) -> Option<T> {
         let state = &self.connectors.aws;
         let mut told = state.told.lock().unwrap();
@@ -396,9 +427,11 @@ impl Engine {
                 return None;
             }
             let was = inner.kept.clone();
-            let done = change(&mut inner.kept);
+            let done = change(&mut inner);
             if inner.kept != was {
-                state.save(&inner.kept);
+                if let Err(e) = state.write(&inner.kept) {
+                    tracing::warn!("cannot remember what is known of AWS: {e}");
+                }
             }
             done
         };
@@ -410,9 +443,31 @@ impl Engine {
         Some(done)
     }
 
-    fn aws_change<T>(&self, change: impl FnOnce(&mut Kept) -> T) -> T {
+    fn aws_change<T>(&self, change: impl FnOnce(&mut Inner) -> T) -> T {
         self.aws_change_from(&self.settings(), None, change)
             .expect("no generation to miss")
+    }
+
+    /// Connects or disconnects: what is kept of AWS and the settings are saved together, or
+    /// neither is.
+    fn aws_switch<T>(&self, change: impl FnOnce(&mut Inner) -> T) -> Result<T, RpcError> {
+        let state = &self.connectors.aws;
+        let _settings = self.settings_lock.lock().unwrap();
+        let mut inner = state.inner.lock().unwrap();
+        let mut next = inner.clone();
+        let done = change(&mut next);
+        let was = std::fs::read(&state.file).ok();
+        state
+            .write(&next.kept)
+            .map_err(|e| internal(format!("Switchyard cannot save the AWS connection: {e}")))?;
+        let mut settings = self.settings();
+        keep_source(&mut settings, next.kept.connected);
+        if let Err(e) = self.store.put_settings(&settings) {
+            state.restore(was);
+            return Err(store_err(e));
+        }
+        *inner = next;
+        Ok(done)
     }
 
     fn aws_notice(&self) {
@@ -430,15 +485,24 @@ impl Engine {
         self.connectors.aws.inner.lock().unwrap().kept.connected
     }
 
-    /// `aws` is in `enabled_sources` exactly when it is connected and alarms or costs are on.
+    /// Keeps `aws` in the settings that are about to be saved as it is connected.
     pub(in crate::engine) fn aws_keep_source(&self, settings: &mut Settings) {
-        let on = self.aws_connected() && (settings.aws.alarms || settings.aws.costs);
-        let sources = &mut settings.enabled_sources;
-        if !on {
-            sources.retain(|k| *k != SourceKind::Aws);
-        } else if !sources.contains(&SourceKind::Aws) {
-            sources.push(SourceKind::Aws);
+        keep_source(settings, self.aws_connected());
+    }
+
+    /// At a start the two files can disagree: what is kept of AWS decides.
+    pub(in crate::engine) fn aws_keep_source_at_start(&self) -> Result<(), StoreError> {
+        let _guard = self.settings_lock.lock().unwrap();
+        // Settings that cannot be read are not replaced.
+        let Ok(Some(mut settings)) = self.store.get_settings() else {
+            return Ok(());
+        };
+        let was = settings.enabled_sources.clone();
+        keep_source(&mut settings, self.aws_connected());
+        if settings.enabled_sources != was {
+            self.store.put_settings(&settings)?;
         }
+        Ok(())
     }
 
     /// Settings were saved: the profiles may be others now, and so may what is listed.
@@ -459,46 +523,93 @@ impl Engine {
         // Also what the apps are compared with from now on.
         self.aws_change(|_| ());
         let kept = self.connectors.aws.inner.lock().unwrap().kept.clone();
-        self.aws_answer(&kept, &self.settings().aws)
+        self.aws_answer(&kept, &self.settings().aws, self.now())
     }
 
-    /// Takes over what the profiles answered. Gives how many logins expired just now.
-    fn aws_answered(kept: &mut Kept, answers: &Answers, now: DateTime<Utc>) -> usize {
+    fn aws_is_on(&self, name: &str) -> bool {
+        let on = only_on(&self.aws_file(), &self.settings().aws);
+        on.iter().any(|p| p.name == name)
+    }
+
+    /// Asks who each profile is, at most four at once and in the file's order, leaving out one
+    /// that was switched off meanwhile. Dropping it starts no further question.
+    async fn aws_identities(&self, profiles: Vec<SsoProfile>) -> Answers {
+        let cli = self.aws_cli();
+        let mut waiting = profiles.into_iter().enumerate();
+        let mut running = tokio::task::JoinSet::new();
+        let mut answers = Vec::new();
+        loop {
+            while running.len() < AT_ONCE {
+                let Some((at, profile)) = waiting.next() else {
+                    break;
+                };
+                if !self.aws_is_on(&profile.name) {
+                    continue;
+                }
+                let number = self.connectors.aws.inner.lock().unwrap().question();
+                let cli = cli.clone();
+                running.spawn_blocking(move || {
+                    let answer = cli.identity(&profile.name);
+                    (at, (profile, number, answer))
+                });
+            }
+            match running.join_next().await {
+                Some(Ok(done)) => answers.push(done),
+                Some(Err(e)) => tracing::warn!("a question to AWS was lost: {e}"),
+                None => break,
+            }
+        }
+        answers.sort_by_key(|(at, _)| *at);
+        answers.into_iter().map(|(_, answer)| answer).collect()
+    }
+
+    /// Takes over what the profiles answered, but for a login that answered a later question
+    /// already. Gives how many logins expired just now.
+    fn aws_answered(inner: &mut Inner, answers: &Answers, now: DateTime<Utc>) -> usize {
+        let newest = inner.heard.clone();
+        let fresh = answers.iter().filter(|(p, number, _)| {
+            let taken = newest.get(&login_key(&p.login));
+            taken.is_none_or(|taken| number > taken)
+        });
+        let kept = &mut inner.kept;
         let mut works = HashSet::new();
         let mut expired: BTreeMap<String, &str> = BTreeMap::new();
-        let (mut heard, mut missing) = (false, false);
-        for (profile, answer) in answers {
+        let (mut any, mut heard, mut missing) = (false, false, false);
+        for (profile, number, answer) in fresh {
             let name = &profile.name;
             let key = login_key(&profile.login);
-            match answer {
-                Ok(_) => {
-                    works.insert(key);
-                    // Only what this question had found: the rounds know their own.
-                    if kept.barred.remove(name) {
-                        kept.problems.remove(name);
-                    }
-                }
-                Err(AwsError::Expired) => {
-                    expired.entry(key).or_insert(name);
-                }
-                Err(AwsError::Denied(action)) => {
-                    kept.barred.insert(name.clone());
-                    kept.problems.insert(name.clone(), denied(action));
-                }
-                Err(AwsError::Other(text)) => {
-                    let problem = format!("AWS could not be asked: {text}");
-                    kept.problems.insert(name.clone(), problem);
-                }
-                Err(AwsError::Missing | AwsError::OldCli) => missing = true,
-                Err(AwsError::Throttled | AwsError::NoAnswer) => {}
-            }
+            let last = inner.heard.entry(key.clone()).or_default();
+            *last = (*last).max(*number);
+            any = true;
             heard |= matches!(
                 answer,
                 Ok(_) | Err(AwsError::Expired | AwsError::Denied(_) | AwsError::Other(_))
             );
+            match answer {
+                Ok(_) => {
+                    works.insert(key);
+                    kept.identity.remove(name);
+                }
+                Err(AwsError::Expired) => {
+                    kept.identity.remove(name);
+                    expired.entry(key).or_insert(name);
+                }
+                Err(AwsError::Denied(action)) => {
+                    kept.identity.insert(name.clone(), denied(action));
+                }
+                Err(AwsError::Other(text)) => {
+                    let problem = format!("AWS could not be asked: {text}");
+                    kept.identity.insert(name.clone(), problem);
+                }
+                Err(AwsError::Missing | AwsError::OldCli) => missing = true,
+                Err(AwsError::Throttled | AwsError::NoAnswer) => {}
+            }
         }
-        if answers.is_empty() {
+        if !any {
             return 0;
+        }
+        if heard {
+            inner.silent = 0;
         }
         kept.checked_at = Some(now);
         kept.unreachable = match (missing, heard) {
@@ -539,10 +650,10 @@ impl Engine {
         }
         let generation = self.connectors.aws.inner.lock().unwrap().generation;
         let answers = tokio::select! {
-            answers = identities(self.aws_cli(), asked) => answers,
+            answers = self.aws_identities(asked) => answers,
             () = caller::gone() => return Err(cancelled()),
         };
-        if !answers.iter().any(|(_, a)| a.is_ok()) {
+        if !answers.iter().any(|(_, _, a)| a.is_ok()) {
             return Err(refusal(&answers));
         }
         let _change = self.connectors.change.lock().await;
@@ -552,20 +663,12 @@ impl Engine {
         }
         // What the apps know now, before it changes.
         self.aws_change(|_| ());
-        // Connected and on in one step, so that a `settings.save` meanwhile keeps it.
-        let mut was = false;
-        let saved = self.change_settings(|settings| {
-            let mut inner = self.connectors.aws.inner.lock().unwrap();
-            was = std::mem::replace(&mut inner.kept.connected, true);
-            drop(inner);
-            self.aws_keep_source(settings);
-        });
-        if let Err(e) = saved {
-            self.connectors.aws.inner.lock().unwrap().kept.connected = was;
-            return Err(e);
-        }
         let now = self.now();
-        let new = self.aws_change(|kept| Self::aws_answered(kept, &answers, now));
+        let new = self.aws_switch(|inner| {
+            inner.kept.connected = true;
+            Self::aws_answered(inner, &answers, now)
+        })?;
+        self.aws_change(|_| ());
         for _ in 0..new {
             self.aws_notice();
         }
@@ -581,10 +684,10 @@ impl Engine {
         };
         if connected {
             let asked = only_on(&self.aws_file(), &self.settings().aws);
-            let answers = identities(self.aws_cli(), asked).await;
+            let answers = self.aws_identities(asked).await;
             let now = self.now();
-            let new = self.aws_change_from(&self.settings(), Some(generation), |kept| {
-                Self::aws_answered(kept, &answers, now)
+            let new = self.aws_change_from(&self.settings(), Some(generation), |inner| {
+                Self::aws_answered(inner, &answers, now)
             });
             for _ in 0..new.unwrap_or(0) {
                 self.aws_notice();
@@ -597,23 +700,13 @@ impl Engine {
     pub(in crate::engine) async fn aws_disconnect(&self) -> ApiResult {
         let _change = self.connectors.change.lock().await;
         self.aws_change(|_| ());
-        // Off in one step with the settings, as when it was connected.
-        let mut was = false;
-        let saved = self.change_settings(|settings| {
-            let mut inner = self.connectors.aws.inner.lock().unwrap();
-            was = std::mem::replace(&mut inner.kept.connected, false);
-            drop(inner);
-            self.aws_keep_source(settings);
-        });
-        if let Err(e) = saved {
-            self.connectors.aws.inner.lock().unwrap().kept.connected = was;
-            return Err(e);
-        }
-        self.connectors.aws.inner.lock().unwrap().generation += 1;
-        self.aws_change(|kept| {
-            *kept = Kept::default();
-            self.connectors.aws.save(kept);
-        });
+        self.aws_switch(|inner| {
+            // Before it is off, so that nothing asked until now is taken.
+            inner.generation += 1;
+            inner.silent = 0;
+            inner.kept = Kept::default();
+        })?;
+        self.aws_change(|_| ());
         self.publish_unseen();
         to_value(&self.aws_entry())
     }
@@ -643,19 +736,19 @@ impl Engine {
     }
 
     /// `profile` found `login` expired: the state, the sentence and the command of every
-    /// profile of the login, and one notice for it, not one for each profile or round.
+    /// profile of the login, and one notice for it, not one for each profile or round. AWS did
+    /// answer, so `unreachable` ends and the silent rounds are counted from the start again.
     pub(in crate::engine) fn aws_login_expired(&self, login: &SsoLogin, profile: &str) {
         let now = self.now();
-        let new = self.aws_change(|kept| {
-            if !kept.connected {
+        let new = self.aws_change(|inner| {
+            if !inner.kept.connected {
                 return false;
             }
-            kept.checked_at = Some(now);
-            kept.unreachable = None;
             let key = login_key(login);
-            let new = !kept.expired.contains_key(&key);
+            inner.answered(Some(key.clone()), now);
+            let new = !inner.kept.expired.contains_key(&key);
             if new {
-                kept.expired.insert(key, profile.to_string());
+                inner.kept.expired.insert(key, profile.to_string());
             }
             new
         });
@@ -664,48 +757,62 @@ impl Engine {
         }
     }
 
-    /// `login` answered: what was said of its expiry goes, and the next one is told again.
+    /// AWS answered with `login`, whatever the answer was except a refusal of the login:
+    /// `unreachable` ends, what was said of its expiry goes, and the next one is told again.
     pub(in crate::engine) fn aws_login_works(&self, login: &SsoLogin) {
         let now = self.now();
-        self.aws_change(|kept| {
-            if !kept.connected {
+        self.aws_change(|inner| {
+            if !inner.kept.connected {
                 return;
             }
-            kept.expired.remove(&login_key(login));
-            kept.unreachable = None;
-            kept.checked_at = Some(now);
-            kept.worked_at = Some(now);
+            let key = login_key(login);
+            inner.answered(Some(key.clone()), now);
+            inner.kept.expired.remove(&key);
+            inner.kept.worked_at = Some(now);
         });
     }
 
-    /// What is wrong with this one profile, such as a permission it lacks; `None` when
-    /// nothing is any more.
+    /// AWS answered for this one profile, so `unreachable` ends. `Some` is what a round found
+    /// wrong, such as a permission it lacks, in place of what an earlier round found. `None`:
+    /// nothing is, and a refusal of the profile's identity is lifted too. A round's problem
+    /// does not replace why the profile could not say who it is, which is shown first.
     pub(in crate::engine) fn aws_profile_problem(&self, profile: &str, problem: Option<String>) {
-        self.aws_change(|kept| {
-            if !kept.connected {
+        let now = self.now();
+        let file = self.aws_file();
+        let login = file.iter().find(|p| p.name == profile);
+        let login = login.map(|p| login_key(&p.login));
+        self.aws_change(|inner| {
+            if !inner.kept.connected {
                 return;
             }
+            inner.answered(login, now);
             match problem {
                 Some(problem) => {
-                    kept.problems.insert(profile.to_string(), problem);
+                    inner.kept.problems.insert(profile.to_string(), problem);
                 }
                 None => {
-                    kept.problems.remove(profile);
-                    kept.barred.remove(profile);
+                    inner.kept.problems.remove(profile);
+                    inner.kept.identity.remove(profile);
                 }
             }
         });
     }
 
-    /// AWS could not be asked at all; `why` is the sentence of the entry.
+    /// To be called once for a round in which nobody answered; `why` is the sentence of the
+    /// entry. It is `unreachable` at the third call in a row: `aws_login_works`,
+    /// `aws_login_expired` and `aws_profile_problem` start the count again. A state `refused`
+    /// is not hidden by it.
     pub(in crate::engine) fn aws_unreachable(&self, why: &str) {
         let now = self.now();
-        self.aws_change(|kept| {
-            if !kept.connected {
+        self.aws_change(|inner| {
+            if !inner.kept.connected {
                 return;
             }
-            kept.unreachable = Some(why.to_string());
-            kept.checked_at = Some(now);
+            inner.silent = inner.silent.saturating_add(1);
+            inner.kept.checked_at = Some(now);
+            if inner.silent >= SILENT_ROUNDS {
+                inner.kept.unreachable = Some(why.to_string());
+            }
         });
     }
 
@@ -714,3 +821,6 @@ impl Engine {
         self.broker.aws_cli()
     }
 }
+
+#[cfg(test)]
+mod tests;

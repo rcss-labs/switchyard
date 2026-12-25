@@ -1132,10 +1132,7 @@ impl Engine {
         saved
     }
 
-    pub(super) fn change_settings(
-        &self,
-        change: impl FnOnce(&mut Settings),
-    ) -> Result<(), RpcError> {
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), RpcError> {
         let _guard = self.settings_lock.lock().unwrap();
         let mut settings = self.settings();
         change(&mut settings);

@@ -7,7 +7,6 @@ use common::{private_tempdir, Client};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
 use switchyard_intake::{FakeHttp, HttpResponse};
@@ -27,6 +26,7 @@ enum Says {
     Works,
     Expired,
     Denied,
+    Broken,
     Silent,
     OldCli,
     Missing,
@@ -41,6 +41,9 @@ struct World {
     unexpected: Vec<String>,
     /// While true, no question is answered.
     held: bool,
+    /// The next question for this profile waits, with the answer it had when it came.
+    stall: Option<String>,
+    stalled: bool,
     running: usize,
     most: usize,
 }
@@ -83,11 +86,19 @@ impl CommandRunner for Aws {
         world.asked.push(profile.clone());
         world.running += 1;
         world.most = world.most.max(world.running);
+        let says = world.profiles.get(&profile).copied().unwrap_or_default();
+        if world.stall.as_ref() == Some(&profile) {
+            world.stall = None;
+            world.stalled = true;
+            while world.stalled {
+                world = self.released.wait(world).unwrap();
+            }
+        }
         while world.held {
             world = self.released.wait(world).unwrap();
         }
         world.running -= 1;
-        match world.profiles.get(&profile).copied().unwrap_or_default() {
+        match says {
             Says::Works => output(0, r#"{"Account":"111111111111"}"#, ""),
             Says::Expired => output(
                 255,
@@ -100,6 +111,7 @@ impl CommandRunner for Aws {
                 "An error occurred (ForbiddenException) when calling the GetRoleCredentials \
                  operation: No access",
             ),
+            Says::Broken => output(255, "", "Something odd happened"),
             Says::Silent => output(255, "", "Could not connect to the endpoint URL"),
             Says::OldCli => output(252, "", "Unknown options: --no-cli-pager"),
             Says::Missing => Err(std::io::ErrorKind::NotFound.into()),
@@ -262,13 +274,17 @@ impl Rig {
     }
 }
 
-/// How often `connectors_changed` came, and the notices of AWS, until it is quiet.
-async fn heard(watcher: &mut Client) -> (usize, Vec<String>) {
+/// How often `connectors_changed` came, and the notices of AWS, since the last call. Events come
+/// in the order they were told, so deleting a template that is none marks the end.
+async fn heard(rig: &mut Rig, watcher: &mut Client) -> (usize, Vec<String>) {
+    rig.ok("templates.delete", json!({"id": "nobody"})).await;
     let (mut changed, mut notices) = (0, Vec::new());
-    while let Ok(Some(line)) =
-        tokio::time::timeout(Duration::from_millis(700), watcher.recv_forever()).await
-    {
+    loop {
+        let line = watcher.recv().await.expect("the marker comes");
         let params = &line["params"];
+        if params["type"] == "templates_changed" {
+            return (changed, notices);
+        }
         if params["type"] == "connectors_changed" {
             changed += 1;
         }
@@ -278,7 +294,6 @@ async fn heard(watcher: &mut Client) -> (usize, Vec<String>) {
             notices.push(params["data"]["body"].as_str().unwrap().to_string());
         }
     }
-    (changed, notices)
 }
 
 #[tokio::test]
@@ -363,7 +378,7 @@ async fn connecting_needs_one_profile_that_answers() {
     );
     assert_eq!(rig.entry().await["state"], "not_set");
     assert_eq!(rig.sources().await, json!([]));
-    assert_eq!(heard(&mut watcher).await, (0, vec![]));
+    assert_eq!(heard(&mut rig, &mut watcher).await, (0, vec![]));
 
     for name in ["production", "staging", "sandbox"] {
         rig.says(name, Says::Denied);
@@ -444,7 +459,7 @@ async fn one_expired_login_of_two_leaves_the_state_connected() {
     assert_eq!(sandbox["problem"], EXPIRED);
     assert_eq!(sandbox["command"], "aws sso login --profile sandbox");
     assert!(rig.profile("production").await.get("problem").is_none());
-    assert_eq!(heard(&mut watcher).await.1, [EXPIRED]);
+    assert_eq!(heard(&mut rig, &mut watcher).await.1, [EXPIRED]);
 
     rig.says("production", Says::Expired);
     rig.says("staging", Says::Expired);
@@ -452,7 +467,7 @@ async fn one_expired_login_of_two_leaves_the_state_connected() {
     assert_eq!(entry["state"], "refused", "{entry}");
     assert_eq!(entry["problem"], EXPIRED);
     assert_eq!(entry["command"], "aws sso login --profile production");
-    assert_eq!(heard(&mut watcher).await.1, [EXPIRED]);
+    assert_eq!(heard(&mut rig, &mut watcher).await.1, [EXPIRED]);
 }
 
 #[tokio::test]
@@ -475,9 +490,12 @@ async fn an_expired_login_is_told_once() {
         assert_eq!(profile["problem"], EXPIRED);
         assert_eq!(profile["command"], "aws sso login --profile one");
     }
-    assert_eq!(heard(&mut watcher).await, (1, vec![EXPIRED.to_string()]));
+    assert_eq!(
+        heard(&mut rig, &mut watcher).await,
+        (1, vec![EXPIRED.to_string()])
+    );
     rig.check().await;
-    assert_eq!(heard(&mut watcher).await, (0, vec![]));
+    assert_eq!(heard(&mut rig, &mut watcher).await, (0, vec![]));
 
     // Also not again after a restart.
     rig.core.take().unwrap().stop().await;
@@ -488,19 +506,19 @@ async fn an_expired_login_is_told_once() {
     assert_eq!(entry["state"], "refused", "{entry}");
     assert_eq!(entry["is_set"], true);
     rig.check().await;
-    assert_eq!(heard(&mut watcher).await, (0, vec![]));
+    assert_eq!(heard(&mut rig, &mut watcher).await, (0, vec![]));
 
     for name in ["one", "two", "three"] {
         rig.says(name, Says::Works);
     }
     assert_eq!(rig.check().await["state"], "connected");
     assert!(rig.profile("two").await.get("command").is_none());
-    assert_eq!(heard(&mut watcher).await, (1, vec![]));
+    assert_eq!(heard(&mut rig, &mut watcher).await, (1, vec![]));
     rig.says("one", Says::Expired);
     rig.says("two", Says::Expired);
     rig.says("three", Says::Expired);
     rig.check().await;
-    assert_eq!(heard(&mut watcher).await.1, [EXPIRED]);
+    assert_eq!(heard(&mut rig, &mut watcher).await.1, [EXPIRED]);
 }
 
 #[tokio::test]
@@ -596,23 +614,23 @@ async fn connectors_changed_follows_a_change_and_nothing_else() {
     let mut rig = rig(&three()).await;
     let mut watcher = rig.watch().await;
     rig.connect().await;
-    assert_eq!(heard(&mut watcher).await.0, 1);
+    assert_eq!(heard(&mut rig, &mut watcher).await.0, 1);
     rig.check().await;
     rig.card().await;
     rig.save(|s| s["poll_interval_seconds"] = json!(300)).await;
-    assert_eq!(heard(&mut watcher).await.0, 0);
+    assert_eq!(heard(&mut rig, &mut watcher).await.0, 0);
     rig.save(|s| s["aws"]["regions"] = json!(["us-east-1"]))
         .await;
-    assert_eq!(heard(&mut watcher).await.0, 1);
+    assert_eq!(heard(&mut rig, &mut watcher).await.0, 1);
     rig.says("sandbox", Says::Denied);
     rig.check().await;
-    assert_eq!(heard(&mut watcher).await.0, 1);
+    assert_eq!(heard(&mut rig, &mut watcher).await.0, 1);
     rig.write(&profile("new", "111111111111", "work", "eu-west-1"));
     rig.check().await;
-    assert_eq!(heard(&mut watcher).await.0, 1);
+    assert_eq!(heard(&mut rig, &mut watcher).await.0, 1);
     rig.ok("connectors.disconnect", json!({"name": "aws"}))
         .await;
-    assert_eq!(heard(&mut watcher).await.0, 1);
+    assert_eq!(heard(&mut rig, &mut watcher).await.0, 1);
 }
 
 #[tokio::test]
@@ -625,6 +643,9 @@ async fn the_next_cost_check_comes_from_the_stored_times() {
         .unwrap();
     store
         .note_cost_question("production", at("2026-12-25T11:00:00Z"))
+        .unwrap();
+    store
+        .note_cost_question("sandbox", at("2026-12-25T12:00:00Z"))
         .unwrap();
     // None is planned before AWS is connected.
     assert!(rig.card().await.get("next_cost_check").is_none());
@@ -653,10 +674,13 @@ async fn at_most_four_profiles_are_asked_at_once_and_closing_cancels() {
         .await;
     let aws = rig.aws.clone();
     until("four questions", || aws.world.lock().unwrap().running == 4).await;
-    // A moment for one too many.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiting = Arc::strong_count(&aws);
     drop(closing);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Who asks holds on to the runner: it lets go when it is cancelled.
+    until("the connect was cancelled", || {
+        Arc::strong_count(&aws) < waiting
+    })
+    .await;
     rig.aws.world.lock().unwrap().held = false;
     rig.aws.released.notify_all();
     until("the questions ended", || {
@@ -669,4 +693,185 @@ async fn at_most_four_profiles_are_asked_at_once_and_closing_cancels() {
     assert_eq!(rig.asked().len(), 4);
     assert_eq!(rig.connect().await["state"], "connected");
     assert_eq!(rig.asked().len(), 9);
+}
+
+#[tokio::test]
+async fn a_profile_that_was_never_asked_about_costs_is_due_now() {
+    let mut rig = rig(&three()).await;
+    rig.connect().await;
+    let mut watcher = rig.watch().await;
+    let before = chrono::Utc::now();
+    let card = rig.card().await;
+    let next: chrono::DateTime<chrono::Utc> =
+        card["next_cost_check"].as_str().unwrap().parse().unwrap();
+    assert!(before <= next && next <= chrono::Utc::now(), "{next}");
+    // That it is still due is no change.
+    rig.check().await;
+    rig.card().await;
+    assert_eq!(heard(&mut rig, &mut watcher).await, (0, vec![]));
+}
+
+#[tokio::test]
+async fn a_profile_that_cannot_say_who_it_is_does_not_work() {
+    let mut rig = rig(&three()).await;
+    rig.connect().await;
+    for name in ["production", "staging", "sandbox"] {
+        rig.says(name, Says::Broken);
+    }
+    let entry = rig.check().await;
+    assert_eq!(entry["state"], "refused", "{entry}");
+    assert_eq!(
+        entry["problem"],
+        "AWS could not be asked: Something odd happened"
+    );
+    rig.says("staging", Says::Works);
+    let entry = rig.check().await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    assert!(rig.profile("staging").await.get("problem").is_none());
+    assert!(rig.profile("sandbox").await.get("problem").is_some());
+}
+
+#[tokio::test]
+async fn a_late_answer_does_not_overwrite_a_newer_one() {
+    let mut rig = rig(&three()).await;
+    rig.connect().await;
+    let mut watcher = rig.watch().await;
+    rig.says("sandbox", Says::Expired);
+    rig.aws.world.lock().unwrap().stall = Some("sandbox".into());
+    let mut slow = Client::connect(&rig.cfg.socket_path).await;
+    slow.send(7, "connectors.check", json!({"name": "aws"}))
+        .await;
+    let aws = rig.aws.clone();
+    until("the old question", || aws.world.lock().unwrap().stalled).await;
+    rig.says("sandbox", Says::Works);
+    rig.check().await;
+    rig.aws.world.lock().unwrap().stalled = false;
+    rig.aws.released.notify_all();
+    let late = slow.recv().await.unwrap();
+    assert_eq!(late["result"]["state"], "connected", "{late}");
+    assert!(rig.profile("sandbox").await.get("problem").is_none());
+    assert_eq!(heard(&mut rig, &mut watcher).await.1, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_profile_switched_off_meanwhile_is_not_asked() {
+    let file: String = (1..=5)
+        .map(|n| {
+            let name = format!("p{n}");
+            profile(&name, &format!("{n}11111111111"), "work", "eu-west-1")
+        })
+        .collect();
+    let mut rig = rig(&file).await;
+    rig.aws.world.lock().unwrap().held = true;
+    let mut connecting = Client::connect(&rig.cfg.socket_path).await;
+    connecting
+        .send(7, "connectors.connect", json!({"name": "aws"}))
+        .await;
+    let aws = rig.aws.clone();
+    until("four questions", || aws.world.lock().unwrap().running == 4).await;
+    rig.save(|s| s["aws"]["profiles"] = json!([{"name": "p5", "on": false}]))
+        .await;
+    rig.aws.world.lock().unwrap().held = false;
+    rig.aws.released.notify_all();
+    let answer = connecting.recv().await.unwrap();
+    assert_eq!(answer["result"]["state"], "connected", "{answer}");
+    assert_eq!(rig.asked(), ["p1", "p2", "p3", "p4"]);
+}
+
+/// Stops Core, changes what the two files say, and starts it again.
+async fn restart(rig: &mut Rig, change: impl FnOnce(&Store)) {
+    rig.core.take().unwrap().stop().await;
+    change(&Store::open(rig.cfg.db_path()).unwrap());
+    rig.core = Some(start(&rig.cfg, rig.aws.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+}
+
+#[tokio::test]
+async fn aws_json_decides_when_the_files_disagree_at_a_start() {
+    let mut rig = rig(&three()).await;
+    rig.connect().await;
+    restart(&mut rig, |store| {
+        let mut settings = store.get_settings().unwrap().unwrap();
+        settings.enabled_sources.clear();
+        store.put_settings(&settings).unwrap();
+    })
+    .await;
+    assert_eq!(rig.sources().await, json!(["aws"]));
+
+    let kept = rig.cfg.data_dir.join("aws.json");
+    restart(&mut rig, |_| std::fs::remove_file(&kept).unwrap()).await;
+    assert_eq!(rig.sources().await, json!([]));
+    assert_eq!(rig.entry().await["state"], "not_set");
+}
+
+#[tokio::test]
+async fn nothing_is_connected_or_disconnected_that_cannot_be_saved() {
+    let mut rig = rig(&three()).await;
+    let kept = rig.cfg.data_dir.join("aws.json");
+    // Where the new file is written first.
+    let in_the_way = rig.cfg.data_dir.join("aws.json.new");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let error = rig.err("connectors.connect", json!({"name": "aws"})).await;
+    let said = error["message"].as_str().unwrap();
+    assert!(
+        said.starts_with("Switchyard cannot save the AWS connection"),
+        "{error}"
+    );
+    assert!(!kept.exists());
+    assert_eq!(rig.sources().await, json!([]));
+    assert_eq!(rig.entry().await["state"], "not_set");
+
+    std::fs::remove_dir(&in_the_way).unwrap();
+    rig.connect().await;
+    let was = std::fs::read(&kept).unwrap();
+    std::fs::create_dir(&in_the_way).unwrap();
+    let error = rig
+        .err("connectors.disconnect", json!({"name": "aws"}))
+        .await;
+    let said = error["message"].as_str().unwrap();
+    assert!(
+        said.starts_with("Switchyard cannot save the AWS connection"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&kept).unwrap(), was);
+    assert_eq!(rig.sources().await, json!(["aws"]));
+    assert_eq!(rig.entry().await["state"], "connected");
+}
+
+#[tokio::test]
+async fn a_check_a_disconnect_and_a_save_at_once_leave_both_in_agreement() {
+    let mut rig = rig(&three()).await;
+    rig.connect().await;
+    rig.says("sandbox", Says::Expired);
+    rig.aws.world.lock().unwrap().held = true;
+    let mut checking = Client::connect(&rig.cfg.socket_path).await;
+    checking
+        .send(7, "connectors.check", json!({"name": "aws"}))
+        .await;
+    let aws = rig.aws.clone();
+    until("the check asks", || aws.world.lock().unwrap().running == 3).await;
+    let mut settings = rig.ok("settings.get", Value::Null).await;
+    settings["aws"]["regions"] = json!(["us-east-1"]);
+    let mut saving = Client::connect(&rig.cfg.socket_path).await;
+    saving
+        .send(8, "settings.save", json!({"settings": settings}))
+        .await;
+    let entry = rig
+        .ok("connectors.disconnect", json!({"name": "aws"}))
+        .await;
+    assert_eq!(entry["state"], "not_set", "{entry}");
+    rig.aws.world.lock().unwrap().held = false;
+    rig.aws.released.notify_all();
+    let checked = checking.recv().await.unwrap();
+    assert_eq!(checked["result"]["state"], "not_set", "{checked}");
+    let saved = saving.recv().await.unwrap();
+    assert!(saved.get("error").is_none(), "{saved}");
+
+    assert_eq!(rig.sources().await, json!([]));
+    assert_eq!(rig.entry().await["state"], "not_set");
+    assert!(rig.profile("sandbox").await.get("problem").is_none());
+    let kept = std::fs::read(rig.cfg.data_dir.join("aws.json")).unwrap();
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    assert_eq!(kept["connected"], false);
+    assert_eq!(kept["expired"], json!({}));
 }

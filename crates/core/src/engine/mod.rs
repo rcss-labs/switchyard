@@ -340,6 +340,7 @@ impl Engine {
     /// background loops. Call once, after `set_links`.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
+        self.aws_keep_source_at_start().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.drop_bundle_downloads();
         logs::clear_cache(&self.cfg.data_dir);
