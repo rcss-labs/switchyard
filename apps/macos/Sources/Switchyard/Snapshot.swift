@@ -178,6 +178,10 @@ enum Snapshotter {
                     shown("question-command-closed", "q-command", open: false),
                 ]
             }
+            // The timeline (FakeCore --timeline).
+            if store.timeline.supported {
+                steps.append(Step(name: "timeline") { store.closeQuestion(); store.route = .timeline })
+            }
         } else {
             steps = [Step(name: "disconnected") {}]
         }

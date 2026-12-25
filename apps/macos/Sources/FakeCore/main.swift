@@ -3,7 +3,7 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct] [--questions] [--next] [--watch] [--copies] [--instruments] [--samples FOLDER]\n  Serves sample agents, inbox items and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct] [--questions] [--next] [--watch] [--copies] [--instruments] [--timeline] [--samples FOLDER]\n  Serves sample agents, inbox items and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
 var missing: [AgentKind] = []
@@ -20,6 +20,7 @@ var next = false
 var watch = false
 var copies = false
 var instruments = false
+var timeline = false
 var samples: String?
 var update = FakeCoreState.UpdateScenario.available
 var args = CommandLine.arguments.dropFirst()
@@ -40,6 +41,7 @@ while let arg = args.popFirst() {
     case "--watch": watch = true
     case "--copies": copies = true
     case "--instruments": instruments = true
+    case "--timeline": timeline = true
     case "--samples":
         guard let folder = args.popFirst() else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
         samples = folder
@@ -76,6 +78,7 @@ if next { server.state.enableNext() }
 if watch { server.state.enableWatch() }
 if copies { server.state.enableCopies() }
 if instruments { server.state.enableInstruments() }
+if timeline { server.state.reach.offered.insert("timeline") }
 if !empty { server.state.machineScenario = machine }
 server.state.extraInsightSessions = many
 server.state.dockerScenario = docker
