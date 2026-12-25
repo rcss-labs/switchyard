@@ -1828,7 +1828,7 @@ private slots:
         s.openMachine();
         auto *message = s.itemNamed("machineMessage");
         QVERIFY(message && message->isVisible());
-        QCOMPARE(message->property("text").toString(), QString("Collecting data"));
+        QCOMPARE(message->property("title").toString(), QString("Collecting data"));
         s.shot("82-machine-collecting");
     }
 
@@ -1840,9 +1840,9 @@ private slots:
         QVERIFY(s.waitConnected());
         s.openUsage();
         QVERIFY(s.itemNamed("usageMessage")->isVisible());
-        QVERIFY(s.itemNamed("usageMessage")->property("text").toString().contains("does not report usage"));
+        QVERIFY(s.itemNamed("usageMessage")->property("title").toString().contains("does not report usage"));
         s.openMachine();
-        QVERIFY(s.itemNamed("machineMessage")->property("text").toString().contains("does not report machine"));
+        QVERIFY(s.itemNamed("machineMessage")->property("title").toString().contains("does not report machine"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

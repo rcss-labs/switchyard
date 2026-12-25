@@ -1,7 +1,5 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// The chosen model: its share and how it compares with the time before, its busiest day, what its tokens were and the
 /// agents that used it. All the figures come from UsageController.modelDetail.
@@ -10,35 +8,34 @@ ColumnLayout {
     property var usage
     readonly property var info: usage ? usage.modelDetail : ({})
     readonly property var days: info.days || []
-    readonly property color accent: info.color || Kirigami.Theme.highlightColor
+    readonly property color accent: info.color || Brand.infoBlue
     property int hovered: -1
     readonly property var shown: hovered >= 0 && hovered < days.length ? days[hovered] : (info.busiest || ({}))
-    spacing: Kirigami.Units.largeSpacing
+    spacing: Look.l
 
     Panel {
         title: detail.info.name || ""
         Layout.fillWidth: true
-        trailing: QQC2.Label { textFormat: Text.PlainText; text: detail.info.tool || ""; opacity: 0.7 }
-        QQC2.Label {
+        trailing: Words { text: detail.info.tool || ""; quiet: true }
+        Words {
             objectName: "modelSummary"
-            textFormat: Text.PlainText
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            opacity: 0.8
+            quiet: true
             text: detail.info.summary || ""
         }
         RowLayout {
             Layout.fillWidth: true
             visible: detail.days.length > 0
-            QQC2.Label { textFormat: Text.PlainText; text: detail.hovered < 0 ? "Busiest day" : ""; opacity: 0.7 }
-            QQC2.Label { textFormat: Text.PlainText; text: detail.shown.label || ""; opacity: 0.7 }
+            Words { text: detail.hovered < 0 ? "Busiest day" : ""; quiet: true }
+            Words { text: detail.shown.label || ""; quiet: true }
             Item { Layout.fillWidth: true }
-            QQC2.Label { textFormat: Text.PlainText; text: detail.shown.text || ""; font.features: { "tnum": 1 } }
+            Words { text: detail.shown.text || ""; font.features: { "tnum": 1 } }
         }
         Item {
             id: plot
             Layout.fillWidth: true
-            Layout.preferredHeight: Kirigami.Units.gridUnit * 4.5
+            Layout.preferredHeight: Look.size(18) * 4.5
             visible: detail.days.length > 0
             Accessible.role: Accessible.Graphic
             Accessible.name: (detail.info.name || "") + " per day"
@@ -70,15 +67,15 @@ ColumnLayout {
         RowLayout {
             Layout.fillWidth: true
             visible: detail.days.length > 2
-            QQC2.Label { textFormat: Text.PlainText; text: detail.days.length > 0 ? detail.days[0].label : ""; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+            Words { text: detail.days.length > 0 ? detail.days[0].label : ""; small: true; quiet: true }
             Item { Layout.fillWidth: true }
-            QQC2.Label { textFormat: Text.PlainText; text: detail.days.length > 0 ? detail.days[detail.days.length - 1].label : ""; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+            Words { text: detail.days.length > 0 ? detail.days[detail.days.length - 1].label : ""; small: true; quiet: true }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
-        QQC2.Label { textFormat: Text.PlainText; text: "What its tokens were"; font.bold: true }
+        Rectangle { Layout.fillWidth: true; Layout.topMargin: Look.xs; Layout.bottomMargin: Look.xs; implicitHeight: 1; color: Look.line }
+        Words { text: "What its tokens were"; font.weight: Font.DemiBold }
         Item {
             Layout.fillWidth: true
-            Layout.preferredHeight: Kirigami.Units.smallSpacing * 2
+            Layout.preferredHeight: Look.s
             Row {
                 anchors.fill: parent
                 spacing: 2
@@ -100,14 +97,14 @@ ColumnLayout {
             RowLayout {
                 required property var modelData
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
+                spacing: Look.s
                 Swatch { mark: detail.accent; strength: modelData.strength }
-                QQC2.Label { textFormat: Text.PlainText; text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight }
-                QQC2.Label { textFormat: Text.PlainText; text: modelData.text; font.features: { "tnum": 1 } }
-                QQC2.Label { textFormat: Text.PlainText; text: modelData.share; opacity: 0.7; Layout.minimumWidth: Kirigami.Units.gridUnit * 2.4; horizontalAlignment: Text.AlignRight; font.features: { "tnum": 1 } }
+                Words { text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight }
+                Words { text: modelData.text; font.features: { "tnum": 1 } }
+                Words { text: modelData.share; quiet: true; Layout.minimumWidth: Look.size(18) * 2.4; horizontalAlignment: Text.AlignRight; font.features: { "tnum": 1 } }
             }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
+        Rectangle { Layout.fillWidth: true; Layout.topMargin: Look.xs; Layout.bottomMargin: Look.xs; implicitHeight: 1; color: Look.line }
         FactRow { name: "Agents that used it"; value: detail.info.agentsCount || "" }
         FactRow { name: "Average cost per agent"; value: detail.info.averageCost || "" }
     }
@@ -123,14 +120,14 @@ ColumnLayout {
                 spacing: 2
                 RowLayout {
                     Layout.fillWidth: true
-                    QQC2.Label { textFormat: Text.PlainText; text: modelData.name; elide: Text.ElideRight; Layout.fillWidth: true }
-                    QQC2.Label { textFormat: Text.PlainText; text: modelData.text; font.features: { "tnum": 1 }; opacity: text === "Not available" ? 0.6 : 1 }
+                    Words { text: modelData.name; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Words { text: modelData.text; font.features: { "tnum": 1 }; opacity: text === "Not available" ? 0.6 : 1 }
                 }
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: Kirigami.Units.smallSpacing
+                    implicitHeight: Look.s
                     radius: height / 2
-                    color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.10)
+                    color: Look.line
                     Rectangle { width: Math.max(2, parent.width * modelData.bar); height: parent.height; radius: height / 2; color: detail.accent }
                 }
             }
