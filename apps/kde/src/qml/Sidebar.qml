@@ -19,6 +19,8 @@ Rectangle {
     signal leftRunningRequested()
     signal searchRequested()
     signal planRequested()
+    signal timelineRequested()
+    signal logsRequested()
     signal teachRequested(string project)
     signal agentRequested(string id)
     signal settingsRequested(string name)
@@ -128,6 +130,30 @@ Rectangle {
                 Kirigami.Icon { source: "view-task"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Plan"; Layout.fillWidth: true }
                 Badge { objectName: "planWaits"; visible: planRow.waits > 0; text: planRow.waits }
+            }
+        }
+        QQC2.ItemDelegate {
+            objectName: "timelineRow"
+            visible: app.timeline.supported
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "timeline" && app.selectedAgentId === ""
+            onClicked: sidebar.timelineRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "view-calendar-timeline"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Timeline"; Layout.fillWidth: true }
+            }
+        }
+        QQC2.ItemDelegate {
+            objectName: "logsRow"
+            visible: app.logReader.supported
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "logs" && app.selectedAgentId === ""
+            onClicked: sidebar.logsRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "text-x-log"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Logs"; Layout.fillWidth: true }
             }
         }
 

@@ -519,7 +519,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TerminalType, CopiesChanged, BranchesChanged, RunningChanged, ToolboxChanged, BundleChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TunnelsChanged, LogChanged, LogFilterChanged, TerminalType, CopiesChanged, BranchesChanged, RunningChanged, ToolboxChanged, BundleChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged

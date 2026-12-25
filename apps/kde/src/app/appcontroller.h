@@ -19,7 +19,10 @@
 #include "models/circles.h"
 #include "models/collisions.h"
 #include "models/limits.h"
+#include "models/logreader.h"
 #include "models/plan.h"
+#include "models/timeline.h"
+#include "models/tunnels.h"
 #include "models/tell.h"
 #include "models/copies.h"
 #include "models/instruments.h"
@@ -357,6 +360,17 @@ public:
     sy::LimitsController *limits() { return &m_limits; }
     Q_PROPERTY(sy::PlanController *plan READ plan CONSTANT)
     sy::PlanController *plan() { return &m_plan; }
+    // 0.1.19
+    Q_PROPERTY(sy::TimelineController *timeline READ timeline CONSTANT)
+    Q_PROPERTY(sy::TunnelsController *tunnels READ tunnels CONSTANT)
+    Q_PROPERTY(sy::LogReaderController *logReader READ logReader CONSTANT)
+    sy::TimelineController *timeline() { return &m_timeline; }
+    sy::TunnelsController *tunnels() { return &m_tunnels; }
+    sy::LogReaderController *logReader() { return &m_logReader; }
+    /// [{id, name}] of the agents that run: what can be typed into.
+    Q_INVOKABLE QVariantList liveAgents() const;
+    /// "Read": a file of this agent's folder, on the agent's computer, in the log reader.
+    Q_INVOKABLE void readFile(const QString &session, const QString &path);
     Q_PROPERTY(sy::TellController *tell READ tell CONSTANT)
     sy::TellController *tell() { return &m_tell; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
@@ -386,6 +400,7 @@ public:
     Q_INVOKABLE QString formatTokens(double count) const;
 
 Q_SIGNALS:
+    void readRequested(const QString &path, const QString &host);
     void connectionStateChanged();
     void countsChanged();
     void selectedAgentChanged();
@@ -474,6 +489,9 @@ private:
     sy::CollisionsController m_collisions;
     sy::LimitsController m_limits;
     sy::PlanController m_plan;
+    sy::TimelineController m_timeline;
+    sy::TunnelsController m_tunnels;
+    sy::LogReaderController m_logReader;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
     sy::BranchesController m_branches;

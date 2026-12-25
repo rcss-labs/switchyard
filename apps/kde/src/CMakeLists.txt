@@ -29,6 +29,9 @@ add_library(switchyard_client STATIC
     models/copies.cpp models/copies.h
     models/instruments.cpp models/instruments.h
     models/plan.cpp models/plan.h
+    models/timeline.cpp models/timeline.h
+    models/tunnels.cpp models/tunnels.h
+    models/logreader.cpp models/logreader.h
     models/ticketcheck.cpp models/ticketcheck.h
     models/markdownblocks.cpp models/markdownblocks.h models/inboxreader.cpp models/inboxreader.h
     models/connectors.cpp models/connectors.h models/connectorscontroller.cpp models/connectorscontroller.h
@@ -40,7 +43,7 @@ set_target_properties(switchyard_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(BUILD_TESTING)
     # In-process fake of Switchyard Core for tests, screenshots and the `switchyard-fake-core` tool.
-    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp testing/fakeplan.cpp testing/fake015.cpp)
+    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp testing/fakeplan.cpp testing/fake015.cpp testing/fake019.cpp)
     target_compile_definitions(switchyard_testing PRIVATE SY_PLAN_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/core/tests/fixtures")
     target_link_libraries(switchyard_testing PUBLIC switchyard_client)
     target_compile_definitions(switchyard_testing PRIVATE SY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/core/tests/fixtures")
@@ -118,7 +121,7 @@ qt_add_qml_module(switchyard_ui
         qml/InboxRow.qml
         qml/ItemActionButton.qml
         qml/ItemComment.qml
-        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/AttachmentChips.qml qml/TeachPage.qml qml/TellField.qml qml/CirclesBar.qml qml/AgentNotices.qml qml/CircleTries.qml qml/CollisionCard.qml qml/CollisionsPanel.qml qml/CollisionDiff.qml qml/LimitSwitch.qml qml/LimitsCard.qml qml/PlanPage.qml qml/PlanGoal.qml
+        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/AttachmentChips.qml qml/TeachPage.qml qml/TellField.qml qml/CirclesBar.qml qml/AgentNotices.qml qml/CircleTries.qml qml/CollisionCard.qml qml/CollisionsPanel.qml qml/CollisionDiff.qml qml/LimitSwitch.qml qml/LimitsCard.qml qml/PlanPage.qml qml/PlanGoal.qml qml/TimelinePage.qml qml/TunnelsCard.qml qml/AgentPicker.qml qml/LogReaderPage.qml
         qml/CopiesPane.qml qml/CopiesConfirmDialog.qml qml/CopyRemovedBar.qml
         qml/AccountMarks.qml qml/AccountLine.qml qml/WorksAs.qml qml/PlainLine.qml qml/FilesTab.qml qml/EnvironmentTab.qml qml/BundlesTab.qml qml/BranchesPage.qml qml/LeftRunning.qml qml/InsightSettings.qml
         qml/ContinueButtons.qml

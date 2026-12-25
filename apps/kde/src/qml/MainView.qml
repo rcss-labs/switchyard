@@ -21,6 +21,10 @@ Item {
     function openQuestions() { leave(function() { app.selectAgent(""); app.section = "questions" }) }
     function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
     function openPlan() { leave(function() { app.selectAgent(""); app.section = "plan" }) }
+    function openTimeline() { leave(function() { app.selectAgent(""); app.section = "timeline" }) }
+    function openLogs() { leave(function() { app.selectAgent(""); app.section = "logs" }) }
+    function readLog(path, host) { leave(function() { app.selectAgent(""); app.section = "logs"; app.logReader.open(path, host) }) }
+    Connections { target: app; function onReadRequested(path, host) { view.readLog(path, host) } }
     function openSkills() { leave(function() { app.selectAgent(""); app.section = "skills" }) }
     function openUsage() { leave(function() { app.selectAgent(""); app.section = "usage" }) }
     function openTeach(project) { leave(function() { app.selectAgent(""); app.section = "teach"; app.teach.open(project) }) }
@@ -63,6 +67,8 @@ Item {
             onLeftRunningRequested: { view.openMachine(); machine.toTop() }
             onSearchRequested: view.openSearch()
             onPlanRequested: view.openPlan()
+            onTimelineRequested: view.openTimeline()
+            onLogsRequested: view.openLogs()
             onAgentRequested: (id) => view.openAgentPage(id)
             onSettingsRequested: (name) => view.openSettings(name)
             onNewAgentRequested: view.newAgent(null)
@@ -125,6 +131,14 @@ Item {
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "plan"
             }
+            TimelinePage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "timeline"
+            }
+            LogReaderPage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "logs"
+            }
             TeachPage {
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "teach"
@@ -173,6 +187,8 @@ Item {
         else if (entry.kind === "search") openSearch()
         else if (entry.kind === "branches") openBranches()
         else if (entry.kind === "plan") openPlan()
+        else if (entry.kind === "timeline") openTimeline()
+        else if (entry.kind === "logs") openLogs()
         else if (entry.kind === "teach") openTeach(entry.id)
         else if (entry.kind === "refresh") app.refreshInbox()
         else if (entry.kind === "update") app.checkForUpdates()

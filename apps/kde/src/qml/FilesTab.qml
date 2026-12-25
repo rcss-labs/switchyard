@@ -104,6 +104,13 @@ ColumnLayout {
                     onClicked: tab.telling = delegate.row.path
                 }
                 QQC2.ToolButton {
+                    objectName: "fileRead_" + delegate.copyId
+                    visible: app.logReader.supported && !!delegate.row.read
+                    text: "Read"
+                    Accessible.name: "Read " + (delegate.row.shown || "") + " in the log reader"
+                    onClicked: app.readFile(tab.agent.id, delegate.row.read)
+                }
+                QQC2.ToolButton {
                     objectName: "fileOpen_" + delegate.copyId
                     visible: delegate.row.canOpen === true
                     enabled: app.editor() !== ""

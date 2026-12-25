@@ -542,6 +542,14 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("terminal_type")) {
         e.type = Type::TerminalType;
         e.data = data;
+    } else if (type == QLatin1String("tunnels_changed")) {
+        e.type = Type::TunnelsChanged;
+    } else if (type == QLatin1String("log_changed")) {
+        e.type = Type::LogChanged;
+        e.data = data;
+    } else if (type == QLatin1String("log_filter_changed")) {
+        e.type = Type::LogFilterChanged;
+        e.data = data;
     } else if (type == QLatin1String("plan_changed")) {
         e.type = Type::PlanChanged;
     } else if (type == QLatin1String("teach_changed")) {

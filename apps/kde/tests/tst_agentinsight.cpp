@@ -120,6 +120,7 @@ private slots:
     {
         CoreEnv env(seed);
         QVERIFY(env.connected());
+        env.daemon.seenFiles.insert("never_known", true); // the fixture says it is not
         FilesController *c = env.controller.files();
         c->showFor("s1", true);
         QTRY_VERIFY(ids(c).contains("read:src/pay.rs"));
@@ -182,6 +183,38 @@ private slots:
         c->previewFor("/home/sam/code/shop", "local");
         QTRY_COMPARE(env.daemon.previewAsks.size(), 1);
         QVERIFY(!env.daemon.previewAsks[0].value("ask_aws").toBool());
+    }
+
+    // A server on a host is reached through a tunnel; one of this computer opens as it is.
+    void aServerOnAHostCanBeOpenedHere()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        RunningController *c = env.controller.running();
+        c->setShown(true);
+        QTRY_COMPARE(ids(c).size(), 3);
+        QCOMPARE(c->item("local:4021:1735030000").value("here").toList().size(), 0);
+        const QVariantMap here = c->item("build-box:881:1735020000").value("here").toList().value(0).toMap();
+        QCOMPARE(here.value("port").toInt(), 8000);
+        QCOMPARE(here.value("target").toString(), QString("127.0.0.1"));
+    }
+
+    void textFilesOfABundleAndOfTheFolderCanBeRead()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        const QString folder = env.daemon.sessions.value("s1").path;
+        BundlesController *b = env.controller.bundles();
+        b->showFor("s1", true);
+        QTRY_COMPARE(ids(b).size(), 4);
+        QCOMPARE(b->item("b1").value("errorReads").toStringList(), QStringList{folder + "/.switchyard/bundles/support-bundle/var/log/api.log"});
+        QCOMPARE(b->item("b1").value("largestReads").toStringList(), b->item("b1").value("errorReads").toStringList());
+        FilesController *f = env.controller.files();
+        f->showFor("s1", true);
+        QTRY_VERIFY(ids(f).contains("read:src/pay.rs"));
+        QCOMPARE(f->item("read:src/pay.rs").value("read").toString(), folder + "/src/pay.rs");
+        QCOMPARE(f->item("read:/etc/hosts").value("read").toString(), QString("/etc/hosts"));
+        QCOMPARE(readablePath(folder, "shots/a.png"), QString());
     }
 
     void aBundleIsShownAndToldToItsAgentWithoutReturn()

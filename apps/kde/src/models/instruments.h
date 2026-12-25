@@ -71,6 +71,9 @@ private:
 };
 
 /// The Branches screen (`branches.list`).
+/// The path to open a file of an agent's folder in the log reader; empty when it is not one that holds text.
+QString readablePath(const QString &folder, const QString &path);
+
 class BranchesController : public ListInstrument {
     Q_OBJECT
 public:
