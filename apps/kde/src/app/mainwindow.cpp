@@ -75,6 +75,9 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_tray->setTitle(QStringLiteral("Switchyard"));
     m_trayMenu = new QMenu(this);
     m_tray->setContextMenu(m_trayMenu);
+    // What a click does is decided here. Left to itself the item would also act, on a window it may have taken over.
+    m_tray->setAssociatedWindow(nullptr);
+    connect(m_tray, &KStatusNotifierItem::activateRequested, this, &MainWindow::toggleFromTray);
     connect(controller, &AppController::countsChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::connectionStateChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
@@ -232,9 +235,7 @@ void MainWindow::showAgent(const QString &id, const QString &tab)
 {
     // From a notification or the tray, with the window not in front: the owner has not looked at the plan.
     if (!isActiveWindow()) m_controller->plan()->keepUnseen();
-    show();
-    raise();
-    activateWindow();
+    showMainWindow();
     m_controller->openAgent(id, tab);
 }
 
@@ -244,6 +245,13 @@ void MainWindow::showMainWindow()
     show();
     raise();
     activateWindow();
+}
+
+void MainWindow::toggleFromTray()
+{
+    // As Plasma does: a click on the icon of the window in front puts it away, provided there is a tray to bring it back.
+    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hide();
+    else showMainWindow();
 }
 
 void MainWindow::relaunch(const QString &version)

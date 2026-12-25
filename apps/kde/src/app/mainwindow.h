@@ -79,6 +79,7 @@ protected:
     void withdrawPullNotices(const std::function<bool(const QString &id, const QString &kind)> &over);
 
 private:
+    void toggleFromTray();
     void quitNow();
     void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);

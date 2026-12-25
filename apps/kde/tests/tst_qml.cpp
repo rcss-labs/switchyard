@@ -2167,6 +2167,56 @@ private slots:
         QCOMPARE(launches, 1);
     }
 
+    void aClickOnTheTrayIconShowsTheWindowAndHidesItWhenItIsInFront()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->setTrayAvailable([] { return true; });
+        const auto click = [&] { s.window->tray()->activate(QPoint()); };
+        // Another program has the keyboard: the offscreen platform moves the focus only between windows that differ.
+        QWidget other;
+        const auto useOther = [&] {
+            other.show();
+            other.activateWindow();
+            QTRY_VERIFY(other.isActiveWindow());
+        };
+        useOther();
+        s.window->hide();
+        click();
+        QVERIFY2(s.window->isVisible(), "a click on the tray icon does nothing");
+        QTRY_VERIFY(s.window->isActiveWindow());
+        click();
+        QVERIFY(!s.window->isVisible());
+        useOther();
+        click();
+        QVERIFY(s.window->isVisible());
+        s.window->showMinimized();
+        click();
+        QVERIFY(s.window->isVisible());
+        QVERIFY(!s.window->isMinimized());
+        // Behind another window: the click raises it, it does not hide it.
+        useOther();
+        click();
+        QVERIFY(s.window->isVisible());
+        QTRY_VERIFY(s.window->isActiveWindow());
+        // With no tray to come back from, it is never hidden.
+        s.window->setTrayAvailable([] { return false; });
+        click();
+        QVERIFY(s.window->isVisible());
+    }
+
+    void showingTheWindowOrAnAgentBringsBackAMinimisedWindow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->showMinimized();
+        s.window->showMainWindow();
+        QVERIFY(!s.window->isMinimized());
+        s.window->showMinimized();
+        s.window->showAgent("s3", "terminal");
+        QVERIFY(!s.window->isMinimized());
+    }
+
     void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()
     {
         Harness s(true, true, true); // a Core without agents to stop: only the unsaved edits are asked about
