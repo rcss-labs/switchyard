@@ -75,6 +75,8 @@ enum ConnectorTour {
         }
         // The whole page from its top, also what a screen is too low for.
         func wholePage(_ name: String) async {
+            // Every card as it is with everything connected: the two columns are judged by their heights.
+            preview([jira, github, slack, onePassword, yumdrake, yumdrakeAgents])
             await wait()
             func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
             let pages = window.contentView.map(scrolls)?.filter { $0.frame.width > 600 } ?? []
