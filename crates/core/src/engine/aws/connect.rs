@@ -11,6 +11,7 @@ use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use switchyard_proto::{
     AwsProfile, AwsProfiles, AwsSettings, ConnectorState, ConnectorStatus, NoticeKind, SourceKind,
 };
@@ -23,6 +24,8 @@ const NO_PROFILE: &str = "No SSO profile found. Run `aws configure sso`.";
 const NONE_ON: &str = "No SSO profile is on.";
 const NEEDS_CLI: &str = "Switchyard needs the AWS CLI, version 2.";
 const SILENT: &str = "AWS cannot be reached: it did not answer.";
+const UNREADABLE: &str =
+    "Switchyard cannot read what it kept of AWS. Disconnect AWS and connect it again.";
 const AT_ONCE: usize = 4;
 /// Begins the problem of a profile whose identity question failed for a reason that can pass.
 const COULD_NOT_ASK: &str = "AWS could not be asked: ";
@@ -40,11 +43,17 @@ struct Kept {
     expired: BTreeMap<String, String>,
     /// Why a profile could not say who it is: it does not work.
     identity: BTreeMap<String, String>,
-    /// What the rounds found wrong with a profile, such as a permission it lacks.
+    /// What the alarm rounds found wrong with a profile, such as a permission it lacks.
     problems: BTreeMap<String, String>,
+    /// The same of the cost checks, which no alarm round takes away.
+    cost_problems: BTreeMap<String, String>,
     unreachable: Option<String>,
     checked_at: Option<DateTime<Utc>>,
     worked_at: Option<DateTime<Utc>>,
+    /// The file is there and says nothing: it is left alone until the owner connects again or
+    /// disconnects.
+    #[serde(skip)]
+    unreadable: bool,
 }
 
 #[derive(Default, Clone)]
@@ -84,15 +93,25 @@ pub(in crate::engine) struct AwsState {
     /// The entry, without its times, and the answer of `aws.profiles` that the apps last heard
     /// of.
     told: Mutex<Option<(ConnectorStatus, AwsProfiles)>>,
+    /// Counts the saved settings, so that a long question reads them again only then.
+    saved: AtomicU64,
 }
 
 impl AwsState {
     pub(in crate::engine) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("aws.json");
-        let kept = std::fs::read(&file)
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default();
+        let read = match std::fs::read(&file) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+            Err(e) => Err(e.to_string()),
+        };
+        let kept = read.unwrap_or_else(|e| {
+            tracing::warn!("cannot read what was kept of AWS: {e}");
+            Kept {
+                unreadable: true,
+                ..Kept::default()
+            }
+        });
         Self {
             file,
             inner: Mutex::new(Inner {
@@ -100,6 +119,7 @@ impl AwsState {
                 ..Inner::default()
             }),
             told: Mutex::new(None),
+            saved: AtomicU64::new(0),
         }
     }
 
@@ -241,6 +261,12 @@ fn entry_of(kept: &Kept, profiles: &[SsoProfile], settings: &AwsSettings) -> Con
         state: ConnectorState::NotSet,
         ..Default::default()
     };
+    if kept.unreadable {
+        entry.is_set = true;
+        entry.state = ConnectorState::Unreachable;
+        entry.problem = Some(UNREADABLE.into());
+        return entry;
+    }
     if !kept.connected {
         return entry;
     }
@@ -286,7 +312,8 @@ pub(super) fn denied(action: &str) -> String {
 }
 
 /// The profile asked, the number of the question and its answer.
-type Answers = Vec<(SsoProfile, u64, Result<String, AwsError>)>;
+type Answer = (SsoProfile, u64, Result<String, AwsError>);
+type Answers = Vec<Answer>;
 
 /// Why none of the profiles that were asked connects.
 fn refusal(answers: &Answers) -> RpcError {
@@ -376,6 +403,7 @@ impl Engine {
                     .identity
                     .get(&p.name)
                     .or_else(|| kept.problems.get(&p.name))
+                    .or_else(|| kept.cost_problems.get(&p.name).filter(|_| settings.costs))
                     .filter(|_| *is_on)
                     .cloned(),
             };
@@ -435,7 +463,7 @@ impl Engine {
             }
             let was = inner.kept.clone();
             let done = change(&mut inner);
-            if inner.kept != was {
+            if inner.kept != was && !inner.kept.unreadable {
                 if let Err(e) = state.write(&inner.kept) {
                     tracing::warn!("cannot remember what is known of AWS: {e}");
                 }
@@ -464,35 +492,47 @@ impl Engine {
         let mut next = inner.clone();
         let done = change(&mut next);
         let cannot = |e| internal(format!("Switchyard cannot save the AWS connection: {e}"));
-        // What cannot be read cannot be put back.
+        // What cannot be read cannot be put back; a file that never could be is replaced.
+        let lost = inner.kept.unreadable;
         let was = match std::fs::read(&state.file) {
             Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || lost => None,
             Err(e) => return Err(cannot(e)),
         };
         state.write(&next.kept).map_err(cannot)?;
         let mut settings = self.settings();
         keep_source(&mut settings, next.kept.connected);
         if let Err(e) = self.store.put_settings(&settings) {
-            state.restore(was);
+            if !lost || was.is_some() {
+                state.restore(was);
+            }
             return Err(store_err(e));
         }
         *inner = next;
         Ok(done)
     }
 
-    fn aws_notice(&self) {
+    /// The login of `profile` expired just now.
+    fn aws_notice(&self, profile: &str) {
+        // Refused: no login works any more.
+        let (title, body) = match self.aws_entry().state {
+            ConnectorState::Refused => ("AWS is not connected any more", EXPIRED.to_string()),
+            _ => (
+                "An AWS login has expired",
+                format!("The SSO login of the profile {profile} is expired."),
+            ),
+        };
         self.bus.publish(&Event::Notice {
             kind: NoticeKind::ConnectorRefused,
-            title: "AWS is not connected any more".into(),
-            body: EXPIRED.into(),
+            title: title.into(),
+            body,
             session_id: None,
             connector: Some(NAME.into()),
             question_id: None,
         });
     }
 
-    fn aws_connected(&self) -> bool {
+    pub(super) fn aws_connected(&self) -> bool {
         self.connectors.aws.inner.lock().unwrap().kept.connected
     }
 
@@ -518,6 +558,7 @@ impl Engine {
 
     /// Settings were saved: the profiles may be others now, and so may what is listed.
     pub(in crate::engine) fn aws_settings_changed(&self, before: &Settings, after: &Settings) {
+        self.connectors.aws.saved.fetch_add(1, Ordering::SeqCst);
         self.aws_change_from(before, None, |_| ());
         let shown = |s: &Settings| s.enabled_sources.contains(&SourceKind::Aws);
         if shown(before) != shown(after) || before.aws != after.aws {
@@ -537,24 +578,37 @@ impl Engine {
         self.aws_answer(&kept, &self.settings().aws, self.now())
     }
 
-    fn aws_is_on(&self, name: &str) -> bool {
+    fn aws_names_on(&self) -> HashSet<String> {
         let on = only_on(&self.aws_file(), &self.settings().aws);
-        on.iter().any(|p| p.name == name)
+        on.into_iter().map(|p| p.name).collect()
     }
 
     /// Asks who each profile is, at most four at once and in the file's order, leaving out one
-    /// that was switched off meanwhile. Dropping it starts no further question.
+    /// that was switched off meanwhile. When the first four are all silent, no more are asked.
+    /// Dropping it starts no further question.
     async fn aws_identities(&self, profiles: Vec<SsoProfile>) -> Answers {
         let cli = self.aws_cli();
         let mut waiting = profiles.into_iter().enumerate();
         let mut running = tokio::task::JoinSet::new();
-        let mut answers = Vec::new();
+        let mut answers: Vec<(usize, Answer)> = Vec::new();
+        // The profiles that are on, as of so many saved settings.
+        let mut on: Option<(u64, HashSet<String>)> = None;
         loop {
-            while running.len() < AT_ONCE {
+            let silent = answers.iter().all(|(_, (_, _, answer))| {
+                matches!(answer, Err(AwsError::NoAnswer | AwsError::Throttled))
+            });
+            while running.len() < AT_ONCE && !(silent && answers.len() + running.len() >= AT_ONCE) {
                 let Some((at, profile)) = waiting.next() else {
                     break;
                 };
-                if !self.aws_is_on(&profile.name) {
+                let saved = self.connectors.aws.saved.load(Ordering::SeqCst);
+                if on.as_ref().is_none_or(|(of, _)| *of != saved) {
+                    on = Some((saved, self.aws_names_on()));
+                }
+                if !on
+                    .as_ref()
+                    .is_some_and(|(_, on)| on.contains(&profile.name))
+                {
                     continue;
                 }
                 let number = self.connectors.aws.inner.lock().unwrap().question();
@@ -575,8 +629,8 @@ impl Engine {
     }
 
     /// Takes over what the profiles answered, but for a login that answered a later question
-    /// already. Gives how many logins expired just now.
-    fn aws_answered(inner: &mut Inner, answers: &Answers, now: DateTime<Utc>) -> usize {
+    /// already. Gives, for each login that expired just now, the profile that found it out.
+    fn aws_answered(inner: &mut Inner, answers: &Answers, now: DateTime<Utc>) -> Vec<String> {
         let newest = inner.heard.clone();
         let fresh = answers.iter().filter(|(p, number, _)| {
             let taken = newest.get(&login_key(&p.login));
@@ -617,7 +671,7 @@ impl Engine {
             }
         }
         if !any {
-            return 0;
+            return Vec::new();
         }
         if heard {
             inner.silent = 0;
@@ -634,11 +688,11 @@ impl Engine {
         for key in &works {
             kept.expired.remove(key);
         }
-        let mut new = 0;
+        let mut new = Vec::new();
         for (key, found_by) in expired {
             if !works.contains(&key) && !kept.expired.contains_key(&key) {
                 kept.expired.insert(key, found_by.to_string());
-                new += 1;
+                new.push(found_by.to_string());
             }
         }
         new
@@ -677,13 +731,15 @@ impl Engine {
         let now = self.now();
         let new = self.aws_switch(|inner| {
             inner.kept.connected = true;
+            inner.kept.unreadable = false;
             Self::aws_answered(inner, &answers, now)
         })?;
         self.aws_change(|_| ());
-        for _ in 0..new {
-            self.aws_notice();
+        for profile in new {
+            self.aws_notice(&profile);
         }
         self.publish_unseen();
+        self.aws_wake();
         to_value(&self.aws_entry())
     }
 
@@ -700,8 +756,8 @@ impl Engine {
             let new = self.aws_change_from(&self.settings(), Some(generation), |inner| {
                 Self::aws_answered(inner, &answers, now)
             });
-            for _ in 0..new.unwrap_or(0) {
-                self.aws_notice();
+            for profile in new.into_iter().flatten() {
+                self.aws_notice(&profile);
             }
         }
         to_value(&self.aws_entry())
@@ -777,7 +833,7 @@ impl Engine {
             new
         });
         if new {
-            self.aws_notice();
+            self.aws_notice(profile);
         }
     }
 
@@ -802,6 +858,20 @@ impl Engine {
     /// nothing is, and a refusal of the profile's identity is lifted too. A round's problem
     /// does not replace a refusal of the identity, which is shown first.
     pub(in crate::engine) fn aws_profile_problem(&self, profile: &str, problem: Option<String>) {
+        self.aws_problem(profile, problem, |kept| &mut kept.problems);
+    }
+
+    /// The same for what a cost check found, which is kept apart from the alarm rounds'.
+    pub(in crate::engine) fn aws_cost_problem(&self, profile: &str, problem: Option<String>) {
+        self.aws_problem(profile, problem, |kept| &mut kept.cost_problems);
+    }
+
+    fn aws_problem(
+        &self,
+        profile: &str,
+        problem: Option<String>,
+        of: fn(&mut Kept) -> &mut BTreeMap<String, String>,
+    ) {
         let now = self.now();
         let file = self.aws_file();
         let login = file.iter().find(|p| p.name == profile);
@@ -818,10 +888,10 @@ impl Engine {
                     if identity.is_some_and(|why| why.starts_with(COULD_NOT_ASK)) {
                         inner.kept.identity.remove(profile);
                     }
-                    inner.kept.problems.insert(profile.to_string(), problem);
+                    of(&mut inner.kept).insert(profile.to_string(), problem);
                 }
                 None => {
-                    inner.kept.problems.remove(profile);
+                    of(&mut inner.kept).remove(profile);
                     inner.kept.identity.remove(profile);
                 }
             }

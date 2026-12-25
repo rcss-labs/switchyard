@@ -164,8 +164,11 @@ impl Engine {
         // An app sends an item's title as the name. Of an AWS item that is what AWS said, so
         // the stored request holds a name only when the owner typed another (`draft_pr_text`).
         if let Some(item) = source.as_ref().filter(|i| i.source == SourceKind::Aws) {
-            req.name
-                .take_if(|n| n.trim().is_empty() || n.trim() == item.title.trim());
+            // An app may send it shortened: its beginning is AWS's words as well.
+            req.name.take_if(|n| {
+                let shortened = n.trim().trim_end_matches('…').trim_end_matches("...");
+                item.title.trim().starts_with(shortened.trim_end())
+            });
         }
         self.persist_request(&id, &req);
         let engine = self.arc();

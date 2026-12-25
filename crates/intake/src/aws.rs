@@ -140,6 +140,11 @@ pub fn alarms(json: &str) -> Result<Read<Alarm>, IntakeError> {
             if !matches!(found["StateValue"].as_str(), None | Some("ALARM")) {
                 continue;
             }
+            // A name that could break a line is left out. It is no fault of the answer, which
+            // could otherwise never settle anything.
+            if text(&found["AlarmArn"]).contains(breaks) {
+                continue;
+            }
             match read_alarm(found, kind) {
                 Some(alarm) => read.items.push(alarm),
                 None => read.unreadable += 1,
@@ -209,9 +214,22 @@ fn breaks(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
+/// What is not seen and changes how a name reads: bidi controls and zero-width characters.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
 /// A name: one line, cut.
 pub(crate) fn line(text: &str) -> String {
-    truncate_title(&text.replace(breaks, " "), LONGEST_NAME)
+    truncate_title(&text.replace(unseen, "").replace(breaks, " "), LONGEST_NAME)
 }
 
 /// A longer text, which keeps its lines.
@@ -289,7 +307,11 @@ fn read_alarm(found: &Value, kind: AlarmKind) -> Option<Alarm> {
         kind,
         reason: long(text(&found["StateReason"])),
         since,
-        rule: long(&rule),
+        // Without a metric only the punctuation between its parts is left.
+        rule: match rule.chars().any(char::is_alphanumeric) {
+            true => long(&rule),
+            false => String::new(),
+        },
     })
 }
 
@@ -1125,5 +1147,30 @@ mod tests {
         let own = anomaly("two-accounts");
         let body = anomaly_item(&own, &asked(), Some("<i>")).body;
         assert!(body.starts_with("\\<i> · eu-west-1 · "), "{body}");
+    }
+
+    fn one(name: &str, shown: &str) -> Read<Alarm> {
+        let answer = json!({"MetricAlarms": [{
+            "AlarmArn": format!("arn:aws:cloudwatch:eu-west-1:111111111111:alarm:{name}"),
+            "AlarmName": shown,
+        }]});
+        alarms(&answer.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_rule_of_punctuation_alone_is_left_out() {
+        assert_eq!(one("a", "a").items[0].rule, "");
+    }
+
+    #[test]
+    fn a_name_with_control_characters_is_skipped_and_not_unreadable() {
+        let read = one("a\nb", "a\nb");
+        assert_eq!((read.items.len(), read.unreadable), (0, 0));
+    }
+
+    #[test]
+    fn a_name_loses_bidi_and_zero_width_characters() {
+        let read = one("a", "a\u{202e}b\u{200b}c\u{2066}d\u{feff}");
+        assert_eq!(read.items[0].name, "abcd");
     }
 }

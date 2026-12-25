@@ -152,7 +152,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
-| `connector_refused` | Jira, GitHub, Slack, AWS or one of the two Yumdrake logins ("Yumdrake's Inbox login", "Yumdrake's agents' login") no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
+| `connector_refused` | Jira, GitHub, Slack, AWS or one of the two Yumdrake logins ("Yumdrake's Inbox login", "Yumdrake's agents' login") no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem`. AWS while another login still works: "An AWS login has expired" (see "AWS") |
 
 | `pull_request_checks` | Checks of a pull request failed; once for each commit | The session's name and "checks failed"; which failed |
 | `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
@@ -304,7 +304,9 @@ Core sends `connectors_changed` whenever the answer of `aws.profiles` changes: a
 | `refused` | No login works. `problem` is the sentence, `command?` what the owner can run |
 | `unreachable` | AWS cannot be reached; `problem` says why |
 
-Each login that expires sends one notice `connector_refused` with `connector: "aws"` and that login's sentence, also when another login still works and the state stays `connected`.
+Each login that expires sends one notice `connector_refused` with `connector: "aws"`. While another login still works, and the state stays `connected`, its title is "An AWS login has expired" and it names the profile; when no login works it is "AWS is not connected any more" with "The SSO login is expired.".
+
+If Core finds at a start that it cannot read what it kept of AWS, the entry is `unreachable` with `is_set` true and says so; the source is off and nothing is asked. Core leaves its file as it is until the owner connects again or disconnects.
 
 ## Inbox items
 
@@ -359,7 +361,7 @@ Listed are the runs that the owner of the `yumdrake` token requested (those of t
 
 `PROFILE` and the fact `Account` name the profile of the account, else the account's number. A cost's account is the one with the largest contribution; only 12 digits count as one. A fact without a value is left out, and more facts and `sections` may follow: an app draws what it is given.
 
-An alarm is listed when it has been in `ALARM` for at least 2 minutes and has the tag. It goes when AWS says it is OK, deleted or untagged; one that could not be asked about stays. Firing again makes it unseen, also when dismissed. A cost is listed from `cost_min_usd`, is unseen again once its impact has doubled, and goes 7 days after its last change.
+An alarm is listed when it has been in `ALARM` for at least 2 minutes and has the tag. It goes when AWS says it is OK, deleted or untagged; one that could not be asked about stays. One that lost its tag while an agent works on it stays listed with the chip `Alarm` it had: Core no longer follows it. Firing again makes it unseen, also when dismissed. A cost is listed from `cost_min_usd`, is unseen again once its impact has doubled, and goes 7 days after its last change once AWS no longer gives it.
 
 **The repository.** As for Yumdrake, `workspace.suggest` answers the repository an agent last started in for the same alarm, or for the same account and service.
 

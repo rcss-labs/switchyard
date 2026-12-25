@@ -31,6 +31,8 @@ const COST_EVERY: TimeDelta = TimeDelta::hours(24);
 /// How far back anomalies are asked for, and how long one stays after its last change.
 const COST_KEPT: TimeDelta = TimeDelta::days(7);
 const NEEDS_CLI: &str = "Switchyard needs the AWS CLI, version 2.";
+const NO_COST_ANSWER: &str =
+    "AWS did not answer the cost question. Switchyard asks again tomorrow.";
 const ALARM: &str = "ALARM";
 const ANOMALY: &str = "ANOMALY";
 const OK_AGAIN: &str = "OK again";
@@ -76,8 +78,6 @@ struct Known {
     /// When AWS last answered for the tags of an alarm, by ARN, counted in `tag_answers`.
     tag_turns: HashMap<String, u64>,
     tag_answers: u64,
-    alarm_problems: HashMap<String, String>,
-    cost_problems: HashMap<String, String>,
     /// When the last alarm round began, and how long after that the next one is due.
     started: Option<(Instant, Duration)>,
     /// What could be listed at the last look: a changed file hides or brings back items.
@@ -92,6 +92,8 @@ fn round_every(pairs: usize) -> Duration {
 /// What one round does not ask any more.
 #[derive(Default)]
 struct Ended {
+    /// The tag key and value that an alarm round asks for.
+    tag: (String, String),
     /// Logins, each with the profile that found it expired, when it was that.
     logins: HashMap<SsoLogin, Option<String>>,
     /// Profiles and regions that were silent or asked to slow down. Nothing there is settled.
@@ -133,7 +135,10 @@ async fn ask<T: Send + 'static>(
             return None;
         }
     }
-    if !engine.aws_wanted(kind) || !before(&engine) {
+    if !engine.aws_wanted(kind)
+        || !engine.aws_still_fits(kind, &round, &profile, region)
+        || !before(&engine)
+    {
         return None;
     }
     let cli = engine.aws_cli();
@@ -277,18 +282,13 @@ impl Engine {
             self.aws_apply_amount();
         }
         self.publish_unseen();
-        self.rounds.wake_alarms.notify_one();
-        self.rounds.wake_costs.notify_one();
+        self.aws_wake();
     }
 
-    /// What is wrong with a profile, of its alarms and of its costs.
-    fn tell_problem(&self, profile: &str) {
-        let problem = {
-            let known = self.rounds.known.lock().unwrap();
-            let alarm = known.alarm_problems.get(profile);
-            alarm.or_else(|| known.cost_problems.get(profile)).cloned()
-        };
-        self.aws_profile_problem(profile, problem);
+    /// AWS was connected or the settings changed: the loop looks now.
+    pub(in crate::engine) fn aws_wake(&self) {
+        self.rounds.wake_alarms.notify_one();
+        self.rounds.wake_costs.notify_one();
     }
 
     // ---- Alarms ----
@@ -350,6 +350,8 @@ impl Engine {
         }
 
         let round = Round::default();
+        let tag = (settings.aws.tag_key.clone(), settings.aws.tag_value.clone());
+        round.lock().unwrap().tag = tag;
         let mut answered = HashSet::new();
         let mut errors = Vec::new();
         self.try_expired(&profiles, &round, &mut answered, &mut errors)
@@ -383,7 +385,10 @@ impl Engine {
             };
             *ok = true;
             answered.insert(pair.profile.login.clone());
-            if !self.aws_wanted(Kind::Alarms) {
+            // An answer that no longer fits the settings is dropped, and settles nothing.
+            if !self.aws_wanted(Kind::Alarms)
+                || !self.aws_still_fits(Kind::Alarms, &round, &pair.profile, &pair.region)
+            {
                 continue;
             }
             let at = (pair.profile.name.clone(), pair.region.clone());
@@ -394,16 +399,10 @@ impl Engine {
         }
 
         for (name, (refused, ok)) in problems {
-            {
-                let mut known = self.rounds.known.lock().unwrap();
-                match refused {
-                    Some(problem) => known.alarm_problems.insert(name.clone(), problem),
-                    // Without an answer what was wrong still is.
-                    None if ok => known.alarm_problems.remove(&name),
-                    None => continue,
-                };
+            // Without an answer what was wrong still is.
+            if refused.is_some() || ok {
+                self.aws_profile_problem(&name, refused);
             }
-            self.tell_problem(&name);
         }
         self.tell_round(&round, &answered, &errors, true);
     }
@@ -474,6 +473,29 @@ impl Engine {
                 Kind::Alarms => alarms_wanted(&settings),
                 Kind::Costs => settings.aws.costs,
             }
+    }
+
+    /// Whether the profile and region, and the tag of an alarm round, are still what the
+    /// settings and the owner's file say.
+    fn aws_still_fits(
+        &self,
+        kind: Kind,
+        round: &Round,
+        profile: &SsoProfile,
+        region: &str,
+    ) -> bool {
+        let settings = self.settings().aws;
+        let (asked, cost_asked, regions) = self.aws_places(&settings);
+        match kind {
+            Kind::Costs => cost_asked.contains(profile),
+            Kind::Alarms => {
+                let round = round.lock().unwrap();
+                round.tag.0 == settings.tag_key
+                    && round.tag.1 == settings.tag_value
+                    && asked.contains(profile)
+                    && (region == NO_REGION || regions.iter().any(|r| r == region))
+            }
+        }
     }
 
     /// What a round found of the logins, and whether anybody answered it.
@@ -818,7 +840,7 @@ impl Engine {
                 Ok(_) => {}
                 Err(AwsError::Denied(action)) => {
                     answered.insert(profile.login.clone());
-                    self.cost_problem(&profile.name, Some(denied(&action)));
+                    self.aws_cost_problem(&profile.name, Some(denied(&action)));
                     continue;
                 }
                 Err(error) => {
@@ -881,17 +903,6 @@ impl Engine {
         stored.is_ok()
     }
 
-    fn cost_problem(&self, profile: &str, problem: Option<String>) {
-        {
-            let mut known = self.rounds.known.lock().unwrap();
-            match problem {
-                Some(problem) => known.cost_problems.insert(profile.to_string(), problem),
-                None => known.cost_problems.remove(profile),
-            };
-        }
-        self.tell_problem(profile);
-    }
-
     async fn ask_costs(&self, round: &Round, profile: SsoProfile) {
         let since = (self.now() - COST_KEPT).date_naive();
         let asked = profile.clone();
@@ -924,10 +935,12 @@ impl Engine {
             Err(AwsError::Denied(action)) => Some(denied(&action)),
             Err(AwsError::Expired) => None,
             Err(AwsError::Other(_)) => Some("AWS refused the cost question.".into()),
-            // Says nothing about what the profile may do.
-            Err(_) => return,
+            // The day is used up: the card says why nothing is new.
+            Err(AwsError::NoAnswer | AwsError::Throttled) => Some(NO_COST_ANSWER.into()),
+            // The entry says what is wrong with the `aws` command.
+            Err(AwsError::Missing | AwsError::OldCli) => return,
         };
-        self.cost_problem(&profile.name, problem);
+        self.aws_cost_problem(&profile.name, problem);
     }
 
     /// Stores an answer about `account`. One that AWS no longer gives stays until seven days
@@ -965,8 +978,11 @@ impl Engine {
             .cloned()
             .chain(new)
             .collect();
+        // The seven days count only for what AWS no longer gives.
         if whole {
-            rows.retain(|row| now - row.last_change <= COST_KEPT);
+            rows.retain(|row| {
+                now - row.last_change <= COST_KEPT || found.iter().any(|a| a.id == row.id)
+            });
         }
         if self.store.save_anomalies(account, &rows).is_err() {
             tracing::warn!("the unusual costs cannot be stored");
@@ -1111,19 +1127,32 @@ impl Engine {
     }
 }
 
-/// Looks every second whether AWS was connected or the settings changed, or a round is due.
+/// Looks every second whether the settings changed or a round is due. While AWS is not
+/// connected it waits to be woken, and reads nothing.
 pub(in crate::engine) async fn aws_loop(engine: Arc<Engine>) {
     // For a test of connecting, which has no rounds.
     if engine.cfg.aws_round_every == Some(Duration::MAX) {
         return;
     }
     let look = engine.cfg.aws_round_every.unwrap_or(Duration::from_secs(1));
+    let wait = async |woken: &Notify| {
+        if engine.aws_connected() {
+            tokio::select! {
+                _ = tokio::time::sleep(look) => {}
+                _ = woken.notified() => {}
+            }
+            true
+        } else {
+            woken.notified().await;
+            false
+        }
+    };
     let alarms = async {
         let mut last = None;
         loop {
-            tokio::select! {
-                _ = tokio::time::sleep(look) => {}
-                _ = engine.rounds.wake_alarms.notified() => {}
+            // After a time without a connection the next round starts at once.
+            if !wait(&engine.rounds.wake_alarms).await {
+                last = None;
             }
             engine.aws_look_for_alarms(&mut last).await;
         }
@@ -1131,9 +1160,8 @@ pub(in crate::engine) async fn aws_loop(engine: Arc<Engine>) {
     let costs = async {
         let mut last = None;
         loop {
-            tokio::select! {
-                _ = tokio::time::sleep(look) => {}
-                _ = engine.rounds.wake_costs.notified() => {}
+            if !wait(&engine.rounds.wake_costs).await {
+                last = None;
             }
             engine.aws_look_for_costs(&mut last).await;
         }

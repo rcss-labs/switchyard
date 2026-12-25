@@ -81,7 +81,7 @@ A management account can have monitors for all the accounts of your organization
 
 - **From** is the total impact in US dollars from which a cost is shown. It is $5 unless you change it. `0` shows everything. A new amount works on the costs that are already known, without a new question to AWS.
 - Costs are asked about once a day for each account, for the last 7 days. **Refresh** does not ask, and neither does connecting again on the same day. If the computer's clock is wrong, one extra question is possible.
-- A cost becomes unread again when its impact has doubled since you saw or dismissed it. It leaves the Inbox 7 days after its last change, once a later check has had a whole answer.
+- A cost becomes unread again when its impact has doubled since you saw or dismissed it. It leaves the Inbox 7 days after its last change, once AWS no longer gives it and a later check has had a whole answer.
 
 ## What it costs
 
@@ -98,7 +98,7 @@ Each check makes one request for each profile and region, and one more for each 
 | No alarm fires | about 21,600 | $0 | about $0.22 |
 | All 5 fire all month | about 129,600 | $0 | about $1.30 |
 
-The free million is shared with everything else that calls CloudWatch in that account, such as monitoring tools. More requests come from **Refresh**, from long lists of firing alarms, and from a second computer with Switchyard. A firing alarm without your tag adds about 720 a month.
+The free million is shared with everything else that calls CloudWatch in that account, such as monitoring tools. More requests come from **Refresh**, from long lists of firing alarms, and from a second computer with Switchyard, which asks the paid cost questions again as well. A firing alarm without your tag adds about 720 a month.
 
 ## What Switchyard may do
 
@@ -128,7 +128,7 @@ A policy that is enough for the Inbox:
 
 Keep `"Resource": "*"`: with a narrower one, AWS does not answer composite alarms.
 
-Switchyard changes nothing in AWS. For this source it assumes no role. It reads `~/.aws/config` and never writes it. It never runs `aws sso login` and opens no browser. It reads and stores no key or token. No text of an alarm or a cost goes to an AI before you start an agent.
+Switchyard changes nothing in AWS. For this source it assumes no role. It reads `~/.aws/config` and never writes it. It never runs `aws sso login` and opens no browser. Switchyard itself reads and stores no key or token. The `aws` command that it runs may renew your SSO login and writes its own caches (`~/.aws/sso/cache`, `~/.aws/cli/cache`); Switchyard writes nothing there. No text of an alarm or a cost goes to an AI before you start an agent.
 
 ## What an agent may do
 
@@ -159,6 +159,8 @@ The four permissions above are enough for the Inbox but not for finding a cause.
 | "The SSO login is expired." | The same, with the command shown. |
 | "The permission NAME is missing." | Add that permission to the profile's permission set. `sso:GetRoleCredentials` means AWS no longer gives you this account with this profile. |
 | "AWS could not be asked: …" | The rest of the sentence is what the `aws` command said. Try the same profile in a terminal. |
+| "AWS did not answer the cost question. Switchyard asks again tomorrow." | Nothing. If it stays, check your network. |
+| "Switchyard cannot read what it kept of AWS. Disconnect AWS and connect it again." | Press **Disconnect**, then **Connect**. |
 | "AWS refused the cost question." | Check that Cost Explorer is enabled for the account. Switchyard asks again after 24 hours. |
 | "AWS cannot be reached: it did not answer.", "AWS does not answer." or "AWS asked to slow down." | Check your network and wait. Items stay. A check stops asking a profile and region at the first silence or request to slow down, and tries again next time. |
 | "Set a tag to see alarms." | Fill in **Tag**. |
@@ -167,7 +169,7 @@ The four permissions above are enough for the Inbox but not for finding a cause.
 
 **An alarm is missing.** Check that it has been in `ALARM` for 2 minutes; that its tag matches, capital letters included; that its region is under **Regions**; and that the profile of its account is on.
 
-**An alarm says "OK again".** It stopped firing or was deleted. It stays because an agent works on it.
+**An alarm says "OK again".** It stopped firing or was deleted. It stays because an agent works on it. An alarm whose tag was removed stays too while an agent works on it, and still says "Alarm".
 
 **Not supported.** The China and GovCloud regions, and endpoints of your own set in the AWS configuration or in `AWS_ENDPOINT_URL` variables, which Switchyard ignores.
 

@@ -14,7 +14,7 @@ use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
 use switchyard_core::engine::Engine;
 use switchyard_intake::FakeHttp;
-use switchyard_proto::{Settings, SourceItem};
+use switchyard_proto::{Settings, SourceItem, SourceKind};
 use switchyard_secrets::{
     Broker, CommandOutput, CommandRunner, CommandSpec, KeychainBackend, KeychainError, Platform,
     Secret,
@@ -315,8 +315,22 @@ async fn rig_with(profiles: &[Profile], regions: &[&str], every: Duration) -> Ri
     let aws = Arc::new(Aws::default());
     std::fs::create_dir_all(cfg.aws_config_file.parent().unwrap()).unwrap();
     write(&cfg, &aws, profiles);
+    // Core starts as one that is connected already. Connecting here would wake the loop, which
+    // asks the day's cost question before a test can.
+    std::fs::write(
+        cfg.data_dir.join("aws.json"),
+        r#"{"connected": true, "worked_at": "2026-12-25T00:00:00Z"}"#,
+    )
+    .unwrap();
+    let mut settings = Settings {
+        enabled_sources: vec![SourceKind::Aws],
+        ..Settings::default()
+    };
+    settings.aws.regions = regions.iter().map(|r| r.to_string()).collect();
+    settings.aws.tag_key = "switchyard".into();
+    store.put_settings(&settings).unwrap();
     let (core, client) = core(&cfg, &store, &aws).await;
-    let mut rig = Rig {
+    let rig = Rig {
         _dir: dir,
         cfg,
         store,
@@ -325,12 +339,6 @@ async fn rig_with(profiles: &[Profile], regions: &[&str], every: Duration) -> Ri
         client,
         clock,
     };
-    let regions: Vec<String> = regions.iter().map(|r| r.to_string()).collect();
-    rig.set(|s| {
-        s.aws.regions = regions;
-        s.aws.tag_key = "switchyard".into();
-    });
-    rig.ok("connectors.connect", json!({"name": "aws"})).await;
     rig.world().ran.clear();
     rig
 }
@@ -725,8 +733,7 @@ async fn a_refusal_is_an_answer_and_slowing_down_is_none() {
     rig.alarms().await;
     rig.wrong("ce get-anomalies", "*", "*", Answer::Silent);
     rig.costs().await;
-    let said = rig.said_of("prod").await;
-    assert!(said.get("problem").is_none(), "{said}");
+    assert_eq!(rig.said_of("prod").await["problem"], NO_COST_ANSWER);
 }
 
 #[tokio::test]
@@ -890,12 +897,10 @@ async fn an_item_with_an_agent_stays_and_says_ok_again() {
     rig.alarms().await;
     assert_eq!(rig.listed().await, std::slice::from_ref(&id));
     assert_eq!(rig.chip(&id), "OK again");
+    // The agent's brief is made from these.
     let facts = rig.item(&id).detail.unwrap().facts;
-    assert_eq!(
-        facts.len(),
-        2,
-        "the agent's brief is made from them: {facts:?}"
-    );
+    let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(labels, ["Account", "Region", "Since"]);
     rig.store.unlink_session(&id).unwrap();
     assert_eq!(
         rig.listed().await,
@@ -1525,4 +1530,88 @@ async fn a_cost_seen_at_nothing_is_new_again_from_one_dollar() {
         rig.costs().await;
         assert_eq!(rig.item(&id).seen, seen, "{impact}");
     }
+}
+
+const NO_COST_ANSWER: &str =
+    "AWS did not answer the cost question. Switchyard asks again tomorrow.";
+
+// ---- What changes while the tags are read ----
+
+async fn changed_while_tags_are_read(change: impl AsyncFnOnce(&mut Rig)) {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    for n in 0..10 {
+        rig.fire(ONE, WEST, &format!("a-{n}"), 600);
+    }
+    rig.hold(&["list-tags-for-resource"]);
+    let engine = rig.engine();
+    let round = tokio::spawn(async move { engine.aws_alarm_round().await });
+    rig.held(3).await;
+    change(&mut rig).await;
+    rig.release();
+    round.await.unwrap();
+    assert_eq!(
+        rig.count("list-tags-for-resource"),
+        3,
+        "no further question"
+    );
+    assert_eq!(rig.store.list_source_items().unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_changed_tag_value_ends_the_round() {
+    changed_while_tags_are_read(async |rig| rig.set(|s| s.aws.tag_value = "other".into())).await;
+}
+
+#[tokio::test]
+async fn a_region_taken_out_ends_the_round() {
+    changed_while_tags_are_read(async |rig| rig.set(|s| s.aws.regions = vec![CENTRAL.into()]))
+        .await;
+}
+
+#[tokio::test]
+async fn a_profile_switched_off_ends_the_round() {
+    changed_while_tags_are_read(async |rig| {
+        let off = json!({"name": "prod", "on": false});
+        rig.set(|s| s.aws.profiles = vec![serde_json::from_value(off).unwrap()]);
+    })
+    .await;
+}
+
+// ---- Problems of a profile ----
+
+#[tokio::test]
+async fn an_alarm_round_keeps_what_is_wrong_with_the_costs() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.wrong("ce get-anomalies", "*", "*", Answer::Refused);
+    rig.costs().await;
+    let missing = "The permission ce:GetAnomalies is missing.";
+    assert_eq!(rig.said_of("prod").await["problem"], missing);
+    // Core knows of it only from what it stored, as the next question is a day away.
+    rig.restart().await;
+    rig.alarms().await;
+    assert_eq!(rig.said_of("prod").await["problem"], missing);
+}
+
+// ---- A loop with nothing to do ----
+
+#[tokio::test]
+async fn nothing_is_read_or_asked_until_aws_is_connected() {
+    let mut rig = rig_with(&[prod()], &[WEST], Duration::from_millis(30)).await;
+    until("rounds", || rig.count("describe-alarms") >= 1).await;
+    rig.ok("connectors.disconnect", json!({"name": "aws"}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    rig.ran();
+    // A loop that still looked at the settings would take this for a connection.
+    rig.set(|s| s.enabled_sources.push(SourceKind::Aws));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.ran(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_cost_that_aws_still_gives_stays_however_old() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.anomaly(ONE, "a", 10.0, 30);
+    rig.costs().await;
+    assert_eq!(rig.listed().await, [cost_id(ONE, "a")]);
 }
