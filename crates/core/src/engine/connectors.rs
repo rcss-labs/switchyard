@@ -274,8 +274,7 @@ impl Record {
             }
             Err(CheckError::Login(reason)) => {
                 self.state = ConnectorState::Refused;
-                // Yumdrake's own words say why, such as that the account is disabled.
-                self.problem = Some(match saved && !is_yumdrake(name) {
+                self.problem = Some(match saved {
                     true => no_longer_accepted(name),
                     false => reason.clone(),
                 });
@@ -603,7 +602,7 @@ impl Engine {
                 yumdrake: Some(found),
                 ..
             }) if kept => Ok(found.user_id),
-            Err(CheckError::Login(reason)) => Err(reason),
+            Err(CheckError::Login(_)) => Err(no_longer_accepted(YUMDRAKE)),
             Err(CheckError::Refused { reason, .. }) => Err(format!("Yumdrake: {reason}")),
             Err(CheckError::Unreachable(why)) => Err(why),
             Ok(_) => Err("Yumdrake: the login changed meanwhile.".into()),
