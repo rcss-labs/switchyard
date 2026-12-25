@@ -11,6 +11,7 @@
 #include <functional>
 
 #include "appcontroller.h"
+#include "singleinstance.h"
 #include "terminalbridge.h"
 #include "terminalhost.h"
 
@@ -60,6 +61,8 @@ public:
     void setTrayAvailable(std::function<bool()> available) { m_trayAvailable = std::move(available); }
     /// Whether the desktop is ending the session (logout, shutdown). Replaced in tests.
     void setSessionEnding(std::function<bool()> ending) { m_sessionEnding = std::move(ending); }
+    /// The hold on being the only Switchyard of this Core: a later start shows this window, a restart hands it over.
+    void setInstance(SingleInstance *instance);
     /// What actually ends the app. Replaced in tests.
     void setQuitter(std::function<void()> quitter) { m_quitter = std::move(quitter); }
 
@@ -79,10 +82,17 @@ protected:
     void withdrawPullNotices(const std::function<bool(const QString &id, const QString &kind)> &over);
 
 private:
+    void toggleFromTray();
     void quitNow();
     void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
     void placeTerminal();
+    /// The open menus, tooltips and drop-downs: QML draws them inside the scene, so the terminal widget above it
+    /// is cut away where they are. One rule for all of them, those added later too. Popup windows of their own were
+    /// not chosen: from a QQuickWidget their parent is a window that is never shown.
+    QList<QQuickItem *> popupItems() const;
+    void uncoverPopups();
+    QRegion m_popups; ///< in the central widget's coordinates, as the slot
     void updateTray();
     void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {},
                           const QString &questionId = {});
@@ -124,6 +134,7 @@ private:
     std::function<void()> m_quitter;
     std::function<bool()> m_trayAvailable;
     std::function<bool()> m_sessionEnding;
+    SingleInstance *m_instance = nullptr;
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };

@@ -16,6 +16,7 @@
 #include <QMenu>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QApplication>
 #include <QFileInfo>
@@ -49,14 +50,21 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_host = new TerminalHost(m_central);
     m_host->hide();
     m_bridge = new TerminalBridge(controller, m_host, this);
+    m_bridge->setToolTipParent(m_quick);
     TerminalSlot::setBridge(m_bridge);
 
+    // A question asked in a window hidden in the tray is never seen. Connected before the screens are loaded,
+    // so the window is up when the dialog opens.
+    connect(controller, &AppController::leaveAsked, this, &MainWindow::showMainWindow);
+    connect(controller, &AppController::quitAsked, this, &MainWindow::showMainWindow);
     m_quick->rootContext()->setContextProperty(QStringLiteral("app"), controller);
     m_quick->rootContext()->setContextProperty(QStringLiteral("terminals"), m_bridge);
     m_quick->setSource(QUrl(QStringLiteral("qrc:/qt/qml/Switchyard/Main.qml")));
     m_quick->setClearColor(palette().window().color());
 
     qApp->installEventFilter(this);
+    // A popup that opens, moves or goes draws a frame. Queued: the frame is finished first.
+    connect(m_quick->quickWindow(), &QQuickWindow::beforeSynchronizing, this, &MainWindow::uncoverPopups, Qt::QueuedConnection);
     connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered, int coveredTop) {
         m_slotRect = rect;
         m_slotVisible = visible;
@@ -71,6 +79,9 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_tray->setTitle(QStringLiteral("Switchyard"));
     m_trayMenu = new QMenu(this);
     m_tray->setContextMenu(m_trayMenu);
+    // What a click does is decided here. Left to itself the item would also act, on a window it may have taken over.
+    m_tray->setAssociatedWindow(nullptr);
+    connect(m_tray, &KStatusNotifierItem::activateRequested, this, &MainWindow::toggleFromTray);
     connect(controller, &AppController::countsChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::connectionStateChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
@@ -83,6 +94,10 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(&m_restoreJump, &QTimer::timeout, this, [this] {
         const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
         if (before && before->isVisible()) before->setFocus();
+    });
+    // The dropdown takes the keyboard in QML; opened without a click (a notification, the Plan page), Konsole still has it.
+    connect(controller->question(), &sy::QuestionsController::openChanged, this, [this] {
+        if (m_controller->question()->open()) m_quick->setFocus();
     });
     connect(controller, &AppController::jumpRequested, this, [this] {
         m_restoreJump.stop(); // the keyboard stays with the field; where it was before is still to be given back
@@ -107,6 +122,9 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // The scene goes after this and reports its terminal's place once more, when m_popups is gone.
+    disconnect(m_bridge, nullptr, this, nullptr);
+    disconnect(m_quick->quickWindow(), nullptr, this, nullptr);
     closeNotices();
     saveGeometryNow();
 }
@@ -194,16 +212,42 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         if (widget && widget->window() == this) {
             const QPoint at = m_central->mapFromGlobal(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
             if (type == QEvent::MouseButtonPress) {
+                // The terminal is not the scene's: a menu or drop-down would not learn of a click there.
+                if (widget == m_host || m_host->isAncestorOf(widget))
+                    for (auto *item : popupItems())
+                        if (auto *popup = item->parent()) QMetaObject::invokeMethod(popup, "close");
                 // Not while a dialog is open: the terminal is hidden then, and the click is the dialog's.
-                m_pressedOnTerminal = m_slotVisible && !m_controller->panel().isEmpty() && m_slotRect.adjusted(0, 0, -m_slotCovered, 0).contains(at);
+                m_pressedOnTerminal = m_slotVisible && (!m_controller->panel().isEmpty() || m_controller->question()->open())
+                                      && m_slotRect.adjusted(0, m_slotCoveredTop, -m_slotCovered, 0).contains(at);
             } else if (m_pressedOnTerminal) {
                 m_pressedOnTerminal = false;
                 // The click goes on to what is there first: a card moves back when the panel goes.
                 QMetaObject::invokeMethod(m_controller, &AppController::closePanel, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(m_controller->question(), &sy::QuestionsController::close, Qt::QueuedConnection);
             }
         }
     }
     return QMainWindow::eventFilter(watched, event);
+}
+
+QList<QQuickItem *> MainWindow::popupItems() const
+{
+    QList<QQuickItem *> out;
+    for (auto *layer : m_quick->quickWindow()->contentItem()->childItems()) {
+        if (!layer->inherits("QQuickOverlay")) continue;
+        for (auto *item : layer->childItems()) // the dimmers of modal popups are not popups: those hide the terminal
+            if (item->isVisible() && item->inherits("QQuickPopupItem")) out << item;
+    }
+    return out;
+}
+
+void MainWindow::uncoverPopups()
+{
+    QRegion popups;
+    for (const auto *item : popupItems()) popups += item->mapRectToScene(item->boundingRect()).toAlignedRect();
+    if (popups == m_popups) return;
+    m_popups = popups;
+    placeTerminal();
 }
 
 void MainWindow::placeTerminal()
@@ -212,8 +256,14 @@ void MainWindow::placeTerminal()
     m_host->setGeometry(m_slotRect);
     // The size stays; only what is drawn and clickable ends where a panel or the question's dropdown starts.
     const int left = m_slotRect.width() - m_slotCovered, below = m_slotRect.height() - m_slotCoveredTop;
-    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0) m_host->clearMask();
-    else m_host->setMask(left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
+    const QRegion popups = m_popups.translated(-m_slotRect.topLeft()) & QRect(QPoint(), m_slotRect.size());
+    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0 && popups.isEmpty()) {
+        m_host->clearMask();
+    } else {
+        QRegion seen = left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion();
+        seen -= popups;
+        m_host->setMask(seen.isEmpty() ? QRegion(-1, -1, 1, 1) : seen); // an empty region would clear the mask
+    }
     for (auto *w : m_host->findChildren<QWidget *>()) w->update();
     m_host->update();
     // Whether it shows is the bridge's to say (sync): the page the host has on top need not be the selected agent's.
@@ -224,21 +274,38 @@ void MainWindow::showAgent(const QString &id, const QString &tab)
 {
     // From a notification or the tray, with the window not in front: the owner has not looked at the plan.
     if (!isActiveWindow()) m_controller->plan()->keepUnseen();
-    show();
-    raise();
-    activateWindow();
+    showMainWindow();
     m_controller->openAgent(id, tab);
 }
 
 void MainWindow::showMainWindow()
 {
+    setWindowState(windowState() & ~Qt::WindowMinimized);
     show();
     raise();
     activateWindow();
 }
 
+void MainWindow::setInstance(SingleInstance *instance)
+{
+    m_instance = instance;
+    connect(instance, &SingleInstance::showRequested, this, [this](const QString &token) {
+        // The second start's token: Wayland only lets a window come forward with one, and Qt takes it from here.
+        if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toLatin1());
+        showMainWindow();
+    });
+}
+
+void MainWindow::toggleFromTray()
+{
+    // As Plasma does: a click on the icon of the window in front puts it away, provided there is a tray to bring it back.
+    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hide();
+    else showMainWindow();
+}
+
 void MainWindow::relaunch(const QString &version)
 {
+    if (m_controller->asking()) showMainWindow(); // the open question, again
     // Unsaved edits in a global file are asked about first; staying puts the "updated" banner back instead.
     m_controller->requestLeave([this, version] { relaunchNow(version); }, [this] { m_controller->relaunchFailed(); });
 }
@@ -247,6 +314,7 @@ void MainWindow::requestQuit()
 {
     // First the unsaved edits, then the agents: with the direct terminal quitting stops them, so the owner is asked
     // when any is working, and every run is stopped before the app goes.
+    if (m_controller->asking()) showMainWindow(); // asked already, perhaps in a window hidden since: bring it up
     m_controller->requestLeave([this] { m_controller->askQuit([this] { quitNow(); }); });
 }
 
@@ -254,6 +322,7 @@ void MainWindow::quitNow()
 {
     m_quitting = true;
     closeNotices();
+    if (m_instance) m_instance->release(); // a start from now on opens a new app, not a window that is going away
     m_quitter();
 }
 
@@ -269,7 +338,10 @@ void MainWindow::relaunchNow(const QString &version)
     m_relaunchStopped = false;
     saveGeometryNow(); // view state is written as it changes; this adds the window and flushes the file
     const QString exe = m_controller->executablePath();
+    // Given up before the new run starts: it would find the name taken, hand over to this one and end.
+    if (m_instance) m_instance->release();
     if (!QFileInfo(exe).isExecutable() || !m_launcher(exe, m_arguments)) {
+        if (m_instance) m_instance->reclaim();
         Q_EMIT m_controller->errorMessage(QStringLiteral("Switchyard could not restart itself. Close it and open it again to use the new version."));
         m_controller->relaunchFailed();
         return;

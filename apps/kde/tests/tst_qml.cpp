@@ -33,6 +33,8 @@
 
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
+#include "app/singleinstance.h"
+#include "privatebus.h"
 #include "app/terminalslot.h"
 #include "app/themeapplier.h"
 #include "client/links.h"
@@ -164,6 +166,14 @@ static void chooseItem(Harness &s, const QString &id)
     QMetaObject::invokeMethod(row, "clicked");
 }
 
+/// The row of an inbox item that the list has made, if it has one.
+static QQuickItem *inboxRow(Harness &s, const QString &id)
+{
+    for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+        if (item->objectName() == "inboxRow_" + id && item->isVisible()) return item;
+    return nullptr;
+}
+
 // ---- the panel over the terminal (docs/superpowers/specs/2026-12-23-agent-side-panel-design.md) ---------
 
 static const char *const kPanels[] = {"brief", "diff", "rules", "info", "workers"};
@@ -212,6 +222,35 @@ static void openTerminalRunning(Harness &s, const QString &script)
     s.controller.openAgent("s3", "terminal");
     QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3") && s.window->terminalHost()->isVisible(); }, 8000));
     s.settle(600);
+}
+
+/// Where the open menus, tooltips and drop-downs are drawn.
+static QList<QRect> popupRects(Harness &s)
+{
+    QList<QRect> out;
+    for (auto *layer : s.window->quickWidget()->quickWindow()->contentItem()->childItems()) {
+        if (!layer->inherits("QQuickOverlay")) continue;
+        for (auto *item : layer->childItems())
+            if (item->isVisible() && item->inherits("QQuickPopupItem")) out << sceneRect(item);
+    }
+    return out;
+}
+
+/// The one open popup lies over the terminal's place, and the terminal is cut away there and nowhere far from it.
+/// Returns a point of the popup that the terminal would otherwise have.
+static void popupIsSeenOverTheTerminal(Harness &s, QPoint *point)
+{
+    QTRY_COMPARE(popupRects(s).size(), 1);
+    s.settle(400); // it has faded in and stands still
+    const QRect popup = popupRects(s).first();
+    const QRect over = popup.intersected(s.window->terminalHost()->geometry());
+    QVERIFY2(over.width() > 4 && over.height() > 4, qPrintable(QString("the popup %1,%2 %3x%4 does not cross the terminal at %5: the test says nothing").arg(popup.x()).arg(popup.y()).arg(popup.width()).arg(popup.height()).arg(s.window->terminalHost()->x())));
+    const QRect inner = over.adjusted(1, 1, -1, -1);
+    for (const QPoint &at : {inner.topLeft(), inner.topRight(), inner.bottomLeft(), inner.bottomRight(), inner.center()})
+        QTRY_VERIFY2(!terminalAt(s, at), qPrintable(QString("terminal over the popup at %1,%2").arg(at.x()).arg(at.y())));
+    QVERIFY(s.window->terminalHost()->isVisible());
+    QVERIFY(terminalAt(s, s.window->terminalHost()->geometry().bottomRight() - QPoint(20, 20)));
+    *point = inner.center();
 }
 
 /// The widget that takes the mouse in the left part of the terminal, which no panel of this size reaches.
@@ -994,6 +1033,104 @@ private slots:
         QCOMPARE(bridge->property("error").toString(), QString("s3 cannot be attached"));
     }
 
+    // As on the Mac: a click below the dropdown closes it and is the terminal's; what was typed stays.
+    void aClickOnTheTerminalClosesTheQuestionDropdownAndKeepsTheDraft()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        TerminalHost *host = s.window->terminalHost();
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        for (const char c : QByteArray("not yet")) QTest::keyClick(QApplication::focusWidget(), c);
+        const QPoint below(40, host->height() - 30);
+        auto *target = host->childAt(below);
+        QVERIFY(target);
+        QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(host, below));
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QTRY_COMPARE(QApplication::focusWidget(), host->display("s3"));
+        click(s, "askBar");
+        QTRY_COMPARE(::textOf(s, "answerField"), QString("not yet"));
+    }
+
+    // From a notification or the Plan page no click gives the window's QML the keyboard.
+    void aDropdownOpenedWithoutAClickTakesTheKeyboardFromTheTerminal()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        clickTerminal(s);
+        s.controller.question()->toggle(); // what activating the notification does
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+        for (const char c : QByteArray("no")) QTest::keyClick(QApplication::focusWidget(), c);
+        s.settle(400);
+        QCOMPARE(fileContent(typed), QByteArray());
+        QCOMPARE(::textOf(s, "answerField"), QString("no"));
+    }
+
+    void anAgentOpenedOnAPanelDoesNotGiveItsTerminalTheKeyboard()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        TerminalHost *host = s.window->terminalHost();
+        s.controller.openAgent("s4", "terminal");
+        QTRY_COMPARE(host->currentAgent(), QString("s4"));
+        // Another agent than the one last shown, then the same one.
+        for (const char *id : {"s3", "s3"}) {
+            s.openInbox();
+            s.window->quickWidget()->setFocus(); // as the click there does
+            s.controller.openAgent(id, "info");
+            QTRY_VERIFY(host->isVisible());
+            s.settle(400);
+            QCOMPARE(s.controller.panel(), QString("info"));
+            QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+        }
+        // From one agent's panel to another's.
+        s.controller.openAgent("s4", "info");
+        s.settle(400);
+        QCOMPARE(host->currentAgent(), QString("s4"));
+        QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+    }
+
+    // Several lines are as wide as the longest, and Wayland places a tooltip only with the window it belongs to.
+    void aToolTipOfSeveralLinesEndsBesideItsPointAndBelongsToTheWindow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto *bridge = s.window->quickWidget()->rootContext()->contextProperty("terminals").value<QObject *>();
+        QVERIFY(bridge);
+        const QPoint at = s.window->screen()->availableGeometry().topLeft() + QPoint(600, 200); // well inside: Qt moves nothing
+        const QString line = "Claude Code: the weekly limit is used up";
+        auto tip = [](const QString &text) -> QWidget * {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (w->isVisible() && w->property("text").toString() == text) return w;
+            return nullptr;
+        };
+        const QString text = line + '\n' + line + '\n' + line;
+        QMetaObject::invokeMethod(bridge, "showToolTip", Q_ARG(QString, text), Q_ARG(qreal, at.x()), Q_ARG(qreal, at.y()));
+        QTRY_VERIFY(tip(text));
+        const QRect box = tip(text)->geometry();
+        QVERIFY2(box.right() < at.x() && box.right() > at.x() - 60, qPrintable(QString("tip ends at %1, point at %2").arg(box.right()).arg(at.x())));
+        QVERIFY(tip(text)->windowHandle()->transientParent() == s.window->windowHandle());
+        // Near the left edge of the screen it stays on it.
+        QMetaObject::invokeMethod(bridge, "hideToolTip");
+        const QPoint edge = s.window->screen()->availableGeometry().topLeft() + QPoint(5, 200);
+        QMetaObject::invokeMethod(bridge, "showToolTip", Q_ARG(QString, line), Q_ARG(qreal, edge.x()), Q_ARG(qreal, edge.y()));
+        QTRY_VERIFY(tip(line));
+        QVERIFY(tip(line)->geometry().left() >= s.window->screen()->availableGeometry().left());
+    }
+
     // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
     // the agents correctly, for as long as the short time there is allows.
     void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()
@@ -1446,6 +1583,70 @@ private slots:
         s.shot("64-fresh-new-agent");
         s.closeSheets();
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theInboxKeepsItsPlaceWhenTheListIsReadAnew()
+    {
+        Harness s;
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        SourceItem model = s.daemon.inbox.value("i2");
+        for (int i = 0; i < 40; ++i) {
+            SourceItem item = model;
+            item.id = QStringLiteral("n%1").arg(i, 2, 10, QLatin1Char('0'));
+            item.title = "Item " + item.id;
+            item.seen = false;
+            item.dismissed = false;
+            item.updatedAt = now.addDays(-1).addSecs(-i);
+            s.daemon.inbox.insert(item.id, item);
+        }
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        auto *list = s.itemNamed("inboxList");
+        QVERIFY(list);
+        QTRY_VERIFY(list->property("count").toInt() > 40);
+        QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, 25), Q_ARG(int, 1)); // Center
+        s.settle(300);
+        chooseItem(s, "n22");
+        s.settle(300);
+        const auto y = [&] { auto *row = inboxRow(s, "n22"); return row ? qRound(row->mapToItem(list, QPointF()).y()) : -10000; };
+        const int before = y();
+        const auto readAnew = [&] {
+            s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+            s.settle(500);
+        };
+        // Marked seen and updated, above and on the chosen one.
+        s.daemon.inbox["n22"].seen = true;
+        s.daemon.inbox["n21"].title = "Item n21, edited";
+        readAnew();
+        QCOMPARE(y(), before);
+        QCOMPARE(list->property("chosenId").toString(), QString("n22"));
+        // One added at the top and one removed above what is in view.
+        SourceItem late = model;
+        late.id = "late";
+        late.updatedAt = now;
+        s.daemon.inbox.insert(late.id, late);
+        s.daemon.inbox.remove("n02");
+        readAnew();
+        QCOMPARE(y(), before);
+        QCOMPARE(list->property("chosenId").toString(), QString("n22"));
+        // One in view moves to the top: the order is Core's, and the view stays.
+        s.daemon.inbox["n24"].updatedAt = now.addSecs(1);
+        readAnew();
+        QCOMPARE(s.controller.inbox()->get(0).value("itemId").toString(), QString("n24"));
+        QCOMPARE(y(), before);
+        QCOMPARE(list->property("chosenId").toString(), QString("n22"));
+        // At the top of the list what arrives there is seen.
+        QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+        s.settle(300);
+        SourceItem newest = late;
+        newest.id = "newest";
+        newest.updatedAt = now.addSecs(2);
+        s.daemon.inbox.insert(newest.id, newest);
+        readAnew();
+        QTRY_VERIFY(inboxRow(s, "newest") && inboxRow(s, "newest")->mapToItem(list, QPointF()).y() >= 0);
+        s.daemon.inbox["n00"].updatedAt = now.addSecs(3);
+        readAnew();
+        QTRY_VERIFY(inboxRow(s, "n00") && qAbs(inboxRow(s, "n00")->mapToItem(list, QPointF()).y()) < 1);
     }
 
     void everyInboxItemShowsItsTextAndALinkNamedBySource()
@@ -2334,6 +2535,156 @@ private slots:
         QCOMPARE(quits, 0);
         QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
         QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+    }
+
+    // Quit is chosen in the tray, so the window is usually hidden then: a question in a hidden window is never seen.
+    void quittingFromTheTrayWithTheWindowHiddenShowsTheWindowToAsk()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setTrayAvailable([] { return true; });
+        const auto trayQuit = [&] { s.window->tray()->contextMenu()->actions().last()->trigger(); };
+        s.window->close();
+        QVERIFY(!s.window->isVisible());
+        trayQuit();
+        QVERIFY2(s.window->isVisible(), "the question is asked in a hidden window");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+        // Hidden again with the question still open: Quit brings it back.
+        s.window->close();
+        QVERIFY(!s.window->isVisible());
+        trayQuit();
+        QVERIFY2(s.window->isVisible(), "a second Quit is dropped without a trace");
+        s.window->showMinimized();
+        trayQuit();
+        QVERIFY(!s.window->isMinimized());
+        QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+    }
+
+    void unsavedEditsShowAHiddenWindowAndNothingToAskLeavesItHidden()
+    {
+        Harness s(true, true, true); // no agents to stop: only the unsaved edits are asked about
+        QVERIFY(s.waitConnected());
+        int quits = 0, launches = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setLauncher([&](const QString &, const QStringList &) { ++launches; return true; });
+        s.window->setTrayAvailable([] { return true; });
+        s.controller.setExecutablePath("/bin/sh");
+        s.window->close();
+        s.window->requestQuit();
+        QCOMPARE(quits, 1);
+        QVERIFY2(!s.window->isVisible(), "nothing was asked, so nothing is shown");
+        s.window->relaunch("9.9.9");
+        QCOMPARE(launches, 1);
+        QVERIFY(!s.window->isVisible());
+
+        s.window->showMainWindow();
+        editFirstGlobalFile(s);
+        for (const bool restart : {false, true}) {
+            s.window->close();
+            QVERIFY(!s.window->isVisible());
+            if (restart) s.window->relaunch("9.9.9");
+            else s.window->requestQuit();
+            QVERIFY2(s.window->isVisible(), restart ? "restart" : "quit");
+            QTRY_VERIFY(s.itemNamed("unsavedCancel") && s.itemNamed("unsavedCancel")->isVisible());
+            s.window->close();
+            if (restart) s.window->relaunch("9.9.9");
+            else s.window->requestQuit();
+            QVERIFY2(s.window->isVisible(), restart ? "restart again" : "quit again");
+            QMetaObject::invokeMethod(s.itemNamed("unsavedCancel"), "clicked");
+            s.settle(400);
+        }
+        QCOMPARE(quits, 2);
+        QCOMPARE(launches, 1);
+    }
+
+    void aClickOnTheTrayIconShowsTheWindowAndHidesItWhenItIsInFront()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->setTrayAvailable([] { return true; });
+        const auto click = [&] { s.window->tray()->activate(QPoint()); };
+        // Another program has the keyboard: the offscreen platform moves the focus only between windows that differ.
+        QWidget other;
+        const auto useOther = [&] {
+            other.show();
+            other.activateWindow();
+            QTRY_VERIFY(other.isActiveWindow());
+        };
+        useOther();
+        s.window->hide();
+        click();
+        QVERIFY2(s.window->isVisible(), "a click on the tray icon does nothing");
+        QTRY_VERIFY(s.window->isActiveWindow());
+        click();
+        QVERIFY(!s.window->isVisible());
+        useOther();
+        click();
+        QVERIFY(s.window->isVisible());
+        s.window->showMinimized();
+        click();
+        QVERIFY(s.window->isVisible());
+        QVERIFY(!s.window->isMinimized());
+        // Behind another window: the click raises it, it does not hide it.
+        useOther();
+        click();
+        QVERIFY(s.window->isVisible());
+        QTRY_VERIFY(s.window->isActiveWindow());
+        // With no tray to come back from, it is never hidden.
+        s.window->setTrayAvailable([] { return false; });
+        click();
+        QVERIFY(s.window->isVisible());
+    }
+
+    void showingTheWindowOrAnAgentBringsBackAMinimisedWindow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->showMinimized();
+        s.window->showMainWindow();
+        QVERIFY(!s.window->isMinimized());
+        s.window->showMinimized();
+        s.window->showAgent("s3", "terminal");
+        QVERIFY(!s.window->isMinimized());
+    }
+
+    // The new run starts before this one has gone: it must find the name free, or it would hand over to the dying one.
+    void aRestartHandsTheNameToTheNewRunAndTakesItBackWhenItCannotStart()
+    {
+        Harness s(true, true, true); // an older Core: no runs to stop first
+        QVERIFY(s.waitConnected());
+        PrivateBus bus;
+        QVERIFY(bus.running());
+        SingleInstance running(bus.connection(), s.server.socketPath());
+        QVERIFY(running.start({}));
+        s.window->setInstance(&running);
+        s.window->setTrayAvailable([] { return true; });
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.controller.setExecutablePath("/bin/sh");
+        const auto startAnother = [&] {
+            SingleInstance another(bus.connection(), s.server.socketPath());
+            return another.start({});
+        };
+
+        s.window->close();
+        QVERIFY(!startAnother());
+        QVERIFY2(s.window->isVisible(), "a second start does not bring the window up");
+
+        bool free = false, starts = false;
+        s.window->setLauncher([&](const QString &, const QStringList &) { free = startAnother(); return starts; });
+        s.window->relaunch("9.9.9");
+        QVERIFY2(free, "the new run found the old one still holding the name");
+        QCOMPARE(quits, 0);
+        QVERIFY2(!startAnother(), "the name was not taken back");
+        starts = true;
+        free = false;
+        s.window->relaunch("9.9.9");
+        QVERIFY(free);
+        QCOMPARE(quits, 1);
+        QVERIFY(startAnother()); // and it stays free while this one finishes
     }
 
     void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()
@@ -5964,6 +6315,92 @@ private slots:
         QTRY_COMPARE(s.daemon.tells.size(), 1);
         QCOMPARE(s.daemon.tells[0].value("id").toString(), QString("s1"));
         QCOMPARE(s.daemon.tells[0].value("text").toString(), QString("Read src/refund.rs before you go on."));
+    }
+
+    void editingTheWordsInFilesKeepsThemThereUntilThePanelCloses()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+        QMetaObject::invokeMethod(s.itemNamed("filesList"), "positionViewAtEnd");
+        QTRY_VERIFY(shown(s, "fileTell_never:src/refund.rs"));
+        s.settle(300);
+        click(s, "fileTell_never:src/refund.rs");
+        QTRY_VERIFY(shown(s, "filesTell"));
+        click(s, "filesTell");
+        auto *field = s.itemNamed("filesTell");
+        QVERIFY(field->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_X);
+        s.settle(300);
+        QVERIFY(!shown(s, "strayNote"));
+        QVERIFY(field->hasActiveFocus());
+        const QString typed = field->property("text").toString();
+        QVERIFY(typed.contains('x'));
+        // With the panel gone the words are still offered.
+        click(s, "panelClose");
+        QTRY_VERIFY(shown(s, "strayText"));
+        QCOMPARE(::textOf(s, "strayText"), typed);
+        // And back in the panel they stand in one place again.
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+    }
+
+    void menusAndTooltipsAreNotHiddenBehindTheTerminal()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedCollisions();
+        s.daemon.sessions["s3"].circles.reset();
+        openTerminalRunning(s, "exec sleep 100000");
+        QPoint at;
+        const auto goes = [&](const char *what) {
+            QTRY_VERIFY2(popupRects(s).isEmpty(), what);
+            QTRY_VERIFY2(terminalAt(s, at), what);
+        };
+        // The sidebar's "group by" menu.
+        click(s, "groupByButton");
+        popupIsSeenOverTheTerminal(s, &at);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        goes("group by menu");
+        // A sidebar row's context menu, opened near the sidebar's edge.
+        auto *row = s.itemNamed("row_s3");
+        QVERIFY(row);
+        const QPoint spot(sceneRect(row).right() - 10, sceneRect(row).center().y());
+        QCursor::setPos(s.window->quickWidget()->mapToGlobal(spot)); // the menu opens where the pointer is
+        QTest::mouseClick(s.window->quickWidget(), Qt::RightButton, Qt::NoModifier, spot);
+        popupIsSeenOverTheTerminal(s, &at);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        goes("row menu");
+        // A tooltip at the sidebar's edge.
+        auto *button = s.itemNamed("groupByButton");
+        QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.show('Some words that are long enough to reach past the sidebar')").evaluate();
+        popupIsSeenOverTheTerminal(s, &at);
+        QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.hide()").evaluate();
+        goes("tooltip");
+        // The "..." menu of the card about a changed file, which opens down over the terminal.
+        QTRY_VERIFY(shown(s, "collisionMore"));
+        click(s, "collisionMore");
+        popupIsSeenOverTheTerminal(s, &at);
+        s.shot("menu-over-terminal");
+        // A click on the terminal beside it closes it, as a click beside any menu does.
+        QWidget *konsole = s.window->centralWidget()->childAt(s.window->terminalHost()->geometry().bottomRight() - QPoint(20, 20));
+        QVERIFY(konsole);
+        QTest::mouseClick(konsole, Qt::LeftButton);
+        goes("collision menu");
+        // A drop-down in a panel: the panel has the terminal cut back already, the list stays clear of it too.
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filesAgainst"));
+        s.settle(600);
+        click(s, "filesAgainst");
+        QTRY_COMPARE(popupRects(s).size(), 1);
+        const QRect list = popupRects(s).first();
+        for (const QPoint &point : {list.topLeft(), list.topRight(), list.bottomLeft(), list.bottomRight(), list.center()})
+            QTRY_VERIFY(!terminalAt(s, point));
     }
 
     void closingTheFilesPanelForgetsTheSearch()

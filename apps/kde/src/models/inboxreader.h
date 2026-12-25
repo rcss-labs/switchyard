@@ -70,6 +70,8 @@ public:
 
     /// The item the app shows by itself: read whole at once when that does not mark it seen, else once it has
     /// stayed on screen for a moment.
+    /// Core's list was taken over.
+    void listRead();
     Q_INVOKABLE void show(const QString &id);
     /// The owner chose this item.
     Q_INVOKABLE void open(const QString &id);

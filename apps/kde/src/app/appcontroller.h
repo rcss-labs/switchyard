@@ -229,6 +229,8 @@ public:
     /// `text` that Qt Quick shows as it is even in a control that has no text-format setting (tooltips, messages): text
     /// from outside that begins like markup (`<b>`, `&lt;`) would otherwise be drawn as rich text. Adds invisible characters.
     Q_INVOKABLE static QString plainText(const QString &text);
+    /// A question about leaving or stopping agents is open now; a further request to leave is dropped while it is.
+    bool asking() const { return m_leaveProceed || m_quitProceed; }
     Q_INVOKABLE void confirmLeave(); ///< the owner answered the question: go ahead
     Q_INVOKABLE void cancelLeave();  ///< the owner chose to stay
 
@@ -436,6 +438,8 @@ Q_SIGNALS:
     void errorMessage(const QString &text);
 
 private:
+    /// selectAgent with the panel the agent is opened on.
+    void select(const QString &id, const QString &panel);
     void setPanel(const QString &name);
     void onReady();
     void restoreView();

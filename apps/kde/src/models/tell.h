@@ -17,6 +17,8 @@ class TellController : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     /// The place whose field has the keyboard, or had it when it went out of sight: what takes its words takes that too.
     Q_PROPERTY(QString typing MEMBER m_typing)
+    /// The place whose field an open panel shows: its words need no second field above the terminal.
+    Q_PROPERTY(QString inPanel MEMBER m_inPanel NOTIFY inPanelChanged)
 public:
     TellController(RpcFunction rpc, QuestionsController *terminals, QObject *parent = nullptr);
     int revision() const { return m_revision; }
@@ -43,6 +45,7 @@ public:
 
 signals:
     void changed();
+    void inPanelChanged();
 
 private:
     void bump();
@@ -50,7 +53,7 @@ private:
     RpcFunction m_rpc;
     QuestionsController *m_terminals;
     int m_revision = 0;
-    QString m_typing;
+    QString m_typing, m_inPanel;
     QHash<QString, QString> m_drafts, m_problems;
     QSet<QString> m_sent, m_busy;
 };

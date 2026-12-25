@@ -331,7 +331,7 @@ void AppController::refreshAll()
     load(method::HostsList, "hosts", {}, [this](const QJsonValue &v) {
         QList<Host> list;
         for (const auto &x : v.toArray()) if (const auto h = Host::fromJson(x.toObject())) list << *h;
-        m_hosts.setAll(list);
+        m_hosts.sync(list);
         Q_EMIT configChanged();
     });
     load(method::ReposList, "repos", {}, [this](const QJsonValue &v) {
@@ -463,7 +463,8 @@ void AppController::refreshInbox(const QJSValue &callback)
     load(method::InboxList, "inbox", {{"include_dismissed", true}}, [this](const QJsonValue &v) {
         QList<SourceItem> list;
         for (const auto &x : v.toArray()) if (const auto s = SourceItem::fromJson(x.toObject())) list << *s;
-        m_inbox.setAll(list);
+        m_inbox.sync(list);
+        m_reader.listRead();
         emitCounts();
     });
 }
@@ -886,7 +887,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         load(method::HostsList, "hosts", {}, [this](const QJsonValue &v) {
             QList<Host> list;
             for (const auto &x : v.toArray()) if (const auto h = Host::fromJson(x.toObject())) list << *h;
-            m_hosts.setAll(list);
+            m_hosts.sync(list);
             Q_EMIT configChanged();
         });
     } else if (method == QLatin1String(method::UpdatesStatus) || method == QLatin1String(method::UpdatesCheck)
@@ -946,7 +947,9 @@ void AppController::registerTerminalHost()
     m_client.call(QLatin1String(method::TerminalsRegister), params, this, [](const RpcResult &) {});
 }
 
-void AppController::selectAgent(const QString &id)
+void AppController::selectAgent(const QString &id) { select(id, {}); }
+
+void AppController::select(const QString &id, const QString &panel)
 {
     if (m_selected == id) return;
     m_selected = id;
@@ -959,13 +962,17 @@ void AppController::selectAgent(const QString &id)
         if (m_view) m_view->setRecentAgents(m_recent);
     }
     closePanel(); // before the new agent is told, so it is never drawn with the last one's panel
+    // Known to whoever is told of the agent: its terminal does not take the keyboard under a panel.
+    m_panel = panel;
     Q_EMIT selectedAgentChanged();
+    if (!panel.isEmpty()) Q_EMIT panelChanged();
 }
 
 void AppController::openAgent(const QString &id, const QString &panel)
 {
-    selectAgent(id);
-    setPanel(panel == QLatin1String("terminal") ? QString() : panel);
+    const QString name = panel == QLatin1String("terminal") ? QString() : panel;
+    if (id != m_selected) select(id, name);
+    else setPanel(name);
 }
 
 void AppController::togglePanel(const QString &name)

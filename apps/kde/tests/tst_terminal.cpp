@@ -105,6 +105,29 @@ private slots:
         QVERIFY(host.isProcessAlive("a") && host.isProcessAlive("b"));
     }
 
+    // A picture of the screen costs a full drawing of it: none while nothing is drawn, a new one after output.
+    void theLastScreenIsPicturedOnlyAfterSomethingWasDrawn()
+    {
+        TerminalHost host;
+        host.resize(640, 400);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"cat"}), QString());
+        QTRY_VERIFY(host.picturesTaken() > 0);
+        QTest::qWait(1500);
+        int taken = host.picturesTaken();
+        QTest::qWait(1500);
+        QCOMPARE(host.picturesTaken(), taken);
+        QVERIFY(host.sendInput("a", "more words\r"));
+        QTRY_VERIFY(host.picturesTaken() > taken);
+        // Minimised: nobody sees it.
+        host.showMinimized();
+        QTest::qWait(1000);
+        taken = host.picturesTaken();
+        QVERIFY(host.sendInput("a", "unseen words\r"));
+        QTest::qWait(1000);
+        QCOMPARE(host.picturesTaken(), taken);
+    }
+
     // Asking about a terminal whose program has just ended must not reach into Konsole, whose session is gone by then.
     void askingAboutAProgramThatJustEndedIsSafe()
     {
