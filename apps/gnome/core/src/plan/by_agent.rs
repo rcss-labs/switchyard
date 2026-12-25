@@ -94,6 +94,11 @@ pub struct Left {
 }
 
 impl Left {
+    /// What a screen reader is told of the row of all agents.
+    pub fn spoken(&self) -> String {
+        format!("All agents, {} of {} done", self.done, self.total)
+    }
+
     /// The rows that can be chosen, in their order.
     pub fn ids(&self) -> Vec<&str> {
         let agents = self.agents.iter().map(|l| l.id.as_str());
@@ -573,11 +578,9 @@ pub fn wait_card(state: &AppState, plan: &Read, at: usize, now: Now) -> WaitCard
         return WaitCard::default();
     };
     let session = state.agents.get(&wait.session_id);
-    // The agent's name stands above its page already.
-    let named =
-        session.is_some_and(|s| wait.title == agent_title(s, state) || wait.title == s.name);
     let mut card = WaitCard {
-        title: if named && wait.kind == PlanWaitKind::Question {
+        // The agent's name stands above its page already.
+        title: if wait.kind == PlanWaitKind::Question && plan.wait_word(at).is_none() {
             "Asks you".into()
         } else {
             plain(&wait.title, 120)

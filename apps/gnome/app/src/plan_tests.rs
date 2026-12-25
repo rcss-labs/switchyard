@@ -820,7 +820,7 @@ fn the_screen_opens_on_the_agent_that_needs_you() {
         "Codex \u{b7} switchyard \u{b7} waits for you",
         "Release notes",
         "Waits for you 2",
-        "Answer the question in the terminal",
+        "Asks you",
         "Two wordings are ready.",
         "Next",
         "Publish with the release",
@@ -1173,6 +1173,11 @@ fn focus_and_an_open_menu_stay_over_a_reading() {
     s.change_plan(|p| p.groups[0].goals[4].steps[3].title = "Narrowest".into());
     s.until("the newer title", |s| s.says("Narrowest"));
     assert_eq!(s.focus(), line);
+    // The row and its menu go with the agent's page, and readings come on.
+    menu_key(&line);
+    s.choose("yum");
+    s.change_plan(|p| p.groups[0].goals[1].steps[3].title = "Look once more".into());
+    s.until("the next reading", |s| s.says("Look once more"));
     s.close();
 }
 
@@ -1262,7 +1267,50 @@ fn the_hidden_whole_plan_is_not_drawn_over_and_over() {
     s.close();
 }
 
+fn the_waits_buttons_line_up_and_the_footer_is_one_line() {
+    let s = busy(1200, Some("helper"), |_| {});
+    let answer = s.on_page("sy-plan-wait-action:question");
+    let open = s.on_page("sy-plan-wait-action:step");
+    let right = |w: &gtk::Widget| {
+        let at = w.compute_bounds(&s.plan.root).unwrap();
+        at.x() + at.width()
+    };
+    assert_eq!(right(&answer), right(&open));
+    assert!(answer.has_css_class("suggested-action"));
+    assert!(!open.has_css_class("suggested-action"));
+    let middle = |w: &gtk::Widget| {
+        let at = w.compute_bounds(&s.plan.root).unwrap();
+        at.y() + at.height() / 2.0
+    };
+    let since = all(&s.root(), &|w| {
+        w.is_mapped()
+            && w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text().starts_with("Since you looked"))
+    });
+    let seen = named(&s.root(), "sy-plan-agent-seen");
+    assert!(
+        (middle(&since[0]) - middle(&seen)).abs() <= 1.0,
+        "{} {}",
+        middle(&since[0]),
+        middle(&seen)
+    );
+    s.close();
+}
+
+fn a_card_that_takes_the_keyboard_has_a_name() {
+    let s = busy(1200, Some("helper"), |data| {
+        data.sessions[1].question = None;
+        data.sessions[1].waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
+    });
+    s.grab(&s.on_page("sy-plan-wait-action:step"));
+    assert!(s.plan.move_line(-1));
+    assert!(named_for_readers(&s.focus()));
+    s.close();
+}
+
 pub(crate) fn the_plan_screen() {
+    the_waits_buttons_line_up_and_the_footer_is_one_line();
+    a_card_that_takes_the_keyboard_has_a_name();
     a_click_on_the_chosen_row_is_a_pick_too();
     the_arrows_go_from_line_to_line();
     the_menu_of_the_single_goal_has_its_goals_name();
