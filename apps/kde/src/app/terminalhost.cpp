@@ -223,13 +223,13 @@ QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &
     return {};
 }
 
-void TerminalHost::showTerminal(const QString &agentId)
+void TerminalHost::showTerminal(const QString &agentId, bool keyboard)
 {
     const auto it = m_terminals.constFind(agentId);
     if (it == m_terminals.constEnd()) return;
     m_current = agentId;
     setCurrentWidget(it->page);
-    if (it->part) if (auto *w = it->part->widget()) w->setFocus();
+    if (keyboard && it->part) if (auto *w = it->part->widget()) w->setFocus();
 }
 
 void TerminalHost::dropTerminal(const QString &agentId)

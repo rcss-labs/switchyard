@@ -10,7 +10,8 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     connect(controller, &AppController::selectedAgentChanged, this, &TerminalBridge::sync);
     // However a panel is closed, typing goes to the agent again.
     connect(controller, &AppController::panelChanged, this, [this] {
-        if (m_controller->panel().isEmpty() && !m_controller->question()->open()) focusTerminal();
+        // Not when it closes for another agent: sync decides about that one's terminal.
+        if (m_controller->panel().isEmpty() && !m_controller->question()->open() && m_host->currentAgent() == m_controller->selectedAgentId()) focusTerminal();
     });
     // The dropdown of the orange bar, too.
     sy::QuestionsController *question = controller->question();
@@ -124,7 +125,8 @@ void TerminalBridge::sync()
     const bool appears = visible && m_host->isHidden() && m_controller->panel().isEmpty() && !m_controller->question()->open() && !m_holding;
     const bool another = has && m_host->currentAgent() != id;
     m_host->setVisible(visible);
-    if (another || appears) m_host->showTerminal(id);
+    // Under a panel or the dropdown the keys are theirs, also when the terminal is another agent's by now.
+    if (another || appears) m_host->showTerminal(id, m_controller->panel().isEmpty() && !m_controller->question()->open());
     // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.
     const QString status = id + QLatin1Char('|') + mode() + QLatin1Char(ready() ? '1' : '0') + QLatin1Char(exited() ? '1' : '0') + QLatin1Char(starting() ? '1' : '0') + error();
     if (status != m_lastStatus) {

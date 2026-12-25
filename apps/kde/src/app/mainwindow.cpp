@@ -84,6 +84,10 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
         const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
         if (before && before->isVisible()) before->setFocus();
     });
+    // The dropdown takes the keyboard in QML; opened without a click (a notification, the Plan page), Konsole still has it.
+    connect(controller->question(), &sy::QuestionsController::openChanged, this, [this] {
+        if (m_controller->question()->open()) m_quick->setFocus();
+    });
     connect(controller, &AppController::jumpRequested, this, [this] {
         m_restoreJump.stop(); // the keyboard stays with the field; where it was before is still to be given back
         QWidget *focus = QApplication::focusWidget();

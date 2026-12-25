@@ -32,7 +32,8 @@ public:
     bool hasTerminal(const QString &agentId) const { return m_terminals.contains(agentId); }
     /// The program and arguments the terminal was started with (empty when there is none), for the tests.
     QStringList argvOf(const QString &agentId) const { return m_terminals.value(agentId).argv; }
-    void showTerminal(const QString &agentId);
+    /// `keyboard` false: only brought on top, the keys stay where they are.
+    void showTerminal(const QString &agentId, bool keyboard = true);
     QString currentAgent() const { return m_current; }
     /// How often a picture of a terminal was taken, for the tests.
     int picturesTaken() const { return m_pictures; }
