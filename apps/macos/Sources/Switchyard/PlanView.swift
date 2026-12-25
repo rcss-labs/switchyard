@@ -591,26 +591,36 @@ private struct PlanAgentListView: View {
 
     var body: some View {
         let list = store.plan.agents
-        List(selection: Binding(get: { store.plan.choice }, set: { if let id = $0 { store.plan.choose(id) } })) {
-            HStack {
-                Text("All agents")
-                Spacer()
-                Text("\(list.done)/\(list.total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(list.spoken)
-            .tag(PlanChoice.all)
-            ForEach([PlanAgentGroup.needsYou, .working, .finished], id: \.self) { group in
-                let lines = list.lines.filter { $0.group == group }
-                if !lines.isEmpty {
-                    Section(group.title) { ForEach(lines) { row($0).tag($0.id) } }
+        ScrollViewReader { scroll in
+            List(selection: Binding(get: { store.plan.choice }, set: { if let id = $0 { store.plan.choose(id) } })) {
+                HStack {
+                    Text("All agents")
+                    Spacer()
+                    Text("\(list.done)/\(list.total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(list.spoken)
+                .accessibilityAddTraits(selected(PlanChoice.all))
+                .tag(PlanChoice.all)
+                .id(PlanChoice.all)
+                ForEach([PlanAgentGroup.needsYou, .working, .finished], id: \.self) { group in
+                    let lines = list.lines.filter { $0.group == group }
+                    if !lines.isEmpty {
+                        Section(group.title) { ForEach(lines) { row($0).tag($0.id) } }
+                    }
+                }
+                if list.noAgent { Text("No agent").accessibilityAddTraits(selected(PlanChoice.noAgent)).tag(PlanChoice.noAgent).id(PlanChoice.noAgent) }
             }
-            if list.noAgent { Text("No agent").tag(PlanChoice.noAgent) }
+            .focused($focused)
+            .onAppear { focused = true }
+            // Never because a row is drawn again or the plan is read anew: the owner may have scrolled.
+            .onChange(of: store.plan.choice, initial: true) { _, choice in
+                if let choice { DispatchQueue.main.async { scroll.scrollTo(choice) } }
+            }
         }
-        .focused($focused)
-        .onAppear { focused = true }
     }
+
+    private func selected(_ id: String) -> AccessibilityTraits { store.plan.choice == id ? .isSelected : [] }
 
     private func row(_ line: PlanAgentLine) -> some View {
         HStack(spacing: 7) {
@@ -622,6 +632,7 @@ private struct PlanAgentListView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(line.spoken)
+        .accessibilityAddTraits(selected(line.id))
     }
 }
 
@@ -665,12 +676,9 @@ private struct PlanAgentPage: View {
                 HStack(spacing: 8) {
                     Text(line).font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    Button("Show changes") {
-                        store.plan.showChanges = true
-                        store.plan.choose(PlanChoice.all)
-                    }
+                    Button("Show changes") { store.plan.showAllChanges() }
                     .buttonStyle(.link)
-                    Button("Mark as seen") { Task { await store.plan.markSeen() } }.buttonStyle(.link)
+                    Button("Mark all as seen") { Task { await store.plan.markSeen() } }.buttonStyle(.link)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
             }
@@ -778,8 +786,8 @@ private struct PlanAgentWaitRow: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: plain(wait.title)).font(.callout.weight(.semibold)).lineLimit(3)
-                ForEach(Array([wait.unknownKind, wait.text, step?.step.note].compactMap { $0 }.enumerated()), id: \.offset) {
+                Text(verbatim: plain(wait.heading)).font(.callout.weight(.semibold)).lineLimit(3)
+                ForEach(Array(wait.lines(step: step?.step).enumerated()), id: \.offset) {
                     Text(verbatim: plain($0.element)).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 Text("since \(LimitClock.text(wait.since, now: now))").font(.caption).foregroundStyle(.secondary)
@@ -798,13 +806,13 @@ private struct PlanAgentWaitRow: View {
     }
 
     @ViewBuilder private var action: some View {
-        switch store.plan.action(of: wait) {
+        switch store.plan.pageAction(of: wait, step: step) {
         case .answer(let session):
             Button("Answer") { store.plan.answer(session) }.buttonStyle(SignalButtonStyle(compact: true))
                 .accessibilityLabel("Answer, \(wait.title)")
         case .show:
             // The step stands here already: this does what a click on it would.
-            if let step, store.plan.leadsSomewhere(step.step) { opening { if let url = store.plan.open(step.step) { NSWorkspace.shared.open(url) } } }
+            if let step { opening { if let url = store.plan.open(step.step) { NSWorkspace.shared.open(url) } } }
         case .pull(let session):
             opening { store.open(agent: session, panel: .pull) }
         case .link(let url):

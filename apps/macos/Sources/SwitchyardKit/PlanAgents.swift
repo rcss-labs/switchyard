@@ -32,7 +32,7 @@ public struct PlanAgentLine: Identifiable, Equatable, Sendable {
     /// The row as a screen reader says it.
     public var spoken: String {
         let done = count.map { "\($0.replacingOccurrences(of: "/", with: " of ")) done" }
-        return [name, done, badge > 0 ? "\(badge) waiting for you" : nil].compactMap { $0 }.joined(separator: ", ")
+        return [name, group.title.lowercased(), done, badge > 0 ? "\(badge) waiting for you" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -79,6 +79,16 @@ public enum PlanAgentRow: Identifiable, Equatable, Sendable {
         case .more: "more"
         case .empty: "empty"
         }
+    }
+}
+
+extension PlanWait {
+    /// The card's title on its agent's page. A question's own is the agent's name, which the header already says.
+    public var heading: String { kind == "question" ? "Asks you" : title }
+
+    /// Under the title. Core sends a step's note as the wait's text: it is said once.
+    public func lines(step: PlanStep?) -> [String] {
+        [unknownKind, text, step?.note == text ? nil : step?.note].compactMap { $0 }
     }
 }
 
@@ -261,6 +271,19 @@ extension Plan {
 }
 
 extension PlanModel {
+    /// Where all the changes are listed. Not a pick of the owner.
+    public func showAllChanges() {
+        showChanges = true
+        show(PlanChoice.all)
+    }
+
+    /// What a wait's card on its agent's page offers: what a click on the step there would do, when it does something.
+    public func pageAction(of wait: PlanWait, step: PlanWaitStep?) -> PlanWaitAction {
+        let action = action(of: wait)
+        guard case .show = action, step.map({ leadsSomewhere($0.step) }) != true else { return action }
+        return .nothing("its agent is gone")
+    }
+
     public var agents: PlanAgentList {
         guard let plan, let store else { return PlanAgentList() }
         return plan.agentList(showHidden: showHidden, session: { store.session($0) }, title: { store.title(for: $0) })

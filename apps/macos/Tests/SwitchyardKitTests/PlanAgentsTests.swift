@@ -43,7 +43,7 @@ import FakeCoreKit
         return Plan(groups: [PlanGroup("release", "Version 0.1.20", goals: release), PlanGroup("infra", "Infrastructure", goals: infra),
                              PlanGroup("later", "Later", goals: later)],
                     waits: [PlanWait(kind: "question", sessionId: "helper", title: "Answer the question", since: since, questionId: "q1"),
-                            PlanWait(kind: "step", sessionId: "helper", title: "Choose what to say", since: since, goal: "notes", step: "ask")])
+                            PlanWait(kind: "step", sessionId: "helper", title: "Choose what to say", text: "Two wordings are ready.", since: since, goal: "notes", step: "ask")])
     }
 
     nonisolated private static func agents() -> [Session] {
@@ -228,11 +228,11 @@ import FakeCoreKit
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         let list = store.plan.agents
         #expect(list.spoken == "All agents, 15 of 31 done")
-        #expect(list.lines[0].spoken == "Codex helper, 1 of 3 done, 2 waiting for you")
-        #expect(list.lines[1].spoken == "\(list.lines[1].name), 1 of 3 done")
+        #expect(list.lines[0].spoken == "Codex helper, needs you, 1 of 3 done, 2 waiting for you")
+        #expect(list.lines[1].spoken == "\(list.lines[1].name), needs you, 1 of 3 done")
         var bare = list.lines[1]
         bare.count = nil
-        #expect(bare.spoken == bare.name)
+        #expect(bare.spoken == "\(bare.name), needs you")
     }
 
     /// No button is offered that would do nothing.
@@ -252,5 +252,62 @@ import FakeCoreKit
         #expect(running.detail(now: Date(), agent: agent) == "running · Yumdrake in Switchyard · Core reviewer")
         #expect(running.detail(now: Date(), agent: agent, alone: true) == "running · Core reviewer")
         #expect(PlanStep("b", "Merge", .todo).detail(now: Date(), agent: agent, alone: true) == "")
+    }
+
+    private func seen(_ server: FakeCoreServer, after: () -> Void) async throws -> Int {
+        after()
+        try await Task.sleep(for: .milliseconds(300))
+        return server.state.planSeenCount
+    }
+
+    @Test func lookingAtSingleAgentsOnlyMarksNothingAsSeen() async throws {
+        let (server, store) = try await loaded(picked: "yum"); defer { server.stop(); store.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        store.plan.choose("jenkins")
+        #expect(try await seen(server) { store.route = .inbox } == 0)
+    }
+
+    /// All agents counts only when it was shown after a reading, and only for that visit.
+    @Test func leavingMarksAsSeenWhenAllAgentsWasShownInThisVisit() async throws {
+        let (server, store) = try await loaded(picked: "yum"); defer { server.stop(); store.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        store.plan.choose("all")
+        store.plan.choose("yum")
+        #expect(try await seen(server) { store.route = .inbox } == 1)
+        store.route = .plan
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await seen(server) { store.plan.left() } == 1)
+    }
+
+    /// Core sends a step wait's note as its text; a question's title is the agent's name, which the page's header says.
+    @Test func aWaitsCardSaysNothingTwice() {
+        func wait(_ kind: String, _ title: String, _ text: String?) -> PlanWait { PlanWait(kind: kind, sessionId: "s", title: title, text: text, since: Date()) }
+        let noted = PlanStep("a", "Choose", .waiting, note: "Two wordings are ready.")
+        #expect(wait("step", "Choose", "Two wordings are ready.").lines(step: noted) == ["Two wordings are ready."])
+        #expect(wait("step", "Choose", "Pick one").lines(step: noted) == ["Pick one", "Two wordings are ready."])
+        #expect(wait("step", "Choose", nil).lines(step: noted) == ["Two wordings are ready."])
+        #expect(wait("question", "Codex helper", "Name it?").heading == "Asks you")
+        #expect(wait("step", "Choose", nil).heading == "Choose")
+    }
+
+    @Test func openIsOfferedOnlyWhereItDoesSomething() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let wait = PlanWait(kind: "step", sessionId: "helper", title: "Choose", since: Date(), goal: "notes", step: "ask")
+        func action(_ session: String?) -> PlanWaitAction {
+            store.plan.pageAction(of: wait, step: PlanWaitStep(goal: "notes", step: PlanStep("ask", "Choose", .waiting, sessionId: session)))
+        }
+        #expect(action("helper") == .show(goal: "notes", step: "ask"))
+        #expect(action("removed") == .nothing("its agent is gone"))
+        store.sessions = []
+        #expect(store.plan.pageAction(of: wait, step: nil) == .nothing("its agent is gone"))
+    }
+
+    @Test func showingTheChangesGoesToAllAgentsWithoutPickingIt() async throws {
+        let (server, store) = try await loaded(picked: "yum"); defer { server.stop(); store.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        store.plan.showAllChanges()
+        #expect(store.plan.choice == "all" && store.plan.showChanges && store.plan.wanted == "yum")
+        // They were on the screen.
+        #expect(try await seen(server) { store.route = .inbox } == 1)
     }
 }
