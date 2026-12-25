@@ -958,8 +958,9 @@ impl MainWindow {
                     let window = win.window.clone();
                     later(800, move || {
                         let root = window.upcast_ref::<gtk::Widget>().clone();
-                        for (name, value) in
-                            ["site", "email", "token"].iter().zip(filled.split(','))
+                        for (name, value) in ["site", "email", "token", "agents-token"]
+                            .iter()
+                            .zip(filled.split(','))
                         {
                             if let Some(entry) = find(&root, &format!("sy-field-{name}"))
                                 .and_downcast::<gtk::Entry>()

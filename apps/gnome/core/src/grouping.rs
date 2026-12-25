@@ -3,7 +3,7 @@
 
 use crate::questions::finished_turn;
 use crate::state::AppState;
-use crate::viewmodel::{group_of, matches_search, Group};
+use crate::viewmodel::{group_of, matches_agent, Group};
 use std::collections::BTreeSet;
 use switchyard_proto::{ProjectColor, Session, SessionState, LOCAL_HOST};
 
@@ -122,7 +122,7 @@ pub fn sections<'a>(state: &'a AppState, search: &str, grouping: Grouping) -> Ve
     let (mut pinned, others): (Vec<&Session>, Vec<&Session>) = state
         .agents
         .values()
-        .filter(|s| matches_search(s, search))
+        .filter(|s| matches_agent(s, state, search))
         .partition(|s| s.pinned);
     pinned.sort_by_key(|s| order(s));
     let mut sections = vec![Section {

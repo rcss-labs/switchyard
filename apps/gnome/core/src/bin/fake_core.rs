@@ -29,6 +29,8 @@ fn connectors(data: &mut FakeData, set: &str) {
             "jira" => ("Sam Example", "acme.atlassian.net"),
             "github" => ("sam-example", "github.com"),
             "slack" => ("sam", "Acme workspace"),
+            "yumdrake" => ("Sam Example", "yum.acme.example"),
+            "yumdrake_agents" => ("switchyard-agents", "yum.acme.example"),
             _ => ("service account", "3 vaults"),
         };
         ConnectorStatus {
@@ -39,9 +41,13 @@ fn connectors(data: &mut FakeData, set: &str) {
             place: (state == Connected).then(|| place.into()),
             worked_at: (state == Unreachable)
                 .then(|| chrono::Utc::now() - chrono::Duration::minutes(90)),
+            access: (state == Connected && name.starts_with("yumdrake"))
+                .then_some(switchyard_proto::ConnectorAccess::ReadOnly),
             ..ConnectorStatus::default()
         }
     };
+    let mut yumdrake = entry("yumdrake", Connected);
+    let mut agents = entry("yumdrake_agents", Connected);
     let (mut jira, mut github, mut slack, mut one) = (
         entry("jira", Connected),
         entry("github", Connected),
@@ -52,6 +58,9 @@ fn connectors(data: &mut FakeData, set: &str) {
         "mixed" => {
             github = entry("github", NotSet);
             slack = entry("slack", Unreachable);
+            agents.access = Some(switchyard_proto::ConnectorAccess::Changes);
+            agents.note = Some("Runs that agents start count as yours: they appear in your Inbox, and you may not be able to approve them.".into());
+            agents.cli_missing = Some(true);
         }
         "bad" => {
             jira = entry("jira", Refused);
@@ -59,9 +68,14 @@ fn connectors(data: &mut FakeData, set: &str) {
             github = entry("github", Unchecked);
             slack = entry("slack", Incomplete);
             slack.missing = vec!["channels:history".into(), "users:read".into()];
+            yumdrake = entry("yumdrake", Refused);
+            agents = entry("yumdrake_agents", NotSet);
         }
         "no-onepassword" => one = entry("onepassword", NotSet),
         "form" => {
+            yumdrake = entry("yumdrake", NotSet);
+            agents = entry("yumdrake_agents", NotSet);
+            data.settings.yumdrake_url = String::new();
             jira = entry("jira", NotSet);
             slack = entry("slack", NotSet);
             data.settings.jira_base_url = String::new();
@@ -84,8 +98,13 @@ fn connectors(data: &mut FakeData, set: &str) {
         data.settings.jira_base_url = "https://acme.atlassian.net".into();
         data.settings.jira_email = "sam@acme.example".into();
     }
-    data.connectors = Some(vec![jira, github, slack, one]);
-    data.settings.enabled_sources = vec![SourceKind::Jira, SourceKind::Github, SourceKind::Slack];
+    data.connectors = Some(vec![jira, github, slack, one, yumdrake, agents]);
+    data.settings.enabled_sources = vec![
+        SourceKind::Jira,
+        SourceKind::Github,
+        SourceKind::Slack,
+        SourceKind::Yumdrake,
+    ];
 }
 
 fn main() {

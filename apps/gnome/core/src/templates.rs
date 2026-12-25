@@ -56,7 +56,11 @@ pub fn branch_for_item(item: &SourceItem) -> String {
             .collect::<Vec<_>>()
             .join("-")
     };
-    let mut name = slug(number(item).unwrap_or(""));
+    let mut name = slug(&number(item).unwrap_or_default());
+    if item.source == SourceKind::Yumdrake {
+        // A bare number names nothing.
+        name = format!("run-{name}");
+    }
     for word in slug(&item.title).to_lowercase().split('-') {
         if name.len() + 1 + word.len() > 50 {
             break;
@@ -92,7 +96,7 @@ impl Fill {
             ticket.insert("title".to_string(), item.title.clone());
             ticket.insert("description".to_string(), description);
             if let Some(number) = number(item) {
-                ticket.insert("ticket".to_string(), number.to_string());
+                ticket.insert("ticket".to_string(), number);
             }
             if !item.url.is_empty() {
                 ticket.insert("link".to_string(), item.url.clone());
@@ -261,10 +265,10 @@ fn split(text: &str) -> Vec<(&str, Option<&str>)> {
     out
 }
 
-/// "DEMO-142", "acme/infra#57"; a Slack message has an address, not a number.
-fn number(item: &SourceItem) -> Option<&str> {
+/// "DEMO-142", "acme/infra#57", "#4812"; a Slack message has an address, not a number.
+fn number(item: &SourceItem) -> Option<String> {
     (item.source != SourceKind::Slack && !item.external_id.is_empty())
-        .then_some(item.external_id.as_str())
+        .then(|| crate::viewmodel::readable_id(item))
 }
 
 fn safe(text: &str, keeping: &str) -> String {

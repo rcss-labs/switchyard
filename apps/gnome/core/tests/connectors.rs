@@ -21,6 +21,7 @@ fn not_connected() -> FakeData {
     data.settings.enabled_sources = vec![];
     data.settings.jira_base_url = String::new();
     data.settings.jira_email = String::new();
+    data.settings.yumdrake_url = String::new();
     data
 }
 
@@ -399,4 +400,112 @@ fn only_the_fake_core_lets_a_screen_act() {
     let mut real = r.controller.snapshot();
     real.capabilities = vec![switchyard_proto::CAPABILITY_DIRECT_TERMINAL.into()];
     assert!(!real.demo_core());
+}
+
+fn yumdrake(service: Service, token: &str) -> ConnectRequest {
+    ConnectRequest {
+        service,
+        token: Some(Secret::new(token)),
+        site: Some("https://yum.acme.example".into()),
+        email: None,
+        unchecked: false,
+    }
+}
+
+#[test]
+fn the_two_yumdrake_logins_connect_and_disconnect_by_themselves() {
+    let r = ready(not_connected());
+    connect(&r, yumdrake(Service::Yumdrake, "tok-do-not-print")).unwrap();
+    wait_for_state(&r.controller, "the server is stored", |s| {
+        s.settings.as_ref().unwrap().yumdrake_url == "https://yum.acme.example"
+    });
+    assert_eq!(settings(&r).enabled_sources, [SourceKind::Yumdrake]);
+    connect(&r, yumdrake(Service::YumdrakeAgents, "agents-tok")).unwrap();
+    let state = r.controller.snapshot();
+    assert_eq!(
+        entry(&state, "yumdrake_agents").access,
+        Some(ConnectorAccess::ReadOnly)
+    );
+    assert_eq!(settings(&r).enabled_sources, [SourceKind::Yumdrake]);
+    assert!(!format!("{state:?}").contains("do-not-print"));
+    blocking::<()>(|d| {
+        r.controller
+            .disconnect_connector(Service::YumdrakeAgents, d)
+    })
+    .unwrap();
+    let state = r.controller.snapshot();
+    assert!(!entry(&state, "yumdrake_agents").is_set);
+    assert!(entry(&state, "yumdrake").is_set);
+}
+
+#[test]
+fn the_switch_of_the_runs_changes_only_the_sources() {
+    let r = ready(not_connected());
+    connect(&r, yumdrake(Service::Yumdrake, "good")).unwrap();
+    wait_for_state(&r.controller, "on", |s| {
+        s.settings.as_ref().unwrap().enabled_sources == [SourceKind::Yumdrake]
+    });
+    let base = settings(&r);
+    let mut draft = base.clone();
+    draft.enabled_sources.clear();
+    blocking::<()>(|d| r.controller.save_settings(draft, base, d)).unwrap();
+    assert_eq!(
+        r.core.last_params("settings.save").unwrap()["settings"],
+        serde_json::json!({"enabled_sources": []})
+    );
+    assert!(entry(&r.controller.snapshot(), "yumdrake").is_set);
+}
+
+#[test]
+fn the_agent_opened_notice_names_the_new_agent_and_the_switch_is_saved() {
+    let r = rig(not_connected());
+    let changes = collect_changes(&r.controller);
+    start_and_load(&r);
+    r.core.push_event(&Event::Notice {
+        kind: NoticeKind::AgentOpened,
+        title: "infra opened the agent fix".into(),
+        body: "x".into(),
+        session_id: Some("new-agent".into()),
+        connector: None,
+        question_id: None,
+    });
+    let notice = loop {
+        match changes.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Change::Notice(n) => break n,
+            _ => continue,
+        }
+    };
+    assert_eq!(notice.session_id.as_deref(), Some("new-agent"));
+
+    let base = settings(&r);
+    assert!(base.teach_open_agents);
+    let mut draft = base.clone();
+    draft.teach_open_agents = false;
+    blocking::<()>(|d| r.controller.save_settings(draft, base, d)).unwrap();
+    blocking::<()>(|d| {
+        r.controller.load_settings();
+        d(Ok(()))
+    })
+    .unwrap();
+    wait_for_state(&r.controller, "read back", |s| {
+        !s.settings.as_ref().unwrap().teach_open_agents
+    });
+}
+
+#[test]
+fn a_saved_yumdrake_token_is_refused_at_another_address() {
+    let r = ready(not_connected());
+    connect(&r, yumdrake(Service::Yumdrake, "mine")).unwrap();
+    connect(&r, yumdrake(Service::YumdrakeAgents, "theirs")).unwrap();
+    let mut moved = yumdrake(Service::Yumdrake, "mine");
+    moved.site = Some("https://other.example".into());
+    connect(&r, moved).unwrap();
+    let mut kept = yumdrake(Service::YumdrakeAgents, "unused");
+    kept.token = None;
+    kept.site = Some("https://other.example".into());
+    let refused = connect(&r, kept).unwrap_err();
+    assert!(
+        matches!(&refused, RpcError::Refused { field, .. } if field == "token"),
+        "{refused:?}"
+    );
 }

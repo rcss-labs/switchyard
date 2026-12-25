@@ -8,7 +8,7 @@ use crate::updates::UpdateGroup;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::Credential;
-use app_core::connectors::{query_or_default, Service};
+use app_core::connectors::{query_or_default, Service, YUMDRAKE_HELP};
 use app_core::forms::*;
 use app_core::markdown::escape;
 use app_core::state::{AppState, Area, Connection, Connectors};
@@ -142,6 +142,7 @@ struct LaterSwitches {
     check: Option<adw::SwitchRow>,
     teach: Option<adw::SwitchRow>,
     plan: Option<adw::SwitchRow>,
+    open_agents: Option<adw::SwitchRow>,
 }
 
 /// The switch of the plan, with the exact text that agents are told.
@@ -165,6 +166,9 @@ impl LaterSwitches {
         }
         if let Some(row) = &self.plan {
             settings.plan_reports = row.is_active();
+        }
+        if let Some(row) = &self.open_agents {
+            settings.teach_open_agents = row.is_active();
         }
     }
 }
@@ -211,12 +215,22 @@ fn later_switches(state: &AppState, settings: &Settings) -> LaterSwitches {
         row.set_use_markup(false);
         show_taught(row, state);
     }
-    let group = [&steps, &check, &teach, &plan]
+    let open_agents = row(
+        switchyard_proto::CAPABILITY_YUMDRAKE,
+        "Tell agents how to open other agents",
+        "An agent learns the commands yard new and yard list, to open another agent when you ask it to.",
+        settings.teach_open_agents,
+        "sy-setting-open-agents",
+    );
+    let group = [&steps, &check, &teach, &plan, &open_agents]
         .iter()
         .any(|r| r.is_some())
         .then(|| {
             let group = group("Help from agents", "");
-            for row in [&steps, &check, &teach, &plan].into_iter().flatten() {
+            for row in [&steps, &check, &teach, &plan, &open_agents]
+                .into_iter()
+                .flatten()
+            {
                 group.add(row);
             }
             group
@@ -227,6 +241,7 @@ fn later_switches(state: &AppState, settings: &Settings) -> LaterSwitches {
         check,
         teach,
         plan,
+        open_agents,
     }
 }
 
@@ -371,6 +386,8 @@ impl SettingsView {
         let index = match service {
             Service::Github => 1,
             Service::Slack => 2,
+            Service::Yumdrake => 3,
+            Service::YumdrakeAgents => 4,
             Service::Jira | Service::Onepassword => 0,
         };
         // Once the page has its size, so that it can scroll there.
@@ -686,7 +703,7 @@ impl SettingsView {
         );
         let poll = spin_row(
             "Check sources every",
-            "Seconds between polls of Jira, GitHub and Slack",
+            "Seconds between polls of Jira, GitHub, Slack and Yumdrake",
             30.0,
             3600.0,
             30.0,
@@ -868,6 +885,32 @@ impl SettingsView {
         card_of(Service::Github, SourceKind::Github);
         let slack = card_of(Service::Slack, SourceKind::Slack);
 
+        // Only for a Core that knows Yumdrake.
+        if state.has(switchyard_proto::CAPABILITY_YUMDRAKE) {
+            let yumdrake = group(Service::Yumdrake.title(), "");
+            for service in [Service::Yumdrake, Service::YumdrakeAgents] {
+                let card = CardView::new(&self.ctx, &self.root, service);
+                card.refresh(state);
+                yumdrake.add(&card.row);
+                cards.push(card);
+            }
+            let runs = switch_row(
+                "Failed runs in the Inbox",
+                "",
+                s.enabled_sources.contains(&SourceKind::Yumdrake),
+            );
+            runs.set_widget_name("sy-source-yumdrake");
+            yumdrake.add(&runs);
+            let help = dim_label(YUMDRAKE_HELP);
+            help.set_wrap(true);
+            help.set_margin_top(6);
+            help.add_css_class("caption");
+            help.set_widget_name("sy-yumdrake-help");
+            yumdrake.add(&help);
+            column.append(&yumdrake);
+            switches.push((SourceKind::Yumdrake, runs));
+        }
+
         let jql = entry_row("Query (JQL)", &s.jira_jql);
         jql.set_widget_name("sy-jql");
         let (test, found) = jql_test(&self.ctx, &jql);
@@ -899,11 +942,12 @@ impl SettingsView {
         });
         *self.cards.borrow_mut() = cards;
         self.save_settings_bar(&column, base, move |s| {
-            s.enabled_sources = switches
-                .iter()
-                .filter(|(_, r)| r.is_active())
-                .map(|(k, _)| *k)
-                .collect();
+            // A source that has no switch here stays as it is.
+            let on = |kind: &SourceKind| {
+                let switch = switches.iter().find(|(k, _)| k == kind);
+                switch.map_or(s.enabled_sources.contains(kind), |(_, row)| row.is_active())
+            };
+            s.enabled_sources = SourceKind::ALL.iter().copied().filter(on).collect();
             let query = query_or_default(jql.text().trim());
             jql.set_text(&query);
             s.jira_jql = query;
