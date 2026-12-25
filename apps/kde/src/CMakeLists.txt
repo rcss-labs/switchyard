@@ -132,7 +132,7 @@ qt_add_qml_module(switchyard_ui
         qml/InboxRow.qml
         qml/ItemActionButton.qml
         qml/ItemComment.qml
-        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/AttachmentChips.qml qml/TeachPage.qml qml/TellField.qml qml/CirclesBar.qml qml/AgentNotices.qml qml/CircleTries.qml qml/CollisionCard.qml qml/CollisionsPanel.qml qml/CollisionDiff.qml qml/LimitSwitch.qml qml/LimitsCard.qml qml/PlanPage.qml qml/PlanGoal.qml qml/TimelinePage.qml qml/TunnelsCard.qml qml/AgentPicker.qml qml/LogReaderPage.qml
+        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/AttachmentChips.qml qml/TeachPage.qml qml/TellField.qml qml/CirclesBar.qml qml/AgentNotices.qml qml/CircleTries.qml qml/CollisionCard.qml qml/CollisionsPanel.qml qml/CollisionDiff.qml qml/LimitSwitch.qml qml/LimitsCard.qml qml/PlanPage.qml qml/PlanGoal.qml qml/PlanAgents.qml qml/PlanAgent.qml qml/TimelinePage.qml qml/TunnelsCard.qml qml/AgentPicker.qml qml/LogReaderPage.qml
         qml/CopiesPane.qml qml/CopiesConfirmDialog.qml qml/CopyRemovedBar.qml
         qml/AccountMarks.qml qml/AccountLine.qml qml/WorksAs.qml qml/PlainLine.qml qml/FilesTab.qml qml/EnvironmentTab.qml qml/BundlesTab.qml qml/BranchesPage.qml qml/LeftRunning.qml qml/InsightSettings.qml
         qml/ContinueButtons.qml

@@ -74,6 +74,15 @@ class PlanController : public QObject {
     /// [{source, count}]: how many steps come from where.
     Q_PROPERTY(QVariantList sources READ sources NOTIFY changed)
     Q_PROPERTY(int asking READ asking NOTIFY changed) // for askState()
+    /// The left column: "All agents", the agents under "Needs you", "Working" and "Finished", then "No agent".
+    Q_PROPERTY(sy::PlanRows *agentRows READ agentRows CONSTANT)
+    /// The lines of the chosen agent's page.
+    Q_PROPERTY(sy::PlanRows *agentPage READ agentPage CONSTANT)
+    /// "all", "none" or an agent's id; empty before the plan is read.
+    Q_PROPERTY(QString chosen READ chosen NOTIFY changed)
+    Q_PROPERTY(QVariantMap agentHead READ agentHead NOTIFY changed)
+    /// [{id, label}]: the left column as a drop-down, for a narrow window.
+    Q_PROPERTY(QVariantList agentChoices READ agentChoices NOTIFY changed)
 public:
     using SessionLookup = std::function<std::optional<Session>(const QString &)>;
     PlanController(RpcFunction rpc, SessionLookup session, QuestionsController *terminals, QObject *parent = nullptr);
@@ -125,6 +134,20 @@ public:
     void setShowHidden(bool on);
     int asking() const { return m_askRevision; }
 
+    PlanRows *agentRows() { return &m_agentRows; }
+    PlanRows *agentPage() { return &m_agentPage; }
+    QString chosen() const { return m_current; }
+    QVariantMap agentHead() const { return m_head; }
+    QVariantList agentChoices() const { return m_choices; }
+    /// The owner picks a line of the left column.
+    Q_INVOKABLE void choose(const QString &id);
+    /// What was picked last, from the saved view.
+    void setChoice(const QString &id) { m_wanted = id; }
+    /// The line `by` places after the chosen one, headings left out: the arrow keys.
+    Q_INVOKABLE void chooseNext(int by);
+    /// "done" or "next": the folded lines of the chosen agent's page.
+    Q_INVOKABLE void unfoldAgent(const QString &section);
+    Q_INVOKABLE void openAgent(const QString &session);
     Q_INVOKABLE void toggle(const QString &goal);
     /// Opens what is needed to have this step on screen, and says in which row it is; -1: it is not in the plan.
     Q_INVOKABLE int reveal(const QString &goal, const QString &step);
@@ -145,6 +168,7 @@ public:
 
 signals:
     void changed();
+    void chose(const QString &id);
     void markedChanged();
     void agentRequested(const QString &id, const QString &panel);
     void workerRequested(const QString &id, const QString &worker);
@@ -157,6 +181,12 @@ private:
     void seen();
     void take(int asked, const RpcResult &result, bool looked = true);
     void rebuild();
+    void rebuildAgents(const QDateTime &now);
+    QList<PlanRows::Row> pageOf(const QString &agent, const QDateTime &now);
+    QVariantMap headOf(const QString &agent, const QDateTime &now) const;
+    QVariantMap goalRow(const QJsonObject &goal, const QDateTime &now) const;
+    QList<QJsonObject> goalsOf(const QString &agent) const;
+    QVariantList waitsAt(const QDateTime &now) const;
     void tick();
     void agentsTick();
     void tellAbove();
@@ -165,7 +195,7 @@ private:
     void mark(const QString &key);
     void openPullUrl(const QString &session, const QString &url);
     QJsonObject goalById(const QString &id) const;
-    QVariantMap stepRow(const QString &goal, const QJsonObject &step) const;
+    QVariantMap stepRow(const QString &goal, const QJsonObject &step, const QDateTime &now) const;
 
     RpcFunction m_rpc;
     SessionLookup m_session;
@@ -179,7 +209,12 @@ private:
     QSet<QString> m_unfolded;
     bool m_window = true, m_settings = false, m_glanceDue = false;
     QVariantList m_above;
-    PlanRows m_rows;
+    PlanRows m_rows, m_agentRows, m_agentPage;
+    QString m_wanted, m_current; ///< picked by the owner; on the screen
+    bool m_ruled = false; ///< nothing to show was found, so "all" is only for now
+    QVariantMap m_head;
+    QVariantList m_choices;
+    QSet<QString> m_sections; ///< unfolded lines of agents' pages: "agent/section"
     QHash<QString, QString> m_asShown; ///< agent -> what the lines say of it
     QHash<QString, bool> m_open; ///< goals the owner opened or closed
     QHash<QString, QString> m_askStates;

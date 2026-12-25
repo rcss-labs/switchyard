@@ -1,6 +1,7 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
 #include "models/plan.h"
+#include "planfixture.h"
 #include <functional>
 #include <QQuickView>
 #include <QJsonDocument>
@@ -8210,12 +8211,88 @@ static void openPlanScreen(Harness &s)
     QTRY_VERIFY(shown(s, "planRow"));
     click(s, "planRow");
     QTRY_VERIFY(s.controller.plan()->looked());
+    s.controller.plan()->choose("all");
     QTRY_VERIFY(shown(s, "planList"));
     s.settle();
 }
 
+/// The busy day of planfixture.h, at its own screen.
+static void openBusyPlan(Harness &s)
+{
+    seedBusyPlan(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    s.settle(400);
+}
+
 private slots:
-    void thePlanScreenShowsWhatIsDoneRunsAndWaits()
+    void thePlanShowsOneAgentAtATime()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+    const QString dark = scheme == "dark" ? "-dark" : "";
+    QTRY_VERIFY(shown(s, "planAgents"));
+    QVERIFY(shown(s, "planAgent_yum") && shown(s, "planAgent_all") && !shown(s, "planList"));
+    QCOMPARE(::textOf(s, "planAgentName"), QString("Codex helper that writes the release notes of the next version"));
+    s.shot("needs-you" + dark);
+    click(s, "planAgent_yum");
+    QTRY_COMPARE(::textOf(s, "planAgentName"), QString("Yumdrake in Switchyard"));
+    s.settle();
+    s.shot("one-agent" + dark);
+    click(s, "planAgent_all");
+    QTRY_VERIFY(shown(s, "planList"));
+    s.settle();
+    s.shot("all-agents" + dark);
+    click(s, "planAgent_jenkins");
+    s.settle();
+    s.shot("failed" + dark);
+    click(s, "planAgentOpen");
+    QTRY_COMPARE(s.controller.selectedAgentId(), QString("jenkins"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void thePlanOfOneAgentWorksWithTheKeyboard()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    auto *view = s.window->quickWidget();
+    QTRY_VERIFY(s.itemNamed("planAgents")->hasActiveFocus());
+    QTest::keyClick(view, Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("jenkins"));
+    QTest::keyClick(view, Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("yum"));
+    QTest::keyClick(view, Qt::Key_Tab);
+    auto *page = s.itemNamed("planAgentList");
+    // Tab reaches the header's buttons first; from there on the steps.
+    for (int i = 0; i < 4 && !page->hasActiveFocus(); ++i) QTest::keyClick(view, Qt::Key_Tab);
+    QVERIFY(page->hasActiveFocus());
+    // Down to "Done" and open it.
+    for (int i = 0; i < 12; ++i) QTest::keyClick(view, Qt::Key_Down);
+    QTest::keyClick(view, Qt::Key_Return);
+    QTRY_VERIFY(s.controller.plan()->agentPage()->rowOf("p/yum/s:api/types") >= 0);
+}
+
+void thePlanInANarrowWindowPicksFromADropDown()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    s.controller.plan()->choose("yum");
+    s.smallestWindow();
+    QTRY_VERIFY(shown(s, "planAgentChoice"));
+    QVERIFY(!shown(s, "planAgents"));
+    s.shot("narrow" + QString(qEnvironmentVariable("SY_COLOR_SCHEME", "light") == "dark" ? "-dark" : ""));
+    auto *choice = s.itemNamed("planAgentChoice");
+    choice->forceActiveFocus();
+    QTest::keyClick(s.window->quickWidget(), Qt::Key_Down);
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("timeline"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void thePlanScreenShowsWhatIsDoneRunsAndWaits()
 {
     Harness s(true, false);
     seedPlanAgents(s.daemon);

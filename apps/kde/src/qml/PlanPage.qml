@@ -10,11 +10,16 @@ Rectangle {
     objectName: "planPage"
     color: Look.page
     readonly property var plan: app.plan
-    readonly property bool wide: width >= Kirigami.Units.gridUnit * 56
+    /// The agents stand beside what is shown; else they are a drop-down above it.
+    readonly property bool columns: width >= Look.size(760)
+    /// Room for what stands beside the whole plan.
+    readonly property bool wide: content.width >= Kirigami.Units.gridUnit * 56
+    readonly property bool all: plan.chosen === "all" || plan.chosen === ""
     property bool listingChanges: false
     Accessible.name: "Plan"
 
-    onVisibleChanged: if (visible) list.forceActiveFocus()
+    onVisibleChanged: if (visible) focusFirst()
+    function focusFirst() { if (columns) agents.forceActiveFocus(); else agentChoice.forceActiveFocus() }
 
     function pick(index) { list.currentIndex = index; list.forceActiveFocus() }
     function show(goal, step) {
@@ -129,15 +134,55 @@ Rectangle {
         PageHeader {
             objectName: "planHeader"
             title: "Plan"
-            sub: "Everything that is ordered, and what waits for you"
+            sub: page.all ? "Everything that is ordered, and what waits for you" : "One agent at a time"
             ActionButton {
+                visible: page.all
                 objectName: "planNewGroup"
                 text: "New group\u2026"
                 icon.name: "list-add"
                 onClicked: page.askName("New group", "", (t) => page.plan.edit({ op: "add_group", title: t }))
             }
         }
+        Dropdown {
+            id: agentChoice
+            objectName: "planAgentChoice"
+            visible: !page.columns && count > 0
+            Layout.fillWidth: true
+            Layout.margins: Look.m
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Accessible.name: "Agent"
+            model: page.plan.agentChoices
+            textRole: "label"
+            function sync() { currentIndex = page.plan.agentChoices.findIndex(c => c.id === page.plan.chosen) }
+            onModelChanged: sync()
+            onActivated: (index) => page.plan.choose(page.plan.agentChoices[index].id)
+            Connections { target: page.plan; function onChanged() { agentChoice.sync() } }
+        }
+        RowLayout {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        spacing: 0
+        PlanAgents {
+            id: agents
+            visible: page.columns
+            Layout.preferredWidth: Look.size(272)
+            Layout.fillHeight: true
+        }
+        ColumnLayout {
+        id: content
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.preferredWidth: 0
+        spacing: 0
+        PlanAgent {
+            visible: !page.all
+            screen: page
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
         FilterBar {
+            visible: page.all
             ToggleOption { objectName: "planShowFinished"; text: "Show finished"; checked: page.plan.showFinished; onToggled: page.plan.showFinished = checked }
             Item { width: Look.s; height: 1 }
             ToggleOption { objectName: "planShowHidden"; text: "Show hidden"; checked: page.plan.showHidden; onToggled: page.plan.showHidden = checked }
@@ -145,6 +190,7 @@ Rectangle {
             Words { objectName: "planSummary"; visible: page.wide; height: Look.control; verticalAlignment: Text.AlignVCenter; text: page.plan.summary; quiet: true }
         }
         RowLayout {
+            visible: page.all
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.leftMargin: Look.xl
@@ -309,6 +355,8 @@ Rectangle {
             }
         }
             Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
+        }
+        }
         }
     }
 

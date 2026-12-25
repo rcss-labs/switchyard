@@ -17,6 +17,8 @@ void ViewState::setSection(const QString &s) { m_settings.setValue("view/section
 QString ViewState::settingsSection() const { return m_settings.value("view/settingsSection", "general").toString(); }
 void ViewState::setSettingsSection(const QString &s) { m_settings.setValue("view/settingsSection", s); }
 QString ViewState::selectedAgent() const { return m_settings.value("view/selectedAgent").toString(); }
+QString ViewState::planAgent() const { return m_settings.value("plan/agent").toString(); }
+void ViewState::setPlanAgent(const QString &id) { m_settings.setValue("plan/agent", id); }
 void ViewState::setSelectedAgent(const QString &id) { m_settings.setValue("view/selectedAgent", id); }
 
 
