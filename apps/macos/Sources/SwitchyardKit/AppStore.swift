@@ -543,6 +543,7 @@ public final class AppStore {
         usage.changed = { [unowned self] in persist() }
         machine.changed = { [unowned self] in persist() }
         bundles.changed = { [unowned self] in persist() }
+        plan.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
@@ -568,6 +569,7 @@ public final class AppStore {
         restoring = true
         route = Route(saved: s.route)
         inboxSource = s.inboxSource.flatMap(SourceKind.init(rawValue:))
+        plan.wanted = s.planAgent
         inboxUnseenOnly = s.inboxUnseenOnly
         includeDismissed = s.includeDismissed
         var f = ExtensionFilter()
@@ -595,6 +597,7 @@ public final class AppStore {
         var s = ViewState()
         s.route = route.saved
         s.inboxSource = inboxSource?.rawValue
+        s.planAgent = plan.wanted
         s.inboxUnseenOnly = inboxUnseenOnly
         s.includeDismissed = includeDismissed
         s.extensionAgent = extensionFilter.agent?.rawValue
