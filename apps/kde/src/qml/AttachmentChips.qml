@@ -1,8 +1,6 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// The files a form sends with the first message (app.attachments): a chip each, a paper-clip, drop and paste.
 ColumnLayout {
@@ -17,14 +15,14 @@ ColumnLayout {
     }
     objectName: "attachmentChips"
     visible: app.attachments.supported
-    spacing: Kirigami.Units.smallSpacing
+    spacing: Look.s
     Keys.onPressed: (event) => paste(event)
 
     Flow {
         Layout.fillWidth: true
-        Layout.preferredWidth: Kirigami.Units.gridUnit * 20
+        Layout.preferredWidth: Look.size(360)
         visible: box.chips.length > 0
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Look.s
         Repeater {
             model: box.chips.length
             Rectangle {
@@ -32,28 +30,26 @@ ColumnLayout {
                 required property int index
                 readonly property var file: box.chips[index] || ({})
                 objectName: "chip_" + index
-                width: Math.min(row.implicitWidth + Kirigami.Units.largeSpacing, box.width)
-                height: row.implicitHeight + Kirigami.Units.smallSpacing
-                radius: Kirigami.Units.cornerRadius
-                color: Qt.alpha(file.problem ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor, 0.08)
+                width: Math.min(row.implicitWidth + Look.xs, box.width)
+                height: row.implicitHeight + Look.xs
+                radius: Look.radius
+                color: file.problem ? Look.toneWash("bad") : Look.hover
                 RowLayout {
                     id: row
-                    anchors { fill: parent; leftMargin: Kirigami.Units.largeSpacing }
-                    spacing: Kirigami.Units.smallSpacing
-                    QQC2.Label { objectName: "chipName_" + chip.index; textFormat: Text.PlainText; text: chip.file.name || ""; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                    QQC2.Label {
+                    anchors { fill: parent; leftMargin: Look.m }
+                    spacing: Look.s
+                    Words { objectName: "chipName_" + chip.index; text: chip.file.name || ""; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                    Words {
                         objectName: "chipInfo_" + chip.index
-                        textFormat: Text.PlainText
                         text: chip.file.problem || chip.file.info || ""
-                        color: chip.file.problem ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-                        opacity: chip.file.problem ? 1 : 0.65
-                        font: Kirigami.Theme.smallFont
+                        color: chip.file.problem ? Look.toneInk("bad") : Look.quiet
+                        small: true
                     }
-                    QQC2.ToolButton {
+                    ActionButton {
                         objectName: "chipRemove_" + chip.index
+                        kind: "ghost"
                         icon.name: "edit-delete-remove"
-                        display: QQC2.AbstractButton.IconOnly
-                        text: "Remove " + (chip.file.name || "")
+                        tip: "Remove " + (chip.file.name || "")
                         onClicked: box.files.remove(chip.index)
                     }
                 }
@@ -61,14 +57,15 @@ ColumnLayout {
         }
     }
     RowLayout {
-        spacing: Kirigami.Units.smallSpacing
-        QQC2.ToolButton {
+        spacing: Look.m
+        ActionButton {
+            kind: "ghost"
             objectName: "attachButton"
             icon.name: "mail-attachment"
             text: "Attach\u2026"
             onClicked: picker.open()
         }
-        QQC2.Label { text: "Drop files here or paste with Ctrl+V"; font: Kirigami.Theme.smallFont; opacity: 0.65 }
+        Words { text: "Drop files here or paste with Ctrl+V"; small: true; quiet: true; Layout.fillWidth: true }
     }
     FileDialog { id: picker; title: "Attach files"; fileMode: FileDialog.OpenFiles; onAccepted: box.files.addUrls(selectedFiles) }
 }

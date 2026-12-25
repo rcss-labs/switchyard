@@ -30,10 +30,12 @@ QQC2.ScrollView {
         id: column
         width: notices.availableWidth
         spacing: 0
-        QQC2.Label {
+        Words {
             objectName: "agentLimitLine"
             Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
+            Layout.margins: Look.m
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
             visible: text !== ""
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
@@ -50,10 +52,11 @@ QQC2.ScrollView {
             Layout.fillWidth: true
             card: notices.files[0] || ({})
         }
-        QQC2.Button {
+        ActionButton {
             objectName: "collisionMoreFiles"
             visible: notices.files.length > 1
-            flat: true
+            kind: "ghost"
+            Layout.leftMargin: Look.m
             text: (notices.files.length - 1) + (notices.files.length === 2 ? " more file\u2026" : " more files\u2026")
             onClicked: app.collisions.panelOpen = true
         }
@@ -64,10 +67,14 @@ QQC2.ScrollView {
                 required property int index
                 readonly property string key: notices.strays[index] || ""
                 Layout.fillWidth: true
-                Layout.margins: Kirigami.Units.largeSpacing
+                Layout.margins: Look.m
+                Layout.leftMargin: Look.xl
+                Layout.rightMargin: Look.xl
+                spacing: Look.s
                 RowLayout {
-                    QQC2.Label { objectName: "strayNote"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: "Words you wrote for this agent are not sent." }
-                    QQC2.Button { objectName: "strayDiscard"; text: "Discard"; flat: true; onClicked: app.tell.forget(stray.key) }
+                    spacing: Look.s
+                    Words { objectName: "strayNote"; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Words you wrote for this agent are not sent." }
+                    ActionButton { objectName: "strayDiscard"; text: "Discard"; kind: "ghost"; onClicked: app.tell.forget(stray.key) }
                 }
                 // Looked at a turn later: the field that had the keyboard may still be on its way to another place.
                 function takeOver() { Qt.callLater(() => { if (app.tell.typing === key) field.take() }) }

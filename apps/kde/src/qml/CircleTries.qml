@@ -14,8 +14,8 @@ SyDialog {
     onClosed: app.circles.unwatchTries()
 
     ColumnLayout {
-        spacing: Kirigami.Units.largeSpacing
-        QQC2.Label { visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: app.circles.triesProblem }
+        spacing: Look.l
+        Words { visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; text: app.circles.triesProblem; color: Look.toneInk("bad") }
         Repeater {
             model: app.circles.tries.length
             ColumnLayout {
@@ -23,10 +23,10 @@ SyDialog {
                 required property int index
                 readonly property var value: app.circles.tries[index] || ({})
                 Layout.fillWidth: true
-                spacing: 1
-                QQC2.Label { textFormat: Text.PlainText; text: (one.value.at || "") + (one.value.changed ? "   " + one.value.changed : ""); opacity: 0.7; font: Kirigami.Theme.smallFont }
-                QQC2.Label { objectName: "tryCommand_" + one.index; Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; textFormat: Text.PlainText; font.family: "monospace"; text: "$ " + (one.value.command || "") }
-                QQC2.Label { Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; textFormat: Text.PlainText; font.family: "monospace"; color: Kirigami.Theme.negativeTextColor; text: one.value.error || "" }
+                spacing: Look.xs
+                Words { text: (one.value.at || "") + (one.value.changed ? "   " + one.value.changed : ""); quiet: true; small: true }
+                Words { objectName: "tryCommand_" + one.index; Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; textFormat: Text.PlainText; font.family: "monospace"; text: "$ " + (one.value.command || "") }
+                Words { Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; font.family: "monospace"; color: Look.toneInk("bad"); text: one.value.error || "" }
             }
         }
     }

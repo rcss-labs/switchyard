@@ -1731,6 +1731,171 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // ---- the agent page (docs/superpowers/specs/2026-12-25-kde-look-design.md) --------------------------------------
+
+    /// The visible item whose text is exactly this.
+    static QQuickItem *saying(Harness &s, const QString &text)
+    {
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->width() > 0 && item->property("text").toString() == text) return item;
+        return nullptr;
+    }
+
+    void retryAndContinueErrorsStayWithTheirAgent()
+    {
+        Harness s;
+        bool refuse = true;
+        const auto refusing = [&refuse](const QJsonObject &) {
+            return refuse ? FakeReply::error(sy::error_code::Conflict, "Core refuses that now") : FakeReply::ok(QJsonObject{});
+        };
+        s.server.setHandler("sessions.retry", refusing);
+        s.server.setHandler("sessions.continue", refusing);
+        QVERIFY(s.waitConnected());
+        const auto says = [&] { return saying(s, "Core refuses that now") != nullptr; };
+        s.controller.openAgent("s7", "terminal"); // failed
+        QTRY_VERIFY(shown(s, "failureRetry"));
+        QMetaObject::invokeMethod(s.itemNamed("failureRetry"), "clicked");
+        QTRY_VERIFY(says());
+        refuse = false; // a new click starts clean
+        QMetaObject::invokeMethod(s.itemNamed("failureRetry"), "clicked");
+        QTRY_VERIFY(!says());
+        refuse = true;
+        QMetaObject::invokeMethod(s.itemNamed("failureRetry"), "clicked");
+        QTRY_VERIFY(says());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(!says());
+
+        Session stopped = s.daemon.sessions["s3"];
+        stopped.state = SessionState::WaitingOnMe;
+        stopped.waitingReason = WaitingReason::Interrupted;
+        s.daemon.pushSession(stopped);
+        QTRY_VERIFY(shown(s, "continueButton"));
+        QMetaObject::invokeMethod(s.itemNamed("continueButton"), "clicked");
+        QTRY_VERIFY(says());
+        s.controller.openAgent("s7", "terminal");
+        QTRY_VERIFY(!says());
+    }
+
+    void aLongFailureReasonIsCappedAndTheTerminalKeepsItsRoom()
+    {
+        Harness s;
+        s.daemon.sessions["s7"].failureReason = QString("error: a line of a long build log\n").repeated(200);
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s7", "terminal");
+        QTRY_VERIFY(shown(s, "failureReason"));
+        s.settle(400);
+        const int window = s.window->quickWidget()->height();
+        const int strip = sceneRect(s.itemNamed("panelStrip")).height();
+        QVERIFY2(strip >= window / 2, qPrintable(QString("the terminal area is %1 of %2 high").arg(strip).arg(window)));
+        QVERIFY(wholeOnScreen(s, "failureRetry"));
+        QCOMPARE(::textOf(s, "failureReason"), s.daemon.sessions["s7"].failureReason); // all of it, to scroll to
+        s.shot("agent-failed-long");
+    }
+
+    void theTerminalsErrorWordsAreLightOnItsBlack()
+    {
+        Harness s;
+        s.server.setHandler("sessions.attach_command", [](const QJsonObject &) { return FakeReply::error(sy::error_code::Conflict, "nothing to attach to"); });
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        for (const char *words : {"Could not attach to the agent", "nothing to attach to"}) {
+            QQuickItem *item = nullptr;
+            QTRY_VERIFY2((item = saying(s, words)) != nullptr, words);
+            const QColor ink = item->property("color").value<QColor>();
+            QVERIFY2(ink.lightnessF() > 0.6, qPrintable(QString("%1 is %2 on black").arg(words, ink.name())));
+        }
+        s.shot("agent-attach-error");
+    }
+
+    void theHeaderFitsFromSixHundredPixelsOfPage()
+    {
+        Harness s;
+        s.daemon.sessions["s3"].name = "A rather long name of an agent that does not fit a narrow page at all";
+        s.daemon.sessions["s3"].prUrl = "https://github.com/example/infra/pull/9";
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(s.itemNamed("openFolderButton"));
+        s.settle(400);
+        auto *header = s.itemNamed("agentHeader") ? s.itemNamed("agentHeader") : s.itemNamed("openFolderButton")->parentItem();
+        const int sidebar = sceneRect(header).left();
+        s.window->setMinimumSize(0, 0); // the window's own limit would keep the page from getting this narrow
+        for (const QString id : {"s1", "s3", "s4", "s6", "s7"}) {
+            s.controller.openAgent(id, "terminal");
+            for (const int width : {600, 720, 900, 1100}) {
+                // The sidebar is narrower in a narrow window: the window is made as wide as the page needs.
+                for (int extra = sidebar, i = 0; i < 3; ++i) {
+                    s.window->resize(extra + width, 800);
+                    s.settle(200);
+                    extra = sceneRect(header).left();
+                }
+                QVERIFY2(sceneRect(header).width() <= width + 8, qPrintable(QString("the page stays %1 wide, not %2").arg(sceneRect(header).width()).arg(width)));
+                for (auto *item : visualItems(header)) {
+                    if (!item->isVisible() || item->width() <= 0) continue;
+                    const QRect r = sceneRect(item);
+                    QVERIFY2(r.right() <= sceneRect(header).right() && r.left() >= sceneRect(header).left(),
+                             qPrintable(QString("%1 at %2: %3 '%4' %5..%6 of %7").arg(id).arg(width).arg(item->metaObject()->className(), item->property("text").toString()).arg(r.left()).arg(r.right()).arg(sceneRect(header).right())));
+                }
+                // The name, the state and the line under them end before the first button.
+                int buttons = sceneRect(header).right();
+                for (const char *button : {"headerPrLink", "openFolderButton", "headerRetry", "graduateButton", "headerDiscard", "headerFinish", "removeFromListButton", "headerMore"})
+                    if (shown(s, button)) buttons = qMin(buttons, sceneRect(s.itemNamed(button)).left());
+                for (const char *words : {"headerName", "headerChip", "headerPlace"}) {
+                    if (!shown(s, words)) continue;
+                    const int end = sceneRect(s.itemNamed(words)).right();
+                    QVERIFY2(end < buttons, qPrintable(QString("%1 at %2: %3 ends at %4, under the button at %5").arg(id).arg(width).arg(words).arg(end).arg(buttons)));
+                }
+                // The ticket's number is never cut: what can be read elsewhere goes first.
+                for (const char *fact : {"headerTicket", "headerTool"})
+                    if (shown(s, fact))
+                        QVERIFY2(!s.itemNamed(fact)->property("truncated").toBool(), qPrintable(QString("%1 at %2: %3 is cut").arg(id).arg(width).arg(fact)));
+                auto *name = s.itemNamed("headerName");
+                if (name) QVERIFY2(name->width() >= 80, qPrintable(QString("%1 at %2: the name has %3").arg(id).arg(width).arg(name->width())));
+                // The folder or branch keeps something to read: a separator is never left with nothing after it.
+                auto *place = s.itemNamed("headerPlace");
+                QVERIFY(place);
+                QVERIFY2(place->width() >= qMin(64.0, place->implicitWidth()), qPrintable(QString("%1 at %2: the folder has %3").arg(id).arg(width).arg(place->width())));
+                s.shot(QString("agent-header-%1-%2").arg(id).arg(width));
+            }
+        }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aDisabledOpenFolderSaysWhy()
+    {
+        Harness s;
+        s.daemon.sessions["s3"].host = "debian-box";
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "openFolderButton"));
+        s.settle(400);
+        auto *button = s.itemNamed("openFolderButton");
+        QVERIFY(!button->isEnabled());
+        const QString why = s.controller.selectedAgent().value("folderReason").toString();
+        QVERIFY(!why.isEmpty());
+        QTest::mouseMove(s.window->quickWidget(), sceneRect(button).center() - QPoint(3, 3));
+        QTest::mouseMove(s.window->quickWidget(), sceneRect(button).center());
+        QTRY_VERIFY(!popupRects(s).isEmpty());
+        QTRY_VERIFY(saying(s, why));
+    }
+
+    void theMenuOfTheHeaderHoldsWhatIsNotAButton()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.controller.openAgent("s4", "terminal"); // scratch: Graduate and Finish & discard stay buttons
+        QTRY_VERIFY(shown(s, "graduateButton"));
+        QVERIFY(shown(s, "headerDiscard"));
+        QVERIFY(!shown(s, "headerFinish"));
+        click(s, "headerMore");
+        QTRY_VERIFY(shown(s, "headerLinkTicket"));
+        QVERIFY(shown(s, "headerSaveTemplate"));
+        click(s, "headerSaveTemplate");
+        auto *dialog = s.mainView()->findChild<QObject *>("templateDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+    }
+
     void usageAndMachineScreensShowFiguresAndMachinePollsOnlyWhileShown()
     {
         Harness s;
@@ -4326,7 +4491,7 @@ private slots:
         QCOMPARE(color("askEdge"), teal);
         QCOMPARE(color("askMark"), teal);
         QVERIFY(shown(s, "askCheck") && !shown(s, "askQuestionMark"));
-        QCOMPARE(color("headerChip"), teal);
+        QCOMPARE(color("headerChip", "mark"), teal); // a wash now; its dot carries the colour
         QTRY_COMPARE(color("dot_s3"), teal);
         QVERIFY(color("group_Waiting on me") == QColor("#0F766E") || color("group_Waiting on me") == QColor("#2DD4BF"));
         s.shot("finished-bar");
@@ -4348,7 +4513,7 @@ private slots:
         QTRY_COMPARE(color("askEdge"), orange);
         QCOMPARE(color("askMark"), orange);
         QVERIFY(shown(s, "askQuestionMark") && !shown(s, "askCheck"));
-        QCOMPARE(color("headerChip"), orange);
+        QCOMPARE(color("headerChip", "mark"), orange);
         QTRY_COMPARE(color("dot_s3"), orange);
         QVERIFY(color("workerMark-main") != teal);
         QVERIFY(color("group_Waiting on me") != QColor("#0F766E") && color("group_Waiting on me") != QColor("#2DD4BF"));
@@ -5000,6 +5165,7 @@ private slots:
         QCOMPARE(s.daemon.pullCalls.last().value("url").toString(), QString());
         QTRY_VERIFY(!s.controller.pulls()->has("s3"));
         QTRY_VERIFY(!shown(s, "panelButton-pull"));
+        QTRY_COMPARE(s.controller.panel(), QString()); // the panel that is gone is not counted as open
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -6273,6 +6439,8 @@ private slots:
         // A tooltip at the sidebar's edge.
         auto *button = s.itemNamed("groupByButton");
         QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.show('Some words that are long enough to reach past the sidebar')").evaluate();
+        // The header and the card start the terminal lower than the button: the tooltip is put beside it.
+        QQmlExpression(qmlContext(button), button, QString("QQC2.ToolTip.toolTip.y = %1").arg(s.window->terminalHost()->y() + 60 - sceneRect(button).top())).evaluate();
         popupIsSeenOverTheTerminal(s, &at);
         QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.hide()").evaluate();
         goes("tooltip");

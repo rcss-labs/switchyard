@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import org.kde.kirigami as Kirigami
 
 /// The pull request of an agent: what it waits for, and what can be sent back to the agent (app.pulls).
@@ -50,38 +51,37 @@ ColumnLayout {
     component Section: RowLayout {
         property string title
         property int count
-        QQC2.Label { text: parent.title; font.bold: true; Accessible.role: Accessible.Heading }
-        QQC2.Label { visible: parent.count > 0; text: parent.count; opacity: 0.6 }
+        spacing: Look.s
+        Words { text: parent.title; font.weight: Font.DemiBold; Accessible.role: Accessible.Heading }
+        Words { visible: parent.count > 0; text: parent.count; quiet: true }
         Item { Layout.fillWidth: true }
     }
-    component ShowMore: QQC2.Button {
+    component ShowMore: ActionButton {
         property int hidden
         visible: hidden > 0
-        flat: true
+        kind: "ghost"
         text: "Show more (" + hidden + " hidden)"
     }
-    component Open: QQC2.ToolButton {
+    component Open: ActionButton {
         property string url
         visible: url !== ""
+        kind: "ghost"
         icon.name: "internet-services"
-        text: "Open in the browser"
-        display: QQC2.AbstractButton.IconOnly
-        QQC2.ToolTip.text: text
-        QQC2.ToolTip.visible: hovered
+        tip: "Open in the browser"
         onClicked: app.openWebLink(url)
     }
 
-    QQC2.BusyIndicator { visible: tab.card.known !== true && !tab.card.note; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: Kirigami.Units.gridUnit }
+    QQC2.BusyIndicator { visible: tab.card.known !== true && !tab.card.note; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: Look.l }
     ColumnLayout {
         visible: tab.card.pull !== true && (tab.card.known === true || !!tab.card.note)
-        Layout.margins: Kirigami.Units.largeSpacing
-        QQC2.Label {
+        Layout.margins: Look.l
+        spacing: Look.m
+        Words {
             Layout.fillWidth: true
-            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: tab.card.problem || tab.card.note || "No pull request is known for this agent."
         }
-        QQC2.Button { text: "Try again"; icon.name: "view-refresh"; onClicked: app.pulls.refresh() }
+        ActionButton { text: "Try again"; icon.name: "view-refresh"; onClicked: app.pulls.refresh() }
     }
 
     QQC2.ScrollView {
@@ -94,22 +94,22 @@ ColumnLayout {
 
         ColumnLayout {
             width: scroll.availableWidth
-            spacing: Kirigami.Units.smallSpacing
+            spacing: Look.s
             ColumnLayout {
                 Layout.fillWidth: true
-                Layout.margins: Kirigami.Units.largeSpacing
-                spacing: Kirigami.Units.largeSpacing
+                Layout.margins: Look.l
+                spacing: Look.l
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
+                    spacing: Look.s
                     RowLayout {
-                        QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: tab.card.ref || ""; font.family: "monospace"; opacity: 0.7; elide: Text.ElideRight }
+                        Words { Layout.fillWidth: true; text: tab.card.ref || ""; font.family: "monospace"; quiet: true }
                         ToneChip { objectName: "pullChangesChip"; visible: !!tab.card.changesRequested; text: "Changes requested"; tone: "attention" }
                         ToneChip { objectName: "pullChip"; visible: text !== ""; text: tab.card.chipText || ""; tone: tab.card.chipTone || "neutral" }
                     }
-                    Kirigami.Heading { objectName: "pullTitle"; level: 3; Layout.fillWidth: true; textFormat: Text.PlainText; text: tab.card.title || ""; wrapMode: Text.Wrap }
-                    QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: tab.card.branch || ""; font.family: "monospace"; opacity: 0.7; wrapMode: Text.WrapAtWordBoundaryOrAnywhere }
+                    Words { objectName: "pullTitle"; Layout.fillWidth: true; text: tab.card.title || ""; wrapMode: Text.Wrap; font.pixelSize: Look.size(17); font.weight: Font.DemiBold }
+                    Words { Layout.fillWidth: true; text: tab.card.branch || ""; font.family: "monospace"; quiet: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere }
                 }
                 Warning { visible: !!tab.card.problem; text: app.plainText(tab.card.problem || "") }
                 Repeater {
@@ -119,13 +119,13 @@ ColumnLayout {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 2
+                    spacing: Look.xs
                     Section {
                         title: "Checks"
                         count: tab.checks.length
                         ShowMore { objectName: "moreChecks"; hidden: tab.checks.length - tab.checksShown; onClicked: tab.checksShown += 100 }
                     }
-                    QQC2.Label { visible: tab.checks.length === 0; text: "This pull request has no checks."; opacity: 0.7 }
+                    Words { visible: tab.checks.length === 0; text: "This pull request has no checks."; quiet: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     Repeater {
                         // By count, so that an open log keeps its place while the checks are read again.
                         model: Math.min(tab.checks.length, tab.checksShown)
@@ -137,7 +137,7 @@ ColumnLayout {
                             Component.onCompleted: entry = tab.checks[index] || {}
                             Connections { target: tab; function onChecksChanged() { checkRow.entry = tab.checks[checkRow.index] || {} } }
                             Layout.fillWidth: true
-                            spacing: Kirigami.Units.smallSpacing
+                            spacing: Look.s
                             RowLayout {
                                 Layout.fillWidth: true
                                 QQC2.CheckBox {
@@ -148,19 +148,30 @@ ColumnLayout {
                                     onToggled: app.pulls.mark(checkRow.entry.id, checked)
                                 }
                                 Kirigami.Icon { source: tab.stateIcon(checkRow.entry.state); implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
-                                QQC2.Label { visible: !checkRow.entry.hasLog; textFormat: Text.PlainText; text: checkRow.entry.name || ""; font.bold: checkRow.entry.state === "failed"; Layout.fillWidth: true; elide: Text.ElideRight }
-                                QQC2.ToolButton {
+                                Words { visible: !checkRow.entry.hasLog; text: checkRow.entry.name || ""; font.weight: checkRow.entry.state === "failed" ? Font.DemiBold : Font.Normal; Layout.fillWidth: true }
+                                T.AbstractButton {
+                                    id: checkName
                                     objectName: "pullCheck_" + checkRow.entry.id
                                     visible: checkRow.entry.hasLog === true
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: Look.control
                                     icon.name: checkRow.entry.open ? "arrow-down" : "arrow-right"
                                     text: app.plainText(checkRow.entry.name || "")
-                                    font.bold: true
+                                    hoverEnabled: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: text
                                     Accessible.description: checkRow.entry.open ? "Hides the log" : "Shows the log"
                                     onClicked: app.pulls.toggleLog(checkRow.entry.id)
+                                    contentItem: RowLayout {
+                                        spacing: Look.s
+                                        Glyph { source: checkName.icon.name; size: 16; Layout.leftMargin: Look.xs }
+                                        Words { text: checkRow.entry.name || ""; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                    }
+                                    background: Rectangle { radius: Look.radius; color: checkName.hovered ? Look.hover : "transparent"; border.width: checkName.visualFocus ? 2 : 0; border.color: Look.focus }
                                 }
                                 Open { url: checkRow.entry.url || "" }
-                                QQC2.Label { text: checkRow.entry.words || ""; opacity: 0.6; font: Kirigami.Theme.smallFont }
+                                Words { text: checkRow.entry.words || ""; quiet: true; small: true }
                             }
                             MarkdownView { visible: checkRow.entry.state === "failed" && !!checkRow.entry.text; markdown: checkRow.entry.text || ""; Layout.fillWidth: true; padding: 0 }
                             ColumnLayout {
@@ -168,13 +179,13 @@ ColumnLayout {
                                 Layout.fillWidth: true
                                 QQC2.BusyIndicator { visible: checkRow.entry.logState === "loading" }
                                 Warning { visible: checkRow.entry.logState === "failed"; text: app.plainText(checkRow.entry.log || "") }
-                                QQC2.Label { visible: checkRow.entry.logState === "loaded" && !!checkRow.entry.step; textFormat: Text.PlainText; text: "Step: " + (checkRow.entry.step || ""); opacity: 0.6; font: Kirigami.Theme.smallFont }
+                                Words { visible: checkRow.entry.logState === "loaded" && !!checkRow.entry.step; text: "Step: " + (checkRow.entry.step || ""); quiet: true; small: true; Layout.fillWidth: true }
                                 Rectangle {
                                     visible: checkRow.entry.logState === "loaded"
                                     Layout.fillWidth: true
-                                    implicitHeight: Math.min(logText.implicitHeight, Kirigami.Units.gridUnit * 16)
-                                    radius: Kirigami.Units.cornerRadius
-                                    color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.08)
+                                    implicitHeight: Math.min(logText.implicitHeight, Look.size(290))
+                                    radius: Look.radius
+                                    color: Look.toneWash("bad")
                                     QQC2.ScrollView {
                                         anchors.fill: parent
                                         QQC2.TextArea {
@@ -195,9 +206,9 @@ ColumnLayout {
                                 }
                                 RowLayout {
                                     visible: checkRow.entry.logState === "loaded"
-                                    QQC2.Label { visible: checkRow.entry.truncated === true; text: "Only the part around the error."; opacity: 0.6; font: Kirigami.Theme.smallFont }
+                                    Words { visible: checkRow.entry.truncated === true; text: "Only the part around the error."; quiet: true; small: true }
                                     Item { Layout.fillWidth: true }
-                                    QQC2.Button { objectName: "pullSend_" + checkRow.entry.id; text: "Send to agent"; enabled: !tab.card.busy; onClicked: app.pulls.sendOne(checkRow.entry.id) }
+                                    ActionButton { objectName: "pullSend_" + checkRow.entry.id; text: "Send to agent"; enabled: !tab.card.busy; onClicked: app.pulls.sendOne(checkRow.entry.id) }
                                 }
                             }
                         }
@@ -207,7 +218,7 @@ ColumnLayout {
                 ColumnLayout {
                     visible: tab.threads.length > 0
                     Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
+                    spacing: Look.s
                     Section {
                         title: "Comments not resolved"
                         count: tab.threads.length
@@ -223,18 +234,19 @@ ColumnLayout {
                             Component.onCompleted: entry = tab.threads[index] || {}
                             Connections { target: tab; function onThreadsChanged() { threadRow.entry = tab.threads[threadRow.index] || {} } }
                             Layout.fillWidth: true
-                            spacing: Kirigami.Units.smallSpacing
-                            QQC2.Label { visible: threadRow.entry.showPath === true; Layout.fillWidth: true; textFormat: Text.PlainText; text: threadRow.entry.path || ""; font.family: "monospace"; font.bold: true; elide: Text.ElideMiddle }
+                            spacing: Look.s
+                            Words { visible: threadRow.entry.showPath === true; Layout.fillWidth: true; text: threadRow.entry.path || ""; font.family: "monospace"; font.weight: Font.DemiBold; elide: Text.ElideMiddle }
                             Rectangle {
                                 Layout.fillWidth: true
-                                implicitHeight: body.implicitHeight + Kirigami.Units.largeSpacing * 2
-                                radius: Kirigami.Units.cornerRadius
-                                color: Qt.alpha(Kirigami.Theme.textColor, 0.05)
+                                implicitHeight: body.implicitHeight + Look.m * 2
+                                radius: Look.cardRadius
+                                color: Look.card
+                                border.color: Look.line
                                 ColumnLayout {
                                     id: body
-                                    x: Kirigami.Units.largeSpacing
-                                    y: Kirigami.Units.largeSpacing
-                                    width: parent.width - Kirigami.Units.largeSpacing * 2
+                                    x: Look.m
+                                    y: Look.m
+                                    width: parent.width - Look.m * 2
                                     RowLayout {
                                         QQC2.CheckBox {
                                             objectName: "pullMark_" + threadRow.entry.id
@@ -242,8 +254,8 @@ ColumnLayout {
                                             Accessible.name: "Select the comment on " + threadRow.entry.path
                                             onToggled: app.pulls.mark(threadRow.entry.id, checked)
                                         }
-                                        QQC2.Label { text: threadRow.entry.line || ""; font.bold: true }
-                                        QQC2.Label { visible: threadRow.entry.outdated === true; text: "the line has changed since"; opacity: 0.6; font: Kirigami.Theme.smallFont }
+                                        Words { text: threadRow.entry.line || ""; font.weight: Font.DemiBold }
+                                        Words { visible: threadRow.entry.outdated === true; text: "the line has changed since"; quiet: true; small: true; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                         Item { Layout.fillWidth: true }
                                         Open { url: threadRow.entry.url || "" }
                                     }
@@ -254,11 +266,11 @@ ColumnLayout {
                                             required property var modelData
                                             Layout.fillWidth: true
                                             spacing: 0
-                                            QQC2.Label { textFormat: Text.PlainText; text: comment.modelData.who; opacity: 0.6; font: Kirigami.Theme.smallFont }
+                                            Words { text: comment.modelData.who; quiet: true; small: true }
                                             MarkdownView { markdown: comment.modelData.body; Layout.fillWidth: true; padding: 0 }
                                         }
                                     }
-                                    QQC2.Button { objectName: "pullSend_" + threadRow.entry.id; Layout.alignment: Qt.AlignRight; text: "Send to agent"; enabled: !tab.card.busy; onClicked: app.pulls.sendOne(threadRow.entry.id) }
+                                    ActionButton { objectName: "pullSend_" + threadRow.entry.id; Layout.alignment: Qt.AlignRight; text: "Send to agent"; enabled: !tab.card.busy; onClicked: app.pulls.sendOne(threadRow.entry.id) }
                                 }
                             }
                         }
@@ -268,19 +280,21 @@ ColumnLayout {
         }
     }
 
-    Kirigami.Separator { visible: tab.card.pull === true; Layout.fillWidth: true }
+    Rectangle { visible: tab.card.pull === true; Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
     ColumnLayout {
         visible: tab.card.pull === true
         Layout.fillWidth: true
-        Layout.margins: Kirigami.Units.largeSpacing
+        Layout.margins: Look.l
+        Layout.bottomMargin: Look.s
+        spacing: Look.s
         Warning { objectName: "pullNote"; visible: !!tab.card.note; text: app.plainText(tab.card.note || "") }
         Flow {
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
-            QQC2.Button { text: "Open in GitHub"; icon.name: "internet-services"; onClicked: app.openWebLink(tab.card.url) }
-            PrimaryButton { objectName: "pullSendAll"; visible: tab.card.canSend === true; enabled: !tab.card.busy; text: tab.card.sendLabel || ""; onClicked: app.pulls.sendMarked() }
-            QQC2.Button { objectName: "pullReady"; visible: tab.card.state === "draft"; enabled: !tab.card.busy; text: "Ready for review"; onClicked: app.pulls.ready(tab.watched, tab.card.url) }
-            QQC2.ComboBox {
+            spacing: Look.s
+            ActionButton { text: "Open in GitHub"; icon.name: "internet-services"; onClicked: app.openWebLink(tab.card.url) }
+            PrimaryButton { objectName: "pullSendAll"; implicitHeight: Look.control; visible: tab.card.canSend === true; enabled: !tab.card.busy; text: tab.card.sendLabel || ""; onClicked: app.pulls.sendMarked() }
+            ActionButton { objectName: "pullReady"; visible: tab.card.state === "draft"; enabled: !tab.card.busy; text: "Ready for review"; onClicked: app.pulls.ready(tab.watched, tab.card.url) }
+            Dropdown {
                 id: method
                 objectName: "pullMethod"
                 visible: tab.card.state === "open" && (tab.card.methods || []).length > 1
@@ -288,9 +302,10 @@ ColumnLayout {
                 valueRole: "id"
                 model: tab.card.methods || []
                 currentIndex: (tab.card.methods || []).findIndex(m => m.id === tab.card.method)
+                Accessible.name: "How to merge"
                 onActivated: app.pulls.setMethod(currentValue)
             }
-            QQC2.Button {
+            ActionButton {
                 objectName: "pullMerge"
                 visible: tab.card.state === "open"
                 enabled: tab.card.canMerge === true && !tab.card.busy
@@ -298,17 +313,20 @@ ColumnLayout {
                 icon.name: "vcs-merge"
                 onClicked: confirm.ask()
             }
-            PrimaryButton { objectName: "pullFinish"; visible: tab.card.canFinish === true; text: "Finish agent"; onClicked: tab.finishRequested() }
-            QQC2.BusyIndicator { visible: tab.card.busy === true; implicitHeight: Kirigami.Units.gridUnit * 1.5; implicitWidth: implicitHeight }
+            PrimaryButton { objectName: "pullFinish"; implicitHeight: Look.control; visible: tab.card.canFinish === true; text: "Finish agent"; onClicked: tab.finishRequested() }
+            QQC2.BusyIndicator { visible: tab.card.busy === true; implicitHeight: Look.control; implicitWidth: implicitHeight }
         }
     }
 
     // A pull request that was pasted wrong, or found wrong, can be changed or forgotten.
     RowLayout {
         visible: tab.card.known === true
-        Layout.margins: Kirigami.Units.smallSpacing
-        QQC2.Button { objectName: "pullFollowOther"; flat: true; text: "Follow another\u2026"; enabled: !tab.card.busy; onClicked: { url.text = ""; follow.agentId = tab.watched; follow.open() } }
-        QQC2.Button { objectName: "pullStop"; flat: true; text: "Stop following"; enabled: !tab.card.busy; onClicked: app.pulls.setUrl(tab.watched, "") }
+        Layout.leftMargin: Look.l
+        Layout.rightMargin: Look.l
+        Layout.bottomMargin: Look.m
+        spacing: Look.s
+        ActionButton { objectName: "pullFollowOther"; kind: "ghost"; text: "Follow another\u2026"; enabled: !tab.card.busy; onClicked: { url.text = ""; follow.agentId = tab.watched; follow.open() } }
+        ActionButton { objectName: "pullStop"; kind: "ghost"; text: "Stop following"; enabled: !tab.card.busy; onClicked: app.pulls.setUrl(tab.watched, "") }
     }
     SyDialog {
         id: follow
@@ -316,7 +334,7 @@ ColumnLayout {
         title: "Follow another pull request"
         property string agentId: ""
         ColumnLayout {
-            QQC2.TextField { id: url; objectName: "pullUrlField"; Layout.fillWidth: true; placeholderText: "https://github.com/owner/repository/pull/1" }
+            EntryField { id: url; objectName: "pullUrlField"; Accessible.name: "Pull request address"; Layout.fillWidth: true; placeholderText: "https://github.com/owner/repository/pull/1" }
         }
         footer: DialogButtons {
             objectName: "followButtons"
@@ -344,10 +362,9 @@ ColumnLayout {
         }
         title: "Merge this pull request?"
         ColumnLayout {
-            QQC2.Label {
+            Words {
                 objectName: "mergeQuestion"
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 text: "Merge " + confirm.shown.from + " into " + confirm.shown.base + "?\n\n" + confirm.shown.repo + " #" + confirm.shown.number + ": " + confirm.shown.title
                       + ". " + confirm.shown.label + ", at commit " + String(confirm.shown.head).slice(0, 8) + "."

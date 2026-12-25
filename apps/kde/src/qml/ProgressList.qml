@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
@@ -27,27 +26,27 @@ Rectangle {
 
     objectName: "stepsCard"
     visible: active && (lists.length > 0 || (card.total || 0) > 0 || (card.line || "") !== "")
-    implicitHeight: column.implicitHeight + Kirigami.Units.largeSpacing * 2
-    radius: Kirigami.Units.cornerRadius
-    color: Qt.alpha(Kirigami.Theme.textColor, 0.045)
+    implicitHeight: column.implicitHeight + Look.m * 2
+    radius: Look.cardRadius
+    color: Look.card
+    border.color: Look.line
 
     ColumnLayout {
         id: column
-        x: Kirigami.Units.largeSpacing
-        y: Kirigami.Units.largeSpacing
-        width: parent.width - Kirigami.Units.largeSpacing * 2
-        spacing: Kirigami.Units.smallSpacing * 1.5
+        x: Look.m
+        y: Look.m
+        width: parent.width - Look.m * 2
+        spacing: Look.s
         RowLayout {
-            Kirigami.Heading { level: 4; text: "Steps"; Layout.fillWidth: true }
-            QQC2.Label {
+            Words { text: "Steps"; font.weight: Font.DemiBold; Layout.fillWidth: true }
+            Words {
                 visible: box.running && text !== ""
-                textFormat: Text.PlainText
                 text: app.progress.elapsed(box.card.since || 0, app.progress.now)
-                font: Kirigami.Theme.smallFont
-                opacity: 0.7
+                small: true
+                quiet: true
             }
         }
-        QQC2.Label { objectName: "stepsLine"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: box.line; opacity: 0.8 }
+        Words { objectName: "stepsLine"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; text: box.line; quiet: true }
         ProgressBar { visible: (box.card.total || 0) > 0; Layout.fillWidth: true; done: box.card.done || 0; total: box.card.total || 0 }
         Repeater {
             model: box.lists.length
@@ -56,9 +55,10 @@ Rectangle {
                 required property int index
                 readonly property var entry: box.lists[index] || ({ steps: [] })
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.Label { visible: text !== ""; textFormat: Text.PlainText; text: list.entry.heading || ""; font.bold: true; opacity: 0.7; Layout.topMargin: Kirigami.Units.smallSpacing }
-                QQC2.ToolButton {
+                spacing: Look.xs
+                Words { visible: text !== ""; text: list.entry.heading || ""; font.weight: Font.DemiBold; quiet: true; Layout.topMargin: Look.xs }
+                ActionButton {
+                    kind: "ghost"
                     objectName: "stepsFolded_" + list.entry.worker
                     visible: list.entry.folded > 0
                     icon.name: "arrow-right"
@@ -75,13 +75,13 @@ Rectangle {
                         readonly property bool done: value.state === "done"
                         readonly property bool now: value.state === "in_progress"
                         Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing * 2
+                        spacing: Look.s
                         Item {
                             Layout.alignment: Qt.AlignTop
-                            implicitWidth: Kirigami.Units.iconSizes.small
-                            implicitHeight: Kirigami.Units.iconSizes.small
+                            implicitWidth: Look.size(16)
+                            implicitHeight: Look.size(16)
                             Accessible.name: step.done ? "Done" : step.now ? "Now" : "Next"
-                            Kirigami.Icon { anchors.fill: parent; visible: step.done; source: "checkmark"; color: Kirigami.Theme.disabledTextColor; isMask: true }
+                            Kirigami.Icon { anchors.fill: parent; visible: step.done; source: "checkmark"; color: Look.quiet; isMask: true }
                             Rectangle {
                                 anchors.centerIn: parent
                                 visible: !step.done
@@ -90,22 +90,21 @@ Rectangle {
                                 radius: width / 2
                                 color: step.now ? Brand.signalOrange : "transparent"
                                 border.width: step.now ? 0 : 1.5
-                                border.color: Kirigami.Theme.disabledTextColor
+                                border.color: Look.quiet
                             }
                         }
-                        QQC2.Label {
+                        Words {
                             objectName: "step_" + list.entry.worker + "_" + step.index
                             readonly property string plain: text
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
-                            textFormat: Text.PlainText
                             text: step.value.text || ""
-                            opacity: step.done ? 0.6 : 1
-                            font.bold: step.now
+                            quiet: step.done
+                            font.weight: step.now ? Font.DemiBold : Font.Normal
                         }
                     }
                 }
-                QQC2.Label { visible: list.entry.more > 0; textFormat: Text.PlainText; text: "\u2026and " + list.entry.more + " more"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                Words { visible: list.entry.more > 0; text: "\u2026and " + list.entry.more + " more"; small: true; quiet: true }
             }
         }
     }
