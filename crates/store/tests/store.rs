@@ -1406,10 +1406,11 @@ fn a_newer_answer_keeps_what_was_seen() {
     let first = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
     let second = Utc.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap();
     let third = Utc.with_ymd_and_hms(2026, 12, 22, 0, 0, 0).unwrap();
+    let fourth = Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap();
     store
         .save_anomalies("111111111111", &[anomaly("A", "111111111111", 10.0, first)])
         .unwrap();
-    store.note_impact_seen("A").unwrap();
+    store.note_impact_seen("111111111111", "A").unwrap();
     assert_eq!(store.anomalies().unwrap()[0].impact_seen_usd, Some(10.0));
 
     store
@@ -1422,13 +1423,72 @@ fn a_newer_answer_keeps_what_was_seen() {
     assert_eq!(kept.impact_seen_usd, Some(10.0));
     assert_eq!(kept.last_change, first);
 
+    let other_data = StoredAnomaly {
+        data: "moved to another service".into(),
+        ..anomaly("A", "111111111111", 10.0, third)
+    };
+    store.save_anomalies("111111111111", &[other_data]).unwrap();
+    let rechecked = &store.anomalies().unwrap()[0];
+    assert_eq!(rechecked.impact_seen_usd, Some(10.0));
+    assert_eq!(rechecked.last_change, third);
+
     store
-        .save_anomalies("111111111111", &[anomaly("A", "111111111111", 25.0, third)])
+        .save_anomalies(
+            "111111111111",
+            &[anomaly("A", "111111111111", 25.0, fourth)],
+        )
         .unwrap();
     let raised = &store.anomalies().unwrap()[0];
     assert_eq!(raised.impact_seen_usd, Some(10.0));
     assert_eq!(raised.impact_usd, 25.0);
-    assert_eq!(raised.last_change, third);
+    assert_eq!(raised.last_change, fourth);
+}
+
+#[test]
+fn the_same_anomaly_from_two_accounts_is_two_entries() {
+    let store = Store::open_in_memory().unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
+    store
+        .save_anomalies("111111111111", &[anomaly("A", "111111111111", 1.0, at)])
+        .unwrap();
+    store
+        .save_anomalies("222222222222", &[anomaly("A", "222222222222", 2.0, at)])
+        .unwrap();
+    assert_eq!(store.anomalies().unwrap().len(), 2);
+
+    store.note_impact_seen("111111111111", "A").unwrap();
+    let seen: Vec<(String, Option<f64>)> = store
+        .anomalies()
+        .unwrap()
+        .into_iter()
+        .map(|a| (a.account, a.impact_seen_usd))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("111111111111".to_string(), Some(1.0)),
+            ("222222222222".to_string(), None),
+        ]
+    );
+}
+
+#[test]
+fn a_repeated_id_does_not_lose_the_answer() {
+    let store = Store::open_in_memory().unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
+    store
+        .save_anomalies(
+            "111111111111",
+            &[
+                anomaly("A", "111111111111", 1.0, at),
+                anomaly("B", "111111111111", 2.0, at),
+                anomaly("A", "111111111111", 5.0, at),
+            ],
+        )
+        .unwrap();
+    let rows = store.anomalies().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().find(|a| a.id == "A").unwrap().impact_usd, 5.0);
 }
 
 #[test]
@@ -1469,6 +1529,7 @@ fn an_item_is_unlinked_and_the_session_stays() {
     let linked = SourceItem {
         seen: true,
         dismissed: true,
+        changes: vec!["Status changed".into()],
         session_id: Some("s1".into()),
         ..item("A-1")
     };
@@ -1480,6 +1541,7 @@ fn an_item_is_unlinked_and_the_session_stays() {
     assert_eq!(after.session_id, None);
     assert!(after.seen);
     assert!(after.dismissed);
+    assert_eq!(after.changes, vec!["Status changed".to_string()]);
     assert!(store.get_session("s1").unwrap().is_some());
 }
 

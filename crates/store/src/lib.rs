@@ -186,7 +186,7 @@ fn delete_doc(conn: &Connection, table: &str, key_column: &str, key: &str) -> Re
     Ok(())
 }
 
-/// An alarm or unusual cost of an AWS account, as the last answer gave it.
+/// An unusual cost of an AWS account, as the last answer gave it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredAnomaly {
     pub id: String,
@@ -228,7 +228,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         schema::migrate(&mut conn)?;
         // Outside the migrations: a new one would keep an older Switchyard from opening the
-        // database, which these two tables do not.
+        // database, which these tables do not.
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS item_jobs (item_id TEXT PRIMARY KEY, job_id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS job_repos (
@@ -237,8 +237,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS cost_questions (
                 profile TEXT PRIMARY KEY, asked_at TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS anomalies (
-                id TEXT PRIMARY KEY, account TEXT NOT NULL, impact_usd REAL NOT NULL,
-                impact_seen_usd REAL, last_change TEXT NOT NULL, data TEXT NOT NULL);",
+                id TEXT NOT NULL, account TEXT NOT NULL, impact_usd REAL NOT NULL,
+                impact_seen_usd REAL, last_change TEXT NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY (account, id));",
         )?;
         let store = Self {
             conn: Mutex::new(conn),
@@ -491,7 +492,7 @@ impl Store {
         Ok(found.optional()?)
     }
 
-    // ---- AWS: the cost question and the alarms and unusual costs ----
+    // ---- AWS: the cost question and the unusual costs ----
 
     /// When the cost question was last sent for this profile, in UTC.
     pub fn cost_asked_at(&self, profile: &str) -> Result<Option<DateTime<Utc>>> {
@@ -515,7 +516,8 @@ impl Store {
 
     /// Replaces the anomalies of `account` with `rows`, in one transaction. An id that was
     /// stored keeps its `impact_seen_usd`, and its `last_change` too unless the impact or the
-    /// data changed. An id missing from `rows` is deleted.
+    /// data changed. An id missing from `rows` is deleted. If an id repeats in `rows`, the
+    /// last one wins.
     pub fn save_anomalies(&self, account: &str, rows: &[StoredAnomaly]) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -539,7 +541,8 @@ impl Store {
                 None => row.clone(),
             };
             tx.execute(
-                "INSERT INTO anomalies (id, account, impact_usd, impact_seen_usd, last_change, data)
+                "INSERT OR REPLACE INTO anomalies
+                 (id, account, impact_usd, impact_seen_usd, last_change, data)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     stored.id,
@@ -560,10 +563,10 @@ impl Store {
     }
 
     /// Copies the current impact into `impact_seen_usd`, so the owner has seen this amount.
-    pub fn note_impact_seen(&self, id: &str) -> Result<()> {
+    pub fn note_impact_seen(&self, account: &str, id: &str) -> Result<()> {
         let n = self.conn().execute(
-            "UPDATE anomalies SET impact_seen_usd = impact_usd WHERE id = ?1",
-            [id],
+            "UPDATE anomalies SET impact_seen_usd = impact_usd WHERE account = ?1 AND id = ?2",
+            [account, id],
         )?;
         if n == 0 {
             return Err(StoreError::NotFound(format!("anomalies {id}")));
@@ -1071,7 +1074,7 @@ fn parse_stored_time(text: &str, key: &str) -> Result<DateTime<Utc>> {
 fn read_anomalies(conn: &Connection, account: Option<&str>) -> Result<Vec<StoredAnomaly>> {
     let mut stmt = conn.prepare(
         "SELECT id, account, impact_usd, impact_seen_usd, last_change, data FROM anomalies
-         WHERE ?1 IS NULL OR account = ?1 ORDER BY id",
+         WHERE ?1 IS NULL OR account = ?1 ORDER BY account, id",
     )?;
     let raw = stmt
         .query_map([account], |r| {
