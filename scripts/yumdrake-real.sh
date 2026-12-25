@@ -45,10 +45,14 @@ with both tokens, and checks:
   - a later deploy of a good version takes the item out of the Inbox
 
 What can be told to be this run's is removed at the end; what Floci names the same for every
-run (its registry's data volume) stays and is listed. The built images and the checkout are
-kept, so a second run is much faster. Only one run at a time ($lock). Needs Linux (elsewhere Core would use the owner's key store), Docker with Compose 2.24 or
-newer, git, curl, jq, python3 and cargo. The
-first run downloads a few GB and takes several minutes.
+run (its registry's data volume) stays and is listed, also on a computer that had none: that is
+on purpose. The base images that were pulled stay too, and the built images and the checkout are
+kept, so a second run is much faster. Only one run at a time
+($lock).
+
+Needs Linux (elsewhere Core would use the owner's key store), Docker with Compose 2.24 or
+newer, git, curl, jq, python3 and cargo. The first run downloads a few GB and takes several
+minutes.
 
 Environment:
   YUMDRAKE_REAL_CACHE       the checkout and the CLI (default: \${XDG_CACHE_HOME:-~/.cache}/switchyard/yumdrake)
@@ -180,7 +184,9 @@ cleanup() {
     wait "$!" || failures=$((failures + 1))
     set +m
   fi
-  [[ -n $work ]] && rm -rf "$work"
+  if [[ -n $work ]] && ! rm -rf "$work"; then
+    fail "$work could not be removed"
+  fi
   if [[ $locked -eq 1 ]]; then
     rm -f "$lock/pid"
     rmdir "$lock" || true
@@ -420,10 +426,12 @@ scenario_failed_runs() {
   job="$(api a GET /api/v1/jobs | jq -re '.jobs[] | select(.job_id == "deploy-api") | .id')" || abort "the demo has no job deploy-api"
   # The demo's api 1.4.3 exits at once.
   run_a="$(deploy_api a dev 1.4.3)" || abort "the owner could not start a run"
-  run_b="$(deploy_api b qa 1.4.3)" || abort "the other user could not start a run"
   # Partly succeeded, not failed: the config was copied before the container crashed. Both are
   # failures to the Inbox.
   expect_state "$run_a" 'failed|partially_succeeded' "the owner's deploy of a crashing image"
+  # One after the other: dev and qa of the demo share the task definition family `api`, and two
+  # deploys at once can leave dev on the revision of qa, on which no later deploy of dev works.
+  run_b="$(deploy_api b qa 1.4.3)" || abort "the other user could not start a run"
   expect_state "$run_b" 'failed|partially_succeeded' "the other user's deploy of it"
   if failed_runs | jq -e --argjson a "$run_a" --argjson b "$run_b" --argjson me "$user_a_id" --argjson other "$user_b_id" \
       '([.runs[] | select(.requested_by == $me) | .id] == [$a]) and ([.runs[] | select(.requested_by == $other) | .id] == [$b])' >/dev/null; then
@@ -507,7 +515,8 @@ start_core() {
   printf 'export PATH="%s:$PATH"\n' "$work/bin" >"$work/home/.profile"
   printf '[user]\n\tname = e2e\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n' >"$work/home/.gitconfig"
   core_socket="$work/run/core.sock"
-  # Nothing of the caller's: no token, no AWS key, no session bus, no Docker.
+  # Nothing of the caller's: no token, no AWS key, no session bus. The dead DOCKER_HOST does
+  # not take Docker away, as Core then turns to /var/run/docker.sock; nothing here asks it to.
   core_env=(env -i HOME="$work/home" USER=e2e SHELL=/bin/bash PATH="$work/bin:/usr/bin:/bin" TERM=xterm-256color
     XDG_RUNTIME_DIR="$work/run" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent DOCKER_HOST=unix:///nonexistent
     SWITCHYARD_SOCKET="$core_socket" SWITCHYARD_DATA_DIR="$work/data" SWITCHYARD_AGENT_SOCKET_DIR="$work/agents"
@@ -516,12 +525,17 @@ start_core() {
   core_pid=$!
   local _
   for _ in $(seq 1 100); do
-    [[ -S $core_socket ]] && return 0
+    [[ -S $core_socket ]] && break
     kill -0 "$core_pid" 2>/dev/null || break
     sleep 0.1
   done
-  tail -n 20 "$work/core.log" >&2
-  abort "Core did not start"
+  if [[ ! -S $core_socket ]]; then
+    tail -n 20 "$work/core.log" >&2
+    abort "Core did not start"
+  fi
+  # A look of Core's own after the later run has succeeded would settle the item before
+  # scenario_settled has seen it. Core reads this before its first wait, 5 s after its start.
+  rpc settings.save <<<'{"settings":{"poll_interval_seconds":3600}}' >/dev/null || abort "Core's poll interval was not set"
 }
 
 stop_core() {
@@ -641,16 +655,32 @@ with open(sys.argv[3], "wb", buffering=0) as screen:
     tail -n 20 "$work/terminal.out" "$work/core.log" >&2 || true
     abort "the agent did not finish"
   fi
-  check_agent "$before"
+  check_agent "$before" "$path"
   # The item is listed as long as an agent is on it, so that agent is finished and removed: only
   # the later run can then take the item out of the Inbox.
   jq -n --arg id "$session" '{id:$id,steps:{open_draft_pr:false,comment_back:false,export_to_obsidian:false,remove_worktree:false}}' |
     rpc sessions.finish >/dev/null || abort "the agent was not finished"
+  # Its terminal ends with it, and the number may then be another process's.
+  terminal_pid=""
   jq -n --arg id "$session" '{ids:[$id]}' | rpc sessions.remove | jq -e --arg id "$session" '.removed == [$id]' >/dev/null ||
     abort "the agent was not removed"
 }
 
-check_agent() { # runs before the agent
+# The owner's token is not even a part of any file Core or the agent wrote. Only Core's secret
+# store has it, in the file named for the connector; finding it there shows the search works.
+check_owner_token_kept() { # the session's folder
+  local store="$work/secrets/switchyard-connector.yumdrake" found status=0
+  grep -qF -f <(token_of inbox) "$store" || abort "Core's secret store does not hold the owner's token in $store"
+  # The token reaches grep as a file, never as an argument, and only names are printed.
+  found="$(grep -rlF -f <(token_of inbox) "$work/home" "$1" "$work/agent" "$work/data" "$work/core.log")" || status=$?
+  if [[ $status -eq 1 && -z $found ]]; then
+    pass "no file of the agent's or of Core's holds the owner's token, but its secret store ($store)"
+  else
+    fail "the owner's token is in, or the search failed (grep $status): $found"
+  fi
+}
+
+check_agent() { # runs before the agent, the session's folder
   local out="$work/agent" mine owners
   mine="$(printf '%s' "$(token_of agent)" | sha256sum | cut -d' ' -f1)"
   owners="$(printf '%s' "$(token_of inbox)" | sha256sum | cut -d' ' -f1)"
@@ -659,6 +689,7 @@ check_agent() { # runs before the agent
   else
     fail "the agent's variables are not the server and the agents' token alone (server: '$(cat "$out/server")')"
   fi
+  check_owner_token_kept "$2"
   if [[ "$(cat "$out/whoami.code")" == 0 ]] && grep -qE '^Name: +Switchyard Agents$' "$out/whoami"; then
     pass "the agent's yumdrake whoami names the agents' login"
   else
