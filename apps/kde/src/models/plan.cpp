@@ -238,6 +238,7 @@ QVariantList PlanController::sessionsOf(const QJsonObject &goal) const
 void PlanController::setSupported(bool on)
 {
     m_supported = on;
+    m_readThisVisit = m_sawAll = false; // another connection: what was on screen says nothing about what comes now
     if (!on) {
         m_taken = ++m_asked;
         m_plan = {};
@@ -347,13 +348,19 @@ void PlanController::take(int asked, const RpcResult &result, bool looked)
     }
     m_taken = asked;
     if (m_shown && looked) m_readThisVisit = true;
-    noteSeen();
     const bool news = !m_loaded || !m_unread.isEmpty() || plan != m_plan;
     m_unread.clear();
     m_loaded = true;
-    if (!news) return;
+    if (!news) {
+        noteSeen();
+        return;
+    }
+    const QJsonArray before = m_plan.value("changes").toArray(), after = plan.value("changes").toArray();
+    const bool unheard = std::any_of(after.begin(), after.end(), [&before](const QJsonValue &v) { return !before.contains(v); });
     m_plan = plan;
-    rebuild();
+    rebuild(); // notes it, once the choice is settled
+    // What is new and was not on screen stays unseen.
+    if (unheard && m_current != "all") m_sawAll = false;
     emit changed();
 }
 

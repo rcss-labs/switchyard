@@ -215,6 +215,56 @@ private slots:
         QCOMPARE(b.env.server.countOf("plan.seen"), 1);
     }
 
+    // The plan from before the visit would be "All agents"; what the visit reads is one agent.
+    void whatWasNeverOnScreenIsNotTakenForAllAgents()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            seedBusyPlan(d);
+            d.plan["waits"] = QJsonArray{};
+            for (Session &s : d.sessions) {
+                s.state = SessionState::Done;
+                s.question.reset();
+            }
+        });
+        PlanController *plan = env.controller.plan();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(plan->loaded()); // the quiet reading for the mark
+        env.daemon.plan["waits"] = QJsonArray{QJsonObject{{"kind", "pull"}, {"session_id", "yum"}, {"title", "Ready"}, {"url", "https://example.org/1"}}};
+        env.controller.selectAgent("");
+        env.controller.setSection("plan");
+        QTRY_COMPARE(plan->chosen(), QString("yum"));
+        env.controller.setSection("inbox");
+        QTest::qWait(200);
+        QCOMPARE(env.server.countOf("plan.seen"), 0);
+    }
+
+    void newChangesUnderOneAgentAreNotSeenByAnEarlierLookAtAll()
+    {
+        Busy b("yum");
+        b.plan->choose("all");
+        b.plan->choose("yum");
+        b.changePlan([](QJsonObject &plan) {
+            QJsonArray changes = plan.value("changes").toArray();
+            changes.prepend(QJsonObject{{"at", "2026-12-24T09:50:00Z"}, {"group", "release"}, {"goal", "timeline"}, {"step", "dark"}, {"title", "Colours"}, {"to", "failed"}});
+            plan["changes"] = changes;
+        });
+        QTRY_COMPARE(b.plan->changes().size(), 3);
+        b.env.controller.setSection("inbox");
+        QTest::qWait(200);
+        QCOMPARE(b.env.server.countOf("plan.seen"), 0);
+    }
+
+    void aNewConnectionForgetsThatAllAgentsWasShown()
+    {
+        Busy b("yum");
+        b.plan->choose("all");
+        b.plan->choose("yum");
+        b.plan->setSupported(true); // as on every connection
+        b.env.controller.setSection("inbox");
+        QTest::qWait(200);
+        QCOMPARE(b.env.server.countOf("plan.seen"), 0);
+    }
+
     void showingTheChangesIsNoPick()
     {
         Busy b("yum");

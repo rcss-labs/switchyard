@@ -225,7 +225,8 @@ AppController::AppController(QObject *parent)
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
     connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
-    // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen.
+    // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen
+    // when "All agents" was what was shown (PlanController).
     // Each is read only while it is on screen.
     const auto instrumentsShown = [this] {
         const bool page = m_windowShown && m_selected.isEmpty();
