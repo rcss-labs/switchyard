@@ -135,7 +135,8 @@ with the Inbox source off, and sends the one notice when it is refused, for exam
 **Opening agents.** `yard new` and `yard list` do this already on Core's computer. Two things are added:
 - **From a host.** `docs/remote.md` says that the link is not a second door to Core's API, "because that would let another computer use this one". That stays. Two link methods
   are added, `agents.open` and `agents.list`. Core takes the host from the link: an agent on a host opens and lists agents of that host only.
-  An Inbox item and attachments cannot be named from there. An agent on Core's computer may name any host, as now.
+  An Inbox item, attachments and log bundles cannot be named from there. The agent that asks must be running. One host can have at most 20 agents that are not over
+  and open at most 10 in 10 minutes this way. An agent on Core's computer may name any host, as now, without these limits.
 - **A notice** to the owner, "NAME opened the agent NAME", so that none appears unexplained.
 
 `yard new` and `yard list` use these methods when `SWITCHYARD_SESSION_ID` is set, and the present ones otherwise, or when Core does not
