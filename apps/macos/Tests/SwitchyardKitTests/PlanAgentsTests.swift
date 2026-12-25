@@ -310,4 +310,29 @@ import FakeCoreKit
         // They were on the screen.
         #expect(try await seen(server) { store.route = .inbox } == 1)
     }
+
+    /// A change that arrives while one agent's page is shown was not seen, though All agents was looked at before.
+    @Test func aNewChangeOnAnAgentsPageTakesAllAgentsBack() async throws {
+        let (server, store) = try await loaded(picked: "yum"); defer { server.stop(); store.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        store.plan.choose("all")
+        store.plan.choose("yum")
+        var plan = Self.busy()
+        plan.changes = [try CoreJSON.decoder.decode(PlanChange.self, from: Data(
+            #"{"at":"2026-12-25T10:00:00Z","group":"infra","goal":"cluster","step":"asg","title":"Autoscaling policy","from":"running","to":"failed"}"#.utf8))]
+        server.state.plan = plan
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.plan?.changes.count == 1 })
+        #expect(try await seen(server) { store.route = .inbox } == 0)
+    }
+
+    /// What All agents showed came from the connection that is gone.
+    @Test func aNewConnectionTakesAllAgentsBack() async throws {
+        let (server, store) = try await loaded(picked: "yum"); defer { server.stop(); store.stop() }
+        try await Task.sleep(for: .milliseconds(200))
+        store.plan.choose("all")
+        store.plan.choose("yum")
+        await store.plan.connected()
+        #expect(try await seen(server) { store.route = .inbox } == 0)
+    }
 }
