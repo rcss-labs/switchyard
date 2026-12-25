@@ -1,0 +1,83 @@
+{
+    "Anomalies": [
+        {
+            "AnomalyId": "12345678-abcd-ef12-3456-987654321a12",
+            "AnomalyStartDate": "2026-12-23T00:00:00Z",
+            "DimensionValue": "Amazon EC2",
+            "RootCauses": [
+                {
+                    "Service": "Amazon EC2",
+                    "Region": "eu-central-1",
+                    "LinkedAccount": "111111111111",
+                    "LinkedAccountName": "production",
+                    "UsageType": "EUC1-BoxUsage:m5.large",
+                    "Impact": {
+                        "Contribution": 42.1
+                    }
+                }
+            ],
+            "AnomalyScore": {
+                "MaxScore": 0.9,
+                "CurrentScore": 0.4
+            },
+            "Impact": {
+                "MaxImpact": 20.0,
+                "TotalImpact": 42.1,
+                "TotalActualSpend": 100.0,
+                "TotalExpectedSpend": 57.9
+            },
+            "MonitorArn": "arn:aws:ce::111111111111:anomalymonitor/abcdef12-1234-4ea0-84cc-918a97d736ef",
+            "AnomalyEndDate": "2026-12-24T00:00:00Z"
+        },
+        {
+            "AnomalyId": "two-accounts",
+            "AnomalyStartDate": "2026-12-20",
+            "DimensionValue": "Amazon EC2",
+            "RootCauses": [
+                {
+                    "Service": "Amazon EC2",
+                    "Region": "us-east-1",
+                    "LinkedAccount": "111111111111",
+                    "LinkedAccountName": "production",
+                    "UsageType": "BoxUsage:t3.large",
+                    "Impact": {
+                        "Contribution": 40.0
+                    }
+                },
+                {
+                    "Service": "Amazon EC2",
+                    "Region": "eu-west-1",
+                    "LinkedAccount": "222222222222",
+                    "LinkedAccountName": "staging",
+                    "UsageType": "EUW1-BoxUsage:c5.large",
+                    "Impact": {
+                        "Contribution": 25.0
+                    }
+                },
+                {
+                    "Service": "Amazon EC2",
+                    "Region": "eu-west-1",
+                    "LinkedAccount": "222222222222",
+                    "LinkedAccountName": "staging",
+                    "UsageType": "EUW1-EBS:VolumeUsage",
+                    "Impact": {
+                        "Contribution": 25.0
+                    }
+                }
+            ],
+            "AnomalyScore": {
+                "MaxScore": 0.9,
+                "CurrentScore": 0.4
+            },
+            "Impact": {
+                "MaxImpact": 20.0,
+                "TotalImpact": 90.0,
+                "TotalActualSpend": 100.0,
+                "TotalExpectedSpend": 57.9
+            },
+            "MonitorArn": "arn:aws:ce::111111111111:anomalymonitor/abcdef12-1234-4ea0-84cc-918a97d736ef"
+        }
+    ],
+    "NextPageToken": "more",
+    "SomethingNewer": 1
+}
