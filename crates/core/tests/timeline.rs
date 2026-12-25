@@ -548,7 +548,7 @@ async fn a_fitted_answer_begins_at_a_round_time_and_folds_long_empty_times() {
     let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 1})).await;
     let from: DateTime<Utc> = got["from"].as_str().unwrap().parse().unwrap();
     let before = after(200) - from;
-    assert!(from.minute() % 15 == 0 && from.second() == 0, "{got}");
+    assert!(from.minute().is_multiple_of(15) && from.second() == 0, "{got}");
     assert!(
         before >= Duration::zero() && before < Duration::minutes(15),
         "{got}"

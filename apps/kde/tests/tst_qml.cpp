@@ -8550,47 +8550,41 @@ void theTimelineShowsWhoWaited()
     click(s, "timelineRow");
     QTRY_VERIFY(shown(s, "lane_s-retry"));
     s.settle(400);
-    QVERIFY(::textOf(s, "timelineSentence").startsWith("Agents waited for you"));
+    QCOMPARE(::textOf(s, "timelineSentence"), QString("Agents waited for you 48 min"));
     auto *lane = s.itemNamed("lane_s-retry");
-    // The axis, the ticks and the lanes are one column: a time is at one place in all three.
-    auto *strip = s.itemNamed("timelineStrip");
+    // A time is at one place on the axis and on every bar.
     auto *scale = s.itemNamed("timelineScale");
     auto *bar = within(lane, "laneBar");
-    QVERIFY(strip && scale && bar);
-    for (auto *item : {scale, bar}) {
-        QVERIFY2(qAbs(sceneRect(item).left() - sceneRect(strip).left()) <= 1 && qAbs(sceneRect(item).width() - sceneRect(strip).width()) <= 1,
-                 qPrintable(QString("%1 %2 / %3 %4").arg(sceneRect(item).left()).arg(sceneRect(item).width()).arg(sceneRect(strip).left()).arg(sceneRect(strip).width())));
-    }
-    // The lanes are what the screen is for: the words do not take their width.
-    QVERIFY2(sceneRect(strip).width() > sceneRect(s.itemNamed("timelinePage")).width() * 0.9,
-             qPrintable(QString::number(sceneRect(strip).width())));
-    QList<int> ticks;
-    for (auto *item : visualItems(scale))
-        if (item->objectName() == "tick") ticks << sceneRect(item).left();
-    QVERIFY(ticks.size() >= 5);
-    std::sort(ticks.begin(), ticks.end());
-    for (int i = 1; i < ticks.size(); ++i) QVERIFY(ticks[i] - ticks[i - 1] > 40);
-    QVERIFY(ticks.first() >= sceneRect(strip).left() - 1 && ticks.last() < sceneRect(strip).right());
-    // Only a question is orange and taller; a finished turn has the sidebar's teal, and work does not.
+    QVERIFY(scale && bar);
+    QVERIFY(qAbs(sceneRect(scale).left() - sceneRect(bar).left()) <= 1 && qAbs(sceneRect(scale).width() - sceneRect(bar).width()) <= 1);
+    QVERIFY(sceneRect(bar).width() > sceneRect(s.itemNamed("timelinePage")).width() * 0.65);
     const auto rect = [bar](const char *kind) {
         QRectF out;
         QMetaObject::invokeMethod(bar, "rectOf", Q_RETURN_ARG(QRectF, out), Q_ARG(QString, QString(kind)));
         return out;
     };
-    const QRectF waited = rect("waited"), yours = rect("your_turn");
-    QVERIFY(!waited.isEmpty() && !yours.isEmpty() && !rect("worked").isEmpty() && !rect("gap").isEmpty() && !rect("mark_subagent").isEmpty());
-    QVERIFY(waited.height() > yours.height());
-    QCOMPARE(yours.height(), rect("worked").height());
+    // One bar, as high as all in it, and only a wait has the strong colour.
+    const QRectF waited = rect("waited");
+    QVERIFY(!waited.isEmpty() && !rect("worked").isEmpty() && !rect("your_turn").isEmpty());
+    QCOMPARE(waited.height(), rect("bar").height());
     const QVariantMap colors = bar->property("colors").toMap();
-    QCOMPARE(colors.value("your_turn").value<QColor>(), QColor("#14B8A6"));
-    QVERIFY(qAbs(colors.value("worked").value<QColor>().hslHue() - QColor("#14B8A6").hslHue()) > 50);
-    QVERIFY(within(lane, "laneYours"));
+    QVERIFY(colors.value("your_turn").value<QColor>().hslSaturationF() < 0.6);
+    QCOMPARE(::textOf(s, "laneLine"), QString("waited for you 48 min"));
+    // The legend names what is in the picture, and nothing else is above or below the rows.
+    QVERIFY(shown(s, "legend_waited") && !s.itemNamed("legend_ended"));
+    QVERIFY(!s.itemNamed("atOnceStrip") && !s.itemNamed("onlyWaited"));
     s.shot("timeline");
-    // A click finds the piece under it.
+    // A click keeps the piece under it.
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, bar->mapToScene(waited.center()).toPoint());
     QTRY_VERIFY(!s.controller.timeline()->picked().isEmpty());
     QVERIFY(s.controller.timeline()->picked().value("text").toString().contains("waited for you"));
     s.shot("timeline-piece");
+    // The arrow keys go through the pieces of a row.
+    auto *list = s.itemNamed("timelineList");
+    list->forceActiveFocus();
+    const QString before = s.controller.timeline()->picked().value("text").toString();
+    QTest::keyClick(s.window->quickWidget(), Qt::Key_Right);
+    QTRY_VERIFY(s.controller.timeline()->picked().value("text").toString() != before);
     s.smallestWindow();
     s.shot("timeline-small");
 }
@@ -8704,7 +8698,7 @@ void leftRunningAndTunnelsStandFirstAndHostServersAndTextFilesOpen()
     QTRY_VERIFY(!s.controller.logReader()->filtered());
 }
 
-// At the smallest window the sums and the checkbox are inside the screen.
+// At the smallest window the names and the bars are beside each other, inside the screen.
 void theTimelineFitsTheSmallestWindow()
 {
     Harness s(true, false);
@@ -8719,9 +8713,10 @@ void theTimelineFitsTheSmallestWindow()
     s.settle(500);
     s.shot("timeline-800");
     const int edge = sceneRect(s.itemNamed("timelinePage")).right();
-    QVERIFY(sceneRect(s.itemNamed("onlyWaited")).right() <= edge);
-    auto *waited = within(s.itemNamed("lane_s-retry"), "laneWaited");
-    QVERIFY(waited && sceneRect(waited).right() <= edge);
+    auto *lane = s.itemNamed("lane_s-retry");
+    QVERIFY(sceneRect(within(lane, "laneName")).right() < sceneRect(within(lane, "laneBar")).left());
+    QVERIFY(sceneRect(within(lane, "laneBar")).right() <= edge);
+    QVERIFY(sceneRect(s.itemNamed("timelineLegend")).right() <= edge);
 }
 
 // A long line is read whole: a click unfolds it, wrapped. Two logs are two tabs.
