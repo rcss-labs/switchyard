@@ -250,36 +250,54 @@ async fn on_a_host_the_brief_says_what_to_do_without_the_profile() {
     drop(host);
 }
 
-/// The names of the files in a folder.
-fn names_in(folder: &Path) -> Vec<String> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten();
-    let mut names: Vec<String> = entries
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
+/// What a new agent is started with: its environment, its arguments, and Core's own files of
+/// it. What names the session or the temporary folder is made the same for all.
+#[derive(Debug, PartialEq)]
+struct Started {
+    env: BTreeMap<String, String>,
+    argv: Vec<String>,
+    files: BTreeMap<String, String>,
 }
 
-/// The environment of a new agent, and Core's own files of it. What names the session is made
-/// the same for all.
-async fn started(rig: &mut Rig, extra: Value) -> (BTreeMap<String, String>, Vec<String>) {
+async fn started(rig: &mut Rig, extra: Value) -> Started {
     let session = rig.scratch(extra).await;
     let id = id_of(&session);
     let launch = rig.yard(&id).await.launch();
-    let env = launch
-        .env
-        .iter()
-        .map(|(name, value)| (name.clone(), value.replace(&id, "ID")))
-        .collect();
+    let folder = session["path"].as_str().unwrap().to_string();
+    let root = rig.root.display().to_string();
+    let same = |text: &str| {
+        let text = text.replace(&folder, "FOLDER").replace(&id, "ID");
+        text.replace(&root, "ROOT")
+    };
     let private = rig.cfg.data_dir.join(format!("sessions/{id}/.switchyard"));
-    (env, names_in(&private))
+    let files = std::fs::read_dir(private)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let text = std::fs::read(entry.path()).unwrap();
+            (name, same(&String::from_utf8_lossy(&text)))
+        })
+        .collect();
+    Started {
+        env: launch
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), same(v)))
+            .collect(),
+        argv: launch.argv.iter().map(|a| same(a)).collect(),
+        files,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_environment_of_an_agent_is_the_same_with_and_without_aws() {
     let (mut rig, aws) = aws_rig(|_| {}).await;
     std::fs::remove_file(rig.cfg.home.join(".aws/config")).unwrap();
-    let without = started(&mut rig, json!({"agent": "claude"})).await;
+    // The same first message as an agent on an AWS item gets, so that the arguments compare.
+    let prompt = "Your task comes from something AWS reports. Read .switchyard/brief.md first.";
+    let extra = json!({"agent": "claude", "first_prompt": prompt});
+    let without = started(&mut rig, extra).await;
 
     std::fs::write(rig.cfg.home.join(".aws/config"), CONFIG).unwrap();
     let mut settings = rig.ok("settings.get", Value::Null).await;
@@ -290,6 +308,7 @@ async fn the_environment_of_an_agent_is_the_same_with_and_without_aws() {
     let extra = json!({"agent": "claude", "source_item_id": item.id});
     let with = started(&mut rig, extra).await;
 
+    assert!(with.files.contains_key("claude-settings.json"), "{with:?}");
     assert_eq!(with, without);
     let kept = std::fs::read_to_string(rig.cfg.home.join(".aws/config")).unwrap();
     assert_eq!(kept, CONFIG);
@@ -422,6 +441,47 @@ async fn the_repository_of_a_cost_is_remembered_by_account_and_service() {
         let suggestion = suggest(&mut rig, &cost_id(different)).await;
         assert_eq!(suggestion["method"], "none", "{}", different.id);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_repository_is_remembered_for_a_cost_of_no_named_account() {
+    let (mut rig, _aws) = aws_rig(|_| {}).await;
+    let repo = repository(&rig.root.join("home/backends"));
+    let first = anomaly("a1", "Amazon EC2", "");
+    let again = anomaly("a2", "Amazon EC2", "");
+    put_cost(&rig, &[&first, &again]);
+    let worktree = json!({"kind": "worktree", "repo_path": repo});
+    agent_on(&mut rig, &cost_id(&first), worktree).await;
+    assert_eq!(suggest(&mut rig, &cost_id(&again)).await["method"], "none");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_name_the_item_gave_an_agent_is_not_taken_for_the_owners() {
+    let (mut rig, _aws) = aws_rig(|_| {}).await;
+    let item = item_of(&alarm("orders-5xx-rate"));
+    put(&rig, &item);
+    // Apps send the item's title as the name unless the owner types another.
+    for (name, kept) in [
+        ("orders-5xx-rate", Value::Null),
+        ("Retry the call", json!("Retry the call")),
+    ] {
+        let extra = json!({"name": name, "source_item_id": item.id});
+        let id = id_of(&rig.scratch(extra).await);
+        let path = rig.cfg.requests_dir().join(format!("{id}.json"));
+        let request: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(request["name"], kept, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_brief_of_an_alarm_that_is_ok_again_says_so() {
+    let (mut rig, _aws) = aws_rig(|_| {}).await;
+    let mut item = item_of(&alarm("orders-5xx-rate"));
+    item.detail.as_mut().unwrap().chips[0].text = "OK again".into();
+    put(&rig, &item);
+    let brief = brief_of(&mut rig, &item.id).await;
+    assert!(brief.contains("\nState: OK again\n"), "{brief}");
+    assert!(!brief.contains("State: ALARM"), "{brief}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

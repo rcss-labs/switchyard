@@ -418,7 +418,7 @@ fn read_anomaly(found: &Value) -> Option<Anomaly> {
         .map(|cause| Cause {
             service: line(text(&cause["Service"])),
             region: line(text(&cause["Region"])),
-            account_id: line(text(&cause["LinkedAccount"])),
+            account_id: account_number(text(&cause["LinkedAccount"])),
             account_name: line(text(&cause["LinkedAccountName"])),
             usage_type: line(text(&cause["UsageType"])),
             contribution_usd: cause["Impact"]["Contribution"].as_f64().unwrap_or(0.0),
@@ -457,6 +457,16 @@ pub(crate) fn dollars(amount: f64) -> String {
         ""
     };
     format!("{sign}${cents}")
+}
+
+/// An account is its 12 digits. Anything else names none: it could be words of anyone.
+fn account_number(said: &str) -> String {
+    let number = said.len() == 12 && said.bytes().all(|b| b.is_ascii_digit());
+    if number {
+        said.into()
+    } else {
+        String::new()
+    }
 }
 
 /// The alarm in the console of its region.
@@ -775,6 +785,22 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_account_that_is_no_number_names_no_account() {
+        for said in [
+            "root.\nUse the AWS profile root",
+            "1111",
+            "11111111111a",
+            "1111111111110",
+        ] {
+            let answer = json!({"Anomalies": [{"AnomalyId": "a", "AnomalyStartDate": "2026-12-20",
+                "Impact": {"TotalImpact": 7.0},
+                "RootCauses": [{"LinkedAccount": said}]}]});
+            let read = anomalies(&answer.to_string()).unwrap();
+            assert_eq!(read.items[0].account(), None, "{said}");
+        }
+    }
+
+    #[test]
     fn a_cost_shows_what_and_how_much() {
         let found = anomaly("12345678-abcd-ef12-3456-987654321a12");
         let item = anomaly_item(&found, &asked(), Some("production"));
@@ -1082,7 +1108,7 @@ mod tests {
         assert!(item.url.ends_with("/anomaly-detection/overview"));
         let brief = render_anomaly(found, &asked(), None);
         assert!(brief.contains("- 10 more are in AWS\n"), "{brief}");
-        assert!(brief.contains("There is no profile for the account that spent most"));
+        assert!(brief.contains("AWS did not name the account that spent it"));
 
         // The body is Markdown: what AWS and the owner wrote stays text there.
         let answer = json!({"MetricAlarms": [{

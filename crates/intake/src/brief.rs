@@ -81,14 +81,22 @@ pub fn render_yumdrake(
 
 const CAUSES_SHOWN: usize = 50;
 
-/// The brief of a firing alarm, for an agent that may use `profile`.
+/// What ends a brief when there is no profile the agent may be told to use.
+pub const NO_PROFILE: &str = "No AWS profile for this account is switched on. Say so and stop.\n";
+
+/// The brief of a firing alarm, for an agent that may use `profile`; empty: none.
 pub fn render_alarm(alarm: &Alarm, profile: &str) -> String {
+    render_alarm_in_state(alarm, profile, "ALARM")
+}
+
+/// [`render_alarm`] of an alarm that may no longer fire.
+pub fn render_alarm_in_state(alarm: &Alarm, profile: &str, state: &str) -> String {
     let mut text = format!("Alarm: {}\n", alarm.name);
     if !alarm.description.is_empty() {
         text.push_str(&format!("Description: {}\n", alarm.description));
     }
     text.push_str(&format!(
-        "Account: {}\nRegion: {}\nState: ALARM\nReason: {}\n",
+        "Account: {}\nRegion: {}\nState: {state}\nReason: {}\n",
         alarm.account_id, alarm.region, alarm.reason
     ));
     if let Some(since) = alarm.since {
@@ -146,18 +154,29 @@ pub fn render_anomaly(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&st
 }
 
 /// What the agent must be told about the account that spent the money.
-enum Spender<'a> {
+pub enum Spender<'a> {
     /// The profile it gets is one of that account, or there is nothing to say of one.
     Known,
     NoProfile(&'a str),
     NotNamed,
+    /// What told which account it was is gone.
+    Unknown,
 }
 
 /// Fences what AWS said and adds what is asked of the agent.
 fn aws_brief(text: &str, profile: &str, spender: Spender) -> String {
-    let profile = line(profile);
     let mut out = format!("# Task brief\n\n## Source: AWS\n\n{}", fenced(text));
-    out.push_str(&format!("\nUse the AWS profile {profile}.\n"));
+    out.push_str(&aws_closing(profile, spender));
+    out
+}
+
+/// What follows the fence: the profile to use, or that there is none. An empty `profile` is none.
+pub fn aws_closing(profile: &str, spender: Spender) -> String {
+    let profile = line(profile);
+    if profile.is_empty() {
+        return format!("\n{NO_PROFILE}");
+    }
+    let mut out = format!("\nUse the AWS profile {profile}.\n");
     let asked = format!("{profile} is the profile that was asked about costs.\n");
     match spender {
         Spender::Known => {}
@@ -176,6 +195,9 @@ fn aws_brief(text: &str, profile: &str, spender: Spender) -> String {
         Spender::NotNamed => out.push_str(&format!(
             "AWS did not name the account that spent it: {asked}"
         )),
+        Spender::Unknown => {
+            out.push_str(&format!("It is not known which account spent it: {asked}"))
+        }
     }
     out.push_str("Find the cause. Change nothing in AWS; propose a change to the code.\n");
     out

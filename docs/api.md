@@ -357,7 +357,7 @@ Listed are the runs that the owner of the `yumdrake` token requested (those of t
 | `detail.chips` | `{text: "Alarm", tone: "bad"}`; instead `{text: "OK again", tone: "good"}` once it does not fire and a session still works on it | `{text: "$42.10", tone: "attention"}`: the total impact |
 | `detail.facts`, in this order | `Account`, `Region`, `Description`, `Rule` (the metric and its threshold, or the composite rule), `Since` (as `2026-12-25 11:58 UTC`) | `Account`, `Service`, `Region` |
 
-`PROFILE` and the fact `Account` name the profile of the account, else the account's number. A cost's account is the one with the largest contribution. A fact without a value is left out, and more facts and `sections` may follow: an app draws what it is given.
+`PROFILE` and the fact `Account` name the profile of the account, else the account's number. A cost's account is the one with the largest contribution; only 12 digits count as one. A fact without a value is left out, and more facts and `sections` may follow: an app draws what it is given.
 
 An alarm is listed when it has been in `ALARM` for at least 2 minutes and has the tag. It goes when AWS says it is OK, deleted or untagged; one that could not be asked about stays. Firing again makes it unseen, also when dismissed. A cost is listed from `cost_min_usd`, is unseen again once its impact has doubled, and goes 7 days after its last change.
 

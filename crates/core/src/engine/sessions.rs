@@ -160,6 +160,13 @@ impl Engine {
         if let Some(item) = &source {
             let _ = self.store.set_source_item_session(&item.id, Some(&id));
         }
+        let mut req = req;
+        // An app sends an item's title as the name. Of an AWS item that is what AWS said, so
+        // the stored request holds a name only when the owner typed another (`draft_pr_text`).
+        if let Some(item) = source.as_ref().filter(|i| i.source == SourceKind::Aws) {
+            req.name
+                .take_if(|n| n.trim().is_empty() || n.trim() == item.title.trim());
+        }
         self.persist_request(&id, &req);
         let engine = self.arc();
         tokio::spawn(async move { engine.prepare(id, req).await });
@@ -291,11 +298,11 @@ impl Engine {
             let text = match item.source {
                 SourceKind::Yumdrake => self.yumdrake_brief(&item).await,
                 SourceKind::Aws => {
-                    let mut brief = self.aws_brief(&item).await;
-                    if session.host != LOCAL_HOST {
-                        brief.push_str(super::aws::ON_A_HOST);
+                    let brief = self.aws_brief(&item).await;
+                    match session.host == LOCAL_HOST {
+                        true => brief,
+                        false => super::aws::for_a_host(brief),
                     }
-                    brief
                 }
                 _ => brief::render(&self.item_for_brief(item).await, &[]),
             };
@@ -1035,7 +1042,10 @@ impl Engine {
                 false => format!("{} could not push: {why}", session.host),
             }
         })?;
-        let (title, body) = draft_pr_text(&session.name, source);
+        let typed = self
+            .load_request(&session.id)
+            .is_some_and(|r| r.name.is_some());
+        let (title, body) = draft_pr_text(&session.name, typed, source);
         let pr = DraftPr {
             // gh is told the repository, which may be on another computer.
             worktree: self.cfg.data_dir.clone(),
@@ -1165,18 +1175,19 @@ fn branch_key(item: &SourceItem) -> &str {
 }
 
 /// The title and body of a draft pull request. They hold nothing that AWS said: an agent is
-/// named after its item unless the owner named it, and the link names the alarm or the anomaly.
-fn draft_pr_text(name: &str, source: Option<&SourceItem>) -> (String, String) {
+/// named after its item unless the owner `typed` a name, and the link names the alarm or the
+/// anomaly.
+fn draft_pr_text(name: &str, typed: bool, source: Option<&SourceItem>) -> (String, String) {
     let Some(item) = source else {
         return (name.into(), String::new());
     };
     if item.source != SourceKind::Aws {
         return (name.into(), format!("Source: {}", item.url));
     }
-    let title = match (name == item.title, item.external_id.starts_with("cost/")) {
-        (false, _) => name,
-        (true, true) => "Fix an unusual AWS cost",
-        (true, false) => "Fix what an AWS alarm reports",
+    let title = match (typed, item.external_id.starts_with("cost/")) {
+        (true, _) => name,
+        (false, true) => "Fix an unusual AWS cost",
+        (false, false) => "Fix what an AWS alarm reports",
     };
     (title.into(), String::new())
 }
@@ -1565,7 +1576,7 @@ mod tests {
             updated_at: chrono::DateTime::default(),
             detail: None,
         };
-        let text = |name: &str, item: &SourceItem| draft_pr_text(name, Some(item));
+        let text = |name: &str, item: &SourceItem| draft_pr_text(name, false, Some(item));
         let alarm = item(
             SourceKind::Aws,
             "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a",
@@ -1576,8 +1587,13 @@ mod tests {
             ("Fix what an AWS alarm reports".into(), empty.clone())
         );
         assert_eq!(
-            text("Retry the orders call", &alarm),
+            draft_pr_text("Retry the orders call", true, Some(&alarm)),
             ("Retry the orders call".into(), empty.clone())
+        );
+        // The item was renamed after the agent took its name.
+        assert_eq!(
+            text("orders 4xx rate", &alarm),
+            ("Fix what an AWS alarm reports".into(), empty.clone())
         );
         let cost = item(SourceKind::Aws, "cost/111111111111/a1");
         assert_eq!(
@@ -1592,7 +1608,7 @@ mod tests {
                 "Source: https://example.test/the-link".into()
             )
         );
-        assert_eq!(draft_pr_text("t", None), ("t".into(), empty));
+        assert_eq!(draft_pr_text("t", false, None), ("t".into(), empty));
     }
 
     #[test]

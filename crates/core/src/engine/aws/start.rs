@@ -6,7 +6,7 @@ use crate::engine::Engine;
 use chrono::NaiveDateTime;
 use std::path::PathBuf;
 use switchyard_intake::aws::{Alarm, AlarmKind, Anomaly, AskedProfile};
-use switchyard_intake::brief;
+use switchyard_intake::brief::{self, Spender};
 use switchyard_proto::{SourceItem, SourceKind, LOCAL_HOST};
 use switchyard_secrets::SsoProfile;
 use switchyard_workspace::expand_tilde;
@@ -43,11 +43,11 @@ impl Engine {
         if item.source != SourceKind::Aws {
             return None;
         }
-        let Some((asked, _)) = cost_ids(item) else {
+        if cost_ids(item).is_none() {
             return Some(item.external_id.clone());
-        };
+        }
         let anomaly = self.kept_anomaly(item)?;
-        let account = anomaly.account().unwrap_or(asked);
+        let account = anomaly.account()?;
         (!anomaly.service.is_empty()).then(|| format!("{account}/{}", anomaly.service))
     }
 
@@ -83,9 +83,14 @@ impl Engine {
     }
 }
 
-/// What is added to the brief of an agent on another computer.
-pub(in crate::engine) const ON_A_HOST: &str =
-    "If this computer has no such profile, say so and stop.\n";
+/// The brief of an agent on another computer, whose profiles and logins are its own.
+pub(in crate::engine) fn for_a_host(brief: String) -> String {
+    // Nothing is said of a profile where none is named. The end of a brief is Core's own words.
+    if brief.ends_with(brief::NO_PROFILE) {
+        return brief;
+    }
+    brief + "If this computer has no such profile, say so and stop.\n"
+}
 
 /// The account that was asked and the anomaly's id, of a cost item.
 fn cost_ids(item: &SourceItem) -> Option<(&str, &str)> {
@@ -98,16 +103,15 @@ fn fact<'a>(item: &'a SourceItem, label: &str) -> Option<&'a str> {
     Some(found.text.as_str())
 }
 
-/// The profile an item names for its account; a bare account number is none.
-fn named_profile(item: &SourceItem) -> Option<&str> {
-    let number = |text: &str| text.len() == 12 && text.chars().all(|c| c.is_ascii_digit());
-    fact(item, "Account").filter(|name| !number(name))
-}
-
-/// The owner's profile for `account`, as the configuration has it now.
+/// The profile that is on for `account`, as the configuration has it now. A name that an item
+/// or a row holds is not one: the owner may have switched it off or given it away since.
 fn profile_of<'a>(profiles: &'a [SsoProfile], account: &str) -> Option<&'a str> {
     let found = profiles.iter().find(|p| p.account_id == account)?;
     Some(found.name.as_str())
+}
+
+fn is_account(text: &str) -> bool {
+    text.len() == 12 && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Plain text of the Markdown that an item's body is: every backslash before a sign was added.
@@ -124,14 +128,9 @@ fn unescaped(markdown: &str) -> String {
 }
 
 /// The brief of an item without more than it holds itself.
-fn item_brief(item: &SourceItem, profile: Option<&str>) -> String {
+fn item_brief(item: &SourceItem, profile: Option<&str>, spender: Spender) -> String {
     let mut out = brief::render(item, &[]);
-    out.push('\n');
-    if let Some(profile) = profile {
-        let profile: String = profile.chars().filter(|c| !c.is_control()).collect();
-        out.push_str(&format!("Use the AWS profile {profile}.\n"));
-    }
-    out.push_str("Find the cause. Change nothing in AWS; propose a change to the code.\n");
+    out.push_str(&brief::aws_closing(profile.unwrap_or_default(), spender));
     out
 }
 
@@ -141,9 +140,9 @@ fn alarm_brief(item: &SourceItem, profiles: &[SsoProfile]) -> String {
     let mut parts = item.external_id.split(':').skip(3);
     let region = parts.next().unwrap_or_default();
     let account = parts.next().unwrap_or_default();
-    let profile = profile_of(profiles, account).or_else(|| named_profile(item));
-    let (Some(profile), Some(_)) = (profile, &item.detail) else {
-        return item_brief(item, profile);
+    let profile = profile_of(profiles, account);
+    let Some(detail) = &item.detail else {
+        return item_brief(item, profile, Spender::Known);
     };
     let since = fact(item, "Since")
         .and_then(|text| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M UTC").ok());
@@ -163,29 +162,45 @@ fn alarm_brief(item: &SourceItem, profiles: &[SsoProfile]) -> String {
         since: since.map(|at| at.and_utc()),
         rule: fact(item, "Rule").unwrap_or_default().into(),
     };
-    brief::render_alarm(&alarm, profile)
+    // A round says so on the item, which stays while an agent works on it.
+    let ok_again = detail.chips.iter().any(|chip| chip.text == "OK again");
+    let state = if ok_again { "OK again" } else { "ALARM" };
+    brief::render_alarm_in_state(&alarm, profile.unwrap_or_default(), state)
 }
 
 fn cost_brief(item: &SourceItem, kept: Option<&Anomaly>, profiles: &[SsoProfile]) -> String {
     let asked = cost_ids(item).map_or("", |(account, _)| account);
+    let asked_name = profile_of(profiles, asked);
     let Some(anomaly) = kept else {
-        let profile = named_profile(item).or_else(|| profile_of(profiles, asked));
-        return item_brief(item, profile);
+        return cost_item_brief(item, asked_name, profiles);
     };
-    // The account that spent most, when it is not the one that was asked.
-    let other = anomaly.account().filter(|account| *account != asked);
-    let spent = other.and_then(|a| profile_of(profiles, a).or_else(|| named_profile(item)));
-    // The item names the profile that was asked only when that account spent most.
-    let own = (anomaly.account() == Some(asked)).then(|| named_profile(item));
-    let asked_name = profile_of(profiles, asked).or(own.flatten());
-    let Some(name) = spent.or(asked_name) else {
-        return item_brief(item, None);
-    };
+    let spent = anomaly.account().and_then(|a| profile_of(profiles, a));
     let asked = AskedProfile {
-        profile: asked_name.unwrap_or(name).into(),
+        profile: asked_name.unwrap_or_default().into(),
         account_id: asked.into(),
     };
     brief::render_anomaly(anomaly, &asked, spent)
+}
+
+/// The brief of a cost whose anomaly is gone: its item says which account spent most, by number
+/// or by the name a profile of it had.
+fn cost_item_brief(item: &SourceItem, asked: Option<&str>, profiles: &[SsoProfile]) -> String {
+    let Some(account) = fact(item, "Account") else {
+        // AWS named none.
+        return item_brief(item, asked, Spender::NotNamed);
+    };
+    let spent = match is_account(account) {
+        true => profile_of(profiles, account),
+        false => profiles
+            .iter()
+            .find(|p| p.name == account)
+            .map(|p| p.name.as_str()),
+    };
+    match spent {
+        Some(profile) => item_brief(item, Some(profile), Spender::Known),
+        None if is_account(account) => item_brief(item, asked, Spender::NoProfile(account)),
+        None => item_brief(item, asked, Spender::Unknown),
+    }
 }
 
 #[cfg(test)]
@@ -259,14 +274,98 @@ mod tests {
         );
     }
 
+    const STOP: &str = "\nNo AWS profile for this account is switched on. Say so and stop.\n";
+
     #[test]
     fn no_profile_is_made_up() {
-        let (item, anomaly) = cost("222222222222");
+        // The item still names a profile that was on when it was made.
+        let (_, anomaly) = cost("222222222222");
+        let asked = AskedProfile {
+            profile: "payer".into(),
+            account_id: "111111111111".into(),
+        };
+        let item = anomaly_item(&anomaly, &asked, Some("staging"));
         for kept in [Some(&anomaly), None] {
             let brief = cost_brief(&item, kept, &[]);
             assert!(!brief.contains("Use the AWS profile"), "{brief}");
-            assert!(brief.contains("Change nothing in AWS"), "{brief}");
+            assert!(brief.ends_with(STOP), "{brief}");
         }
+    }
+
+    #[test]
+    fn an_old_name_in_an_item_never_beats_the_profiles_that_are_on() {
+        let (_, anomaly) = cost("222222222222");
+        let asked = AskedProfile {
+            profile: "payer".into(),
+            account_id: "111111111111".into(),
+        };
+        let item = anomaly_item(&anomaly, &asked, Some("gone"));
+        let payer = [profile("payer", "111111111111")];
+        for kept in [Some(&anomaly), None] {
+            let brief = cost_brief(&item, kept, &payer);
+            assert!(!brief.contains("gone."), "{brief}");
+            assert!(brief.contains("\nUse the AWS profile payer.\n"), "{brief}");
+            assert!(
+                brief.contains("payer is the profile that was asked about costs."),
+                "{brief}"
+            );
+        }
+        let both = [
+            profile("payer", "111111111111"),
+            profile("new", "222222222222"),
+        ];
+        let brief = cost_brief(&item, Some(&anomaly), &both);
+        assert!(brief.contains("\nUse the AWS profile new.\n"), "{brief}");
+    }
+
+    #[test]
+    fn without_stored_details_the_account_the_item_names_is_the_one_concerned() {
+        let (_, anomaly) = cost("222222222222");
+        let asked = AskedProfile {
+            profile: "payer".into(),
+            account_id: "111111111111".into(),
+        };
+        // No profile had the account when the item was made: it names the number.
+        let item = anomaly_item(&anomaly, &asked, None);
+        let payer = [profile("payer", "111111111111")];
+        let brief = cost_brief(&item, None, &payer);
+        assert!(
+            brief.contains("There is no profile for account 222222222222, which spent most: payer"),
+            "{brief}"
+        );
+        let both = [
+            profile("payer", "111111111111"),
+            profile("new", "222222222222"),
+        ];
+        let brief = cost_brief(&item, None, &both);
+        assert!(brief.contains("\nUse the AWS profile new.\n"), "{brief}");
+    }
+
+    #[test]
+    fn an_alarm_is_given_only_a_profile_that_is_on() {
+        let alarm = Alarm {
+            arn: "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a".into(),
+            name: "a".into(),
+            description: String::new(),
+            account_id: "111111111111".into(),
+            region: "eu-west-1".into(),
+            kind: AlarmKind::Metric,
+            reason: String::new(),
+            since: None,
+            rule: "r".into(),
+        };
+        let mut item = switchyard_intake::aws::alarm_item(&alarm, "old", chrono::Utc::now());
+        let other = [profile("other", "222222222222")];
+        for detail in [item.detail.clone(), None] {
+            item.detail = detail;
+            let brief = alarm_brief(&item, &other);
+            assert!(!brief.contains("Use the AWS profile"), "{brief}");
+            assert!(brief.ends_with(STOP), "{brief}");
+            assert_eq!(for_a_host(brief.clone()), brief);
+        }
+        let brief = alarm_brief(&item, &[profile("new", "111111111111")]);
+        assert!(brief.contains("\nUse the AWS profile new.\n"), "{brief}");
+        assert!(for_a_host(brief).ends_with("has no such profile, say so and stop.\n"));
     }
 
     #[test]
