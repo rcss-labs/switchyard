@@ -21,7 +21,6 @@ pub const FAILED_STATES: [&str; 3] = ["failed", "partially_succeeded", "needs_re
 const HANDOFF_WAIT: Duration = Duration::from_secs(10);
 /// The `HandoffGap::Failed` of a server that stayed silent.
 pub(crate) const NO_ANSWER: &str = "no answer in time";
-const LONGEST_PROMPT: usize = 60_000;
 const LONGEST_NAME: usize = 200;
 const LONGEST_DETAIL: usize = 1000;
 pub(crate) const FAILURES_SHOWN: usize = 50;
@@ -248,7 +247,7 @@ impl YumdrakeSource {
                 other => HandoffGap::Failed(other.to_string()),
             })?;
         match found["prompt"].as_str() {
-            Some(prompt) if !prompt.is_empty() => Ok(prompt.chars().take(LONGEST_PROMPT).collect()),
+            Some(prompt) if !prompt.is_empty() => Ok(prompt.into()),
             _ => Err(HandoffGap::Failed("the answer holds no text".into())),
         }
     }
@@ -321,6 +320,8 @@ impl Source for YumdrakeSource {
         let mut detail = summary(&run);
         detail.facts = facts(&run);
         detail.sections = failed(&run).into_iter().collect();
+        // So that a later poll, which brings the summary only, keeps what was read.
+        detail.fetched_at = Some(Utc::now());
         Ok(SourceItem {
             title: found.title,
             updated_at: found.updated_at,
@@ -1066,7 +1067,8 @@ mod tests {
             got
         };
         let long = json!({"prompt": "é".repeat(70_000)});
-        assert_eq!(answered(200, long).await.unwrap().chars().count(), 60_000);
+        // The brief cuts it, and says so there.
+        assert_eq!(answered(200, long).await.unwrap().chars().count(), 70_000);
         assert_eq!(answered(404, json!({})).await, Err(HandoffGap::NotKnown));
         assert_eq!(answered(403, json!({})).await, Err(HandoffGap::Off));
         for (status, body) in [(500, json!({})), (200, json!({"prompt": ""}))] {
