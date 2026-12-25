@@ -33,6 +33,7 @@ pub(super) fn service_name(name: &str) -> &'static str {
         "jira" => "Jira",
         "github" => "GitHub",
         "slack" => "Slack",
+        "yumdrake" | "yumdrake_agents" => "Yumdrake",
         _ => "1Password",
     }
 }
@@ -538,6 +539,10 @@ impl Engine {
                 Some(SourceKind::Jira) => check::jira(http, site, email, &token_text).await,
                 Some(SourceKind::Github) => check::github(http, &token_text).await,
                 Some(SourceKind::Slack) => check::slack(http, &token_text).await,
+                // Not in CONNECTORS yet, so nobody asks.
+                Some(SourceKind::Yumdrake) => {
+                    Err(CheckError::Unreachable("Yumdrake is not known yet.".into()))
+                }
                 None => self.ask_one_password(token.clone()).await,
             }
         };

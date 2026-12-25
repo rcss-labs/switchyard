@@ -229,6 +229,8 @@ pub enum NoticeKind {
     LimitContinued,
     /// The limit of a stopped agent is over, and nothing was typed: it waits for the owner.
     LimitWaits,
+    /// An agent opened another one: the title names both, the session is the new one.
+    AgentOpened,
 }
 
 /// Core watches for circles: `Session.circles`, `sessions.circles`, `sessions.tell`.
@@ -280,6 +282,8 @@ pub const CAPABILITY_TIMELINE: &str = "timeline";
 pub const CAPABILITY_TUNNELS: &str = "tunnels";
 /// `logs.*` and the events `log_changed` and `log_filter_changed`.
 pub const CAPABILITY_LOGS: &str = "logs";
+/// The connectors `yumdrake` and `yumdrake_agents`, and `agents.open` and `agents.list`.
+pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 
 pub mod method {
     pub const TIMELINE_GET: &str = "timeline.get";
@@ -342,6 +346,9 @@ pub mod method {
     pub const PLAN_EDIT: &str = "plan.edit";
 
     pub const SESSIONS_ANSWER: &str = "sessions.answer";
+    /// What `yard new` and `yard list` call inside an agent.
+    pub const AGENTS_OPEN: &str = "agents.open";
+    pub const AGENTS_LIST: &str = "agents.list";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
     pub const INBOX_LIST: &str = "inbox.list";
@@ -633,6 +640,22 @@ pub struct CreateSession {
     pub bundles: Vec<String>,
 }
 
+/// `agents.open`: an agent opens another one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenAgent {
+    /// The session that asks.
+    pub opener: String,
+    #[serde(flatten)]
+    pub session: CreateSession,
+}
+
+/// `agents.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListAgents {
+    /// The session that asks.
+    pub opener: String,
+}
+
 /// `inbox.act`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxAct {
@@ -764,6 +787,28 @@ mod tests {
         assert!(stored_before.teach_suggestions);
         let off: Settings = serde_json::from_value(json!({"step_lists": false})).unwrap();
         assert!(!off.step_lists);
+    }
+
+    #[test]
+    fn what_an_agent_asks_for_reads_like_a_new_session_with_its_opener() {
+        let asked: OpenAgent = serde_json::from_value(json!({
+            "opener": "s1", "name": "Fix orders", "workspace": {"kind": "scratch"}
+        }))
+        .unwrap();
+        assert_eq!(asked.opener, "s1");
+        assert_eq!(asked.session.name.as_deref(), Some("Fix orders"));
+        assert_eq!(asked.session.workspace, WorkspaceRequest::Scratch);
+    }
+
+    #[test]
+    fn settings_from_before_yumdrake_load_with_no_server_and_agents_told() {
+        let old: crate::model::Settings = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(
+            (old.yumdrake_url.as_str(), old.teach_open_agents),
+            ("", true)
+        );
+        assert_eq!(json!(crate::model::SourceKind::Yumdrake), json!("yumdrake"));
+        assert_eq!(json!(NoticeKind::AgentOpened), json!("agent_opened"));
     }
 
     #[test]

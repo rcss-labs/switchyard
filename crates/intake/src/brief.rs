@@ -23,6 +23,7 @@ fn kind_label(item: &SourceItem) -> &'static str {
         SourceKind::Jira => "Jira",
         SourceKind::Github => "GitHub",
         SourceKind::Slack => "Slack",
+        SourceKind::Yumdrake => "Yumdrake",
     }
 }
 

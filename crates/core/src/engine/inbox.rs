@@ -27,6 +27,7 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
         SourceKind::Jira => "jira",
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
+        SourceKind::Yumdrake => "yumdrake",
     }
 }
 
@@ -95,6 +96,7 @@ impl Engine {
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
             SourceKind::Slack => Box::new(self.slack_source(&secret)),
+            SourceKind::Yumdrake => return Err("Yumdrake: no server set".into()),
         };
         Ok((source, secret))
     }
