@@ -601,15 +601,17 @@ private struct PlanAgentListView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(list.spoken)
                 .accessibilityAddTraits(selected(PlanChoice.all))
+                .listRowSeparator(.hidden)
                 .tag(PlanChoice.all)
                 .id(PlanChoice.all)
                 ForEach([PlanAgentGroup.needsYou, .working, .finished], id: \.self) { group in
                     let lines = list.lines.filter { $0.group == group }
                     if !lines.isEmpty {
-                        Section(group.title) { ForEach(lines) { row($0).tag($0.id) } }
+                        Section(group.title) { ForEach(lines) { row($0).listRowSeparator(.hidden).tag($0.id) } }
+                            .listSectionSeparator(.hidden)
                     }
                 }
-                if list.noAgent { Text("No agent").accessibilityAddTraits(selected(PlanChoice.noAgent)).tag(PlanChoice.noAgent).id(PlanChoice.noAgent) }
+                if list.noAgent { Text("No agent").accessibilityAddTraits(selected(PlanChoice.noAgent)).listRowSeparator(.hidden).tag(PlanChoice.noAgent).id(PlanChoice.noAgent) }
             }
             .focused($focused)
             .onAppear { focused = true }
