@@ -136,7 +136,7 @@ private:
     struct Drawn {
         QJsonArray given;
         QVariant pieces;
-        double first = 0, all = 0; ///< when it began, and how long its pieces are
+        double first = 0, last = 0, all = 0; ///< when it began and ended, and how long its pieces are
     };
     QHash<QString, Drawn> m_drawn;
     QHash<QString, QJsonObject> m_lane; ///< Core's answer by agent

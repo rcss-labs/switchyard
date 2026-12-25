@@ -245,6 +245,65 @@ private slots:
         QVERIFY2(e.line->at("one", bar.value("x").toDouble() + 0.002).contains("): failed"), qPrintable(e.line->at("one", bar.value("x").toDouble() + 0.002)));
     }
 
+    // What Core has to say of its answer is told: without it an old wait looks finished.
+    void theNotesOfCoreAreShown()
+    {
+        Env e;
+        const QString asked = "Before 23 December 2026, 12:00 Switchyard did not record whether an agent asked or had finished.", clock = "1 piece was left out: the clock of this computer was set back.";
+        e.env.daemon.timeline.insert("states_since", "2026-12-23T12:00:00Z");
+        e.env.daemon.timeline.insert("notes", QJsonArray{asked, clock});
+        e.show();
+        QVERIFY2(e.line->note().startsWith("Nothing recorded before 23 Dec "), qPrintable(e.line->note()));
+        QVERIFY2(e.line->note().endsWith(' ' + asked + ' ' + clock), qPrintable(e.line->note()));
+    }
+
+    // It finished before the first thing that happened, where Core begins the axis.
+    void anAgentBeforeTheAxisSaysWhenItWas()
+    {
+        Env e;
+        e.give("24T04:00", "24T08:00", {{"24T01:00", "24T03:00", "your_turn"}});
+        QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
+        QJsonObject other = lanes.at(0).toObject();
+        other.insert("session_id", "two");
+        other.insert("pieces", QJsonArray{QJsonObject{{"from", "2026-12-24T04:10:00Z"}, {"to", "2026-12-24T06:00:00Z"}, {"kind", "worked"}}});
+        lanes << other;
+        e.env.daemon.timeline.insert("lanes", lanes);
+        e.show();
+        QCOMPARE(e.line->lanes()->rowCount(), 2);
+        QVERIFY(e.line->barOf("one").isEmpty());
+        QVERIFY2(e.lane("one").value("line").toString().startsWith("24 Dec "), qPrintable(e.lane("one").value("line").toString()));
+        QCOMPARE(e.lane("two").value("line").toString(), QString("did not wait"));
+        QVERIFY(e.line->shortWords().isEmpty());
+    }
+
+    // Core says which agents are short; one that the span cuts is not, however little of it is there.
+    void aRemovedAgentThatTheSpanCutsIsNotShort()
+    {
+        for (const bool fit : {true, false}) {
+            Env e;
+            e.give("24T04:00", "24T08:00", {{"24T04:00", "24T04:00", "worked"}}, {}, fit);
+            QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
+            QJsonObject lane = lanes.at(0).toObject();
+            lane.insert("removed", true);
+            lane.insert("pieces", QJsonArray{QJsonObject{{"from", "2026-12-24T04:00:00Z"}, {"to", "2026-12-24T04:00:20Z"}, {"kind", "worked"}}});
+            e.env.daemon.timeline.insert("lanes", QJsonArray{lane});
+            e.show();
+            QVERIFY2(e.line->shortWords().isEmpty(), fit ? "fitted" : "older Core");
+            QCOMPARE(e.line->lanes()->rowCount(), 1);
+        }
+    }
+
+    void anEndedTimeInsideABarHasNoWords()
+    {
+        Env e;
+        e.give("24T00:00", "24T08:00", {{"24T00:00", "24T02:00", "ended"}, {"24T02:00", "24T04:00", "worked"}, {"24T04:00", "24T06:00", "ended"}, {"24T06:00", "24T08:00", "worked"}});
+        e.show();
+        const auto bar = e.line->barOf("one");
+        QCOMPARE(bar.size(), 2);
+        const QVariantMap first = bar.first().toMap(), last = bar.last().toMap();
+        QVERIFY(e.line->at("one", (first.value("x").toDouble() + first.value("width").toDouble() + last.value("x").toDouble()) / 2).isEmpty());
+    }
+
     void aFailedReadingMovesNothingUnderThePointer()
     {
         Env e;
