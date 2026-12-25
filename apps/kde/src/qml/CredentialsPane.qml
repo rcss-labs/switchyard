@@ -7,10 +7,10 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "Credentials"
-    saveName: "credentialsSave"
+    heading: "Credentials"
+    sub: "Every agent can use these, in addition to your normal terminal environment and logins."
     property bool isNew: false
-    property bool editing: false
-    showSave: editing
+    property string note: ""
     /// The stored kind of the entry being edited: one this app does not offer stays as it is.
     property string keptKind: ""
     readonly property var kindLabels: ({ kwallet: "KDE Wallet", secret_service: "Secret Service", aws_secrets_manager: "AWS Secrets Manager",
@@ -24,20 +24,19 @@ SettingsPane {
     function label(value) { return kindLabels[value] || value }
 
     function select(b) {
-        isNew = false; editing = true; message = ""
+        isNew = false; note = ""
         keptKind = b.kind
         kind.currentIndex = Math.max(0, kinds.indexOf(b.kind))
         name.text = b.name; reference.text = b.reference; secretField.wipe()
         ttl.value = b.ttl_seconds || 900
         envVar.text = b.env_var || ""; awsProfile.text = b.aws_source_profile || ""; awsRegion.text = b.aws_region || ""
+        editor.open()
     }
     function startNew() { select({ name: "", kind: "kwallet", reference: "", ttl_seconds: 900 }); isNew = true }
-    function close() { editing = false; secretField.wipe(); message = "" }
-    onVisibleChanged: if (!visible) secretField.wipe()
-    onSaveRequested: {
+    function save() {
         const id = name.text.trim()
-        if (id === "") { report(false, "Give the credential a name"); return }
-        if (kindValue !== "aws_role" && envVar.text.trim() === "" && !id.startsWith("git:")) { report(false, "Name the environment variable the agents get it in"); return }
+        if (id === "") { editor.error = "Give the credential a name"; return }
+        if (kindValue !== "aws_role" && envVar.text.trim() === "" && !id.startsWith("git:")) { editor.error = "Name the environment variable the agents get it in"; return }
         const b = { name: id, kind: kindValue, reference: reference.text.trim() || (keyStore ? id : ""), ttl_seconds: ttl.value }
         if (kindValue !== "aws_role" && envVar.text.trim() !== "") b.env_var = envVar.text.trim()
         if (usesAws && awsProfile.text.trim() !== "") b.aws_source_profile = awsProfile.text.trim()
@@ -46,19 +45,18 @@ SettingsPane {
         // Line breaks at the ends come with a paste; nothing inside changes.
         const value = secretField.input.text.replace(/^[\r\n]+|[\r\n]+$/g, "")
         if (takesValue && value !== "") request.secret = value
-        saving = true
-        message = ""
+        editor.busy = true
+        editor.error = ""
         app.call("credentials.save", request, function(ok, r, m) {
-            report(ok, ok ? "Saved. Agents get it when they are started or resumed." : m)
-            if (ok) { secretField.wipe(); pane.isNew = false; reference.text = b.reference }
+            editor.busy = false
+            if (!ok) { editor.error = m; return }
+            pane.note = "Saved. Agents get it when they are started or resumed."
+            editor.close()
         })
     }
+    onVisibleChanged: if (!visible) secretField.wipe()
+    actions: ActionButton { objectName: "credentialNew"; kind: "primary"; icon.name: "list-add"; text: "Add credential"; onClicked: pane.startNew() }
 
-    QQC2.Label {
-        Layout.fillWidth: true
-        wrapMode: Text.Wrap
-        text: "Every agent can use these, in addition to your normal terminal environment and logins."
-    }
     Kirigami.InlineMessage {
         Layout.fillWidth: true
         visible: app.loadErrors.credentials !== undefined
@@ -66,52 +64,107 @@ SettingsPane {
         text: app.plainText("Could not load credentials: " + app.loadErrors.credentials)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
-    ConnectorCard { service: "onepassword" }
-    Repeater {
-        model: app.credentials
-        RowLayout {
-            required property var modelData
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { textFormat: Text.PlainText; text: modelData.name; font.bold: true; elide: Text.ElideRight; Layout.preferredWidth: Kirigami.Units.gridUnit * 12 }
-            QQC2.Label { objectName: "credentialStore-" + modelData.name; textFormat: Text.PlainText; text: pane.label(modelData.kind); Layout.preferredWidth: Kirigami.Units.gridUnit * 10 }
-            QQC2.Label { textFormat: Text.PlainText; text: modelData.env_var || ""; font.family: "monospace"; elide: Text.ElideRight; Layout.fillWidth: true }
-            QQC2.Button { objectName: "credentialEdit-" + modelData.name; text: "Edit..."; icon.name: "document-edit"; onClicked: pane.select(modelData) }
-            QQC2.Button { objectName: "credentialDelete-" + modelData.name; text: "Delete..."; icon.name: "edit-delete"; onClicked: confirmDelete.ask(modelData) }
+    Words { objectName: "credentialSaved"; visible: text !== ""; text: pane.note; color: Look.toneInk("good"); wrapMode: Text.Wrap; Layout.fillWidth: true }
+    Card {
+        visible: app.credentials.length > 0
+        Repeater {
+            model: app.credentials
+            delegate: ColumnLayout {
+                id: entry
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                spacing: 0
+                Rectangle { visible: entry.index > 0; Layout.fillWidth: true; Layout.leftMargin: Look.l; Layout.rightMargin: Look.l; implicitHeight: 1; color: Look.line }
+                SettingRow {
+                    label: entry.modelData.name
+                    hint: entry.modelData.env_var || ""
+                    iconName: "lock"
+                    Pill { objectName: "credentialStore-" + entry.modelData.name; text: pane.label(entry.modelData.kind) }
+                    ActionButton { objectName: "credentialEdit-" + entry.modelData.name; text: "Edit"; Accessible.name: "Edit " + entry.modelData.name; onClicked: pane.select(entry.modelData) }
+                    ActionButton { objectName: "credentialDelete-" + entry.modelData.name; kind: "danger"; icon.name: "edit-delete"; tip: "Delete " + entry.modelData.name; onClicked: confirmDelete.ask(entry.modelData) }
+                }
+            }
         }
     }
-    QQC2.Label { visible: app.credentials.length === 0 && app.loadErrors.credentials === undefined; text: "No credentials yet."; opacity: 0.75 }
-    QQC2.Button { objectName: "credentialNew"; text: "Add credential..."; icon.name: "list-add"; onClicked: pane.startNew() }
+    EmptyNote { visible: app.credentials.length === 0 && app.loadErrors.credentials === undefined; Layout.fillWidth: true; title: "No credentials yet." }
+    ConnectorCard { service: "onepassword" }
 
-    Kirigami.FormLayout {
-        visible: pane.editing
-        Layout.fillWidth: true
-        QQC2.TextField { id: name; objectName: "credentialName"; Kirigami.FormData.label: "Name:"; Layout.fillWidth: true; readOnly: !pane.isNew }
-        QQC2.ComboBox { id: kind; objectName: "credentialKind"; Kirigami.FormData.label: "Stored in:"; model: pane.kinds.map(k => pane.label(k)) }
-        QQC2.TextField { id: envVar; objectName: "credentialEnvVar"; Kirigami.FormData.label: "Environment variable:"; visible: pane.kindValue !== "aws_role"; Layout.fillWidth: true; font.family: "monospace" }
-        FormField {
-            id: secretField
-            name: "value"; label: "Value"; inputName: "credentialValue"; revealName: "credentialReveal"; what: "value"
-            secret: true
-            visible: pane.takesValue
-            hint: "Leave empty to use a secret that is already there."
-            onEdited: (text) => value = text
-            function wipe() { value = ""; input.text = ""; revealed = false }
+    // What is typed goes away with the dialog.
+    SyDialog {
+        id: editor
+        objectName: "credentialDialog"
+        title: pane.isNew ? "Add credential" : "Edit credential"
+        preferredWidth: Look.size(520)
+        property string error: ""
+        property bool busy: false
+        property string openedAs: ""
+        readonly property string typed: [name.text, kind.currentIndex, envVar.text, secretField.input.text, reference.text, awsProfile.text, awsRegion.text, ttl.value].join("\n")
+        readonly property bool dirty: opened && typed !== openedAs
+        onDirtyChanged: app.setUnsavedSettings("The credential you are editing", dirty)
+        onOpened: { error = ""; busy = false; openedAs = typed; (pane.isNew ? name : envVar).forceActiveFocus() }
+        onClosed: secretField.wipe()
+        ColumnLayout {
+            spacing: Look.m
+            Labeled {
+                label: "Name"
+                EntryField { id: name; objectName: "credentialName"; Layout.fillWidth: true; readOnly: !pane.isNew; Accessible.name: "Name" }
+            }
+            Labeled {
+                label: "Stored in"
+                Dropdown { id: kind; objectName: "credentialKind"; Layout.fillWidth: true; model: pane.kinds.map(k => pane.label(k)); Accessible.name: "Stored in" }
+            }
+            Labeled {
+                label: "Environment variable"
+                visible: pane.kindValue !== "aws_role"
+                EntryField { id: envVar; objectName: "credentialEnvVar"; Layout.fillWidth: true; mono: true; Accessible.name: "Environment variable" }
+            }
+            FormField {
+                id: secretField
+                name: "value"; label: "Value"; inputName: "credentialValue"; revealName: "credentialReveal"; what: "value"
+                secret: true
+                visible: pane.takesValue
+                hint: "Leave empty to use a secret that is already there."
+                onEdited: (text) => value = text
+                function wipe() { value = ""; input.text = ""; revealed = false }
+            }
+            Labeled {
+                label: "Reference"
+                EntryField {
+                    id: reference
+                    objectName: "credentialReference"
+                    Layout.fillWidth: true
+                    mono: true
+                    Accessible.name: "Reference"
+                    placeholderText: pane.keyStore ? "Item name (empty: the credential's name)"
+                        : pane.kindValue === "aws_secrets_manager" ? "Secret name or ARN; name#key picks one key of a JSON secret"
+                        : pane.kindValue === "one_password" ? "op://vault/item/field" : pane.kindValue === "aws_role" ? "Role ARN" : ""
+                }
+            }
+            Labeled {
+                label: "AWS profile"
+                visible: pane.usesAws
+                EntryField { id: awsProfile; objectName: "credentialAwsProfile"; Layout.fillWidth: true; mono: true; Accessible.name: "AWS profile" }
+            }
+            Labeled {
+                label: "AWS region"
+                visible: pane.usesAws
+                EntryField { id: awsRegion; objectName: "credentialAwsRegion"; Layout.fillWidth: true; mono: true; Accessible.name: "AWS region" }
+            }
+            Labeled {
+                label: "Lifetime (seconds)"
+                visible: pane.kindValue === "aws_role"
+                QQC2.SpinBox { id: ttl; from: 60; to: 86400; stepSize: 60; editable: true; Accessible.name: "Lifetime in seconds" }
+            }
+            Words { objectName: "credentialError"; visible: text !== ""; text: editor.error; color: Look.toneInk("bad"); wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
-        QQC2.TextField {
-            id: reference
-            objectName: "credentialReference"
-            Kirigami.FormData.label: "Reference:"
-            Layout.fillWidth: true
-            font.family: "monospace"
-            placeholderText: pane.keyStore ? "Item name (empty: the credential's name)"
-                : pane.kindValue === "aws_secrets_manager" ? "Secret name or ARN; name#key picks one key of a JSON secret"
-                : pane.kindValue === "one_password" ? "op://vault/item/field" : pane.kindValue === "aws_role" ? "Role ARN" : ""
+        footer: DialogButtons {
+            objectName: "credentialsButtons"
+            acceptText: "Save"
+            busy: editor.busy
+            onRejected: editor.close()
+            onAccepted: pane.save()
         }
-        QQC2.TextField { id: awsProfile; objectName: "credentialAwsProfile"; Kirigami.FormData.label: "AWS profile:"; visible: pane.usesAws; font.family: "monospace" }
-        QQC2.TextField { id: awsRegion; objectName: "credentialAwsRegion"; Kirigami.FormData.label: "AWS region:"; visible: pane.usesAws; font.family: "monospace" }
-        QQC2.SpinBox { id: ttl; Kirigami.FormData.label: "Lifetime (seconds):"; visible: pane.kindValue === "aws_role"; from: 60; to: 86400; stepSize: 60; editable: true }
-        QQC2.Button { text: "Cancel"; onClicked: pane.close() }
     }
 
     SyDialog {
@@ -122,9 +175,9 @@ SettingsPane {
         property string error: ""
         function ask(b) { binding = b; error = ""; open() }
         ColumnLayout {
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { textFormat: Text.PlainText; text: "Delete \"" + (confirmDelete.binding.name || "") + "\"?"; font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            QQC2.Label { objectName: "credentialDeleteMessage"; textFormat: Text.PlainText; text: "Agents no longer get it. The value stays in " + pane.label(confirmDelete.binding.kind || "") + "."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            spacing: Look.l
+            Words { text: "Delete \"" + (confirmDelete.binding.name || "") + "\"?"; font.weight: Font.DemiBold; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Words { objectName: "credentialDeleteMessage"; text: "Agents no longer get it. The value stays in " + pane.label(confirmDelete.binding.kind || "") + "."; wrapMode: Text.Wrap; Layout.fillWidth: true }
             Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirmDelete.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(confirmDelete.error) }
             DialogButtons {
                 objectName: "credentialDeleteButtons"
@@ -133,7 +186,6 @@ SettingsPane {
                 onRejected: confirmDelete.close()
                 onAccepted: app.call("credentials.delete", { name: confirmDelete.binding.name }, function(ok, r, m) {
                     if (!ok) { confirmDelete.error = m; return }
-                    if (name.text === confirmDelete.binding.name) pane.close()
                     confirmDelete.close()
                 })
             }

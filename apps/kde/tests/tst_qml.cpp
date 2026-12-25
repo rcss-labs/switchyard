@@ -356,7 +356,7 @@ private slots:
         s.controller.openAgent("s2", "info");
         s.settle(500);
         s.shot("09c-agent-info-skills");
-        for (const char *section : {"general", "sources", "agents", "credentials", "hosts", "finish", "obsidian"}) {
+        for (const char *section : {"general", "sources", "agents", "credentials", "hosts", "finish", "templates", "obsidian"}) {
             s.openSettings(section);
             s.shot(QString("10-settings-%1").arg(section));
         }
@@ -1103,11 +1103,7 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("settingsUpdateNowButton")->isVisible(); }));
         s.shot("48-settings-updates");
         s.itemNamed("checkUpdatesBox")->setProperty("checked", false);
-        QQuickItem *save = nullptr;
-        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
-            if (item->isVisible() && item->property("text").toString() == "Save" && QByteArray(item->metaObject()->className()).startsWith("PrimaryButton")) save = item;
-        QVERIFY(save);
-        QMetaObject::invokeMethod(save, "clicked");
+        pressSave(s);
         QVERIFY(QTest::qWaitFor([&] { return !s.daemon.settings.checkForUpdates; }, 3000));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
@@ -1116,9 +1112,11 @@ private slots:
     static void pressSave(Harness &s)
     {
         QQuickItem *save = nullptr;
-        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
-            if (item->isVisible() && item->property("text").toString().startsWith("Sav") && QByteArray(item->metaObject()->className()).startsWith("PrimaryButton")) save = item;
-        QVERIFY(save);
+        QTRY_VERIFY([&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->objectName().endsWith("Save") && item->property("text").toString().startsWith("Sav")) save = item;
+            return save != nullptr;
+        }());
         QMetaObject::invokeMethod(save, "clicked");
     }
 
@@ -1720,6 +1718,7 @@ private slots:
         Harness s;
         QVERIFY(s.waitConnected());
         s.openSettings("credentials");
+        auto accept = [&] { QMetaObject::invokeMethod(s.itemNamed("credentialsButtonsAccept"), "clicked"); };
         QTRY_VERIFY(shown(s, "credentialStore-aws-agent-readonly"));
         QCOMPARE(s.itemNamed("credentialStore-aws-agent-readonly")->property("text").toString(), QString("AWS role"));
 
@@ -1732,11 +1731,11 @@ private slots:
                  QStringList({"KDE Wallet", "Secret Service", "AWS Secrets Manager", "1Password", "AWS role"}));
         s.itemNamed("credentialName")->setProperty("text", "github-token");
         value->setProperty("text", "s3cret-value");
-        pressSave(s); // no environment variable yet: nothing is sent
+        accept(); // no environment variable yet: nothing is sent
         s.settle(200);
         QCOMPARE(s.server.countOf("credentials.save"), 0);
         s.itemNamed("credentialEnvVar")->setProperty("text", "GH_TOKEN");
-        pressSave(s);
+        accept();
         QTRY_COMPARE(s.server.countOf("credentials.save"), 1);
         QCOMPARE(s.daemon.lastCredentialSave.value("secret").toString(), QString("s3cret-value"));
         auto binding = s.daemon.lastCredentialSave.value("binding").toObject();
@@ -1747,15 +1746,23 @@ private slots:
         QTRY_COMPARE(value->property("text").toString(), QString()); // forgotten after the save
         QTRY_VERIFY(shown(s, "credentialStore-github-token"));
 
+        // The dialog is gone; Edit opens it again.
+        QTRY_VERIFY(!shown(s, "credentialName"));
+        QMetaObject::invokeMethod(s.itemNamed("credentialEdit-github-token"), "clicked");
+        QTRY_VERIFY(shown(s, "credentialName"));
+
         // AWS Secrets Manager with an empty value uses the secret that is there, and the chosen store stays chosen.
         kind->setProperty("currentIndex", 2);
         s.itemNamed("credentialReference")->setProperty("text", "prod/github#token");
-        pressSave(s);
+        accept();
         QTRY_COMPARE(s.server.countOf("credentials.save"), 2);
         QVERIFY(!s.daemon.lastCredentialSave.contains("secret"));
         QCOMPARE(s.daemon.lastCredentialSave.value("binding").toObject().value("kind").toString(), QString("aws_secrets_manager"));
-        s.settle(300);
+        QTRY_VERIFY(!shown(s, "credentialName"));
+        QMetaObject::invokeMethod(s.itemNamed("credentialEdit-github-token"), "clicked");
+        QTRY_VERIFY(shown(s, "credentialName"));
         QCOMPARE(kind->property("currentIndex").toInt(), 2);
+        QMetaObject::invokeMethod(s.itemNamed("credentialsButtonsCancel"), "clicked");
 
         QMetaObject::invokeMethod(s.itemNamed("credentialDelete-github-token"), "clicked");
         QTRY_VERIFY(shown(s, "credentialDeleteMessage"));
@@ -3050,8 +3057,7 @@ private slots:
         QVERIFY(value->property("refused").isValid());
         s.itemNamed("credentialName")->setProperty("text", "made-up");
         s.itemNamed("credentialEnvVar")->setProperty("text", "MADE_UP");
-        s.scrollTo("credentialsSave");
-        click(s, "credentialsSave");
+        click(s, "credentialsButtonsAccept");
         QTRY_COMPARE(s.daemon.lastCredentialSave.value("secret").toString(), "  first line\nsecond line  ");
         QTRY_COMPARE(value->property("text").toString(), "");
     }
@@ -6710,6 +6716,149 @@ void theNewTunnelFormStaysUntilCoreAnswered()
     click(s, "tunnelOpenNew");
     QTRY_VERIFY(!shown(s, "tunnelOpenNew"));
 }
+
+    // ---- Settings (docs/kde-bugs.md) ----
+
+    void updatesFromCoreNeverMoveTheCursorOrDropAHalfFilledAccount()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "markAdd"));
+        QMetaObject::invokeMethod(s.itemNamed("markAdd"), "clicked");
+        QTRY_VERIFY(s.itemNamed("markValue_0"));
+        s.itemNamed("markValue_0")->forceActiveFocus();
+        for (const char c : QByteArray("123456789012")) QTest::keyClick(s.window->quickWidget(), c);
+        auto *scratch = s.itemNamed("scratchFolders");
+        scratch->setProperty("text", "~/mine/scratch");
+        scratch->setProperty("cursorPosition", 3);
+        const int asked = s.server.countOf("hosts.list");
+        s.controller.refreshAll(); // configChanged, several times over
+        s.daemon.settings.graduateRoot = "~/elsewhere";
+        s.daemon.setConnector("jira", "not_set");
+        QTRY_COMPARE(s.controller.settings().value("graduate_root").toString(), QString("~/elsewhere"));
+        QTRY_VERIFY(s.server.countOf("hosts.list") > asked);
+        s.settle(400);
+        QCOMPARE(::textOf(s, "scratchFolders"), QString("~/mine/scratch"));
+        QCOMPARE(scratch->property("cursorPosition").toInt(), 3);
+        QCOMPARE(::textOf(s, "graduateRoot"), QString("~/elsewhere")); // untouched fields follow Core
+        QVERIFY(s.itemNamed("markValue_0"));
+        QCOMPARE(::textOf(s, "markValue_0"), QString("123456789012"));
+        QVERIFY(shown(s, "markIncomplete_0")); // and says what is missing
+        QMetaObject::invokeMethod(s.itemNamed("generalSave"), "clicked");
+        s.settle(400);
+        QCOMPARE(s.server.countOf("settings.save"), 0); // not sent without it
+        QVERIFY(::textOf(s, "generalSaveState").contains("incomplete"));
+    }
+
+    void theSaveBarShowsOnlyWhileSomethingDiffersAndSaysWhenSavingFails()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        s.openSettings("obsidian");
+        QTRY_VERIFY(shown(s, "obsidianDir"));
+        QVERIFY(!shown(s, "obsidianSave"));
+        const QString stored = ::textOf(s, "obsidianDir");
+        s.itemNamed("obsidianDir")->setProperty("text", "/notes/mine");
+        QTRY_VERIFY(shown(s, "obsidianSave"));
+        QVERIFY(sceneRect(s.itemNamed("obsidianSave")).bottom() < s.window->height());
+        s.itemNamed("obsidianDir")->setProperty("text", stored); // put back by hand
+        QTRY_VERIFY(!shown(s, "obsidianSave"));
+        s.itemNamed("obsidianDir")->setProperty("text", "/notes/mine");
+        QTRY_VERIFY(shown(s, "obsidianDiscard"));
+        click(s, "obsidianDiscard");
+        QCOMPARE(::textOf(s, "obsidianDir"), stored);
+        QVERIFY(!shown(s, "obsidianSave"));
+        s.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::error(-32000, "disk is full"); });
+        s.itemNamed("obsidianDir")->setProperty("text", "/notes/mine");
+        QTRY_VERIFY(shown(s, "obsidianSave"));
+        click(s, "obsidianSave");
+        QTRY_COMPARE(::textOf(s, "obsidianSaveState"), QString("disk is full"));
+        QCOMPARE(::textOf(s, "obsidianDir"), QString("/notes/mine"));
+        s.shot("settings-save-failed");
+    }
+
+    void quittingWithUnsavedSettingsAsksFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("obsidian");
+        s.itemNamed("obsidianDir")->setProperty("text", "/notes/mine");
+        s.controller.showConnector("jira"); // going to another category asks nothing: the edit stays
+        QTRY_COMPARE(s.controller.settingsSection(), QString("sources"));
+        QVERIFY(!shown(s, "unsavedWorkButtonsAccept"));
+        s.openInbox(); // leaving Settings keeps the edit
+        s.openSettings("obsidian");
+        QCOMPARE(::textOf(s, "obsidianDir"), QString("/notes/mine"));
+        bool left = false;
+        s.controller.requestLeave([&] { left = true; });
+        QVERIFY(!left);
+        QTRY_VERIFY(shown(s, "unsavedWorkButtonsAccept"));
+        click(s, "unsavedWorkButtonsAccept");
+        QTRY_VERIFY(left);
+    }
+
+    void aCategoryOpensAtItsTop()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        s.openSettings("finish");
+        QTRY_VERIFY(shown(s, "finishPr"));
+        const int finishTop = sceneRect(s.itemNamed("finishPr")).top();
+        s.openSettings("general");
+        const int themeTop = sceneRect(s.itemNamed("theme-dark")).top();
+        s.scrollTo("checkNowButton");
+        QVERIFY(sceneRect(s.itemNamed("theme-dark")).top() < themeTop); // it did scroll
+        s.openSettings("finish");
+        QCOMPARE(sceneRect(s.itemNamed("finishPr")).top(), finishTop);
+        s.openSettings("general");
+        QCOMPARE(sceneRect(s.itemNamed("theme-dark")).top(), themeTop);
+    }
+
+    void openingDiskHasNoBindingLoop()
+    {
+        Harness s;
+        s.daemon.seedCopies();
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "settingsTab-disk"));
+        click(s, "settingsTab-disk");
+        QTRY_VERIFY(shown(s, "copyRow_a"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void addingAHostShowsProgressAndCannotBeSentTwice()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("hosts");
+        s.server.setHandler("hosts.add", [](const QJsonObject &) { return FakeReply::defer(); });
+        QVERIFY(s.itemNamed("hostAdd"));
+        click(s, "hostAdd");
+        QTRY_VERIFY(shown(s, "hostAddName"));
+        s.itemNamed("hostAddName")->setProperty("text", "build-box");
+        s.itemNamed("hostAddTarget")->setProperty("text", "sam@build-box");
+        click(s, "hostAddButtonsAccept");
+        QTRY_VERIFY(shown(s, "hostAddProgress"));
+        QVERIFY(!s.itemNamed("hostAddButtonsAccept")->isEnabled());
+        QMetaObject::invokeMethod(s.itemNamed("hostAddName"), "accepted"); // Enter
+        s.settle(300);
+        QCOMPARE(s.server.countOf("hosts.add"), 1);
+        s.shot("settings-host-adding");
+    }
+
+    void repositoryPathsOnThisComputerCanBeChosen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("agents");
+        QTRY_VERIFY(shown(s, "repoAdd"));
+        click(s, "repoAdd");
+        QTRY_VERIFY(shown(s, "repoPathChoose") && shown(s, "repoRootChoose"));
+    }
 };
 
 int main(int argc, char **argv)

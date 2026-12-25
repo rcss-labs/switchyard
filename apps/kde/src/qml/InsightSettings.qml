@@ -1,75 +1,129 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// The settings of what is shown about agents: tool names, the question to AWS, names and colours of accounts.
-Panel {
+Card {
     id: box
     title: "Environment and accounts"
     visible: app.toolbox.supported || app.account.supported
     readonly property var kinds: [{ id: "aws_account", label: "AWS account" }, { id: "kube_context", label: "Kubernetes context" }, { id: "github_login", label: "GitHub login" }]
     property var marks: []
 
-    function fill(settings) {
-        toolNames.text = (settings.toolbox_names || []).join(", ")
-        askAws.checked = settings.ask_aws_identity !== false
-        marks = JSON.parse(JSON.stringify(settings.account_marks || []))
+    function draftFrom(settings) {
+        return { toolbox_names: settings.toolbox_names || [], ask_aws_identity: settings.ask_aws_identity !== false,
+                 account_marks: JSON.parse(JSON.stringify(settings.account_marks || [])) }
     }
-    function collect() {
-        return Object.assign({},
-            app.toolbox.supported ? { toolbox_names: toolNames.text.split(/[\s,]+/).filter(n => n !== "") } : {},
-            app.account.supported ? { ask_aws_identity: askAws.checked, account_marks: marks.filter(m => m.value !== "" && m.name !== "") } : {})
+    function names(text) { return text.split(/[\s,]+/).filter(n => n !== "") }
+    function fill(draft) {
+        // Not rewritten while it says the same: a comma just typed stays.
+        if (JSON.stringify(names(toolNames.text)) !== JSON.stringify(draft.toolbox_names)) toolNames.text = draft.toolbox_names.join(", ")
+        askAws.checked = draft.ask_aws_identity
+        marks = JSON.parse(JSON.stringify(draft.account_marks))
     }
+    function collect() { return { toolbox_names: names(toolNames.text), ask_aws_identity: askAws.checked, account_marks: marks } }
+    function complete(mark) { return !!mark.value && !!mark.name }
     function change(index, field, value) {
         const next = JSON.parse(JSON.stringify(marks))
         next[index][field] = value
         marks = next
     }
 
-    QQC2.Label { visible: app.toolbox.supported; text: "More tools to ask for their version, by name:" }
-    QQC2.TextField { id: toolNames; objectName: "toolboxNames"; visible: app.toolbox.supported; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "bazel, tofu" }
-
-    QQC2.CheckBox { id: askAws; objectName: "askAwsBox"; visible: app.account.supported; text: "Ask AWS which account an agent has" }
-    PlainLine { visible: app.account.supported; Layout.fillWidth: true; opacity: 0.8; text: "Sent once when an agent that has AWS starts or continues; it appears in that account's CloudTrail." }
-    QQC2.Label { visible: app.account.supported; text: "Names and colours of accounts:" }
+    SettingRow {
+        visible: app.toolbox.supported
+        label: "More tools to ask for their version, by name"
+        below: true
+        EntryField { id: toolNames; objectName: "toolboxNames"; Layout.fillWidth: true; mono: true; placeholderText: "bazel, tofu"; Accessible.name: "More tools to ask for their version" }
+    }
+    SwitchRow {
+        id: askAws
+        switchName: "askAwsBox"
+        visible: app.account.supported
+        label: "Ask AWS which account an agent has"
+        hint: "Sent once when an agent that has AWS starts or continues; it appears in that account's CloudTrail."
+    }
+    SettingRow {
+        visible: app.account.supported
+        label: "Names and colours of accounts"
+        ActionButton {
+            objectName: "markAdd"
+            text: "Name an account"
+            icon.name: "list-add"
+            onClicked: box.marks = box.marks.concat([{ kind: "aws_account", value: "", name: "", colour: Brand.projectColorNames[0] }])
+        }
+    }
     Repeater {
         model: app.account.supported ? box.marks.length : 0
-        Flow {
+        ColumnLayout {
             id: line
             required property int index
             readonly property var mark: box.marks[index] || ({})
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
-            QQC2.ComboBox {
-                objectName: "markKind_" + line.index
-                textRole: "label"
-                model: box.kinds
-                currentIndex: Math.max(0, box.kinds.findIndex(k => k.id === line.mark.kind))
-                onActivated: (i) => box.change(line.index, "kind", box.kinds[i].id)
+            Layout.leftMargin: Look.l
+            Layout.rightMargin: Look.l
+            Layout.bottomMargin: Look.m
+            spacing: Look.xs
+            // Two rows of two when the card is narrow, so that every account wraps the same way.
+            GridLayout {
+                Layout.fillWidth: true
+                columns: box.width >= Look.size(620) ? 5 : 3
+                columnSpacing: Look.s
+                rowSpacing: Look.s
+                Dropdown {
+                    objectName: "markKind_" + line.index
+                    Layout.preferredWidth: Look.size(170)
+                    textRole: "label"
+                    model: box.kinds
+                    currentIndex: Math.max(0, box.kinds.findIndex(k => k.id === line.mark.kind))
+                    onActivated: (i) => box.change(line.index, "kind", box.kinds[i].id)
+                    Accessible.name: "Kind of account"
+                }
+                EntryField {
+                    objectName: "markValue_" + line.index
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; implicitWidth: 100
+                    text: line.mark.value || ""
+                    placeholderText: "Number, context or login"
+                    Accessible.name: "Number, context or login"
+                    onTextEdited: box.change(line.index, "value", text)
+                }
+                ActionButton {
+                    objectName: "markRemove_" + line.index
+                    Layout.column: box.width >= Look.size(620) ? 4 : 2
+                    Layout.row: 0
+                    kind: "ghost"
+                    icon.name: "edit-delete-remove"
+                    tip: "Remove this account"
+                    onClicked: box.marks = box.marks.filter((m, i) => i !== line.index)
+                }
+                EntryField {
+                    objectName: "markName_" + line.index
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; implicitWidth: 100
+                    Layout.row: box.width >= Look.size(620) ? 0 : 1
+                    Layout.column: box.width >= Look.size(620) ? 2 : 1
+                    text: line.mark.name || ""
+                    placeholderText: "Name, like production"
+                    Accessible.name: "Name"
+                    onTextEdited: box.change(line.index, "name", text)
+                }
+                Dropdown {
+                    objectName: "markColour_" + line.index
+                    Layout.row: box.width >= Look.size(620) ? 0 : 1
+                    Layout.column: box.width >= Look.size(620) ? 3 : 0
+                    Layout.preferredWidth: box.width >= Look.size(620) ? Look.size(110) : Look.size(170)
+                    model: Brand.projectColorNames
+                    currentIndex: Math.max(0, Brand.projectColorNames.indexOf(line.mark.colour))
+                    onActivated: (i) => box.change(line.index, "colour", Brand.projectColorNames[i])
+                    Accessible.name: "Colour"
+                }
             }
-            QQC2.TextField { objectName: "markValue_" + line.index; text: line.mark.value || ""; placeholderText: "Number, context or login"; onTextEdited: box.change(line.index, "value", text) }
-            QQC2.TextField { objectName: "markName_" + line.index; text: line.mark.name || ""; placeholderText: "Name, like production"; onTextEdited: box.change(line.index, "name", text) }
-            QQC2.ComboBox {
-                objectName: "markColour_" + line.index
-                model: Brand.projectColorNames
-                currentIndex: Math.max(0, Brand.projectColorNames.indexOf(line.mark.colour))
-                onActivated: (i) => box.change(line.index, "colour", Brand.projectColorNames[i])
-            }
-            QQC2.ToolButton {
-                objectName: "markRemove_" + line.index
-                icon.name: "edit-delete-remove"
-                text: "Remove"
-                display: QQC2.AbstractButton.IconOnly
-                onClicked: box.marks = box.marks.filter((m, i) => i !== line.index)
+            Words {
+                objectName: "markIncomplete_" + line.index
+                visible: !box.complete(line.mark)
+                small: true
+                color: Look.toneInk("attention")
+                text: "Incomplete: an account needs its number, context or login, and a name."
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
             }
         }
-    }
-    QQC2.Button {
-        objectName: "markAdd"
-        visible: app.account.supported
-        text: "Name an account"
-        icon.name: "list-add"
-        onClicked: box.marks = box.marks.concat([{ kind: "aws_account", value: "", name: "", colour: Brand.projectColorNames[0] }])
     }
 }

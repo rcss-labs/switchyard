@@ -9,6 +9,8 @@ Item {
     property string hint
     property string iconName: ""
     property bool below: false
+    /// The name the explanation is found by.
+    property alias hintName: note.objectName
     default property alias control: right.data
     Layout.fillWidth: true
     implicitHeight: Math.max(Look.size(56), g.implicitHeight + 24)
@@ -24,7 +26,7 @@ Item {
             Layout.columnSpan: row.iconName !== "" || row.below ? 1 : 2
             spacing: 3
             Words { text: row.label; Layout.fillWidth: true; font.weight: Font.Medium }
-            Words { visible: text !== ""; text: row.hint; quiet: true; font.pixelSize: Look.size(13); wrapMode: Text.WordWrap; Layout.fillWidth: true; Layout.maximumWidth: 520 }
+            Words { id: note; visible: text !== ""; text: row.hint; quiet: true; font.pixelSize: Look.size(13); wrapMode: Text.WordWrap; Layout.fillWidth: true; Layout.maximumWidth: 520 }
         }
         RowLayout { id: right; spacing: Look.s; Layout.fillWidth: row.below; Layout.alignment: Qt.AlignVCenter }
     }
