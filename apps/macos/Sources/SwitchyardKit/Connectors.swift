@@ -230,8 +230,10 @@ public struct ConnectorCard: Equatable, Sendable {
             // Without a state Core cannot check either.
             (shape, words, actions) = status.state == nil ? (.empty, "Saved, not checked", [.edit]) : (.empty, "Saved, not checked yet", [.checkNow, .edit, .disconnect])
         }
-        // AWS has no token: nothing to edit or to replace.
+        // AWS has no token: nothing to edit or to replace. A login is renewed outside the app, so a connected source
+        // can be asked again.
         if service == .aws {
+            if status.state == .connected { actions.insert(.checkNow, at: 0) }
             actions = actions.compactMap { action in
                 switch action {
                 case .connect: return .connectNow
