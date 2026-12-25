@@ -1,6 +1,6 @@
 # AWS: alarms and unusual costs in the Inbox
 
-**Status.** Written on 2026-12-25, for the owner to approve. Nothing is built. A second reader checked an earlier draft against the code; the
+**Status.** Approved by the owner on 2026-12-25. Nothing is built. A second reader checked an earlier draft against the code; the
 gaps they found are settled below. After that the owner ruled out AWS roles, and the parts on access were rewritten.
 
 **Why.** The Inbox shows work that people give the owner, and their own failed deploys. It does not show what breaks or gets
