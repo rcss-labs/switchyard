@@ -664,7 +664,7 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
             for c in list.as_array().into_iter().flatten() {
                 let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
                 let set = c.get("is_set").and_then(Value::as_bool).unwrap_or(false);
-                writeln!(out, "{:<14} {}", name, if set { "set" } else { "not set" })
+                writeln!(out, "{:<16} {}", name, if set { "set" } else { "not set" })
                     .map_err(io_failure)?;
             }
             Ok(())

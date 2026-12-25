@@ -213,12 +213,17 @@ impl Engine {
         if let Some((name, _)) = self.own_yumdrake_credential() {
             return Err(YumdrakeGap::OwnCredential(name));
         }
+        // Without a server the key store is not read: who never set Yumdrake up hears nothing
+        // of it.
+        if self.settings().yumdrake_url.trim().is_empty() {
+            return Err(YumdrakeGap::NotSet);
+        }
         let login = self
             .yumdrake_login(YUMDRAKE_AGENTS)
             .await
             .map_err(|lacks| match lacks {
                 NoLogin::Server | NoLogin::Token => YumdrakeGap::NotSet,
-                NoLogin::OtherServer => YumdrakeGap::OldAddress,
+                NoLogin::OtherServer | NoLogin::SavedWithoutServer => YumdrakeGap::OldAddress,
                 NoLogin::Unreadable(why) => YumdrakeGap::Unreadable(why),
             })?;
         // A token that could not be checked is handed out: only a refusal takes it away.

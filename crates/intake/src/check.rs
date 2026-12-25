@@ -180,9 +180,10 @@ pub fn yumdrake_server(pasted: &str) -> Option<String> {
             None => (host.as_str(), None),
         },
     };
-    if let Some(port) = port {
-        port.parse::<u16>().ok()?;
-    }
+    let port = match port {
+        Some(port) => Some(port.parse::<u16>().ok()?),
+        None => None,
+    };
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
     let label = |l: &str| !l.is_empty() && l.chars().all(plain);
     if !host.starts_with('[') && !name.split('.').all(label) {
@@ -194,6 +195,13 @@ pub fn yumdrake_server(pasted: &str) -> Option<String> {
         "http" if loopback => {}
         _ => return None,
     }
+    // The default port names no other server, and the apps leave it out.
+    let host = match (scheme.as_str(), port) {
+        ("https", Some(443)) | ("http", Some(80)) => host
+            .rsplit_once(':')
+            .map_or(host.as_str(), |(name, _)| name),
+        _ => host.as_str(),
+    };
     Some(format!("{scheme}://{host}"))
 }
 
@@ -257,7 +265,11 @@ pub async fn yumdrake(
         }
         403 => {
             let said = me["error"]["message"].as_str().ok_or_else(other)?;
-            return Err(CheckError::Login(shown(said, token)));
+            // The token is accepted: it is the server that says why it may not be used.
+            return Err(CheckError::Refused {
+                field: Field::Token,
+                reason: shown(said, token),
+            });
         }
         _ => return Err(other()),
     }
@@ -529,6 +541,17 @@ mod tests {
         ] {
             assert_eq!(yumdrake_server(pasted).as_deref(), Some(server), "{pasted}");
         }
+        // The default port names no other server.
+        for (pasted, server) in [
+            ("https://yum.example.com:443/cli", "https://yum.example.com"),
+            ("yum.example.com:0443", "https://yum.example.com"),
+            ("http://localhost:80", "http://localhost"),
+            ("https://[::1]:443", "https://[::1]"),
+            ("https://yum.example.com:80", "https://yum.example.com:80"),
+            ("http://localhost:443", "http://localhost:443"),
+        ] {
+            assert_eq!(yumdrake_server(pasted).as_deref(), Some(server), "{pasted}");
+        }
         for refused in [
             "http://yum.example.com",
             "http://127.0.0.1.example.com",
@@ -587,7 +610,10 @@ mod tests {
             json!({"error": {"code": "forbidden", "message": "your account is disabled"}});
         assert_eq!(
             checked(403, forbidden).await,
-            Err(CheckError::Login("your account is disabled".into()))
+            Err(CheckError::Refused {
+                field: Field::Token,
+                reason: "your account is disabled".into(),
+            })
         );
         let elsewhere = Err(CheckError::Refused {
             field: Field::Site,

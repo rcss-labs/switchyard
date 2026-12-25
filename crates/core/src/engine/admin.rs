@@ -3,6 +3,7 @@
 use super::creds::valid_env_name;
 use super::*;
 use crate::call::HostsAddParams;
+use switchyard_intake::check::yumdrake_server;
 use switchyard_intake::obsidian;
 use switchyard_proto::{
     AgentKind, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, LOCAL_HOST,
@@ -35,8 +36,20 @@ impl Engine {
                 to.insert(key.clone(), value.clone());
             }
         }
-        let settings: switchyard_proto::Settings =
+        let mut settings: switchyard_proto::Settings =
             serde_json::from_value(merged).map_err(internal)?;
+        // Stored as it is asked, so that no user name or password is kept with it.
+        if keys.iter().any(|key| key == "yumdrake_url") {
+            settings.yumdrake_url = match settings.yumdrake_url.trim() {
+                "" => String::new(),
+                typed => yumdrake_server(typed).ok_or_else(|| {
+                    invalid(
+                        "the Yumdrake server is an address like https://yumdrake.example.com; \
+                         http is only for this computer",
+                    )
+                })?,
+            };
+        }
         if settings.poll_interval_seconds < 30 {
             return Err(invalid("poll_interval_seconds must be at least 30"));
         }

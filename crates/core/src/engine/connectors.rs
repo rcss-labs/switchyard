@@ -131,16 +131,29 @@ pub(super) enum NoLogin {
     Token,
     /// The stored token was given for another server: it has to be entered again.
     OtherServer,
+    /// The stored token was saved while no server was set, so it is for none.
+    SavedWithoutServer,
     /// The secret store could not be read.
     Unreadable(String),
 }
 
 impl NoLogin {
+    /// Why a token that was stored for `bound_to` is not for the server that is set now.
+    fn not_for_this_server(bound_to: &str) -> Self {
+        match bound_to {
+            "" => NoLogin::SavedWithoutServer,
+            _ => NoLogin::OtherServer,
+        }
+    }
+
     pub(super) fn message(&self) -> &str {
         match self {
             NoLogin::Server => "Enter the Yumdrake server.",
             NoLogin::Token => "no token set",
             NoLogin::OtherServer => "Enter the token again: it was given for another server.",
+            NoLogin::SavedWithoutServer => {
+                "Enter the token again: it was saved before a server was set."
+            }
             NoLogin::Unreadable(why) => why,
         }
     }
@@ -178,6 +191,15 @@ pub(super) fn service_name(name: &str) -> &'static str {
         "slack" => "Slack",
         "yumdrake" | "yumdrake_agents" => "Yumdrake",
         _ => "1Password",
+    }
+}
+
+/// What a notice calls a login: Yumdrake has two.
+fn login_name(name: &str) -> &'static str {
+    match name {
+        YUMDRAKE => "Yumdrake's Inbox login",
+        YUMDRAKE_AGENTS => "Yumdrake's agents' login",
+        _ => service_name(name),
     }
 }
 
@@ -465,7 +487,7 @@ impl Engine {
         if refused(&after) && !refused(&before) && told_of {
             self.bus.publish(&Event::Notice {
                 kind: NoticeKind::ConnectorRefused,
-                title: format!("{} is not connected any more", service_name(name)),
+                title: format!("{} is not connected any more", login_name(name)),
                 body: after.problem.unwrap_or_default(),
                 session_id: None,
                 connector: Some(name.to_string()),
@@ -561,7 +583,7 @@ impl Engine {
         let server = yumdrake_url(&self.settings()).ok_or(NoLogin::Server)?;
         let (bound_to, token) = unbind(&stored);
         if bound_to != server {
-            return Err(NoLogin::OtherServer);
+            return Err(NoLogin::not_for_this_server(&bound_to));
         }
         let table = self.connectors.table.lock().unwrap();
         let record = table.records.get(name).cloned().unwrap_or_default();
@@ -604,8 +626,13 @@ impl Engine {
 
     /// Who the Inbox's token belongs to, asked of Yumdrake for a token that nothing has named yet,
     /// such as one saved from the command line. The answer is kept like that of a check.
-    pub(super) async fn identify_yumdrake(&self, login: &YumdrakeLogin) -> Result<i64, String> {
-        let generation = self.connector_generation(YUMDRAKE);
+    /// `generation` is the one taken before `login` was read, so that an answer about a token
+    /// that was replaced since is not kept for the new one.
+    pub(super) async fn identify_yumdrake(
+        &self,
+        login: &YumdrakeLogin,
+        generation: u64,
+    ) -> Result<i64, String> {
         let answer = self
             .ask_service(YUMDRAKE, &login.token, &login.server, "")
             .await;
@@ -811,14 +838,6 @@ impl Engine {
         to_value(&entries)
     }
 
-    /// The site of a connector that has one, as the settings hold it.
-    fn saved_site(name: &str, settings: &Settings) -> String {
-        match is_yumdrake(name) {
-            true => yumdrake_url(settings).unwrap_or_default(),
-            false => settings.jira_base_url.clone(),
-        }
-    }
-
     /// Asks the service who a token belongs to, for no longer than one check may take.
     async fn ask_service(
         &self,
@@ -955,8 +974,9 @@ impl Engine {
                 None => yumdrake_url(&self.settings())
                     .ok_or_else(|| refused(Field::Site, NoLogin::Server.message()))?,
             };
-            if bound_to.as_ref().is_some_and(|server| *server != site) {
-                return Err(refused(Field::Token, NoLogin::OtherServer.message()));
+            if let Some(server) = bound_to.filter(|server| *server != site) {
+                let lacks = NoLogin::not_for_this_server(&server);
+                return Err(refused(Field::Token, lacks.message()));
             }
         }
         let mut checked: Option<Who> = None;
@@ -1135,9 +1155,11 @@ impl Engine {
 
     pub(crate) async fn connectors_check(&self, name: &str) -> ApiResult {
         let generation = self.connector_generation(name);
-        let token = match is_yumdrake(name) {
+        // A Yumdrake token comes with the only server it may be sent to. The settings are not
+        // read again for it: `settings.save` can change them at any time.
+        let login = match is_yumdrake(name) {
             true => match self.yumdrake_login(name).await {
-                Ok(login) => Some(login.token),
+                Ok(login) => Some((login.token, Some(login.server))),
                 Err(NoLogin::Token) => None,
                 Err(NoLogin::Unreadable(why)) => return Err(store_unavailable(why)),
                 Err(lacks) => {
@@ -1145,15 +1167,15 @@ impl Engine {
                     None
                 }
             },
-            false => self.saved_token(name).await?,
+            false => self.saved_token(name).await?.map(|token| (token, None)),
         };
-        if let Some(token) = token {
+        if let Some((token, server)) = login {
             let settings = self.settings();
             if let Some(lacks) = jira_lacks(&settings).filter(|_| name == "jira") {
                 self.lacking(name, generation, lacks);
                 return to_value(&self.status(name).await?);
             }
-            let site = Self::saved_site(name, &settings);
+            let site = server.unwrap_or_else(|| settings.jira_base_url.clone());
             let answer = self
                 .ask_service(name, &token, &site, &settings.jira_email)
                 .await;
