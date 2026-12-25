@@ -159,7 +159,7 @@ private struct AwsOptions: View {
                 Text(AwsWords.from).accessibilityHidden(true)
                 Spacer(minLength: 8)
                 Text(verbatim: "$").foregroundStyle(Brand.quietInk).accessibilityHidden(true)
-                TextField(AwsWords.from, text: amountText).labelsHidden().multilineTextAlignment(.trailing).frame(width: 110)
+                TextField(AwsWords.from, text: amountText).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 110)
                     .focused($focused, equals: .amount)
                     .accessibilityLabel("\(AwsWords.from), in US dollars\(refused ? ". \(AwsAmount.refusal)" : "")")
             }
