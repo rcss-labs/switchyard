@@ -7,3 +7,4 @@ mod start;
 
 pub(super) use connect::AwsState;
 pub(super) use rounds::aws_loop;
+pub(super) use start::for_a_host;

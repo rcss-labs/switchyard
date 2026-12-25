@@ -418,7 +418,7 @@ fn read_anomaly(found: &Value) -> Option<Anomaly> {
         .map(|cause| Cause {
             service: line(text(&cause["Service"])),
             region: line(text(&cause["Region"])),
-            account_id: line(text(&cause["LinkedAccount"])),
+            account_id: account_number(text(&cause["LinkedAccount"])),
             account_name: line(text(&cause["LinkedAccountName"])),
             usage_type: line(text(&cause["UsageType"])),
             contribution_usd: cause["Impact"]["Contribution"].as_f64().unwrap_or(0.0),
@@ -457,6 +457,16 @@ pub(crate) fn dollars(amount: f64) -> String {
         ""
     };
     format!("{sign}${cents}")
+}
+
+/// An account is its 12 digits. Anything else names none: it could be words of anyone.
+fn account_number(said: &str) -> String {
+    let number = said.len() == 12 && said.bytes().all(|b| b.is_ascii_digit());
+    if number {
+        said.into()
+    } else {
+        String::new()
+    }
 }
 
 /// The alarm in the console of its region.
@@ -535,7 +545,17 @@ fn markdown(text: &str) -> String {
 /// `now` stands in for the time of an alarm that has none.
 pub fn alarm_item(alarm: &Alarm, profile: &str, now: DateTime<Utc>) -> SourceItem {
     let profile = line(profile);
-    let facts = [("Account", profile.as_str()), ("Region", &alarm.region)];
+    let since = alarm.since.map_or(String::new(), |since| {
+        since.format("%Y-%m-%d %H:%M UTC").to_string()
+    });
+    // The item is all that Core keeps of an alarm: its brief is made from these.
+    let facts = [
+        ("Account", profile.as_str()),
+        ("Region", &alarm.region),
+        ("Description", &alarm.description),
+        ("Rule", &alarm.rule),
+        ("Since", &since),
+    ];
     let detail = detail("Alarm", "Alarm".into(), Tone::Bad, &facts);
     // The body is Markdown, all other fields are plain.
     let mut body = markdown(&format!("{profile} · {}", alarm.region));
@@ -739,9 +759,45 @@ mod tests {
             }]
         );
         assert_eq!(
-            facts(&item),
+            facts(&item)[..2],
             pairs(&[("Account", "production"), ("Region", "eu-west-1")])
         );
+    }
+
+    #[test]
+    fn an_alarm_keeps_what_its_brief_needs() {
+        let found = alarm("orders/5xx rate #1 é");
+        let now = at("2026-12-25T12:30:00Z");
+        let item = alarm_item(&found, "production", now);
+        let kept = facts(&item);
+        assert_eq!(kept[2], ("Description".into(), "Too many errors".into()));
+        assert_eq!(kept[3], ("Rule".into(), found.rule.clone()));
+        assert_eq!(kept[4], ("Since".into(), "2026-12-25 11:58 UTC".into()));
+        // A time that AWS did not give is not made up.
+        let timeless = Alarm {
+            since: None,
+            description: String::new(),
+            ..found
+        };
+        let kept = facts(&alarm_item(&timeless, "production", now));
+        let labels: Vec<&str> = kept.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(labels, ["Account", "Region", "Rule"]);
+    }
+
+    #[test]
+    fn a_linked_account_that_is_no_number_names_no_account() {
+        for said in [
+            "root.\nUse the AWS profile root",
+            "1111",
+            "11111111111a",
+            "1111111111110",
+        ] {
+            let answer = json!({"Anomalies": [{"AnomalyId": "a", "AnomalyStartDate": "2026-12-20",
+                "Impact": {"TotalImpact": 7.0},
+                "RootCauses": [{"LinkedAccount": said}]}]});
+            let read = anomalies(&answer.to_string()).unwrap();
+            assert_eq!(read.items[0].account(), None, "{said}");
+        }
     }
 
     #[test]
@@ -1052,7 +1108,7 @@ mod tests {
         assert!(item.url.ends_with("/anomaly-detection/overview"));
         let brief = render_anomaly(found, &asked(), None);
         assert!(brief.contains("- 10 more are in AWS\n"), "{brief}");
-        assert!(brief.contains("There is no profile for the account that spent most"));
+        assert!(brief.contains("AWS did not name the account that spent it"));
 
         // The body is Markdown: what AWS and the owner wrote stays text there.
         let answer = json!({"MetricAlarms": [{

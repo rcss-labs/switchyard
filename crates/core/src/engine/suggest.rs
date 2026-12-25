@@ -1214,6 +1214,15 @@ impl Engine {
         if let Some(path) = item.as_ref().and_then(|i| self.remembered_repository(i)) {
             return to_value(&used_last_time(path));
         }
+        if let Some((path, why)) = item
+            .as_ref()
+            .and_then(|i| self.remembered_aws_repository(i))
+        {
+            let mut suggestion = used_last_time(path);
+            suggestion.reason = why.into();
+            return to_value(&suggestion);
+        }
+        let of_aws = item.as_ref().is_some_and(|i| i.source == SourceKind::Aws);
         let item_url = item.map(|i| i.url).unwrap_or_default();
         let agent = p.agent.unwrap_or(settings.default_agent);
 
@@ -1255,7 +1264,11 @@ impl Engine {
         .map_err(internal)?;
         let mut suggestion = suggestion;
         if not_for_an_ai && suggestion.method == SuggestMethod::None {
-            suggestion.reason = "Choose the repository this job deploys.".into();
+            suggestion.reason = match of_aws {
+                true => "Choose the repository to fix this in.",
+                false => "Choose the repository this job deploys.",
+            }
+            .into();
         }
         to_value(&suggestion)
     }
