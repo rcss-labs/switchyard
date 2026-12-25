@@ -189,7 +189,9 @@ async fn rig(file: &str) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home/.aws")).unwrap();
-    let cfg = config(&root);
+    let mut cfg = config(&root);
+    // Connecting is what is tested here: no round asks anything.
+    cfg.aws_round_every = Some(std::time::Duration::MAX);
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     std::fs::write(&cfg.aws_config_file, file).unwrap();
     let aws = Arc::new(Aws::default());

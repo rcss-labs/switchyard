@@ -12,12 +12,15 @@ use switchyard_intake::{IntakeError, Source, Token};
 use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
 
+/// How long "Refresh" waits for the alarm round of AWS.
+const AWS_REFRESH_LIMIT: Duration = Duration::from_secs(20);
+
 pub(super) async fn poll_loop(engine: Arc<Engine>) {
     tokio::time::sleep(Duration::from_secs(5)).await;
     loop {
         let settings = engine.settings();
         if !settings.enabled_sources.is_empty() {
-            let _ = engine.inbox_refresh().await;
+            let _ = engine.poll_sources().await;
         }
         tokio::time::sleep(Duration::from_secs(settings.poll_interval_seconds.max(30))).await;
     }
@@ -195,6 +198,7 @@ impl Engine {
                 .map_err(store_err)?;
             self.publish_unseen();
         }
+        self.aws_seen(id);
         // A Slack item is made by its summary, not on opening.
         if item.source == SourceKind::Slack {
             return to_value(&self.with_slack_actions(item));
@@ -271,12 +275,18 @@ impl Engine {
             .store
             .set_source_item_flags(id, seen, dismissed)
             .map_err(store_err)?;
+        if seen == Some(true) || dismissed == Some(true) {
+            self.aws_seen(id);
+        }
         self.publish_unseen();
         to_value(&item)
     }
 
     pub(crate) fn inbox_dismiss_many(&self, ids: &[String]) -> ApiResult {
         let dismissed = self.store.dismiss_source_items(ids).map_err(store_err)?;
+        for id in ids {
+            self.aws_seen(id);
+        }
         self.publish_unseen();
         Ok(json!({"dismissed": dismissed}))
     }
@@ -314,8 +324,21 @@ impl Engine {
         Ok(())
     }
 
-    /// Each poll also says whether its connection works.
+    /// What the owner asks for with "Refresh": AWS too, whose own rounds keep other times. It
+    /// never asks about costs.
     pub(crate) async fn inbox_refresh(&self) -> ApiResult {
+        let aws = async {
+            if self.settings().enabled_sources.contains(&SourceKind::Aws) {
+                // The round goes on; what it finds later comes by the usual events.
+                let _ = tokio::time::timeout(AWS_REFRESH_LIMIT, self.aws_alarm_round()).await;
+            }
+        };
+        let (polled, ()) = tokio::join!(self.poll_sources(), aws);
+        polled
+    }
+
+    /// Each poll also says whether its connection works.
+    async fn poll_sources(&self) -> ApiResult {
         let mut errors = Vec::new();
         for kind in self.settings().enabled_sources {
             // Has rounds of its own, at other times.

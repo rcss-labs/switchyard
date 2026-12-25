@@ -281,7 +281,7 @@ fn entry_of(kept: &Kept, profiles: &[SsoProfile], settings: &AwsSettings) -> Con
 }
 
 /// A sentence for one profile's failure that names no account.
-fn denied(action: &str) -> String {
+pub(super) fn denied(action: &str) -> String {
     format!("The permission {action} is missing.")
 }
 
@@ -345,7 +345,7 @@ impl Engine {
         asked
             .iter()
             .filter(|p| !kept.expired.contains_key(&login_key(&p.login)))
-            .filter_map(|p| match self.store.cost_asked_at(&p.name) {
+            .filter_map(|p| match self.aws_cost_asked_at(p) {
                 Ok(Some(at)) => Some(at + TimeDelta::hours(24)),
                 Ok(None) => Some(now),
                 Err(_) => None,
@@ -724,8 +724,21 @@ impl Engine {
 }
 
 /// What connecting gives the rounds.
-#[allow(dead_code)] // Task 5 calls these and removes this.
 impl Engine {
+    /// The profiles that are on, those asked about costs, and the regions: a look at the file,
+    /// which tells the apps nothing.
+    pub(in crate::engine) fn aws_places(
+        &self,
+        settings: &AwsSettings,
+    ) -> (Vec<SsoProfile>, Vec<SsoProfile>, Vec<String>) {
+        let file = self.aws_file();
+        (
+            only_on(&file, settings),
+            cost_profiles(&file, settings),
+            regions_in_use(&file, settings),
+        )
+    }
+
     /// The profiles that are on, read from the owner's file as it is now.
     pub(in crate::engine) fn aws_asked(&self) -> Vec<SsoProfile> {
         // The rounds are who finds the file changed.
