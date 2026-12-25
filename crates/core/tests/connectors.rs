@@ -1547,3 +1547,32 @@ async fn a_gateway_does_not_refuse_a_token_that_nothing_has_named_yet() {
     assert_eq!(entry["state"], "unreachable", "{entry}");
     assert!(rig.notices().await.is_empty());
 }
+
+#[tokio::test]
+async fn saving_without_a_token_leaves_a_source_that_is_off_off() {
+    for name in ["yumdrake", "jira"] {
+        let mut rig = rig().await;
+        match name {
+            "jira" => {
+                rig.connect_jira(GOOD).await;
+            }
+            _ => {
+                rig.connect_yumdrake(name, GOOD).await;
+            }
+        }
+        let off = json!({"settings": {"enabled_sources": []}});
+        rig.ok("settings.save", off).await;
+        // Edit, then Save with nothing typed: a check of the saved login.
+        rig.ok("connectors.connect", json!({"name": name})).await;
+        assert_eq!(rig.settings().await["enabled_sources"], json!([]), "{name}");
+        match name {
+            "jira" => {
+                rig.connect_jira(GOOD).await;
+            }
+            _ => {
+                rig.connect_yumdrake(name, GOOD).await;
+            }
+        }
+        assert_eq!(rig.settings().await["enabled_sources"], json!([name]));
+    }
+}

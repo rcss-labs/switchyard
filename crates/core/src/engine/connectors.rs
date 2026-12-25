@@ -1067,6 +1067,8 @@ impl Engine {
         site: Option<String>,
         email: Option<String>,
     ) -> Result<(), RpcError> {
+        // Without a token the saved login is only checked again: a source that is off stays off.
+        let new_login = token.is_some();
         let replaced = match token {
             Some(token) => {
                 let previous = self.saved_token(name).await.ok();
@@ -1092,7 +1094,7 @@ impl Engine {
                     settings.jira_email = email;
                 }
             }
-            if let Some(kind) = kind {
+            if let Some(kind) = kind.filter(|_| new_login) {
                 if !settings.enabled_sources.contains(&kind) {
                     settings.enabled_sources.push(kind);
                 }
