@@ -171,6 +171,10 @@ pub fn resolve_selection(saved: Option<&SavedSelection>, state: &AppState) -> Sa
         Some(SavedSelection::Branches) if !state.has(switchyard_proto::CAPABILITY_BRANCHES) => {
             fallback()
         }
+        Some(SavedSelection::Timeline) if !state.has(switchyard_proto::CAPABILITY_TIMELINE) => {
+            fallback()
+        }
+        Some(SavedSelection::Logs) if !state.has(switchyard_proto::CAPABILITY_LOGS) => fallback(),
         Some(other) => other.clone(),
     }
 }
@@ -185,6 +189,22 @@ mod tests {
         let mut state = AppState::default();
         state.set_agents(sample_data().sessions);
         state
+    }
+
+    #[test]
+    fn a_saved_page_that_core_does_not_have_is_not_returned_to() {
+        let mut state = loaded();
+        for saved in [SavedSelection::Timeline, SavedSelection::Logs] {
+            let landed = resolve_selection(Some(&saved), &state);
+            assert_ne!(landed, saved);
+        }
+        state.capabilities = vec![
+            switchyard_proto::CAPABILITY_TIMELINE.into(),
+            switchyard_proto::CAPABILITY_LOGS.into(),
+        ];
+        for saved in [SavedSelection::Timeline, SavedSelection::Logs] {
+            assert_eq!(resolve_selection(Some(&saved), &state), saved);
+        }
     }
 
     #[test]

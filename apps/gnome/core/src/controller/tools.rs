@@ -64,6 +64,17 @@ impl Controller {
         });
     }
 
+    /// `timeline.get`. The answer may be large: it is read here, off the thread of the window.
+    pub fn timeline_get(
+        &self,
+        params: Value,
+        done: impl FnOnce(RpcResult<switchyard_proto::timeline::Timeline>) + Send + 'static,
+    ) {
+        self.request::<Value>(method::TIMELINE_GET, params, move |answer| {
+            done(answer.and_then(|value| crate::timeline::read(value).map_err(RpcError::Local)));
+        });
+    }
+
     /// Opens a log; `done` gets its id.
     pub fn open_log(
         &self,
@@ -159,6 +170,11 @@ impl Controller {
                 // A later search was asked for while this one was answered.
                 if this.inner.filters_asked.load(Ordering::SeqCst) == asked {
                     this.update(|s| {
+                        let mut filter = filter;
+                        let of_file = s.logs.get(&id).map_or(0, |f| f.generation);
+                        if filter.generation != 0 && filter.generation < of_file {
+                            crate::logs::outdate(&mut filter, of_file);
+                        }
                         s.log_filters.insert(id.clone(), Arc::new(filter));
                     });
                     this.refresh_log(&id);
@@ -179,6 +195,25 @@ impl Controller {
     pub fn clear_filter(&self, id: &str) {
         self.unfilter_log(id);
         self.request::<Value>(method::LOGS_FILTER, json!({"id": id}), |_| {});
+    }
+
+    /// Ends every open log when the app goes, and waits a moment: the process ends next.
+    pub fn close_logs_now(&self) {
+        let ids: Vec<String> = self.snapshot().logs.keys().cloned().collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for id in &ids {
+            let tx = tx.clone();
+            self.request::<Value>(method::LOGS_CLOSE, json!({"id": id}), move |_| {
+                let _ = tx.send(());
+            });
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        for _ in &ids {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if rx.recv_timeout(left).is_err() {
+                break;
+            }
+        }
     }
 
     pub fn close_log(&self, id: &str) {

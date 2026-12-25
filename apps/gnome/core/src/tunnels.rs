@@ -142,6 +142,11 @@ pub fn check(
     if host.is_empty() {
         return Err("Choose the host.".into());
     }
+    // As Core checks what it gives to ssh: nothing that could be read as an option or a command.
+    let of_ssh = |c: char| c.is_ascii_alphanumeric() || "._-@:/[]%+".contains(c);
+    if host.len() > 255 || host.starts_with('-') || !host.chars().all(of_ssh) {
+        return Err("The SSH host is a name as ssh knows it, without spaces.".into());
+    }
     let target = target_host.trim();
     let allowed = |c: char| c.is_ascii_alphanumeric() || ".-:_".contains(c);
     if target.len() > 253 || target.starts_with('-') || !target.chars().all(allowed) {

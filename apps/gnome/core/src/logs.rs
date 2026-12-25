@@ -45,6 +45,19 @@ pub fn read_lines(mut value: Value) -> Result<LogLines, String> {
     serde_json::from_value(value).map_err(unreadable)
 }
 
+/// A search over a file that was read anew: what it counted is of the old one.
+pub(crate) fn outdate(filter: &mut LogFilter, generation: u64) {
+    *filter = LogFilter {
+        filter_id: std::mem::take(&mut filter.filter_id),
+        state: LogFilterState::Searching,
+        generation,
+        matches: 0,
+        matched_bytes: 0,
+        searched_bytes: 0,
+        buckets: None,
+    };
+}
+
 pub fn clock(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -176,6 +189,15 @@ pub fn bucket_span(buckets: &LogBuckets, a: f64, b: f64) -> (DateTime<Utc>, Date
 
 /// The place in one open log: what is on screen, what is held and what is selected. Lines, or with
 /// a filter matches, are numbered from 1.
+/// Where the owner was in a log: kept while it is opened again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    top: u64,
+    anchor: u64,
+    cursor: Option<u64>,
+    follow: bool,
+}
+
 pub struct Reader {
     file: LogFile,
     filter: Option<LogFilter>,
@@ -194,6 +216,8 @@ pub struct Reader {
     last_from: u64,
     /// An answer brought nothing new: these lines do not fit one answer.
     stuck: bool,
+    /// A place to go back to once the file, or its search, has got that far.
+    back: Option<(Place, bool)>,
 }
 
 impl Reader {
@@ -212,12 +236,18 @@ impl Reader {
             anchor: 1,
             last_from: 1,
             stuck: false,
+            back: None,
         }
     }
 
     /// Goes up when what the places stand for changes.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The file's generation, as the lines on screen have it; `None`: Core does not say.
+    pub fn file_generation(&self) -> Option<u64> {
+        (self.file.generation != 0).then_some(self.file.generation)
     }
 
     pub fn file(&self) -> &LogFile {
@@ -250,6 +280,50 @@ impl Reader {
         self.total().saturating_sub(self.rows) + 1
     }
 
+    pub fn place(&self) -> Place {
+        // A place that is still waited for is the one to keep.
+        if let Some((place, _)) = self.back {
+            return place;
+        }
+        Place {
+            top: self.top,
+            anchor: self.anchor,
+            cursor: self.cursor,
+            follow: self.follow,
+        }
+    }
+
+    /// Goes back to a place of this file as it was open before; `searched`: under its search.
+    pub fn restore(&mut self, place: Place, searched: bool) {
+        self.back = Some((place, searched));
+        self.settle();
+    }
+
+    /// Takes the kept place once everything that leads to it is there.
+    fn settle(&mut self) {
+        let Some((place, searched)) = self.back else {
+            return;
+        };
+        let found = self
+            .filter
+            .as_ref()
+            .is_some_and(|f| f.state != LogFilterState::Searching);
+        if self.file.state == LogState::Reading || searched != self.filter.is_some() {
+            return;
+        }
+        if searched && !found {
+            return;
+        }
+        self.back = None;
+        self.follow = place.follow;
+        self.top = match place.follow {
+            true => self.last_top(),
+            false => place.top.clamp(1, self.last_top()),
+        };
+        self.cursor = place.cursor.filter(|c| *c <= self.total());
+        self.anchor = place.anchor.clamp(1, self.total().max(1));
+    }
+
     pub fn set_rows(&mut self, rows: u32) {
         self.rows = u64::from(rows.clamp(1, 160));
         if self.follow {
@@ -258,6 +332,8 @@ impl Reader {
     }
 
     pub fn scroll_to(&mut self, top: u64) {
+        // What the owner does counts, not where he was.
+        self.back = None;
         let top = top.clamp(1, self.last_top());
         self.stuck &= top == self.top;
         self.top = top;
@@ -282,15 +358,37 @@ impl Reader {
         self.stuck = false;
     }
 
+    /// The file was read anew, under this generation: nothing that was read of it stands.
+    fn read_anew(&mut self, generation: u64) {
+        self.file.generation = generation;
+        if let Some(filter) = &mut self.filter {
+            outdate(filter, generation);
+        }
+        self.forget();
+        self.cursor = None;
+    }
+
     /// What Core says the file is now. One that shrank or was replaced is another file: what was
-    /// held, chosen and looked at means nothing in it.
+    /// held, chosen and looked at means nothing in it. One of an older generation is not taken.
     pub fn update(&mut self, file: LogFile) {
-        let other_start =
-            self.file.from.is_some() && file.from.is_some_and(|f| Some(f) != self.file.from);
-        let replaced = file.lines < self.file.lines
-            || file.bytes < self.file.bytes
-            || other_start
-            || file.id != self.file.id;
+        if file.generation != 0 && file.id == self.file.id {
+            if file.generation < self.file.generation {
+                return;
+            }
+            if self.file.generation != 0 && file.generation > self.file.generation {
+                self.read_anew(file.generation);
+                self.file = file;
+                // The place stays, as far as the file still goes; matches come later.
+                if self.follow {
+                    self.top = self.last_top();
+                }
+                self.settle();
+                return;
+            }
+        }
+        // Where it begins is not what it is: that moves while a file is read. With a generation only that says the file was read anew.
+        let shrank = file.lines < self.file.lines || file.bytes < self.file.bytes;
+        let replaced = file.generation == 0 && shrank || file.id != self.file.id;
         let at_end = self.top >= self.last_top();
         let grew = file.lines > self.file.lines;
         self.file = file;
@@ -303,9 +401,20 @@ impl Reader {
         if self.follow && (grew && at_end || replaced) {
             self.top = self.last_top();
         }
+        self.settle();
     }
 
     pub fn set_filter(&mut self, filter: Option<LogFilter>) {
+        if let Some(generation) = filter.as_ref().map(|f| f.generation) {
+            if generation != 0 && self.file.generation != 0 {
+                if generation < self.file.generation {
+                    return;
+                }
+                if generation > self.file.generation {
+                    self.read_anew(generation);
+                }
+            }
+        }
         let same = match (&self.filter, &filter) {
             (Some(a), Some(b)) => a.filter_id == b.filter_id && b.matches >= a.matches,
             (None, None) => true,
@@ -333,6 +442,7 @@ impl Reader {
         } else if self.follow && grew && at_end {
             self.top = self.last_top();
         }
+        self.settle();
     }
 
     /// The line at a place, when it is held.
@@ -348,6 +458,7 @@ impl Reader {
         if self.asked.is_some() || self.stuck || self.total() == 0 {
             return None;
         }
+        self.top = self.top.min(self.last_top());
         let end = (self.top + self.rows).min(self.total() + 1);
         let held_to = self.first + self.held.len() as u64;
         let has_top = !self.held.is_empty() && self.first <= self.top && self.top < held_to;
@@ -373,6 +484,13 @@ impl Reader {
             return false;
         }
         self.asked = None;
+        let shown = self.file.generation;
+        if shown != 0 && lines.generation != 0 && lines.generation != shown {
+            if lines.generation > shown {
+                self.read_anew(lines.generation);
+            }
+            return false;
+        }
         let held_to = self.first + self.held.len() as u64;
         let goes_on = !self.held.is_empty()
             && lines.first == held_to

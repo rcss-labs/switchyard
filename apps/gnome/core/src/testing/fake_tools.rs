@@ -29,9 +29,13 @@ pub struct FakeTools {
     pub tunnels: Value,
     /// How many lines a log that is opened has.
     pub lines: u64,
+    /// The open logs' generation; a test raises it when "the file is replaced". 0: not said.
+    pub generation: u64,
     /// The open logs, by id, with their path.
     pub logs: HashMap<String, String>,
     pub filters: HashMap<String, FakeFilter>,
+    /// The first and the last line number of every part that was given.
+    pub given: Vec<[u64; 2]>,
     opened: u64,
 }
 
@@ -41,8 +45,10 @@ pub fn sample_tools(data: &mut FakeData) {
         timeline: serde_json::from_str(TIMELINE).expect("the fixture"),
         tunnels: serde_json::from_str(TUNNELS).expect("the fixture"),
         lines: 10_000_000,
+        generation: 1,
         logs: HashMap::new(),
         filters: HashMap::new(),
+        given: vec![],
         opened: 0,
     });
 }
@@ -94,7 +100,7 @@ fn file(tools: &FakeTools, id: &str) -> Value {
             [all, errors, all / 37]
         })
         .collect();
-    json!({"id": id, "path": tools.logs[id], "bytes": lines * LINE_BYTES,
+    json!({"id": id, "path": tools.logs[id], "generation": tools.generation, "bytes": lines * LINE_BYTES,
         "read_bytes": lines * LINE_BYTES, "state": "ready", "lines": lines,
         "from": start(), "to": end, "format": {"time": "iso", "level": "word"},
         "buckets": {"start": start(), "seconds": seconds, "counts": counts}})
@@ -107,6 +113,7 @@ fn filter(tools: &FakeTools, filter: &FakeFilter) -> Value {
         .unwrap_or(0)
         .min(1_000_000);
     json!({"filter_id": filter.filter_id, "state": "ready", "matches": matches,
+        "generation": tools.generation,
         "matched_bytes": matches * LINE_BYTES, "searched_bytes": tools.lines * LINE_BYTES})
 }
 
@@ -143,6 +150,9 @@ pub(super) fn answer(
     Some(match name {
         method::TIMELINE_GET => timeline(tools, params),
         method::TUNNELS_LIST => Ok(tools.tunnels.clone()),
+        method::TUNNELS_OPEN if params["host"] == "nowhere" => {
+            no(error_code::NOT_FOUND, "no such host: nowhere")
+        }
         method::TUNNELS_OPEN | method::TUNNELS_CLOSE | method::TUNNELS_FORGET => {
             tunnels(tools, name, params);
             events.push(Event::TunnelsChanged {});
@@ -160,6 +170,14 @@ pub(super) fn answer(
         }
         _ if !tools.logs.contains_key(text(params, "id")) => {
             no(error_code::NOT_FOUND, "no such log")
+        }
+        // Numbers of another generation are refused, and nothing is given.
+        method::LOGS_LINES | method::LOGS_GIVE
+            if params["generation"]
+                .as_u64()
+                .is_some_and(|g| g != tools.generation) =>
+        {
+            no(error_code::LOG_REPLACED, "the file was replaced")
         }
         method::LOGS_GET => {
             let id = text(params, "id");
@@ -212,7 +230,8 @@ pub(super) fn answer(
                 .take_while(|place| *place <= total)
                 .map(|place| line(place * every))
                 .collect();
-            Ok(json!({"lines": lines, "first": from, "total": total}))
+            Ok(json!({"lines": lines, "first": from, "total": total,
+                "generation": tools.generation}))
         }
         method::LOGS_AT => {
             let time = text(params, "time").parse::<DateTime<Utc>>().ok();
@@ -221,12 +240,20 @@ pub(super) fn answer(
         }
         method::LOGS_GIVE => {
             let from = number(params, "from_line");
+            // With `filter_id` the numbers count matches, as Core counts them.
+            let every = tools
+                .filters
+                .get(text(params, "id"))
+                .filter(|f| f.filter_id == text(params, "filter_id"))
+                .map(|f| f.every.max(1));
             let lines = match from {
-                0 => tools
-                    .filters
-                    .get(text(params, "id"))
-                    .map_or(tools.lines, |f| tools.lines / f.every.max(1)),
-                from => number(params, "to_line").saturating_sub(from) + 1,
+                0 => tools.lines / every.unwrap_or(1),
+                from => {
+                    let to = number(params, "to_line");
+                    let every = every.unwrap_or(1);
+                    tools.given.push([from * every, to * every]);
+                    to.saturating_sub(from) + 1
+                }
             };
             let bytes = (lines * LINE_BYTES).min(25_000_000);
             let path = "/home/sam/api/.switchyard/attachments/lines.log";

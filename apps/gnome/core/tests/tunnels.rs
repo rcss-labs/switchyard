@@ -177,3 +177,14 @@ fn a_name_has_at_most_a_hundred_characters() {
     assert!(tunnels::check("build-box", "", "80", "", &long).is_err());
     assert!(tunnels::check("build-box", "", "80", "", &"a".repeat(100)).is_ok());
 }
+
+#[test]
+fn a_typed_ssh_host_is_checked() {
+    for host in ["me@box.example", "ssh://me@box:2222", "build-box"] {
+        assert!(tunnels::check(host, "", "80", "", "").is_ok(), "{host}");
+    }
+    for host in ["-oProxyCommand=x", "a b", "box;reboot", "$(x)"] {
+        let why = tunnels::check(host, "", "80", "", "").unwrap_err();
+        assert!(why.contains("SSH host"), "{host}: {why}");
+    }
+}

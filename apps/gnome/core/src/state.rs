@@ -595,16 +595,38 @@ impl AppState {
     }
 
     /// What an event or an answer says about a log that is open here.
+    /// One of an older generation came late and is dropped. A file read anew leaves nothing of
+    /// what its search counted.
     pub(crate) fn take_log(&mut self, file: switchyard_proto::logs::LogFile) {
-        if let Some(kept) = self.logs.get_mut(&file.id) {
-            *kept = std::sync::Arc::new(file);
+        let Some(kept) = self.logs.get_mut(&file.id) else {
+            return;
+        };
+        // Within one generation a file only grows: what has less of it came late.
+        let of = |f: &switchyard_proto::logs::LogFile| (f.generation, f.read_bytes, f.lines);
+        if file.generation != 0 && of(&file) < of(kept) {
+            return;
         }
+        if let Some(filter) = self.log_filters.get_mut(&file.id) {
+            if filter.generation != 0 && filter.generation < file.generation {
+                crate::logs::outdate(std::sync::Arc::make_mut(filter), file.generation);
+            }
+        }
+        *kept = std::sync::Arc::new(file);
     }
 
     /// Only of the search that is the present one.
     pub(crate) fn take_log_filter(&mut self, id: &str, filter: switchyard_proto::logs::LogFilter) {
+        let of_file = self.logs.get(id).map_or(0, |f| f.generation);
+        if filter.generation != 0 && filter.generation < of_file {
+            return;
+        }
         let kept = self.log_filters.get_mut(id);
-        if let Some(kept) = kept.filter(|k| k.filter_id == filter.filter_id) {
+        let of =
+            |f: &switchyard_proto::logs::LogFilter| (f.generation, f.searched_bytes, f.matches);
+        let present = |k: &&mut std::sync::Arc<switchyard_proto::logs::LogFilter>| {
+            k.filter_id == filter.filter_id && (filter.generation == 0 || of(&filter) >= of(k))
+        };
+        if let Some(kept) = kept.filter(present) {
             *kept = std::sync::Arc::new(filter);
         }
     }

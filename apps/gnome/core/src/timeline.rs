@@ -212,7 +212,7 @@ pub fn lanes(timeline: &Timeline, only_waited: bool) -> Vec<&Lane> {
         let pieces = l.pieces.iter().map(|p| p.from);
         pieces.chain(l.marks.iter().map(|m| m.at)).min()
     };
-    lanes.sort_by_key(|l| (l.project.is_none(), l.project.clone(), first(l)));
+    lanes.sort_by_cached_key(|l| (l.project.is_none(), l.project.clone(), first(l)));
     lanes
 }
 
