@@ -279,17 +279,21 @@ impl ByAgent {
         let footer_line = wrap_box(8, 4);
         margins(&footer_line, 18, 6);
         let since = words(&["dim-label", "caption"]);
-        since.set_valign(gtk::Align::Center);
         since.set_hexpand(true);
         footer_line.append(&since);
         let changes = flat("Show changes", "sy-plan-show-changes");
         footer_line.append(&changes);
         let seen = flat("Mark all as seen", "sy-plan-agent-seen");
         footer_line.append(&seen);
-        // The words stand on the buttons' line: the box places each child at its own height.
-        let height = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
-        height.add_widget(&since);
-        height.add_widget(&seen);
+        // The words stand on the buttons' line: the box places each child at its own height, and a
+        // size group does not reach a label that wraps.
+        let words = since.downgrade();
+        seen.connect_map(move |button| {
+            if let Some(words) = words.upgrade() {
+                let (_, height, ..) = button.measure(gtk::Orientation::Vertical, -1);
+                words.set_size_request(-1, height);
+            }
+        });
         footer.append(&footer_line);
         let agent_page = column(0);
         agent_page.set_widget_name("sy-plan-agent-page");
