@@ -3,8 +3,9 @@
 mod common;
 
 use common::direct::{
-    created_for, id_of, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
+    created_for, id_of, rig_on, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
 };
+use common::yumdrake::{self, AGENTS, OWNERS, SERVER};
 use common::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -112,6 +113,52 @@ async fn a_remote_agent_gets_the_environment_of_its_own_computer() {
     assert!(env["PATH"].as_str().unwrap().contains("/usr/bin"));
     let socket = host.run_dir.join("agent.sock").display().to_string();
     assert_eq!(env["SWITCHYARD_SOCKET"], socket, "{env}");
+}
+
+/// A Core with both Yumdrake logins for `server`, and a host.
+async fn remote_with_yumdrake(server: &str) -> (Rig, RemoteHost) {
+    let (_, services) = yumdrake::Stand::new();
+    let mut host = None;
+    let mut rig = rig_on(
+        |c| {
+            let root = c.home.parent().unwrap().to_path_buf();
+            c.ssh_binary = RemoteHost::ssh(&root);
+            host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+            with_secret(c);
+        },
+        Some(services),
+    )
+    .await;
+    rig.add_host("box").await;
+    rig.connect_yumdrake("yumdrake", server, OWNERS).await;
+    rig.connect_yumdrake("yumdrake_agents", server, AGENTS)
+        .await;
+    (rig, host.unwrap())
+}
+
+#[tokio::test]
+async fn an_agent_on_a_host_gets_its_own_yumdrake_login() {
+    let (mut rig, host) = remote_with_yumdrake(SERVER).await;
+    let run = running(&mut rig, &host).await;
+    let env = &run.launch["env"];
+    assert_eq!(env["YUMDRAKE_SERVER"], SERVER);
+    assert_eq!(env["YUMDRAKE_TOKEN"], AGENTS);
+    assert!(!run.launch.to_string().contains(OWNERS));
+    // What Core tells the Runner about the two is not the agent's to see.
+    assert!(env.get("SWITCHYARD_YUMDRAKE_PAIR").is_none());
+}
+
+#[tokio::test]
+async fn a_localhost_server_is_not_given_to_agents_on_a_host() {
+    let (mut rig, host) = remote_with_yumdrake("http://localhost:8080").await;
+    let run = running(&mut rig, &host).await;
+    let env = &run.launch["env"];
+    assert!(env.get("YUMDRAKE_SERVER").is_none());
+    assert!(env.get("YUMDRAKE_TOKEN").is_none());
+
+    let here = rig.scratch(json!({"first_prompt": "x"})).await;
+    let launch = rig.yard(&id_of(&here)).await.launch();
+    assert_eq!(launch.env["YUMDRAKE_TOKEN"], AGENTS);
 }
 
 #[tokio::test]

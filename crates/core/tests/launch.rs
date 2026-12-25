@@ -4,9 +4,11 @@
 mod common;
 
 use common::direct::*;
+use common::yumdrake::{self, AGENTS, OWNERS, SERVER};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use switchyard_core::config::CoreConfig;
 use switchyard_proto::Launch;
@@ -746,4 +748,210 @@ async fn nothing_is_written_into_the_tools_homes() {
             }
         }
     }
+}
+
+// ---- Yumdrake ----
+
+const PAIR: [&str; 2] = ["YUMDRAKE_SERVER", "YUMDRAKE_TOKEN"];
+
+/// The agents' login, with the owner's own beside it.
+async fn with_yumdrake(tweak: impl FnOnce(&mut CoreConfig)) -> (Rig, yumdrake::Stand) {
+    let (mut rig, stand) = yumdrake::rig(tweak).await;
+    rig.connect_yumdrake("yumdrake", SERVER, OWNERS).await;
+    rig.connect_yumdrake("yumdrake_agents", SERVER, AGENTS)
+        .await;
+    (rig, stand)
+}
+
+fn assert_has_the_pair(launch: &Launch) {
+    assert_eq!(launch.env["YUMDRAKE_SERVER"], SERVER);
+    assert_eq!(launch.env["YUMDRAKE_TOKEN"], AGENTS);
+}
+
+fn assert_has_neither(launch: &Launch) {
+    for name in PAIR {
+        assert!(!launch.env.contains_key(name), "{name}");
+    }
+}
+
+async fn new_launch(rig: &mut Rig) -> Launch {
+    launched(rig, json!({"agent": "claude"})).await.2
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_get_the_server_and_their_own_token() {
+    let (mut rig, _stand) = yumdrake::rig(|_| {}).await;
+    assert_has_neither(&new_launch(&mut rig).await);
+    // The owner's own login is never handed out, not even while it is the only one.
+    rig.connect_yumdrake("yumdrake", SERVER, OWNERS).await;
+    assert_has_neither(&new_launch(&mut rig).await);
+    rig.connect_yumdrake("yumdrake_agents", SERVER, AGENTS)
+        .await;
+    for agent in ["claude", "codex"] {
+        let (id, yard, launch) = launched(&mut rig, json!({"agent": agent})).await;
+        assert_has_the_pair(&launch);
+        rig.event(&id, "SessionStart", json!({"session_id": id}))
+            .await;
+        // Codex is resumed only while its own record of the conversation is there.
+        let rollouts = rig.cfg.home.join(".codex/sessions/2026/01/02");
+        std::fs::create_dir_all(&rollouts).unwrap();
+        let rollout = format!("rollout-2026-01-02T03-04-05-{id}.jsonl");
+        std::fs::write(rollouts.join(rollout), "{}\n").unwrap();
+        yard.close_terminal();
+        yard.ended().await;
+        rig.wait_terminal(&id, "none").await;
+        let again = rig.yard(&id).await.launch();
+        assert!(again.argv.iter().any(|a| a.ends_with("resume")), "{agent}");
+        assert_has_the_pair(&again);
+        for launch in [&launch, &again] {
+            let all = serde_json::to_string(launch).unwrap();
+            assert!(!all.contains(OWNERS), "{agent}");
+            assert!(!launch.argv.iter().any(|a| a.contains(AGENTS)), "{agent}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_server_takes_nothing_away_and_a_refused_token_does() {
+    let (mut rig, stand) = with_yumdrake(|_| {}).await;
+    stand.server.down.store(true, Ordering::SeqCst);
+    let entry = rig.yumdrake_entry("connectors.check").await;
+    assert_eq!(entry["state"], "unreachable", "{entry}");
+    assert_has_the_pair(&new_launch(&mut rig).await);
+
+    stand.server.down.store(false, Ordering::SeqCst);
+    stand.server.revoked.store(true, Ordering::SeqCst);
+    let entry = rig.yumdrake_entry("connectors.check").await;
+    assert_eq!(entry["state"], "refused", "{entry}");
+    assert_has_neither(&new_launch(&mut rig).await);
+
+    // A server that is down says nothing new about a token it refused.
+    stand.server.down.store(true, Ordering::SeqCst);
+    let entry = rig.yumdrake_entry("connectors.check").await;
+    assert_eq!(entry["state"], "refused", "{entry}");
+    assert_has_neither(&new_launch(&mut rig).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_given_for_another_address_is_not_handed_out() {
+    let (mut rig, _stand) = with_yumdrake(|_| {}).await;
+    let moved = json!({"settings": {"yumdrake_url": "https://moved.example.com"}});
+    rig.ok("settings.save", moved).await;
+    assert_has_neither(&new_launch(&mut rig).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_stored_by_hand_for_either_variable_leaves_both_alone() {
+    std::env::set_var("SWY_LAUNCH_YUMDRAKE", "stored-by-hand");
+    for (by_hand, other) in [(PAIR[0], PAIR[1]), (PAIR[1], PAIR[0])] {
+        let (mut rig, _stand) = with_yumdrake(|cfg| {
+            store_credentials(
+                cfg,
+                &[
+                    json!({"name": "mine", "kind": "env", "reference": "SWY_LAUNCH_YUMDRAKE",
+                         "ttl_seconds": 900, "env_var": by_hand}),
+                ],
+            );
+        })
+        .await;
+        let launch = new_launch(&mut rig).await;
+        assert_eq!(launch.env[by_hand], "stored-by-hand");
+        assert!(!launch.env.contains_key(other), "{by_hand}");
+        let entry = rig.yumdrake_entry("connectors.list").await;
+        let note = entry["note"].as_str().unwrap();
+        assert!(note.contains("mine") && note.contains(by_hand), "{note}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owners_shell_setting_either_variable_leaves_both_alone() {
+    let (mut rig, _stand) = with_yumdrake(|cfg| {
+        owners_shell(cfg, "export YUMDRAKE_SERVER=https://theirs.example.com");
+    })
+    .await;
+    let launch = new_launch(&mut rig).await;
+    assert_eq!(launch.env["YUMDRAKE_SERVER"], "https://theirs.example.com");
+    assert!(!launch.env.contains_key("YUMDRAKE_TOKEN"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_that_cannot_be_read_is_named_and_does_not_stop_the_agent() {
+    let (mut rig, stand) = with_yumdrake(|_| {}).await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    stand.keychain.locked.store(true, Ordering::SeqCst);
+    assert_has_neither(&new_launch(&mut rig).await);
+    let said = notices(&mut listener, "credential_unavailable", 1).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("locked"), "{said:?}");
+    assert!(!said[0].contains(AGENTS));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_token_is_told_once() {
+    let (mut rig, stand) = yumdrake::rig(|cfg| {
+        cfg.yumdrake_check_every = std::time::Duration::from_millis(100);
+    })
+    .await;
+    // The Inbox source stays off: only the agents' login is there.
+    rig.connect_yumdrake("yumdrake_agents", SERVER, AGENTS)
+        .await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    stand.server.revoked.store(true, Ordering::SeqCst);
+    let before = stand.server.asked.load(Ordering::SeqCst);
+    until("three checks", || {
+        stand.server.asked.load(Ordering::SeqCst) >= before + 3
+    })
+    .await;
+    let said = notices(&mut listener, "connector_refused", 1).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+async fn toolbox(rig: &mut Rig, id: &str) -> Value {
+    for _ in 0..600 {
+        let t = rig.ok("sessions.toolbox", json!({"id": id})).await;
+        if t["state"] != "reading" {
+            return t;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the tools are not read");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_environment_view_names_yumdrake_and_hides_the_token() {
+    let (mut rig, _stand) = with_yumdrake(|_| {}).await;
+    for restarted in [false, true] {
+        let (id, _yard, _) = launched(&mut rig, json!({"agent": "claude"})).await;
+        if restarted {
+            rig.stop_core().await;
+            rig.start_core().await;
+        }
+        let view = toolbox(&mut rig, &id).await;
+        for name in PAIR {
+            let row = view["variables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["name"] == name)
+                .unwrap_or_else(|| panic!("no {name}: {view}"));
+            assert_eq!(row["source"], "Yumdrake", "restarted: {restarted}");
+        }
+        assert!(!view.to_string().contains(AGENTS), "restarted: {restarted}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_card_says_when_the_yumdrake_command_is_missing() {
+    let (mut rig, _stand) = with_yumdrake(|_| {}).await;
+    let entry = rig.yumdrake_entry("connectors.list").await;
+    assert_eq!(entry["cli_missing"], true, "{entry}");
+    // In a folder that only the agents' PATH has.
+    let bin = rig.cfg.home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("yumdrake"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("yumdrake"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let entry = rig.yumdrake_entry("connectors.check").await;
+    assert_eq!(entry["cli_missing"], false, "{entry}");
 }

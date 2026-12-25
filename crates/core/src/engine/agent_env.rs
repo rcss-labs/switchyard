@@ -5,6 +5,7 @@ use super::*;
 use std::collections::BTreeMap;
 use switchyard_proto::{AgentKind, CredentialKind, LOCAL_HOST};
 use switchyard_runner::ask::AskEnv;
+use switchyard_runner::programs::{YUMDRAKE_PAIR, YUMDRAKE_VARIABLES};
 
 type Env = BTreeMap<String, String>;
 
@@ -57,6 +58,18 @@ impl AgentEnvs {
 }
 
 impl Engine {
+    /// Whether this session's agent has both Yumdrake variables: what it was started with, or,
+    /// after a restart of Core, what it would be started with now.
+    pub async fn session_has_yumdrake(&self, session: &Session) -> bool {
+        let kept = self.agent_envs.lock().get(&session.id).cloned();
+        match kept {
+            Some(given) => YUMDRAKE_VARIABLES.iter().all(|name| {
+                given.added.contains_key(*name) || given.unread.iter().any(|n| n == name)
+            }),
+            None => self.yumdrake_expected(&session.host).await,
+        }
+    }
+
     /// The hosts that a `git:<host>` credential answers for.
     pub(crate) fn git_credential_hosts(&self) -> Vec<String> {
         let bindings = self.store.list_credentials().unwrap_or_default();
@@ -95,12 +108,16 @@ impl Engine {
                 if bindings.iter().any(|b| b.kind == CredentialKind::AwsRole) {
                     added.insert("AWS_CONFIG_FILE".into(), format!("{private}/aws-config"));
                 }
-                let unread = bindings
+                let mut unread: Vec<String> = bindings
                     .iter()
                     .filter(|b| b.kind != CredentialKind::AwsRole)
                     .filter_map(|b| b.env_var.clone())
                     .filter(|var| super::creds::valid_env_name(var))
                     .collect();
+                if self.yumdrake_expected(&session.host).await {
+                    added.insert(YUMDRAKE_PAIR.into(), "1".into());
+                    unread.extend(YUMDRAKE_VARIABLES.map(str::to_string));
+                }
                 added.insert("SWITCHYARD_SOCKET".into(), socket);
                 added.insert("SWITCHYARD_SESSION_ID".into(), session.id.clone());
                 let given = Given {
@@ -120,12 +137,14 @@ impl Engine {
             .added
             .keys()
             .chain(&given.unread)
+            .filter(|name| *name != YUMDRAKE_PAIR)
             .map(|name| {
                 let of = bindings
                     .iter()
                     .find(|b| b.env_var.as_deref() == Some(name.as_str()));
                 let source = match of {
                     Some(binding) => format!("credential {}", binding.name),
+                    None if YUMDRAKE_VARIABLES.contains(&name.as_str()) => "Yumdrake".into(),
                     None => "from Switchyard".into(),
                 };
                 (name.clone(), source)

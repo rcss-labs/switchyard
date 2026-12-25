@@ -13,6 +13,7 @@ mod collisions;
 mod connectors;
 mod copies;
 mod creds;
+pub use creds::{YumdrakeEnv, YumdrakeGap};
 mod digest;
 mod ext;
 mod files_seen;
@@ -356,6 +357,7 @@ impl Engine {
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
+        tasks.push(tokio::spawn(self.clone().watch_yumdrake_agents()));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
