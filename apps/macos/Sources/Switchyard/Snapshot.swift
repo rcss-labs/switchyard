@@ -417,7 +417,7 @@ enum Snapshotter {
         try? data.write(to: URL(fileURLWithPath: path))
     }
 
-    private static func write(_ view: NSView, to path: String) {
+    static func write(_ view: NSView, to path: String) {
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         // The window background is drawn by the window server, so paint it first.
         if let ctx = NSGraphicsContext(bitmapImageRep: rep) {

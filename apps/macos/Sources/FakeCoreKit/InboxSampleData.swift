@@ -27,6 +27,29 @@ public enum InboxSamples {
                           title: "Deploy backends, staging", body: "", status: "failed", updatedAt: now.addingTimeInterval(-25 * 60), detail: detail)
     }
 
+    /// A firing alarm, as Core lists one.
+    public static func awsAlarm(now: Date) -> SourceItem {
+        let detail = ItemDetail(typeLabel: "Alarm", chips: [ItemChip("Alarm", .bad)],
+                                facts: [ItemFact("Account", "production"), ItemFact("Region", "eu-west-1"),
+                                        ItemFact("Description", "More than five in a hundred requests to the orders service answered with a 5xx for three minutes in a row."),
+                                        ItemFact("Rule", "ALARM(\"orders-latency-p99-high-in-the-primary-region\") OR ALARM(\"orders-unhealthy-hosts\")"),
+                                        ItemFact("Since", "2026-12-25 13:58 UTC")])
+        return SourceItem(id: "i14", source: .aws, externalId: "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders-5xx-rate",
+                          url: "https://eu-west-1.console.aws.amazon.com/cloudwatch/home?region=eu-west-1#alarmsV2:alarm/orders-5xx-rate",
+                          title: "orders-5xx-rate", body: "production · eu-west-1\n\nThreshold crossed: 3 datapoints were greater than 5.0",
+                          status: "ALARM", updatedAt: now.addingTimeInterval(-7 * 60), detail: detail)
+    }
+
+    /// An unusual cost, as Core lists one.
+    public static func awsCost(now: Date) -> SourceItem {
+        let detail = ItemDetail(typeLabel: "Cost", chips: [ItemChip("$42.10", .attention)],
+                                facts: [ItemFact("Account", "production"), ItemFact("Service", "Amazon EC2"), ItemFact("Region", "eu-central-1")])
+        return SourceItem(id: "i15", source: .aws, externalId: "cost/111111111111/3f1c2a9e-made-up",
+                          url: "https://console.aws.amazon.com/cost-management/home#/anomaly-detection",
+                          title: "Amazon EC2 costs more than usual", body: "production · eu-central-1 · since 23 December",
+                          status: "open", updatedAt: now.addingTimeInterval(-3 * 3600), detail: detail)
+    }
+
     public static func jira(now: Date) -> (body: String, detail: ItemDetail) {
         func ago(_ h: Double) -> Date { now.addingTimeInterval(-h * 3600) }
         let description = """

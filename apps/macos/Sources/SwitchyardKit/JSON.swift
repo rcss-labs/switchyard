@@ -84,7 +84,7 @@ public enum CoreJSON {
 }
 
 /// Arbitrary JSON, for fields the contract leaves open (tool input, payloads).
-public enum JSONValue: Codable, Sendable, Equatable,
+public enum JSONValue: Codable, Sendable, Equatable, Hashable,
     ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral,
     ExpressibleByBooleanLiteral, ExpressibleByNilLiteral, ExpressibleByArrayLiteral,
     ExpressibleByDictionaryLiteral

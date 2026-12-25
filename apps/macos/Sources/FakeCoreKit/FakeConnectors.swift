@@ -19,13 +19,16 @@ extension FakeCoreState {
         case .yumdrake: who = ("Sam Example", "yum.acme.example")
         case .yumdrakeAgents: who = ("switchyard-agents", "yum.acme.example")
         case .onepassword: who = ("service account", "3 vaults")
+        // Core sends neither for AWS.
+        case .aws: who = (nil, "")
         }
         switch state {
         case .notSet, .unchecked: e.checkedAt = nil
+        case .connected where service == .aws: e.workedAt = Date()
         case .connected:
             e.account = who.account; e.place = who.place; e.workedAt = Date()
             if service.isYumdrake { e.access = .readOnly }
-        case .refused: e.problem = service == .jira ? "Jira no longer accepts this email and token." : "\(service.title) no longer accepts this token."
+        case .refused: e.problem = service == .aws ? "The SSO login is expired." : service == .jira ? "Jira no longer accepts this email and token." : "\(service.title) no longer accepts this token."
         case .incomplete:
             e.account = who.account; e.place = who.place; e.workedAt = worked
             e.missing = service == .slack ? ["channels:history", "users:read"] : service == .github ? ["repo"] : service.isYumdrake ? ["view_logs"] : ["read:jira-work"]
@@ -107,6 +110,17 @@ extension FakeCoreState {
             lock.withLock {
                 settings.enabledSources.removeAll { $0 == source }
                 if on { settings.enabledSources.append(source) }
+            }
+        }
+
+        if service == .aws {
+            switch method {
+            case "connectors.connect":
+                guard params["token"] == nil else { throw RPCFailure(-32602, "aws takes no token") }
+                return try store(try connectAws())
+            case "connectors.check": return try store(try connectAws())
+            case "connectors.disconnect": break
+            default: throw RPCFailure(-32602, "aws takes no token")
             }
         }
 

@@ -60,6 +60,7 @@ extension CoreClient {
         return raw.compactMap(\.value)
     }
 
+    public func awsProfiles() async throws -> AwsProfiles { try await call("aws.profiles", params: [:]) }
     public func listConnectors() async throws -> [ConnectorStatus] { try await lossyList("connectors.list") }
     /// The token is only ever sent, never logged or kept.
     public func setConnectorToken(_ name: String, token: String) async throws {

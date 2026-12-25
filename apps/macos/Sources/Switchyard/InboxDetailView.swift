@@ -36,7 +36,7 @@ extension SourceItem {
     /// The chips of the item; its status alone while Core has not laid it out.
     var chips: [ItemChip] {
         if let detail, !detail.chips.isEmpty { return detail.chips }
-        return source == .slack || status.isEmpty ? [] : [ItemChip(status)]
+        return source == .slack || source == .aws || status.isEmpty ? [] : [ItemChip(status)]
     }
 }
 
@@ -116,20 +116,32 @@ struct InboxDetail: View {
 
 private struct InboxFacts: View {
     let facts: [ItemFact]
+
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 12) {
-            ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(fact.label).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(fact.text).font(.callout.weight(.medium)).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .followingDirection(of: fact.text)
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(ItemFact.lines(facts).enumerated()), id: \.offset) { _, line in
+                // One alone takes the width it needs: a column of the grid would break a time in two.
+                if line.count == 1, let fact = line.first {
+                    cell(fact).frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: 14, alignment: .topLeading)], alignment: .leading, spacing: 12) {
+                        ForEach(Array(line.enumerated()), id: \.offset) { _, fact in cell(fact) }
+                    }
                 }
-                .accessibilityElement(children: .combine)
             }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))
+    }
+
+    private func cell(_ fact: ItemFact) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(fact.label).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(fact.text).font(.callout.weight(.medium)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .followingDirection(of: fact.text)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
