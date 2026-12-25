@@ -73,7 +73,9 @@ pub(super) fn since(
     let news = log
         .iter()
         .rev()
-        .filter(|c| c.at >= oldest && seen_at.is_none_or(|seen| c.at > seen));
+        .filter(|c| c.at >= oldest && seen_at.is_none_or(|seen| c.at > seen))
+        // A line that only says when a step entered as running.
+        .filter(|c| (c.from, c.to) != (None, PlanState::Running));
     let mut steps: Vec<PlanChange> = Vec::new();
     let mut at: HashMap<(&str, &str), usize> = HashMap::new();
     for change in news {

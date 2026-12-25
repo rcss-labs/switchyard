@@ -145,6 +145,8 @@ struct DetailView: View {
             switch store.route {
             case .questions: QuestionsScreen()
             case .plan: PlanView()
+            case .timeline: AgentTimelineView()
+            case .logs: LogReaderView()
             case .inbox: InboxView()
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
@@ -264,6 +266,8 @@ struct SidebarView: View {
                     .badge(store.plan.plan?.waits.count ?? 0)
                     .tag(Route.plan)
             }
+            if store.timeline.supported { Label("Timeline", systemImage: "chart.bar.xaxis").tag(Route.timeline) }
+            if store.logReader.supported { Label("Logs", systemImage: "doc.text.magnifyingglass").tag(Route.logs) }
             Label("Inbox", systemImage: "tray.full")
                 .badge(store.unseenCount)
                 .tag(Route.inbox)

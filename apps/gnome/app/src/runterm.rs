@@ -299,6 +299,7 @@ echo THE-LAST-LINE
         crate::search_tests::search_old_work();
         crate::watch_tests::circles_collisions_and_limits();
         crate::plan_tests::the_plan_screen();
+        crate::tools_tests::the_timeline_the_log_reader_and_the_tunnels();
         crate::jump_tests::the_jump_field();
         crate::item_actions_tests::changing_items();
         crate::templates_tests::templates();

@@ -35,8 +35,8 @@ Kirigami.Page {
 
     // Visible means asked: leaving the screen, or hiding the window, stops the polling.
     readonly property bool shown: visible && app.windowShown && app.connectionState === "connected"
-    onShownChanged: machine.active = shown
-    Component.onCompleted: machine.active = shown
+    onShownChanged: { machine.active = shown; app.tunnels.setShown(shown) }
+    Component.onCompleted: { machine.active = shown; app.tunnels.setShown(shown) }
     Component.onDestruction: machine.active = false
 
     /// Left running is the first card.
@@ -92,9 +92,24 @@ Kirigami.Page {
                     Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: page.machine.refresh() }
                 }
 
-                LeftRunning {
+                // Left running comes first while it has rows; then the tunnels.
+                GridLayout {
+                    id: instruments
                     Layout.fillWidth: true
-                    looked: page.shown
+                    columns: 1
+                    rowSpacing: Kirigami.Units.largeSpacing
+                    readonly property bool hasLeft: app.running.revision >= 0 && app.running.rowIds.rowCount() > 0
+                    LeftRunning {
+                        Layout.row: instruments.hasLeft ? 0 : 1
+                        Layout.column: 0
+                        Layout.fillWidth: true
+                        looked: page.shown
+                    }
+                    TunnelsCard {
+                        Layout.row: instruments.hasLeft ? 1 : 0
+                        Layout.column: 0
+                        Layout.fillWidth: true
+                    }
                 }
 
                 GridLayout {
@@ -110,6 +125,7 @@ Kirigami.Page {
                         Layout.preferredWidth: 2
                         spacing: Kirigami.Units.largeSpacing
                         GridLayout {
+                            objectName: "machineGraphs"
                             Layout.fillWidth: true
                             columns: page.graphColumns
                             columnSpacing: Kirigami.Units.largeSpacing

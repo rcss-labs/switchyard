@@ -1,10 +1,10 @@
-# 0.1.16: a timeline of all agents, tunnels, and a reader for big logs
+# 0.1.19: a timeline of all agents, tunnels, and a reader for big logs
 
-Chosen by the owner on 2026-12-24 from the page "Switchyard: tools for engineers": numbers 62, 70 and 72. For Mac, GNOME and KDE. Built after 0.1.15 is released.
+Chosen by the owner on 2026-12-24 from the page "Switchyard: tools for engineers": numbers 62, 70 and 72. For Mac, GNOME and KDE. Built after 0.1.18 is released.
 
 Three instruments for the owner, each its own capability: `timeline`, `tunnels`, `logs`. None of them checks, limits or holds back what an agent does.
 
-Facts are marked **(documented)** (man pages `ssh(1)`, `ssh_config(5)`; `docs.rs/regex`), **(seen here)** for the code of Switchyard 0.1.14 and the designs of 0.1.15, **(assumed)** for what must be tested first.
+Facts are marked **(documented)** (man pages `ssh(1)`, `ssh_config(5)`; `docs.rs/regex`), **(seen here)** for the code of Switchyard 0.1.14 and the designs of 0.1.18, **(assumed)** for what must be tested first.
 
 ## 62. A timeline of all agents
 
@@ -15,10 +15,10 @@ Facts are marked **(documented)** (man pages `ssh(1)`, `ssh_config(5)`; `docs.rs
 | Every change of an agent's state, with its time | table `session_states` (seen here: `crates/store/src/history.rs` `record_state`) | Core began to record (`times_since` of `usage.history`) | not removed |
 | Name, tool, repository, start and end of an agent that is gone | table `session_history` (seen here) | Core began to record (`times_since` of `usage.history`) | not removed |
 | Times when Core did not run, so nothing was recorded | table `recording_gaps` (seen here) | Core began to record (`times_since` of `usage.history`) | not removed |
-| Start and end of: a question to the owner, a subagent, a limit stop, circles, a pull request's states | `<data>/timeline.jsonl` (0.1.15, agent insight design) | 0.1.15 | 30 days, 20 MB |
-| Step changes of plans | `<data>/plan-log.jsonl` (0.1.15, plan screen design) | 0.1.15 | 30 days, 2000 changes |
+| Start and end of: a question to the owner, a subagent, a limit stop, circles, a pull request's states | `<data>/timeline.jsonl` (0.1.18, agent insight design) | 0.1.18 | 30 days, 20 MB |
+| Step changes of plans | `<data>/plan-log.jsonl` (0.1.18, plan screen design) | 0.1.18 | 30 days, 2000 changes |
 
-So the states are there from the day Core began to record, and the details from the day 0.1.15 was installed. 0.1.16 adds no new store. The screen says where each begins: "Details since 24 December."
+So the states are there from the day Core began to record, and the details from the day 0.1.18 was installed. 0.1.19 adds no new store. The screen says where each begins: "Details since 24 December."
 
 - The states are `preparing`, `running`, `waiting_on_me` with a reason, `done`, `failed` (seen here: `crates/proto/src/model.rs`). `usage.history` already adds them up to worked and waited seconds (`times_ms`); the timeline uses the same code, so the two screens never disagree.
 
@@ -66,18 +66,18 @@ Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, 
 ### Facts
 
 - Core reaches every host through one `ssh` process to its Runner, with `BatchMode=yes`, `StrictHostKeyChecking=yes`, `ClearAllForwardings=yes`, and the target checked as a plain name (seen here: `crates/runner/src/ssh.rs` `ssh_argv`, `validate_target`). The owner's own SSH configuration decides keys, jump hosts and names.
-- `ssh -N -L 127.0.0.1:LPORT:THOST:TPORT host` forwards a local port without running a command; `ExitOnForwardFailure=yes` makes it end when the port cannot be bound (documented).
-- `ClearAllForwardings=yes` also clears a `-L` given on the command line (documented), so a tunnel cannot use it. Without it, `LocalForward` lines the owner has for that host in their configuration are set up too. There is no option that clears only those. Assumed and to be tested with a stand-in configuration: `ssh -G host` prints them, so Core asks it first and tells the owner when their configuration forwards ports of its own ("your SSH configuration also forwards 5432 for this host").
+- A master (`ssh -N -M -S SOCK`) takes a forward later: `ssh -F none -S SOCK -O forward -L 127.0.0.1:LPORT:THOST:TPORT x` adds it, and fails at once when the port cannot be bound. `-F none` reads no configuration (tried with OpenSSH 10.6 against a throwaway server).
+- The owner's configuration may forward ports for the host (to their own terminal). A tunnel opens none of them: its master runs with `ClearAllForwardings=yes`, and the forward added through the socket is not cleared. So their own `ssh` is not disturbed while a tunnel is open.
 - `ssh` tells nothing about traffic. Nothing about use is shown.
 - Core marks processes it starts and sweeps stale ones at its start (seen here: `crates/proto/src/sweep.rs`, `procs.rs` `ProcId`).
 
 ### Behaviour
 
-- A card **Tunnels** on the Machine screen, and "Open here" on a row of "Left running" that is on a host (0.1.15): one click makes a tunnel to that port and opens the browser.
+- A card **Tunnels** on the Machine screen, and "Open here" on a row of "Left running" that is on a host (0.1.18): one click makes a tunnel to that port and opens the browser.
 - **New tunnel**: the host (one of the known hosts), the target there (`127.0.0.1` at first, or any name the host can reach: a database, an internal page), its port, a name. Core picks the same local port when it is free, else the next free one; the owner may name one.
 - A row: name, "127.0.0.1:15432 -> db.internal:5432 through build-box", open since when, and **Open** (for web ports), **Copy address**, **Tell an agent** (puts "NAME is reachable at 127.0.0.1:15432." into the chosen agent's message field; the owner sends it), **Close**.
 - A tunnel listens on `127.0.0.1` only. Everything on this computer can use it, agents too; nothing outside it can. The card says so once.
-- A tunnel is Core's, not an app's: it stays when the app closes, and ends when the owner closes it, the host can no longer be reached, or Core stops. When `ssh` ends by itself Core tries again while the host's link is up, 5 times, 5 seconds apart ("reconnecting, try 2"); then the row is "lost", with the last line `ssh` said and "Open again".
+- A tunnel is Core's, not an app's: it stays when the app closes, and ends when the owner closes it, it cannot be brought back, or Core stops. When `ssh` ends by itself Core tries again 5 times, 5 seconds apart and then twice as long each time ("reconnecting, try 2"); then the row is "lost", with what `ssh` said and "Open again". While the host's link is down nothing is tried or counted. A login that cannot work, before the tunnel was ever open, is "lost" at once. The same host and target again gives the row that is there.
 - The last 20 tunnels are remembered (host, target, port, name; no secret is in them) and offered under "Earlier". None is opened by itself, also not after a restart.
 - **Close ends exactly that tunnel's `ssh` process**, by pid and start time.
 
@@ -90,31 +90,32 @@ tunnels.list {} -> Tunnels
 tunnels.open {host, target_host?, target_port, local_port?, name?} -> Tunnels      (at once, state `connecting`)
 tunnels.close {id} / tunnels.forget {id} -> Tunnels
 Tunnels {open: Tunnel[], earlier: Tunnel[], notes?}
-Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, tries?, reason?, also_forwards?: number[]}
+Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, tries?, reason?}
 ```
 
 - `state`: `connecting`, `open`, `reconnecting`, `lost`, `closed`. `open` means the local port answers a connection attempt by Core, not only that `ssh` runs.
 - `tunnels_changed {}` at most once a second.
 - The command is built as arguments, never as a shell line. `target_host` is letters, digits, `.`, `-`, `:` and `_`, at most 253 characters, and may not begin with `-`; ports 1 to 65535. -32602 otherwise.
 - Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
-- Options of the tunnel's `ssh`: those of the link, without `ClearAllForwardings`, with `ExitOnForwardFailure=yes`, `ControlPath=none` and `-N`. It needs nothing from the Runner, so **a host with an older Runner works**.
+- Options of the tunnel's `ssh`: those of the link, with `-N -M -S SOCK`, `ControlPersist=no`, `PermitLocalCommand=no`, `GatewayPorts=no`, `LogLevel=INFO` and `ForkAfterAuthentication=no`. SOCK is in a folder of Core's data that only the owner can enter (under `/tmp` when that path is too long for a socket). It needs nothing from the Runner, so **a host with an older Runner works**.
+- On an `open` row `reason` may say the last connection the far end did not take, or "moved from PORT" when a port Core chose moved.
 - `<data>/tunnels.json` holds `earlier`, written with `own_file.rs`.
 
 ### Failure, hosts, limits
 
-- At its start Core ends tunnel processes left from a Core that crashed (its own mark, pid and start time), so a port is never held by a tunnel nobody lists.
+- At its start Core ends tunnel processes left from a Core that crashed (noted with pid and start time), and removes their sockets, so a port is never held by a tunnel nobody lists.
 - The host's key changed, or a password would be needed: `ssh` ends at once (`BatchMode`), and the row says its words.
-- A sleep of the computer drops the connection; the reconnect tries cover it.
-- Not in 0.1.16: the other direction (a host reaching a port of this computer), UDP, a tunnel between two hosts, a tunnel for an agent that runs on a host.
+- A sleep of the computer or an outage drops the connection; the tunnel comes back when the host's link does.
+- Not in 0.1.19: the other direction (a host reaching a port of this computer), UDP, a tunnel between two hosts, a tunnel for an agent that runs on a host.
 
-**Tests** `crates/core/tests/tunnels.rs` (a stand-in `ssh` through `SWITCHYARD_SSH` that binds the port it is given; no real host): `the_arguments_name_the_forward_and_never_clear_it`, `a_target_that_begins_with_a_dash_is_refused`, `the_same_local_port_is_taken_when_free_and_the_next_when_not`, `open_means_the_port_answers`, `a_named_port_that_is_taken_is_a_conflict`, `ssh_that_ends_is_tried_again_five_times_then_lost`, `close_ends_that_process_and_no_other`, `a_restart_of_core_ends_stale_tunnels_and_opens_none`, `earlier_keeps_twenty`, `the_owners_own_forwards_are_named`.
+**Tests** `crates/core/tests/tunnels.rs` (a stand-in `ssh` through `SWITCHYARD_SSH` that binds the port it is given; no real host): `the_arguments_name_the_forward_and_never_clear_it`, `a_target_that_begins_with_a_dash_is_refused`, `the_same_local_port_is_taken_when_free_and_the_next_when_not`, `open_means_the_port_answers`, `a_named_port_that_is_taken_is_a_conflict`, `ssh_that_ends_is_tried_again_five_times_then_lost`, `close_ends_that_process_and_no_other`, `a_restart_of_core_ends_stale_tunnels_and_opens_none`, `earlier_keeps_twenty`, `the_arguments_name_the_forward_and_never_clear_it` also covers that the master carries none of the owner's forwards.
 
 ## 72. A reader for big logs
 
 ### Facts
 
 - An agent can read a file of a few megabytes; a log of gigabytes it can only search blind. The owner's editor opens such a file slowly or not at all.
-- 0.1.15 already recognises times and levels for a bundle's summary (`crates/workspace/src/bundle_summary.rs`) and gives files to an agent (`sessions.attach`, `.switchyard/attachments/`). The reader uses both.
+- 0.1.18 already recognises times and levels for a bundle's summary (`crates/workspace/src/bundle_summary.rs`) and gives files to an agent (`sessions.attach`, `.switchyard/attachments/`). The reader uses both.
 - The `regex` library guarantees time linear in the text for every pattern, and has a size limit for a compiled pattern (documented). Its parts are already in `Cargo.lock` through other libraries (seen here: `regex-automata`, `regex-syntax`, `aho-corasick`, `memchr`); `regex` itself is one new direct dependency of the same authors.
 - An answer of a Runner is one line of at most 1 MiB (seen here: `MAX_LINE_BYTES`).
 - Assumed, to be measured in the first task: one pass over a file at 300 MB a second or more on this computer's disk, so 10 GB in about half a minute.
@@ -161,7 +162,7 @@ LogFilter {filter_id, state, matches, searched_bytes, buckets?}
 
 - The reading lives in `crates/workspace/src/logread.rs`, shared by Core and the Runner: `Op::LogOpen`, `Op::LogLines`, `Op::LogFilter`, `Op::LogAt`, `Op::LogGive`, `Op::LogClose`. On a host the file is read there; only the lines on screen travel. "Give to an agent" on a host writes into that host's agent folder; giving a host's lines to an agent on another computer goes through Core, up to 25 MB.
 - A Runner that restarts forgets its open logs; the reader opens the file again and keeps its place by line number.
-- Not in 0.1.16: several rotated files as one log; archives (give them as a bundle first); time zones; saved filters.
+- Not in 0.1.19: several rotated files as one log; archives (give them as a bundle first); time zones; saved filters.
 
 **Tests** `crates/workspace/tests/logread.rs` (files written by the test, one of them sparse and larger than 4 GB): `a_line_far_into_a_big_file_is_found_by_its_number`, `a_line_without_a_time_belongs_to_the_entry_before`, `the_histogram_counts_errors_apart`, `words_are_found_whatever_their_case`, `a_pattern_too_large_is_refused`, `a_new_filter_ends_the_old_search`, `more_than_a_million_matches_keep_the_first`, `a_line_of_two_megabytes_is_cut_on_screen_and_whole_when_given`, `colour_codes_are_taken_out_and_other_control_characters_shown`, `a_file_with_a_zero_byte_is_refused`, `a_growing_file_gets_its_new_lines`, `a_replaced_file_is_read_anew`, `a_gz_is_unpacked_into_the_cache_and_removed_on_close`; `crates/core/tests/logs.rs`: `given_lines_become_an_attachment_and_a_paste_without_return`, `giving_over_25_mb_is_cut_and_says_so`, `a_fifth_log_closes_the_oldest`, `an_answer_from_a_host_stays_under_the_line_limit`.
 
@@ -170,7 +171,7 @@ LogFilter {filter_id, state, matches, searched_bytes, buckets?}
 ## Open for the owner
 
 - **A tunnel stays open when the app closes**, until you close it or Core stops, because Core holds it and a database client should not lose its connection when a window closes. The page's mockup said "closes when the app quits". Say so if you want that instead.
-- **The timeline shows marks (questions, subagents, pull requests) only from the day 0.1.15 was installed**; the coloured states go back as far as Switchyard was installed. Nothing can be done about the earlier days.
+- **The timeline shows marks (questions, subagents, pull requests) only from the day 0.1.18 was installed**; the coloured states go back as far as Switchyard was installed. Nothing can be done about the earlier days.
 - Nothing else changes what gets built.
 
 ## Tasks

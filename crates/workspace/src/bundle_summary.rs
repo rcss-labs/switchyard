@@ -23,7 +23,7 @@ const COUNTING: Duration = Duration::from_secs(60);
 const SHOWN: usize = 10;
 const FOLDERS: usize = 50;
 const READABLE: &str = "The agent can read everything in this bundle.";
-const NO_YEAR: &str = "The log writes no year: it was taken from today's date.";
+pub(crate) const NO_YEAR: &str = "The log writes no year: it was taken from today's date.";
 
 fn open(root: &Dir, file: &Written) -> Option<File> {
     let (name, above) = file.parts.split_last()?;
@@ -158,6 +158,31 @@ fn this_year(
         Some((time, _)) if time <= (now + chrono::Duration::days(1)).naive_utc() => found,
         _ => in_year(now.year() - 1),
     }
+}
+
+/// 20260301T101146Z, ISO 8601 without its marks.
+fn compact_iso(line: &[u8], at: usize) -> Option<Stamp> {
+    let t = line.get(at..)?;
+    if t.get(8) != Some(&b'T') {
+        return None;
+    }
+    let day = NaiveDate::from_ymd_opt(digits(t, 0, 4)? as i32, digits(t, 4, 2)?, digits(t, 6, 2)?)?;
+    let local = day.and_hms_opt(digits(t, 9, 2)?, digits(t, 11, 2)?, digits(t, 13, 2)?)?;
+    let mut end = 15;
+    if matches!(t.get(end), Some(b'.' | b',')) {
+        end += 1;
+        end += t[end..].iter().take_while(|c| c.is_ascii_digit()).count();
+    }
+    if t.get(end).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let (offset, end) = zone(t, end);
+    Some(Stamp {
+        local,
+        offset,
+        kind: "iso",
+        end: at + end,
+    })
 }
 
 /// 2026-03-01T10:11:12.345+02:00, with a space in place of the T, and 2026/03/01 10:11:12.
@@ -342,6 +367,7 @@ fn time_at(line: &[u8], at: usize, now: DateTime<Utc>) -> Option<Stamp> {
     let at = at + usize::from(matches!(line.get(at), Some(b'[' | b'(' | b'"')));
     match line.get(at)? {
         b'0'..=b'9' => iso(line, at)
+            .or_else(|| compact_iso(line, at))
             .or_else(|| common_log(line, at))
             .or_else(|| redis(line, at)),
         _ => syslog(line, at, now)
@@ -488,6 +514,10 @@ fn json_time(value: &serde_json::Value, now: DateTime<Utc>) -> Option<Stamp> {
         let time = DateTime::from_timestamp_micros(micros.parse().ok()?)?;
         return Some(stamped(time.naive_utc(), "epoch", 0));
     }
+    // MongoDB: {"t":{"$date":"…"}}.
+    if let Some(date) = mongo_date(value) {
+        return time_at(date.as_bytes(), 0, now);
+    }
     let value = [
         "time",
         "ts",
@@ -560,6 +590,15 @@ fn time_of(line: &[u8], now: DateTime<Utc>) -> Option<(DateTime<Utc>, bool)> {
         Utc.from_utc_datetime(&(found.local - found.offset)),
         guessed,
     ))
+}
+
+/// The time of a line as its clock says it, with no offset applied, and which kind it is.
+pub(crate) fn written_time(
+    line: &[u8],
+    now: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, &'static str)> {
+    let found = stamp(line, now)?;
+    Some((Utc.from_utc_datetime(&found.local), found.kind))
 }
 
 /// A number that alone would not be taken for a time, when the next line of the file begins
@@ -882,8 +921,22 @@ fn access_level(line: &[u8], after: usize) -> Option<Level> {
     })
 }
 
+fn mongo_date(value: &serde_json::Value) -> Option<&str> {
+    value.get("t")?.get("$date")?.as_str()
+}
+
 /// The `level` or `severity` of a line of JSON.
 fn json_level(value: &serde_json::Value) -> Option<Level> {
+    // MongoDB names it "s": only its own lines are taken by that.
+    if mongo_date(value).is_some() {
+        return Some(match value.get("s")?.as_str()?.as_bytes().first()? {
+            b'F' | b'E' => Level::Error,
+            b'W' => Level::Warning,
+            b'I' => Level::Info,
+            b'D' => Level::Debug,
+            _ => Level::Other,
+        });
+    }
     // journald's, as syslog numbers them.
     if let Some(n) = value
         .get("PRIORITY")
@@ -1601,6 +1654,17 @@ mod tests {
         ("Info about the build follows", "-", "-"),
         ("Warning  BackOff  3m (x5 over 10m)  kubelet  Back-off restarting", "-", "W"),
         ("Error: Cannot find module 'express'", "-", "E"),
+        // Compact ISO
+        ("20260301T101146Z ERROR compact", "03-01 10:11:46", "E"),
+        ("20260301T101146.250+0200 WARN compact with an offset", "03-01 08:11:46", "W"),
+        ("2026030110 rows in the table", "-", "-"),
+        // MongoDB
+        (r#"{"t":{"$date":"2026-03-01T10:11:12.345+02:00"},"s":"E","c":"STORAGE","msg":"x"}"#, "03-01 08:11:12", "E"),
+        (r#"{"t":{"$date":"2026-03-01T10:11:12Z"},"s":"I","c":"NETWORK","msg":"error"}"#, "03-01 10:11:12", "I"),
+        (r#"{"t":{"$date":"2026-03-01T10:11:12Z"},"s":"W","msg":"x"}"#, "03-01 10:11:12", "W"),
+        (r#"{"t":{"$date":"2026-03-01T10:11:12Z"},"s":"F","msg":"x"}"#, "03-01 10:11:12", "E"),
+        (r#"{"t":{"$date":"2026-03-01T10:11:12Z"},"s":"D2","msg":"x"}"#, "03-01 10:11:12", "D"),
+        (r#"{"s":"E","msg":"an s of something else"}"#, "-", "-"),
     ];
 
     #[test]

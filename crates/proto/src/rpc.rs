@@ -93,6 +93,8 @@ pub mod error_code {
     pub const CONNECTOR_REFUSED: i64 = -32011;
     /// A connector: the service cannot be reached.
     pub const CONNECTOR_UNREACHABLE: i64 = -32012;
+    /// `logs.lines`, `logs.give`: the file was read anew since the `generation` that was sent.
+    pub const LOG_REPLACED: i64 = -32013;
 }
 
 /// Server push, sent as a JSON-RPC notification with method `event`.
@@ -151,6 +153,17 @@ pub enum Event {
     TicketCheckChanged(Box<crate::ready::TicketCheck>),
     /// At most once in 2 seconds; a client then calls `plan.get`.
     PlanChanged {},
+    /// A tunnel changed; at most once a second.
+    TunnelsChanged {},
+    /// An open log was read further or changed; at most twice a second, and once at the end.
+    LogChanged {
+        file: Box<crate::logs::LogFile>,
+    },
+    /// The same for the search of a filter.
+    LogFilterChanged {
+        id: String,
+        filter: Box<crate::logs::LogFilter>,
+    },
     /// The old copies changed; without `copies` only the job moved.
     CopiesChanged(Box<crate::copies::Copies>),
     /// The list of a project changed; clients that show it re-list with `teach.list`.
@@ -261,7 +274,29 @@ pub const CAPABILITY_BUNDLES: &str = "bundles";
 /// `sessions.account`, `accounts.preview` and `Session.account`.
 pub const CAPABILITY_ACCOUNT: &str = "account";
 
+/// `timeline.get`.
+pub const CAPABILITY_TIMELINE: &str = "timeline";
+/// `tunnels.*` and the event `tunnels_changed`.
+pub const CAPABILITY_TUNNELS: &str = "tunnels";
+/// `logs.*` and the events `log_changed` and `log_filter_changed`.
+pub const CAPABILITY_LOGS: &str = "logs";
+
 pub mod method {
+    pub const TIMELINE_GET: &str = "timeline.get";
+
+    pub const TUNNELS_LIST: &str = "tunnels.list";
+    pub const TUNNELS_OPEN: &str = "tunnels.open";
+    pub const TUNNELS_CLOSE: &str = "tunnels.close";
+    pub const TUNNELS_FORGET: &str = "tunnels.forget";
+
+    pub const LOGS_OPEN: &str = "logs.open";
+    pub const LOGS_GET: &str = "logs.get";
+    pub const LOGS_LINES: &str = "logs.lines";
+    pub const LOGS_FILTER: &str = "logs.filter";
+    pub const LOGS_AT: &str = "logs.at";
+    pub const LOGS_GIVE: &str = "logs.give";
+    pub const LOGS_CLOSE: &str = "logs.close";
+
     pub const SYSTEM_PING: &str = "system.ping";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const SESSIONS_LIST: &str = "sessions.list";

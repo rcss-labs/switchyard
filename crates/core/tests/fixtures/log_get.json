@@ -1,0 +1,58 @@
+{
+  "file": {
+    "id": "l1",
+    "path": "/var/log/app/api.log",
+    "generation": 3,
+    "host": "build-box",
+    "bytes": 9400000000,
+    "read_bytes": 3100000000,
+    "state": "reading",
+    "lines": 21000000,
+    "from": "2026-12-23T00:00:00Z",
+    "to": "2026-12-23T07:55:00Z",
+    "format": {
+      "time": "iso",
+      "level": "word"
+    },
+    "buckets": {
+      "start": "2026-12-23T00:00:00Z",
+      "seconds": 3600,
+      "counts": [
+        [
+          2600000,
+          120,
+          900
+        ],
+        [
+          2500000,
+          80,
+          700
+        ]
+      ]
+    }
+  },
+  "filter": {
+    "filter_id": "f1",
+    "state": "searching",
+    "generation": 3,
+    "matches": 1240,
+    "matched_bytes": 310000,
+    "searched_bytes": 3100000000,
+    "buckets": {
+      "start": "2026-12-23T00:00:00Z",
+      "seconds": 3600,
+      "counts": [
+        [
+          1200,
+          120,
+          0
+        ],
+        [
+          40,
+          40,
+          0
+        ]
+      ]
+    }
+  }
+}

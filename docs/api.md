@@ -661,6 +661,105 @@ A `waiting_for` that names the user in other words (`user`, `me`, `human`, `owne
 
 Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary home against a stand-in API: the text reaches the model at start and on `resume`. Whether a real model then calls the command was not tried.
 
+## Timeline
+
+Capability `timeline`. What every agent did, from the states Core recorded and the lines of `<data>/timeline.jsonl`. No event: a client asks again every 30 seconds while the screen is visible.
+
+```
+timeline.get {from, to, resolution_seconds?} -> Timeline
+Timeline {from, to, states_since?, details_since?, gaps: [{from, to}], lanes: Lane[], at_once: [{at, working, waiting}],
+          waited: {seconds, added_seconds, longest?: {session_id, from, seconds, reason}}, more_lanes?, notes?: string[]}
+Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, to, kind, reason?, step?}],
+          marks: [{at, end?, kind, text?, count?}], worked_seconds, waited_seconds, your_turn_seconds}
+```
+
+`kind` of a piece:
+
+- `waited`: something is asked of the owner: a question, a terminal question or an interrupted run is open, whatever a pull request does. Always with `reason` (`question`, `terminal`, `interrupted`). An app's badge counts only these.
+- `your_turn`: the agent finished and it is the owner's turn: waiting, with nothing asked and no open pull request.
+- `review`: done or the owner's turn, with an open pull request.
+- `limit`: stopped by a usage limit while working or in the owner's turn. An open question wins.
+- `worked`, `failed`, `ended`, and `mixed` (several short pieces drawn as one).
+
+- `step` is the step of the plan that was in progress longest in the piece; absent where a step whose start is not known may have been as long. Where no lines were kept, a waiting agent is `your_turn` and `notes` says "Before DATE Switchyard did not record whether an agent asked or had finished."
+- `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`. A pull request's marks read "#41 opened", "#41 checks failed", "#41 merged"; a tag Core saw, not dated by the plan, reads "v2.3.0 seen". A mark has no `end` when Core did not see it.
+- `worked_seconds`, `waited_seconds` and `your_turn_seconds` are the lengths of the pieces of kind `worked`, `waited` and `your_turn`, before pieces are joined. So they differ from `usage.history`, whose `worked` also holds time at a limit, and whose `waited` holds every waiting state: asked, the owner's turn, review and limit.
+- `waited.seconds` is the time in which at least one agent was `waited`, `added_seconds` the sum of all agents' `waited_seconds`, `longest` the longest single wait. `at_once[i]` counts the agents `worked` and `waited`, and holds from its `at` to the next one's.
+- `states_since` is when Core began to record; `details_since` when marks began; each absent without them. A time in `gaps` was not recorded (Core did not run).
+- `project` is the name of the repository.
+- `resolution_seconds` is what one pixel stands for (1/2000 of the span when absent). A shorter piece joins its longer neighbour, several make one `mixed`; `waited` and `failed` pieces stay, to be drawn at least one point wide. The marks of a lane that begin within one resolution are one, with `count` and the kind and text of the most important: `checks_failed`, then `question`, `merged`, `tag`, the others.
+- An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits. Working time is never drawn as waiting for that: only waits closer than the resolution asked for become one, as long as one piece takes in less than a resolution of other time (and, for a lane over its limit of pieces, waits further apart). Thousands of separate waits in one answer therefore make it larger. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
+- Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
+- -32602 for a span over 31 days, or `from` after `to`.
+
+## Tunnels
+
+Capability `tunnels`. A local port of this computer that reaches a port through a host, over the owner's own `ssh`.
+
+```
+tunnels.list {} -> Tunnels
+tunnels.open {host, target_host?, target_port, local_port?, name?} -> Tunnels      (at once, state `connecting`)
+tunnels.close {id} / tunnels.forget {id} -> Tunnels
+Tunnels {open: Tunnel[], earlier: Tunnel[], notes?: string[]}
+Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, tries?, reason?}
+```
+
+- `state`: `connecting`, `open` (the local port answers), `reconnecting`, `lost` (`reason` is what `ssh` said), `closed` (in `earlier`).
+- `reconnecting`: 5 tries (`tries`), waiting 5 s and then twice as long each time. While the host's link is down nothing is tried or counted (`tries` is absent); it tries again when the link returns. A login that cannot work (permission denied, host key, unknown host name, refused option) before the tunnel was ever open is `lost` at once.
+- On an `open` row, `reason` is the last connection the far end did not take ("db.internal:5432 refused the connection at 14:02"); the tunnel stays open.
+- `target_host` is `127.0.0.1` when absent: letters, digits, `.`, `-`, `:` and `_`, at most 253, not beginning with `-`. Ports are 1 to 65535. -32602 otherwise.
+- A tunnel listens on `127.0.0.1` only. It stays when the app closes, and ends when the owner closes it, it cannot be brought back, or Core stops. None is opened by itself.
+- `earlier` holds the last 20; `tunnels.forget` takes one out. One whose target is open is not offered there, and to the same host, target and port there is one entry.
+- The local port: `local_port` when named (-32005 when taken), else `target_port` when free, else the next free one (below 1024 the search starts 8000 higher: 443 becomes 8443). A port Core chose may still change while `connecting`, so use the row's `local_port` once it is `open`.
+- `tunnels.open` for a host, target and port that already have a row answers without a new one, unless another `local_port` is named.
+- `name` has at most 100 characters (-32602).
+- `tunnels.open` to the host, target and port of a `lost` row replaces that row ("Open again"). Removing a host closes its tunnels.
+- A tunnel carries its one port only: nothing the owner's SSH configuration forwards for the host is opened by it, so their own `ssh` is not disturbed.
+- When a port Core chose moves after the tunnel was open, the `open` row says so in `reason` ("moved from 53493").
+- When the tunnel's own port cannot be bound, a port Core chose gives way to the next one; a named one is tried again. A port that does not answer within 20 seconds ends that try. Both count as tries.
+- Event `tunnels_changed {}`, at most once a second.
+- Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
+
+## Logs
+
+Capability `logs`. A reader for big logs, on this computer or a host.
+
+```
+logs.open {path, host?} -> LogFile                    (at once; then the event `log_changed {file: LogFile}`)
+logs.get {id, filter_id?} -> {file: LogFile, filter?: LogFilter}
+logs.lines {id, from_line, count, filter_id?, generation?} -> {lines: LogLine[], first, total?, generation}
+logs.filter {id, words?, pattern?, levels?: string[], from?, to?} -> LogFilter      (then the event `log_filter_changed {id, filter: LogFilter}`)
+logs.at {id, time, filter_id?} -> {line}
+logs.give {id, session_id, from_line?, to_line?, filter_id?, generation?} -> {file: AttachedFile, cut?: bool, type: Step[]}
+logs.close {id} -> {}
+LogFile   {id, path, host?, generation, bytes, read_bytes, state, lines, from?, to?, format: {time?, level?, json?},
+           buckets?: {start, seconds, counts: [all, errors, warnings][]}, growing?, notes?: string[]}
+LogLine   {n, at?, level?, text, cut?, more?, fields?}
+LogFilter {filter_id, state, generation, matches, matched_bytes, searched_bytes, buckets?}
+```
+
+- **Times** (`at`, `from`, `to`, `buckets.start`, `time`) are the clock as the log wrote it, encoded as if it were UTC: an offset written in the log is not applied and no zone is guessed. A client formats them in UTC, and so shows what the log says.
+- `state` of a file: `reading`, `ready`, `failed` (`notes` says why). Of a filter: `searching`, `ready`, `too_many` (the first 1,000,000 matches are kept).
+- The events `log_changed` and `log_filter_changed` carry the whole object, at most twice a second for each, and always once at the end of a reading or a search. `logs.get` answers the same, for a client that reconnected; `filter` is absent without `filter_id`, or when another filter has replaced it. -32001 for a log that is closed.
+- Every `logs.open` gives an id of its own, also for a path that is open already, and `logs.close` ends only that one. An open log belongs to no app: after a reconnect the app goes on with its id.
+- `level`: `error`, `warning`, `info`, `debug`, `other` (the line names none). `levels` empty or absent is every level. `format.time`: `iso`, `syslog`, `common_log`, `epoch`, `apache`, `redis`, `day_month`, `klog`; `format.level`: `word`, `field`.
+- `generation` is 1 when the file is opened and goes up each time it is read anew: replaced, shrunk, rewritten in place, or opened again by Core after a Runner was started again. Line and match numbers belong to one generation: when it changes, ask for the lines again. `logs.lines` and `logs.give` take the `generation` their numbers belong to; with another one than now they are refused with -32013 and nothing is given. Without it they answer from the file as it is now. It only ever goes up for one `id`, not necessarily by one.
+- Lines and matches are numbered from 1. `from_line` of `logs.lines` is a line number, or with `filter_id` the number of a match; `first` is the number `lines[0]` answers, `total` how many there are. `n` is always the line number in the file.
+- `logs.lines`: at most 500 lines and 512 KB an answer.
+- `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line belongs to the entry before it. That is a line with neither a time nor a level of its own, and any line that begins with a blank, `at ` or `Caused by:`.
+- A level is read only where a level stands: a field of JSON or logfmt, or the word after the time and what usually stands between; a word in the message is none. A time is read only at the start of a line or from its time field. A day and month whose order is not certain, and a clock alone, are not recognised. A line with a level and no time is an entry of its own, filtered and counted at the time of the entry before it.
+- `notes` say when the log writes no year and today's date gave it, and when lines are left out of the chart.
+- `buckets` has at most 600 slices and covers the span of nearly all lines: a few with a time far from the others (by more than that span, and more than a day) are not in it, so that they do not widen every slice. `from` and `to` still count them.
+- `words` are found anywhere in a line, case ignored, each of them, in any order; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search. A `failed` file takes none: it is refused with the reason of the failure, and a filter it had is dropped. `logs.filter` with no words, pattern, levels, `from` and `to` is no filter: it ends the running search and drops the view, and answers `ready` with 0 matches without walking the file; its `filter_id` names nothing.
+- `logs.at` answers the first line (with `filter_id`: match) in the order of the file that is at or after `time` and whose next time is too, so one odd time is not jumped to; the last time of a file needs no next one.
+- A filter looks at the first 4 MB of a line. It is filtered by the time and level of its entry, so a level keeps a stack trace with its error. `matches` counts all of them also when only the first 1,000,000 can be looked at.
+- A Runner that was started again has forgotten its logs: Core opens them again under the same id on the next call, with the filter. That call waits at most a second for the reading: a big file answers as `reading` and goes on from there.
+- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. A line over 64 KB that does not fit among others is given with its first 64 KB and ` [line cut here: it has N bytes]`, and the lines after it follow. `matched_bytes` says beforehand how much a filter would write. The file is named after the log: `api-lines-100-250.log`, `api-filtered.log`, then `-2` and so on.
+- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so: so is one that was emptied and filled again (logrotate's `copytruncate`), seen by its size, its first 4 KB and the last 4 KB that were read. One that is refilled between two looks with the very same bytes in both places cannot be told from a file that grew. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks. Of a file that was deleted what was read stays, and `notes` says it is no longer there.
+- A byte order mark is not part of the text. A UTF-16 file with one is turned into UTF-8 in the cache, and so shown and given as it was when it was opened; `bytes` counts the UTF-8.
+- A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start. Of a damaged or cut one what could be unpacked is shown, and `notes` says so.
+- Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32013 the file was read anew since the `generation` that was sent; -32012 not connected, or the host did not answer within 12 seconds. `logs.close` answers at once.
+
 ## Updates
 
 Core finds, downloads and installs new versions; clients only show `UpdateStatus` and offer "Update now".
@@ -847,6 +946,7 @@ Core's own files of a session are in `<data>/sessions/<id>/.switchyard/`, on a h
 | `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
 | `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run` (`--client-id` does the same and wins), never passed on to the agent |
 | `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
+| `SWITCHYARD_SSH` | the `ssh` Core runs (for tests) |
 | `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
 | `SWITCHYARD_SSH`, `SWITCHYARD_SCP` | override the ssh and scp programs `yard host add` runs |
 
@@ -882,6 +982,10 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
 - `worked_seconds` (preparing, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.
 - `pull_request` is true when Switchyard recorded a pull request for the session; a pull request the agent opened without Switchyard is not known and shows as false.
 - `repo` is the last path component of the repository, null for scratch folders.
+
+### A removed agent (changed in 0.1.19)
+
+The time of a removed agent counts up to the last that Core recorded of it, not up to the end of the span: what it did after that is not known.
 
 ## Machine
 

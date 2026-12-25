@@ -13,6 +13,7 @@ mod bundle_zip;
 pub mod copies;
 pub mod git;
 pub mod launch;
+pub mod logread;
 pub mod reporting;
 pub mod rules;
 pub mod running;

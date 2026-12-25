@@ -44,6 +44,8 @@ pub fn plain(text: &str, most: usize) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    // Characters that turn the text around are spelled out.
+    let line = crate::copies::visible(&line);
     match line.char_indices().nth(most) {
         None => line,
         Some(_) => {
@@ -564,7 +566,7 @@ fn key(goal: &str, step: &str) -> (String, String) {
 }
 
 /// Puts `stand_in` where the word at `field` is not one of `T`, and gives that word.
-fn replace_unknown<T: serde::de::DeserializeOwned>(
+pub(crate) fn replace_unknown<T: serde::de::DeserializeOwned>(
     of: &mut Value,
     field: &str,
     stand_in: &str,
@@ -578,7 +580,7 @@ fn replace_unknown<T: serde::de::DeserializeOwned>(
     Some(word)
 }
 
-fn each<'a>(of: &'a mut Value, field: &str) -> impl Iterator<Item = &'a mut Value> {
+pub(crate) fn each<'a>(of: &'a mut Value, field: &str) -> impl Iterator<Item = &'a mut Value> {
     let list = of.get_mut(field).and_then(Value::as_array_mut);
     list.into_iter().flatten()
 }

@@ -9,6 +9,7 @@ mod fake_plan;
 mod fake_pulls;
 mod fake_search;
 mod fake_tickets;
+mod fake_tools;
 mod fake_watch;
 mod inbox_sample;
 mod insight_sample;
@@ -26,6 +27,7 @@ pub use fake_plan::sample_plan;
 pub use fake_pulls::{sample_pull, FakePulls};
 pub use fake_search::{FakeConversation, FakeSearch};
 pub use fake_tickets::{enable_tickets, FakeTickets};
+pub use fake_tools::{sample_tools, FakeTools};
 pub use fake_watch::{sample_collision, FakeWatch};
 pub use inbox_sample::slack_detail;
 pub use insight_sample::{

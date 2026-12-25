@@ -12,6 +12,7 @@ pub mod caller;
 pub mod check;
 pub mod codex_config;
 pub mod link;
+pub mod logs;
 pub use switchyard_proto::linkkey;
 pub mod limits;
 pub mod ops;

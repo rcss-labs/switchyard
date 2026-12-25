@@ -3,6 +3,22 @@ import Testing
 @testable import SwitchyardKit
 
 @Suite struct ModelsTests {
+    /// A timeline of 200 agents holds hundreds of thousands of times: each is read without a formatter.
+    @Test func manyTimesAreReadQuicklyAndExactly() {
+        let formatter = ISO8601DateFormatter()
+        for text in ["2026-12-24T07:40:00Z", "2024-02-29T23:59:59Z", "1999-01-01T00:00:00Z", "2026-12-24T09:40:00+02:00", "2026-02-30T00:00:00Z"] {
+            #expect(CoreJSON.parseDate(text) == formatter.date(from: text), "\(text)")
+        }
+        let fraction = CoreJSON.parseDate("2026-12-24T07:40:00.250Z")!.timeIntervalSince(CoreJSON.parseDate("2026-12-24T07:40:00Z")!)
+        #expect(abs(fraction - 0.25) < 0.001)
+        for wrong in ["yesterday", "2026-12-24", "2026-12-24T07:40:00"] {
+            #expect(CoreJSON.parseDate(wrong) == nil, "\(wrong)")
+        }
+        let began = ContinuousClock.now
+        for i in 0..<100_000 { _ = CoreJSON.parseDate(i % 2 == 0 ? "2026-12-24T07:40:00Z" : "2026-12-23T23:59:59.123Z") }
+        #expect(ContinuousClock.now - began < .seconds(1.5))
+    }
+
     @Test func decodesSessionWithDefaultsAndFractionalDates() throws {
         let json = """
         {"id":"s1","name":"Fix it","agent":"claude","host":"local","workspace_kind":"worktree",

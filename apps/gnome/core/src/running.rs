@@ -17,6 +17,9 @@ pub struct Row {
     pub open: Vec<(String, String)>,
     /// For a row of another computer: what to copy.
     pub address: Option<String>,
+    /// For a row of a host: the host, the target as the host sees it (none: itself) and the port
+    /// that "Open here" brings to this computer.
+    pub here: Option<(String, Option<String>, u16)>,
     pub force: bool,
 }
 
@@ -127,6 +130,13 @@ pub fn rows(running: &Running, now: DateTime<Utc>) -> Vec<Row> {
                 address: port
                     .filter(|_| !local)
                     .map(|p| format!("{}:{}", visible(&p.address), p.port)),
+                here: port.zip(row.host.clone()).map(|(p, host)| {
+                    let own = matches!(
+                        p.address.as_str(),
+                        "" | "*" | "0.0.0.0" | "::" | "127.0.0.1" | "::1"
+                    );
+                    (host, (!own).then(|| p.address.clone()), p.port)
+                }),
                 force: row.can_force,
             }
         })

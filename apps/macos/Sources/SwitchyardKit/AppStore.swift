@@ -37,6 +37,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 public enum Route: Hashable, Sendable {
     case questions
     case plan
+    case timeline, logs
     case inbox
     case search
     case agent(String)
@@ -51,6 +52,8 @@ public enum Route: Hashable, Sendable {
         switch self {
         case .questions: return "questions"
         case .plan: return "plan"
+        case .timeline: return "timeline"
+        case .logs: return "logs"
         case .inbox: return "inbox"
         case .search: return "search"
         case .agent(let id): return "agent:\(id)"
@@ -64,7 +67,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.questions, .plan, .search, .usage, .machine, .branches, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .plan, .timeline, .logs, .search, .usage, .machine, .branches, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -236,6 +239,7 @@ public final class AppStore {
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
     public let plan = PlanModel()
+    public let timeline = TimelineModel(), tunnels = TunnelsModel(), logReader = LogReaderModel()
     /// Whether the app was in front before the present event; the app sets it.
     @ObservationIgnored public var wasInFront: @MainActor () -> Bool = { true }
     /// The route changes without the owner having done anything in this app.
@@ -392,6 +396,7 @@ public final class AppStore {
         plan.supported = caps.contains(Capabilities.plan)
         if plan.supported { Task { await plan.connected() } }
         else if route == .plan { route = .inbox }
+        takeReach(caps)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -547,6 +552,9 @@ public final class AppStore {
         collisions.store = self
         limits.store = self
         plan.store = self
+        timeline.store = self
+        tunnels.store = self
+        logReader.store = self
         copies.store = self
         branches.store = self
         seen.store = self
@@ -1057,6 +1065,9 @@ public final class AppStore {
         case .copiesChanged(let new): copies.take(new)
         case .collisionsChanged: Task { await collisions.load() }
         case .planChanged: Task { await plan.load() }
+        case .tunnelsChanged: Task { await tunnels.changed() }
+        case .logChanged(let file): logReader.take(file)
+        case .logFilterChanged(let id, let filter): logReader.take(filter, of: id)
         case .limitsChanged(let new): limits.take(new)
         case .branchesChanged: branches.changed()
         case .runningChanged: running.changed()
@@ -1664,5 +1675,18 @@ private struct ItemSignature: Equatable {
     init(_ item: SourceItem) {
         updatedAt = item.updatedAt; title = item.title; body = item.body; status = item.status
         chips = item.detail?.chips ?? []; digest = item.detail?.digest
+    }
+}
+
+extension AppStore {
+    /// The timeline, tunnels and the log reader. Also after a new connection: what was missed is read again.
+    func takeReach(_ caps: [String]) {
+        timeline.supported = caps.contains(Capabilities.timeline)
+        tunnels.supported = caps.contains(Capabilities.tunnels)
+        logReader.supported = caps.contains(Capabilities.logs)
+        if !timeline.supported, route == .timeline { route = .inbox }
+        if !logReader.supported, route == .logs { route = .inbox }
+        if tunnels.supported { Task { await tunnels.changed() } }
+        if logReader.supported { Task { await logReader.refresh() } }
     }
 }

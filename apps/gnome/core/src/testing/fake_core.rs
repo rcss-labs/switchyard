@@ -228,6 +228,8 @@ pub struct FakeData {
     pub watch: Option<super::FakeWatch>,
     /// The plan screen. `None`: a Core without it.
     pub plan: Option<switchyard_proto::Plan>,
+    /// Timeline, tunnels and logs. `None`: a Core without them.
+    pub tools: Option<super::FakeTools>,
     /// Changing items and templates.
     pub tickets: super::FakeTickets,
     pub later: super::FakeLater,
@@ -314,6 +316,7 @@ impl Default for FakeData {
             search: None,
             watch: None,
             plan: None,
+            tools: None,
             method_delays: HashMap::new(),
             list_delay: Duration::ZERO,
             requests: vec![],
@@ -1038,6 +1041,7 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
     }
     let mut events = Vec::new();
     let outcome = super::fake_plan::answer(data, method_name, params)
+        .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
         .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
     (outcome, events)
 }
@@ -1096,6 +1100,13 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             can.extend(data.insight.capabilities());
             if data.plan.is_some() {
                 can.push(switchyard_proto::CAPABILITY_PLAN);
+            }
+            if data.tools.is_some() {
+                can.extend([
+                    switchyard_proto::CAPABILITY_TIMELINE,
+                    switchyard_proto::CAPABILITY_TUNNELS,
+                    switchyard_proto::CAPABILITY_LOGS,
+                ]);
             }
             if !can.is_empty() {
                 ping["capabilities"] = json!(can);

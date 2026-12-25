@@ -1,0 +1,11 @@
+{
+  "lines": [
+    {"n": 41, "at": "2026-12-23T00:00:12Z", "level": "error", "text": "2026-12-23 00:00:12 ERROR <b>request failed</b> \\x1b שלום"},
+    {"n": 42, "level": "other", "text": "    at handler (server.js:12)", "more": true},
+    {"n": 43, "at": "2026-12-23T00:00:13Z", "level": "info", "text": "request served", "fields": {"time": "2026-12-23T00:00:13Z", "level": "info", "msg": "request served", "status": 200}},
+    {"n": 44, "at": "2026-12-23T00:00:14Z", "level": "warning", "text": "2026-12-23 00:00:14 WARN payload: aaaaaaaa", "cut": 1258291}
+  ],
+  "first": 41,
+  "generation": 3,
+  "total": 21000000
+}

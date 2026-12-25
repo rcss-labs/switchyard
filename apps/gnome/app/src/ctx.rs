@@ -113,6 +113,12 @@ pub enum UiCommand {
     OpenMachine,
     OpenBranches,
     OpenPlan,
+    OpenTimeline,
+    OpenLogs,
+    /// A file, on this computer or a host, in the reader for big logs.
+    ReadLog(String, Option<String>),
+    /// A tunnel to a port of a host, and the browser: host, target as the host sees it, port.
+    OpenHere(String, Option<String>, u16),
     /// The agent with this subagent chosen in its panel.
     OpenWorker(String, String),
     UsagePeriod(u32),

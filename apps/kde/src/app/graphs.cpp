@@ -193,3 +193,85 @@ void WorkerMark::paint(QPainter *p)
         p->fillRect(QRectF(4, 4, 4, 4), m_color);
     }
 }
+
+LaneStrip::LaneStrip(QQuickItem *parent) : QQuickPaintedItem(parent)
+{
+    connect(this, &LaneStrip::drawnChanged, this, [this] { update(); });
+}
+
+// What is drawn, in the order it is painted: a question stands above the rest, however short it was.
+QList<LaneStrip::Box> LaneStrip::boxes() const
+{
+    QList<Box> out, asking;
+    const double w = width(), h = height();
+    const double length = m_to - m_from;
+    for (const auto &value : m_atOnce) {
+        const QVariantMap m = value.toMap();
+        const double x = m.value("x").toDouble() * w, wide = std::max(1.0, m.value("width").toDouble() * w);
+        const double unit = h / std::max(1, m_most);
+        const double waiting = m.value("waiting").toInt() ? std::max(3.0, m.value("waiting").toInt() * unit) : 0;
+        const double working = m.value("working").toInt() * unit;
+        if (working > 0) out << Box{QStringLiteral("atOnce_working"), {x, std::max(0.0, h - waiting - working), wide, working}};
+        if (waiting > 0) asking << Box{QStringLiteral("atOnce_waiting"), {x, h - waiting, wide, waiting}};
+    }
+    if (length > 0) {
+        const auto place = [&](double t) { return std::clamp((t - m_from) / length, 0.0, 1.0) * w; };
+        for (const sy::LanePiece &p : m_pieces.value<QList<sy::LanePiece>>()) {
+            const bool asks = p.kind == QLatin1String("waited");
+            const double x = place(p.from);
+            const Box box{p.kind, {x, h * (asks ? 0.14 : 0.24), std::max(1.0, place(p.to) - x), h * (asks ? 0.56 : 0.36)}};
+            (asks ? asking : out) << box;
+        }
+        out += asking;
+        asking.clear();
+        for (const auto &value : m_gaps) {
+            const QVariantMap gap = value.toMap();
+            out << Box{QStringLiteral("gap"), {gap.value("x").toDouble() * w, h * 0.24, gap.value("width").toDouble() * w, h * 0.36}};
+        }
+        const double side = std::min(8.0, h * 0.16);
+        for (const sy::LaneMark &m : m_marks.value<QList<sy::LaneMark>>()) {
+            const double x = place(m.at);
+            if (m.kind == QLatin1String("subagent"))
+                out << Box{"mark_" + m.kind, {x, h * 0.76, std::max(3.0, (m.end ? place(m.end) : x) - x), 3}};
+            else
+                out << Box{"mark_" + m.kind, {x - side / 2, h * 0.04, side, side}};
+        }
+    }
+    return out + asking;
+}
+
+QRectF LaneStrip::rectOf(const QString &kind) const
+{
+    for (const Box &box : boxes())
+        if (box.kind == kind) return box.rect;
+    return {};
+}
+
+void LaneStrip::paint(QPainter *painter)
+{
+    const auto color = [this](const QString &name) { return m_colors.value(name).value<QColor>(); };
+    painter->setPen(Qt::NoPen);
+    for (const Box &box : boxes()) {
+        if (box.kind == QLatin1String("gap")) {
+            painter->save();
+            painter->setClipRect(box.rect);
+            painter->setPen(QPen(color(QStringLiteral("hatch")), 1));
+            for (double x = box.rect.left() - box.rect.height(); x < box.rect.right(); x += 7)
+                painter->drawLine(QPointF(x, box.rect.bottom()), QPointF(x + box.rect.height(), box.rect.top()));
+            painter->restore();
+        } else if (box.kind.startsWith(QLatin1String("mark_")) && box.kind != QLatin1String("mark_subagent")) {
+            const QPointF c = box.rect.center();
+            const double r = box.rect.width() / 2;
+            const bool bad = box.kind == QLatin1String("mark_checks_failed") || box.kind == QLatin1String("mark_circles");
+            painter->setBrush(color(bad ? QStringLiteral("bad") : QStringLiteral("mark")));
+            painter->drawPolygon(QPolygonF{c + QPointF(0, -r), c + QPointF(r, 0), c + QPointF(0, r), c + QPointF(-r, 0)});
+        } else {
+            QString name = box.kind;
+            if (name == QLatin1String("mark_subagent")) name = QStringLiteral("mark");
+            else if (name == QLatin1String("atOnce_working")) name = QStringLiteral("worked");
+            else if (name == QLatin1String("atOnce_waiting")) name = QStringLiteral("waited");
+            const QColor fill = color(name);
+            painter->fillRect(box.rect, fill.isValid() ? fill : color(QStringLiteral("other")));
+        }
+    }
+}

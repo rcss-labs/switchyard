@@ -41,12 +41,16 @@ private struct BundleCard: View {
                 }
                 if let reason = bundle.reason { plain(reason) }
                 if !bundle.path.isEmpty { plain(bundle.path, mono: true) }
+                // Given as it is: the path is the one file.
+                if bundle.state == .givenAsIs, store.logReader.supported, !bundle.path.isEmpty, LogBundle.offersRead(bundle.path) {
+                    Button("Read") { openInReader("") }.controlSize(.mini).accessibilityLabel("Read \(CopyText.visible(bundle.name)) in the log reader")
+                }
                 if let times = bundle.timeWords { plain(times) }
                 if let stopped = bundle.stopped { plain(stopped, color: ItemTone.attention.ink) }
                 list("Folders", (bundle.folders ?? []).map { ($0.path, "\($0.files) files · \(CopyFigures.size($0.bytes))") })
-                list("Lines that say error or warning", (bundle.errors ?? []).map { ($0.path, "\($0.errors) errors · \($0.warnings) warnings") })
+                list("Lines that say error or warning", (bundle.errors ?? []).map { ($0.path, "\($0.errors) errors · \($0.warnings) warnings") }, files: true)
                 if let errors = bundle.errorWords { plain(errors, color: .secondary) }
-                list("Largest files", (bundle.largest ?? []).map { ($0.path, CopyFigures.size($0.bytes)) })
+                list("Largest files", (bundle.largest ?? []).map { ($0.path, CopyFigures.size($0.bytes)) }, files: true)
                 if let left = bundle.leftOut, !left.isEmpty {
                     Text("Left out").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
                     ForEach(Array(left.enumerated()), id: \.offset) { _, entry in
@@ -75,7 +79,13 @@ private struct BundleCard: View {
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder private func list(_ title: String, _ rows: [(String, String)]) -> some View {
+    /// A file of the bundle, by its whole path.
+    private func openInReader(_ file: String) {
+        let folder = bundle.path.hasPrefix("/") ? bundle.path : (WorkspaceAction.folderPath(of: session) as NSString).appendingPathComponent(bundle.path)
+        store.openLog(file.isEmpty ? folder : (folder as NSString).appendingPathComponent(file), host: session.host)
+    }
+
+    @ViewBuilder private func list(_ title: String, _ rows: [(String, String)], files: Bool = false) -> some View {
         if !rows.isEmpty {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -83,6 +93,9 @@ private struct BundleCard: View {
                     Text(verbatim: CopyText.visible(row.0)).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle).help(CopyText.visible(row.0))
                     Spacer(minLength: 8)
                     Text(verbatim: row.1).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                    if files, store.logReader.supported, LogBundle.offersRead(row.0) {
+                        Button("Read") { openInReader(row.0) }.controlSize(.mini).fixedSize().accessibilityLabel("Read \(CopyText.visible(row.0)) in the log reader")
+                    }
                 }
             }
         }

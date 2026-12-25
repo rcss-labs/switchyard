@@ -1,0 +1,31 @@
+[
+  {
+    "id": "l1",
+    "path": "/var/log/app/api.log",
+    "host": "build-box",
+    "generation": 1,
+    "bytes": 9400000000,
+    "read_bytes": 3100000000,
+    "state": "reading",
+    "lines": 21000000,
+    "from": "2026-12-23T00:00:00Z",
+    "to": "2026-12-23T07:55:00Z",
+    "format": {"time": "iso", "level": "word"},
+    "buckets": {"start": "2026-12-23T00:00:00Z", "seconds": 3600, "counts": [[2600000, 120, 900], [2500000, 80, 700]]}
+  },
+  {
+    "id": "l2",
+    "path": "/Users/dev/.switchyard/attachments/events.jsonl",
+    "generation": 3,
+    "bytes": 48211,
+    "read_bytes": 48211,
+    "state": "ready",
+    "lines": 212,
+    "from": "2026-12-24T07:00:00Z",
+    "to": "2026-12-24T07:10:00Z",
+    "format": {"time": "iso", "level": "field", "json": true},
+    "buckets": {"start": "2026-12-24T07:00:00Z", "seconds": 60, "counts": [[20, 0, 1], [192, 3, 2]]},
+    "growing": true,
+    "notes": ["The file was replaced and was read anew."]
+  }
+]

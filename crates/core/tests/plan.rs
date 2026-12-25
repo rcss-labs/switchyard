@@ -1154,3 +1154,42 @@ async fn a_step_that_waits_for_the_owner_says_you_however_it_is_put() {
         assert_eq!(shown == "you", is_theirs, "{whom:?} shown as {shown:?}");
     }
 }
+
+#[tokio::test]
+async fn the_log_says_when_a_step_that_was_stated_as_running_began() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    get(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "running"), ("b", "todo")])).await;
+    let plan = get(&mut rig).await;
+    // It is no news to the owner.
+    assert!(changed(&plan).is_empty(), "{plan}");
+    let file = rig.cfg.data_dir.join("plan-log.jsonl");
+    let entries = || -> Vec<(String, Value, String)> {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            // Beside what Core sees by itself.
+            .filter(|c| c["step"] != "work")
+            .map(|c| {
+                let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+                (text(&c["step"]), c["from"].clone(), text(&c["to"]))
+            })
+            .collect()
+    };
+    for _ in 0..300 {
+        if !entries().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        entries(),
+        [("a".to_string(), Value::Null, "running".to_string())]
+    );
+    later(&rig, 10);
+    set(&mut rig, &id, "a", "done").await;
+    let plan = get(&mut rig).await;
+    assert_eq!(changed(&plan), [change("a", "running", "done")]);
+}

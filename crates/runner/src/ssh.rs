@@ -81,6 +81,67 @@ pub fn ssh_argv(target: &str, options: &SshOptions) -> Result<Vec<String>, SshTa
     Ok(argv)
 }
 
+/// `127.0.0.1:LOCAL:HOST:PORT`, an address with colons in brackets.
+fn forward_spec((local, host, port): (u16, &str, u16)) -> String {
+    let host = match host.contains(':') {
+        true => format!("[{host}]"),
+        false => host.to_string(),
+    };
+    format!("127.0.0.1:{local}:{host}:{port}")
+}
+
+/// Full argv of the `ssh` of a tunnel: a master of its own on `socket` that forwards nothing.
+/// What the owner's configuration forwards for the host (to their own terminal) is cleared;
+/// the tunnel's one port is added afterwards with [`forward_argv`].
+pub fn tunnel_argv(
+    target: &str,
+    options: &SshOptions,
+    socket: &str,
+) -> Result<Vec<String>, SshTargetError> {
+    validate_target(target)?;
+    let mut argv = vec![options.program.clone(), "-T".to_string()];
+    for option in [
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        "ConnectTimeout=10",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=3",
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "ClearAllForwardings=yes",
+        "GatewayPorts=no",
+        // Core reads why it failed and what a connection was refused with.
+        "LogLevel=INFO",
+        // One that went into the background would be another process than the one Core ends.
+        "ControlPersist=no",
+        "IgnoreUnknown=ForkAfterAuthentication",
+        "ForkAfterAuthentication=no",
+        // Theirs is for their own logins, not for every tunnel and every new try.
+        "PermitLocalCommand=no",
+    ] {
+        argv.push("-o".into());
+        argv.push(option.into());
+    }
+    argv.extend(["-N", "-M", "-S"].map(String::from));
+    argv.push(socket.replace('%', "%%"));
+    argv.push("--".into());
+    argv.push(target.into());
+    Ok(argv)
+}
+
+/// Full argv of the client that asks the master on `socket` for the tunnel's forward. It reads
+/// no configuration, and the host name it must be given is not used.
+pub fn forward_argv(options: &SshOptions, socket: &str, forward: (u16, &str, u16)) -> Vec<String> {
+    let socket = socket.replace('%', "%%");
+    let spec = forward_spec(forward);
+    let program = options.program.as_str();
+    [
+        program, "-F", "none", "-S", &socket, "-O", "forward", "-L", &spec, "x",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 pub struct Transport {
     pub reader: Box<dyn AsyncRead + Send + Unpin>,
     pub writer: Box<dyn AsyncWrite + Send + Unpin>,
@@ -204,6 +265,42 @@ mod tests {
             [".local/bin/switchyard-runner", "bridge"]
         );
         assert!(argv.contains(&"BatchMode=yes".to_string()));
+    }
+
+    #[test]
+    fn a_tunnel_is_a_master_without_forwards_and_one_forward_added_to_it() {
+        let options = SshOptions::default();
+        let argv = tunnel_argv("sam@build-box", &options, "/d/s").unwrap();
+        let link = ssh_argv("sam@build-box", &options).unwrap();
+        for option in link.iter().filter(|a| a.contains('=')) {
+            assert!(argv.contains(option), "{option}");
+        }
+        assert!(argv.contains(&"ControlPersist=no".to_string()));
+        // The owner's LocalCommand is for their own logins, not for each tunnel.
+        assert!(argv.contains(&"PermitLocalCommand=no".to_string()));
+        assert!(!link.contains(&"PermitLocalCommand=no".to_string()));
+        assert!(!argv.contains(&"-L".to_string()));
+        assert_eq!(
+            argv[argv.len() - 6..],
+            ["-N", "-M", "-S", "/d/s", "--", "sam@build-box"]
+        );
+        assert!(tunnel_argv("-oProxyCommand=evil", &options, "/d/s").is_err());
+        let argv = forward_argv(&options, "/d/s", (15432, "fe80::1", 5432));
+        assert_eq!(
+            argv,
+            [
+                "ssh",
+                "-F",
+                "none",
+                "-S",
+                "/d/s",
+                "-O",
+                "forward",
+                "-L",
+                "127.0.0.1:15432:[fe80::1]:5432",
+                "x"
+            ]
+        );
     }
 
     #[test]

@@ -56,6 +56,7 @@ final class AppModel {
         // A click on a notification brings the app to the front first: that is not "it was in front".
         let front = FrontWatch()
         store.wasInFront = { front.wasInFront }
+        store.tunnels.openPage = { NSWorkspace.shared.open($0) }
         store.relaunchHandler = { [unowned self] in AppRelauncher.relaunch(self) }
         store.start()
     }

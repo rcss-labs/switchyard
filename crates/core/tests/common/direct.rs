@@ -118,6 +118,8 @@ pub fn config(root: &Path) -> CoreConfig {
         secret_timeout: Duration::from_millis(800),
         connector_check_timeout: Duration::from_secs(5),
         progress_interval: Duration::from_secs(2),
+        tunnel_retry: Duration::from_millis(150),
+        tunnel_wait: Duration::from_secs(20),
         monitor_interval: Duration::from_millis(150),
         copy_measure_limit: Duration::from_secs(60),
         copy_remove_limit: Duration::from_secs(1800),
@@ -699,7 +701,7 @@ case "$all" in
       '@YARD@' "$@" ;;
 esac
 exec python3 -c '
-import os, socket, sys, threading
+import os, socket, sys, threading, time
 while os.read(0, 1) not in (b"\n", b""): pass
 s = socket.socket(socket.AF_UNIX)
 s.connect(sys.argv[1])
@@ -712,8 +714,9 @@ threading.Thread(target=up, daemon=True).start()
 while True:
     d = s.recv(65536)
     if not d: os._exit(0)
+    while os.path.exists(sys.argv[2]): time.sleep(0.05)
     while d: d = d[os.write(1, d):]
-' '@DIR@/control.sock'
+' '@DIR@/control.sock' '@DIR@/silent'
 "#;
 
 impl RemoteHost {
@@ -779,6 +782,15 @@ impl RemoteHost {
         let _ = self.stop.take().unwrap().send(true);
         let socket = self.run_dir.join("run.sock");
         until("the Runner is down", || !socket.exists()).await;
+    }
+
+    /// The computer stays connected and answers nothing, until it is told to speak again.
+    pub fn silent(&self, silent: bool) {
+        let mark = self.run_dir.join("silent");
+        match silent {
+            true => std::fs::write(mark, "").unwrap(),
+            false => std::fs::remove_file(mark).unwrap(),
+        }
     }
 
     /// A program the owner installed on that computer.

@@ -52,6 +52,7 @@ impl Controller {
         if before && !away {
             self.read_insight_again();
         }
+        self.tools_away(away);
     }
 
     /// Reads what `part` shows now, if anything.

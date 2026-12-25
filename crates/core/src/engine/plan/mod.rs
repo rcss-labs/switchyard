@@ -612,9 +612,11 @@ impl Engine {
                         before => {
                             let from = before.map(|mark| mark.state);
                             let news = from.is_some() || changes::news(step.state, known);
-                            if *composed && news {
+                            // When a step entered as running, for the timeline: no news.
+                            let entered = before.is_none() && step.state == PlanState::Running;
+                            if *composed && news || entered {
                                 let change = PlanChange {
-                                    at: now,
+                                    at: step.since.filter(|_| entered).unwrap_or(now),
                                     group: group.id.clone(),
                                     goal: goal.id.clone(),
                                     step: step.id.clone(),
@@ -834,6 +836,20 @@ impl Engine {
         self.plan_keep();
         self.plan_refresh()?;
         empty()
+    }
+
+    /// For the timeline: what changed in the plan, oldest first, and the steps that run now, by
+    /// session and step id.
+    pub(super) fn plan_history(&self) -> (Vec<PlanChange>, HashSet<(String, String)>) {
+        let kept = self.plan.kept.lock().unwrap();
+        let running = kept
+            .marks
+            .iter()
+            .filter(|(_, mark)| mark.state == PlanState::Running)
+            .filter_map(|(key, _)| key.split_once('\n'))
+            .map(|(session, step)| (session.to_string(), step.to_string()))
+            .collect();
+        (kept.log.iter().cloned().collect(), running)
     }
 
     /// What Core holds of one agent's plan, for `yard plan show`.
