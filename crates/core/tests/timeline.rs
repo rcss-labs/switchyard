@@ -1,7 +1,7 @@
 //! `timeline.get`: what every agent did, from the states Core recorded and the details beside them.
 
 mod common;
-use chrono::{DateTime, Duration, DurationRound, Utc};
+use chrono::{DateTime, Duration, DurationRound, Timelike, Utc};
 use common::direct::*;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
@@ -522,6 +522,139 @@ async fn short_pieces_are_joined_and_the_sums_stay() {
     assert_eq!(lane(&got, "one")["your_turn_seconds"], 5 * 60);
 }
 
+/// (from, to) in minutes, rounded down.
+fn spans(value: &Value) -> Vec<(i64, i64)> {
+    let minute = |v: &Value| {
+        let at: DateTime<Utc> = v.as_str().unwrap().parse().unwrap();
+        (at - start()).num_minutes()
+    };
+    let spans = value.as_array().unwrap().iter();
+    spans
+        .map(|s| (minute(&s["from"]), minute(&s["to"])))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fitted_answer_begins_at_a_round_time_and_folds_long_empty_times() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(200));
+    record(&rig, "one", "done", after(250));
+    // Shorter than 15 percent of the axis: it stays.
+    record(&rig, "one", "running", after(280));
+    // Its turn is over: that it stays so is nothing that happens.
+    record(&rig, "one", "waiting_on_me", after(300));
+    record(&rig, "one", "running", after(500));
+    record(&rig, "one", "done", after(600));
+    let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 1})).await;
+    let from: DateTime<Utc> = got["from"].as_str().unwrap().parse().unwrap();
+    let before = after(200) - from;
+    assert!(from.minute() % 15 == 0 && from.second() == 0, "{got}");
+    assert!(
+        before >= Duration::zero() && before < Duration::minutes(15),
+        "{got}"
+    );
+    let breaks = spans(&got["breaks"]);
+    assert_eq!(breaks.len(), 1, "{got}");
+    // A little of it stays on both sides.
+    assert!((301..310).contains(&breaks[0].0), "{breaks:?}");
+    assert!((490..500).contains(&breaks[0].1), "{breaks:?}");
+    // The sums are those of the span asked for, fitted or not.
+    let plain = timeline(&mut rig, json!({"resolution_seconds": 1})).await;
+    assert_eq!(plain["from"], iso(start()));
+    assert!(plain.get("breaks").is_none(), "{plain}");
+    for sum in ["worked_seconds", "your_turn_seconds"] {
+        assert_eq!(lane(&got, "one")[sum], lane(&plain, "one")[sum]);
+    }
+}
+
+#[tokio::test]
+async fn a_fitted_answer_to_an_empty_span_is_that_span() {
+    let mut rig = rig().await;
+    let got = timeline(&mut rig, json!({"fit": true})).await;
+    assert_eq!(got["from"], iso(start()));
+    assert!(got.get("breaks").is_none(), "{got}");
+}
+
+#[tokio::test]
+async fn a_fitted_answer_joins_what_would_be_a_few_pixels_but_keeps_the_waits() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    let states = [
+        // Several short ones are what most of them was, and never "mixed".
+        (100, "waiting_on_me"),
+        (106, "running"),
+        (108, "waiting_on_me"),
+        (114, "failed"),
+        (116, "running"),
+        // A wait is kept, and one 8 pixels after it belongs to it.
+        (200, "waiting_on_me"),
+        (201, "running"),
+        (209, "waiting_on_me"),
+        (212, "running"),
+        (600, "done"),
+    ];
+    for (minute, state) in states {
+        record(&rig, "one", state, after(minute));
+    }
+    let agent = |minute, end| line("one", after(minute), "subagent", end, Some("first"));
+    let tag = |minute, name: &str| record_of("one", after(minute), "tag", json!({"text": name}));
+    let lines = [
+        asked("one", 200, 201, "question").to_vec(),
+        asked("one", 209, 212, "question").to_vec(),
+        vec![
+            agent(300, false),
+            tag(301, "v1"),
+            tag(312, "v2"),
+            agent(330, true),
+        ],
+    ];
+    details(&rig, &lines.concat());
+    // One pixel is a minute.
+    let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 60})).await;
+    assert_eq!(
+        pieces(&got, "one")[..5],
+        [
+            piece("worked", 0, 100),
+            piece("your_turn", 100, 116),
+            piece("worked", 116, 200),
+            piece("waited", 200, 212),
+            piece("worked", 212, 600)
+        ],
+        "{got}"
+    );
+    // The events are told, not drawn: each by itself, and no subagents.
+    let kinds: Vec<_> = marks(&got, "one").into_iter().map(|m| (m.0, m.2)).collect();
+    let kinds: Vec<_> = kinds.iter().map(|(k, at)| (k.as_str(), *at)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("question", 200),
+            ("question", 209),
+            ("tag", 301),
+            ("tag", 312)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_removed_agent_that_did_next_to_nothing_is_short_and_moves_no_axis() {
+    let mut rig = rig().await;
+    let second = Duration::seconds(1);
+    for (id, minute, seconds) in [("gone", 50, 30), ("long", 300, 90), ("here", 300, 30)] {
+        record(&rig, id, "running", after(minute));
+        record(&rig, id, "done", after(minute) + second * seconds);
+    }
+    for id in ["gone", "long"] {
+        rig.store().delete_session(id).unwrap();
+    }
+    let got = timeline(&mut rig, json!({"fit": true})).await;
+    assert_eq!(lane(&got, "gone")["short"], true, "{got}");
+    assert!(lane(&got, "long").get("short").is_none(), "{got}");
+    assert!(lane(&got, "here").get("short").is_none(), "{got}");
+    let from: DateTime<Utc> = got["from"].as_str().unwrap().parse().unwrap();
+    assert!(from > after(280), "{got}");
+}
+
 #[tokio::test]
 async fn a_span_over_31_days_is_refused() {
     let mut rig = rig().await;
@@ -875,4 +1008,18 @@ async fn a_step_whose_start_is_not_known_is_not_given_to_another() {
     ])
     .await;
     assert_eq!(step, Value::Null);
+}
+
+#[tokio::test]
+async fn the_line_for_all_of_an_agents_work_is_no_step_of_it() {
+    let step = named_step(&[(0, "work", "", "running"), (40, "work", "running", "done")]).await;
+    assert_eq!(step, Value::Null);
+    let step = named_step(&[
+        (0, "work", "", "running"),
+        (10, "first", "todo", "running"),
+        (30, "first", "running", "done"),
+        (40, "work", "running", "done"),
+    ])
+    .await;
+    assert_eq!(step, "first");
 }

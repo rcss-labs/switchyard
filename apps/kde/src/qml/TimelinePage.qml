@@ -11,20 +11,16 @@ Rectangle {
     color: Look.page
     readonly property var timeline: app.timeline
     readonly property bool dark: Look.dark
-    readonly property real nameWidth: Math.min(Look.size(216), width * 0.24)
-    // The sums are never cut: the names and the axis give way.
-    readonly property real sumWidth: Math.min(Look.size(252), Math.max(Math.ceil(widest.advanceWidth) + Look.xs, width * 0.22))
     readonly property real barSpace: Look.m // the room of the scroll bar
-    FontMetrics { id: bold; font.pixelSize: Look.text; font.weight: Font.DemiBold }
-    TextMetrics { id: widest; font: bold.font; text: "waited for you 23 h 59 min" }
     readonly property var axis: timeline.axis
     readonly property var colors: ({waited: ink("waited"), your_turn: ink("your_turn"), worked: ink("worked"), review: ink("review"), limit: ink("limit"),
-                                    failed: ink("failed"), ended: ink("ended"), other: ink("other"), mark: Qt.alpha(Look.ink, 0.65),
-                                    bad: ink("failed"), hatch: Qt.alpha(Look.ink, 0.35)})
-    // The three rows have the same columns, so what is left for the time axis is the strip's width.
-    readonly property real axisWidth: Math.max(50, strip.width)
-    onAxisWidthChanged: timeline.setWidth(Math.round(axisWidth))
-    Component.onCompleted: timeline.setWidth(Math.round(axisWidth))
+                                    failed: ink("failed"), ended: ink("ended"), other: ink("other"), mark: Look.quiet, number: Look.card,
+                                    bad: ink("failed"), hatch: Qt.alpha(Look.ink, 0.35), card: Look.card, fold: Qt.alpha(Look.ink, 0.07)})
+    // Before the first layout the width says nothing: a reading for it would join everything.
+    readonly property real axisWidth: strip.width
+    onAxisWidthChanged: measure()
+    Component.onCompleted: measure()
+    function measure() { if (axisWidth >= 100) timeline.setWidth(Math.round(axisWidth), Look.scale) }
     Accessible.name: "Timeline"
 
     // Waiting for the owner is what one look should find: the only strong colour.
@@ -96,51 +92,49 @@ Rectangle {
         spacing: Look.s
 
         // Above the lanes: how many worked and how many waited at each moment. A drag over it keeps that span.
-        RowLayout {
-            spacing: Look.m
-            Words { text: "At once"; quiet: true; Layout.preferredWidth: page.nameWidth; Layout.minimumWidth: page.nameWidth; Layout.maximumWidth: page.nameWidth }
-            Item {
-                id: strip
-                objectName: "timelineStrip"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Look.size(44)
-                LaneStrip {
-                    objectName: "atOnceStrip"
-                    anchors.fill: parent
-                    atOnce: page.axis.atOnce || []
-                    most: page.axis.most || 1
-                    colors: page.colors
-                }
-                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Look.focus, 0.3) }
-                MouseArea {
-                    id: drag
-                    property real from: 0
-                    anchors.fill: parent
-                    onPressed: (mouse) => from = mouse.x
-                    onReleased: (mouse) => { if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width) }
-                }
+        // It, the times and every lane have the same width, which is all there is.
+        Words { objectName: "atOnceWords"; quiet: true; small: true; text: "At once, up to " + (page.axis.most || 1) }
+        Item {
+            id: strip
+            objectName: "timelineStrip"
+            Layout.fillWidth: true
+            Layout.rightMargin: page.barSpace
+            Layout.preferredHeight: Look.size(36)
+            LaneStrip {
+                objectName: "atOnceStrip"
+                anchors.fill: parent
+                atOnce: page.axis.atOnce || []
+                axis: page.axis.time
+                most: page.axis.most || 1
+                colors: page.colors
             }
-            Item { Layout.preferredWidth: page.sumWidth + page.barSpace; Layout.minimumWidth: page.sumWidth + page.barSpace; Layout.maximumWidth: page.sumWidth + page.barSpace }
+            Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Look.focus, 0.3) }
+            MouseArea {
+                id: drag
+                property real from: 0
+                anchors.fill: parent
+                onPressed: (mouse) => from = mouse.x
+                onReleased: (mouse) => { if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width) }
+            }
         }
-        RowLayout {
-            spacing: Look.m
-            Item { Layout.preferredWidth: page.nameWidth; Layout.minimumWidth: page.nameWidth; Layout.maximumWidth: page.nameWidth }
-            Item {
-                id: tickLine
-                objectName: "timelineScale"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Look.size(18)
-                Repeater {
-                    model: page.timeline.axis.ticks || []
-                    Words {
-                        objectName: "tick"
-                        required property var modelData
-                        x: Math.max(0, Math.min(tickLine.width - width, modelData.x * tickLine.width - width / 2))
-                        text: modelData.text; quiet: true; small: true; elide: Text.ElideNone
-                    }
+        Item {
+            id: tickLine
+            objectName: "timelineScale"
+            Layout.fillWidth: true
+            Layout.rightMargin: page.barSpace
+            Layout.preferredHeight: Look.size(18)
+            Repeater {
+                model: page.axis.ticks || []
+                Words {
+                    id: tick
+                    objectName: "tick"
+                    required property var modelData
+                    x: Math.max(0, Math.min(tickLine.width - width, modelData.x * tickLine.width - width / 2))
+                    text: modelData.text; quiet: true; small: true; elide: Text.ElideNone
+                    HoverHandler { id: tickOver }
+                    Tip { visible: tickOver.hovered && text !== ""; text: tick.modelData.tip }
                 }
             }
-            Item { Layout.preferredWidth: page.sumWidth + page.barSpace; Layout.minimumWidth: page.sumWidth + page.barSpace; Layout.maximumWidth: page.sumWidth + page.barSpace }
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
 
@@ -154,6 +148,16 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             readonly property alias hoverText: tip.text
             QQC2.ScrollBar.vertical: ThinBar {}
+            // At the end of the lanes: in a small window they need the room.
+            footer: Words {
+                objectName: "timelineNotes"
+                width: list.width - page.barSpace
+                topPadding: Look.s
+                visible: text !== ""
+                wrapMode: Text.Wrap; quiet: true; small: true
+                readonly property var lines: page.timeline.notes.concat(page.timeline.since === "" ? [] : [page.timeline.since])
+                text: lines.slice(0, 1).concat(lines.slice(1).join(" ")).filter(l => l !== "").join("\n")
+            }
             // Nothing moves under a pointer that moves: what arrives meanwhile is shown when it leaves or rests.
             // One handler and one tooltip for all lanes; the piece is found from where the pointer is.
             HoverHandler {
@@ -196,40 +200,44 @@ Rectangle {
                 objectName: "lane_" + key
                 property alias bar: laneStrip
                 width: list.width - page.barSpace
-                height: Look.size(60)
-                RowLayout {
+                height: Look.size(68)
+                // The words stand above the bar, so that it has the whole width.
+                ColumnLayout {
                     anchors.fill: parent
-                    spacing: Look.m
-                    ColumnLayout {
-                        Layout.preferredWidth: page.nameWidth
-                        Layout.minimumWidth: page.nameWidth
-                        Layout.maximumWidth: page.nameWidth
-                        spacing: 0
-                        opacity: lane.row.removed ? 0.55 : 1
-                        Words { objectName: "laneName"; Layout.fillWidth: true; font.weight: Font.DemiBold; text: lane.row.name }
-                        Words { Layout.fillWidth: true; quiet: true; small: true; text: lane.row.under }
+                    anchors.bottomMargin: Look.s
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Look.m
+                        Words {
+                            objectName: "laneName"
+                            Layout.fillWidth: true; Layout.maximumWidth: Math.ceil(implicitWidth); Layout.minimumWidth: Look.size(60)
+                            font.weight: Font.DemiBold; text: lane.row.name
+                            opacity: lane.row.removed ? 0.7 : 1
+                        }
+                        Words { Layout.fillWidth: true; Layout.preferredWidth: 0; quiet: true; small: true; text: lane.row.under }
+                        ActionButton {
+                            objectName: "laneFold"
+                            visible: lane.row.folds
+                            kind: "ghost"; implicitHeight: Look.size(22)
+                            text: lane.row.open ? "Hide" : "Show"
+                            onClicked: page.timeline.toggleShort()
+                        }
+                        Words { objectName: "laneWaited"; visible: lane.row.waitedAny; text: lane.row.waited; font.weight: Font.DemiBold; color: Look.toneInk("attention") }
+                        Words { objectName: "laneYours"; visible: lane.row.yoursAny; text: lane.row.yours; small: true }
+                        Words { visible: lane.row.workedAny; text: lane.row.worked; quiet: true; small: true }
                     }
                     LaneStrip {
                         id: laneStrip
                         objectName: "laneBar"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        opacity: lane.row.removed ? 0.55 : 1
+                        opacity: lane.row.removed ? 0.7 : 1
                         pieces: lane.row.pieces
                         marks: lane.row.marks
-                        from: page.axis.from || 0
-                        to: page.axis.to || 0
+                        axis: page.axis.time
                         gaps: page.axis.gaps || []
                         colors: page.colors
-                    }
-                    ColumnLayout {
-                        Layout.preferredWidth: page.sumWidth
-                        Layout.minimumWidth: page.sumWidth
-                        Layout.maximumWidth: page.sumWidth
-                        spacing: 0
-                        Words { objectName: "laneWaited"; Layout.fillWidth: true; text: lane.row.waited; font.weight: lane.row.waitedAny ? Font.DemiBold : Font.Normal; color: lane.row.waitedAny ? Look.toneInk("attention") : Look.quiet }
-                        Words { objectName: "laneYours"; Layout.fillWidth: true; text: lane.row.yours; small: true }
-                        Words { Layout.fillWidth: true; text: lane.row.worked; quiet: true; small: true }
                     }
                 }
             }
@@ -243,10 +251,6 @@ Rectangle {
             Words { Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; text: page.timeline.picked.text !== undefined ? page.timeline.picked.title + " \u2014 " + page.timeline.picked.text : "" }
             ActionButton { objectName: "timelineOpen"; visible: page.timeline.picked.open === true; text: "Open the agent"; onClicked: page.timeline.open(page.timeline.picked.session) }
             ActionButton { kind: "ghost"; icon.name: "window-close"; tip: "Close"; onClicked: page.timeline.unpick() }
-        }
-        Repeater {
-            model: page.timeline.notes.concat(page.timeline.since === "" ? [] : [page.timeline.since])
-            Words { required property string modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; quiet: true; small: true; text: modelData }
         }
         }
         }

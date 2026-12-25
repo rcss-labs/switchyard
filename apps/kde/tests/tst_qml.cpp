@@ -8561,11 +8561,13 @@ void theTimelineShowsWhoWaited()
         QVERIFY2(qAbs(sceneRect(item).left() - sceneRect(strip).left()) <= 1 && qAbs(sceneRect(item).width() - sceneRect(strip).width()) <= 1,
                  qPrintable(QString("%1 %2 / %3 %4").arg(sceneRect(item).left()).arg(sceneRect(item).width()).arg(sceneRect(strip).left()).arg(sceneRect(strip).width())));
     }
-    QVERIFY(sceneRect(strip).width() > sceneRect(lane).width() / 3);
+    // The lanes are what the screen is for: the words do not take their width.
+    QVERIFY2(sceneRect(strip).width() > sceneRect(s.itemNamed("timelinePage")).width() * 0.9,
+             qPrintable(QString::number(sceneRect(strip).width())));
     QList<int> ticks;
     for (auto *item : visualItems(scale))
         if (item->objectName() == "tick") ticks << sceneRect(item).left();
-    QCOMPARE(ticks.size(), 5);
+    QVERIFY(ticks.size() >= 5);
     std::sort(ticks.begin(), ticks.end());
     for (int i = 1; i < ticks.size(); ++i) QVERIFY(ticks[i] - ticks[i - 1] > 40);
     QVERIFY(ticks.first() >= sceneRect(strip).left() - 1 && ticks.last() < sceneRect(strip).right());

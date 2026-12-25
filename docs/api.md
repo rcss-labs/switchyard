@@ -722,10 +722,10 @@ On Core's computer any host may be named and all sessions are listed. Over a hos
 Capability `timeline`. What every agent did, from the states Core recorded and the lines of `<data>/timeline.jsonl`. No event: a client asks again every 30 seconds while the screen is visible.
 
 ```
-timeline.get {from, to, resolution_seconds?} -> Timeline
-Timeline {from, to, states_since?, details_since?, gaps: [{from, to}], lanes: Lane[], at_once: [{at, working, waiting}],
+timeline.get {from, to, resolution_seconds?, fit?} -> Timeline
+Timeline {from, to, states_since?, details_since?, gaps: [{from, to}], breaks?: [{from, to}], lanes: Lane[], at_once: [{at, working, waiting}],
           waited: {seconds, added_seconds, longest?: {session_id, from, seconds, reason}}, more_lanes?, notes?: string[]}
-Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, to, kind, reason?, step?}],
+Lane     {session_id, name?, agent?, project?, host?, removed?, short?, pieces: [{from, to, kind, reason?, step?}],
           marks: [{at, end?, kind, text?, count?}], worked_seconds, waited_seconds, your_turn_seconds}
 ```
 
@@ -743,6 +743,14 @@ Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, 
 - `waited.seconds` is the time in which at least one agent was `waited`, `added_seconds` the sum of all agents' `waited_seconds`, `longest` the longest single wait. `at_once[i]` counts the agents `worked` and `waited`, and holds from its `at` to the next one's.
 - `states_since` is when Core began to record; `details_since` when marks began; each absent without them. A time in `gaps` was not recorded (Core did not run).
 - `project` is the name of the repository.
+- `fit: true` asks for a picture that can be read, for bars on an axis of `(to - from) / resolution_seconds` pixels:
+  - `from` of the answer is the round local time before the first thing that happened: 5 minutes on an axis under an hour, a quarter of an hour under 12 hours, an hour under 3 days, else 6 hours. It is never before the `from` asked for.
+  - `breaks` are the times longer than 15 % of that axis in which nothing happened: not recorded, or every agent only stayed finished, ended, failed or in review. An app draws each as one narrow band, with its length. A little of the time stays on both sides.
+  - `resolution_seconds` counts for the shorter axis: a pixel stands for as much less as is left out.
+  - A piece narrower than 7 pixels goes into its neighbour, and several are what most of them was; there is no `mixed`. A `waited` piece never does, and waits less than 10 pixels apart are one. A time under 7 pixels that was not recorded is not told.
+  - `marks` have no `subagent`. `short` agents move neither `from` nor `breaks`.
+  - All sums are those of the span asked for. A Core that does not know `fit` answers as without it.
+- `short`, with or without `fit`, is a removed agent whose pieces are under a minute in all, `ended` left out. Apps name only how many there are.
 - `resolution_seconds` is what one pixel stands for (1/2000 of the span when absent). A shorter piece joins its longer neighbour, several make one `mixed`; `waited` and `failed` pieces stay, to be drawn at least one point wide. The marks of a lane that begin within one resolution are one, with `count` and the kind and text of the most important: `checks_failed`, then `question`, `merged`, `tag`, the others.
 - An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits. Working time is never drawn as waiting for that: only waits closer than the resolution asked for become one, as long as one piece takes in less than a resolution of other time (and, for a lane over its limit of pieces, waits further apart). Thousands of separate waits in one answer therefore make it larger. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
 - Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
