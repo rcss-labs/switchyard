@@ -262,7 +262,7 @@ import FakeCoreKit
     @Test func aJoinedWaitSaysHowManyAndHowLongInAll() {
         let one = lane("a", [piece(0, 300, .worked), piece(300, 600, .waited), piece(600, 605, .worked), piece(605, 905, .waited), piece(905, 1000, .worked)])
         let row = picture(timeline([one])).rows[0]
-        #expect(row.words(row.segments[1]) == "11:05 to 11:15: waited for you\n2 waits, 10 min in all")
+        #expect(row.words(row.segments[1]) == "11:05 to 11:15: 2 waits, 10 min in all")
     }
 
     /// What a Core with `fit` keeps apart stays apart.
@@ -280,7 +280,7 @@ import FakeCoreKit
         var data = timeline([lane("a", [joined])])
         data.fit = true
         let row = picture(data).rows[0]
-        #expect(row.words(row.segments[0]) == "11:00 to 11:16: waited for you: a question\n3 waits, 15 min in all")
+        #expect(row.words(row.segments[0]) == "11:00 to 11:16: 3 waits, 15 min in all")
     }
 
     /// Neither a failure nor a time that was not recorded is taken into a wait, and a wait no wider than
@@ -345,8 +345,9 @@ import FakeCoreKit
         let to = timeline.to
         store.timeline.now = { to }
         await store.timeline.load()
-        #expect(store.timeline.note == "3 less busy agents are not shown.")
+        #expect(store.timeline.note == "1 piece was left out: the clock of this computer was set back. 3 less busy agents are not shown.")
         timeline.moreLanes = nil
+        timeline.notes = nil
         timeline.statesSince = timeline.to - 3600
         server.state.reach.timeline = timeline
         await store.timeline.load()
@@ -507,6 +508,47 @@ import FakeCoreKit
                                      lane("b", [piece(0, 300, .waited)], removed: true)])).rows
         #expect(rows[0].spoken("api") == "api: did not wait, worked 10 min, finished and idle 5 min")
         #expect(rows[1].spoken("web") == "web, removed: waited for you 5 min, worked 0 min, finished and idle 0 min")
+    }
+
+    @Test func coresNotesFollowWhereRecordingBegan() async throws {
+        var given = fixture
+        given.moreLanes = nil
+        given.statesSince = given.to - 3600
+        given.notes = ["Before 25 December 2026, 13:04 nothing was recorded of who asked.", "A turned\u{202E} one."]
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        server.state.reach.timeline = given
+        let to = given.to
+        store.timeline.now = { to }
+        await store.timeline.load()
+        let note = try #require(store.timeline.note)
+        #expect(note.hasPrefix("Nothing recorded before "))
+        #expect(note.hasSuffix(". Before 25 December 2026, 13:04 nothing was recorded of who asked. A turned\\u{202e} one."))
+    }
+
+    @Test func anEndedPieceInsideABarHasNoWords() {
+        let row = picture(timeline([lane("a", [piece(0, 300, .worked), piece(300, 700, .ended), piece(700, 1000, .worked)])])).rows[0]
+        #expect(row.segments.map(\.kind) == [.worked, .worked] && row.text(at: 500) == nil)
+        #expect(row.x0 == 0 && row.x1 == 1000)
+    }
+
+    @Test func anAgentWhoseWholeTimeLiesBeforeTheAxisSaysWhen() {
+        let data = timeline([lane("a", [piece(1000, 5000, .worked)]), lane("old", [piece(-90_000, -89_000, .worked)])], from: 0, to: 8100)
+        let row = picture(data).rows.first { $0.id == "old" }!
+        #expect(row.segments.isEmpty && row.parts.isEmpty && row.secondLine == "24 Dec 10:00")
+    }
+
+    /// Core says which are short. The app's own rule is only for an older one, and never for a lane that was
+    /// cut where the span begins.
+    @Test func onlyWithoutFitDoesTheAppSayItselfWhoIsShort() {
+        func folded(_ data: Timeline) -> String? { picture(data).shortLine }
+        var data = timeline([lane("a", [piece(0, 1000, .worked)]), lane("gone", [piece(10, 40, .worked)], removed: true)])
+        #expect(folded(data) == "1 agent ran for under a minute.")
+        data.fit = true
+        #expect(folded(data) == nil)
+        data.lanes[1].short = true
+        #expect(folded(data) == "1 agent ran for under a minute.")
+        let cut = timeline([lane("a", [piece(0, 1000, .worked)]), lane("gone", [piece(0, 30, .worked)], removed: true)], from: 0)
+        #expect(folded(cut) == nil)
     }
 
     // MARK: - Keyboard, drag and width
