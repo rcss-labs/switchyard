@@ -140,10 +140,11 @@ public struct TimelinePicture: Equatable, Sendable {
             if segment.kind == .waited, let reason = segment.reason {
                 state += ": " + (["question": "a question", "terminal": "it asked in its terminal"][reason] ?? reason)
             }
-            var lines = segment.waits > 1
-                ? ["\(clock.when(segment.from)) to \(clock.when(segment.to)): \(state)", "\(segment.waits) waits, \(TimelineWords.duration(segment.seconds)) in all"]
+            let several = segment.waits > 1
+            var lines = several
+                ? ["\(clock.when(segment.from)) to \(clock.when(segment.to)): \(segment.waits) waits, \(TimelineWords.duration(segment.seconds)) in all"]
                 : ["\(times(segment.from, segment.to, segment.seconds)): \(state)"]
-            if let step = segment.step { lines.append("Step: \(step)") }
+            if !several, let step = segment.step { lines.append("Step: \(step)") }
             lines += marks.filter { $0.kind != "subagent" && $0.at >= segment.from && $0.at < segment.to }.prefix(4).map { mark in
                 "\(clock.when(mark.at)) \(mark.word)" + (mark.text.map { ": \($0)" } ?? "")
             }
@@ -407,11 +408,12 @@ public struct TimelinePicture: Equatable, Sendable {
         let before = pieces[pieces.count - 1].to <= axis.start ? pieces[0].from : nil
         // The axis may begin after an agent of under a minute, so its row says when it was, unless it waited.
         let second = lane.waitedSeconds > 0 ? "waited for you \(TimelineWords.duration(lane.waitedSeconds))"
-            : agent.short ? formatter("d MMM HH:mm", clock.zone).string(from: pieces[0].from) : "did not wait"
+            : agent.short || before != nil ? formatter("d MMM HH:mm", clock.zone).string(from: pieces[0].from) : "did not wait"
         var x0 = axis.x(max(pieces[0].from, axis.start)), x1 = axis.x(pieces[pieces.count - 1].to)
         x0 = max(0, min(x0, axis.width - leastBar))
         x1 = min(axis.width, max(x1, x0 + leastBar))
-        var segments = before == nil ? joined(pieces, axis, fitted: fitted) : []
+        // What has ended is the bar's neutral colour: nothing is said or chosen there.
+        var segments = before == nil ? joined(pieces, axis, fitted: fitted).filter { $0.kind != .quiet || $0.other != nil } : []
         for i in segments.indices where segments[i].kind == .waited && segments[i].x1 - segments[i].x0 < leastWait {
             segments[i].x1 = min(x1, segments[i].x0 + leastWait)
             segments[i].x0 = max(x0, segments[i].x1 - leastWait)

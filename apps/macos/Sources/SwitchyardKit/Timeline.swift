@@ -429,7 +429,7 @@ public final class TimelineModel {
         return "Longest: \(TimelineWords.duration(longest.seconds)) (\(name), \(at))"
     }
 
-    /// Where recording began, only when the time asked for begins before it, and the agents left out.
+    /// Where recording began, only when the time asked for begins before it, what Core says, and the agents left out.
     public var note: String? {
         var parts: [String] = []
         if let since = data?.statesSince, let askedFrom, since > askedFrom {
@@ -438,6 +438,7 @@ public final class TimelineModel {
             format.dateFormat = "d MMM HH:mm"
             parts.append("Nothing recorded before \(format.string(from: since)).")
         }
+        parts += (data?.notes ?? []).map(CopyText.visible)
         if let more = data?.moreLanes, more > 0 { parts.append(more == 1 ? "1 less busy agent is not shown." : "\(more) less busy agents are not shown.") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
