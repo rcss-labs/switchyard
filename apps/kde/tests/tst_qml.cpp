@@ -1434,6 +1434,72 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // At the smallest window a title is not squeezed by what stands beside it, a row without a link included.
+    void anInboxRowGivesItsTitleTheRoom()
+    {
+        Harness s;
+        s.daemon.inbox["i3"].url.clear();
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        s.openInbox();
+        for (const char *id : {"i1", "i3"}) {
+            QTRY_VERIFY(shown(s, QString("inboxRow_%1").arg(id).toUtf8().constData()));
+            auto *row = s.itemNamed(QString("inboxRow_%1").arg(id));
+            QQuickItem *title = nullptr;
+            for (auto *item : visualItems(row))
+                if (item->objectName() == "inboxRowTitle") title = item;
+            QVERIFY(title);
+            QVERIFY2(title->width() >= row->width() * 0.75, qPrintable(QString("%1: title %2 of %3").arg(id).arg(title->width()).arg(row->width())));
+        }
+    }
+
+    // Banners keep the page's margins: nothing of them touches the window's edge or the sidebar.
+    void theInboxBannersKeepThePagesMargins()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github, SourceKind::Slack};
+        s.daemon.setConnector("github", "refused");
+        s.smallestWindow();
+        s.openInbox();
+        s.server.setHandler("inbox.dismiss_many", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+        QTRY_VERIFY(shown(s, "sourceProblem-github"));
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButton"), "clicked");
+        QTRY_VERIFY(s.itemNamed("dismissAllButtonsAccept"));
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButtonsAccept"), "clicked");
+        QTRY_VERIFY(shown(s, "inboxActionError"));
+        s.settle(400);
+        auto *list = s.itemNamed("inboxList");
+        auto *page = list;
+        while (page->parentItem() && !page->property("sourceFilter").isValid()) page = page->parentItem();
+        for (const char *name : {"sourceProblems", "inboxActionError"}) {
+            auto *banner = s.itemNamed(name);
+            QVERIFY2(banner, name);
+            const QRectF r = banner->mapRectToItem(page, QRectF(0, 0, banner->width(), banner->height()));
+            QVERIFY2(r.left() >= 24 && r.right() <= page->width() - 24,
+                     qPrintable(QString("%1: %2..%3 of %4").arg(name).arg(r.left()).arg(r.right()).arg(page->width())));
+        }
+        s.shot("inbox-banners-small");
+    }
+
+    void theInboxSearchIsClearedByEscape()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QQuickItem *search = nullptr;
+        QTRY_VERIFY([&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("placeholderText").toString() == "Search inbox") search = item;
+            return search != nullptr; }());
+        search->forceActiveFocus();
+        search->setProperty("text", "flaky");
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_COMPARE(search->property("text").toString(), QString());
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 3);
+    }
+
     void anItemWithoutALinkSaysSo()
     {
         Harness s;

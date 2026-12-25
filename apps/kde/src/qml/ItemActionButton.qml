@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 /// One thing to do with an item that needs no text: a plain button, a status to choose, a person to assign.
-QQC2.Button {
+ActionButton {
     id: button
     required property var doing
     required property var item
@@ -49,8 +49,8 @@ QQC2.Button {
     QQC2.Popup {
         id: people
         y: button.height
-        width: Kirigami.Units.gridUnit * 16
-        padding: Kirigami.Units.smallSpacing
+        width: Look.size(280)
+        padding: Look.s
         focus: true
         onOpened: { search.text = ""; app.itemActions.searchPeople(button.targetId, ""); search.forceActiveFocus() }
         function choose(value) {
@@ -70,7 +70,7 @@ QQC2.Button {
                     onClicked: people.choose(modelData.value)
                 }
             }
-            QQC2.TextField {
+            EntryField {
                 id: search
                 objectName: "personSearch"
                 Layout.fillWidth: true
@@ -79,14 +79,13 @@ QQC2.Button {
                 onTextChanged: { app.itemActions.searchPeople(button.targetId, ""); wait.restart() }
                 Timer { id: wait; interval: 250; onTriggered: app.itemActions.searchPeople(button.targetId, search.text) }
             }
-            QQC2.Label {
+            Words {
                 objectName: "personError"
                 visible: text !== ""
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                textFormat: Text.PlainText
                 text: app.itemActions.peopleError
-                color: Kirigami.Theme.negativeTextColor
+                color: Look.toneInk("bad")
             }
             Repeater {
                 model: app.itemActions.people
