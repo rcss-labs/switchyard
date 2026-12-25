@@ -8243,6 +8243,15 @@ private slots:
     QTRY_COMPARE(::textOf(s, "planAgentName"), QString("Yumdrake in Switchyard"));
     s.settle();
     s.shot("one-agent" + dark);
+    // Running is the green of a running agent (orange means "waits for you"), and a menu shows only where the owner is.
+    auto *step = s.itemNamed("plan_p/yum/s:apps/review");
+    auto *dot = within(step, "planStepDot");
+    auto *menu = within(step, "planMore");
+    QVERIFY(dot && menu);
+    QCOMPARE(dot->property("color").value<QColor>(), QColor("#2FA45A"));
+    QCOMPARE(menu->opacity(), 0.0);
+    QTest::mouseMove(s.window->quickWidget(), sceneRect(step).center());
+    QTRY_COMPARE(menu->opacity(), 1.0);
     click(s, "planAgent_all");
     QTRY_VERIFY(shown(s, "planList"));
     s.settle();
@@ -8270,6 +8279,10 @@ void thePlanOfOneAgentWorksWithTheKeyboard()
     // Tab reaches the header's buttons first; from there on the steps.
     for (int i = 0; i < 4 && !page->hasActiveFocus(); ++i) QTest::keyClick(view, Qt::Key_Tab);
     QVERIFY(page->hasActiveFocus());
+    QTest::keyClick(view, Qt::Key_Down);
+    auto *menu = within(s.itemNamed("plan_p/yum/s:apps/review"), "planMore");
+    QVERIFY(menu);
+    QTRY_COMPARE(menu->opacity(), 1.0); // on the line the keyboard is on
     // Down to "Done" and open it.
     for (int i = 0; i < 12; ++i) QTest::keyClick(view, Qt::Key_Down);
     QTest::keyClick(view, Qt::Key_Return);

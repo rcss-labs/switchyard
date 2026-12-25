@@ -24,9 +24,11 @@ Item {
     objectName: "plan_" + key
     implicitHeight: body.implicitHeight + (isGroup ? Look.l : Look.s) + (row.last ? Look.m : 0)
 
+    HoverHandler { id: hover }
+
     function mark(state) {
         if (state === "done") return Look.toneInk("teal")
-        if (state === "running") return Brand.signalOrange
+        if (state === "running") return Look.toneDot("good") // orange is for what waits for the owner
         if (state === "failed") return Look.toneInk("bad")
         if (state === "waiting" || state === "stale") return Look.toneInk("attention")
         return line.quiet
@@ -176,6 +178,7 @@ Item {
             Layout.leftMargin: line.alone ? 0 : Look.l
             spacing: Look.s
             Rectangle {
+                objectName: "planStepDot"
                 implicitWidth: Look.size(10); implicitHeight: implicitWidth; radius: width / 2
                 readonly property string state: line.isStep ? line.row.state : ""
                 color: state === "done" || state === "running" || state === "failed" ? line.mark(state) : "transparent"
@@ -254,6 +257,8 @@ Item {
                 kind: "ghost"; tip: "More"; icon.name: "overflow-menu"
                 implicitHeight: Look.size(28); implicitWidth: implicitHeight
                 Accessible.name: line.isStep ? "Set the state of " + line.row.title : ""
+                // On its agent's page a menu shows only where the owner is; it is there for the keyboard all the same.
+                opacity: !line.alone || hover.hovered || line.current || activeFocus ? 1 : 0
                 onClicked: line.screen.menuFor(line.row)
             }
         }

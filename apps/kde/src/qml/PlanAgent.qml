@@ -31,7 +31,10 @@ Item {
     }
     function stepMenu(wait) { screen.menuFor({ kind: "step", goal: wait.goal, step: wait.step, title: wait.title }) }
 
+    /// A menu shows only under the pointer or with the keyboard on it: the page stays calm.
     component More: ActionButton {
+        property bool near: false
+        opacity: near || activeFocus ? 1 : 0
         objectName: "planMore"
         kind: "ghost"; tip: "More"; icon.name: "overflow-menu"
         implicitHeight: Look.size(28); implicitWidth: implicitHeight
@@ -134,11 +137,13 @@ Item {
             }
             // The one goal; several stand as headings among their steps.
             RowLayout {
+                HoverHandler { id: titleHover }
                 visible: view.head.goal !== undefined
                 Layout.fillWidth: true
                 Layout.topMargin: Look.m
                 Words { Layout.fillWidth: true; text: view.head.goal ? view.head.goal.title : ""; font.weight: Font.DemiBold }
                 More {
+                    near: titleHover.hovered
                     Accessible.name: "More for the goal " + (view.head.goal ? view.head.goal.title : "")
                     onClicked: view.menuFor(view.head.goal)
                 }
@@ -177,6 +182,7 @@ Item {
                         color: Look.card
                         border.width: line.current ? 2 : 1
                         border.color: line.current ? Look.focus : Qt.alpha(Brand.signalOrange, 0.7)
+                        HoverHandler { id: cardHover }
                         RowLayout {
                             id: inside
                             anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Look.l }
@@ -199,6 +205,7 @@ Item {
                                 onClicked: view.act(line.row)
                             }
                             More {
+                                near: cardHover.hovered || line.current
                                 visible: line.row.what === "step"
                                 Accessible.name: "Set the state of " + (line.row.title || "")
                                 onClicked: view.stepMenu(line.row)
@@ -250,9 +257,10 @@ Item {
                 id: goalName
                 RowLayout {
                     implicitHeight: Look.size(32)
+                    HoverHandler { id: goalHover }
                     Words { Layout.fillWidth: true; Layout.leftMargin: 2; text: line.row.title || ""; quiet: true }
                     More {
-                        opacity: hovered || line.current ? 1 : 0.5
+                        near: goalHover.hovered || line.current
                         Accessible.name: "More for the goal " + (line.row.title || "")
                         onClicked: view.menuFor(line.row)
                     }
