@@ -6,6 +6,7 @@
 #include <QHostAddress>
 #include <QProcess>
 #include <QStandardPaths>
+#include <tuple>
 
 namespace sy {
 
@@ -28,6 +29,19 @@ QString linkToOpen(const QString &url, const QString &jiraBaseUrl, const QString
     const QString host = parsed.host();
     const bool loopback = host == QLatin1String("localhost") || QHostAddress(host).isLoopback();
     return sameService(jiraBaseUrl) || (loopback && sameService(yumdrakeUrl)) ? url : QString();
+}
+
+QString sourceLinkToOpen(SourceKind kind, const QString &url, const QString &jiraBaseUrl, const QString &yumdrakeUrl)
+{
+    if (kind == SourceKind::Yumdrake) {
+        const auto origin = [](const QString &address) {
+            const QUrl u(address, QUrl::StrictMode);
+            const QString scheme = u.scheme().toLower();
+            return std::make_tuple(scheme, u.host().toLower(), u.port(scheme == QLatin1String("http") ? 80 : 443));
+        };
+        if (yumdrakeUrl.isEmpty() || origin(url) != origin(yumdrakeUrl)) return {};
+    }
+    return linkToOpen(url, jiraBaseUrl, yumdrakeUrl);
 }
 
 QString sourceLinkLabel(SourceKind kind)

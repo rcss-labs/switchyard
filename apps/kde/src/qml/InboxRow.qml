@@ -37,7 +37,7 @@ QQC2.ItemDelegate {
         onClicked: (mouse) => row.pickClicked(mouse.modifiers)
     }
     readonly property string sourceName: source === "jira" ? "Jira" : source === "github" ? "GitHub" : source === "yumdrake" ? "Yumdrake" : "Slack"
-    readonly property string linkLabel: app.linkLabel(source, url)
+    readonly property string linkLabel: { app.settings.yumdrake_url; return app.linkLabel(source, url) }
     opacity: dismissed ? 0.55 : 1
     Accessible.name: title + ", " + sourceName + (seen ? "" : ", new")
     hoverEnabled: true

@@ -134,7 +134,7 @@ SettingsPane {
             Layout.bottomMargin: Look.m
             wrapMode: Text.Wrap
             quiet: true
-            text: "An agent reads with its token, not by Yumdrake's data policy: give view_logs only for environments whose logs an AI may read."
+            text: "Agents can read every log their token allows. Give view_logs only for environments whose logs an AI may read."
         }
     }
 }

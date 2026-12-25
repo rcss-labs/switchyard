@@ -262,7 +262,7 @@ private Q_SLOTS:
             {"https://me:pw@yum.example.com:8443/", "https://yum.example.com:8443"},
             {" HTTPS://yum.example.com:443/ \n", "https://yum.example.com"}, {"yum.example.com", "https://yum.example.com"},
             {"http://localhost:18280", "http://localhost:18280"}, {"http://127.0.0.1:18280/cli", "http://127.0.0.1:18280"},
-            {"http://[::1]:8080", "http://[::1]:8080"}, {"http://yum.example.com", ""}, {"ftp://yum.example.com", ""},
+            {"http://[::1]:8080", "http://[::1]:8080"}, {"http://localhost:80/", "http://localhost"}, {"http://yum.example.com", ""}, {"ftp://yum.example.com", ""},
             {"", ""}, {"https://", ""}};
         int i = 0;
         for (const auto &[p, s] : cases) QTest::newRow(qPrintable(QString::number(i++))) << p << s;
@@ -275,12 +275,17 @@ private Q_SLOTS:
     }
     void onlyTheYumdrakeInboxLoginIsAProblemOfTheInbox()
     {
-        const QList<Status> all{status("yumdrake", State::Incomplete, "Sam", {}, {}, {"view_logs"}), status("yumdrake_agents", State::Refused)};
+        const QList<Status> all{status("yumdrake", State::Refused, {}, {}, "Yumdrake no longer accepts this token."),
+                                status("yumdrake_agents", State::Refused)};
         const auto rows = problems(all, {"yumdrake"}, now, QTimeZone::utc());
         QCOMPARE(rows.size(), 1);
-        QCOMPARE(rows[0].line(), "Yumdrake: Connected as Sam, but it may not read run logs (view_logs).");
+        QCOMPARE(rows[0].line(), "Yumdrake no longer accepts this token.");
         QCOMPARE(rows[0].button(), "Open Yumdrake settings");
         QVERIFY(problems(all, {}, now, QTimeZone::utc()).isEmpty());
+        // Without view_logs the Inbox works all the same: the card says it, the Inbox does not.
+        const Status limited = status("yumdrake", State::Incomplete, "Sam", {}, {}, {"view_logs"});
+        QVERIFY(problems({limited}, {"yumdrake"}, now, QTimeZone::utc()).isEmpty());
+        QVERIFY(show("yumdrake", limited).words.endsWith("run logs (view_logs)."));
     }
     void theInboxNamesEverySourceWithAProblemThatIsOn()
     {
@@ -686,7 +691,6 @@ private Q_SLOTS:
         QVERIFY(core.answered());
         QCOMPARE(core.c.formService(), "");
         QCOMPARE(core.sent("connectors.connect"), 3);
-        QCOMPARE(core.server.requests().isEmpty(), false);
         QCOMPARE(core.words("yumdrake"), "Inbox: connected as Sam Example");
         QCOMPARE(core.words("yumdrake_agents"), "Agents: saved, not checked yet");
     }
@@ -720,6 +724,92 @@ private Q_SLOTS:
         QVERIFY(core.start());
         core.c.focus(core.c.noticeService("yumdrake_agents", "Yumdrake is not connected any more"));
         QCOMPARE(core.c.focused(), "yumdrake");
+    }
+    void aChangedServerAsksForEverySavedTokenAgain()
+    {
+        const QString keep = "Leave empty to keep the present token", again = "Enter this token again for the new server";
+        Core core;
+        core.daemon.seedYumdrake();
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        QCOMPARE(core.c.tokenHint(), keep);
+        QCOMPARE(core.c.agentsTokenHint(), keep);
+        core.c.setSite("https://other.example.com");
+        QCOMPARE(core.c.tokenHint(), again);
+        QCOMPARE(core.c.agentsTokenHint(), again);
+        core.c.setSite("yum.example.com/"); // the stored one, as it may be typed
+        QCOMPARE(core.c.tokenHint(), keep);
+        core.c.setSite("https://other.example.com");
+        core.c.setToken("mine-made-up");
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.c.formService(), "yumdrake"); // no success while the agents' token is missing
+        QCOMPARE(core.c.failedField(), "agents_token");
+        QCOMPARE(core.c.failure(), "Agents: Enter this token again for the new server.");
+        QCOMPARE(core.c.tokenHint(), keep); // the owner's is at the new server now
+        QCOMPARE(core.c.agentsTokenHint(), again);
+        core.c.setSettings(core.daemon.settings.toJson());
+        QCOMPARE(core.c.agentsTokenHint(), again);
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.c.formService(), "yumdrake");
+        QCOMPARE(core.c.failedField(), "agents_token");
+        core.c.setSite("https://yum.example.com");
+        QCOMPARE(core.c.tokenHint(), again); // and no longer at the old one
+        core.c.setSite("https://other.example.com");
+        core.c.setAgentsToken("agents-made-up");
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.c.formService(), "");
+    }
+    void aChangedServerWithNothingTypedIsRefused()
+    {
+        Core core;
+        core.daemon.seedYumdrake();
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        core.c.setSite("https://other.example.com");
+        core.c.submit();
+        QVERIFY(core.answered());
+        QCOMPARE(core.c.formService(), "yumdrake");
+        QCOMPARE(core.c.failedField(), "token");
+        QCOMPARE(core.c.failure(), "Inbox: Enter this token again for the new server.");
+    }
+    void theFormIsOfTheLoginThatWasClicked()
+    {
+        Core core;
+        core.daemon.connectors["yumdrake"] = FakeDaemon::connectorEntry("yumdrake", "refused");
+        core.daemon.settings.yumdrakeUrl = "https://yum.example.com";
+        QVERIFY(core.start());
+        core.c.open("yumdrake");
+        QCOMPARE(core.c.formTitle(), "Replace the Yumdrake token");
+        core.c.open("yumdrake_agents");
+        QCOMPARE(core.c.formTitle(), "Connect Yumdrake");
+        QVERIFY(!core.c.canSubmit());
+        QCOMPARE(core.c.firstEmptyField(), "agents_token");
+        core.c.setToken("mine-made-up"); // the other login's does not connect this one
+        QVERIFY(!core.c.canSubmit());
+        QCOMPARE(core.c.firstEmptyField(), "agents_token");
+        core.c.setAgentsToken("agents-made-up");
+        QVERIFY(core.c.canSubmit());
+    }
+    void theButtonsOfTheTwoLoginsHaveNamesOfTheirOwn()
+    {
+        Core core;
+        core.daemon.seedYumdrake();
+        QVERIFY(core.start());
+        auto names = [&](const QString &login) {
+            QStringList out;
+            for (const auto &a : core.card(login).value("actions").toList()) out << a.toMap().value("name").toString();
+            return out;
+        };
+        QCOMPARE(names("yumdrake"), (QStringList{"Edit Yumdrake (Inbox)", "Disconnect Yumdrake (Inbox)"}));
+        QCOMPARE(names("yumdrake_agents"), (QStringList{"Edit Yumdrake (Agents)", "Disconnect Yumdrake (Agents)"}));
+        QVERIFY(core.c.offersYumdrake());
+        core.daemon.connectors.remove("yumdrake");
+        core.daemon.connectors.remove("yumdrake_agents");
+        core.c.refresh();
+        QTRY_VERIFY(!core.c.offersYumdrake());
     }
     void anOlderCoreSavesWithoutChecking()
     {

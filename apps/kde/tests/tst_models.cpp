@@ -1,11 +1,10 @@
-#include "models/startplan.h"
-#include "models/templates.h"
 #include <QAbstractItemModelTester>
 #include <QSignalSpy>
 #include <QtTest>
 #include <QElapsedTimer>
 
 #include "models/jump.h"
+#include "models/startplan.h"
 #include "models/templates.h"
 #include "models/listmodels.h"
 

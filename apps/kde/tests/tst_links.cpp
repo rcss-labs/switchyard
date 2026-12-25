@@ -28,6 +28,20 @@ private slots:
         QCOMPARE(sourceLinkLabel(SourceKind::Yumdrake), QString("Open in Yumdrake"));
     }
 
+    void aYumdrakeItemOpensOnlyAtItsOwnServer()
+    {
+        const QString server = "https://yum.example.com";
+        auto open = [&](const QString &url, const QString &at) { return sourceLinkToOpen(SourceKind::Yumdrake, url, "", at); };
+        QCOMPARE(open(server + "/runs/4812", server), server + "/runs/4812");
+        QCOMPARE(open("https://yum.example.com:443/runs/1", server), QString("https://yum.example.com:443/runs/1"));
+        for (const char *other : {"https://evil.example/runs/1", "https://yum.example.com:8443/runs/1", "http://yum.example.com/runs/1"})
+            QVERIFY2(open(other, server).isEmpty(), other);
+        QVERIFY(open(server + "/runs/1", "").isEmpty());
+        QCOMPARE(open("http://localhost:18280/runs/1", "http://localhost:18280"), QString("http://localhost:18280/runs/1"));
+        // Other sources are not held to that server.
+        QCOMPARE(sourceLinkToOpen(SourceKind::Github, "https://github.com/a/b", "", server), QString("https://github.com/a/b"));
+    }
+
     void httpIsOpenedOnlyForTheConfiguredHttpJiraHost()
     {
         const QString jira = "http://jira.internal:8080";

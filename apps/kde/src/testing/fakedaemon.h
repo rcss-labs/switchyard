@@ -78,6 +78,8 @@ public:
     // older Core, with connectors.list (name and is_set) and set_token only.
     QMap<QString, QJsonObject> connectors;
     bool connectorsMethod = true, connectMethod = true;
+    /// The server each saved Yumdrake token was given for: it is refused anywhere else.
+    QMap<QString, QString> tokenSites;
     /// Puts connectors.connect back after a test replaced it.
     void reinstallConnect();
     static QJsonObject connectorEntry(const QString &name, const QString &state);

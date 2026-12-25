@@ -45,14 +45,17 @@ QVariantMap ConnectorsController::cards() const
     QVariantMap out;
     const QDateTime now = QDateTime::currentDateTimeUtc();
     for (const QString &service : connectors::services()) {
-        QVariantMap card{{"title", connectors::title(service)}, {"loaded", false}, {"actions", QVariantList()}, {"checking", m_checkingCards.contains(service)}};
+        // Two logins share a title: what names a button says which one is meant.
+        const QString login = connectors::loginName(service);
+        const QString named = connectors::title(service) + (login.isEmpty() ? QString() : " (" + login + ")");
+        QVariantMap card{{"title", connectors::title(service)}, {"named", named}, {"loaded", false}, {"actions", QVariantList()}, {"checking", m_checkingCards.contains(service)}};
         if (const Status *s = status(service)) {
             const auto c = connectors::card(service, *s, now, QTimeZone::systemTimeZone());
             QVariantList actions;
             for (const QString &a : c.actions) {
                 const QString label = connectors::actionTitle(a);
-                const QString name = a == QLatin1String("again") || a == QLatin1String("now") ? label + ": " + connectors::title(service)
-                                                                                              : label + " " + connectors::title(service);
+                const QString name = a == QLatin1String("again") || a == QLatin1String("now") ? label + ": " + named
+                                                                                              : label + " " + named;
                 actions << QVariantMap{{"id", a}, {"title", label}, {"name", name}};
             }
             card.insert("loaded", true);
@@ -138,20 +141,28 @@ QString ConnectorsController::formTitle() const
 }
 QStringList ConnectorsController::formFields() const { return m_form.service.isEmpty() ? QStringList() : connectors::fields(m_form.service); }
 QString ConnectorsController::submitTitle() const { return m_form.checks ? QStringLiteral("Check and save") : QStringLiteral("Save"); }
-bool ConnectorsController::holds(const QString &login) const
+bool ConnectorsController::moved(const QString &login) const
 {
+    return m_form.tokenAt.contains(login) && m_form.tokenAt.value(login) != connectors::yumdrakeServer(m_form.site);
+}
+QString ConnectorsController::yumdrakeHint(const QString &login) const
+{
+    if (moved(login)) return QStringLiteral("Enter this token again for the new server");
     const Status *s = status(login);
-    return s && s->configured && s->state != State::Refused && s->state != State::Incomplete;
+    if (m_form.tokenAt.contains(login) && s && s->state != State::Refused && s->state != State::Incomplete)
+        return QStringLiteral("Leave empty to keep the present token");
+    return {};
 }
 QString ConnectorsController::tokenHint() const
 {
-    const bool keeps = m_form.service == QLatin1String("yumdrake") ? holds(m_form.service) : keepsSavedToken();
-    return keeps ? QStringLiteral("Leave empty to keep the present token") : QString();
+    if (m_form.service == QLatin1String("yumdrake")) return yumdrakeHint(m_form.service);
+    return keepsSavedToken() ? QStringLiteral("Leave empty to keep the present token") : QString();
 }
 QString ConnectorsController::agentsTokenHint() const
 {
-    return holds(QStringLiteral("yumdrake_agents")) ? QStringLiteral("Leave empty to keep the present token")
-                                                    : QStringLiteral("Optional");
+    const QString hint = yumdrakeHint(QStringLiteral("yumdrake_agents"));
+    // Without a login of its own the field may stay empty, unless the form was opened to make one.
+    return hint.isEmpty() && m_form.opened != QLatin1String("yumdrake_agents") ? QStringLiteral("Optional") : hint;
 }
 bool ConnectorsController::tokenPageOffered() const
 {
@@ -164,9 +175,8 @@ bool ConnectorsController::offersUnchecked() const { return m_unreachable && m_f
 void ConnectorsController::open(const QString &login)
 {
     close();
-    const bool forAgents = login == QLatin1String("yumdrake_agents");
-    const QString service = forAgents ? QStringLiteral("yumdrake") : login;
-    const Status *s = status(service);
+    const QString service = login == QLatin1String("yumdrake_agents") ? QStringLiteral("yumdrake") : login;
+    const Status *s = status(login);
     Form form;
     form.service = service;
     form.savedToken = s && s->configured;
@@ -177,12 +187,11 @@ void ConnectorsController::open(const QString &login)
         form.email = str(m_settings, "jira_email");
     }
     if (service == QLatin1String("yumdrake")) {
-        const Status *agents = status(QStringLiteral("yumdrake_agents"));
+        form.opened = login;
         form.site = str(m_settings, "yumdrake_url");
-        form.forAgents = forAgents;
-        form.savedAgents = agents && agents->configured;
-        const auto broken = [](const Status *x) { return x && (x->state == State::Refused || x->state == State::Incomplete); };
-        form.mode = !form.savedToken && !form.savedAgents ? "connect" : broken(s) || broken(agents) ? "replace" : "edit";
+        for (const char *name : {"yumdrake", "yumdrake_agents"})
+            if (const Status *saved = status(QLatin1String(name)); saved && saved->configured)
+                form.tokenAt.insert(QLatin1String(name), connectors::yumdrakeServer(form.site));
     }
     m_form = form;
     ++m_formNumber;
@@ -272,9 +281,11 @@ QString ConnectorsController::firstEmptyField() const
 {
     if (m_form.service == QLatin1String("yumdrake")) {
         if (m_form.site.trimmed().isEmpty()) return QStringLiteral("site");
-        if (m_form.forAgents && m_form.agentsToken.isEmpty()) return QStringLiteral("agents_token");
-        // Each login works without the other.
-        return m_form.token.isEmpty() && m_form.agentsToken.isEmpty() ? QStringLiteral("token") : QString();
+        const bool agents = m_form.opened == QLatin1String("yumdrake_agents");
+        const QString field = agents ? QStringLiteral("agents_token") : QStringLiteral("token");
+        // The login the form was opened from needs its token, unless it has one. Otherwise each works without the other.
+        const bool needed = m_form.mode != QLatin1String("edit") || (m_form.token.isEmpty() && m_form.agentsToken.isEmpty());
+        return needed && (agents ? m_form.agentsToken : m_form.token).isEmpty() ? field : QString();
     }
     for (const QString &field : formFields()) {
         if (field == QLatin1String("site") && connectors::cleanSite(m_form.site).isEmpty()) return field;
@@ -287,10 +298,12 @@ QString ConnectorsController::firstEmptyField() const
 bool ConnectorsController::canSubmit() const
 {
     if (m_form.service.isEmpty()) return false;
-    if (m_form.service == QLatin1String("yumdrake"))
-        return !m_form.site.trimmed().isEmpty()
-            && (!m_form.token.isEmpty() || !m_form.agentsToken.isEmpty()
-                || (m_form.mode == QLatin1String("edit") && (m_form.savedToken || m_form.savedAgents)));
+    if (m_form.service == QLatin1String("yumdrake")) {
+        if (m_form.site.trimmed().isEmpty()) return false;
+        if (m_form.mode != QLatin1String("edit"))
+            return !(m_form.opened == QLatin1String("yumdrake_agents") ? m_form.agentsToken : m_form.token).isEmpty();
+        return !m_form.token.isEmpty() || !m_form.agentsToken.isEmpty() || !m_form.tokenAt.isEmpty();
+    }
     const QString missing = firstEmptyField();
     return missing.isEmpty() || (missing == QLatin1String("token") && keepsSavedToken());
 }
@@ -342,13 +355,14 @@ void ConnectorsController::submitYumdrake(bool unchecked)
         emit refused(m_failedField);
         return;
     }
-    // The logins with a typed token, the owner's first; with none typed, the saved ones are checked again.
+    // The logins with a typed token, the owner's first, and the saved ones whose token is for another server: Core
+    // refuses those, so that nothing ends as a success while one is missing. With nothing typed the saved ones are checked.
     QStringList logins;
-    if (!m_form.token.isEmpty()) logins << QStringLiteral("yumdrake");
-    if (!m_form.agentsToken.isEmpty()) logins << QStringLiteral("yumdrake_agents");
-    if (logins.isEmpty()) {
-        if (m_form.savedToken) logins << QStringLiteral("yumdrake");
-        if (m_form.savedAgents) logins << QStringLiteral("yumdrake_agents");
+    const bool nothing = m_form.token.isEmpty() && m_form.agentsToken.isEmpty();
+    for (const char *name : {"yumdrake", "yumdrake_agents"}) {
+        const QString login = QLatin1String(name);
+        const bool typed = !(login == m_form.service ? m_form.token : m_form.agentsToken).isEmpty();
+        if (typed || moved(login) || (nothing && m_form.tokenAt.contains(login))) logins << login;
     }
     // What was saved a moment ago is not sent again: unchecked, it would undo that check.
     for (const QString &saved : std::as_const(m_form.done)) logins.removeAll(saved);
@@ -371,6 +385,7 @@ void ConnectorsController::sendLogins(QStringList logins, const QString &server,
         if (r.ok) {
             apply(r.result.toObject());
             m_form.done << login;
+            m_form.tokenAt.insert(login, server);
             emit settingsStale();
             if (logins.isEmpty()) close();
             else sendLogins(logins, server, unchecked);

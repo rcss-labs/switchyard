@@ -950,6 +950,8 @@ void FakeDaemon::install()
             return r;
         };
         if (token.isEmpty() && !connectors.value(name).value("is_set").toBool()) return refused("token", "Enter a token.");
+        if (token.isEmpty() && tokenSites.contains(name) && tokenSites.value(name) != site)
+            return refused("token", "Enter this token again for the new server.");
         if (!unchecked) {
             if (site.contains("nosuch")) return refused("site", "There is no Jira site at " + site + ".");
             if (token.contains("bad"))
@@ -970,6 +972,7 @@ void FakeDaemon::install()
         }
         if (name.startsWith("yumdrake")) {
             settings.yumdrakeUrl = site;
+            tokenSites.insert(name, site);
             if (entry.contains("access") && name == "yumdrake_agents" && token.contains("write")) entry["access"] = "changes";
         }
         turn(name, true);

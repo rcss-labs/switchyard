@@ -96,7 +96,7 @@ Card {
                                 kind: main ? "primary" : "normal"
                                 text: busy ? "Checking..." : modelData.title
                                 enabled: !busy
-                                Accessible.name: busy ? "Checking " + login.info.title : modelData.name
+                                Accessible.name: busy ? "Checking " + login.info.named : modelData.name
                                 onClicked: card.act(modelData.id, login.modelData)
                             }
                         }

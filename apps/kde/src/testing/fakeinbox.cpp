@@ -179,5 +179,8 @@ void FakeDaemon::seedYumdrake()
     inbox.insert(run.id, run);
     settings.yumdrakeUrl = "https://yum.example.com";
     if (!settings.enabledSources.contains(SourceKind::Yumdrake)) settings.enabledSources << SourceKind::Yumdrake;
-    for (const char *name : {"yumdrake", "yumdrake_agents"}) connectors.insert(name, connectorEntry(name, "connected"));
+    for (const char *name : {"yumdrake", "yumdrake_agents"}) {
+        connectors.insert(name, connectorEntry(name, "connected"));
+        tokenSites.insert(name, settings.yumdrakeUrl);
+    }
 }

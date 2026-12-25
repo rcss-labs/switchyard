@@ -153,9 +153,9 @@ QString permissions(const QString &service)
     if (in(service, "slack"))
         return QStringLiteral("Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read and groups:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token.");
     if (in(service, "yumdrake"))
-        return QStringLiteral("A limited, read-only token of your own. It needs view_logs for the log in a brief.");
+        return QStringLiteral("Your own read-only token. Allow view_logs, so that an agent you start on a run gets its log.");
     if (in(service, "yumdrake_agents"))
-        return QStringLiteral("A token of a service user, which a global admin of Yumdrake mints. Read-only to begin with.");
+        return QStringLiteral("A token of a service user. A global admin of Yumdrake creates it. Start with read-only.");
     return QStringLiteral("A service account that may read the vaults your credentials are in.");
 }
 
@@ -284,6 +284,8 @@ QList<Problem> problems(const QList<Status> &statuses, const QStringList &enable
         if (!enabledSources.contains(service)) continue;
         for (const Status &status : statuses) {
             if (status.name != service || !status.state) continue;
+            // Without view_logs the Inbox lists every run: the card says what is missing.
+            if (service == QLatin1String("yumdrake") && *status.state == State::Incomplete && status.missing == QStringList{"view_logs"}) continue;
             const Card c = plainCard(service, status, now, zone);
             if (*status.state == State::Refused || *status.state == State::Incomplete) out << Problem{service, c.words};
             // Signed in, and something is still wrong: Jira does not accept the query.

@@ -28,7 +28,7 @@ SyDialog {
         Tick { id: comment; objectName: "finishCommentBox"; Layout.fillWidth: true; text: "Comment on the ticket or thread with a summary and PR link"; enabled: dialog.commentable }
         Tick { id: worktree; Layout.fillWidth: true; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
         Tick { id: obsidian; Layout.fillWidth: true; text: "Export plan, decisions and summary to Obsidian" }
-        QQC2.Label { visible: !dialog.agent.sourceItemId; text: "Comment-back needs a source. Use Link to ticket... first."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
+        QQC2.Label { objectName: "finishNoComment"; visible: !dialog.commentable; text: dialog.agent.sourceItemId ? "Yumdrake runs take no comments." : "Comment-back needs a source. Use Link to ticket... first."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: dialog.warnings.length > 0

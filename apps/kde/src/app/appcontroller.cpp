@@ -167,7 +167,7 @@ AppController::AppController(QObject *parent)
     connect(&m_templates, &TemplatesController::changed, &m_startPlan, &StartPlan::refresh);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
-    m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
+    m_inboxFiltered.setSearchRoles({"title", "externalId", "readableId", "status"});
     m_inboxFiltered.setFilters({{"dismissed", false}});
     m_inboxFiltered.setExempt([this](const QString &id, const QString &role) {
         if (id != m_heldItem) return false;
@@ -432,8 +432,11 @@ void AppController::showConnector(const QString &service)
 void AppController::applySettings(const QJsonObject &stored)
 {
     if (stored == m_settings.received) return;
+    const QString server = m_settings.yumdrakeUrl;
     m_settings = Settings::fromJson(stored);
     Q_EMIT settingsChanged();
+    // Whether the open agent's run has a link depends on the server.
+    if (m_settings.yumdrakeUrl != server && !m_selected.isEmpty()) Q_EMIT selectedAgentChanged();
 }
 
 void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callback)
@@ -1222,7 +1225,7 @@ void AppController::setSkillFilters(const QVariantMap &filters)
 QString AppController::linkLabel(const QString &sourceKind, const QString &url) const
 {
     const auto kind = fromWire<SourceKind>(sourceKind);
-    if (!kind || linkToOpen(url, jiraBase(), m_settings.yumdrakeUrl).isEmpty()) return {};
+    if (!kind || sourceLinkToOpen(*kind, url, jiraBase(), m_settings.yumdrakeUrl).isEmpty()) return {};
     return sourceLinkLabel(*kind);
 }
 

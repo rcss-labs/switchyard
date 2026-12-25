@@ -17,7 +17,9 @@ class ConnectorsController : public QObject {
     Q_OBJECT
     /// False when Core has no connectors.* at all.
     Q_PROPERTY(bool supported READ supported NOTIFY changed)
-    /// {service: {title, loaded, shape, words, note, about, cliMissing, configured, checking, actions: [{id, title, name}]}}
+    /// False for a Core from before Yumdrake: it is then named nowhere.
+    Q_PROPERTY(bool yumdrake READ offersYumdrake NOTIFY changed)
+    /// {service: {title, named, loaded, shape, words, note, about, cliMissing, configured, checking, actions: [{id, title, name}]}}
     Q_PROPERTY(QVariantMap cards READ cards NOTIFY changed)
     /// [{service, line, button}]
     Q_PROPERTY(QVariantList problems READ problems NOTIFY changed)
@@ -59,6 +61,7 @@ public:
     ~ConnectorsController() override;
 
     bool supported() const { return m_supported; }
+    bool offersYumdrake() const { return status(QStringLiteral("yumdrake")) != nullptr; }
     QVariantMap cards() const;
     QVariantList problems() const;
     bool testable() const;
@@ -136,18 +139,20 @@ private:
     struct Form {
         QString service, mode, site, email, token;
         bool savedToken = false, checks = true;
-        // Yumdrake: the second login, the one the form was opened from, and those already saved with what is typed.
-        QString agentsToken;
-        bool savedAgents = false, forAgents = false;
+        // Yumdrake: the second token, the login the form was opened from, the logins already saved with what is typed, and
+        // for each saved login the server its token is for.
+        QString agentsToken, opened;
         QStringList done;
+        QMap<QString, QString> tokenAt;
     };
     void apply(const QJsonObject &entry);
     void finished(const RpcResult &result);
     void connectOnOlderCore(const QJsonObject &params, const RpcResult &missing);
     bool keepsSavedToken() const { return m_form.mode == QLatin1String("edit") && m_form.savedToken; }
     void edited();
-    /// Whether a saved token of this login still works, so that the field may be left empty.
-    bool holds(const QString &login) const;
+    /// Whether the saved token of this login is for another server than the one in the form: it has to be typed again.
+    bool moved(const QString &login) const;
+    QString yumdrakeHint(const QString &login) const;
     void submitYumdrake(bool unchecked);
     void sendLogins(QStringList logins, const QString &server, bool unchecked);
 

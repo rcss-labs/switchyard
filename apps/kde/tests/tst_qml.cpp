@@ -2539,11 +2539,38 @@ private slots:
         s.smallestWindow();
         s.scrollTo("sourceSwitch-slack");
         s.shot(scheme + "-yumdrake-card-narrow");
+        // The end of the page, where the rest of the card is.
+        auto *page = s.itemNamed("yumdrakeHelp");
+        while (page && page->metaObject()->indexOfProperty("contentY") < 0) page = page->parentItem();
+        QVERIFY(page);
+        page->setProperty("contentY", qMax(0.0, page->property("contentHeight").toDouble() - page->height()));
+        s.shot(scheme + "-yumdrake-card-narrow-lower");
+        auto refused = FakeDaemon::connectorEntry("yumdrake", "refused");
+        refused["problem"] = "Yumdrake no longer accepts this token. It expired on 24 December 2026 at 23:59, or a global admin revoked it; "
+                             "make a new read-only token on the server's CLI page and save it here.";
+        auto longName = FakeDaemon::connectorEntry("yumdrake_agents", "connected");
+        longName["account"] = "svc-platform-engineering-deploy-automation-agents-eu-central-1";
+        longName["cli_missing"] = true;
+        s.daemon.connectors["yumdrake_agents"] = longName;
+        s.daemon.setConnector(refused);
+        QTRY_VERIFY(textOf(s.itemNamed("connectorWords-yumdrake")).contains("expired on 24 December"));
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-refused-narrow");
+        s.window->resize(1360, 860);
+        s.settle(400);
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-refused");
+        s.smallestWindow();
+        s.daemon.setConnector("yumdrake", "connected");
+        QTRY_VERIFY(shown(s, "connector-edit-yumdrake"));
         QMetaObject::invokeMethod(s.itemNamed("connector-edit-yumdrake"), "clicked");
         QTRY_VERIFY(shown(s, "connectorSite"));
         QVERIFY(shown(s, "connectorAgentsToken"));
         QVERIFY(shown(s, "connectorTokenPage") && shown(s, "connectorAgentsTokenPage"));
         s.shot(scheme + "-yumdrake-form");
+        s.controller.connectors()->setSite("https://new.example.com");
+        s.settle(300);
+        s.shot(scheme + "-yumdrake-form-new-server");
         s.controller.connectors()->setSite("");
         QTRY_VERIFY(!shown(s, "connectorTokenPage") && !shown(s, "connectorAgentsTokenPage"));
         s.controller.connectors()->close();
@@ -2635,6 +2662,66 @@ private slots:
         QTRY_VERIFY(shown(s, "finishCommentBox"));
         QVERIFY(!s.itemNamed("finishCommentBox")->property("enabled").toBool());
         QVERIFY(!s.itemNamed("finishCommentBox")->property("checked").toBool());
+        QCOMPARE(textOf(s.itemNamed("finishNoComment")), QString("Yumdrake runs take no comments."));
+    }
+
+    void searchingForARunsNumberFindsIt()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.controller.inbox()->setSearchText("#4812");
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+    }
+
+    void aRunsLinkToAnotherServerIsNotOffered()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.inbox["y1"].url = "https://evil.example/runs/4812";
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseItem(s, "y1");
+        QTRY_VERIFY(inboxText(s, "roll-backends"));
+        QVERIFY(!shown(s, "inboxDetailLink"));
+    }
+
+    // The agent's header is told when the server that decides about its link changes.
+    void theSourceLinkOfAnAgentFollowsTheServer()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.sessions["s1"].sourceItemId = "y1";
+        s.daemon.settings.yumdrakeUrl = "https://other.example.com";
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_COMPARE(s.controller.selectedAgent().value("sourceExternalId").toString(), QString("#4812"));
+        s.settle(400);
+        QCOMPARE(s.controller.selectedAgent().value("sourceLinkLabel").toString(), QString());
+        QSignalSpy changed(&s.controller, &AppController::selectedAgentChanged);
+        s.daemon.settings.yumdrakeUrl = "https://yum.example.com";
+        s.daemon.setConnector("yumdrake", "connected"); // Core says so after a connect
+        QTRY_VERIFY(!changed.isEmpty());
+        QCOMPARE(s.controller.selectedAgent().value("sourceLinkLabel").toString(), QString("Open in Yumdrake"));
+    }
+
+    void aCoreWithoutYumdrakeDoesNotNameItInTheInbox()
+    {
+        Harness s;
+        s.daemon.connectors.remove("yumdrake");
+        s.daemon.connectors.remove("yumdrake_agents");
+        s.daemon.inbox.clear();
+        s.daemon.settings.enabledSources.clear();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxSource-slack"));
+        QVERIFY(!shown(s, "inboxSource-yumdrake"));
+        QStringList texts;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible()) texts << item->property("text").toString();
+        QVERIFY2(!texts.join('\n').contains("Yumdrake", Qt::CaseInsensitive), qPrintable(texts.join('\n')));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void theNoticeOfAnOpenedAgentOpensIt()

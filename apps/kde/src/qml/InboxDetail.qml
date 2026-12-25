@@ -12,7 +12,7 @@ ColumnLayout {
     signal failed(string message)
     spacing: 0
     readonly property string sourceName: item.source === "jira" ? "Jira" : item.source === "github" ? "GitHub" : item.source === "yumdrake" ? "Yumdrake" : "Slack"
-    readonly property string linkLabel: has ? app.linkLabel(item.source, item.url) : ""
+    readonly property string linkLabel: { app.settings.yumdrake_url; return has ? app.linkLabel(item.source, item.url) : "" }
     readonly property int step: Look.xs
     property string shownId: ""
     /// What can be done with the item. Set only when it differs, so that an open menu stays.
