@@ -1,5 +1,6 @@
 #include "terminalslot.h"
 
+#include "diffhighlighter.h"
 #include "graphs.h"
 #include "terminalbridge.h"
 
@@ -62,5 +63,6 @@ void registerSwitchyardQmlTypes()
     qmlRegisterType<ArcGauge>("Switchyard.Native", 1, 0, "ArcGauge");
     qmlRegisterType<WorkerLines>("Switchyard.Native", 1, 0, "WorkerLines");
     qmlRegisterType<WorkerMark>("Switchyard.Native", 1, 0, "WorkerMark");
+    qmlRegisterType<DiffHighlighter>("Switchyard.Native", 1, 0, "DiffHighlighter");
     qmlRegisterType<LaneStrip>("Switchyard.Native", 1, 0, "LaneStrip");
 }

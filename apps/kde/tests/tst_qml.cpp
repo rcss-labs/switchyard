@@ -1878,6 +1878,28 @@ private slots:
         QTRY_VERIFY(saying(s, why));
     }
 
+    void aDisabledOpenInEditorSaysWhy()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        FakeOpener opener; // neither VS Code nor Kate
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        if (!s.controller.editor().isEmpty()) QSKIP("an editor is installed here");
+        s.controller.openAgent("s3", "files");
+        QQuickItem *button = nullptr;
+        QTRY_VERIFY([&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (!button && item->objectName().startsWith("fileOpen_") && item->isVisible() && item->width() > 0 && wholeOnScreen(s, item->objectName())) button = item;
+            return button != nullptr;
+        }());
+        s.settle(500);
+        QVERIFY(!button->isEnabled());
+        QTest::mouseMove(s.window->quickWidget(), sceneRect(button).center() - QPoint(2, 2));
+        QTest::mouseMove(s.window->quickWidget(), sceneRect(button).center());
+        QTRY_VERIFY2(!popupRects(s).isEmpty(), "nothing says why it is off");
+    }
+
     void theMenuOfTheHeaderHoldsWhatIsNotAButton()
     {
         Harness s;
@@ -1894,6 +1916,104 @@ private slots:
         auto *dialog = s.mainView()->findChild<QObject *>("templateDialog");
         QVERIFY(dialog);
         QTRY_VERIFY(dialog->property("visible").toBool());
+    }
+
+    void notesOfAnAgentNeverLoadRemoteImages()
+    {
+        Harness s;
+        Note note = s.daemon.notes.value(0);
+        note.id = "n-img";
+        note.sessionId = "s1";
+        note.body = "Seen ![the picture](http://images.invalid/x.png) <img src=\"http://images.invalid/y.png\">";
+        s.daemon.notes << note;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "info");
+        const auto text = [&](const QString &part) {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible() && item->property("text").toString().contains(part)) return item->property("text").toString();
+            return QString();
+        };
+        QTRY_VERIFY(!text("the picture").isEmpty());
+        QVERIFY2(!text("the picture").contains("images.invalid/x.png"), qPrintable(text("the picture")));
+        QVERIFY2(!text("the picture").contains(QRegularExpression("(?<!\\\\)<img")), qPrintable(text("the picture"))); // escaped, shown as words
+    }
+
+    void aLongDiffLineCanBeScrolledToAndTheLinesSelected()
+    {
+        Harness s;
+        s.daemon.setDiff("s3", "diff --git a/x b/x\n+first " + QString("word ").repeated(80) + "END\n-second\n");
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "diff");
+        QTRY_VERIFY(shown(s, "diffText"));
+        s.settle(400);
+        auto *text = s.itemNamed("diffText");
+        auto *scroll = s.itemNamed("diffScroll");
+        QVERIFY(text->property("selectByMouse").toBool());
+        QVERIFY(scroll->property("contentWidth").toReal() > scroll->width());
+        QVERIFY(text->width() >= text->property("contentWidth").toReal() - 1); // nothing is cut off
+        QMetaObject::invokeMethod(text, "selectAll");
+        const QString selected = text->property("selectedText").toString();
+        QVERIFY2(selected.contains("END") && selected.contains("second"), qPrintable(selected));
+    }
+
+    void rulesStandUnderEachOtherInANarrowPanel()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "rules");
+        QQuickItem *own = nullptr, *other = nullptr;
+        QTRY_VERIFY((own = saying(s, "CLAUDE.md (read by this agent)")) != nullptr);
+        QTRY_VERIFY((other = saying(s, "AGENTS.md (other tool, for comparison)")) != nullptr);
+        s.settle(400);
+        QCOMPARE(sceneRect(other).left(), sceneRect(own).left());
+        QVERIFY(sceneRect(other).top() > sceneRect(own).bottom());
+    }
+
+    void whatAPanelHoldsLinesUpWithItsTitle()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "info");
+        const std::pair<const char *, const char *> first[] = {
+            {"info", "infoBranch"}, {"diff", "diffSummary"}, {"files", "filesSearch"}, {"environment", "accountCard"}, {"bundles", "bundleChoose"}};
+        for (const auto &[panel, name] : first) {
+            s.daemon.setDiff("s3", "diff --git a/x b/x\n+y\n");
+            s.controller.openAgent("s3", panel);
+            QTRY_VERIFY2(shown(s, name), name);
+            s.settle(500);
+            auto *item = s.itemNamed(name);
+            const int left = sceneRect(s.itemNamed("agentPanel")).left();
+            QVERIFY2(s.itemNamed("panelTitle"), "no panel title");
+            QCOMPARE(sceneRect(s.itemNamed("panelTitle")).left() - left, 16);
+            const int at = QString(panel) == "info" ? sceneRect(s.itemNamed("infoBranchName")).left() - left : sceneRect(item).left() - left;
+            QVERIFY2(at == 16, qPrintable(QString("%1 starts at %2").arg(panel).arg(at)));
+            s.shot(QString("agent-panel-%1").arg(panel));
+        }
+    }
+
+    void theStripSaysWhatEachIconIsAndScrollsInALowWindow()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "panelButton-pull"));
+        for (const char *title : {"Brief", "Diff", "Info", "Environment", "Pull request"}) QVERIFY2(saying(s, title), title);
+        // A word is never cut in two.
+        for (auto *item : visualItems(s.itemNamed("panelStrip")))
+            if (item->objectName() == "panelWord")
+                QVERIFY2(item->property("lineCount").toInt() <= item->property("text").toString().split(' ').size(), qPrintable(item->property("text").toString()));
+        s.window->resize(960, 420);
+        s.settle(400);
+        auto *scroll = s.itemNamed("panelStripScroll");
+        QVERIFY(scroll);
+        QVERIFY(scroll->property("contentHeight").toReal() > scroll->height());
+        scroll->setProperty("contentY", scroll->property("contentHeight").toReal() - scroll->height());
+        s.settle(200);
+        QVERIFY(wholeOnScreen(s, "panelButton-pull"));
     }
 
     void usageAndMachineScreensShowFiguresAndMachinePollsOnlyWhileShown()
@@ -2955,7 +3075,7 @@ private slots:
         QVERIFY2(t.height() >= w.height() * 0.7, qPrintable(QString("terminal %1x%2 in %3x%4").arg(t.width()).arg(t.height()).arg(w.width()).arg(w.height())));
         // The sidebar gives way: what is right of it is the terminal and the thin strip of panel icons.
         const int strip = qRound(s.itemNamed("panelStrip")->width());
-        QVERIFY2(strip <= w.width() * 0.05, qPrintable(QString("the strip is %1 wide").arg(strip)));
+        QVERIFY2(strip <= 72, qPrintable(QString("the strip is %1 wide").arg(strip))); // icons with words under them
         QVERIFY2(t.width() + strip >= w.width() * 0.7, qPrintable(QString("terminal %1x%2 and strip %3 in %4x%5").arg(t.width()).arg(t.height()).arg(strip).arg(w.width()).arg(w.height())));
         s.shot("89-agent-small");
     }

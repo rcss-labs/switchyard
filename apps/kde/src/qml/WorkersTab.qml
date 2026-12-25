@@ -20,7 +20,7 @@ ColumnLayout {
         Layout.fillHeight: true
         clip: true
         // The picture keeps clear of the zoom buttons, so that no box lies under them.
-        readonly property real free: height - (tab.wc.selected === "" ? zoomBar.height + Kirigami.Units.largeSpacing * 2 : 0)
+        readonly property real free: height - (tab.wc.selected === "" ? zoomBar.height + Look.l * 2 : 0)
         onWidthChanged: tab.wc.setViewSize(width, free)
         onFreeChanged: tab.wc.setViewSize(width, free)
         Component.onCompleted: tab.wc.setViewSize(width, free)
@@ -32,7 +32,7 @@ ColumnLayout {
         }
         QQC2.Label {
             anchors.centerIn: parent
-            width: Math.min(parent.width - Kirigami.Units.gridUnit * 2, Kirigami.Units.gridUnit * 22)
+            width: Math.min(parent.width - Look.l * 2, Look.size(400))
             visible: tab.message !== ""
             text: tab.message
             textFormat: Text.PlainText
@@ -248,45 +248,39 @@ ColumnLayout {
                 id: zoomBar
                 objectName: "workerZoomBar"
                 visible: tab.wc.selected === ""
-                anchors { right: parent.right; bottom: parent.bottom; margins: Kirigami.Units.largeSpacing }
-                width: controls.implicitWidth + 2
-                height: controls.implicitHeight + 2
-                radius: Kirigami.Units.cornerRadius
-                color: Kirigami.Theme.backgroundColor
-                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.2)
+                anchors { right: parent.right; bottom: parent.bottom; margins: Look.l }
+                width: controls.implicitWidth + Look.s
+                height: controls.implicitHeight + Look.s
+                radius: Look.cardRadius
+                color: Look.card
+                border.color: Look.line
                 // Not the diagram underneath: a click between the buttons does nothing.
                 MouseArea { anchors.fill: parent }
                 RowLayout {
                     id: controls
                     anchors.centerIn: parent
                     spacing: 0
-                    QQC2.ToolButton {
+                    ActionButton {
                         objectName: "workerZoomOut"
+                        kind: "ghost"
                         icon.name: "zoom-out"
-                        text: "Zoom out"
-                        Accessible.name: text
-                        display: QQC2.AbstractButton.IconOnly
+                        tip: "Zoom out"
                         onClicked: tab.wc.zoomStep(0.8)
-                        QQC2.ToolTip.text: text
-                        QQC2.ToolTip.visible: hovered
                     }
-                    QQC2.ToolButton {
+                    ActionButton {
                         objectName: "workerZoomIn"
+                        kind: "ghost"
                         icon.name: "zoom-in"
-                        text: "Zoom in"
-                        Accessible.name: text
-                        display: QQC2.AbstractButton.IconOnly
+                        tip: "Zoom in"
                         onClicked: tab.wc.zoomStep(1.25)
-                        QQC2.ToolTip.text: text
-                        QQC2.ToolTip.visible: hovered
                     }
-                    QQC2.ToolButton {
+                    ActionButton {
                         objectName: "workerFit"
+                        kind: "ghost"
                         text: "Fit"
+                        tip: "Show everything"
                         Accessible.name: "Fit the whole diagram"
                         onClicked: tab.wc.fitAll()
-                        QQC2.ToolTip.text: "Show everything"
-                        QQC2.ToolTip.visible: hovered
                     }
                 }
             }
