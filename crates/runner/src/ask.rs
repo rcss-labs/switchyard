@@ -2,7 +2,9 @@
 //! folder with the environment an agent starts with. Only what a parser takes out leaves this
 //! module: no value of a variable, no command line and no output of a program.
 
-use crate::programs::ProgramFinder;
+use crate::programs::{
+    sets_yumdrake, yield_yumdrake, ProgramFinder, YUMDRAKE_PAIR, YUMDRAKE_VARIABLES,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -97,7 +99,9 @@ impl AskEnv {
             Some(program) => programs.environment_for(&program, self.added.clone()),
             None => {
                 let mut env = programs.environment();
-                env.extend(self.added.clone());
+                let mut added = self.added.clone();
+                yield_yumdrake(&env, &mut added);
+                env.extend(added);
                 env
             }
         }
@@ -140,7 +144,13 @@ pub fn answer(ask: &Ask, programs: &ProgramFinder) -> serde_json::Result<Value> 
         }
         Question::Toolbox { extra, sources } => {
             let terminal = programs.environment_in(cwd);
-            serde_json::to_value(toolbox(&env, terminal.as_ref(), cwd, ask, extra, sources))
+            let mut sources = sources.clone();
+            // The pair gave way to this computer's shell: what is there is the owner's.
+            let added = &ask.env.added;
+            if added.contains_key(YUMDRAKE_PAIR) && sets_yumdrake(&programs.environment()) {
+                sources.retain(|name, _| !YUMDRAKE_VARIABLES.contains(&name.as_str()));
+            }
+            serde_json::to_value(toolbox(&env, terminal.as_ref(), cwd, ask, extra, &sources))
         }
     }
 }
@@ -809,6 +819,34 @@ mod tests {
         std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         Env::from([("PATH".into(), format!("{}:/usr/bin:/bin", dir.display()))])
+    }
+
+    /// An agent whose program is not found is asked about with the owner's environment and what
+    /// Switchyard adds: the pair gives way there, too.
+    #[test]
+    fn without_a_program_the_yumdrake_pair_still_gives_way() {
+        let d = tempfile::tempdir().unwrap();
+        let shell = d.path().join("shell");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\nexport YUMDRAKE_SERVER=theirs\nfor last; do :; done\neval \"$last\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let finder = ProgramFinder::new(d.path(), Some(shell), "/usr/bin:/bin".into());
+        let ask = AskEnv {
+            added: ["YUMDRAKE_SERVER", "YUMDRAKE_TOKEN", YUMDRAKE_PAIR]
+                .map(|name| (name.to_string(), "ours".to_string()))
+                .into(),
+            ..Default::default()
+        };
+        let env = ask.resolve(&finder);
+        assert_eq!(
+            env.get("YUMDRAKE_SERVER").map(String::as_str),
+            Some("theirs")
+        );
+        assert!(!env.contains_key("YUMDRAKE_TOKEN"));
+        assert!(!env.contains_key(YUMDRAKE_PAIR));
     }
 
     fn said(outcome: Outcome) -> Said {

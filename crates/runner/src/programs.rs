@@ -25,6 +25,29 @@ const OF_THE_SHELL: &[&str] = &["TERM", "PWD", "OLDPWD", "SHLVL", "_"];
 
 type Env = BTreeMap<String, String>;
 
+/// The server and the token that the `yumdrake` command reads.
+pub const YUMDRAKE_VARIABLES: [&str; 2] = ["YUMDRAKE_SERVER", "YUMDRAKE_TOKEN"];
+/// Comes with a launch whose two Yumdrake variables are Switchyard's own login, so that the
+/// computer the agent starts on can tell them from stored credentials. No agent gets it.
+pub const YUMDRAKE_PAIR: &str = "SWITCHYARD_YUMDRAKE_PAIR";
+
+/// Whether an environment has a Yumdrake server or token of its own.
+pub fn sets_yumdrake(env: &Env) -> bool {
+    YUMDRAKE_VARIABLES
+        .iter()
+        .any(|name| env.get(*name).is_some_and(|value| !value.is_empty()))
+}
+
+/// Takes Switchyard's pair out of what a launch adds when the owner has either variable: a token
+/// is never sent to a server it was not given for.
+pub fn yield_yumdrake(owners: &Env, added: &mut Env) {
+    if added.remove(YUMDRAKE_PAIR).is_some() && sets_yumdrake(owners) {
+        for name in YUMDRAKE_VARIABLES {
+            added.remove(name);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ProgramFinder {
     home: PathBuf,
@@ -122,8 +145,9 @@ impl ProgramFinder {
 
     /// [`Self::environment`] with what a launch adds to it, for a program chosen by its full path.
     /// Settings that git reads from the environment (`GIT_CONFIG_COUNT`) come after the owner's.
-    pub fn environment_for(&self, program: &Path, added: Env) -> Env {
+    pub fn environment_for(&self, program: &Path, mut added: Env) -> Env {
         let mut env = self.environment();
+        yield_yumdrake(&env, &mut added);
         let count = |env: &Env| -> usize {
             env.get("GIT_CONFIG_COUNT")
                 .and_then(|n| n.trim().parse().ok())
@@ -161,6 +185,13 @@ impl ProgramFinder {
         let search =
             |env: Env| crate::tools::locate_in(name, None, Some(env["PATH"].clone().into()));
         search(self.ask(|_| true)).or_else(|| search(self.environment()))
+    }
+
+    /// [`Self::find`] in the `PATH` that is known: the shell is not asked again for a program
+    /// that is missing.
+    pub fn find_known(&self, name: &str) -> Option<PathBuf> {
+        let path = self.path().into();
+        crate::tools::locate_in(name, None, Some(path))
     }
 
     /// `path()` for a program chosen by its full path: what lies beside it (such as `node`) is
@@ -477,5 +508,34 @@ mod tests {
         assert_eq!(set[name], "0");
         let unset = finder(dir.path(), "").environment_for(Path::new("/n/bin/x"), added());
         assert_eq!(unset[name], "1");
+    }
+
+    #[test]
+    fn the_yumdrake_pair_of_switchyard_gives_way_whole_to_a_variable_of_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let vars = |marker: bool| {
+            let mut env = Env::from(YUMDRAKE_VARIABLES.map(|n| (n.to_string(), "ours".into())));
+            if marker {
+                env.insert(YUMDRAKE_PAIR.into(), "1".into());
+            }
+            env
+        };
+        let given = |startup: &str, added: Env| {
+            finder(dir.path(), startup).environment_for(Path::new("/n/bin/x"), added)
+        };
+        for theirs in YUMDRAKE_VARIABLES {
+            let env = given(&format!("export {theirs}=theirs"), vars(true));
+            for name in YUMDRAKE_VARIABLES {
+                let expected = (name == theirs).then_some("theirs");
+                assert_eq!(env.get(name).map(String::as_str), expected, "{theirs}");
+            }
+            assert!(!env.contains_key(YUMDRAKE_PAIR));
+            // Stored credentials are not the pair: they win, as every credential does.
+            let env = given(&format!("export {theirs}=theirs"), vars(false));
+            assert_eq!(env[theirs], "ours");
+        }
+        let env = given("", vars(true));
+        assert_eq!(env["YUMDRAKE_TOKEN"], "ours");
+        assert!(!env.contains_key(YUMDRAKE_PAIR));
     }
 }

@@ -7,6 +7,7 @@ use switchyard_proto::{
     RefreshPath, SessionToolbox, Toolbox, ToolboxState, VariableRow, LOCAL_HOST,
 };
 use switchyard_runner::ask::{Ask, Question};
+use switchyard_runner::programs::{YUMDRAKE_PAIR, YUMDRAKE_VARIABLES};
 
 /// How long an answer stays good.
 const KEPT: Duration = Duration::from_secs(600);
@@ -123,6 +124,7 @@ impl Engine {
             }
         })?;
         let env = self.agent_environment(session, &ws).await?;
+        let pair = env.env.added.contains_key(YUMDRAKE_PAIR);
         let env_sources = env.sources.clone();
         let ask = Ask {
             cwd: session.path.clone(),
@@ -147,7 +149,17 @@ impl Engine {
                     let note = "Switchyard was restarted: this is what a start would get now.";
                     toolbox.notes.push(note.into());
                 }
+                // The Runner there was given no values: a row of the pair is its shell's, and
+                // then Switchyard adds neither.
+                let theirs = pair
+                    && toolbox
+                        .variables
+                        .iter()
+                        .any(|v| YUMDRAKE_VARIABLES.contains(&v.name.as_str()));
                 for name in env.unread {
+                    if theirs && YUMDRAKE_VARIABLES.contains(&name.as_str()) {
+                        continue;
+                    }
                     let source = env_sources.get(&name).cloned();
                     toolbox.variables.retain(|v| v.name != name);
                     toolbox.variables.push(VariableRow {
