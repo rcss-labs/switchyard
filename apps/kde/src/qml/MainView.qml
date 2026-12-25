@@ -47,8 +47,14 @@ Item {
         z: 3
     }
 
+    ErrorBar {
+        id: errorBar
+        anchors { top: updateBanner.bottom; left: parent.left; right: parent.right }
+        z: 3
+    }
+
     RowLayout {
-        anchors { top: updateBanner.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
+        anchors { top: errorBar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
         spacing: 0
 
         Sidebar {

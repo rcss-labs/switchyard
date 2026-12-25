@@ -6,6 +6,7 @@
 #include <QScrollBar>
 #include <QQmlContext>
 #include <QQmlExpression>
+#include <QQmlProperty>
 #include <QAccessible>
 #include <QApplication>
 #include <csignal>
@@ -215,6 +216,48 @@ static void clickTerminal(Harness &s)
 }
 
 static QString textOf(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item ? item->property("text").toString() : QString(); }
+
+/// A click on the close button of a message, wherever the message keeps it.
+static void closeMessage(Harness &s, const QString &name)
+{
+    auto *message = s.itemNamed(name);
+    QVERIFY2(message && message->isVisible(), qPrintable(name + " is not on screen"));
+    QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+    s.settle(400); // the message grows in; the button is not in its place before
+    for (auto *item : visualItems(message)) {
+        if (!item->isVisible() || QQmlProperty::read(item, "icon.name").toString() != "dialog-close") continue;
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(item).center());
+        s.settle(400);
+        return;
+    }
+    QFAIL(qPrintable(name + " has no close button"));
+}
+
+/// The nearest item above the named one that has this property.
+static QQuickItem *ownerOf(Harness &s, const QString &name, const char *property)
+{
+    auto *item = s.itemNamed(name);
+    while (item && item->metaObject()->indexOfProperty(property) < 0) item = item->parentItem();
+    return item;
+}
+
+/// Whether all of the item is where the owner can see it: inside the window and cut off by no scrolled area.
+static bool wholeOnScreen(Harness &s, const QString &name)
+{
+    auto *item = s.itemNamed(name);
+    if (!item || !item->isVisible() || item->height() <= 0) return false;
+    const QRect own = sceneRect(item);
+    QRect seen = own & s.window->quickWidget()->rect();
+    for (auto *up = item->parentItem(); up; up = up->parentItem())
+        if (up->clip()) seen &= sceneRect(up);
+    return seen == own;
+}
+
+static QStringList g_announced;
+static void recordAnnouncements(QAccessibleEvent *event)
+{
+    if (event->type() == QAccessible::Announcement) g_announced << static_cast<QAccessibleAnnouncementEvent *>(event)->message();
+}
 
 class TstQml : public QObject {
     Q_OBJECT
@@ -2845,6 +2888,147 @@ private slots:
         QVERIFY(s.waitConnected());
         s.settle(400);
         s.shot("17-inbox-error");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- failures no page shows by itself, dialogs and messages that are closed -----------------------------------
+
+    void aFailureNobodyElseShowsIsSaidAboveEveryPageUntilItIsClosed()
+    {
+        Harness s;
+        s.server.setHandler("sessions.pin", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "cannot <b>pin</b>"); });
+        s.server.setHandler("projects.set_color", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "no colour"); });
+        QVERIFY(s.waitConnected());
+        QVERIFY(!shown(s, "errorBar"));
+        const auto previous = QAccessible::installUpdateHandler(recordAnnouncements);
+        g_announced.clear();
+        s.controller.setPinned("s1", true);
+        QTRY_VERIFY(shown(s, "errorBar"));
+        QCOMPARE(::textOf(s, "errorBar"), AppController::plainText("cannot <b>pin</b>"));
+        QTRY_COMPARE(g_announced, QStringList{"cannot <b>pin</b>"});
+        QAccessible::installUpdateHandler(previous);
+
+        // Above the terminal, not behind it.
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->isVisible(); }, 8000));
+        s.settle(600);
+        QVERIFY(shown(s, "errorBar"));
+        QVERIFY(sceneRect(s.itemNamed("errorBar")).bottom() <= s.window->terminalHost()->geometry().top());
+        s.shot("error-bar-agent");
+        s.openSettings("general");
+        QVERIFY(wholeOnScreen(s, "errorBar"));
+
+        // A second one waits for the first to be read; the same one again adds nothing.
+        s.controller.setProjectColor("/tmp/x", "red");
+        s.controller.setPinned("s1", true);
+        QTRY_COMPARE(s.server.countOf("sessions.pin"), 2);
+        s.settle(300);
+        QVERIFY(::textOf(s, "errorBar").startsWith(AppController::plainText("cannot <b>pin</b>")));
+        QVERIFY(::textOf(s, "errorBar").endsWith("(1 more)"));
+        closeMessage(s, "errorBar");
+        QCOMPARE(::textOf(s, "errorBar"), QString("no colour"));
+        closeMessage(s, "errorBar");
+        QVERIFY(!shown(s, "errorBar"));
+        // Closed is not forgotten for good: it is said again when it happens again.
+        s.controller.setPinned("s1", true);
+        QTRY_VERIFY(shown(s, "errorBar"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aClickBesideADialogDoesNotCloseIt()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "sheetButtonsAccept"));
+        s.itemNamed("promptField")->setProperty("text", "typed with care");
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
+        s.settle(600);
+        QVERIFY(shown(s, "sheetButtonsAccept"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!shown(s, "sheetButtonsAccept"));
+    }
+
+    void aRefusedStartSaysWhyWithoutScrolling()
+    {
+        Harness s;
+        s.window->resize(960, 600);
+        s.daemon.createFailures << "i2";
+        s.daemon.createRefusal = "Update Switchyard on macmini to send files.";
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QTemporaryDir dir;
+        zipAndPicture(dir, qvariant_cast<QObject *>(chips->property("files")));
+        QTRY_VERIFY(shown(s, "chip_1"));
+        s.settle(300);
+        click(s, "sheetButtonsAccept");
+        QTRY_VERIFY(shown(s, "startWithoutFiles"));
+        s.settle(400);
+        QVERIFY(wholeOnScreen(s, "sheetError"));
+        QVERIFY(wholeOnScreen(s, "startWithoutFiles"));
+        QVERIFY(wholeOnScreen(s, "sheetButtonsAccept"));
+        s.shot("sheet-refused-small");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aRefusedLineOfStartSeveralIsScrolledIntoView()
+    {
+        Harness s;
+        s.window->resize(960, 600);
+        s.daemon.seedInboxSamples();
+        s.daemon.seedCare();
+        for (const char *id : {"i8", "i9"}) { // more lines than the sheet has room for
+            SourceItem more = s.daemon.inbox["i2"];
+            more.id = id;
+            s.daemon.inbox.insert(id, more);
+        }
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        const QStringList ids{"i1", "i2", "i3", "i4", "i8", "i9"};
+        s.daemon.createFailures << "i9"; // the last one
+        s.daemon.createRefusal = "the branch is already checked out";
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(ids)));
+        QObject *plan = s.controller.startPlan();
+        QTRY_VERIFY(shown(s, "startLine_i9"));
+        for (const auto &id : ids) {
+            QMetaObject::invokeMethod(plan, "setIncluded", Q_ARG(QString, id), Q_ARG(bool, true));
+            QMetaObject::invokeMethod(plan, "setRepo", Q_ARG(QString, id), Q_ARG(QString, "/home/sam/code/api"));
+        }
+        QTRY_VERIFY(plan->property("canStart").toBool());
+        s.settle(600);
+        click(s, "startButtonsAccept");
+        QTRY_VERIFY(shown(s, "startError_i9"));
+        QTRY_VERIFY(wholeOnScreen(s, "startError_i9"));
+        s.shot("start-several-refused-small");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aClosedMessageComesBackWithTheNextOneAndAnUnreadOneSurvivesAChangeOfPage()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        struct Case { const char *message; const char *property; QVariant value; };
+        const auto check = [&](const Case &c) {
+            auto *page = ownerOf(s, c.message, c.property);
+            QVERIFY(page);
+            page->setProperty(c.property, c.value);
+            QTRY_VERIFY2(shown(s, c.message), c.message);
+            s.openSettings("general");
+            if (QByteArray(c.message) == "changeNote") s.openSkills(); else s.openInbox();
+            QVERIFY2(shown(s, c.message), c.message); // not read yet
+            closeMessage(s, c.message);
+            QVERIFY2(!shown(s, c.message), c.message);
+            page->setProperty(c.property, c.value);
+            QTRY_VERIFY2(shown(s, c.message), c.message);
+        };
+        check({"inboxActionError", "actionError", QString("could not dismiss")});
+        closeMessage(s, "inboxActionError");
+        check({"inboxRefreshErrors", "refreshErrors", QStringList{"jira: timed out"}});
+        s.openSkills();
+        check({"changeNote", "changeNote", QString("Done.")});
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

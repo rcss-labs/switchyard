@@ -1,9 +1,12 @@
 import QtQuick
+import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 
 /// Dialog that tells the app it is open, so the terminal widget (which sits above the QML scene) can hide.
 Kirigami.Dialog {
     id: dialog
+    // A click beside the dialog would throw away what was typed; Escape and the close button say it on purpose.
+    closePolicy: QQC2.Popup.CloseOnEscape
     standardButtons: Kirigami.Dialog.NoButton
     padding: Kirigami.Units.largeSpacing
     preferredWidth: Kirigami.Units.gridUnit * 34
