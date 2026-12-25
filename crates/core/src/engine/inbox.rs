@@ -1,12 +1,13 @@
 //! Inbox: sources, polling and the finish-time comment.
 
-use super::connectors::{jira_lacks, no_longer_accepted, service_name};
+use super::connectors::{jira_lacks, no_longer_accepted, service_name, NoLogin};
 use super::*;
 use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
 use switchyard_intake::jira::JiraSource;
 use switchyard_intake::slack::SlackSource;
+use switchyard_intake::yumdrake::YumdrakeSource;
 use switchyard_intake::{IntakeError, Source, Token};
 use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
@@ -79,6 +80,9 @@ impl Engine {
         &self,
         kind: SourceKind,
     ) -> Result<(Box<dyn Source>, Secret), String> {
+        if kind == SourceKind::Yumdrake {
+            return self.yumdrake_source().await;
+        }
         let secret = self.source_token(kind).await?;
         let token = Token::new(secret.expose());
         let settings = self.settings();
@@ -96,9 +100,30 @@ impl Engine {
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
             SourceKind::Slack => Box::new(self.slack_source(&secret)),
-            SourceKind::Yumdrake => return Err("Yumdrake: no server set".into()),
+            SourceKind::Yumdrake => unreachable!("made above"),
         };
         Ok((source, secret))
+    }
+
+    async fn yumdrake_source(&self) -> Result<(Box<dyn Source>, Secret), String> {
+        let name = kind_name(SourceKind::Yumdrake);
+        let generation = self.connector_generation(name);
+        let login = self.yumdrake_login(name).await.map_err(|lacks| {
+            if matches!(
+                lacks,
+                NoLogin::Server | NoLogin::OtherServer | NoLogin::SavedWithoutServer
+            ) {
+                self.lacking(name, generation, lacks.message());
+            }
+            format!("Yumdrake: {}", lacks.message())
+        })?;
+        let user_id = match login.user_id {
+            Some(id) => id,
+            None => self.identify_yumdrake(&login, generation).await?,
+        };
+        let token = Token::new(login.token.expose());
+        let source = YumdrakeSource::new(self.http.clone(), &login.server, user_id, token);
+        Ok((Box::new(source), login.token))
     }
 
     pub(super) fn slack_source(&self, secret: &Secret) -> SlackSource {
@@ -112,6 +137,10 @@ impl Engine {
 
     pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
         let service = service_name(kind_name(kind));
+        // Its stored value holds the server, too: only `yumdrake_login` takes it apart.
+        if kind == SourceKind::Yumdrake {
+            return Err(format!("{service}: its token is not read this way"));
+        }
         let broker = self.broker.clone();
         let token = super::blocking(self.cfg.secret_timeout, move || {
             broker.connector_token(kind)

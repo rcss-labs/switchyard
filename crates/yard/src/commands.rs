@@ -159,7 +159,8 @@ pub enum ConnectorCommand {
     /// Set a connector's token: read from a no-echo prompt on a terminal, else one line from
     /// stdin. The token is never taken from the command line.
     Set {
-        /// jira, github, slack or onepassword (the 1Password service account token)
+        /// jira, github, slack, onepassword (the 1Password service account token), yumdrake
+        /// (your own token, for the Inbox) or yumdrake_agents (the one agents get)
         name: String,
     },
     /// Show which connectors have a token (never the values)
@@ -663,7 +664,7 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
             for c in list.as_array().into_iter().flatten() {
                 let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
                 let set = c.get("is_set").and_then(Value::as_bool).unwrap_or(false);
-                writeln!(out, "{:<14} {}", name, if set { "set" } else { "not set" })
+                writeln!(out, "{:<16} {}", name, if set { "set" } else { "not set" })
                     .map_err(io_failure)?;
             }
             Ok(())
