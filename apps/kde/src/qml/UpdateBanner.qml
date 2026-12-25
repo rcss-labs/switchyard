@@ -90,7 +90,7 @@ ColumnLayout {
         Rectangle {
             height: parent.height
             width: parent.width * Math.max(0, info.progress) / 100
-            color: Kirigami.Theme.highlightColor
+            color: Kirigami.Theme.focusColor
         }
     }
 

@@ -105,7 +105,7 @@ Kirigami.Page {
                     most: page.axis.most || 1
                     colors: page.colors
                 }
-                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Kirigami.Theme.highlightColor, 0.3) }
+                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Kirigami.Theme.focusColor, 0.3) }
                 MouseArea {
                     id: drag
                     property real from: 0

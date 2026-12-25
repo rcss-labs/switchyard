@@ -52,7 +52,7 @@ ColumnLayout {
                 anchors.fill: parent
                 source: tab.wc
                 color: Qt.alpha(Kirigami.Theme.textColor, 0.35)
-                runningColor: Kirigami.Theme.highlightColor
+                runningColor: Kirigami.Theme.focusColor
             }
 
             // Drag moves the picture; a click without a drag opens the box it lands on.
@@ -171,7 +171,7 @@ ColumnLayout {
                             Kirigami.Theme.inherit: false
                             color: box.done ? "transparent" : Kirigami.Theme.backgroundColor
                             border.width: box.selected || box.activeFocus ? 2 : 1
-                            border.color: box.selected || box.activeFocus ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, box.done ? 0.14 : 0.3)
+                            border.color: box.selected || box.activeFocus ? Kirigami.Theme.focusColor : Qt.alpha(Kirigami.Theme.textColor, box.done ? 0.14 : 0.3)
                             Rectangle {
                                 anchors.fill: parent
                                 radius: parent.radius
@@ -188,7 +188,7 @@ ColumnLayout {
                                 kind: box.kind
                                 color: box.workerState === "failed" ? Kirigami.Theme.negativeTextColor
                                     : box.workerState === "waiting" ? (box.boxId === "main" && app.selectedAgent.finishedTurn === true ? Brand.teal : Kirigami.Theme.neutralTextColor)
-                                    : box.workerState === "running" ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                                    : box.workerState === "running" ? Kirigami.Theme.focusColor : Kirigami.Theme.disabledTextColor
                             }
                             Column {
                                 x: 27

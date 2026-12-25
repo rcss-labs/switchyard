@@ -43,8 +43,8 @@ Item {
             anchors.topMargin: line.isGoal ? 0 : -radius
             anchors.bottomMargin: line.row.last ? 0 : -radius
             radius: Kirigami.Units.cornerRadius * 2
-            color: line.marked ? Qt.tint(Kirigami.Theme.alternateBackgroundColor, Qt.alpha(Kirigami.Theme.highlightColor, 0.3)) : Kirigami.Theme.alternateBackgroundColor
-            border.color: line.current ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.12)
+            color: line.marked ? Qt.tint(Kirigami.Theme.alternateBackgroundColor, Qt.alpha(Kirigami.Theme.focusColor, 0.3)) : Kirigami.Theme.alternateBackgroundColor
+            border.color: line.current ? Kirigami.Theme.focusColor : Qt.alpha(Kirigami.Theme.textColor, 0.12)
         }
     }
     DropArea {
@@ -52,7 +52,7 @@ Item {
         enabled: line.isGoal || line.isGroup
         keys: ["switchyard-plan-goal"]
         onDropped: (drop) => app.plan.drop(drop.source.goalId, line.key)
-        Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.25) }
+        Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: Qt.alpha(Kirigami.Theme.focusColor, 0.25) }
     }
     // A handler of the line sees the click of its buttons too: that one is the button's alone.
     function onButton(at) {

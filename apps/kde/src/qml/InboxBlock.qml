@@ -376,7 +376,7 @@ Item {
             signal clicked()
             onClicked: if (block.row.url !== "") app.openLink(block.row.url)
             implicitHeight: Math.max(titleLabel.implicitHeight, chipItem.implicitHeight) + block.step * 4
-            color: hover.hovered && block.row.url !== "" ? Qt.alpha(Kirigami.Theme.highlightColor, 0.14) : Kirigami.Theme.alternateBackgroundColor
+            color: hover.hovered && block.row.url !== "" ? Qt.alpha(Kirigami.Theme.focusColor, 0.14) : Kirigami.Theme.alternateBackgroundColor
             activeFocusOnTab: block.row.url !== ""
             Keys.onReturnPressed: clicked()
             Keys.onSpacePressed: clicked()
@@ -387,7 +387,7 @@ Item {
             Rectangle { x: parent.width - 1; width: 1; height: parent.height; color: block.faint }
             Rectangle { width: parent.width; height: 1; color: block.faint }
             Rectangle { visible: block.row.last; y: parent.height - 1; width: parent.width; height: 1; color: block.faint }
-            Rectangle { anchors.fill: parent; anchors.margins: 1; visible: link.activeFocus; color: "transparent"; border.color: Kirigami.Theme.highlightColor }
+            Rectangle { anchors.fill: parent; anchors.margins: 1; visible: link.activeFocus; color: "transparent"; border.color: Kirigami.Theme.focusColor }
             QQC2.Label {
                 id: keyLabel
                 visible: text !== ""

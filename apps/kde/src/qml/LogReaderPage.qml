@@ -127,7 +127,7 @@ Kirigami.Page {
                         Rectangle { anchors.bottom: errors.top; width: Math.max(1, parent.width - 1); height: slice.modelData.warnings > 0 ? Math.max(2, slice.height * slice.modelData.warnings) : 0; color: page.levelInk("warning") }
                     }
                 }
-                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Kirigami.Theme.highlightColor, 0.3) }
+                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Kirigami.Theme.focusColor, 0.3) }
                 MouseArea {
                     id: drag
                     property real from: 0
@@ -203,7 +203,7 @@ Kirigami.Page {
                                 readonly property bool selected: row.at >= page.reader.selectedFrom && row.at <= page.reader.selectedTo
                                 width: view.width
                                 height: (open ? Math.max(view.lineHeight, lineText.height) : view.lineHeight) + (fieldsText.visible ? fieldsText.implicitHeight : 0)
-                                color: selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.3) : "transparent"
+                                color: selected ? Qt.alpha(Kirigami.Theme.focusColor, 0.3) : "transparent"
                                 MouseArea {
                                     anchors.fill: parent
                                     onClicked: (mouse) => {

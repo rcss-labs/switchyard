@@ -11,7 +11,7 @@ Item {
     property string summary: ""
     property int hovered: -1
     readonly property color claudeColor: Brand.signalOrange
-    readonly property color codexColor: Kirigami.Theme.highlightColor
+    readonly property color codexColor: Kirigami.Theme.focusColor
     readonly property color otherColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.35)
     /// A segment's colour: "#RRGGBB" for a model, claude, codex or other for a tool.
     function colorOf(key) { return key.charAt(0) === "#" ? key : key === "codex" ? codexColor : key === "other" ? otherColor : claudeColor }

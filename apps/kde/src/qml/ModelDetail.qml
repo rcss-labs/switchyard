@@ -10,7 +10,7 @@ ColumnLayout {
     property var usage
     readonly property var info: usage ? usage.modelDetail : ({})
     readonly property var days: info.days || []
-    readonly property color accent: info.color || Kirigami.Theme.highlightColor
+    readonly property color accent: info.color || Kirigami.Theme.focusColor
     property int hovered: -1
     readonly property var shown: hovered >= 0 && hovered < days.length ? days[hovered] : (info.busiest || ({}))
     spacing: Kirigami.Units.largeSpacing

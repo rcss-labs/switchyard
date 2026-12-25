@@ -201,7 +201,7 @@ Kirigami.Page {
                             background: Rectangle {
                                 radius: Kirigami.Units.cornerRadius * 2
                                 color: Kirigami.Theme.alternateBackgroundColor
-                                border.color: tile.visualFocus || tile.hovered ? Kirigami.Theme.highlightColor : "transparent"
+                                border.color: tile.visualFocus || tile.hovered ? Kirigami.Theme.focusColor : "transparent"
                             }
                             contentItem: ColumnLayout {
                                 spacing: 0

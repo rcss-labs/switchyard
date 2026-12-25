@@ -64,6 +64,9 @@ add_library(switchyard_kde STATIC
 )
 target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
 set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Our two colour schemes, built in so the colours never depend on installed files.
+qt_add_resources(switchyard_kde switchyard_colors PREFIX /colors BASE ${CMAKE_CURRENT_SOURCE_DIR}/../data/colors
+    FILES ../data/colors/SwitchyardLight.colors ../data/colors/SwitchyardDark.colors)
 
 
 # The QML UI as a static module (URI Switchyard), also loaded by the QML tests.

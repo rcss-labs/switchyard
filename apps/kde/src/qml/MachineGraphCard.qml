@@ -14,7 +14,7 @@ Panel {
     property var hoverInfo: null
     readonly property color allColor: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.55)
     readonly property color agentsColor: Brand.signalOrange
-    readonly property color selectedColor: Kirigami.Theme.highlightColor
+    readonly property color selectedColor: Kirigami.Theme.focusColor
     function colorFor(key) { return key === "all" ? allColor : key === "agents" ? agentsColor : selectedColor }
     // The figures under the pointer belong to the series of the moment they were read; a series that is not among
     // them (the data changed under the pointer) falls back to its newest figure instead of failing.

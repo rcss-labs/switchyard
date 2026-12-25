@@ -20,7 +20,6 @@ endif()
 project(switchyard-kde VERSION ${SY_APP_VERSION} LANGUAGES CXX)
 
 set(QT_MIN_VERSION 6.6)
-# 6.6: KColorSchemeManager::instance(), used for the Theme setting.
 set(KF_MIN_VERSION 6.6)
 find_package(ECM ${KF_MIN_VERSION} REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
