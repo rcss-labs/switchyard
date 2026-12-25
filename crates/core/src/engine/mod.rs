@@ -166,6 +166,8 @@ pub struct Engine {
     acting: Mutex<std::collections::HashSet<String>>,
     /// One lock for each repository on each computer: its worktrees are made one at a time.
     worktree_locks: Mutex<WorktreeLocks>,
+    /// What agents of each host opened lately (agents.rs).
+    openings: agents::Openings,
     /// Serialises read-modify-write of the settings.
     settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
@@ -278,6 +280,7 @@ impl Engine {
             templates,
             acting: Mutex::default(),
             worktree_locks: Mutex::default(),
+            openings: Default::default(),
             settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),

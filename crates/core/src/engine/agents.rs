@@ -2,10 +2,32 @@
 //! only way to Core's sessions, so it gives that computer nothing but agents of itself.
 
 use super::*;
+use chrono::TimeDelta;
 use switchyard_proto::{CreateSession, NoticeKind, OpenAgent};
 
 /// The version that brought the relay of these two methods.
 const BROUGHT_IN: (u32, u32, u32) = (0, 1, 20);
+
+/// The most agents of one host that are not over, when the host asks for one more.
+const AGENTS_OF_A_HOST: usize = 20;
+/// The most agents that one host opens in `OPENED_WITHIN`.
+const OPENED_BY_A_HOST: usize = 10;
+const OPENED_WITHIN: TimeDelta = TimeDelta::minutes(10);
+
+/// The times at which one host had agents opened.
+type Opened = Arc<tokio::sync::Mutex<Vec<DateTime<Utc>>>>;
+
+/// When each host had agents opened. A host's lock is held from the count to the new session, so
+/// that calls that come together cannot pass together.
+#[derive(Default)]
+pub(super) struct Openings(Mutex<HashMap<String, Opened>>);
+
+impl Openings {
+    fn of(&self, host: &str) -> Opened {
+        let mut hosts = self.0.lock().unwrap();
+        hosts.entry(host.to_string()).or_default().clone()
+    }
+}
 
 /// What a host cannot ask for: all but the agent's own computer is Core's.
 fn kept_to_host(session: &CreateSession, host: &str) -> Result<(), RpcError> {
@@ -32,22 +54,34 @@ impl Engine {
         self.runner_is_new_enough(host, BROUGHT_IN)
     }
 
-    /// The dispatcher has checked that the opener of a call over a link is on that host.
+    /// The session that asks. Over a host's link it must be running, as for its credentials
+    /// (`creds.*`), or a session that is over would get them back through a new agent. The
+    /// dispatcher has checked that it is on that host.
+    fn opener(&self, scope: &Scope, id: &str) -> Result<Session, RpcError> {
+        let opener = self.session(id)?;
+        if matches!(scope, Scope::Host(_)) && !super::runs::is_live(opener.state) {
+            return Err(conflict("the agent that asks is not running"));
+        }
+        Ok(opener)
+    }
+
     pub(super) async fn agents_open(&self, scope: &Scope, asked: OpenAgent) -> ApiResult {
         let OpenAgent {
             opener,
             mut session,
         } = asked;
-        let opener = self.session(&opener)?;
-        let host = match scope {
+        let opener = self.opener(scope, &opener)?;
+        let answer = match scope {
             Scope::Host(host) => {
                 kept_to_host(&session, host)?;
-                Some(host.clone())
+                session.host = Some(host.clone());
+                self.open_for_host(host, session).await?
             }
-            Scope::Local => session.host.take().or_else(|| Some(opener.host.clone())),
+            Scope::Local => {
+                session.host.get_or_insert_with(|| opener.host.clone());
+                self.sessions_create(session).await?
+            }
         };
-        session.host = host;
-        let answer = self.sessions_create(session).await?;
         let opened: Session = serde_json::from_value(answer.clone()).map_err(internal)?;
         self.notice(
             NoticeKind::AgentOpened,
@@ -58,11 +92,114 @@ impl Engine {
         Ok(answer)
     }
 
+    /// A new agent asked for over a host's link, within what one host may have.
+    async fn open_for_host(&self, host: &str, session: CreateSession) -> ApiResult {
+        let openings = self.openings.of(host);
+        let mut opened = openings.lock().await;
+        let sessions = self.store.list_sessions().map_err(store_err)?;
+        let not_over = |s: &&Session| s.host == host && !is_over(s.state);
+        if sessions.iter().filter(not_over).count() >= AGENTS_OF_A_HOST {
+            return Err(conflict(format!(
+                "this host already has {AGENTS_OF_A_HOST} agents"
+            )));
+        }
+        let now = self.now();
+        opened.retain(|at| now - *at < OPENED_WITHIN);
+        if opened.len() >= OPENED_BY_A_HOST {
+            return Err(conflict(format!(
+                "{OPENED_BY_A_HOST} agents were opened from this host in the last {} minutes; \
+                 try again later",
+                OPENED_WITHIN.num_minutes()
+            )));
+        }
+        let answer = self.sessions_create(session).await?;
+        opened.push(now);
+        Ok(answer)
+    }
+
     pub(super) fn agents_list(&self, scope: &Scope, opener: &str) -> ApiResult {
-        self.session(opener)?;
+        self.opener(scope, opener)?;
         match scope {
             Scope::Host(host) => self.sessions_list(Some(host)),
             Scope::Local => self.sessions_list(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+    use switchyard_runner::server::{NotIntegrated, Runner, RunnerConfig};
+
+    struct NoCommands;
+    impl switchyard_secrets::CommandRunner for NoCommands {
+        fn run(
+            &self,
+            _: &switchyard_secrets::CommandSpec,
+        ) -> std::io::Result<switchyard_secrets::CommandOutput> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_runner_opens_agents_from_the_version_that_relays_them() {
+        let dir = tempfile::Builder::new()
+            .prefix("sc")
+            .tempdir_in("/tmp")
+            .unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cfg = CoreConfig::from_env().unwrap();
+        cfg.home = dir.path().to_path_buf();
+        cfg.data_dir = dir.path().to_path_buf();
+        let store = Store::open(dir.path().join("db")).unwrap();
+        let http = switchyard_intake::FakeHttp::new(|_| {
+            switchyard_intake::HttpResponse::json(200, &json!({}))
+        });
+        let bus = EventBus::new();
+        let engine = Engine::new(
+            cfg,
+            Arc::new(store),
+            Arc::new(Broker::new(Arc::new(NoCommands))),
+            Arc::new(http),
+            bus.clone(),
+        );
+        let dispatcher = crate::dispatch::Dispatcher::new(engine.clone(), bus, "test".into());
+        let links = Arc::new(HostLinks::new(
+            Arc::new(dispatcher),
+            Default::default(),
+            Default::default(),
+        ));
+        engine.set_links(links.clone());
+        let mut running = Vec::new();
+        for (name, version) in [("old", "0.1.18"), ("new", "0.1.20")] {
+            let run_dir = dir.path().join(name);
+            std::fs::create_dir(&run_dir).unwrap();
+            std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut config = RunnerConfig::in_dir(&run_dir);
+            config.version = version.into();
+            let runner = Runner::bind(config, Arc::new(NotIntegrated)).unwrap();
+            let (stop, stopped) = watch::channel(false);
+            tokio::spawn(runner.run(stopped));
+            running.push(stop);
+            let link = switchyard_runner::ssh::UnixConnector {
+                path: run_dir.join("control.sock"),
+            };
+            links
+                .add_with_connector(name, "u@box", Arc::new(link))
+                .unwrap();
+        }
+        for _ in 0..400 {
+            if links.hosts().iter().all(|h| h.daemon_version.is_some()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(engine.runner_opens_agents(switchyard_proto::LOCAL_HOST));
+        assert!(engine.runner_opens_agents("new"));
+        assert!(!engine.runner_opens_agents("old"));
+        assert!(!engine.runner_opens_agents("nowhere"));
     }
 }

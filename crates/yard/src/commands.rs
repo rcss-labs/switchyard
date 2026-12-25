@@ -115,7 +115,7 @@ pub struct NewArgs {
     /// Agent: claude or codex
     #[arg(long, value_parser = parse_agent)]
     pub agent: Option<AgentKind>,
-    /// Remote host name (default: local)
+    /// Remote host name (default: local; inside an agent, the host of that agent)
     #[arg(long)]
     pub host: Option<String>,
     /// First prompt for the agent
@@ -287,20 +287,39 @@ impl Ctx {
     }
 
     /// Inside an agent the call says who asks: on a host that is the only way Core takes it.
-    /// Outside one, and with a Core that does not know the method, `otherwise` is called.
+    /// Outside one, and with a Core that does not know the method, `otherwise` is called. A
+    /// Runner of a host that knows neither is too old.
     fn call_as_agent(
         &self,
         as_agent: impl FnOnce(String) -> (&'static str, Value),
         otherwise: (&str, Value),
     ) -> Result<Value, Failure> {
-        if let Some(session) = paths::session_id(None) {
-            let (method, params) = as_agent(session);
-            match client::call(&self.socket, method, params, DEFAULT_TIMEOUT, MAX_RESPONSE) {
-                Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {}
-                answer => return Ok(answer?),
+        let Some(session) = paths::session_id(None) else {
+            return self.call(otherwise.0, otherwise.1);
+        };
+        let ask = |method: &str, params| {
+            client::call(&self.socket, method, params, DEFAULT_TIMEOUT, MAX_RESPONSE)
+        };
+        let (method, params) = as_agent(session);
+        let answer = match ask(method, params) {
+            Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {
+                ask(otherwise.0, otherwise.1)
             }
+            Err(CallError::Rpc(e))
+                if e.code == error_code::NOT_FOUND && e.message == "session not found" =>
+            {
+                return Err(Failure::new(
+                    "SWITCHYARD_SESSION_ID points to a session this Switchyard does not have",
+                ))
+            }
+            answer => answer,
+        };
+        match answer {
+            Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => Err(Failure::new(
+                "Switchyard or its Runner on this host needs an update",
+            )),
+            answer => Ok(answer?),
         }
-        self.call(otherwise.0, otherwise.1)
     }
 }
 

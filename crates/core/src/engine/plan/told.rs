@@ -73,11 +73,6 @@ fn version(text: &str) -> Option<(u32, u32, u32)> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-#[cfg(test)]
-fn keeps_plans(runner: &str, core: &str) -> bool {
-    new_enough(runner, core, BROUGHT_IN)
-}
-
 fn new_enough(runner: &str, core: &str, brought_in: (u32, u32, u32)) -> bool {
     let own = version(core).unwrap_or(brought_in);
     version(runner).is_some_and(|theirs| theirs >= own.min(brought_in))
@@ -147,13 +142,13 @@ mod tests {
     #[test]
     fn a_runner_from_before_the_plan_is_not_told_of_it() {
         // As shipped: the version that brings the plan is 0.1.18.
-        assert!(!keeps_plans("0.1.17", "0.1.18"));
-        assert!(!keeps_plans("0.1.1", "0.1.18"));
-        assert!(keeps_plans("0.1.18", "0.1.18"));
-        assert!(keeps_plans("0.1.18", "0.1.20"));
+        assert!(!new_enough("0.1.17", "0.1.18", BROUGHT_IN));
+        assert!(!new_enough("0.1.1", "0.1.18", BROUGHT_IN));
+        assert!(new_enough("0.1.18", "0.1.18", BROUGHT_IN));
+        assert!(new_enough("0.1.18", "0.1.20", BROUGHT_IN));
         // Before the version is bumped, Core's own Runner keeps plans.
-        assert!(keeps_plans("0.1.17", "0.1.17"));
-        assert!(!keeps_plans("what", "0.1.18"));
+        assert!(new_enough("0.1.17", "0.1.17", BROUGHT_IN));
+        assert!(!new_enough("what", "0.1.18", BROUGHT_IN));
     }
 
     #[test]

@@ -42,6 +42,8 @@ The link has a protocol of its own; it is not a second door to Core's whole API,
    - besides those above, `runs.started`, `runs.exited` and `runs.adopt` are served; any other method is unknown (-32601), `sessions.create` and `sessions.list` among them;
    - a session whose host is not `H`, or that does not exist, is -32001; for `agents.*` that session is the `opener`;
    - `agents.open` makes the new agent on `H` and `agents.list` lists the agents of `H` only. Another host, `source_item_id`, `attachments` and `bundles` (which name things of Core's computer) are -32602. The owner gets a notice of each agent opened;
+   - over a link, `agents.*` needs an `opener` that is running (else -32005), as credentials do;
+   - over a link, `agents.open` is refused (-32005) while the host has 20 agents that are not over, or after 10 were opened from it in the last 10 minutes;
    - which host it is comes from the link that carried the call, never from anything the remote sends.
 
 ## Control operations (Core to Runner)

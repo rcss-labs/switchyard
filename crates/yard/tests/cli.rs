@@ -448,6 +448,37 @@ fn new_falls_back_when_core_does_not_know_agents_open() {
 }
 
 #[test]
+fn an_agent_is_told_to_update_when_neither_method_is_known() {
+    let core = fake_core(|_| Reply::Error(-32601, "unknown method sessions.create"));
+    for args in [["new"], ["list"]] {
+        let out = yard(&core.socket, &args, "", AS_AGENT);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("Switchyard or its Runner on this host needs an update"),
+            "{said}"
+        );
+        assert!(!said.contains("unknown method"), "{said}");
+    }
+}
+
+#[test]
+fn an_unknown_opener_is_named_by_its_variable() {
+    let core = fake_core(|_| Reply::Error(-32001, "session not found"));
+    for args in [["new"], ["list"]] {
+        let out = yard(&core.socket, &args, "", AS_AGENT);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        let meant = "SWITCHYARD_SESSION_ID points to a session this Switchyard does not have";
+        assert!(said.contains(meant), "{said}");
+    }
+    // Something else that is not there keeps its own words.
+    let core = fake_core(|_| Reply::Error(-32001, "inbox item not found"));
+    let out = yard(&core.socket, &["new", "--source-item", "i"], "", AS_AGENT);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("inbox item not found"));
+}
+
+#[test]
 fn json_output_is_the_whole_session() {
     let core = fake_core(|_| Reply::Result(session_json()));
     let args = ["new", "--source-item", "item-1", "--json"];
