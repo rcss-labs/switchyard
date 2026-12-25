@@ -71,6 +71,7 @@ fn option(value: &str, label: &str, url: Option<&str>) -> ActionOption {
 fn offered(item: &SourceItem) -> Vec<ItemAction> {
     use ActionInput as In;
     match item.source {
+        SourceKind::Aws => vec![],
         SourceKind::Jira => {
             let mut status = action("status", "Status", In::Choice);
             status.options = vec![

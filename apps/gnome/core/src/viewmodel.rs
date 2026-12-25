@@ -41,6 +41,7 @@ pub fn source_kind_label(kind: SourceKind) -> &'static str {
         SourceKind::Github => "GitHub",
         SourceKind::Slack => "Slack",
         SourceKind::Yumdrake => "Yumdrake",
+        SourceKind::Aws => "AWS",
     }
 }
 
@@ -196,6 +197,8 @@ pub fn readable_id(item: &SourceItem) -> String {
             return format!("#{number}");
         }
         SourceKind::Slack => {}
+        // The id holds an account number, and nothing a person knows the item by.
+        SourceKind::Aws => return source_kind_label(item.source).into(),
     }
     item.detail
         .iter()
@@ -549,11 +552,15 @@ pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 /// Preview of the task brief for the send-to-agent sheet, built from what the inbox already knows.
 pub fn brief_preview(item: &SourceItem) -> String {
+    // An alarm or a cost shows no status: its chip says where it stands.
+    let status = match item.source {
+        SourceKind::Aws => String::new(),
+        _ => format!(" · {}", item.status),
+    };
     let mut text = format!(
-        "# {}\n\n{} · {}\n{}\n",
+        "# {}\n\n{}{status}\n{}\n",
         item.title,
         item_name(item),
-        item.status,
         item.url
     );
     if !item.body.trim().is_empty() {
@@ -618,6 +625,7 @@ pub fn link_label(source: SourceKind) -> &'static str {
         SourceKind::Github => "Open in GitHub",
         SourceKind::Slack => "Open in Slack",
         SourceKind::Yumdrake => "Open in Yumdrake",
+        SourceKind::Aws => "Open in AWS",
     }
 }
 
@@ -665,7 +673,7 @@ pub fn link_base(source: SourceKind, settings: Option<&Settings>) -> &str {
     settings.map_or("", |s| match source {
         SourceKind::Jira => &s.jira_base_url,
         SourceKind::Yumdrake => &s.yumdrake_url,
-        SourceKind::Github | SourceKind::Slack => "",
+        SourceKind::Github | SourceKind::Slack | SourceKind::Aws => "",
     })
 }
 
@@ -1542,5 +1550,63 @@ mod yumdrake_tests {
         assert!(item_link(&run("http://localhost:18280/runs/4812"), Some(&settings)).is_some());
         assert!(item_link(&run("http://localhost:9/runs/4812"), Some(&settings)).is_none());
         assert!(item_link(&run("http://localhost:18280/runs/4812"), None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod aws_tests {
+    use super::*;
+    use crate::templates::{branch_for_item, Fill};
+    use crate::testing::aws_items;
+    use switchyard_proto::Template;
+
+    #[test]
+    fn an_alarm_and_a_cost_are_named_by_the_service_and_never_by_their_ids() {
+        for item in aws_items() {
+            assert_eq!(source_kind_label(item.source), "AWS");
+            assert_eq!(readable_id(&item), "AWS");
+            assert_eq!(item_name(&item), "AWS");
+            assert_eq!(item_link(&item, None).unwrap().label, "Open in AWS");
+            assert!(!brief_preview(&item).contains(&item.status), "{item:?}");
+            assert!(item.detail.unwrap().actions.is_empty());
+        }
+    }
+
+    #[test]
+    fn their_branches_start_with_what_they_are_and_go_on_with_the_title() {
+        let [alarm, cost] = aws_items();
+        assert_eq!(branch_for_item(&alarm), "alarm-orders-5xx-rate");
+        assert_eq!(
+            branch_for_item(&cost),
+            "cost-amazon-ec2-costs-more-than-usual"
+        );
+        let template: Template = serde_json::from_value(serde_json::json!(
+            {"name": "Look", "workspace": "worktree", "first_prompt": "Look at {ticket}"}
+        ))
+        .unwrap();
+        let fill = Fill::new(&template, Some(&cost), None);
+        assert_eq!(fill.message(), "Look at Amazon EC2 costs more than usual");
+        assert_eq!(crate::ready::stamp(&alarm), None);
+    }
+
+    #[test]
+    fn a_title_without_latin_letters_or_digits_leaves_no_dash_at_the_end() {
+        let [mut alarm, mut cost] = aws_items();
+        for title in ["\u{5ea}\u{5e7}\u{5dc}\u{5d4} !!", "!!!", "-", ""] {
+            alarm.title = title.into();
+            cost.title = title.into();
+            assert_eq!(branch_for_item(&alarm), "alarm", "{title:?}");
+            assert_eq!(branch_for_item(&cost), "cost");
+            for pattern in ["alarm/{ticket}", "fix-{ticket}", "{ticket}"] {
+                let template: Template = serde_json::from_value(serde_json::json!(
+                    {"name": "Look", "workspace": "worktree", "first_prompt": "x",
+                     "branch_pattern": pattern}
+                ))
+                .unwrap();
+                let branch = Fill::new(&template, Some(&alarm), None).branch();
+                let end = branch.unwrap_or_default();
+                assert!(!end.ends_with(['-', '/']), "{title:?} {pattern}: {end}");
+            }
+        }
     }
 }

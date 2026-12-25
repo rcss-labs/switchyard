@@ -4,6 +4,9 @@ mod account_marks;
 mod agent;
 mod answering;
 mod attach_ui;
+mod aws_card;
+#[cfg(test)]
+mod aws_tests;
 mod branches_page;
 mod bundle_tell;
 mod bundles_tab;

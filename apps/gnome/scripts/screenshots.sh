@@ -258,6 +258,20 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot limits-new-agent "$scheme" new-agent:bottom --watch
     WAIT=7 shot limits-settings "$scheme" "settings:general" --watch
 
+    # AWS: the card in each state, the row of an expired login, an alarm and a cost.
+    for state in connected off none expired; do
+        WAIT=7 shot "aws-card-$state" "$scheme" "connector:aws" --aws "$state"
+    done
+    for item in alarm cost; do
+        shot "aws-inbox-$item" "$scheme" "inbox:item-aws-$item" --aws expired
+    done
+    shot aws-inbox "$scheme" inbox --aws expired
+
+    # One more AWS screen, named by the caller: a state of the fake Core on a screen of the app.
+    if [[ -n ${EXTRA_NAME:-} ]]; then
+        shot "$EXTRA_NAME" "$scheme" "$EXTRA_SCREEN" --aws "$EXTRA_STATE"
+    fi
+
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed

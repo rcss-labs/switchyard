@@ -4,6 +4,7 @@
 pub mod api_types;
 pub mod asknotice;
 pub mod attach;
+pub mod aws;
 pub mod circles;
 pub mod client;
 pub mod collisions;

@@ -241,6 +241,7 @@ progressbar.sy-limit-high > trough > progress {{ background: @error_bg_color; }}
 .sy-conn-ok {{ color: {ok}; }}
 .sy-conn-problem {{ color: {problem}; }}
 .sy-conn-quiet {{ color: {quiet_ink}; }}
+#sy-aws-card .dim-label {{ color: {quiet_ink}; opacity: 1; }}
 entry.sy-field, .sy-field-box {{ border: 1px solid alpha(currentColor, 0.3); border-radius: 6px; }}
 entry.sy-field {{ min-height: 34px; }}
 entry.sy-field.sy-bad {{ border-color: {problem}; }}
@@ -506,6 +507,27 @@ mod tests {
     fn contrast(a: &str, b: &str) -> f64 {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn what_the_aws_card_says_quietly_can_be_read() {
+        for dark in [false, true] {
+            let css = stylesheet(dark);
+            let rule = css
+                .lines()
+                .find(|l| l.starts_with("#sy-aws-card .dim-label"))
+                .expect("a rule for the quiet words of the card");
+            assert!(rule.contains("opacity: 1"), "{rule}");
+            let colour = rule
+                .split("color: ")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            let card = if dark { "#36363a" } else { "#ffffff" };
+            assert!(contrast(colour, card) >= 4.5, "{colour} on {card}");
+        }
     }
 
     #[test]

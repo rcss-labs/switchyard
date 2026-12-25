@@ -344,7 +344,7 @@ impl Plan {
             let line = &self.lines[at];
             let item = &line.item;
             let name = match item.source {
-                SourceKind::Slack => item.title.clone(),
+                SourceKind::Slack | SourceKind::Aws => item.title.clone(),
                 _ => format!("{} {}", crate::viewmodel::readable_id(item), item.title),
             };
             let request = CreateSession {

@@ -7,7 +7,8 @@ use app_core::testing::{
 };
 use std::path::PathBuf;
 use switchyard_proto::{
-    AgentKind, AvailableUpdate, DockerState, DockerStatus, ProgramSource, UpdatePhase,
+    AgentKind, AvailableUpdate, ConnectorState, DockerState, DockerStatus, ProgramSource,
+    SourceKind, UpdatePhase,
 };
 
 /// A release on offer, for the update screens.
@@ -107,10 +108,73 @@ fn connectors(data: &mut FakeData, set: &str) {
     ];
 }
 
+/// The states of the AWS card. `expired` is the contract's fixture, with one login expired.
+fn aws(data: &mut FakeData, set: &str) {
+    app_core::testing::enable_aws(data);
+    let Some(answer) = &mut data.aws else { return };
+    if set == "expired" {
+        return;
+    }
+    if set == "three" {
+        for at in [0, 1, 3] {
+            let profile = &mut answer.profiles[at];
+            profile.on = true;
+            profile.problem = Some("The SSO login is expired.".into());
+            profile.command = Some(format!("aws sso login --profile {}", profile.name));
+        }
+        return;
+    }
+    if set == "noanswer" {
+        data.failing_methods.push("aws.profiles".into());
+        return;
+    }
+    if set == "long" {
+        let like = answer.profiles[0].clone();
+        answer.profiles = (1..=12)
+            .map(|i| {
+                let mut profile = like.clone();
+                profile.name = format!("platform-observability-production-readonly-{i:02}");
+                profile.account_id = format!("{:012}", 111111111111u64 + i);
+                profile.on = true;
+                profile.problem = None;
+                profile.command = None;
+                profile.same_as = None;
+                profile
+            })
+            .collect();
+        return;
+    }
+    for profile in &mut answer.profiles {
+        profile.problem = None;
+        profile.command = None;
+    }
+    if set == "connected" {
+        return;
+    }
+    // Not connected: nothing of AWS is in the Inbox, and no tag is set yet.
+    if set == "none" {
+        answer.profiles.clear();
+        answer.regions = vec!["us-east-1".into()];
+        answer.cost_per_month_usd = 0.0;
+    }
+    answer.next_cost_check = None;
+    data.settings.aws.tag_key = String::new();
+    data.settings
+        .enabled_sources
+        .retain(|s| *s != SourceKind::Aws);
+    data.inbox.retain(|i| i.source != SourceKind::Aws);
+    for entry in data.connectors.iter_mut().flatten() {
+        if entry.name == "aws" {
+            entry.is_set = false;
+            entry.state = ConnectorState::NotSet;
+        }
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -198,6 +262,9 @@ fn main() {
         }
     }
     // Progress, the ticket check, what agents should know and attachments.
+    if let Some(set) = value_of("--aws") {
+        aws(&mut data, set);
+    }
     if flags.iter().any(|f| f == "--later") {
         app_core::testing::sample_later(&mut data);
     }

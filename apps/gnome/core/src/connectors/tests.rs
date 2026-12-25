@@ -1112,3 +1112,61 @@ fn a_login_that_needs_its_token_again_is_not_saved_without_it() {
         assert_eq!(state.failure, None, "taken: nothing more is missing");
     }
 }
+
+mod aws {
+    use super::*;
+    use chrono::Utc;
+
+    fn entry(state: ConnectorState, command: Option<&str>) -> ConnectorStatus {
+        ConnectorStatus {
+            name: "aws".into(),
+            is_set: state != ConnectorState::NotSet,
+            state,
+            problem: (state != ConnectorState::Connected)
+                .then(|| "The SSO login is expired.".into()),
+            command: command.map(str::to_string),
+            ..ConnectorStatus::default()
+        }
+    }
+
+    #[test]
+    fn the_card_has_no_token_to_edit_or_replace() {
+        use Action::*;
+        for (state, actions) in [
+            (ConnectorState::NotSet, vec![Connect]),
+            (ConnectorState::Unchecked, vec![CheckNow, Disconnect]),
+            (ConnectorState::Connected, vec![CheckNow, Disconnect]),
+            (ConnectorState::Refused, vec![CheckAgain, Disconnect]),
+            (ConnectorState::Unreachable, vec![CheckAgain, Disconnect]),
+        ] {
+            let card = card(Service::Aws, &entry(state, None), true, &Utc::now());
+            assert_eq!(card.actions, actions, "{state:?}");
+        }
+        let unchecked = entry(ConnectorState::Unchecked, None);
+        let card = card(Service::Aws, &unchecked, true, &Utc::now());
+        assert_eq!(card.words, "Connected, not checked yet");
+        assert!(Service::Aws.fields().is_empty());
+        assert_eq!(Service::Aws.title(), "AWS");
+        assert_eq!(Service::Aws.source(), Some(SourceKind::Aws));
+        let request = ConnectRequest {
+            service: Service::Aws,
+            token: None,
+            site: None,
+            email: None,
+            unchecked: false,
+        };
+        assert_eq!(request.params(), json!({"name": "aws"}));
+    }
+
+    #[test]
+    fn an_expired_login_has_its_own_row_and_no_second_one() {
+        let on = [SourceKind::Aws];
+        let expired = entry(ConnectorState::Refused, Some("aws sso login --profile a"));
+        // The card says the command once, in its own place, and not also under its state.
+        assert_eq!(card(Service::Aws, &expired, true, &Utc::now()).note, None);
+        assert!(source_problems(&[expired], &on, &Utc::now()).is_empty());
+        let refused = entry(ConnectorState::Refused, None);
+        let problems = source_problems(&[refused], &on, &Utc::now());
+        assert_eq!(problems[0].line(), "AWS: The SSO login is expired.");
+    }
+}
