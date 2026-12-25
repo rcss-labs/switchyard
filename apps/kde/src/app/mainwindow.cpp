@@ -51,6 +51,10 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_bridge = new TerminalBridge(controller, m_host, this);
     TerminalSlot::setBridge(m_bridge);
 
+    // A question asked in a window hidden in the tray is never seen. Connected before the screens are loaded,
+    // so the window is up when the dialog opens.
+    connect(controller, &AppController::leaveAsked, this, &MainWindow::showMainWindow);
+    connect(controller, &AppController::quitAsked, this, &MainWindow::showMainWindow);
     m_quick->rootContext()->setContextProperty(QStringLiteral("app"), controller);
     m_quick->rootContext()->setContextProperty(QStringLiteral("terminals"), m_bridge);
     m_quick->setSource(QUrl(QStringLiteral("qrc:/qt/qml/Switchyard/Main.qml")));
@@ -71,6 +75,9 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_tray->setTitle(QStringLiteral("Switchyard"));
     m_trayMenu = new QMenu(this);
     m_tray->setContextMenu(m_trayMenu);
+    // What a click does is decided here. Left to itself the item would also act, on a window it may have taken over.
+    m_tray->setAssociatedWindow(nullptr);
+    connect(m_tray, &KStatusNotifierItem::activateRequested, this, &MainWindow::toggleFromTray);
     connect(controller, &AppController::countsChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::connectionStateChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
@@ -224,21 +231,38 @@ void MainWindow::showAgent(const QString &id, const QString &tab)
 {
     // From a notification or the tray, with the window not in front: the owner has not looked at the plan.
     if (!isActiveWindow()) m_controller->plan()->keepUnseen();
-    show();
-    raise();
-    activateWindow();
+    showMainWindow();
     m_controller->openAgent(id, tab);
 }
 
 void MainWindow::showMainWindow()
 {
+    setWindowState(windowState() & ~Qt::WindowMinimized);
     show();
     raise();
     activateWindow();
 }
 
+void MainWindow::setInstance(SingleInstance *instance)
+{
+    m_instance = instance;
+    connect(instance, &SingleInstance::showRequested, this, [this](const QString &token) {
+        // The second start's token: Wayland only lets a window come forward with one, and Qt takes it from here.
+        if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toLatin1());
+        showMainWindow();
+    });
+}
+
+void MainWindow::toggleFromTray()
+{
+    // As Plasma does: a click on the icon of the window in front puts it away, provided there is a tray to bring it back.
+    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hide();
+    else showMainWindow();
+}
+
 void MainWindow::relaunch(const QString &version)
 {
+    if (m_controller->asking()) showMainWindow(); // the open question, again
     // Unsaved edits in a global file are asked about first; staying puts the "updated" banner back instead.
     m_controller->requestLeave([this, version] { relaunchNow(version); }, [this] { m_controller->relaunchFailed(); });
 }
@@ -247,6 +271,7 @@ void MainWindow::requestQuit()
 {
     // First the unsaved edits, then the agents: with the direct terminal quitting stops them, so the owner is asked
     // when any is working, and every run is stopped before the app goes.
+    if (m_controller->asking()) showMainWindow(); // asked already, perhaps in a window hidden since: bring it up
     m_controller->requestLeave([this] { m_controller->askQuit([this] { quitNow(); }); });
 }
 
@@ -254,6 +279,7 @@ void MainWindow::quitNow()
 {
     m_quitting = true;
     closeNotices();
+    if (m_instance) m_instance->release(); // a start from now on opens a new app, not a window that is going away
     m_quitter();
 }
 
@@ -269,7 +295,10 @@ void MainWindow::relaunchNow(const QString &version)
     m_relaunchStopped = false;
     saveGeometryNow(); // view state is written as it changes; this adds the window and flushes the file
     const QString exe = m_controller->executablePath();
+    // Given up before the new run starts: it would find the name taken, hand over to this one and end.
+    if (m_instance) m_instance->release();
     if (!QFileInfo(exe).isExecutable() || !m_launcher(exe, m_arguments)) {
+        if (m_instance) m_instance->reclaim();
         Q_EMIT m_controller->errorMessage(QStringLiteral("Switchyard could not restart itself. Close it and open it again to use the new version."));
         m_controller->relaunchFailed();
         return;

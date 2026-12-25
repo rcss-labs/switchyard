@@ -33,6 +33,8 @@
 
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
+#include "app/singleinstance.h"
+#include "privatebus.h"
 #include "app/terminalslot.h"
 #include "app/themeapplier.h"
 #include "client/links.h"
@@ -2327,6 +2329,156 @@ private slots:
         QCOMPARE(quits, 0);
         QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
         QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+    }
+
+    // Quit is chosen in the tray, so the window is usually hidden then: a question in a hidden window is never seen.
+    void quittingFromTheTrayWithTheWindowHiddenShowsTheWindowToAsk()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setTrayAvailable([] { return true; });
+        const auto trayQuit = [&] { s.window->tray()->contextMenu()->actions().last()->trigger(); };
+        s.window->close();
+        QVERIFY(!s.window->isVisible());
+        trayQuit();
+        QVERIFY2(s.window->isVisible(), "the question is asked in a hidden window");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+        // Hidden again with the question still open: Quit brings it back.
+        s.window->close();
+        QVERIFY(!s.window->isVisible());
+        trayQuit();
+        QVERIFY2(s.window->isVisible(), "a second Quit is dropped without a trace");
+        s.window->showMinimized();
+        trayQuit();
+        QVERIFY(!s.window->isMinimized());
+        QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+        QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+    }
+
+    void unsavedEditsShowAHiddenWindowAndNothingToAskLeavesItHidden()
+    {
+        Harness s(true, true, true); // no agents to stop: only the unsaved edits are asked about
+        QVERIFY(s.waitConnected());
+        int quits = 0, launches = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setLauncher([&](const QString &, const QStringList &) { ++launches; return true; });
+        s.window->setTrayAvailable([] { return true; });
+        s.controller.setExecutablePath("/bin/sh");
+        s.window->close();
+        s.window->requestQuit();
+        QCOMPARE(quits, 1);
+        QVERIFY2(!s.window->isVisible(), "nothing was asked, so nothing is shown");
+        s.window->relaunch("9.9.9");
+        QCOMPARE(launches, 1);
+        QVERIFY(!s.window->isVisible());
+
+        s.window->showMainWindow();
+        editFirstGlobalFile(s);
+        for (const bool restart : {false, true}) {
+            s.window->close();
+            QVERIFY(!s.window->isVisible());
+            if (restart) s.window->relaunch("9.9.9");
+            else s.window->requestQuit();
+            QVERIFY2(s.window->isVisible(), restart ? "restart" : "quit");
+            QTRY_VERIFY(s.itemNamed("unsavedCancel") && s.itemNamed("unsavedCancel")->isVisible());
+            s.window->close();
+            if (restart) s.window->relaunch("9.9.9");
+            else s.window->requestQuit();
+            QVERIFY2(s.window->isVisible(), restart ? "restart again" : "quit again");
+            QMetaObject::invokeMethod(s.itemNamed("unsavedCancel"), "clicked");
+            s.settle(400);
+        }
+        QCOMPARE(quits, 2);
+        QCOMPARE(launches, 1);
+    }
+
+    void aClickOnTheTrayIconShowsTheWindowAndHidesItWhenItIsInFront()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->setTrayAvailable([] { return true; });
+        const auto click = [&] { s.window->tray()->activate(QPoint()); };
+        // Another program has the keyboard: the offscreen platform moves the focus only between windows that differ.
+        QWidget other;
+        const auto useOther = [&] {
+            other.show();
+            other.activateWindow();
+            QTRY_VERIFY(other.isActiveWindow());
+        };
+        useOther();
+        s.window->hide();
+        click();
+        QVERIFY2(s.window->isVisible(), "a click on the tray icon does nothing");
+        QTRY_VERIFY(s.window->isActiveWindow());
+        click();
+        QVERIFY(!s.window->isVisible());
+        useOther();
+        click();
+        QVERIFY(s.window->isVisible());
+        s.window->showMinimized();
+        click();
+        QVERIFY(s.window->isVisible());
+        QVERIFY(!s.window->isMinimized());
+        // Behind another window: the click raises it, it does not hide it.
+        useOther();
+        click();
+        QVERIFY(s.window->isVisible());
+        QTRY_VERIFY(s.window->isActiveWindow());
+        // With no tray to come back from, it is never hidden.
+        s.window->setTrayAvailable([] { return false; });
+        click();
+        QVERIFY(s.window->isVisible());
+    }
+
+    void showingTheWindowOrAnAgentBringsBackAMinimisedWindow()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.window->showMinimized();
+        s.window->showMainWindow();
+        QVERIFY(!s.window->isMinimized());
+        s.window->showMinimized();
+        s.window->showAgent("s3", "terminal");
+        QVERIFY(!s.window->isMinimized());
+    }
+
+    // The new run starts before this one has gone: it must find the name free, or it would hand over to the dying one.
+    void aRestartHandsTheNameToTheNewRunAndTakesItBackWhenItCannotStart()
+    {
+        Harness s(true, true, true); // an older Core: no runs to stop first
+        QVERIFY(s.waitConnected());
+        PrivateBus bus;
+        QVERIFY(bus.running());
+        SingleInstance running(bus.connection(), s.server.socketPath());
+        QVERIFY(running.start({}));
+        s.window->setInstance(&running);
+        s.window->setTrayAvailable([] { return true; });
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.controller.setExecutablePath("/bin/sh");
+        const auto startAnother = [&] {
+            SingleInstance another(bus.connection(), s.server.socketPath());
+            return another.start({});
+        };
+
+        s.window->close();
+        QVERIFY(!startAnother());
+        QVERIFY2(s.window->isVisible(), "a second start does not bring the window up");
+
+        bool free = false, starts = false;
+        s.window->setLauncher([&](const QString &, const QStringList &) { free = startAnother(); return starts; });
+        s.window->relaunch("9.9.9");
+        QVERIFY2(free, "the new run found the old one still holding the name");
+        QCOMPARE(quits, 0);
+        QVERIFY2(!startAnother(), "the name was not taken back");
+        starts = true;
+        free = false;
+        s.window->relaunch("9.9.9");
+        QVERIFY(free);
+        QCOMPARE(quits, 1);
+        QVERIFY(startAnother()); // and it stays free while this one finishes
     }
 
     void everyWayOutOfTheAppAsksAboutUnsavedGlobalFileEditsFirst()
