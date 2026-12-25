@@ -10,25 +10,12 @@ public struct TimelineRange: Codable, Sendable, Equatable {
     public init(_ from: Date, _ to: Date) { self.from = from; self.to = to }
 }
 
-public enum PieceKind: String, Codable, Sendable, Equatable, CaseIterable {
+public enum PieceKind: String, Codable, Sendable, Equatable {
     case worked, waited, yourTurn = "your_turn", review, limit, failed, ended, mixed
-    /// A kind from a newer Core: drawn, and called "another state".
+    /// A kind from a newer Core: drawn as no activity.
     case unknown
     public init(from d: Decoder) throws {
         self = PieceKind(rawValue: try d.singleValueContainer().decode(String.self)) ?? .unknown
-    }
-    public var word: String {
-        switch self {
-        case .worked: "worked"
-        case .waited: "waited for you"
-        case .yourTurn: "your turn"
-        case .review: "in review"
-        case .limit: "stopped by a limit"
-        case .failed: "failed"
-        case .ended: "ended"
-        case .mixed: "several states, too short to show apart"
-        case .unknown: "another state"
-        }
     }
 }
 
@@ -41,17 +28,6 @@ public struct TimelinePiece: Codable, Sendable, Equatable {
 
     public init(from: Date, to: Date, kind: PieceKind, reason: WaitingReason? = nil, step: String? = nil) {
         self.from = from; self.to = to; self.kind = kind; self.reason = reason; self.step = step
-    }
-
-    /// Why it waited, in words.
-    public var reasonWords: String? {
-        guard kind == .waited else { return nil }
-        return switch reason {
-        case .question: "a question to you"
-        case .terminal: "something asked in its terminal"
-        case .interrupted: "stopped in the middle of its work"
-        case .unknown, nil: nil
-        }
     }
 }
 
@@ -68,17 +44,10 @@ public struct TimelineMark: Codable, Sendable, Equatable {
         self.at = at; self.end = end; self.kind = kind; self.text = text; self.count = count
     }
 
-    public func words(now: Date) -> String {
-        let one = text.map { "\(word): \($0)" } ?? word
-        guard let count, count > 1 else { return one }
-        let from = LimitClock.text(at, now: now)
-        return "\(one) (\(count) marks, \(end.map { "\(from) to \(LimitClock.text($0, now: now))" } ?? "from \(from)"))"
-    }
-
     public var word: String {
         switch kind {
         case "subagent": "subagent"
-        case "question": "question"
+        case "question": "asked"
         case "pull_opened": "pull request opened"
         case "checks_failed": "checks failed"
         case "merged": "merged"
@@ -97,6 +66,8 @@ public struct TimelineLane: Codable, Sendable, Equatable, Identifiable {
     public var project: String?
     public var host: String?
     public var removed: Bool?
+    /// Removed, and there for under a minute. Only a newer Core says so, and only when it is so.
+    public var short: Bool?
     public var pieces: [TimelinePiece]
     public var marks: [TimelineMark]
     public var workedSeconds: Int
@@ -106,26 +77,15 @@ public struct TimelineLane: Codable, Sendable, Equatable, Identifiable {
     public var id: String { sessionId }
 
     enum CodingKeys: String, CodingKey {
-        case sessionId = "session_id", name, agent, project, host, removed, pieces, marks, workedSeconds = "worked_seconds", waitedSeconds = "waited_seconds",
+        case sessionId = "session_id", name, agent, project, host, removed, short, pieces, marks, workedSeconds = "worked_seconds", waitedSeconds = "waited_seconds",
              yourTurnSeconds = "your_turn_seconds"
     }
-
-    var firstActivity: Date? { [pieces.first?.from, marks.first?.at].compactMap { $0 }.min() }
 }
 
 public struct TimelineAtOnce: Codable, Sendable, Equatable {
     public var at: Date
     public var working: Int
     public var waiting: Int
-}
-
-extension TimelineAtOnce {
-    /// The heights of its two parts in a strip.
-    public func heights(top: Int, in height: Double) -> (waiting: Double, working: Double) {
-        // One wait among many agents is still seen.
-        let wait = waiting > 0 ? max(3, Double(waiting) / Double(top) * height) : 0
-        return (wait, min(Double(working) / Double(top) * height, height - wait))
-    }
 }
 
 public struct TimelineLongest: Codable, Sendable, Equatable {
@@ -151,6 +111,8 @@ public struct Timeline: Codable, Sendable, Equatable {
     public var statesSince: Date?
     public var detailsSince: Date?
     public var gaps: [TimelineRange]
+    /// Long times in which nothing happened. Only a Core that knows `fit` names them.
+    public var breaks: [TimelineRange]?
     public var lanes: [TimelineLane]
     public var atOnce: [TimelineAtOnce]
     public var waited: TimelineWaited
@@ -158,13 +120,7 @@ public struct Timeline: Codable, Sendable, Equatable {
     public var notes: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case from, to, statesSince = "states_since", detailsSince = "details_since", gaps, lanes, atOnce = "at_once", waited, moreLanes = "more_lanes", notes
-    }
-
-    /// Where nothing is known: before Core recorded, and while it did not run.
-    public var notRecorded: [TimelineRange] {
-        guard let statesSince else { return [TimelineRange(from, to)] }
-        return (statesSince > from ? [TimelineRange(from, min(statesSince, to))] : []) + gaps
+        case from, to, statesSince = "states_since", detailsSince = "details_since", gaps, breaks, lanes, atOnce = "at_once", waited, moreLanes = "more_lanes", notes
     }
 }
 
@@ -197,7 +153,8 @@ public enum TimelineWords {
 extension CoreClient {
     public func timeline(_ range: TimelineRange, resolutionSeconds: Int) async throws -> Timeline {
         try await call("timeline.get", params: .object(["from": .string(CoreJSON.formatDate(range.from)), "to": .string(CoreJSON.formatDate(range.to)),
-                                                        "resolution_seconds": .number(Double(resolutionSeconds))]))
+                                                        "resolution_seconds": .number(Double(resolutionSeconds)),
+                                                        "fit": .bool(true)]))
     }
 }
 
@@ -208,48 +165,69 @@ public final class TimelineModel {
     public private(set) var data: Timeline?
     public private(set) var error: String?
     public private(set) var span: TimelineSpan = .hours(24)
-    public var onlyWaited = false
-    /// The piece that was clicked.
+    /// The removed agents that ran for under a minute are listed as rows.
+    public var showShort = false
+    /// The part of a bar that was clicked.
     public var selected: Selected?
-    /// What is under the pointer. Read only by the line that shows it, so that a move draws no lane again.
+    /// What is under the pointer. Read only by the card that shows it, so that a move draws no row again.
     public private(set) var under: Hover?
-    /// The pixels across a lane: shorter pieces come joined.
+    /// The pixels across a row's bar.
     @ObservationIgnored public var width = 800
     @ObservationIgnored public var now: @MainActor () -> Date = { Date() }
     @ObservationIgnored public var rest = Duration.seconds(4)
-    /// The pointer is on the lanes: a new reading waits, so that nothing moves under it.
+    /// The pointer is on the bars: a new reading waits, so that nothing moves under it.
     @ObservationIgnored private var holding = false
     @ObservationIgnored private var movedAt = ContinuousClock.now
     @ObservationIgnored private var resting: Task<Void, Never>?
-    @ObservationIgnored private var waitingReading: Timeline?
+    @ObservationIgnored private var waitingReading: (answer: Timeline, asked: TimelineRange)?
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var taken = 0
     /// The span that `data` was read for.
     @ObservationIgnored private var shownSpan: TimelineSpan?
+    /// Where the time asked for began: `data.from` may be later.
+    private var askedFrom: Date?
 
     public struct Selected: Equatable, Sendable {
         public var sessionId: String
-        public var piece: TimelinePiece
-        public init(sessionId: String, piece: TimelinePiece) { self.sessionId = sessionId; self.piece = piece }
+        public var segment: TimelinePicture.Segment
+        public init(sessionId: String, segment: TimelinePicture.Segment) { self.sessionId = sessionId; self.segment = segment }
     }
 
     public struct Hover: Equatable, Sendable {
-        public var sessionId: String
-        public var piece: TimelinePiece?
-        public var marks: [TimelineMark]
-        public init(sessionId: String, piece: TimelinePiece?, marks: [TimelineMark]) { self.sessionId = sessionId; self.piece = piece; self.marks = marks }
+        public var text: String
+        /// Where the pointer is on the screen's content.
+        public var x: Double
+        public var y: Double
     }
 
-    public func point(_ lane: TimelineLane, at time: Date, slack: TimeInterval) {
+    public func picture(width: Double) -> TimelinePicture? {
+        guard let data else { return nil }
+        var live = true
+        if case .between = shownSpan ?? span { live = false }
+        return TimelinePicture(data, width: width, showShort: showShort, live: live, timeZone: .current)
+    }
+
+    /// `x` is along the row's bar; `atX` and `atY` say where the pointer is on the screen.
+    public func point(_ row: TimelinePicture.Row, x: Double, atX: Double, atY: Double) {
         hold(true)
-        let hit = Self.hit(lane, at: time, slack: slack)
-        let new = hit.piece == nil && hit.marks.isEmpty ? nil : Hover(sessionId: lane.sessionId, piece: hit.piece, marks: hit.marks)
+        let new = row.text(at: x, now: now()).map { Hover(text: $0, x: atX, y: atY) }
         if new != under { under = new }
     }
 
     public func pointerLeft() {
         if under != nil { under = nil }
         hold(false)
+    }
+
+    public func click(_ row: TimelinePicture.Row, x: Double) {
+        selected = row.segment(at: x).map { Selected(sessionId: row.id, segment: $0) }
+        pointerLeft()
+    }
+
+    /// What was clicked, in words, with the agent's name.
+    public var selectedText: String? {
+        guard let selected, let row = picture(width: Double(width))?.row(selected.sessionId) else { return nil }
+        return "\(name(of: selected.sessionId))\n\(row.words(selected.segment, now: now()))"
     }
 
     public func load() async {
@@ -263,28 +241,29 @@ public final class TimelineModel {
             guard span == self.span, number > taken else { return }
             taken = number
             error = nil
-            if holding, shownSpan == span { waitingReading = answer; showWhenResting() }
-            else { show(answer, for: span) }
+            if holding, shownSpan == span { waitingReading = (answer, range); showWhenResting() }
+            else { show(answer, asked: range, for: span) }
         } catch {
             if span == self.span, number > taken { self.error = error.localizedDescription }
         }
     }
 
-    private func show(_ answer: Timeline, for span: TimelineSpan) {
+    private func show(_ answer: Timeline, asked range: TimelineRange, for span: TimelineSpan) {
         waitingReading = nil
         shownSpan = span
+        if askedFrom != range.from { askedFrom = range.from }
         if data != answer { data = answer }
-        follow(answer)
+        follow()
     }
 
-    /// The clicked piece as the new reading has it: it grows, and the span moves over it.
-    private func follow(_ answer: Timeline) {
+    /// What was clicked, as the new reading has it: it grows, and the span moves over it.
+    private func follow() {
         guard let selected else { return }
-        let old = selected.piece
-        func shared(_ piece: TimelinePiece) -> TimeInterval { min(piece.to, old.to).timeIntervalSince(max(piece.from, old.from)) }
-        let piece = answer.lanes.first { $0.sessionId == selected.sessionId }?.pieces
+        let old = selected.segment
+        func shared(_ segment: TimelinePicture.Segment) -> TimeInterval { min(segment.to, old.to).timeIntervalSince(max(segment.from, old.from)) }
+        let segment = picture(width: Double(width))?.row(selected.sessionId)?.segments
             .filter { $0.kind == old.kind && shared($0) > 0 }.max { shared($0) < shared($1) }
-        let new = piece.map { Selected(sessionId: selected.sessionId, piece: $0) }
+        let new = segment.map { Selected(sessionId: selected.sessionId, segment: $0) }
         if new != selected { self.selected = new }
     }
 
@@ -301,7 +280,7 @@ public final class TimelineModel {
     }
 
     private func showWaiting() {
-        if let waitingReading, let shownSpan { show(waitingReading, for: shownSpan) }
+        if let waitingReading, let shownSpan { show(waitingReading.answer, asked: waitingReading.asked, for: shownSpan) }
     }
 
     /// A pointer that rests holds a reading only for a short while.
@@ -317,41 +296,33 @@ public final class TimelineModel {
         }
     }
 
-    /// By project, then by the first activity in the span. Lanes with nothing in it are left out.
-    public var lanes: [TimelineLane] {
-        (data?.lanes ?? [])
-            .filter { $0.firstActivity != nil && (!onlyWaited || $0.waitedSeconds > 0) }
-            .sorted { a, b in
-                let (p, q) = (a.project ?? "\u{10FFFF}", b.project ?? "\u{10FFFF}")
-                return p != q ? p < q : (a.firstActivity ?? .distantFuture) < (b.firstActivity ?? .distantFuture)
-            }
-    }
-
     public func name(of sessionId: String) -> String {
         if let store, let session = store.session(sessionId) { return CopyText.visible(store.title(for: session)) }
         return data?.lanes.first { $0.sessionId == sessionId }?.name.map(CopyText.visible) ?? "Not available"
     }
 
-    /// The one sentence above the lanes.
+    /// The one sentence above the rows.
     public var sentence: String? {
         guard let data else { return nil }
-        guard data.waited.seconds > 0 else { return "No agent waited for you in this span." }
-        var text = "Agents waited for you \(TimelineWords.duration(data.waited.seconds)) in this span"
-        if let longest = data.waited.longest {
-            text += "; the longest was \(TimelineWords.duration(longest.seconds)) (\(name(of: longest.sessionId)), \(LimitClock.text(longest.from, now: now())))"
+        guard data.waited.seconds > 0 else { return "No agent waited for you." }
+        return "Agents waited for you \(TimelineWords.duration(data.waited.seconds))"
+    }
+
+    public var longestLine: String? {
+        guard let data, data.waited.seconds > 0, let longest = data.waited.longest else { return nil }
+        return "Longest: \(TimelineWords.duration(longest.seconds)) (\(name(of: longest.sessionId)), \(LimitClock.text(longest.from, now: now())))"
+    }
+
+    /// Where recording began, only when the time asked for begins before it, and the agents left out.
+    public var note: String? {
+        var parts: [String] = []
+        if let since = data?.statesSince, let askedFrom, since > askedFrom {
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.dateFormat = "d MMM HH:mm"
+            parts.append("Nothing recorded before \(format.string(from: since)).")
         }
-        return text + "."
-    }
-
-    /// The tooltip of the sentence: two that waited at once count twice here.
-    public var sentenceHelp: String? {
-        guard let added = data?.waited.addedSeconds, added > 0 else { return nil }
-        return "Added up over all agents: \(TimelineWords.duration(added))."
-    }
-
-    /// What is at this time of a lane: the piece and the marks within `slack` seconds.
-    public static func hit(_ lane: TimelineLane, at time: Date, slack: TimeInterval) -> (piece: TimelinePiece?, marks: [TimelineMark]) {
-        let marks = lane.marks.filter { time >= $0.at.addingTimeInterval(-slack) && time <= ($0.end ?? $0.at).addingTimeInterval(slack) }
-        return (lane.pieces.first { $0.from <= time && time < $0.to }, marks)
+        if let more = data?.moreLanes, more > 0 { parts.append(more == 1 ? "1 less busy agent is not shown." : "\(more) less busy agents are not shown.") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
