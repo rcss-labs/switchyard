@@ -6,6 +6,7 @@ use crate::plan::{each, plain, replace_unknown};
 use chrono::{DateTime, Datelike, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use switchyard_proto::timeline::{Lane, LaneMarkKind, PieceKind, Timeline};
@@ -321,7 +322,7 @@ pub fn rows(timeline: &Timeline) -> Rows<'_> {
         .iter()
         .filter(|l| l.pieces.iter().any(|p| p.kind != PieceKind::Ended))
         .collect();
-    lanes.sort_by_key(|l| (l.removed, -active(l)));
+    lanes.sort_by_cached_key(|l| (l.removed, Reverse(active(l))));
     // A Core without `fit` does not say which are short.
     let (short, shown) = lanes
         .into_iter()
@@ -683,7 +684,7 @@ pub fn ticks(scale: &Scale, zone: impl Zone, ends_now: bool) -> Vec<Tick> {
 }
 
 /// One part of a bar, after the joining.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
@@ -697,6 +698,8 @@ pub struct Segment {
     /// How many waits were joined into this one, and how long they were in all.
     pub waits: u32,
     pub waited: Duration,
+    /// Where it begins and ends on the scale of the bar: worked out once, for the joining.
+    on: (f64, f64),
 }
 
 impl Segment {
@@ -711,6 +714,7 @@ impl Segment {
             word: None,
             waits: u32::from(wait),
             waited: if wait { to - from } else { Duration::zero() },
+            on: (0.0, 0.0),
         }
     }
 }
@@ -738,6 +742,7 @@ fn take(into: &mut Segment, next: Segment) {
     }
     into.from = into.from.min(next.from);
     into.to = into.to.max(next.to);
+    into.on = (into.on.0.min(next.on.0), into.on.1.max(next.on.1));
 }
 
 /// Neighbours of one look are one part.
@@ -756,16 +761,19 @@ fn push(parts: &mut Vec<Segment>, next: Segment) {
 
 /// The agent's time from its first to its last moment, as it can be read on this scale.
 pub fn bar(answer: &Answer, lane: &Lane, scale: &Scale) -> Vec<Segment> {
-    let wide = |from, to| scale.x(to) - scale.x(from);
+    let wide = |p: &Segment| p.on.1 - p.on.0;
     let mut parts: Vec<Segment> = Vec::with_capacity(lane.pieces.len());
     // An agent that ended does nothing; what lies before the axis has no place on it.
     let there = |p: &&switchyard_proto::timeline::Piece| {
         p.kind != PieceKind::Ended && p.to > scale.axis.from
     };
     // A Core that fits has made the parts: they are only mapped, and the holes added.
-    let add = |parts: &mut Vec<Segment>, part| match answer.fit {
+    let add = |parts: &mut Vec<Segment>, mut part: Segment| match answer.fit {
         true => parts.push(part),
-        false => push(parts, part),
+        false => {
+            part.on = (scale.x(part.from), scale.x(part.to));
+            push(parts, part);
+        }
     };
     for piece in lane.pieces.iter().filter(there) {
         if let Some(end) = parts.last().map(|p| p.to).filter(|end| *end < piece.from) {
@@ -817,14 +825,14 @@ pub fn bar(answer: &Answer, lane: &Lane, scale: &Scale) -> Vec<Segment> {
             wait = None;
         }
         if part.look == Look::Waited {
-            let (left, right) = (scale.x(part.from), scale.x(part.to));
+            let (left, right) = part.on;
             let own = right - left;
             let fits = wait.filter(|&(at, waited)| {
-                if left - scale.x(joined[at].to) >= WAITS_APART {
+                if left - joined[at].on.1 >= WAITS_APART {
                     return false;
                 }
                 let waited = waited + own;
-                let all = right - scale.x(joined[at].from);
+                let all = right - joined[at].on.0;
                 all - waited <= waited || all <= WAIT_DRAWN
             });
             if let Some((at, waited)) = fits {
@@ -845,7 +853,7 @@ pub fn bar(answer: &Answer, lane: &Lane, scale: &Scale) -> Vec<Segment> {
     // Narrow parts that follow each other are looked at together: enough of them stay to be
     // seen, as the look that has the most of the time. Else they go into the longer neighbour,
     // never into a wait, which would then say more than was waited.
-    let narrow = |p: &Segment| p.look != Look::Waited && wide(p.from, p.to) < NARROW;
+    let narrow = |p: &Segment| p.look != Look::Waited && wide(p) < NARROW;
     let open = |p: &&Segment| p.look != Look::Waited;
     let length = |p: &Segment| p.to - p.from;
     let mut bar: Vec<Segment> = Vec::with_capacity(joined.len());
@@ -873,7 +881,7 @@ pub fn bar(answer: &Answer, lane: &Lane, scale: &Scale) -> Vec<Segment> {
             take(&mut one, p);
         }
         one.look = look.unwrap_or(one.look);
-        if wide(one.from, one.to) >= NARROW {
+        if wide(&one) >= NARROW {
             push(&mut bar, one);
             continue;
         }
@@ -957,6 +965,33 @@ pub fn picked(bar: &[Segment], moment: DateTime<Utc>) -> Option<usize> {
 
 const EVENTS: usize = 4;
 
+/// What the pointer at `x` is told about a row: a break over its whole band, else the piece. The
+/// bar of a short agent has moved no break, so its own piece comes first.
+pub fn said_at(
+    answer: &Answer,
+    lane: &Lane,
+    bar: &[Segment],
+    scale: &Scale,
+    x: f64,
+    short: bool,
+    zone: impl Zone,
+) -> Option<String> {
+    let band = scale
+        .breaks()
+        .into_iter()
+        .find(|(left, right, ..)| (*left..*right).contains(&x))
+        .map(|(.., from, to)| break_words(from, to));
+    let dated = dated(scale.axis, zone);
+    let piece = || {
+        let at = segment_at(bar, scale, x)?;
+        words_near(answer, lane, bar.get(at)?, scale.time_at(x), dated, zone)
+    };
+    match short {
+        true => piece().or(band),
+        false => band.or_else(piece),
+    }
+}
+
 /// What is said about one part of a bar: from, to, how long, what, the step and what happened.
 /// A hole is said only where Core says it did not record.
 pub fn segment_words(
@@ -968,6 +1003,18 @@ pub fn segment_words(
     zone: impl Zone,
 ) -> Option<String> {
     let part = bar.get(at)?;
+    words_near(answer, lane, part, middle(part), dated, zone)
+}
+
+/// `near` is the moment that is looked at: of the holes of one part it names the nearest.
+fn words_near(
+    answer: &Answer,
+    lane: &Lane,
+    part: &Segment,
+    near: DateTime<Utc>,
+    dated: bool,
+    zone: impl Zone,
+) -> Option<String> {
     let range = |from, to| format!("{} to {}", stamp(from, zone, dated), stamp(to, zone, dated));
     let long =
         |from: DateTime<Utc>, to: DateTime<Utc>| duration((to - from).num_seconds().max(0) as u64);
@@ -976,7 +1023,8 @@ pub fn segment_words(
             let gap = answer
                 .gaps
                 .iter()
-                .find(|g| g.from < part.to && part.from < g.to)?;
+                .filter(|g| g.from < part.to && part.from < g.to)
+                .min_by_key(|g| (g.from - near).max(near - g.to).max(Duration::zero()))?;
             let said = range(gap.from, gap.to);
             return Some(format!("{said} ({}): not recorded", long(gap.from, gap.to)));
         }
@@ -999,7 +1047,8 @@ pub fn segment_words(
             duration(part.waited.num_seconds().max(0) as u64)
         ),
     }];
-    if let Some(step) = &part.step {
+    // Several waits have no one step.
+    if let Some(step) = part.step.as_ref().filter(|_| part.waits <= 1) {
         lines.push(format!("Step: {}", plain(step, 120)));
     }
     let known = lane

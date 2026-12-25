@@ -124,6 +124,8 @@ pub struct TimelineView {
     ticks: RefCell<Option<Ticks>>,
     /// An answer that came while the pointer was in use.
     held: RefCell<Option<Answer>>,
+    /// Why a reading failed, while the pointer was in use.
+    failure: RefCell<Option<String>>,
     /// Whether the owner is dragging over the times.
     dragging: Cell<bool>,
     /// The width the answer on screen was read for.
@@ -236,7 +238,7 @@ impl TimelineView {
         page.append(&rows_box);
 
         let empty = words(&["dim-label"]);
-        empty.set_text("Reading the timeline\u{2026}");
+        empty.set_text("Reading\u{2026}");
         page.append(&empty);
         let few = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         few.set_margin_top(16);
@@ -296,6 +298,7 @@ impl TimelineView {
             axis: RefCell::default(),
             ticks: RefCell::default(),
             held: RefCell::default(),
+            failure: RefCell::default(),
             dragging: Cell::new(false),
             read_for: Cell::new(0.0),
             asked: Cell::new(0),
@@ -314,6 +317,7 @@ impl TimelineView {
                 if let Some(view) = me.upgrade() {
                     view.span.set(span);
                     view.dragged.set(None);
+                    view.forget_held();
                     view.mark_span();
                     view.unpin();
                     view.ask(false);
@@ -438,7 +442,7 @@ impl TimelineView {
         glib::timeout_add_local_once(HOLD, move || {
             if let Some(view) = me.upgrade() {
                 match view.in_use() {
-                    true if view.held.borrow().is_some() => view.release_later(),
+                    true if view.holds() => view.release_later(),
                     true => {}
                     false => view.take_held(),
                 }
@@ -480,8 +484,14 @@ impl TimelineView {
                 lay_out(row, narrow);
             }
         }
-        // The legend says what is in the picture, which depends on the width.
-        self.draw();
+        // The rows draw themselves at their new width. The legend says what is in the picture,
+        // so it reads what they made: after them.
+        let me = self.me.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(view) = me.upgrade() {
+                view.show_legend();
+            }
+        });
         self.read_again_for_the_width();
     }
 
@@ -548,18 +558,26 @@ impl TimelineView {
                         data.asked_from = Some(from);
                         view.arrived(data, quiet);
                     }
-                    // A reading that failed moves nothing under the pointer either.
-                    Err(_) if quiet && view.in_use() => {}
-                    Err(e) => say(&view.empty, Some(&e.user_message())),
+                    Err(e) => view.failed(e.user_message(), quiet),
                 }
             },
         );
     }
 
+    fn failed(&self, message: String, quiet: bool) {
+        *self.failure.borrow_mut() = Some(message);
+        self.show_or_hold(quiet);
+    }
+
     fn arrived(&self, data: Answer, quiet: bool) {
-        let wait = quiet && self.in_use();
         *self.held.borrow_mut() = Some(data);
-        match wait {
+        self.failure.take();
+        self.show_or_hold(quiet);
+    }
+
+    /// Nothing moves under a drag, and nothing that nobody asked for under the pointer.
+    fn show_or_hold(&self, quiet: bool) {
+        match self.dragging.get() || (quiet && self.in_use()) {
             true => self.release_later(),
             false => self.take_held(),
         }
@@ -570,6 +588,19 @@ impl TimelineView {
             *self.data.borrow_mut() = Some(Rc::new(data));
             self.draw();
         }
+        if let Some(message) = self.failure.take() {
+            say(&self.empty, Some(&message));
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.held.borrow().is_some() || self.failure.borrow().is_some()
+    }
+
+    /// What was held belongs to the span that was left.
+    fn forget_held(&self) {
+        self.held.take();
+        self.failure.take();
     }
 
     /// The pixels of a bar. Before there is anything to show, what the window leaves for them.
@@ -621,13 +652,18 @@ impl TimelineView {
         );
 
         let shown: HashSet<&str> = lanes.iter().map(|l| l.session_id.as_str()).collect();
+        let mut gone = vec![];
         self.rows.borrow_mut().retain(|id, row| {
             let stays = shown.contains(id.as_str());
             if !stays {
-                self.rows_box.remove(&row.root);
+                gone.push(row.root.clone());
             }
             stays
         });
+        // With the borrow ended: a row that had the focus says so on its way out.
+        for root in gone {
+            self.rows_box.remove(&root);
+        }
         let places: HashMap<&str, usize> = data
             .lanes
             .iter()
@@ -760,8 +796,10 @@ impl TimelineView {
         line.set_widget_name("sy-timeline-waited");
         names.append(&name);
         names.append(&line);
-        let canvas = gtk::DrawingArea::new();
-        canvas.set_hexpand(true);
+        let canvas = gtk::DrawingArea::builder()
+            .accessible_role(gtk::AccessibleRole::Img)
+            .hexpand(true)
+            .build();
         canvas.set_focusable(true);
         canvas.set_has_tooltip(true);
         canvas.set_widget_name(&format!("sy-timeline-lane:{}", lane.session_id));
@@ -849,12 +887,9 @@ impl TimelineView {
                 let width = area.width().into();
                 let scale = Scale::new(&axis, width);
                 let bar = row.bar(&data, &axis, width);
-                // The whole band of a break says what it is.
-                let said = break_at(&scale, x.into()).or_else(|| {
-                    let at = timeline::segment_at(&bar, &scale, x.into())?;
-                    let dated = timeline::dated(&axis, Local);
-                    timeline::segment_words(&data, &row.lane.borrow(), &bar, at, dated, Local)
-                });
+                let lane = row.lane.borrow();
+                let short = row.short.get();
+                let said = timeline::said_at(&data, &lane, &bar, &scale, x.into(), short, Local);
                 tip.set_text(said.as_deref());
                 said.is_some()
             });
@@ -975,6 +1010,7 @@ impl TimelineView {
             return;
         }
         self.dragged.set(Some(range));
+        self.forget_held();
         self.mark_span();
         self.unpin();
         self.ask(false);
@@ -1036,7 +1072,8 @@ impl TimelineView {
         self.pinned.append(&buttons);
         *self.pinned_agent.borrow_mut() = lane.session_id.clone();
         self.offer_to_open();
-        self.pinned.set_visible(true);
+        // A hole has nothing to say: no empty box, but the keyboard stays on it.
+        self.pinned.set_visible(!said.is_empty());
     }
 
     /// "Open the agent" is offered while the agent exists.
@@ -1091,6 +1128,22 @@ impl TimelineView {
     pub(crate) fn put_under_the_pointer(&self, data: Answer) {
         self.moved.set(Some(Instant::now()));
         self.arrived(data, true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drag_begins(&self) {
+        self.dragging.set(true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drag_ends(&self) {
+        self.dragged_over();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_under_the_pointer(&self, message: &str) {
+        self.moved.set(Some(Instant::now()));
+        self.failed(message.to_string(), true);
     }
 
     #[cfg(test)]
