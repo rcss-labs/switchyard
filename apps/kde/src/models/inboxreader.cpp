@@ -102,11 +102,7 @@ QVariantList actionsOf(const QJsonObject &detail)
 
 InboxReader::InboxReader(RpcFunction rpc, InboxModel *inbox, QObject *parent) : QObject(parent), m_rpc(std::move(rpc)), m_inbox(inbox)
 {
-    // A list read anew may say that the shown item changed; an upsert is only the answer to what was asked.
-    connect(m_inbox, &QAbstractItemModel::modelReset, this, [this] {
-        readAgainIfChanged();
-        refresh();
-    });
+    connect(m_inbox, &QAbstractItemModel::modelReset, this, &InboxReader::listRead);
     connect(m_inbox, &QAbstractItemModel::dataChanged, this, &InboxReader::refresh);
     m_dwell.setSingleShot(true);
     m_dwell.setInterval(1500);
@@ -114,6 +110,13 @@ InboxReader::InboxReader(RpcFunction rpc, InboxModel *inbox, QObject *parent) : 
         m_chosen = true; // looked at, so it is read as a chosen one
         read(m_id);
     });
+}
+
+/// A list read anew may say that the shown item changed; an upsert is only the answer to what was asked.
+void InboxReader::listRead()
+{
+    readAgainIfChanged();
+    refresh();
 }
 
 /// From the start: what was on screen before does not count.

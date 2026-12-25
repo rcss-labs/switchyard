@@ -331,7 +331,7 @@ void AppController::refreshAll()
     load(method::HostsList, "hosts", {}, [this](const QJsonValue &v) {
         QList<Host> list;
         for (const auto &x : v.toArray()) if (const auto h = Host::fromJson(x.toObject())) list << *h;
-        m_hosts.setAll(list);
+        m_hosts.sync(list);
         Q_EMIT configChanged();
     });
     load(method::ReposList, "repos", {}, [this](const QJsonValue &v) {
@@ -463,7 +463,8 @@ void AppController::refreshInbox(const QJSValue &callback)
     load(method::InboxList, "inbox", {{"include_dismissed", true}}, [this](const QJsonValue &v) {
         QList<SourceItem> list;
         for (const auto &x : v.toArray()) if (const auto s = SourceItem::fromJson(x.toObject())) list << *s;
-        m_inbox.setAll(list);
+        m_inbox.sync(list);
+        m_reader.listRead();
         emitCounts();
     });
 }
@@ -886,7 +887,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         load(method::HostsList, "hosts", {}, [this](const QJsonValue &v) {
             QList<Host> list;
             for (const auto &x : v.toArray()) if (const auto h = Host::fromJson(x.toObject())) list << *h;
-            m_hosts.setAll(list);
+            m_hosts.sync(list);
             Q_EMIT configChanged();
         });
     } else if (method == QLatin1String(method::UpdatesStatus) || method == QLatin1String(method::UpdatesCheck)

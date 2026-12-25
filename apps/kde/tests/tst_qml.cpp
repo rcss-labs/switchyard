@@ -161,6 +161,14 @@ static void chooseItem(Harness &s, const QString &id)
     QMetaObject::invokeMethod(row, "clicked");
 }
 
+/// The row of an inbox item that the list has made, if it has one.
+static QQuickItem *inboxRow(Harness &s, const QString &id)
+{
+    for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+        if (item->objectName() == "inboxRow_" + id && item->isVisible()) return item;
+    return nullptr;
+}
+
 // ---- the panel over the terminal (docs/superpowers/specs/2026-12-23-agent-side-panel-design.md) ---------
 
 static const char *const kPanels[] = {"brief", "diff", "rules", "info", "workers"};
@@ -1214,6 +1222,70 @@ private slots:
         s.shot("64-fresh-new-agent");
         s.closeSheets();
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theInboxKeepsItsPlaceWhenTheListIsReadAnew()
+    {
+        Harness s;
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        SourceItem model = s.daemon.inbox.value("i2");
+        for (int i = 0; i < 40; ++i) {
+            SourceItem item = model;
+            item.id = QStringLiteral("n%1").arg(i, 2, 10, QLatin1Char('0'));
+            item.title = "Item " + item.id;
+            item.seen = false;
+            item.dismissed = false;
+            item.updatedAt = now.addDays(-1).addSecs(-i);
+            s.daemon.inbox.insert(item.id, item);
+        }
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        auto *list = s.itemNamed("inboxList");
+        QVERIFY(list);
+        QTRY_VERIFY(list->property("count").toInt() > 40);
+        QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, 25), Q_ARG(int, 1)); // Center
+        s.settle(300);
+        chooseItem(s, "n22");
+        s.settle(300);
+        const auto y = [&] { auto *row = inboxRow(s, "n22"); return row ? qRound(row->mapToItem(list, QPointF()).y()) : -10000; };
+        const int before = y();
+        const auto readAnew = [&] {
+            s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+            s.settle(500);
+        };
+        // Marked seen and updated, above and on the chosen one.
+        s.daemon.inbox["n22"].seen = true;
+        s.daemon.inbox["n21"].title = "Item n21, edited";
+        readAnew();
+        QCOMPARE(y(), before);
+        QCOMPARE(list->property("chosenId").toString(), QString("n22"));
+        // One added at the top and one removed above what is in view.
+        SourceItem late = model;
+        late.id = "late";
+        late.updatedAt = now;
+        s.daemon.inbox.insert(late.id, late);
+        s.daemon.inbox.remove("n02");
+        readAnew();
+        QCOMPARE(y(), before);
+        QCOMPARE(list->property("chosenId").toString(), QString("n22"));
+        // One in view moves to the top: the order is Core's, and the view stays.
+        s.daemon.inbox["n24"].updatedAt = now.addSecs(1);
+        readAnew();
+        QCOMPARE(s.controller.inbox()->get(0).value("itemId").toString(), QString("n24"));
+        QCOMPARE(y(), before);
+        QCOMPARE(list->property("chosenId").toString(), QString("n22"));
+        // At the top of the list what arrives there is seen.
+        QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+        s.settle(300);
+        SourceItem newest = late;
+        newest.id = "newest";
+        newest.updatedAt = now.addSecs(2);
+        s.daemon.inbox.insert(newest.id, newest);
+        readAnew();
+        QTRY_VERIFY(inboxRow(s, "newest") && inboxRow(s, "newest")->mapToItem(list, QPointF()).y() >= 0);
+        s.daemon.inbox["n00"].updatedAt = now.addSecs(3);
+        readAnew();
+        QTRY_VERIFY(inboxRow(s, "n00") && qAbs(inboxRow(s, "n00")->mapToItem(list, QPointF()).y()) < 1);
     }
 
     void everyInboxItemShowsItsTextAndALinkNamedBySource()
