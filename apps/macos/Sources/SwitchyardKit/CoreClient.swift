@@ -66,6 +66,8 @@ public struct ReconnectPolicy: Sendable {
     public var draftTimeout: Duration = .seconds(100)
     /// Core looks into every copy of the code before it answers `copies.*`.
     public var copiesTimeout: Duration = .seconds(120)
+    /// `connectors.connect` and `connectors.check` of AWS, which asks every profile in turn.
+    public var awsTimeout: Duration = .seconds(90)
     public init(initialDelay: Duration = .milliseconds(500), maxDelay: Duration = .seconds(10), requestTimeout: Duration = .seconds(30)) {
         self.initialDelay = initialDelay; self.maxDelay = maxDelay; self.requestTimeout = requestTimeout
     }
@@ -81,7 +83,7 @@ public actor CoreClient {
     private nonisolated let eventContinuation: AsyncStream<Event>.Continuation
 
     public nonisolated let socketPath: String
-    private let policy: ReconnectPolicy
+    nonisolated let policy: ReconnectPolicy
     private var connection: SocketConnection?
     private var ready = false
     private var nextId: UInt64 = 1
@@ -189,11 +191,11 @@ public actor CoreClient {
 
     /// One call on a connection of its own, which cancelling the task closes: that is how Core is told to stop
     /// `connectors.connect` and to save nothing (docs/api.md, "Connectors"). A call that takes too long ends the same way.
-    public nonisolated func callAlone<R: Decodable & Sendable>(_ method: String, params: JSONValue?) async throws -> R {
+    public nonisolated func callAlone<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout limit: Duration? = nil) async throws -> R {
         let connection = try SocketConnection.connect(path: socketPath)
         defer { connection.close() }
         let frame = try CoreJSON.encoder.encode(RequestEnvelope(id: 1, method: method, params: params))
-        let timeout = policy.requestTimeout
+        let timeout = limit ?? policy.requestTimeout
         let late = OnceFlag()
         let timer = Task {
             try await Task.sleep(for: timeout)

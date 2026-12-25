@@ -112,7 +112,9 @@ public struct TemplateFill: Sendable, Equatable {
     }
 
     private static func values(of item: SourceItem) -> [String: String] {
-        var out = ["title": item.title, "description": item.detail?.sections.first { $0.title == "Description" }?.markdown ?? item.body]
+        // What AWS wrote is not put into a prompt as if the owner had: nothing marks it off there.
+        let description = item.source == .aws ? "" : item.detail?.sections.first { $0.title == "Description" }?.markdown ?? item.body
+        var out = ["title": item.title, "description": description]
         // An AWS item has no number; its title is what names it.
         if let ticket = item.source == .aws ? item.title : item.number { out["ticket"] = ticket }
         if !item.url.isEmpty {

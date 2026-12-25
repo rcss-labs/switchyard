@@ -68,10 +68,13 @@ extension CoreClient {
     }
     public func connectService(_ request: ConnectorRequest) async throws -> ConnectorStatus {
         // On its own connection, so that Cancel can close it.
-        try await callAlone("connectors.connect", params: try JSONValue(encoding: request))
+        try await callAlone("connectors.connect", params: try JSONValue(encoding: request), timeout: connectorTimeout(request.name))
     }
     public func checkService(_ name: String) async throws -> ConnectorStatus {
-        try await call("connectors.check", params: ["name": .string(name)])
+        try await call("connectors.check", params: ["name": .string(name)], timeout: connectorTimeout(name))
+    }
+    private nonisolated func connectorTimeout(_ name: String) -> Duration {
+        name == ConnectorService.aws.rawValue ? policy.awsTimeout : policy.requestTimeout
     }
     public func disconnectService(_ name: String) async throws -> ConnectorStatus {
         try await call("connectors.disconnect", params: ["name": .string(name)])
