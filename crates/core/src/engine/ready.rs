@@ -140,7 +140,7 @@ fn whom(item: &SourceItem) -> Option<String> {
             .flat_map(|s| &s.comments)
             .find(|c| c.marked)
             .map(|c| c.author.clone()),
-        SourceKind::Yumdrake => None,
+        SourceKind::Yumdrake | SourceKind::Aws => None,
     }
     .filter(|name| !name.trim().is_empty())
     .map(|name| one_line(&name, 80))
@@ -289,6 +289,8 @@ impl Engine {
             SourceKind::Jira | SourceKind::Github => true,
             // What a run says may not be sent to an AI (docs/superpowers/specs/2026-12-25-yumdrake-design.md).
             SourceKind::Yumdrake => false,
+            // Nor what AWS says, before an agent starts.
+            SourceKind::Aws => false,
             SourceKind::Slack => {
                 self.checks.of(id).is_some()
                     || item

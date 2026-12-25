@@ -1,6 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
+use crate::aws::{alarm_url, anomaly_url, cost_title, dollars, line, Alarm, Anomaly, AskedProfile};
 use crate::yumdrake::{parse_external_id, versions, HandoffGap, Run, FAILURES_SHOWN, NO_ANSWER};
 use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
@@ -78,6 +79,130 @@ pub fn render_yumdrake(
     out
 }
 
+const CAUSES_SHOWN: usize = 50;
+
+/// What ends a brief when there is no profile the agent may be told to use.
+pub const NO_PROFILE: &str = "No AWS profile for this account is switched on. Say so and stop.\n";
+
+/// The brief of a firing alarm, for an agent that may use `profile`; empty: none.
+pub fn render_alarm(alarm: &Alarm, profile: &str) -> String {
+    render_alarm_in_state(alarm, profile, "ALARM")
+}
+
+/// [`render_alarm`] of an alarm that may no longer fire.
+pub fn render_alarm_in_state(alarm: &Alarm, profile: &str, state: &str) -> String {
+    let mut text = format!("Alarm: {}\n", alarm.name);
+    if !alarm.description.is_empty() {
+        text.push_str(&format!("Description: {}\n", alarm.description));
+    }
+    text.push_str(&format!(
+        "Account: {}\nRegion: {}\nState: {state}\nReason: {}\n",
+        alarm.account_id, alarm.region, alarm.reason
+    ));
+    if let Some(since) = alarm.since {
+        text.push_str(&format!("Since: {}\n", since.format("%Y-%m-%d %H:%M UTC")));
+    }
+    text.push_str(&format!("Rule: {}\nURL: {}", alarm.rule, alarm_url(alarm)));
+    aws_brief(&text, profile, Spender::Known)
+}
+
+/// The brief of an unusual cost. `spent` is the owner's profile for the account that spent most;
+/// without one the agent gets the profile that was asked about costs.
+pub fn render_anomaly(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&str>) -> String {
+    let mut text = format!("Cost anomaly: {}\n", cost_title(anomaly));
+    if !anomaly.service.is_empty() {
+        text.push_str(&format!("Service: {}\n", anomaly.service));
+    }
+    text.push_str(&format!("Since: {}\n", anomaly.start));
+    if let Some(end) = anomaly.end {
+        text.push_str(&format!("Last seen: {end}\n"));
+    }
+    text.push_str(&format!("Total impact: {}\n", dollars(anomaly.impact_usd)));
+    if !anomaly.causes.is_empty() {
+        text.push_str("Causes:\n");
+    }
+    for cause in anomaly.causes.iter().take(CAUSES_SHOWN) {
+        let account = match (cause.account_id.as_str(), cause.account_name.as_str()) {
+            ("", _) => String::new(),
+            (id, "") => format!("account {id}"),
+            (id, name) => format!("account {id} ({name})"),
+        };
+        let amount = dollars(cause.contribution_usd);
+        let parts = [
+            account.as_str(),
+            &cause.region,
+            &cause.service,
+            &cause.usage_type,
+            &amount,
+        ];
+        let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+        text.push_str(&format!("- {}\n", parts.join(", ")));
+    }
+    let more = anomaly.causes.len().saturating_sub(CAUSES_SHOWN);
+    if more > 0 {
+        text.push_str(&format!("- {more} more are in AWS\n"));
+    }
+    text.push_str(&format!("URL: {}", anomaly_url(anomaly)));
+    match (anomaly.account(), spent) {
+        (None, _) => aws_brief(&text, &asked.profile, Spender::NotNamed),
+        (Some(_), Some(profile)) => aws_brief(&text, profile, Spender::Known),
+        (Some(account), None) if account == asked.account_id => {
+            aws_brief(&text, &asked.profile, Spender::Known)
+        }
+        (Some(account), None) => aws_brief(&text, &asked.profile, Spender::NoProfile(account)),
+    }
+}
+
+/// What the agent must be told about the account that spent the money.
+pub enum Spender<'a> {
+    /// The profile it gets is one of that account, or there is nothing to say of one.
+    Known,
+    NoProfile(&'a str),
+    NotNamed,
+    /// What told which account it was is gone.
+    Unknown,
+}
+
+/// Fences what AWS said and adds what is asked of the agent.
+fn aws_brief(text: &str, profile: &str, spender: Spender) -> String {
+    let mut out = format!("# Task brief\n\n## Source: AWS\n\n{}", fenced(text));
+    out.push_str(&aws_closing(profile, spender));
+    out
+}
+
+/// What follows the fence: the profile to use, or that there is none. An empty `profile` is none.
+pub fn aws_closing(profile: &str, spender: Spender) -> String {
+    let profile = line(profile);
+    if profile.is_empty() {
+        return format!("\n{NO_PROFILE}");
+    }
+    let mut out = format!("\nUse the AWS profile {profile}.\n");
+    let asked = format!("{profile} is the profile that was asked about costs.\n");
+    match spender {
+        Spender::Known => {}
+        Spender::NoProfile(account) => {
+            // Outside the fence, so only a number is repeated.
+            let number = account.len() == 12 && account.chars().all(|c| c.is_ascii_digit());
+            let account = if number {
+                format!("account {account}, which")
+            } else {
+                "the account that".into()
+            };
+            out.push_str(&format!(
+                "There is no profile for {account} spent most: {asked}"
+            ));
+        }
+        Spender::NotNamed => out.push_str(&format!(
+            "AWS did not name the account that spent it: {asked}"
+        )),
+        Spender::Unknown => {
+            out.push_str(&format!("It is not known which account spent it: {asked}"))
+        }
+    }
+    out.push_str("Find the cause. Change nothing in AWS; propose a change to the code.\n");
+    out
+}
+
 /// What of a run may be told without its handoff: names, versions and states.
 fn run_text(run: &Run) -> String {
     let mut text = format!(
@@ -123,6 +248,7 @@ fn kind_label(item: &SourceItem) -> &'static str {
         SourceKind::Github => "GitHub",
         SourceKind::Slack => "Slack",
         SourceKind::Yumdrake => "Yumdrake",
+        SourceKind::Aws => "AWS",
     }
 }
 

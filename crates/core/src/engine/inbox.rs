@@ -29,6 +29,7 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
         SourceKind::Yumdrake => "yumdrake",
+        SourceKind::Aws => "aws",
     }
 }
 
@@ -83,6 +84,9 @@ impl Engine {
         &self,
         kind: SourceKind,
     ) -> Result<(Box<dyn Source>, Secret), String> {
+        if kind == SourceKind::Aws {
+            return Err("AWS is only read: nothing can be written to it.".into());
+        }
         if kind == SourceKind::Yumdrake {
             let (source, token) = self.yumdrake_source().await?;
             return Ok((Box::new(source), token));
@@ -104,7 +108,7 @@ impl Engine {
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
             SourceKind::Slack => Box::new(self.slack_source(&secret)),
-            SourceKind::Yumdrake => unreachable!("made above"),
+            SourceKind::Yumdrake | SourceKind::Aws => unreachable!("handled above"),
         };
         Ok((source, secret))
     }
@@ -141,6 +145,9 @@ impl Engine {
 
     pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
         let service = service_name(kind_name(kind));
+        if kind == SourceKind::Aws {
+            return Err(format!("{service}: it has no token"));
+        }
         // Its stored value holds the server, too: only `yumdrake_login` takes it apart.
         if kind == SourceKind::Yumdrake {
             return Err(format!("{service}: its token is not read this way"));
@@ -191,6 +198,10 @@ impl Engine {
         // A Slack item is made by its summary, not on opening.
         if item.source == SourceKind::Slack {
             return to_value(&self.with_slack_actions(item));
+        }
+        // An AWS item is stored whole: a round writes it.
+        if item.source == SourceKind::Aws {
+            return to_value(&item);
         }
         match self.read_whole(&item, OPEN_LIMIT).await {
             Ok(read) => to_value(&read),
@@ -307,6 +318,10 @@ impl Engine {
     pub(crate) async fn inbox_refresh(&self) -> ApiResult {
         let mut errors = Vec::new();
         for kind in self.settings().enabled_sources {
+            // Has rounds of its own, at other times.
+            if kind == SourceKind::Aws {
+                continue;
+            }
             let name = kind_name(kind);
             let generation = self.connector_generation(name);
             if kind == SourceKind::Jira {

@@ -7,6 +7,7 @@ mod admin;
 mod agent_env;
 mod agents;
 mod attach;
+mod aws;
 mod branches;
 mod bundles;
 mod circles;
@@ -339,6 +340,7 @@ impl Engine {
     /// background loops. Call once, after `set_links`.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
+        self.aws_keep_source_at_start().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.drop_bundle_downloads();
         logs::clear_cache(&self.cfg.data_dir);
@@ -369,6 +371,7 @@ impl Engine {
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
+        tasks.push(tokio::spawn(aws::aws_loop(self.clone())));
         tasks.push(tokio::spawn(self.clone().watch_yumdrake_agents()));
         tasks.push(tokio::spawn(taught::taught_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
@@ -523,6 +526,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_TUNNELS,
             switchyard_proto::CAPABILITY_LOGS,
             switchyard_proto::CAPABILITY_YUMDRAKE,
+            switchyard_proto::CAPABILITY_AWS_INBOX,
         ]
         .map(str::to_string)
         .to_vec()
@@ -624,6 +628,7 @@ impl Api for Engine {
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
             Call::InboxRefresh => self.inbox_refresh().await,
+            Call::AwsProfiles => to_value(&self.aws_profiles()),
             Call::InboxDigest(p) => self.inbox_digest(&p.id),
             Call::InboxReady(p) => self.inbox_ready(p),
             Call::TeachList(p) => self.teach_list(p.project).await,

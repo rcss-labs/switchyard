@@ -325,6 +325,7 @@ calls! {
         BranchesList = "branches.list",
         RunningList = "running.list",
         InboxRefresh = "inbox.refresh",
+        AwsProfiles = "aws.profiles",
         TemplatesList = "templates.list",
         SettingsGet = "settings.get",
         CredentialsList = "credentials.list",
@@ -430,7 +431,7 @@ calls! {
         InboxMarkSeen(IdParams) = "inbox.mark_seen",
         InboxDismiss(IdParams) = "inbox.dismiss",
         InboxDismissMany(IdsParams) = "inbox.dismiss_many",
-        SettingsSave(SaveSettingsParams) = "settings.save",
+        SettingsSave(Box<SaveSettingsParams>) = "settings.save",
         CredentialsSave(SaveBindingParams) = "credentials.save",
         CredentialsDelete(NameParams) = "credentials.delete",
         HostsAdd(HostsAddParams) = "hosts.add",
@@ -677,6 +678,9 @@ impl Call {
                 if !is_connector(&c.name) {
                     return bad(CONNECTOR_NAMES);
                 }
+                if c.name == "aws" && c.token.is_some() {
+                    return bad(AWS_TAKES_NO_TOKEN);
+                }
                 if c.token
                     .as_ref()
                     .is_some_and(|t| bare_token(t.expose()).len() > 8192)
@@ -693,6 +697,9 @@ impl Call {
                 bad("the query is longer than 8192 characters")
             }
             Call::ConnectorsSetToken(t) => {
+                if t.name == "aws" {
+                    return bad(AWS_TAKES_NO_TOKEN);
+                }
                 if !is_connector(&t.name) {
                     return bad(CONNECTOR_NAMES);
                 }
@@ -737,12 +744,13 @@ pub fn valid_host_name(name: &str) -> bool {
 }
 
 const CONNECTOR_NAMES: &str =
-    "name must be jira, github, slack, onepassword, yumdrake or yumdrake_agents";
+    "name must be jira, github, slack, onepassword, yumdrake, yumdrake_agents or aws";
+const AWS_TAKES_NO_TOKEN: &str = "AWS takes no token";
 
 fn is_connector(name: &str) -> bool {
     matches!(
         name,
-        "jira" | "github" | "slack" | "onepassword" | "yumdrake" | "yumdrake_agents"
+        "jira" | "github" | "slack" | "onepassword" | "yumdrake" | "yumdrake_agents" | "aws"
     )
 }
 
@@ -769,6 +777,7 @@ mod tests {
             ("system.ping", Value::Null),
             ("events.subscribe", Value::Null),
             ("sessions.list", Value::Null),
+            ("aws.profiles", json!({})),
             ("sessions.get", id.clone()),
             ("sessions.create", json!({"workspace": {"kind": "scratch"}})),
             (
@@ -1010,6 +1019,7 @@ mod tests {
             SESSIONS_CIRCLES_QUIET,
             CREDS_AWS,
             CREDS_GIT,
+            AWS_PROFILES,
             INBOX_LIST,
             INBOX_OPEN,
             INBOX_ACT,

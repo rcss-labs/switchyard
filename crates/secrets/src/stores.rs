@@ -18,6 +18,7 @@ fn source_name(source: SourceKind) -> &'static str {
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
         SourceKind::Yumdrake => "yumdrake",
+        SourceKind::Aws => "aws",
     }
 }
 

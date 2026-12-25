@@ -284,6 +284,8 @@ pub const CAPABILITY_TUNNELS: &str = "tunnels";
 pub const CAPABILITY_LOGS: &str = "logs";
 /// The connectors `yumdrake` and `yumdrake_agents`, and `agents.open` and `agents.list`.
 pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
+/// The connector `aws`, `aws.profiles` and the setting `aws`.
+pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
 
 pub mod method {
     pub const TIMELINE_GET: &str = "timeline.get";
@@ -351,6 +353,7 @@ pub mod method {
     pub const AGENTS_LIST: &str = "agents.list";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
+    pub const AWS_PROFILES: &str = "aws.profiles";
     pub const INBOX_LIST: &str = "inbox.list";
     /// Marks the item seen, reads it whole from its source and answers it with `detail`.
     pub const INBOX_OPEN: &str = "inbox.open";
@@ -809,6 +812,81 @@ mod tests {
         );
         assert_eq!(json!(crate::model::SourceKind::Yumdrake), json!("yumdrake"));
         assert_eq!(json!(NoticeKind::AgentOpened), json!("agent_opened"));
+    }
+
+    #[test]
+    fn aws_settings_from_an_older_core_have_defaults() {
+        use crate::model::{AwsSettings, Settings};
+        let old: Settings = serde_json::from_value(json!({})).unwrap();
+        let defaults = AwsSettings {
+            regions: Vec::new(),
+            alarms: true,
+            tag_key: String::new(),
+            tag_value: String::new(),
+            costs: true,
+            cost_profiles: Vec::new(),
+            cost_min_usd: 5.0,
+            profiles: Vec::new(),
+        };
+        assert_eq!(old.aws, defaults);
+        let partly: Settings =
+            serde_json::from_value(json!({"aws": {"tag_key": "switchyard"}})).unwrap();
+        assert_eq!(
+            partly.aws,
+            AwsSettings {
+                tag_key: "switchyard".into(),
+                ..defaults
+            }
+        );
+    }
+
+    #[test]
+    fn an_aws_profiles_answer_reads_as_the_fixture() {
+        use crate::model::{AwsProfile, AwsProfiles};
+        let text = include_str!("../tests/fixtures/aws_profiles.json");
+        let answer: AwsProfiles = serde_json::from_str(text).unwrap();
+        assert_eq!(answer.profiles.len(), 4);
+        assert_eq!(
+            answer.profiles[1],
+            AwsProfile {
+                name: "staging".into(),
+                account_id: "222222222222".into(),
+                region: Some("eu-central-1".into()),
+                on: true,
+                same_as: None,
+                problem: Some("The SSO login is expired.".into()),
+                command: Some("aws sso login --profile staging".into()),
+            }
+        );
+        assert_eq!(answer.profiles[2].same_as.as_deref(), Some("production"));
+        assert_eq!(answer.profiles[3].region, None);
+        assert_eq!(answer.regions, ["eu-west-1", "eu-central-1", "us-east-1"]);
+        assert_eq!(
+            (answer.round_seconds, answer.cost_per_month_usd),
+            (120, 0.6)
+        );
+        assert_eq!(
+            answer.next_cost_check,
+            Some("2026-12-26T09:10:00Z".parse().unwrap())
+        );
+        // Nothing of it is lost or added on the way back.
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
+    }
+
+    #[test]
+    fn aws_is_a_source_kind_on_the_wire() {
+        use crate::model::{ConnectorStatus, SourceKind};
+        assert_eq!(json!(SourceKind::Aws), json!("aws"));
+        assert_eq!(method::AWS_PROFILES, "aws.profiles");
+        assert_eq!(CAPABILITY_AWS_INBOX, "aws_inbox");
+        let entry: ConnectorStatus = serde_json::from_value(
+            json!({"name": "aws", "is_set": true, "command": "aws sso login --profile a"}),
+        )
+        .unwrap();
+        assert_eq!(entry.command.as_deref(), Some("aws sso login --profile a"));
     }
 
     #[test]

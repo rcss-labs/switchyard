@@ -1,0 +1,34 @@
+{
+  "profiles": [
+    {
+      "name": "production",
+      "account_id": "111111111111",
+      "region": "eu-west-1",
+      "on": true
+    },
+    {
+      "name": "staging",
+      "account_id": "222222222222",
+      "region": "eu-central-1",
+      "on": true,
+      "problem": "The SSO login is expired.",
+      "command": "aws sso login --profile staging"
+    },
+    {
+      "name": "production-admin",
+      "account_id": "111111111111",
+      "region": "us-east-1",
+      "on": false,
+      "same_as": "production"
+    },
+    {
+      "name": "sandbox",
+      "account_id": "333333333333",
+      "on": false
+    }
+  ],
+  "regions": ["eu-west-1", "eu-central-1", "us-east-1"],
+  "round_seconds": 120,
+  "next_cost_check": "2026-12-26T09:10:00Z",
+  "cost_per_month_usd": 0.6
+}

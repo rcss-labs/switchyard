@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -60,6 +60,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `terminals.register` | `{client_id, on_screen?}` | `{}` |
 | `creds.aws` | `{session_id, binding}` | AWS `credential_process` JSON |
 | `creds.git` | `{session_id, operation, input}` | `{output}` |
+| `aws.profiles` | `{}` | `AwsProfiles` (see "AWS") |
 | `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
 | `inbox.open` | `{id}` | `SourceItem` read whole, with `detail_error` when its source did not answer (see "Inbox items") |
 | `inbox.digest` | `{id}` | `SourceItem`, Slack only; another source is -32602 (see "Inbox items") |
@@ -105,7 +106,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `tool_files.list` | none | `ToolFile[]` (see "Files of the AI tools") |
 | `tool_files.read` | `{id}` | `{file: ToolFile, content: string, revision: string or null}` |
 | `tool_files.save` | `{id, content, revision: string or null}` | `{file, content, revision}`; -32005 if the file changed since `revision`, -32602 if a settings file would not parse |
-| `connectors.list` | none | `ConnectorStatus[]` for `jira`, `github`, `slack`, `onepassword`, `yumdrake`, `yumdrake_agents`; never values (see "Connectors") |
+| `connectors.list` | none | `ConnectorStatus[]` for `jira`, `github`, `slack`, `onepassword`, `yumdrake`, `yumdrake_agents`, `aws`; never values (see "Connectors") |
 | `connectors.connect` | `{name, token?, site?, email?, unchecked?: bool}` | `ConnectorStatus`; -32011, -32012, -32004 (see "Connectors") |
 | `connectors.check` | `{name}` | `ConnectorStatus`, after asking the service with the saved token |
 | `connectors.disconnect` | `{name}` | `ConnectorStatus` |
@@ -151,7 +152,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
-| `connector_refused` | Jira, GitHub, Slack or one of the two Yumdrake logins ("Yumdrake's Inbox login", "Yumdrake's agents' login") no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
+| `connector_refused` | Jira, GitHub, Slack, AWS or one of the two Yumdrake logins ("Yumdrake's Inbox login", "Yumdrake's agents' login") no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
 
 | `pull_request_checks` | Checks of a pull request failed; once for each commit | The session's name and "checks failed"; which failed |
 | `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
@@ -174,7 +175,7 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 
 ## Connectors
 
-`ConnectorStatus`: `{name, is_set, state, account?, place?, problem?, missing?: string[], checked_at?, worked_at?, access?, note?, cli_missing?}`; the last three are of Yumdrake.
+`ConnectorStatus`: `{name, is_set, state, account?, place?, problem?, missing?: string[], checked_at?, worked_at?, access?, note?, cli_missing?, command?}`; `access`, `note` and `cli_missing` are of Yumdrake, `command` of AWS.
 
 | `state` | Meaning |
 |---|---|
@@ -214,6 +215,97 @@ A Core with the capability `yumdrake` has two connectors for one Yumdrake server
 - The source `yumdrake` in `enabled_sources` means "failed runs in the Inbox". Off, nothing is polled and agents keep their access: Core checks the agents' token every hour all the same.
 - `connectors.disconnect` removes either login by itself.
 
+### AWS
+
+An app older than this does not know the source `aws`. A Core with the capability `aws_inbox` shows firing CloudWatch alarms and unusual costs in the Inbox. It reads them with the SSO profiles of the owner's `~/.aws/config`, through the `aws` command. It never assumes a role, never runs `aws sso login`, and changes nothing in AWS or in that file. Without the capability an app shows no AWS card, sends no `aws` setting and does not call `aws.profiles`. Design: `docs/superpowers/specs/2026-12-25-aws-inbox-design.md`.
+
+The connector is `aws`. The service's name is "AWS".
+
+**Setting.** `Settings.aws`, here with its defaults; a Core or a stored setting without it, or without one of its fields, means these:
+
+```json
+{"regions": [], "alarms": true, "tag_key": "", "tag_value": "", "costs": true,
+ "cost_profiles": [], "cost_min_usd": 5.0, "profiles": []}
+```
+
+| Field | Meaning |
+|---|---|
+| `regions` | Where alarms are looked for. Empty: the regions that the profiles that are on name, else `us-east-1` |
+| `alarms` | Alarms in the Inbox |
+| `tag_key`, `tag_value` | Only an alarm with this tag is listed; upper and lower case count. No `tag_key`: no alarm is listed ("Set a tag to see alarms."). No `tag_value`: any value |
+| `costs` | Unusual costs in the Inbox |
+| `cost_profiles` | Names of the profiles asked about costs. Empty: all that are on. A named profile that is off is not asked |
+| `cost_min_usd` | A cost is listed from this total impact in US dollars; `0` lists every anomaly. A negative number, or no number, is -32602. A change works at once on what Core knows, without a new question to AWS |
+| `profiles` | `[{name, on}]`, only what the owner changed |
+
+`settings.save` replaces `aws` whole: send the whole object, with the choices of `profiles` that were not changed.
+
+In `enabled_sources`, `aws` means that AWS is connected and at least one of `alarms` and `costs` is on; Core keeps it so. An older version cannot read `aws` there: the owner disconnects AWS before going back.
+
+**Profiles.** `aws.profiles {}` answers from the file as it is now, also before AWS is connected. In this example `regions` is set in the settings, which is why `us-east-1` is in it:
+
+```json
+{
+  "profiles": [
+    {
+      "name": "production",
+      "account_id": "111111111111",
+      "region": "eu-west-1",
+      "on": true
+    },
+    {
+      "name": "staging",
+      "account_id": "222222222222",
+      "region": "eu-central-1",
+      "on": true,
+      "problem": "The SSO login is expired.",
+      "command": "aws sso login --profile staging"
+    },
+    {
+      "name": "production-admin",
+      "account_id": "111111111111",
+      "region": "us-east-1",
+      "on": false,
+      "same_as": "production"
+    },
+    {
+      "name": "sandbox",
+      "account_id": "333333333333",
+      "on": false
+    }
+  ],
+  "regions": ["eu-west-1", "eu-central-1", "us-east-1"],
+  "round_seconds": 120,
+  "next_cost_check": "2026-12-26T09:10:00Z",
+  "cost_per_month_usd": 0.6
+}
+```
+
+- `profiles`: the SSO profiles (with `sso_account_id`, and `sso_session` or `sso_start_url`), in the file's order. Profiles with a role or keys are not listed. `region` is the one the profile names. None: the card says "No SSO profile found. Run `aws configure sso`."
+- `on` is what Core does with the profile. At most one profile of an account is on: the first in the file's order that the owner switched on; without one, the first in the file, unless the owner switched it off. Any other is on only when the owner switches it on.
+- `same_as` (only on a profile that is off) names the profile of the same account that is on: "Same account as NAME". To swap them, save `{name: this, on: true}` and `{name: same_as, on: false}`.
+- `problem` is a sentence about this profile: an expired login, or a permission that is missing. `command` is sent only for an expired login: what the owner runs, quoted for a shell where the name needs it. Only profiles that are on, or that share a login (`sso_session` or `sso_start_url`) with one that is on, carry the problem of the login; all of them carry the same `problem` and `command`, so an app shows one row above the Inbox, with a button that copies the command, for each different `command`.
+- `regions`: the regions in use, also when the setting is empty.
+- `round_seconds`: how often alarms are checked, `max(120, 12 × profiles on × regions)`.
+- `cost_per_month_usd`: `0.30` for each profile chosen for costs (one $0.01 question a day), also while `costs` is off. The app shows this number and `next_cost_check`, and works out neither.
+- `next_cost_check`: omitted when none is planned.
+
+Core sends `connectors_changed` whenever the answer of `aws.profiles` changes: a login expired or works again, a permission is missing or back, a cost check finished, or a round found the file changed. An app reads `aws.profiles` again then, after its own `settings.save`, and each time the card is opened.
+
+**Connecting.** There is no token. `connectors.connect {name: "aws"}` asks `sts get-caller-identity` for each profile that is on, and connects, turning the source on, when at least one answers. Cancel is closing the connection, as for the others. `site`, `email` and `unchecked` are ignored; a `token`, and `connectors.set_token` for `aws`, are -32602. Refusals: -32011 with `data: {reason, command?}` (no `field`) when there is no SSO profile, the login is expired or AWS refuses; -32012 when the `aws` command is missing or is version 1 ("Switchyard needs the AWS CLI, version 2.") or AWS does not answer. If the `aws` command is missing or version 1 after connecting, the entry is `unreachable` with that sentence. `inbox.refresh` starts a round of alarm checks, or waits for the one that runs; it never asks about costs. `connectors.check` asks the profiles again. `connectors.disconnect` turns the source off and deletes nothing.
+
+**The entry.** `name` is `aws`; `is_set` is true from a successful connect until disconnect. `account`, `place`, `missing`, `access`, `note` and `cli_missing` are not sent.
+
+| `state` | Meaning |
+|---|---|
+| `not_set` | Not connected |
+| `unchecked` | Connected, and AWS was not asked since |
+| `connected` | At least one login works. Profiles can still have a `problem` |
+| `refused` | No login works. `problem` is the sentence, `command?` what the owner can run |
+| `unreachable` | AWS cannot be reached; `problem` says why |
+
+Each login that expires sends one notice `connector_refused` with `connector: "aws"` and that login's sentence, also when another login still works and the state stays `connected`.
+
 ## Inbox items
 
 `SourceItem.body` is Markdown. `SourceItem.detail` (omitted when none) lays the item out as at its source: `type_label`, `subtitle?`, `chips[]` (`{text, tone}`; tone `info`, `good`, `bad`, `attention` or `neutral`), `facts[]` (`{label, text}`), `sections[]`, `digest?` (Slack), `fetched_at?` (set once it was read whole). A section is `{title, count?, collapsed, note?}` with one of `markdown`, `links[]` (`{key?, title, chip?, url?, attachment_id?}`; `attachment_id`: a file of a Jira ticket, for `bundles.from_ticket`) or `comments[]` (`{author, at?, place?, chip?, markdown, marked}`). Empty sections are not sent. Every text comes from outside: `markdown` fields are Markdown without HTML, all others plain.
@@ -249,6 +341,28 @@ Listed are the runs that the owner of the `yumdrake` token requested (those of t
 - **What an AI reads.** The brief is built from Yumdrake's `/handoff`, which applies its data policy, fenced as text from outside. A handoff is cut after 60,000 characters, and the brief then says so and names `yumdrake runs show N` and the run's page. When that cannot be had, the brief holds only job, environment, run number, versions, step and service names, states and the link, and says why. The ticket check, the drafted comment and the headless part of `workspace.suggest` are never run on such an item.
 - **The repository.** Yumdrake does not name one. Once an agent for an item started in a worktree on Core's computer, `workspace.suggest` answers that repository for the same server and job; a repository of a host is not remembered, and a path that is gone is not suggested.
 
+### AWS items
+
+`source` is `aws`. Items of a profile that is off or gone are not listed, unless a session works on them. They have no `actions`, `inbox.open` answers them as stored, and `inbox.act`, `inbox.draft_comment` and `inbox.ready` refuse them; "Finish" offers no comment. An app shows no number for one (`external_id` holds the account), and its link reads "Open in AWS". It shows `updated_at` as for other items; `status` is Core's own and is not shown. In a proposed branch name the key of one is the word `alarm` or `cost` (by whether `external_id` starts with `cost/`), followed as usual by the title: no ARN, account number or anomaly id gets into a branch. `{ticket}` in a template is the title. No text of one reaches an AI before an agent starts.
+
+| | Alarm | Cost |
+|---|---|---|
+| `external_id` | the alarm's ARN | `cost/ACCOUNT ASKED/ANOMALY ID` |
+| `title` | the alarm's name | "SERVICE costs more than usual"; without a service "AWS costs more than usual" |
+| `body`, first line | `PROFILE · REGION` | `PROFILE · REGION · since DAY` (`23 December`); what is not known is left out |
+| `body`, after it | why AWS says it fires | |
+| `updated_at` | since when it fires | its last change |
+| `url` | the alarm in the region's console | the anomaly in the console |
+| `detail.type_label` | `Alarm` | `Cost` |
+| `detail.chips` | `{text: "Alarm", tone: "bad"}`; instead `{text: "OK again", tone: "good"}` once it does not fire and a session still works on it | `{text: "$42.10", tone: "attention"}`: the total impact |
+| `detail.facts`, in this order | `Account`, `Region`, `Description`, `Rule` (the metric and its threshold, or the composite rule), `Since` (as `2026-12-25 11:58 UTC`) | `Account`, `Service`, `Region` |
+
+`PROFILE` and the fact `Account` name the profile of the account, else the account's number. A cost's account is the one with the largest contribution; only 12 digits count as one. A fact without a value is left out, and more facts and `sections` may follow: an app draws what it is given.
+
+An alarm is listed when it has been in `ALARM` for at least 2 minutes and has the tag. It goes when AWS says it is OK, deleted or untagged; one that could not be asked about stays. Firing again makes it unseen, also when dismissed. A cost is listed from `cost_min_usd`, is unseen again once its impact has doubled, and goes 7 days after its last change.
+
+**The repository.** As for Yumdrake, `workspace.suggest` answers the repository an agent last started in for the same alarm, or for the same account and service.
+
 ## Changing an item
 
 `detail.actions` (omitted when none) lists what the owner can do to the item: `{id, label, input, options?, blocked?}`. An app shows only these. `input` says what to ask before `inbox.act`: `none` (a button), `text` (may not be empty), `optional_text` (a button with a text that may stay empty), `choice` (one of `options`), `person` (one of `options`, or a result of `inbox.people`). An app leaves out an action whose `input` it does not know. `options` are `{value, label, url?}`: with a `url` the app opens it instead of calling (a Jira status that needs more fields, "Open in Jira"). With `blocked`, a sentence, the action is shown disabled with it.
@@ -279,7 +393,7 @@ On your own pull request there is no `approve` and no `request_changes`. A revie
 - **`templates.from_session`** keeps a session's first message as it was filled: a space of no width stands after each `{` that would otherwise read as a blank.
 - **`templates.save`** with an empty `id` adds a template at the end; a known `id` changes it in place; an unknown one adds it with that id (to undo a delete, save it again and sort). `name` is 1 to 100 characters, `first_prompt` at most 32 KiB; at most 200 templates (-32602). A template may name a repository or computer that is gone: starting then fails as any start does.
 - **Five templates** are there from the start and are ordinary templates: changed or deleted, they stay so.
-- **Blanks** are `{name}` in `first_prompt` and `branch_pattern`: a word of letters, digits, spaces, `-` and `_` between braces. Apps find them in the template's own text only and fill them in one pass, so braces in a ticket's text or in a filled value are not blanks. From a ticket an app fills `{ticket}`, `{title}`, `{link}`, `{description}` and `{pull request}`.
+- **Blanks** are `{name}` in `first_prompt` and `branch_pattern`: a word of letters, digits, spaces, `-` and `_` between braces. Apps find them in the template's own text only and fill them in one pass, so braces in a ticket's text or in a filled value are not blanks. From a ticket an app fills `{ticket}`, `{title}`, `{link}`, `{description}` and `{pull request}`. For an AWS item, `{ticket}` is its title, for an alarm and for a cost.
 - **Start** is `sessions.create` as ever: the filled message is `first_prompt`, the filled pattern is `branch`.
 - **`templates_changed`** follows every save, delete and sort.
 
