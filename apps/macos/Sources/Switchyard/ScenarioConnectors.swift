@@ -228,6 +228,8 @@ enum ConnectorTour {
             await end("aws-no-tag-end")
             _ = await store.saveSettings(stored)
         }
+        // A save reads the profiles again on its own: let that end first.
+        try? await Task.sleep(for: .seconds(1))
         store.aws.preview(four, unanswered: true)
         store.focusedConnector = .aws
         await shot("aws-no-answer")
