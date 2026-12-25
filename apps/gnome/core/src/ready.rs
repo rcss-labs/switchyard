@@ -18,6 +18,8 @@ pub fn stamp(item: &SourceItem) -> Option<String> {
             .map(|_| item.updated_at.to_rfc3339()),
         // What an AI may read of a run is Yumdrake's to say, so nothing of it is sent to one.
         SourceKind::Yumdrake => None,
+        // Nor anything of an alarm or a cost, before an agent starts.
+        SourceKind::Aws => None,
     }
 }
 

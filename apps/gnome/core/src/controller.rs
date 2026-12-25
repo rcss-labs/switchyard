@@ -6,6 +6,7 @@
 use crate::api_types::{
     Credential, FinishResult, ToolFile, ToolFileContent, UsageHistory, CONNECTOR_NAMES,
 };
+use crate::aws::AwsChange;
 use crate::client::{Client, ClientConfig, ClientEvent};
 use crate::connectors::{settings_to_save, tolerate_states, ConnectRequest, Service};
 use crate::error::{RpcError, RpcResult};
@@ -373,6 +374,7 @@ impl Controller {
                 });
                 self.register_terminals();
                 self.load_all();
+                self.load_aws();
                 self.read_copies_again();
                 self.read_insight_again();
                 self.probe_answer_support();
@@ -495,9 +497,73 @@ impl Controller {
                 if reload_connectors {
                     self.load_connectors();
                     self.load_settings();
+                    self.load_aws();
                 }
             }
         }
+    }
+
+    // ----- aws -----
+
+    /// Reads `aws.profiles` from a Core that has it: when connected, when the connectors or the
+    /// settings changed, and when the card is opened.
+    pub fn load_aws(&self) {
+        self.load_aws_then(|| {});
+    }
+
+    fn load_aws_then(&self, then: impl FnOnce() + Send + 'static) {
+        if !self.snapshot().has(switchyard_proto::CAPABILITY_AWS_INBOX) {
+            return then();
+        }
+        let this = self.clone();
+        let ticket = self.ticket();
+        self.inner.client.call_typed(
+            method::AWS_PROFILES,
+            json!({}),
+            move |result: RpcResult<AwsProfiles>| {
+                this.update(|s| s.take_aws(ticket, result));
+                then();
+            },
+        );
+    }
+
+    /// Saves changes to `Settings.aws`. Core replaces the whole object, so it is sent what is
+    /// stored now with the changes on top. Done once what Core makes of it has been read.
+    pub fn save_aws(
+        &self,
+        changes: Vec<AwsChange>,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::SETTINGS_GET,
+            json!({}),
+            move |result: RpcResult<Value>| {
+                let stored = match result {
+                    Ok(stored) => stored,
+                    Err(e) => return done(Err(e)),
+                };
+                let mut aws = stored.get("aws").cloned();
+                for change in &changes {
+                    aws = Some(crate::aws::apply(aws.as_ref(), change));
+                }
+                let after = this.clone();
+                this.request(
+                    method::SETTINGS_SAVE,
+                    json!({"settings": {"aws": aws}}),
+                    move |result: RpcResult<Value>| {
+                        let saved = match result {
+                            Ok(saved) => saved,
+                            Err(e) => return done(Err(e)),
+                        };
+                        if let Ok(settings) = serde_json::from_value::<Settings>(saved) {
+                            after.update(|s| s.settings = Some(settings));
+                        }
+                        after.load_aws_then(move || done(Ok(())));
+                    },
+                );
+            },
+        );
     }
 
     // ----- connectors -----
@@ -683,6 +749,7 @@ impl Controller {
         self.load_connectors();
         self.load_settings();
         self.load_inbox();
+        self.load_aws();
     }
 
     pub fn test_query(&self, jql: &str, done: impl FnOnce(RpcResult<u64>) + Send + 'static) {
@@ -734,11 +801,13 @@ impl Controller {
                     }
                     _ => Value::Object(changes),
                 };
-                this.request(
-                    method::SETTINGS_SAVE,
-                    json!({"settings": settings}),
-                    move |result: RpcResult<Value>| done(result.map(|_| ())),
-                );
+                this.request(method::SETTINGS_SAVE, json!({"settings": settings}), {
+                    let after = this.clone();
+                    move |result: RpcResult<Value>| {
+                        after.load_aws();
+                        done(result.map(|_| ()))
+                    }
+                });
             },
         );
     }

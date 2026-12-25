@@ -177,6 +177,12 @@ pub struct AppState {
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<Credential>,
     pub connectors: Connectors,
+    /// What `aws.profiles` last answered; only a Core with `aws_inbox` is asked.
+    pub aws: Option<AwsProfiles>,
+    /// Why it could not be read the last time.
+    pub aws_error: Option<String>,
+    /// The number of the question `aws` answers.
+    pub(crate) aws_at: u64,
     /// False: a Core without `connectors.connect`, which saves without asking the service.
     pub connect_supported: bool,
     /// The number of the question `connectors` answers.
@@ -284,6 +290,9 @@ impl Default for AppState {
             repos: vec![],
             credentials: vec![],
             connectors: Connectors::Unknown,
+            aws: None,
+            aws_error: None,
+            aws_at: 0,
             connect_supported: true,
             connectors_at: 0,
             programs: Programs::Unknown,
@@ -576,6 +585,22 @@ impl AppState {
 
     /// Applies a pushed event. Returns a notification when the event deserves one.
     /// The answer to question `ticket`, unless a newer one is shown already.
+    /// An older answer does not win over a newer one. One that failed leaves what was known.
+    pub fn take_aws(&mut self, ticket: u64, result: crate::RpcResult<AwsProfiles>) {
+        if ticket <= self.aws_at {
+            return;
+        }
+        self.aws_at = ticket;
+        match result {
+            Ok(profiles) => {
+                self.aws = Some(profiles);
+                self.aws_error = None;
+            }
+            Err(crate::RpcError::Disconnected) => {}
+            Err(e) => self.aws_error = Some(e.user_message()),
+        }
+    }
+
     pub fn take_connectors(&mut self, ticket: u64, connectors: Connectors) {
         if ticket > self.connectors_at {
             self.connectors_at = ticket;

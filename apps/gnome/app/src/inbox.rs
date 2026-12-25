@@ -1,4 +1,4 @@
-//! Inbox (design 12.5 screen 1): items from Jira, GitHub, Slack and Yumdrake with filters and "Send to agent".
+//! Inbox (design 12.5 screen 1): items from Jira, GitHub, Slack, Yumdrake and AWS with filters and "Send to agent".
 //! The list is here; the open item is `item_view`.
 
 use crate::connectors::plain;
@@ -8,7 +8,8 @@ use crate::multi_select::Multi;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::RefreshResult;
-use app_core::connectors::{has_yumdrake, source_problems, yumdrake_gone, SourceProblem};
+use app_core::aws::{empty_words, login_commands, login_line, COPY_COMMAND};
+use app_core::connectors::{has_yumdrake, source_problems, yumdrake_gone, Service, SourceProblem};
 use app_core::markdown::preview;
 use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
@@ -60,6 +61,8 @@ pub struct InboxView {
     all_sources: gtk::ToggleButton,
     /// The filter of Yumdrake, shown for a Core that has its connectors.
     yumdrake_runs: gtk::ToggleButton,
+    /// The filter of AWS, shown for a Core that reads it.
+    aws_items: gtk::ToggleButton,
     unseen_only: gtk::CheckButton,
     show_dismissed: gtk::CheckButton,
     refresh_errors: RefCell<Vec<String>>,
@@ -100,6 +103,7 @@ impl InboxView {
             (Some(SourceKind::Github), "GitHub"),
             (Some(SourceKind::Slack), "Slack"),
             (Some(SourceKind::Yumdrake), "Yumdrake"),
+            (Some(SourceKind::Aws), "AWS"),
         ] {
             let button = gtk::ToggleButton::with_label(text);
             if let Some(first) = &group {
@@ -204,6 +208,7 @@ impl InboxView {
             dismiss_all,
             all_sources: buttons[0].1.clone(),
             yumdrake_runs: buttons[4].1.clone(),
+            aws_items: buttons[5].1.clone(),
             unseen_only: unseen.clone(),
             show_dismissed: dismissed.clone(),
             dismissable: RefCell::new(vec![]),
@@ -470,6 +475,25 @@ impl InboxView {
             let all = self.all_sources.clone();
             gtk::glib::idle_add_local_once(move || all.set_active(true));
         }
+        let aws = state.has(switchyard_proto::CAPABILITY_AWS_INBOX);
+        let aws_source = aws
+            && state
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.enabled_sources.contains(&SourceKind::Aws));
+        self.aws_items.set_visible(aws_source);
+        let known = state.is_connected() && state.settings.is_some();
+        if known && !aws_source && self.aws_items.is_active() {
+            let all = self.all_sources.clone();
+            gtk::glib::idle_add_local_once(move || all.set_active(true));
+        }
+        let logins = match (&state.connectors, &state.aws) {
+            (Connectors::Loaded(list), Some(answer)) if aws => login_commands(
+                list.iter().find(|c| c.name == Service::Aws.name()),
+                &answer.profiles,
+            ),
+            _ => vec![],
+        };
         let filter = self.filter.borrow().clone();
         let errors = self.refresh_errors.borrow().clone();
         let load_error = state.load_errors.get(&Area::Inbox).cloned();
@@ -526,10 +550,11 @@ impl InboxView {
             state.loaded_once,
             link_bases,
             runs,
+            (aws, aws_source, &logins),
         ));
         if sig != self.last_signature.get() {
             self.last_signature.set(sig);
-            self.show_problems(&problems);
+            self.show_problems(&problems, &logins);
             let message = load_error
                 .map(|e| format!("The inbox could not be loaded: {e}"))
                 .or_else(|| {
@@ -750,9 +775,40 @@ impl InboxView {
         }
     }
 
-    fn show_problems(&self, problems: &[SourceProblem]) {
+    /// An expired AWS login: the command to run, which Switchyard never runs itself.
+    fn login_row(&self, at: usize, command: &str) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.add_css_class("sy-problem");
+        let glyph = gtk::Label::new(Some("▲"));
+        glyph.add_css_class("sy-conn-problem");
+        glyph.set_valign(gtk::Align::Center);
+        let words = plain(&login_line(command));
+        words.set_hexpand(true);
+        words.set_selectable(true);
+        words.set_widget_name(&format!("sy-aws-login-{at}"));
+        let copy = gtk::Button::with_label(COPY_COMMAND);
+        copy.set_valign(gtk::Align::Center);
+        copy.set_widget_name(&format!("sy-aws-copy-{at}"));
+        let spoken = format!("{COPY_COMMAND}: {command}");
+        copy.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+        let (ctx, command) = (self.ctx.clone(), command.to_string());
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&command);
+            ctx.toast("Command copied");
+        });
+        row.append(&glyph);
+        row.append(&words);
+        row.append(&copy);
+        self.problems.append(&row);
+    }
+
+    fn show_problems(&self, problems: &[SourceProblem], logins: &[String]) {
         clear_box(&self.problems);
-        self.problems_scroll.set_visible(!problems.is_empty());
+        self.problems_scroll
+            .set_visible(!problems.is_empty() || !logins.is_empty());
+        for (at, command) in logins.iter().enumerate() {
+            self.login_row(at, command);
+        }
         for problem in problems {
             let name = problem.service.name();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -791,13 +847,13 @@ impl InboxView {
             return;
         }
         self.empty.set_icon_name(Some("mail-unread-symbolic"));
+        let (none, empty) = empty_words(
+            has_yumdrake(&state.connectors),
+            state.has(switchyard_proto::CAPABILITY_AWS_INBOX),
+        );
         if sources_enabled == 0 {
             self.empty.set_title("No sources are enabled");
-            self.empty.set_description(Some(if has_yumdrake(&state.connectors) {
-                "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
-            } else {
-                "Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."
-            }));
+            self.empty.set_description(Some(none));
             let button = pill_button("Open source settings", true);
             button.set_halign(gtk::Align::Center);
             let ctx = self.ctx.clone();
@@ -807,11 +863,7 @@ impl InboxView {
             self.empty.set_child(Some(&button));
         } else {
             self.empty.set_title("The inbox is empty");
-            self.empty.set_description(Some(if has_yumdrake(&state.connectors) {
-                "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."
-            } else {
-                "New tickets, review requests and marked Slack messages appear here as the sources are polled."
-            }));
+            self.empty.set_description(Some(empty));
         }
     }
 
@@ -851,13 +903,17 @@ impl InboxView {
         } else {
             format!("{what} \u{b7} {kind}")
         };
+        if item.source == SourceKind::Aws {
+            top.append(&crate::item_view::aws_icon());
+        }
         let what = one_line(&what);
         what.add_css_class("caption");
         what.add_css_class("dim-label");
         top.append(&what);
         match detail.and_then(|d| d.chips.first()) {
             Some(chip_of) => top.append(&tone_chip(chip_of)),
-            None if item.source != SourceKind::Slack => {
+            // An alarm or a cost has no status to show; a Slack one says only how it got here.
+            None if !matches!(item.source, SourceKind::Slack | SourceKind::Aws) => {
                 top.append(&chip(&item.status, "sy-tone-neutral"))
             }
             None => {}

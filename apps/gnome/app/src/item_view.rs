@@ -50,6 +50,14 @@ pub fn tone_chip(chip_of: &ItemChip) -> gtk::Label {
     l
 }
 
+/// The mark of an alarm or a cost, beside the service's name. A cloud: the app carries no logo.
+pub fn aws_icon() -> gtk::Image {
+    let icon = gtk::Image::from_icon_name("weather-overcast-symbolic");
+    icon.set_widget_name("sy-aws-icon");
+    icon.add_css_class("dim-label");
+    icon
+}
+
 /// "DEMO-142", "#57", "#4812"; a Slack message has an address, not a number.
 pub fn item_number(item: &SourceItem) -> Option<String> {
     if item.source == SourceKind::Slack {
@@ -240,6 +248,9 @@ impl ItemView {
         let mut kind = source_kind_label(item.source).to_string();
         if !detail.type_label.is_empty() {
             kind = format!("{kind} \u{b7} {}", detail.type_label);
+        }
+        if item.source == SourceKind::Aws {
+            header.append(&aws_icon());
         }
         let kind = dim_label(&kind);
         kind.set_ellipsize(pango::EllipsizeMode::End);
@@ -452,7 +463,7 @@ fn chips(item: &SourceItem, detail: &ItemDetail) -> gtk::Box {
         row.append(&tone_chip(chip_of));
     }
     // An older Core sends no chips; a Slack status says only how the message got here.
-    if item.detail.is_none() && item.source != SourceKind::Slack {
+    if item.detail.is_none() && !matches!(item.source, SourceKind::Slack | SourceKind::Aws) {
         row.append(&chip(&item.status, "sy-tone-neutral"));
     }
     if item.dismissed {

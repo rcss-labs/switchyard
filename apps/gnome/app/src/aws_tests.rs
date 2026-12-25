@@ -1,0 +1,507 @@
+//! The AWS card, the rows of expired logins and the AWS items in a real window against the fake
+//! Core. Called from the one test that owns GTK (`runterm::tests`).
+
+use crate::ctx::SettingsPage;
+use crate::panel_tests::{all, named};
+use crate::runterm::tests::{pump_until, pump_until_idle, rig_with_agent};
+use adw::prelude::*;
+use app_core::controller::Controller;
+use app_core::testing::{enable_aws, FakeCore, FakeData};
+use std::rc::Rc;
+use switchyard_proto::{AwsProfile, ConnectorState};
+
+struct Host {
+    core: FakeCore,
+    controller: Controller,
+    ctx: Rc<crate::ctx::Ctx>,
+    window: adw::Window,
+    _dir: tempfile::TempDir,
+}
+
+impl Host {
+    fn new(edit: impl FnOnce(&mut FakeData)) -> Host {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, controller, ctx, _id) = rig_with_agent(dir.path(), |data| {
+            enable_aws(data);
+            edit(data);
+        });
+        pump_until("the settings, connectors and profiles", || {
+            let s = controller.snapshot();
+            s.settings.is_some()
+                && s.connectors != app_core::state::Connectors::Unknown
+                && (s.aws.is_some() || !s.has(switchyard_proto::CAPABILITY_AWS_INBOX))
+        });
+        let window = adw::Window::new();
+        window.set_default_size(900, 800);
+        window.present();
+        Host {
+            core,
+            controller,
+            ctx,
+            window,
+            _dir: dir,
+        }
+    }
+
+    fn root(&self) -> gtk::Widget {
+        self.window.clone().upcast()
+    }
+
+    /// The Sources page of Settings, followed as the window follows it.
+    fn sources(&self) -> Rc<crate::settings::SettingsView> {
+        let view = crate::settings::SettingsView::new(self.ctx.clone());
+        self.window.set_content(Some(&view.root));
+        view.show_page(SettingsPage::Sources);
+        pump_until_idle();
+        view
+    }
+
+    fn follow(&self, view: &Rc<crate::settings::SettingsView>) {
+        view.refresh(&self.controller.snapshot());
+        pump_until_idle();
+    }
+
+    fn widget<T: IsA<gtk::Widget>>(&self, name: &str) -> T {
+        named(&self.root(), name)
+            .downcast()
+            .unwrap_or_else(|_| panic!("{name} is something else"))
+    }
+
+    fn there(&self, name: &str) -> bool {
+        all(&self.root(), &|w| w.widget_name() == name && w.is_mapped())
+            .into_iter()
+            .next()
+            .is_some()
+    }
+
+    fn text(&self, name: &str) -> String {
+        self.widget::<gtk::Label>(name).text().to_string()
+    }
+
+    fn saved(&self, count: usize) -> serde_json::Value {
+        pump_until("the save", || self.core.data().aws_saved.len() >= count);
+        pump_until_idle();
+        self.core.data().aws_saved[count - 1].clone()
+    }
+
+    /// The Save of the Sources page.
+    fn save(&self) {
+        self.widget::<gtk::Button>("sy-settings-save")
+            .emit_clicked();
+    }
+
+    /// Whether a mapped label says exactly this.
+    fn says(&self, words: &str) -> bool {
+        !all(&self.root(), &|w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == words)
+        })
+        .is_empty()
+    }
+
+    fn close(self) {
+        self.window.destroy();
+        self.controller.stop();
+    }
+}
+
+fn the_card_lists_the_profiles_and_save_sends_only_the_owners_choices() {
+    let host = Host::new(|_| {});
+    let view = host.sources();
+    let row = |name: &str| host.widget::<adw::SwitchRow>(&format!("sy-aws-profile-{name}"));
+    assert!(row("production").is_active() && row("staging").is_active());
+    assert!(!row("production-admin").is_active() && !row("sandbox").is_active());
+    assert_eq!(
+        row("production-admin").subtitle().unwrap(),
+        "1111\u{2026}1111 \u{b7} Same account as production"
+    );
+    assert!(row("staging")
+        .subtitle()
+        .unwrap()
+        .contains("The SSO login is expired."));
+    // The command of a login is said once.
+    assert_eq!(
+        host.text("sy-aws-command-0"),
+        "Run aws sso login --profile staging"
+    );
+    assert!(!host.there("sy-aws-command-1"));
+    row("staging").set_active(false);
+    // The second profile of an account takes over from the first.
+    row("production-admin").set_active(true);
+    assert!(!row("production").is_active());
+    pump_until_idle();
+    assert!(host.core.data().aws_saved.is_empty(), "nothing before Save");
+    // What Core says of the others still counts.
+    host.core.data().aws.as_mut().unwrap().profiles[3].on = true;
+    host.controller.load_aws();
+    pump_until("Core's answer", || {
+        host.follow(&view);
+        row("sandbox").is_active()
+    });
+    assert!(!row("staging").is_active() && row("production-admin").is_active());
+    host.save();
+    assert_eq!(
+        host.saved(1)["profiles"],
+        serde_json::json!([
+            {"name": "sandbox", "on": false},
+            {"name": "staging", "on": false},
+            {"name": "production-admin", "on": true},
+            {"name": "production", "on": false}
+        ])
+    );
+    pump_until("saved", || host.says("Saved"));
+    // After saving Core's answer counts again.
+    host.core.data().aws.as_mut().unwrap().profiles[1].on = true;
+    host.controller.load_aws();
+    pump_until("Core's answer", || {
+        host.follow(&view);
+        row("staging").is_active()
+    });
+    host.close();
+}
+
+fn the_card_says_what_alarms_and_costs_need_and_takes_an_amount() {
+    let host = Host::new(|data| data.settings.aws.tag_key = String::new());
+    let view = host.sources();
+    assert_eq!(host.text("sy-aws-alarm-line"), "Set a tag to see alarms.");
+    assert!(host
+        .text("sy-aws-cost-line")
+        .starts_with("Once a day: about $0.60 a month. Next: "));
+    let regions: adw::EntryRow = host.widget("sy-aws-regions");
+    assert_eq!(regions.text(), "eu-west-1, eu-central-1, us-east-1");
+    let value: adw::EntryRow = host.widget("sy-aws-value");
+    assert!(value.text().is_empty() && host.there("sy-aws-any"));
+    let from: adw::EntryRow = host.widget("sy-aws-from");
+    assert_eq!(from.text(), "5");
+    host.widget::<adw::EntryRow>("sy-aws-tag")
+        .set_text("switchyard");
+    for wrong in ["five", "-1", "1,000"] {
+        from.set_text(wrong);
+        pump_until_idle();
+        assert_eq!(
+            host.text("sy-aws-from-error"),
+            "Enter an amount in US dollars, 0 or more.",
+            "{wrong}"
+        );
+        host.save();
+        pump_until_idle();
+        assert!(host.says("Enter an amount in US dollars, 0 or more."));
+    }
+    assert!(host.core.data().aws_saved.is_empty(), "nothing is saved");
+    from.set_text("2.5");
+    pump_until_idle();
+    assert!(!host.there("sy-aws-from-error"));
+    let tick: gtk::CheckButton = host.widget("sy-aws-cost-staging");
+    assert!(tick.is_active());
+    tick.set_active(false);
+    host.widget::<adw::SwitchRow>("sy-aws-costs")
+        .set_active(false);
+    host.save();
+    let saved = host.saved(1);
+    assert_eq!(saved["tag_key"], "switchyard");
+    assert_eq!(saved["cost_min_usd"], 2.5);
+    assert_eq!(saved["cost_profiles"], serde_json::json!(["production"]));
+    assert_eq!(saved["costs"], false);
+    pump_until("what Core made of it", || {
+        host.follow(&view);
+        host.text("sy-aws-alarm-line") == "Checked about every 2 minutes"
+    });
+    host.close();
+}
+
+fn connect_saves_what_the_card_shows_first() {
+    let host = Host::new(|data| {
+        data.connectors
+            .as_mut()
+            .unwrap()
+            .retain(|c| c.name != "aws");
+        data.connectors
+            .as_mut()
+            .unwrap()
+            .push(switchyard_proto::ConnectorStatus {
+                name: "aws".into(),
+                state: ConnectorState::NotSet,
+                ..Default::default()
+            });
+    });
+    let view = host.sources();
+    let from: adw::EntryRow = host.widget("sy-aws-from");
+    let connect = || {
+        host.widget::<gtk::Button>("sy-conn-connect-aws")
+            .emit_clicked()
+    };
+    let connected = || {
+        let data = host.core.data();
+        data.settings
+            .enabled_sources
+            .contains(&switchyard_proto::SourceKind::Aws)
+    };
+    host.core.data().settings.enabled_sources.clear();
+    from.set_text("five");
+    connect();
+    pump_until("the reason", || host.there("sy-conn-failed-aws"));
+    assert_eq!(
+        host.text("sy-conn-failed-aws"),
+        "Enter an amount in US dollars, 0 or more."
+    );
+    assert!(!connected());
+    from.set_text("7");
+    host.core
+        .data()
+        .failing_methods
+        .push("settings.save".into());
+    connect();
+    pump_until("the failure", || {
+        host.text("sy-conn-failed-aws") == "injected failure"
+    });
+    assert!(!connected(), "nothing is asked of what was not saved");
+    host.core.data().failing_methods.clear();
+    connect();
+    assert_eq!(host.saved(1)["cost_min_usd"], 7.0);
+    pump_until("connected", || {
+        host.follow(&view);
+        host.there("sy-conn-disconnect-aws")
+    });
+    assert!(connected() && !host.there("sy-conn-failed-aws"));
+    host.close();
+}
+
+fn a_core_that_does_not_answer_leaves_the_list() {
+    let host = Host::new(|_| {});
+    let view = host.sources();
+    host.core.data().failing_methods.push("aws.profiles".into());
+    host.controller.load_aws();
+    pump_until("the words", || {
+        host.follow(&view);
+        host.there("sy-aws-again")
+    });
+    assert_eq!(host.text("sy-aws-none"), "Core did not answer.");
+    assert!(host.there("sy-aws-profile-production"), "the list stays");
+    let again: gtk::Button = host.widget("sy-aws-again");
+    assert_eq!(again.label().unwrap(), "Try again");
+    host.core.data().failing_methods.clear();
+    again.emit_clicked();
+    pump_until("the answer", || {
+        host.follow(&view);
+        !host.there("sy-aws-again") && !host.there("sy-aws-none")
+    });
+    host.close();
+}
+
+fn connecting_needs_no_token_and_a_refusal_is_said_on_the_card() {
+    let host = Host::new(|data| {
+        data.connectors
+            .as_mut()
+            .unwrap()
+            .retain(|c| c.name != "aws");
+        data.connectors
+            .as_mut()
+            .unwrap()
+            .push(switchyard_proto::ConnectorStatus {
+                name: "aws".into(),
+                state: ConnectorState::NotSet,
+                ..Default::default()
+            });
+        data.aws.as_mut().unwrap().profiles.clear();
+    });
+    let view = host.sources();
+    assert_eq!(
+        host.text("sy-aws-none"),
+        "No SSO profile found. Run `aws configure sso`."
+    );
+    let connect: gtk::Button = host.widget("sy-conn-connect-aws");
+    assert_eq!(connect.label().unwrap(), "Connect");
+    connect.emit_clicked();
+    pump_until("the refusal", || host.there("sy-conn-failed-aws"));
+    assert!(host
+        .text("sy-conn-failed-aws")
+        .starts_with("No SSO profile"));
+    host.core.data().aws = Some(app_core::testing::aws_profiles());
+    host.widget::<gtk::Button>("sy-conn-connect-aws")
+        .emit_clicked();
+    pump_until("connected", || {
+        host.follow(&view);
+        host.there("sy-conn-disconnect-aws")
+    });
+    assert!(!host.there("sy-conn-failed-aws"));
+    host.close();
+}
+
+fn long_names_and_many_profiles_fit_the_smallest_window() {
+    let host = Host::new(|data| {
+        let aws = data.aws.as_mut().unwrap();
+        aws.profiles = (0..12)
+            .map(|i| AwsProfile {
+                name: format!("{i:02}-{}", "very-long-profile-name-".repeat(3))[..60].into(),
+                account_id: "111111111111".into(),
+                on: true,
+                ..AwsProfile::default()
+            })
+            .collect();
+    });
+    let view = host.sources();
+    let card: gtk::Widget = host.widget("sy-aws-card");
+    let (least, ..) = card.measure(gtk::Orientation::Horizontal, -1);
+    assert!(least <= 328, "{least} pixels wide at the least");
+    // Every control can be reached by keyboard and has a name.
+    for name in ["sy-aws-alarms", "sy-aws-costs", "sy-aws-tag", "sy-aws-from"] {
+        let row: adw::PreferencesRow = host.widget(name);
+        assert!(
+            row.is_focusable() || row.child_focus(gtk::DirectionType::TabForward),
+            "{name}"
+        );
+        assert!(!row.title().is_empty(), "{name}");
+    }
+    drop(view);
+    host.close();
+}
+
+fn an_older_core_has_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_core, controller, ctx, _id) = rig_with_agent(dir.path(), |_| {});
+    pump_until("the settings", || controller.snapshot().settings.is_some());
+    let view = crate::settings::SettingsView::new(ctx);
+    let window = adw::Window::new();
+    window.set_content(Some(&view.root));
+    window.present();
+    view.show_page(SettingsPage::Sources);
+    pump_until_idle();
+    let root: gtk::Widget = window.clone().upcast();
+    assert!(all(&root, &|w| w.widget_name() == "sy-aws-card").is_empty());
+    window.destroy();
+    controller.stop();
+}
+
+fn each_expired_login_is_a_row_with_its_command_to_copy() {
+    let host = Host::new(|data| {
+        let aws = data.aws.as_mut().unwrap();
+        aws.profiles[3].on = true;
+        aws.profiles[3].command = Some("aws sso login --profile sandbox".into());
+    });
+    let view = crate::inbox::InboxView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.refresh(&host.controller.snapshot());
+    pump_until_idle();
+    assert_eq!(
+        host.text("sy-aws-login-0"),
+        "Your AWS login has expired. Run aws sso login --profile staging"
+    );
+    assert_eq!(
+        host.text("sy-aws-login-1"),
+        "Your AWS login has expired. Run aws sso login --profile sandbox"
+    );
+    assert!(!host.there("sy-aws-login-2"));
+    let copy: gtk::Button = host.widget("sy-aws-copy-1");
+    assert_eq!(copy.label().unwrap(), "Copy command");
+    copy.emit_clicked();
+    let read = Rc::new(std::cell::RefCell::new(None));
+    let into = read.clone();
+    host.window
+        .clipboard()
+        .read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
+            *into.borrow_mut() = text.ok().flatten().map(|t| t.to_string());
+        });
+    pump_until("the clipboard", || read.borrow().is_some());
+    assert_eq!(
+        read.borrow().as_deref(),
+        Some("aws sso login --profile sandbox")
+    );
+
+    // The alarm and the cost, with their chip and no status of their own.
+    let row = |id: &str| named(&host.root(), id);
+    for (id, chip) in [("item-aws-alarm", "Alarm"), ("item-aws-cost", "$42.10")] {
+        let said: Vec<String> = all(&row(id), &|w| w.is::<gtk::Label>())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.text().to_string())
+            .collect();
+        assert!(said.iter().any(|t| t == chip), "{said:?}");
+        assert!(
+            said.iter().any(|t| t.starts_with("AWS \u{b7} ")),
+            "{said:?}"
+        );
+        assert!(
+            !said.iter().any(|t| t == "ALARM" || t == "open"),
+            "{said:?}"
+        );
+        assert_eq!(
+            all(&row(id), &|w| w.widget_name() == "sy-aws-icon").len(),
+            1
+        );
+    }
+    host.close();
+}
+
+fn a_saved_filter_of_aws_falls_back_to_all_when_it_is_no_source() {
+    let host = Host::new(|data| data.settings.enabled_sources.clear());
+    host.ctx.view.borrow_mut().inbox_source = Some("aws".into());
+    let view = crate::inbox::InboxView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.refresh(&host.controller.snapshot());
+    pump_until_idle();
+    let button = |text: &str| {
+        all(&host.root(), &|w| {
+            w.downcast_ref::<gtk::ToggleButton>()
+                .is_some_and(|b| b.label().as_deref() == Some(text))
+        })
+        .remove(0)
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+    };
+    assert!(button("All").is_active() && !button("AWS").is_visible());
+    host.close();
+}
+
+fn every_fact_of_an_alarm_is_drawn_whole() {
+    let long = "Fires when more than one request in a hundred fails. ".repeat(8);
+    let rule = "ALARM(\"orders-".to_string() + &"5xx-".repeat(60) + "rate\")";
+    let host = Host::new(|data| {
+        let alarm = data
+            .inbox
+            .iter_mut()
+            .find(|i| i.id == "item-aws-alarm")
+            .unwrap();
+        let detail = alarm.detail.as_mut().unwrap();
+        for (label, text) in [("Description", &long), ("Rule", &rule)] {
+            detail.facts.push(switchyard_proto::ItemFact {
+                label: label.into(),
+                text: text.clone(),
+            });
+        }
+        alarm.seen = false;
+    });
+    let view = crate::inbox::InboxView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    view.show_for_screen("item-aws-alarm", 0.0);
+    pump_until("the facts", || {
+        view.refresh(&host.controller.snapshot());
+        host.there("sy-facts")
+    });
+    let facts: gtk::Widget = host.widget("sy-facts");
+    for text in ["production", "eu-west-1", long.as_str(), rule.as_str()] {
+        let label = all(&facts, &|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == text)
+        });
+        assert_eq!(label.len(), 1, "{text}");
+        let label = label[0].downcast_ref::<gtk::Label>().unwrap();
+        assert!(label.wraps() && label.ellipsize() == gtk::pango::EllipsizeMode::None);
+    }
+    let (least, ..) = facts.measure(gtk::Orientation::Horizontal, -1);
+    assert!(least <= 328, "{least} pixels wide at the least");
+    host.close();
+}
+
+pub(crate) fn the_aws_screens() {
+    the_card_lists_the_profiles_and_save_sends_only_the_owners_choices();
+    the_card_says_what_alarms_and_costs_need_and_takes_an_amount();
+    connect_saves_what_the_card_shows_first();
+    connecting_needs_no_token_and_a_refusal_is_said_on_the_card();
+    a_core_that_does_not_answer_leaves_the_list();
+    long_names_and_many_profiles_fit_the_smallest_window();
+    an_older_core_has_no_card();
+    each_expired_login_is_a_row_with_its_command_to_copy();
+    a_saved_filter_of_aws_falls_back_to_all_when_it_is_no_source();
+    every_fact_of_an_alarm_is_drawn_whole();
+}
