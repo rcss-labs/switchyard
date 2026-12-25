@@ -1,0 +1,85 @@
+# Pictures of the Mac app, on the branch this file is on and nowhere else. Not for merging.
+name: shots
+
+on:
+  push:
+    branches: [shots/macos-aws]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shots
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    name: Pictures of the Mac app
+    runs-on: switchyard-mac
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install zstd
+        run: command -v zstd || brew install --quiet zstd
+
+      - name: Get the terminal library
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          fail-on-cache-miss: true
+
+      - name: Build
+        id: build
+        run: cd apps/macos && swift build --build-tests
+
+      # ci.yml runs test.sh --critical; all tests here, for the AWS ones and the app's own.
+      - name: Test the Mac app
+        timeout-minutes: 20
+        run: apps/macos/scripts/test.sh
+
+      - name: Take the pictures
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          root="$PWD/apps/macos"
+          socket="/tmp/switchyard-shots-$$.sock"
+          core_pid=
+          trap '[[ -n $core_pid ]] && kill "$core_pid" 2>/dev/null; rm -f "$socket"' EXIT
+          for scenario in connectors inbox; do
+            for look in light dark; do
+              out="shots/$look/$scenario"
+              "$root/.build/debug/FakeCore" --socket "$socket" --update none &
+              core_pid=$!
+              sleep 1
+              mkdir -p "$out"
+              SWITCHYARD_SOCKET="$socket" SWITCHYARD_YARD="$root/fake/yard" SWITCHYARD_BACKGROUND=1 SWITCHYARD_NO_SOUND=1 \
+                SWITCHYARD_NO_NOTIFICATIONS=1 SWITCHYARD_DEFAULTS_SUITE=com.rcsslabs.switchyard.shoot \
+                SWITCHYARD_SCENARIO="$scenario" SWITCHYARD_SNAPSHOT_DIR="$PWD/$out" \
+                SWITCHYARD_SNAPSHOT_DARK="$([[ $look == dark ]] && echo 1 || echo 0)" \
+                "$root/.build/debug/Switchyard" >"$out.log" 2>&1 &
+              app_pid=$!
+              # An app that hangs is stopped, and what it drew is still uploaded.
+              for _ in $(seq 1 280); do kill -0 "$app_pid" 2>/dev/null || break; sleep 1; done
+              kill "$app_pid" 2>/dev/null || true
+              wait "$app_pid" || true
+              kill "$core_pid" 2>/dev/null || true
+              wait "$core_pid" 2>/dev/null || true
+              core_pid=
+              tail -20 "$out.log"
+              ls "$out"
+            done
+          done
+
+      - name: Keep the pictures for a day
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-pictures
+          path: shots
+          retention-days: 1
