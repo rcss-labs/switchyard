@@ -186,6 +186,17 @@ fn delete_doc(conn: &Connection, table: &str, key_column: &str, key: &str) -> Re
     Ok(())
 }
 
+/// An unusual cost of an AWS account, as the last answer gave it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredAnomaly {
+    pub id: String,
+    pub account: String,
+    pub impact_usd: f64,
+    pub impact_seen_usd: Option<f64>,
+    pub last_change: DateTime<Utc>,
+    pub data: String,
+}
+
 impl Store {
     /// Opens (creating if needed) the database at `path`: parent directories are
     /// created, the file is private to the owner (0600, including WAL side files),
@@ -217,12 +228,18 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         schema::migrate(&mut conn)?;
         // Outside the migrations: a new one would keep an older Switchyard from opening the
-        // database, which these two tables do not.
+        // database, which these tables do not.
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS item_jobs (item_id TEXT PRIMARY KEY, job_id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS job_repos (
                 server TEXT NOT NULL, job_id TEXT NOT NULL, path TEXT NOT NULL,
-                PRIMARY KEY (server, job_id));",
+                PRIMARY KEY (server, job_id));
+             CREATE TABLE IF NOT EXISTS cost_questions (
+                profile TEXT PRIMARY KEY, asked_at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS anomalies (
+                id TEXT NOT NULL, account TEXT NOT NULL, impact_usd REAL NOT NULL,
+                impact_seen_usd REAL, last_change TEXT NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY (account, id));",
         )?;
         let store = Self {
             conn: Mutex::new(conn),
@@ -473,6 +490,94 @@ impl Store {
         let sql = "SELECT path FROM job_repos WHERE server = ?1 AND job_id = ?2";
         let found = self.conn().query_row(sql, [server, job_id], |r| r.get(0));
         Ok(found.optional()?)
+    }
+
+    // ---- AWS: the cost question and the unusual costs ----
+
+    /// When the cost question was last sent for this profile, in UTC.
+    pub fn cost_asked_at(&self, profile: &str) -> Result<Option<DateTime<Utc>>> {
+        let sql = "SELECT asked_at FROM cost_questions WHERE profile = ?1";
+        let found: Option<String> = self
+            .conn()
+            .query_row(sql, [profile], |r| r.get(0))
+            .optional()?;
+        found
+            .map(|text| parse_stored_time(&text, profile))
+            .transpose()
+    }
+
+    pub fn note_cost_question(&self, profile: &str, at: DateTime<Utc>) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO cost_questions (profile, asked_at) VALUES (?1, ?2)",
+            params![profile, timestamp(at)],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the anomalies of `account` with `rows`, in one transaction. An id that was
+    /// stored keeps its `impact_seen_usd`, and its `last_change` too unless the impact or the
+    /// data changed. An id missing from `rows` is deleted. If an id repeats in `rows`, the
+    /// last one wins.
+    pub fn save_anomalies(&self, account: &str, rows: &[StoredAnomaly]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous: std::collections::HashMap<String, StoredAnomaly> =
+            read_anomalies(&tx, Some(account))?
+                .into_iter()
+                .map(|a| (a.id.clone(), a))
+                .collect();
+        tx.execute("DELETE FROM anomalies WHERE account = ?1", [account])?;
+        for row in rows {
+            let stored = match previous.get(&row.id) {
+                Some(old) => StoredAnomaly {
+                    impact_seen_usd: old.impact_seen_usd,
+                    last_change: if old.impact_usd == row.impact_usd && old.data == row.data {
+                        old.last_change
+                    } else {
+                        row.last_change
+                    },
+                    ..row.clone()
+                },
+                None => row.clone(),
+            };
+            tx.execute(
+                "INSERT OR REPLACE INTO anomalies
+                 (id, account, impact_usd, impact_seen_usd, last_change, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    stored.id,
+                    account,
+                    stored.impact_usd,
+                    stored.impact_seen_usd,
+                    timestamp(stored.last_change),
+                    stored.data
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn anomalies(&self) -> Result<Vec<StoredAnomaly>> {
+        read_anomalies(&self.reading(), None)
+    }
+
+    /// Copies the current impact into `impact_seen_usd`, so the owner has seen this amount.
+    pub fn note_impact_seen(&self, account: &str, id: &str) -> Result<()> {
+        let n = self.conn().execute(
+            "UPDATE anomalies SET impact_seen_usd = impact_usd WHERE account = ?1 AND id = ?2",
+            [account, id],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("anomalies {id}")));
+        }
+        Ok(())
+    }
+
+    /// Clears the link from an item to its session. The session and the item's flags stay.
+    pub fn unlink_session(&self, item_id: &str) -> Result<()> {
+        self.set_source_item_session(item_id, None)?;
+        Ok(())
     }
 
     /// Changes a stored item in one transaction without comparing it: nothing becomes unseen.
@@ -956,6 +1061,47 @@ fn write_source_item(tx: &Transaction<'_>, item: &SourceItem) -> Result<()> {
 /// Fixed-width RFC 3339 so text ordering is chronological.
 fn timestamp(t: DateTime<Utc>) -> String {
     t.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+/// A stored time that does not read back is damaged; `key` names the row it belongs to.
+fn parse_stored_time(text: &str, key: &str) -> Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|t| t.with_timezone(&Utc))
+        .map_err(|_| StoreError::NotUnderstood(format!("anomaly or cost question {key}")))
+}
+
+/// The anomalies of one account, or of all accounts when `account` is `None`.
+fn read_anomalies(conn: &Connection, account: Option<&str>) -> Result<Vec<StoredAnomaly>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account, impact_usd, impact_seen_usd, last_change, data FROM anomalies
+         WHERE ?1 IS NULL OR account = ?1 ORDER BY account, id",
+    )?;
+    let raw = stmt
+        .query_map([account], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, Option<f64>>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    raw.into_iter()
+        .map(
+            |(id, account, impact_usd, impact_seen_usd, last_change, data)| {
+                Ok(StoredAnomaly {
+                    last_change: parse_stored_time(&last_change, &id)?,
+                    id,
+                    account,
+                    impact_usd,
+                    impact_seen_usd,
+                    data,
+                })
+            },
+        )
+        .collect()
 }
 
 fn to_i64(n: u64) -> i64 {
