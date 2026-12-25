@@ -91,6 +91,8 @@ private struct SettingsDraft<Content: View>: View {
             }
             HStack {
                 Spacer()
+                // Why "Save" is off: the field that says it may be out of sight.
+                if drafts.blocked(page) { ProblemLine(text: AwsAmount.refusal).fixedSize() }
                 Button("Revert") { drafts.revert(page) }.disabled(draft == store.settings && !drafts.blocked(page))
                 Button {
                     let sent = draft

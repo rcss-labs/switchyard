@@ -13,7 +13,8 @@ struct AwsCardSection: View {
 
     var body: some View {
         if store.aws.supported {
-            ConnectorCardSection(service: .aws) {
+            ConnectorCardSection(service: .aws, awsChoices: draft.aws,
+                                 awsBlocked: typedAmount.map { AwsAmount.parse($0) == nil } ?? false) {
                 AwsOptions(draft: $draft, typedAmount: $typedAmount, typedRegions: $typedRegions)
             }
         }
@@ -33,27 +34,46 @@ private struct AwsOptions: View {
         Binding(get: { draft.aws ?? AwsSettings() },
                 set: { if $0 != (draft.aws ?? AwsSettings()) { draft.aws = $0 } })
     }
-    private var profiles: [AwsProfile] { store.aws.profiles?.profiles ?? [] }
+    private var profiles: [AwsProfile] {
+        aws.wrappedValue.shown(store.aws.profiles?.profiles ?? [], saved: store.settings.aws ?? AwsSettings())
+    }
+    private var places: AwsCommandPlaces {
+        let status = store.connector(ConnectorService.aws.rawValue)
+        let top = store.aws.failure.flatMap { status?.state != .connected ? $0.command : nil }
+            ?? (status?.state == .refused ? status?.command : nil)
+        return AwsCommandPlaces(profiles: profiles, card: top)
+    }
     private var refused: Bool { typedAmount.map { AwsAmount.parse($0) == nil } ?? false }
 
     var body: some View {
         connecting
+        if store.aws.unanswered {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                ProblemLine(text: AwsWords.unanswered)
+                Button(AwsWords.tryAgain) { Task { await store.aws.load() } }.controlSize(.small).fixedSize()
+                    .accessibilityLabel("\(AwsWords.tryAgain): read the AWS profiles")
+            }
+        }
         // Read again each time the card is opened.
         heading(AwsWords.profiles).task { await store.aws.load() }
         profileRows
         quiet(AwsWords.only)
 
         heading(AwsWords.regions)
-        TextField(AwsWords.regions, text: regions, prompt: Text(store.aws.profiles?.regions.joined(separator: ", ") ?? ""))
-            .labelsHidden().focused($focused, equals: .regions).accessibilityLabel(AwsWords.regions)
+        VStack(alignment: .leading, spacing: 4) {
+            TextField(AwsWords.regions, text: regions, prompt: Text(AwsWords.regionsPrompt))
+                .labelsHidden().textFieldStyle(.roundedBorder).focused($focused, equals: .regions)
+                .accessibilityLabel(AwsWords.regions).accessibilityHint(AwsWords.regionsHint)
+            quiet(AwsWords.regionsHint)
+        }
 
-        Toggle(AwsWords.alarms, isOn: aws.alarms).fontWeight(.semibold)
+        Toggle(isOn: aws.alarms) { heading(AwsWords.alarms) }
         TextField(AwsWords.tag, text: aws.tagKey).accessibilityLabel(AwsWords.tag)
         TextField(AwsWords.value, text: aws.tagValue, prompt: Text(AwsWords.anyValue)).accessibilityLabel(AwsWords.value)
         if aws.wrappedValue.tagKey.isEmpty { ProblemLine(text: AwsWords.setATag, symbol: "info.circle", ink: Brand.quietInk) }
         if let list = store.aws.profiles { quiet(AwsWords.checked(roundSeconds: list.roundSeconds)) }
 
-        Toggle(AwsWords.costs, isOn: aws.costs).fontWeight(.semibold)
+        Toggle(isOn: aws.costs) { heading(AwsWords.costs) }
         checkWith
         amount
         if let list = store.aws.profiles {
@@ -75,24 +95,25 @@ private struct AwsOptions: View {
         if let failure = store.aws.failure, status?.state != .connected {
             VStack(alignment: .leading, spacing: 6) {
                 ProblemLine(text: failure.words)
-                if let command = failure.command { AwsCommand(command: command) }
+                if let command = places.card { AwsCommand(command: command) }
             }
-        } else if status?.state == .refused, let command = status?.command {
+        } else if let command = places.card {
             AwsCommand(command: command)
         }
     }
 
     @ViewBuilder private var profileRows: some View {
-        if store.aws.profiles == nil {
+        if store.aws.profiles == nil && !store.aws.unanswered {
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking Core…").foregroundStyle(Brand.quietInk) }
-        } else if profiles.isEmpty {
+        } else if store.aws.profiles != nil && profiles.isEmpty {
             // The command in it is set as code.
             Text(LocalizedStringKey(AwsWords.noProfile)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
+        let places = places
         ForEach(profiles) { profile in
             let same = aws.wrappedValue.sameAccount(as: profile, among: profiles).map(AwsWords.sameAccount)
             VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: Binding(get: { aws.wrappedValue.isOn(profile) },
+                Toggle(isOn: Binding(get: { profile.on },
                                      set: { on in change { $0.turn(profile.name, on: on, among: profiles) } })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: profile.name).lineLimit(2).truncationMode(.middle).help(profile.name)
@@ -104,16 +125,17 @@ private struct AwsOptions: View {
                 .accessibilityLabel(["Profile \(profile.name)", "account \(profile.accountId)", same].compactMap { $0 }.joined(separator: ", "))
                 if let problem = profile.problem {
                     ProblemLine(text: problem)
-                    if let command = profile.command { AwsCommand(command: command) }
+                    if let command = places.profiles[profile.name] { AwsCommand(command: command) }
                 }
             }
         }
     }
 
     @ViewBuilder private var checkWith: some View {
-        let on = profiles.filter { aws.wrappedValue.isOn($0) }
+        let on = profiles.filter(\.on)
         VStack(alignment: .leading, spacing: 6) {
             Text(AwsWords.checkWith).accessibilityAddTraits(.isHeader)
+            if aws.wrappedValue.costsUnchecked(among: profiles) { ProblemLine(text: AwsWords.noneOn) }
             ForEach(on) { profile in
                 let asked = aws.wrappedValue.asksCosts(profile.name, among: profiles)
                 Toggle(isOn: Binding(get: { asked }, set: { ask in change { $0.askCosts(profile.name, ask, among: profiles) } })) {
@@ -124,6 +146,7 @@ private struct AwsOptions: View {
                 .accessibilityLabel("Check costs with \(profile.name)")
             }
             quiet(AwsWords.management)
+            quiet(AwsWords.noMonitor)
             Link(destination: AwsWords.monitorPage) { Label(AwsWords.monitorTitle, systemImage: "arrow.up.right.square") }
                 .font(.callout).foregroundStyle(Brand.orangeText)
         }
@@ -147,6 +170,7 @@ private struct AwsOptions: View {
             if old == .amount, !refused { typedAmount = nil }
             if old == .regions { typedRegions = nil }
         }
+        .onChange(of: refused) { was, now in if was && !now { store.aws.clearFailure() } }
     }
 
     private var amountText: Binding<String> {
@@ -172,7 +196,7 @@ private struct AwsOptions: View {
     }
 
     private func heading(_ title: String) -> some View {
-        Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        Text(title).font(.headline).accessibilityAddTraits(.isHeader)
     }
 
     private func quiet(_ words: String) -> some View {

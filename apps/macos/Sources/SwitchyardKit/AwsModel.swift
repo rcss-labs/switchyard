@@ -15,6 +15,8 @@ public final class AwsModel {
     public internal(set) var supported = false
     /// nil until Core has answered.
     public private(set) var profiles: AwsProfiles?
+    /// The last read failed. What was read before stays.
+    public private(set) var unanswered = false
     public private(set) var connecting = false
     public private(set) var failure: AwsFailure?
     @ObservationIgnored weak var store: AppStore?
@@ -31,22 +33,38 @@ public final class AwsModel {
         guard supported, let client else { return }
         asked += 1
         let mine = asked
-        guard let new = try? await client.awsProfiles(), mine == asked else { return }
-        profiles = new
+        let new = try? await client.awsProfiles()
+        guard mine == asked else { return }
+        unanswered = new == nil
+        if let new { profiles = new }
     }
 
     /// For snapshots and previews only: shows these profiles without asking Core.
-    public func preview(_ new: AwsProfiles) {
+    public func preview(_ new: AwsProfiles, unanswered failed: Bool = false) {
         asked += 1
         profiles = new
+        unanswered = failed
     }
 
-    public func connect() async {
+    /// Core asks the profiles, and for costs, by what it has stored: the card's unsaved choices are saved first.
+    /// false: they could not be saved, and nothing may be asked.
+    public func save(_ shown: AwsSettings?) async -> Bool {
+        guard let store, let shown, shown != (store.settings.aws ?? AwsSettings()) else { return true }
+        var new = store.settings
+        new.aws = shown
+        return await store.saveSettings(new)
+    }
+
+    public func connect(saving shown: AwsSettings? = nil) async {
         guard !connecting, let store else { return }
         connecting = true
         failure = nil
         let request = ConnectorRequest(name: ConnectorService.aws.rawValue, token: nil, site: nil, email: nil, unchecked: false)
-        let sending = Task { try await store.sendConnect(request) }
+        let sending = Task {
+            guard await save(shown) else { throw CoreError.rpc(code: -32602, message: store.settingsError ?? AwsWords.unanswered) }
+            try Task.checkCancellation()
+            return try await store.sendConnect(request)
+        }
         self.sending = sending
         do {
             let entry = try await sending.value
@@ -62,4 +80,18 @@ public final class AwsModel {
     }
 
     public func cancelConnect() { sending?.cancel() }
+
+    /// What a failed "Connect" or save said, once its cause is gone.
+    public func clearFailure() {
+        guard let failure else { return }
+        if store?.settingsError == failure.words { store?.settingsError = nil }
+        self.failure = nil
+    }
+
+    /// What was saved counts on the card until `aws.profiles` answers again.
+    func keep(saved new: AwsSettings, over old: AwsSettings) {
+        guard let shown = profiles.map({ new.shown($0.profiles, saved: old) }) else { return }
+        asked += 1   // an answer asked before the save is older than it
+        profiles?.profiles = shown
+    }
 }

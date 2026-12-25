@@ -27,6 +27,9 @@ struct ConnectorCardSection<Options: View>: View {
     @Environment(AppStore.self) private var store
     let service: ConnectorService
     var draft: Binding<CoreSettings>?
+    /// AWS only: the choices the card shows, which "Connect" saves first, and whether they cannot be saved.
+    var awsChoices: AwsSettings?
+    var awsBlocked = false
     @ViewBuilder var options: Options
 
     var body: some View {
@@ -35,7 +38,7 @@ struct ConnectorCardSection<Options: View>: View {
                 Label("This version of Core cannot store tokens from the app yet. Set them with the yard command.", systemImage: "info.circle")
                     .font(.callout).foregroundStyle(Brand.quietInk)
             } else if let status = store.connector(service.rawValue) {
-                ConnectorStateRow(service: service, status: status) { asked in disconnect = asked }
+                ConnectorStateRow(service: service, status: status, awsChoices: awsChoices, awsBlocked: awsBlocked) { asked in disconnect = asked }
             } else {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking Core…").foregroundStyle(Brand.quietInk) }
             }
@@ -128,6 +131,8 @@ private struct ConnectorStateRow: View {
     @Environment(AppStore.self) private var store
     let service: ConnectorService
     let status: ConnectorStatus
+    var awsChoices: AwsSettings?
+    var awsBlocked = false
     let ask: (ConfirmationQuestion) -> Void
 
     var body: some View {
@@ -176,14 +181,16 @@ private struct ConnectorStateRow: View {
                     Button(action.title) { store.openConnectorForm(service) }.buttonStyle(SignalButtonStyle(compact: true))
                         .accessibilityLabel("\(action.title) \(service.buttonName)")
                 case .connectNow:
-                    Button(action.title) { Task { await store.aws.connect() } }.buttonStyle(SignalButtonStyle(compact: true))
-                        .disabled(store.aws.connecting || store.aws.profiles?.profiles.isEmpty != false)
+                    Button(action.title) { Task { await store.aws.connect(saving: awsChoices) } }.buttonStyle(SignalButtonStyle(compact: true))
+                        .disabled(awsBlocked || store.aws.connecting || store.aws.profiles?.profiles.isEmpty != false)
                         .accessibilityLabel("\(action.title) \(service.buttonName)")
                 case .checkAgain, .checkNow:
-                    Button { Task { await store.checkConnector(service) } } label: {
+                    Button {
+                        Task { if await store.aws.save(service == .aws ? awsChoices : nil) { await store.checkConnector(service) } }
+                    } label: {
                         HStack(spacing: 5) { if checking { ProgressView().controlSize(.small) }; Text(checking ? "Checking…" : action.title) }
                     }
-                    .disabled(checking)
+                    .disabled(checking || (service == .aws && awsBlocked))
                     .accessibilityLabel(checking ? "Checking \(service.buttonName)" : "\(action.title): \(service.buttonName)")
                 case .edit:
                     Button(action.title) { store.openConnectorForm(service) }.accessibilityLabel("Edit \(service.buttonName)")
@@ -370,7 +377,8 @@ struct SourceProblemRows: View {
                 ForEach(logins) { login in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.problemInk).accessibilityHidden(true)
-                        Text(verbatim: login.line).font(.callout).textSelection(.enabled)
+                        Text("\(Text(verbatim: AwsExpiredLogin.lead))\(Text(verbatim: login.command).font(.system(.callout, design: .monospaced)))")
+                            .font(.callout).textSelection(.enabled)
                             .lineLimit(4).help(login.line)
                         Spacer(minLength: 8)
                         CopyCommandButton(command: login.command)

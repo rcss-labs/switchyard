@@ -144,9 +144,14 @@ public final class AppStore {
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
     public private(set) var repos: [RepoConfig] = []
-    public private(set) var settings = CoreSettings()
+    public private(set) var settings = CoreSettings() {
+        // A saved "AWS" filter would leave the list empty once AWS is no source any more.
+        didSet { if inboxSource == .aws && !settings.enabledSources.contains(.aws) { inboxSource = nil } }
+    }
     public private(set) var usageToday = UsageSummary()
-    public private(set) var connectors: [ConnectorStatus] = []
+    public private(set) var connectors: [ConnectorStatus] = [] {
+        didSet { if connector(ConnectorService.aws.rawValue)?.state == .connected { aws.clearFailure() } }
+    }
     /// nil until asked; false when Core answers method-not-found (an older Core).
     public private(set) var connectorsSupported: Bool?
     /// The form of a connector card, while its sheet is open.
@@ -742,17 +747,22 @@ public final class AppStore {
         settings.enabledSources.filter { $0 != .yumdrake || knowsYumdrake }
     }
     private var knowsYumdrake: Bool { connector(ConnectorService.yumdrake.rawValue) != nil }
-    /// What an Inbox with no source on says, and one with nothing in it.
+    /// What an Inbox with no source on says, and one with nothing in it. They name what this Core has.
     public var noSourcesWords: String {
-        knowsYumdrake
-            ? "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
-            : "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here."
+        if !knowsYumdrake && !aws.supported { return "Turn on Jira, GitHub or Slack in Settings and the items assigned to you will show up here." }
+        let names = ["Jira", "GitHub", "Slack"] + (knowsYumdrake ? ["Yumdrake"] : []) + (aws.supported ? ["AWS"] : [])
+        let what = ["assigned tickets", "review requests", "marked Slack messages"]
+            + (knowsYumdrake ? ["your failed runs"] : []) + (aws.supported ? ["alarms", "unusual costs"] : [])
+        return "Enable \(Self.joined(names, "or")) in Settings to see \(Self.joined(what, "and")) here."
     }
     public var emptyInboxWords: String {
-        let what = knowsYumdrake
-            ? "New tickets, pull requests, marked Slack messages and your failed Yumdrake runs"
-            : "New tickets, pull requests and marked Slack messages"
-        return "\(what) appear here after the next poll (every \(settings.pollIntervalSeconds) seconds)."
+        let what = ["New tickets", "pull requests", "marked Slack messages"]
+            + (knowsYumdrake ? ["your failed Yumdrake runs"] : []) + (aws.supported ? ["AWS alarms and unusual costs"] : [])
+        return "\(Self.joined(what, "and")) appear here after the next poll (every \(settings.pollIntervalSeconds) seconds)."
+    }
+    /// "a, b and c"
+    private static func joined(_ words: [String], _ last: String) -> String {
+        "\(words.dropLast().joined(separator: ", ")) \(last) \(words.last ?? "")"
     }
     private func isListed(_ item: SourceItem) -> Bool {
         (inboxSource == nil || item.source == inboxSource) && (!inboxUnseenOnly || !item.seen) && matchesSearch(item)
@@ -1551,6 +1561,7 @@ public final class AppStore {
     /// `settings.save` with these keys.
     func send(_ changes: [String: JSONValue]) async -> Bool {
         var refusal: String?
+        let awsBefore = settings.aws
         let saved = await run {
             do {
                 return try await hasConnect() ? client.saveSettings(changes: changes) : client.saveSettingsWhole(changes: changes)
@@ -1563,6 +1574,7 @@ public final class AppStore {
             settings = saved
             settingsError = nil
             Task { await loadPrograms() }   // the answer can take seconds; the save is already done
+            if changes["aws"] != nil, let new = saved.aws { aws.keep(saved: new, over: awsBefore ?? AwsSettings()) }
             Task { await aws.load() }
         } else if let refusal {
             settingsError = refusal
@@ -1712,7 +1724,7 @@ public final class AppStore {
         case .yumdrake: message = "Your token is deleted and failed runs leave the Inbox. Agents keep their own login."
         case .yumdrakeAgents: message = "The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays."
         case .onepassword: message = "The token is deleted."
-        case .aws: message = "AWS is turned off. Nothing is deleted, and your SSO profiles stay as they are."
+        case .aws: message = "AWS is turned off. Nothing is deleted, and your AWS configuration is not changed."
         }
         let title: String
         switch service {

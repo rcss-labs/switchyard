@@ -573,6 +573,7 @@ public final class FakeCoreState: @unchecked Sendable {
             guard case .object(let stored) = try enc(old) else { throw RPCFailure(-32603, "settings") }
             let merged = JSONValue.object(connectEnabled ? stored.merging(sent) { $1 } : sent)
             let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
+            if let amount = s.aws?.costMinUsd, amount < 0 { throw RPCFailure(-32602, "cost_min_usd must be 0 or more") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             lock.withLock { settings = s; savedSettingsKeys.append(Array(sent.keys)) }

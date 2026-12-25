@@ -609,7 +609,7 @@ extension CoreSettings {
             return mine == was ? new.enabledSources.contains($0) : mine
         }
         let ordered = new.enabledSources.filter(sources.contains) + sources.filter { !new.enabledSources.contains($0) }
-        merged["enabled_sources"] = .array(ordered.map { .string($0.rawValue) })
+        merged["enabled_sources"] = .array((ordered.map(\.rawValue) + new.unknownSources).map(JSONValue.string))
         // AWS is one object with much in it: what was edited goes into what is stored, field by field.
         if aws != old.aws, let value = try? JSONValue(encoding: (aws ?? AwsSettings()).rebased(from: old.aws ?? AwsSettings(), onto: new.aws ?? AwsSettings())) {
             merged["aws"] = value

@@ -189,7 +189,17 @@ enum ConnectorTour {
             store.focusedConnector = .aws
             await shot(name)
         }
+        // The card is the last one of the page: its lower half is at the end of the scroll.
+        func end(_ name: String) async {
+            func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+            guard let content = NSApp.windows.first(where: { $0.title != "" })?.contentView,
+                  let page = scrolls(content).filter({ $0.frame.width > 600 }).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
+                  let document = page.documentView else { return }
+            document.scroll(NSPoint(x: 0, y: document.isFlipped ? document.frame.height : 0))
+            await shot(name)
+        }
         await show("aws-connected", .connected, four.profiles)
+        await end("aws-connected-end")
         await show("aws-not-connected", .notSet, four.profiles)
         await show("aws-no-profile", .notSet, [])
         let command = "aws sso login --profile staging"
@@ -205,8 +215,21 @@ enum ConnectorTour {
         await show("aws-twelve-long-names-narrow", .connected, many)
         await size(1000, 620)
         await show("aws-smallest-window", .connected, expired)
-        store.aws.preview(four)
         await size(1500, 900)
+        // No tag, and costs asked only of a profile that is off.
+        let stored = store.settings
+        var bare = stored
+        bare.aws?.tagKey = ""
+        bare.aws?.costProfiles = ["sandbox"]
+        if await store.saveSettings(bare) {
+            await show("aws-no-tag", .connected, four.profiles)
+            await end("aws-no-tag-end")
+            _ = await store.saveSettings(stored)
+        }
+        store.aws.preview(four, unanswered: true)
+        store.focusedConnector = .aws
+        await shot("aws-no-answer")
+        store.aws.preview(four)
     }
 
     /// The editor of a value under Credentials, in a window of its own that is outside every screen too.

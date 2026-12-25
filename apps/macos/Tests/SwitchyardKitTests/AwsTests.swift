@@ -50,11 +50,22 @@ import Testing
         #expect(!(try json(CoreSettings())).contains("\"aws\""))
     }
 
+    @Test func aSourceOfANewerCoreIsKeptAndSentBack() throws {
+        var settings = try decode(CoreSettings.self, #"{"enabled_sources":["jira","pager","aws"]}"#)
+        #expect(settings.enabledSources == [.jira, .aws])
+        #expect(try json(settings).contains(#""enabled_sources":["jira","pager","aws"]"#))
+        let old = settings
+        settings.enabledSources.removeAll { $0 == .jira }
+        #expect(try json(settings).contains(#""enabled_sources":["aws","pager"]"#))
+        #expect(settings.rebased(from: old, onto: old) == settings)
+    }
+
     @Test func aSwitchSavesThatProfileAndKeepsTheOthers() throws {
-        var aws = try decode(AwsSettings.self, #"{"profiles":[{"name":"gone","on":false}]}"#)
+        let saved = try decode(AwsSettings.self, #"{"profiles":[{"name":"gone","on":false}]}"#)
+        var aws = saved
         aws.turn("sandbox", on: true, among: four)
         #expect(aws.choices == ["gone": false, "sandbox": true])
-        #expect(aws.isOn(four[3]) && aws.isOn(four[0]))
+        #expect(aws.shown(four, saved: saved).map(\.on) == [true, true, false, true])
     }
 
     @Test func aSecondProfileOfAnAccountTakesThePlaceOfTheFirst() {
@@ -62,9 +73,51 @@ import Testing
         #expect(aws.sameAccount(as: four[2], among: four) == "production")
         aws.turn("production-admin", on: true, among: four)
         #expect(aws.choices == ["production-admin": true, "production": false])
-        #expect(aws.sameAccount(as: four[0], among: four) == "production-admin")
-        #expect(aws.sameAccount(as: four[2], among: four) == nil)
-        #expect(aws.sameAccount(as: four[3], among: four) == nil)
+        let shown = aws.shown(four, saved: AwsSettings())
+        #expect(aws.sameAccount(as: shown[0], among: shown) == "production-admin")
+        #expect(aws.sameAccount(as: shown[2], among: shown) == nil)
+        #expect(aws.sameAccount(as: shown[3], among: shown) == nil)
+    }
+
+    @Test func swappingProfilesOfAnAccountSwapsTheOneAskedForCosts() {
+        var aws = AwsSettings()
+        aws.costProfiles = ["production", "staging"]
+        aws.turn("production-admin", on: true, among: four)
+        #expect(aws.costProfiles == ["production-admin", "staging"])
+        // A name that is not there is not added.
+        var other = AwsSettings()
+        other.costProfiles = ["staging"]
+        other.turn("production-admin", on: true, among: four)
+        #expect(other.costProfiles == ["staging"])
+    }
+
+    @Test func costsWithNoChosenProfileOnAreSaidNotToBeChecked() {
+        var aws = AwsSettings()
+        #expect(!aws.costsUnchecked(among: four))
+        aws.costProfiles = ["sandbox"]
+        #expect(aws.costsUnchecked(among: four))
+        aws.costs = false
+        #expect(!aws.costsUnchecked(among: four))
+        // Nothing to say before the profiles are known.
+        #expect(!AwsSettings().costsUnchecked(among: []))
+        #expect(AwsWords.noneOn == "None of these profiles is on, so costs are not checked.")
+    }
+
+    @Test func aTitleWithoutLatinLettersNamesTheBranchByTheKind() {
+        #expect(BranchNaming.suggest(externalId: "alarm", title: "שגיאה !!") == "alarm")
+        #expect(BranchNaming.suggest(externalId: "cost", title: "") == "cost")
+    }
+
+    @Test func aSwitchShowsWhatCoreDoesUnlessItWasChangedAndNotSaved() throws {
+        // Saved as on, and Core does not use it: the first profile of the account is.
+        let saved = try decode(AwsSettings.self, #"{"profiles":[{"name":"production","on":true},{"name":"production-admin","on":true},{"name":"sandbox","on":true}]}"#)
+        var aws = saved
+        #expect(aws.shown(four, saved: saved) == four)
+        // Switching the second on moves it, although its own choice stays as saved.
+        aws.turn("production-admin", on: true, among: aws.shown(four, saved: saved))
+        #expect(aws.shown(four, saved: saved).map(\.on) == [false, true, true, false])
+        // After saving, Core's answer counts again.
+        #expect(aws.shown(four, saved: aws) == four)
     }
 
     @Test func onlyWhatWasChangedGoesOnTopOfWhatIsStored() throws {
@@ -110,13 +163,21 @@ import Testing
         #expect(AwsAmount.parse("2,5", locale: Locale(identifier: "en_US")) == nil)
     }
 
+    @Test(arguments: ["1.000", "1,000", "12.500", ".125"])
+    func anAmountThatCouldMeanTwoThingsIsRefused(text: String) {
+        #expect(AwsAmount.parse(text, locale: Locale(identifier: "de_DE")) == nil)
+        #expect(AwsAmount.parse(text, locale: Locale(identifier: "en_US")) == nil)
+    }
+
     @Test(arguments: ["", "five", "-1", "-0", "1e3", "inf", "nan", "1.2.3", "$5", "."])
     func whatIsNoAmountIsRefused(text: String) {
         #expect(AwsAmount.parse(text, locale: Locale(identifier: "de_DE")) == nil)
     }
 
     @Test func theAmountIsShownAsItIsStored() {
-        #expect(AwsAmount.text(5) == "5" && AwsAmount.text(2.5) == "2.5" && AwsAmount.text(0) == "0" && AwsAmount.text(0.05) == "0.05")
+        let en = Locale(identifier: "en_US"), de = Locale(identifier: "de_DE")
+        #expect(AwsAmount.text(5, locale: de) == "5" && AwsAmount.text(2.5, locale: en) == "2.5" && AwsAmount.text(0.05, locale: en) == "0.05")
+        #expect(AwsAmount.text(2.5, locale: de) == "2,5" && AwsAmount.text(1000, locale: de) == "1000")
     }
 
     // MARK: Words
@@ -170,6 +231,13 @@ import Testing
     }
 
     // MARK: The card
+
+    @Test func aCommandIsShownOnce() {
+        let one = "aws sso login --profile staging"
+        let profiles = [profile("staging", "222222222222", on: true, command: one), profile("qa", "333333333333", on: true, command: one)]
+        #expect(AwsCommandPlaces(profiles: profiles, card: one) == AwsCommandPlaces(card: nil, profiles: ["staging": one]))
+        #expect(AwsCommandPlaces(profiles: [], card: one) == AwsCommandPlaces(card: one, profiles: [:]))
+    }
 
     @Test func theCardHasNoTokenButtons() {
         #expect(ConnectorCard(.aws, connector(.notSet)).actions == [.connectNow])

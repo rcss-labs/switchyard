@@ -13,6 +13,8 @@ public struct FakeAws: Sendable {
     ]
     /// The profiles whose login is expired.
     var expired: Set<String> = []
+    /// `aws.profiles` answers with an error.
+    var failing = false
 }
 
 extension FakeCoreState {
@@ -35,11 +37,13 @@ extension FakeCoreState {
         emit?(.connectorsChanged)
     }
 
+    public func failAwsProfiles(_ failing: Bool) { lock.withLock { aws.failing = failing } }
+
     /// The profiles as Core lists them: the owner's choices applied, and one profile of an account on.
     private var awsAnswer: AwsProfiles {
         let (all, expired, saved) = lock.withLock { (aws.profiles, aws.expired, settings.aws ?? AwsSettings()) }
         var taken: [String: String] = [:]
-        for p in all where saved.isOn(p) && taken[p.accountId] == nil { taken[p.accountId] = p.name }
+        for p in all where (saved.choices[p.name] ?? p.on) && taken[p.accountId] == nil { taken[p.accountId] = p.name }
         let listed = all.map { p in
             var out = p
             out.on = taken[p.accountId] == p.name
@@ -61,6 +65,7 @@ extension FakeCoreState {
 
     func handleAwsProfiles() throws -> JSONValue {
         guard lock.withLock({ aws.offered }) else { throw RPCFailure(-32601, "method not found: aws.profiles") }
+        if lock.withLock({ aws.failing }) { throw RPCFailure(-32603, "the AWS configuration cannot be read") }
         return try JSONValue(encoding: awsAnswer)
     }
 
