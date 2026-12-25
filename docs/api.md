@@ -217,7 +217,7 @@ A Core with the capability `yumdrake` has two connectors for one Yumdrake server
 
 ### AWS
 
-A Core with the capability `aws_inbox` shows firing CloudWatch alarms and unusual costs in the Inbox. It reads them with the SSO profiles of the owner's `~/.aws/config`, through the `aws` command. It never assumes a role, never runs `aws sso login`, and changes nothing in AWS or in that file. Without the capability an app shows no AWS card, sends no `aws` setting and does not call `aws.profiles`. Design: `docs/superpowers/specs/2026-12-25-aws-inbox-design.md`.
+An app older than this does not know the source `aws`. A Core with the capability `aws_inbox` shows firing CloudWatch alarms and unusual costs in the Inbox. It reads them with the SSO profiles of the owner's `~/.aws/config`, through the `aws` command. It never assumes a role, never runs `aws sso login`, and changes nothing in AWS or in that file. Without the capability an app shows no AWS card, sends no `aws` setting and does not call `aws.profiles`. Design: `docs/superpowers/specs/2026-12-25-aws-inbox-design.md`.
 
 The connector is `aws`. The service's name is "AWS".
 
@@ -234,7 +234,7 @@ The connector is `aws`. The service's name is "AWS".
 | `alarms` | Alarms in the Inbox |
 | `tag_key`, `tag_value` | Only an alarm with this tag is listed; upper and lower case count. No `tag_key`: no alarm is listed ("Set a tag to see alarms."). No `tag_value`: any value |
 | `costs` | Unusual costs in the Inbox |
-| `cost_profiles` | Names of the profiles asked about costs. Empty: all that are on |
+| `cost_profiles` | Names of the profiles asked about costs. Empty: all that are on. A named profile that is off is not asked |
 | `cost_min_usd` | A cost is listed from this total impact in US dollars; `0` lists every anomaly. A negative number, or no number, is -32602. A change works at once on what Core knows, without a new question to AWS |
 | `profiles` | `[{name, on}]`, only what the owner changed |
 
@@ -242,7 +242,7 @@ The connector is `aws`. The service's name is "AWS".
 
 In `enabled_sources`, `aws` means that AWS is connected and at least one of `alarms` and `costs` is on; Core keeps it so. An older version cannot read `aws` there: the owner disconnects AWS before going back.
 
-**Profiles.** `aws.profiles {}` answers from the file as it is now, also before AWS is connected:
+**Profiles.** `aws.profiles {}` answers from the file as it is now, also before AWS is connected. In this example `regions` is set in the settings, which is why `us-east-1` is in it:
 
 ```json
 {
@@ -282,17 +282,17 @@ In `enabled_sources`, `aws` means that AWS is connected and at least one of `ala
 ```
 
 - `profiles`: the SSO profiles (with `sso_account_id`, and `sso_session` or `sso_start_url`), in the file's order. Profiles with a role or keys are not listed. `region` is the one the profile names. None: the card says "No SSO profile found. Run `aws configure sso`."
-- `on` is what Core does with the profile. At most one profile of an account is on: the first that the owner switched on; without one, the first in the file, unless the owner switched it off. Any other is on only when the owner switches it on.
+- `on` is what Core does with the profile. At most one profile of an account is on: the first in the file's order that the owner switched on; without one, the first in the file, unless the owner switched it off. Any other is on only when the owner switches it on.
 - `same_as` (only on a profile that is off) names the profile of the same account that is on: "Same account as NAME". To swap them, save `{name: this, on: true}` and `{name: same_as, on: false}`.
 - `problem` is a sentence about this profile: an expired login, or a permission that is missing. `command` is sent only for an expired login: what the owner runs, quoted for a shell where the name needs it. All profiles of one login (`sso_session` or `sso_start_url`) carry the same `problem` and `command`, so an app shows one row above the Inbox, with a button that copies the command, for each different `command`.
 - `regions`: the regions in use, also when the setting is empty.
 - `round_seconds`: how often alarms are checked, `max(120, 12 × profiles on × regions)`.
-- `cost_per_month_usd`: `0.30` for each profile asked about costs (one $0.01 question a day). The app shows this number and `next_cost_check`, and works out neither.
+- `cost_per_month_usd`: `0.30` for each profile chosen for costs (one $0.01 question a day), also while `costs` is off. The app shows this number and `next_cost_check`, and works out neither.
 - `next_cost_check`: omitted when none is planned.
 
-An app reads `aws.profiles` again after `connectors_changed` (which also follows a login that expires or works again) and after its own `settings.save`.
+Core sends `connectors_changed` whenever the answer of `aws.profiles` changes: a login expired or works again, a permission is missing or back, a cost check finished, or a round found the file changed. An app reads `aws.profiles` again then, after its own `settings.save`, and each time the card is opened.
 
-**Connecting.** There is no token. `connectors.connect {name: "aws"}` asks `sts get-caller-identity` for each profile that is on, and connects, turning the source on, when at least one answers. Cancel is closing the connection, as for the others. `site`, `email` and `unchecked` are ignored; a `token`, and `connectors.set_token` for `aws`, are -32602. Refusals: -32011 with `data: {reason, command?}` (no `field`) when there is no SSO profile, the login is expired or AWS refuses; -32012 when the `aws` command is missing or is version 1 ("Switchyard needs the AWS CLI, version 2.") or AWS does not answer. `connectors.check` asks the profiles again. `connectors.disconnect` turns the source off and deletes nothing.
+**Connecting.** There is no token. `connectors.connect {name: "aws"}` asks `sts get-caller-identity` for each profile that is on, and connects, turning the source on, when at least one answers. Cancel is closing the connection, as for the others. `site`, `email` and `unchecked` are ignored; a `token`, and `connectors.set_token` for `aws`, are -32602. Refusals: -32011 with `data: {reason, command?}` (no `field`) when there is no SSO profile, the login is expired or AWS refuses; -32012 when the `aws` command is missing or is version 1 ("Switchyard needs the AWS CLI, version 2.") or AWS does not answer. If the `aws` command is missing or version 1 after connecting, the entry is `unreachable` with that sentence. `inbox.refresh` starts a round of alarm checks, or waits for the one that runs; it never asks about costs. `connectors.check` asks the profiles again. `connectors.disconnect` turns the source off and deletes nothing.
 
 **The entry.** `name` is `aws`; `is_set` is true from a successful connect until disconnect. `account`, `place`, `missing`, `access`, `note` and `cli_missing` are not sent.
 
@@ -304,7 +304,7 @@ An app reads `aws.profiles` again after `connectors_changed` (which also follows
 | `refused` | No login works. `problem` is the sentence, `command?` what the owner can run |
 | `unreachable` | AWS cannot be reached; `problem` says why |
 
-The notice that goes with `refused` is `connector_refused` with `connector: "aws"`.
+Each login that expires sends one notice `connector_refused` with `connector: "aws"` and that login's sentence, also when another login still works and the state stays `connected`.
 
 ## Inbox items
 
@@ -343,7 +343,7 @@ Listed are the runs that the owner of the `yumdrake` token requested (those of t
 
 ### AWS items
 
-`source` is `aws`. Items of a profile that is off or gone are not listed, unless a session works on them. They have no `actions`, `inbox.open` answers them as stored, and `inbox.act`, `inbox.draft_comment` and `inbox.ready` refuse them; "Finish" offers no comment. An app shows no number for one (`external_id` holds the account), and its link reads "Open in AWS". No text of one reaches an AI before an agent starts.
+`source` is `aws`. Items of a profile that is off or gone are not listed, unless a session works on them. They have no `actions`, `inbox.open` answers them as stored, and `inbox.act`, `inbox.draft_comment` and `inbox.ready` refuse them; "Finish" offers no comment. An app shows no number for one (`external_id` holds the account), and its link reads "Open in AWS". It shows `updated_at` as for other items; `status` is Core's own and is not shown. In a proposed branch name the key of one is the word `alarm` or `cost` (by whether `external_id` starts with `cost/`), followed as usual by the title: no ARN, account number or anomaly id gets into a branch. `{ticket}` in a template is the title. No text of one reaches an AI before an agent starts.
 
 | | Alarm | Cost |
 |---|---|---|
@@ -393,7 +393,7 @@ On your own pull request there is no `approve` and no `request_changes`. A revie
 - **`templates.from_session`** keeps a session's first message as it was filled: a space of no width stands after each `{` that would otherwise read as a blank.
 - **`templates.save`** with an empty `id` adds a template at the end; a known `id` changes it in place; an unknown one adds it with that id (to undo a delete, save it again and sort). `name` is 1 to 100 characters, `first_prompt` at most 32 KiB; at most 200 templates (-32602). A template may name a repository or computer that is gone: starting then fails as any start does.
 - **Five templates** are there from the start and are ordinary templates: changed or deleted, they stay so.
-- **Blanks** are `{name}` in `first_prompt` and `branch_pattern`: a word of letters, digits, spaces, `-` and `_` between braces. Apps find them in the template's own text only and fill them in one pass, so braces in a ticket's text or in a filled value are not blanks. From a ticket an app fills `{ticket}`, `{title}`, `{link}`, `{description}` and `{pull request}`.
+- **Blanks** are `{name}` in `first_prompt` and `branch_pattern`: a word of letters, digits, spaces, `-` and `_` between braces. Apps find them in the template's own text only and fill them in one pass, so braces in a ticket's text or in a filled value are not blanks. From a ticket an app fills `{ticket}`, `{title}`, `{link}`, `{description}` and `{pull request}`. For an AWS item, `{ticket}` is its title, for an alarm and for a cost.
 - **Start** is `sessions.create` as ever: the filled message is `first_prompt`, the filled pattern is `branch`.
 - **`templates_changed`** follows every save, delete and sort.
 
