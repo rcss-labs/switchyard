@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 
 #include "models/jump.h"
+#include "models/startplan.h"
 #include "models/templates.h"
 #include "models/listmodels.h"
 
@@ -151,6 +152,26 @@ private slots:
         QCOMPARE(ids(&filter, "itemId"), QStringList({"g"}));
         inbox.upsert([&] { auto s = g; s.seen = true; return s; }());
         QCOMPARE(inbox.unseenCount(), 1);
+    }
+
+    void aYumdrakeRunIsNamedByItsNumberAndFilteredByItsSource()
+    {
+        InboxModel inbox;
+        SourceItem run; run.id = "y"; run.source = SourceKind::Yumdrake; run.externalId = "yum.example.com/2/4812"; run.title = "Deploy backends, staging";
+        SourceItem j; j.id = "j"; j.source = SourceKind::Jira; j.externalId = "DO-1";
+        inbox.setAll({run, j});
+        ListFilterModel filter;
+        filter.setSourceModel(&inbox);
+        filter.setFilters({{"source", "yumdrake"}});
+        QCOMPARE(ids(&filter, "itemId"), QStringList{"y"});
+        QCOMPARE(ids(&filter, "readableId"), QStringList{"#4812"});
+        QCOMPARE(readableId(run), QString("#4812"));
+    }
+
+    void anAgentStartedOnARunIsNotNamedByItsWholeId()
+    {
+        QCOMPARE(defaultBranch("yumdrake", "yum.example.com/2/4812", "Deploy backends, staging"), QString("run-4812-deploy-backends-staging"));
+        QCOMPARE(itemValues({{"source", "yumdrake"}, {"externalId", "yum.example.com/2/4812"}}).value("ticket").toString(), QString("#4812"));
     }
 
     void aListReadAnewChangesOnlyWhatDiffersAndKeepsCoresOrder()

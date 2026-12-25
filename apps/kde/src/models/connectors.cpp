@@ -1,5 +1,6 @@
 #include "connectors.h"
 
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QLocale>
 
@@ -9,7 +10,7 @@ namespace sy::connectors {
 
 namespace {
 bool in(const QString &service, const char *name) { return service == QLatin1String(name); }
-const QStringList kSources{"jira", "github", "slack"};
+const QStringList kSources{"jira", "github", "slack", "yumdrake"};
 
 /// Default-ignorable characters that are neither white space nor a control or format character.
 bool ignorable(char32_t c)
@@ -21,6 +22,7 @@ bool ignorable(char32_t c)
 /// A scope of `missing` in plain words, with its name.
 QString permission(const QString &scope)
 {
+    if (scope == QLatin1String("view_logs")) return QStringLiteral("run logs (view_logs)");
     if (scope == QLatin1String("repo")) return QStringLiteral("your private repositories (repo)");
     if (scope == QLatin1String("search:read")) return QStringLiteral("your mentions (search:read)");
     if (scope == QLatin1String("todos:read")) return QStringLiteral("your saved items (todos:read)");
@@ -68,10 +70,38 @@ Status Status::fromJson(const QJsonObject &o)
     for (const auto &m : o.value("missing").toArray()) s.missing << m.toString();
     s.checkedAt = QDateTime::fromString(o.value("checked_at").toString(), Qt::ISODateWithMs);
     s.workedAt = QDateTime::fromString(o.value("worked_at").toString(), Qt::ISODateWithMs);
+    s.access = o.value("access").toString();
+    s.note = o.value("note").toString();
+    s.cliMissing = o.value("cli_missing").toBool();
     return s;
 }
 
-QStringList services() { return {"jira", "github", "slack", "onepassword"}; }
+QStringList services() { return {"jira", "github", "slack", "onepassword", "yumdrake", "yumdrake_agents"}; }
+
+QString loginName(const QString &service)
+{
+    if (in(service, "yumdrake")) return QStringLiteral("Inbox");
+    if (in(service, "yumdrake_agents")) return QStringLiteral("Agents");
+    return {};
+}
+
+QString yumdrakeServer(const QString &pasted)
+{
+    QString text = cleanToken(pasted);
+    if (text.isEmpty()) return {};
+    if (!text.contains(QLatin1String("://"))) text.prepend(QLatin1String("https://"));
+    const QUrl url(text);
+    const QString scheme = url.scheme().toLower(), host = url.host().toLower();
+    if (!url.isValid() || host.isEmpty()) return {};
+    const bool loopback = host == QLatin1String("localhost") || QHostAddress(host).isLoopback();
+    if (scheme != QLatin1String("https") && !(scheme == QLatin1String("http") && loopback)) return {};
+    QString server = scheme + "://" + (host.contains(':') ? '[' + host + ']' : host);
+    const int port = url.port();
+    if (port >= 0 && port != (scheme == QLatin1String("https") ? 443 : 80)) server += ':' + QString::number(port);
+    return server;
+}
+
+QString yumdrakeReleases() { return QStringLiteral("https://github.com/rcss-labs/yumdrake/releases"); }
 
 QString title(const QString &service)
 {
@@ -79,12 +109,18 @@ QString title(const QString &service)
     if (in(service, "github")) return QStringLiteral("GitHub");
     if (in(service, "slack")) return QStringLiteral("Slack");
     if (in(service, "onepassword")) return QStringLiteral("1Password");
+    if (!loginName(service).isEmpty()) return QStringLiteral("Yumdrake");
     return service;
 }
 
 bool isSource(const QString &service) { return kSources.contains(service); }
 
-QStringList fields(const QString &service) { return in(service, "jira") ? QStringList{"site", "email", "token"} : QStringList{"token"}; }
+QStringList fields(const QString &service)
+{
+    if (in(service, "jira")) return {"site", "email", "token"};
+    if (in(service, "yumdrake")) return {"site", "token", "agents_token"};
+    return {"token"};
+}
 
 QString fieldOf(const QString &service, const QString &sent) { return fields(service).contains(sent) ? sent : QStringLiteral("token"); }
 
@@ -106,6 +142,7 @@ QString tokenPageTitle(const QString &service)
     if (in(service, "jira")) return QStringLiteral("Create an API token");
     if (in(service, "github")) return QStringLiteral("Create a token");
     if (in(service, "slack")) return QStringLiteral("Create the Slack app");
+    if (!loginName(service).isEmpty()) return QStringLiteral("Open the token page");
     return QStringLiteral("How to create a service account");
 }
 
@@ -115,10 +152,16 @@ QString permissions(const QString &service)
     if (in(service, "github")) return QStringLiteral("Needs the repo scope.");
     if (in(service, "slack"))
         return QStringLiteral("Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read and groups:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token.");
+    if (in(service, "yumdrake"))
+        return QStringLiteral("Your own read-only token. Allow view_logs, so that an agent you start on a run gets its log.");
+    if (in(service, "yumdrake_agents"))
+        return QStringLiteral("A token of a service user. A global admin of Yumdrake creates it. Start with read-only.");
     return QStringLiteral("A service account that may read the vaults your credentials are in.");
 }
 
-Card card(const QString &service, const Status &status, const QDateTime &now, const QTimeZone &zone)
+namespace {
+/// The card of one login, before it is said whose it is.
+Card plainCard(const QString &service, const Status &status, const QDateTime &now, const QTimeZone &zone)
 {
     const State state = status.state.value_or(status.configured ? State::Unchecked : State::NotSet);
     const QString name = title(service);
@@ -128,7 +171,7 @@ Card card(const QString &service, const Status &status, const QDateTime &now, co
     case State::Connected: {
         QString words = QStringLiteral("Connected");
         if (!status.account.isEmpty()) words += " as " + status.account;
-        if (!status.place.isEmpty()) words += QString::fromUtf8(" \u00b7 ") + status.place;
+        if (!status.place.isEmpty() && loginName(service).isEmpty()) words += QString::fromUtf8(" \u00b7 ") + status.place;
         Card c{"filled", words, {"edit", "disconnect"}, {}};
         // Signed in, and still nothing arrives.
         if (in(service, "jira") && !status.problem.isEmpty()) {
@@ -158,6 +201,25 @@ Card card(const QString &service, const Status &status, const QDateTime &now, co
     // Without a state Core cannot check, nor disconnect.
     if (!status.state) return {"empty", "Saved, not checked", {"edit"}, {}};
     return {"empty", "Saved, not checked yet", {"now", "edit", "disconnect"}, {}};
+}
+
+} // namespace
+
+Card card(const QString &service, const Status &status, const QDateTime &now, const QTimeZone &zone)
+{
+    Card c = plainCard(service, status, now, zone);
+    c.about = status.note;
+    const QString login = loginName(service);
+    if (login.isEmpty()) return c;
+    if (in(service, "yumdrake_agents") && status.state == State::Connected) {
+        if (status.access == QLatin1String("read_only")) c.words += QStringLiteral(", read-only");
+        else if (status.access == QLatin1String("changes")) c.words += QStringLiteral(", may change things");
+    }
+    // The words go on after the login's name; a name of a service keeps its capital.
+    for (const char *start : {"Connected", "Not ", "Saved"})
+        if (c.words.startsWith(QLatin1String(start))) c.words[0] = c.words.at(0).toLower();
+    c.words.prepend(login + ": ");
+    return c;
 }
 
 QString actionTitle(const QString &action)
@@ -222,7 +284,9 @@ QList<Problem> problems(const QList<Status> &statuses, const QStringList &enable
         if (!enabledSources.contains(service)) continue;
         for (const Status &status : statuses) {
             if (status.name != service || !status.state) continue;
-            const Card c = card(service, status, now, zone);
+            // Without view_logs the Inbox lists every run: the card says what is missing.
+            if (service == QLatin1String("yumdrake") && *status.state == State::Incomplete && status.missing == QStringList{"view_logs"}) continue;
+            const Card c = plainCard(service, status, now, zone);
             if (*status.state == State::Refused || *status.state == State::Incomplete) out << Problem{service, c.words};
             // Signed in, and something is still wrong: Jira does not accept the query.
             else if (*status.state == State::Connected && !c.note.isEmpty()) out << Problem{service, c.note};

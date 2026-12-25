@@ -73,15 +73,24 @@ fn version(text: &str) -> Option<(u32, u32, u32)> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-fn keeps_plans(runner: &str, core: &str) -> bool {
-    let own = version(core).unwrap_or(BROUGHT_IN);
-    version(runner).is_some_and(|theirs| theirs >= own.min(BROUGHT_IN))
+fn new_enough(runner: &str, core: &str, brought_in: (u32, u32, u32)) -> bool {
+    let own = version(core).unwrap_or(brought_in);
+    version(runner).is_some_and(|theirs| theirs >= own.min(brought_in))
 }
 
 impl Engine {
     /// Whether the Runner of a computer is new enough to take a plan. An older one can speak the
     /// same link protocol, so its version is asked.
     pub(in crate::engine) fn runner_keeps_plans(&self, host: &str) -> bool {
+        self.runner_is_new_enough(host, BROUGHT_IN)
+    }
+
+    /// Whether the Runner of a computer has what a version brought.
+    pub(in crate::engine) fn runner_is_new_enough(
+        &self,
+        host: &str,
+        brought_in: (u32, u32, u32),
+    ) -> bool {
         if host == LOCAL_HOST {
             return true;
         }
@@ -90,7 +99,7 @@ impl Engine {
         let Some(theirs) = theirs.and_then(|h| h.daemon_version) else {
             return false;
         };
-        keeps_plans(&theirs, env!("CARGO_PKG_VERSION"))
+        new_enough(&theirs, env!("CARGO_PKG_VERSION"), brought_in)
     }
 
     pub(in crate::engine) async fn plan_ask(&self, id: &str) -> ApiResult {
@@ -133,13 +142,13 @@ mod tests {
     #[test]
     fn a_runner_from_before_the_plan_is_not_told_of_it() {
         // As shipped: the version that brings the plan is 0.1.18.
-        assert!(!keeps_plans("0.1.17", "0.1.18"));
-        assert!(!keeps_plans("0.1.1", "0.1.18"));
-        assert!(keeps_plans("0.1.18", "0.1.18"));
-        assert!(keeps_plans("0.1.18", "0.1.20"));
+        assert!(!new_enough("0.1.17", "0.1.18", BROUGHT_IN));
+        assert!(!new_enough("0.1.1", "0.1.18", BROUGHT_IN));
+        assert!(new_enough("0.1.18", "0.1.18", BROUGHT_IN));
+        assert!(new_enough("0.1.18", "0.1.20", BROUGHT_IN));
         // Before the version is bumped, Core's own Runner keeps plans.
-        assert!(keeps_plans("0.1.17", "0.1.17"));
-        assert!(!keeps_plans("what", "0.1.18"));
+        assert!(new_enough("0.1.17", "0.1.17", BROUGHT_IN));
+        assert!(!new_enough("what", "0.1.18", BROUGHT_IN));
     }
 
     #[test]

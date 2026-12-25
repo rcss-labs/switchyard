@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
-use switchyard_proto::{method, AgentKind, CreateSession, Session, WorkspaceRequest};
+use switchyard_proto::{
+    error_code, method, AgentKind, CreateSession, ListAgents, OpenAgent, Session, WorkspaceRequest,
+};
 
 pub const EXIT_FAILURE: i32 = 1;
 pub const EXIT_UNREACHABLE: i32 = 3;
@@ -113,7 +115,7 @@ pub struct NewArgs {
     /// Agent: claude or codex
     #[arg(long, value_parser = parse_agent)]
     pub agent: Option<AgentKind>,
-    /// Remote host name (default: local)
+    /// Remote host name (default: local; inside an agent, the host of that agent)
     #[arg(long)]
     pub host: Option<String>,
     /// First prompt for the agent
@@ -284,6 +286,42 @@ impl Ctx {
             MAX_RESPONSE,
         )?)
     }
+
+    /// Inside an agent the call says who asks: on a host that is the only way Core takes it.
+    /// Outside one, and with a Core that does not know the method, `otherwise` is called. A
+    /// Runner of a host that knows neither is too old.
+    fn call_as_agent(
+        &self,
+        as_agent: impl FnOnce(String) -> (&'static str, Value),
+        otherwise: (&str, Value),
+    ) -> Result<Value, Failure> {
+        let Some(session) = paths::session_id(None) else {
+            return self.call(otherwise.0, otherwise.1);
+        };
+        let ask = |method: &str, params| {
+            client::call(&self.socket, method, params, DEFAULT_TIMEOUT, MAX_RESPONSE)
+        };
+        let (method, params) = as_agent(session);
+        let answer = match ask(method, params) {
+            Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {
+                ask(otherwise.0, otherwise.1)
+            }
+            Err(CallError::Rpc(e))
+                if e.code == error_code::NOT_FOUND && e.message == "session not found" =>
+            {
+                return Err(Failure::new(
+                    "SWITCHYARD_SESSION_ID points to a session this Switchyard does not have",
+                ))
+            }
+            answer => answer,
+        };
+        match answer {
+            Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => Err(Failure::new(
+                "Switchyard or its Runner on this host needs an update",
+            )),
+            answer => Ok(answer?),
+        }
+    }
 }
 
 fn require_session(flag: Option<String>) -> Result<String, Failure> {
@@ -401,9 +439,15 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         },
         attachments: Vec::new(),
     };
-    let result = ctx.call(
-        method::SESSIONS_CREATE,
-        serde_json::to_value(&request).unwrap_or(Value::Null),
+    let result = ctx.call_as_agent(
+        |opener| {
+            let asked = OpenAgent {
+                opener,
+                session: request.clone(),
+            };
+            (method::AGENTS_OPEN, json!(asked))
+        },
+        (method::SESSIONS_CREATE, json!(request)),
     )?;
     if args.json {
         return writeln!(out, "{result}").map_err(io_failure);
@@ -428,7 +472,10 @@ fn state_name(s: &Session) -> String {
 }
 
 fn list(ctx: &Ctx, as_json: bool, out: &mut dyn Write) -> Result<(), Failure> {
-    let result = ctx.call(method::SESSIONS_LIST, Value::Null)?;
+    let result = ctx.call_as_agent(
+        |opener| (method::AGENTS_LIST, json!(ListAgents { opener })),
+        (method::SESSIONS_LIST, Value::Null),
+    )?;
     if as_json {
         return writeln!(out, "{result}").map_err(io_failure);
     }

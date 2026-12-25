@@ -1231,7 +1231,11 @@ fn no_stored_type_reads_a_field_under_another_name() {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let mut lines = text.lines();
                 while let Some(line) = lines.next() {
-                    let named = lines.clone().next().unwrap_or("").trim_start();
+                    // The attribute may go over several lines.
+                    let mut after = lines.clone().map(str::trim_start);
+                    let named = after
+                        .find(|l| !l.starts_with("alias = \"") && !l.starts_with(")]"))
+                        .unwrap_or("");
                     assert!(
                         !line.contains("alias = \"")
                             || named.starts_with(|c: char| c.is_ascii_uppercase()),

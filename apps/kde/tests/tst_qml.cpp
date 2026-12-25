@@ -39,6 +39,7 @@
 #include "app/themeapplier.h"
 #include "client/links.h"
 #include "testing/fakedaemon.h"
+#include "models/connectors.h"
 #include "models/itemactions.h"
 
 using namespace sy;
@@ -2511,6 +2512,255 @@ private slots:
         QMetaObject::invokeMethod(s.itemNamed("dismissAllButtonsAccept"), "clicked");
         QTRY_VERIFY(shown(s, "inboxActionError"));
         QCOMPARE(s.itemNamed("inboxActionError")->property("text").toString(), QString("the store is busy"));
+    }
+
+    void theYumdrakeCardSaysBothLoginsAndTheMissingCommand()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        auto agents = FakeDaemon::connectorEntry("yumdrake_agents", "connected");
+        agents["cli_missing"] = true;
+        agents["note"] = "Runs that agents start count as yours: they appear in your Inbox, and you may not be able to approve them.";
+        s.daemon.connectors["yumdrake_agents"] = agents;
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_COMPARE(textOf(s.itemNamed("connectorWords-yumdrake")), QString("Inbox: connected as Sam Example"));
+        QCOMPARE(textOf(s.itemNamed("connectorWords-yumdrake_agents")), QString("Agents: connected as deploy-bot, read-only"));
+        QVERIFY(textOf(s.itemNamed("connectorAbout-yumdrake_agents")).startsWith("Runs that agents start count as yours"));
+        QCOMPARE(textOf(s.itemNamed("yumdrakeCliMissing")), QString("The yumdrake command isn't installed here, so agents can't use it"));
+        QVERIFY(shown(s, "connector-disconnect-yumdrake") && shown(s, "connector-disconnect-yumdrake_agents"));
+        QMetaObject::invokeMethod(s.itemNamed("yumdrakeReleases"), "clicked");
+        QCOMPARE(opener.urls, QList<QUrl>{QUrl("https://github.com/rcss-labs/yumdrake/releases")});
+        const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card");
+        s.smallestWindow();
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-narrow");
+        // The end of the page, where the rest of the card is.
+        auto *page = s.itemNamed("yumdrakeHelp");
+        while (page && page->metaObject()->indexOfProperty("contentY") < 0) page = page->parentItem();
+        QVERIFY(page);
+        page->setProperty("contentY", qMax(0.0, page->property("contentHeight").toDouble() - page->height()));
+        s.shot(scheme + "-yumdrake-card-narrow-lower");
+        auto refused = FakeDaemon::connectorEntry("yumdrake", "refused");
+        refused["problem"] = "Yumdrake no longer accepts this token. It expired on 24 December 2026 at 23:59, or a global admin revoked it; "
+                             "make a new read-only token on the server's CLI page and save it here.";
+        auto longName = FakeDaemon::connectorEntry("yumdrake_agents", "connected");
+        longName["account"] = "svc-platform-engineering-deploy-automation-agents-eu-central-1";
+        longName["cli_missing"] = true;
+        s.daemon.connectors["yumdrake_agents"] = longName;
+        s.daemon.setConnector(refused);
+        QTRY_VERIFY(textOf(s.itemNamed("connectorWords-yumdrake")).contains("expired on 24 December"));
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-refused-narrow");
+        s.window->resize(1360, 860);
+        s.settle(400);
+        s.scrollTo("sourceSwitch-slack");
+        s.shot(scheme + "-yumdrake-card-refused");
+        s.smallestWindow();
+        s.daemon.setConnector("yumdrake", "connected");
+        QTRY_VERIFY(shown(s, "connector-edit-yumdrake"));
+        QMetaObject::invokeMethod(s.itemNamed("connector-edit-yumdrake"), "clicked");
+        QTRY_VERIFY(shown(s, "connectorSite"));
+        QVERIFY(shown(s, "connectorAgentsToken"));
+        QVERIFY(shown(s, "connectorTokenPage") && shown(s, "connectorAgentsTokenPage"));
+        s.shot(scheme + "-yumdrake-form");
+        s.controller.connectors()->setSite("https://new.example.com");
+        s.settle(300);
+        s.shot(scheme + "-yumdrake-form-new-server");
+        s.controller.connectors()->setSite("");
+        QTRY_VERIFY(!shown(s, "connectorTokenPage") && !shown(s, "connectorAgentsTokenPage"));
+        s.controller.connectors()->close();
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // An older Core lists no Yumdrake: there is no card that would ask for ever.
+    void aCoreWithoutYumdrakeShowsNoCardForIt()
+    {
+        Harness s;
+        s.daemon.connectors.remove("yumdrake");
+        s.daemon.connectors.remove("yumdrake_agents");
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "connectorWords-slack"));
+        QVERIFY(!shown(s, "sourceSwitch-yumdrake"));
+    }
+
+    void theYumdrakeSwitchChangesOnlyTheSources()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "sourceSwitch-yumdrake"));
+        auto *toggle = s.itemNamed("sourceSwitch-yumdrake");
+        QVERIFY(toggle->property("checked").toBool());
+        QCOMPARE(toggle->property("text").toString(), QString("Failed runs in the Inbox"));
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY(shown(s, "sourcesSave"));
+        const auto before = s.daemon.settings.toJson();
+        QMetaObject::invokeMethod(s.itemNamed("sourcesSave"), "clicked");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        const auto sent = paramsOf(s, "settings.save").value("settings").toObject();
+        QCOMPARE(connectors::changes(sent, before).keys(), QStringList{"enabled_sources"});
+        QVERIFY(!sent.value("enabled_sources").toArray().contains("yumdrake"));
+        QCOMPARE(s.daemon.connectors["yumdrake_agents"].value("state").toString(), QString("connected"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aYumdrakeRunIsShownByItsNumberWithOnlyItsLink()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QVERIFY(shown(s, "inboxSource-yumdrake"));
+        chooseItem(s, "y1");
+        QTRY_VERIFY(inboxText(s, "roll-backends"));
+        const auto everything = [&] {
+            QStringList out;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->isVisible()) out << item->property("text").toString();
+            return out.join('\n');
+        };
+        QVERIFY(everything().contains("#4812"));
+        QVERIFY2(!everything().contains("yum.example.com/2/4812"), qPrintable(everything()));
+        QCOMPARE(textOf(s.itemNamed("inboxKind")), QString::fromUtf8("Yumdrake \u00b7 Deploy"));
+        QCOMPARE(textOf(s.itemNamed("inboxDetailLink")), QString("Open in Yumdrake"));
+        QVERIFY(!shown(s, "readyCard"));
+        QVERIFY(!shown(s, "itemText"));
+        QCOMPARE(s.server.countOf("inbox.ready"), 0);
+        QMetaObject::invokeMethod(s.itemNamed("inboxDetailLink"), "clicked");
+        QCOMPARE(opener.urls, QList<QUrl>{QUrl("https://yum.example.com/runs/4812")});
+        const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light");
+        s.shot(scheme + "-yumdrake-item");
+        s.smallestWindow();
+        s.shot(scheme + "-yumdrake-item-narrow");
+        QMetaObject::invokeMethod(s.itemNamed("inboxSource-yumdrake"), "clicked");
+        QTRY_COMPARE(s.itemNamed("inboxList")->property("count").toInt(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void finishingAnAgentOfARunOffersNoComment()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.sessions["s1"].sourceItemId = "y1";
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_COMPARE(s.controller.selectedAgent().value("sourceExternalId").toString(), QString("#4812"));
+        s.settle(400);
+        auto *finish = s.window->quickWidget()->rootObject()->findChild<QObject *>("finishDialog");
+        QVERIFY(finish);
+        QMetaObject::invokeMethod(finish, "open");
+        QTRY_VERIFY(shown(s, "finishCommentBox"));
+        QVERIFY(!s.itemNamed("finishCommentBox")->property("enabled").toBool());
+        QVERIFY(!s.itemNamed("finishCommentBox")->property("checked").toBool());
+        QCOMPARE(textOf(s.itemNamed("finishNoComment")), QString("Yumdrake runs take no comments."));
+    }
+
+    void searchingForARunsNumberFindsIt()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.controller.inbox()->setSearchText("#4812");
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+    }
+
+    void aRunsLinkToAnotherServerIsNotOffered()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.inbox["y1"].url = "https://evil.example/runs/4812";
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseItem(s, "y1");
+        QTRY_VERIFY(inboxText(s, "roll-backends"));
+        QVERIFY(!shown(s, "inboxDetailLink"));
+    }
+
+    // The agent's header is told when the server that decides about its link changes.
+    void theSourceLinkOfAnAgentFollowsTheServer()
+    {
+        Harness s;
+        s.daemon.seedYumdrake();
+        s.daemon.sessions["s1"].sourceItemId = "y1";
+        s.daemon.settings.yumdrakeUrl = "https://other.example.com";
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_COMPARE(s.controller.selectedAgent().value("sourceExternalId").toString(), QString("#4812"));
+        s.settle(400);
+        QCOMPARE(s.controller.selectedAgent().value("sourceLinkLabel").toString(), QString());
+        QSignalSpy changed(&s.controller, &AppController::selectedAgentChanged);
+        s.daemon.settings.yumdrakeUrl = "https://yum.example.com";
+        s.daemon.setConnector("yumdrake", "connected"); // Core says so after a connect
+        QTRY_VERIFY(!changed.isEmpty());
+        QCOMPARE(s.controller.selectedAgent().value("sourceLinkLabel").toString(), QString("Open in Yumdrake"));
+    }
+
+    void aCoreWithoutYumdrakeDoesNotNameItInTheInbox()
+    {
+        Harness s;
+        s.daemon.connectors.remove("yumdrake");
+        s.daemon.connectors.remove("yumdrake_agents");
+        s.daemon.inbox.clear();
+        s.daemon.settings.enabledSources.clear();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxSource-slack"));
+        QVERIFY(!shown(s, "inboxSource-yumdrake"));
+        QStringList texts;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible()) texts << item->property("text").toString();
+        QVERIFY2(!texts.join('\n').contains("Yumdrake", Qt::CaseInsensitive), qPrintable(texts.join('\n')));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theNoticeOfAnOpenedAgentOpensIt()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        // Without a notification server the notification is gone at once, so it is activated as soon as it is shown.
+        QString title;
+        QObject::connect(&s.controller, &AppController::notify, s.window.get(), [&] {
+            auto *shown = s.window->lastNotification();
+            QVERIFY(shown && shown->defaultAction());
+            title = shown->title();
+            emit shown->defaultAction()->activated();
+        });
+        s.daemon.pushNotice("agent_opened", "DO-4631 DocDB migration opened the agent Tune ALB health checks", "", "s2");
+        QTRY_COMPARE(s.controller.selectedAgent().value("id").toString(), QString("s2"));
+        QCOMPARE(title, QString("DO-4631 DocDB migration opened the agent Tune ALB health checks"));
+    }
+
+    void theSwitchForOpeningAgentsIsSavedAndReadBack()
+    {
+        Harness s;
+        s.daemon.settings.teachOpenAgents = true;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "teachOpenAgentsBox"));
+        auto *toggle = s.itemNamed("teachOpenAgentsBox");
+        QCOMPARE(toggle->property("text").toString(), QString("Tell agents how to open other agents"));
+        QVERIFY(toggle->property("checked").toBool());
+        QMetaObject::invokeMethod(toggle, "toggle");
+        QMetaObject::invokeMethod(toggle, "toggled");
+        QTRY_VERIFY(shown(s, "generalSave"));
+        const auto before = s.daemon.settings.toJson();
+        pressSave(s);
+        QTRY_VERIFY(s.daemon.settings.teachOpenAgents && !*s.daemon.settings.teachOpenAgents);
+        QCOMPARE(connectors::changes(paramsOf(s, "settings.save").value("settings").toObject(), before).keys(), QStringList{"teach_open_agents"});
+        QTRY_VERIFY(!toggle->property("checked").toBool() && !shown(s, "generalSave"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void slackSettingsAreTheSwitchAndTheTriggerEmojiOnly()

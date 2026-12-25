@@ -2187,3 +2187,55 @@ async fn many_agents_start_at_once_in_one_repository_and_each_fails_for_itself()
     }
     assert_eq!(branches.len(), 9, "{branches:?}");
 }
+
+#[tokio::test]
+async fn an_agent_here_may_name_any_host_and_defaults_to_its_own() {
+    let mut there = None;
+    let mut rig = common::direct::rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = common::direct::RemoteHost::ssh(&root);
+        there = Some(common::direct::RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    rig.add_host("box").await;
+    let pong = rig.ok("system.ping", Value::Null).await;
+    let capabilities = pong["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("yumdrake")), "{pong}");
+    let here = common::direct::id_of(&rig.scratch(json!({})).await);
+    let ask = |opener: &str, host: Option<&str>| {
+        let mut params = json!({"opener": opener, "workspace": {"kind": "scratch"}});
+        if let Some(host) = host {
+            params["host"] = json!(host);
+        }
+        params
+    };
+
+    let own = rig.ok("agents.open", ask(&here, None)).await;
+    assert_eq!(own["host"], "local");
+    let away = rig.ok("agents.open", ask(&here, Some("box"))).await;
+    assert_eq!(away["host"], "box");
+    let away = common::direct::id_of(&away);
+    let beside = rig.ok("agents.open", ask(&away, None)).await;
+    assert_eq!(beside["host"], "box");
+    let back = rig.ok("agents.open", ask(&away, Some("local"))).await;
+    assert_eq!(back["host"], "local");
+
+    let all = rig.ok("agents.list", json!({"opener": here})).await;
+    assert_eq!(all.as_array().unwrap().len(), 5, "{all}");
+    let (code, _) = rig.err("agents.open", ask("no-such", None)).await;
+    assert_eq!(code, error_code::NOT_FOUND);
+    let (code, _) = rig.err("agents.list", json!({"opener": "no-such"})).await;
+    assert_eq!(code, error_code::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_owner_is_told_who_opened_an_agent() {
+    let mut rig = common::direct::rig().await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let opener = common::direct::id_of(&rig.scratch(json!({"name": "first"})).await);
+    let asked = json!({"opener": opener, "name": "second", "workspace": {"kind": "scratch"}});
+    rig.ok("agents.open", asked).await;
+    let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
+    assert_eq!(said, ["first opened the agent second"]);
+}

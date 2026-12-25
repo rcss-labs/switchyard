@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 
 /// The one form of all services. Everything typed goes away with it.
@@ -7,18 +6,19 @@ SyDialog {
     id: dialog
     objectName: "connectorForm"
     readonly property var form: app.connectors
-    readonly property bool jira: form.formFields.indexOf("site") >= 0
+    readonly property bool yumdrake: form.formService === "yumdrake"
+    readonly property bool hasSite: form.formFields.indexOf("site") >= 0
     title: form.formService === "" ? "" : form.formTitle
     preferredWidth: Look.size(520)
 
-    function fieldNamed(name) { return name === "site" ? site : name === "email" ? email : token }
+    function fieldNamed(name) { return name === "site" ? site : name === "email" ? email : name === "agents_token" ? agents : token }
     function take() { const first = form.firstEmptyField(); (first === "" ? token : fieldNamed(first)).input.forceActiveFocus() }
     function sync() {
-        if (form.formService !== "" && !opened) { token.revealed = false; open() }
+        if (form.formService !== "" && !opened) { token.revealed = false; agents.revealed = false; open() }
         else if (form.formService === "" && opened) close()
     }
     onOpened: Qt.callLater(take)
-    onClosed: { token.revealed = false; form.close() }
+    onClosed: { token.revealed = false; agents.revealed = false; form.close() }
     Connections {
         target: app.connectors
         function onFormChanged() { dialog.sync() }
@@ -31,8 +31,10 @@ SyDialog {
         spacing: Look.l
         FormField {
             id: site
-            name: "site"; label: "Site"; placeholder: "team.atlassian.net"
-            visible: dialog.jira
+            name: "site"
+            label: dialog.yumdrake ? "Server" : "Site"
+            placeholder: dialog.yumdrake ? "https://yumdrake.example.com" : "team.atlassian.net"
+            visible: dialog.hasSite
             value: dialog.form.site
             readOnly: dialog.form.checking
             error: dialog.form.failedField === "site" ? dialog.form.failure : ""
@@ -43,7 +45,7 @@ SyDialog {
         FormField {
             id: email
             name: "email"; label: "Email"; placeholder: "you@example.com"
-            visible: dialog.jira
+            visible: dialog.form.formFields.indexOf("email") >= 0
             value: dialog.form.email
             readOnly: dialog.form.checking
             error: dialog.form.failedField === "email" ? dialog.form.failure : ""
@@ -55,7 +57,7 @@ SyDialog {
             spacing: Look.xs
             FormField {
                 id: token
-                name: "token"; label: "Token"; placeholder: "Paste the token"
+                name: "token"; label: dialog.yumdrake ? "Your token" : "Token"; placeholder: "Paste the token"
                 secret: true
                 value: dialog.form.token
                 hint: dialog.form.tokenHint
@@ -64,25 +66,48 @@ SyDialog {
                 onEdited: (text) => dialog.form.token = text
                 onSubmitted: dialog.form.submit()
             }
-            QQC2.AbstractButton {
+            WebLink {
                 objectName: "connectorTokenPage"
+                visible: !dialog.yumdrake || dialog.form.tokenPageOffered
                 text: dialog.form.tokenPageTitle
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Link
-                Accessible.name: text
                 onClicked: dialog.form.openTokenPage()
-                contentItem: Words {
-                    text: "\u2197 " + parent.text
-                    font.underline: parent.hovered || parent.visualFocus
-                    color: Look.toneInk("attention")
-                }
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
             Words {
                 objectName: "connectorPermissions"
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: dialog.form.permissions
+                quiet: true
+            }
+        }
+        ColumnLayout {
+            visible: dialog.yumdrake
+            Layout.fillWidth: true
+            spacing: Look.xs
+            FormField {
+                id: agents
+                name: "agentsToken"; label: "Agents' token"; placeholder: "Paste the token"
+                secret: true
+                revealName: "connectorAgentsReveal"
+                what: "agents' token"
+                value: dialog.form.agentsToken
+                hint: dialog.form.agentsTokenHint
+                readOnly: dialog.form.checking
+                error: dialog.form.failedField === "agents_token" ? dialog.form.failure : ""
+                onEdited: (text) => dialog.form.agentsToken = text
+                onSubmitted: dialog.form.submit()
+            }
+            WebLink {
+                objectName: "connectorAgentsTokenPage"
+                visible: dialog.form.tokenPageOffered
+                text: dialog.form.tokenPageTitle
+                onClicked: dialog.form.openTokenPage()
+            }
+            Words {
+                objectName: "connectorAgentsPermissions"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: dialog.form.agentsPermissions
                 quiet: true
             }
         }
