@@ -5,9 +5,10 @@ import org.kde.kirigami as Kirigami
 
 /// "Search old work": the Claude Code and Codex conversations of this computer (app.search).
 /// What was said is outside text: shown only as the escaped rich text that app.search makes.
-Item {
+Rectangle {
     id: page
     objectName: "searchPage"
+    color: Look.page
     signal openAgent(string id)
 
     readonly property var search: app.search
@@ -17,95 +18,111 @@ Item {
     onListShownChanged: search.setListShown(listShown)
     onVisibleChanged: if (visible) { search.loadStatus(); if (!reading) words.forceActiveFocus() }
 
-    Kirigami.PlaceholderMessage {
+    /// The reading column: results and messages.
+    readonly property real columnWidth: Math.max(0, Math.min(760, width - Look.xl * 2))
+
+    EmptyNote {
         anchors.centerIn: parent
+        width: page.columnWidth
         visible: !page.search.supported
-        text: "Search needs a newer Switchyard Core"
+        title: "Search needs a newer Switchyard Core"
     }
 
     // ---- the results ----
     ColumnLayout {
         anchors.fill: parent
+        anchors.topMargin: Look.header
         visible: page.search.supported && !page.reading
         spacing: 0
         ColumnLayout {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
-            Kirigami.SearchField {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.preferredWidth: page.columnWidth
+            Layout.maximumWidth: page.columnWidth
+            Layout.topMargin: Look.l
+            Layout.bottomMargin: Look.m
+            spacing: Look.s
+            SearchBox {
                 id: words
                 objectName: "searchWords"
                 Layout.fillWidth: true
                 placeholderText: "Words that were said"
-                autoAccept: false
+                Accessible.name: placeholderText
                 text: page.search.words
                 onTextChanged: page.search.words = text
             }
             Flow {
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.ComboBox {
+                spacing: Look.s
+                Dropdown {
                     objectName: "searchProject"
+                    Accessible.name: "Project"
                     model: ["All projects"].concat(page.search.projects)
                     currentIndex: Math.max(0, page.search.projects.indexOf(page.search.project) + 1)
                     onActivated: page.search.project = currentIndex === 0 ? "" : currentText
                 }
-                QQC2.ComboBox {
+                Dropdown {
                     objectName: "searchAgent"
+                    Accessible.name: "Tool"
                     model: ["Claude and Codex", "Claude Code", "Codex"]
                     onActivated: page.search.agent = ["", "claude", "codex"][currentIndex]
                 }
-                QQC2.ComboBox {
+                Dropdown {
                     objectName: "searchHost"
+                    Accessible.name: "Computer"
                     visible: app.hostNames.length > 1
                     model: ["Any computer"].concat(app.hostNames)
                     onActivated: page.search.host = currentIndex === 0 ? "" : currentText
                 }
-                QQC2.ComboBox {
+                Dropdown {
                     objectName: "searchTime"
+                    Accessible.name: "Time"
+                    implicitWidth: 150
                     model: ["Any time", "Past week", "Past month", "Past year"]
                     onActivated: page.search.days = [0, 7, 31, 365][currentIndex]
                 }
-                QQC2.CheckBox {
+                ToggleOption {
                     objectName: "searchOutput"
                     text: "Also in commands and output"
                     checked: page.search.inOutput
                     onToggled: page.search.inOutput = checked
                 }
-                QQC2.BusyIndicator { visible: page.search.searching; implicitHeight: Kirigami.Units.gridUnit * 1.6; implicitWidth: implicitHeight }
+                QQC2.BusyIndicator { visible: page.search.searching; implicitHeight: Look.control; implicitWidth: implicitHeight }
             }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
         ListView {
             id: results
             objectName: "searchResults"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: Kirigami.Units.smallSpacing * 2
-            topMargin: Kirigami.Units.largeSpacing
-            bottomMargin: Kirigami.Units.largeSpacing
+            spacing: Look.m
+            topMargin: Look.xs
+            bottomMargin: Look.l
             boundsBehavior: Flickable.StopAtBounds
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            QQC2.ScrollBar.vertical: ThinBar {}
             model: page.search.results
-            header: ColumnLayout {
+            header: Item {
                 width: results.width
-                Repeater {
-                    model: [
-                        page.search.problem,
-                        page.search.answered && page.search.notSearched !== "" ? "Only this computer is searched. Not searched: " + page.search.notSearched + "." : "",
-                        page.search.answered && page.search.hits.length === 0 && !page.search.searching ? "Nothing has all of these words." : "",
-                        page.search.words.trim() === "" ? "Finds what was said in Claude Code and Codex conversations on this computer, also in those started outside Switchyard." : ""
-                    ].filter(line => line !== "")
-                    QQC2.Label {
-                        required property string modelData
-                        Layout.fillWidth: true
-                        Layout.leftMargin: Kirigami.Units.largeSpacing
-                        Layout.rightMargin: Kirigami.Units.largeSpacing
-                        Layout.bottomMargin: Kirigami.Units.smallSpacing
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        opacity: 0.75
-                        text: modelData
+                implicitHeight: lines.implicitHeight > 0 ? lines.implicitHeight + Look.m : 0
+                ColumnLayout {
+                    id: lines
+                    x: (parent.width - width) / 2
+                    width: page.columnWidth
+                    spacing: Look.s
+                    Repeater {
+                        model: [
+                            page.search.problem,
+                            page.search.answered && page.search.notSearched !== "" ? "Only this computer is searched. Not searched: " + page.search.notSearched + "." : "",
+                            page.search.answered && page.search.hits.length === 0 && !page.search.searching ? "Nothing has all of these words." : "",
+                            page.search.words.trim() === "" ? "Finds what was said in Claude Code and Codex conversations on this computer, also in those started outside Switchyard." : ""
+                        ].filter(line => line !== "")
+                        Words {
+                            required property string modelData
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            quiet: true
+                            text: modelData
+                        }
                     }
                 }
             }
@@ -116,51 +133,65 @@ Item {
                 implicitHeight: card.implicitHeight
                 Rectangle {
                     id: card
-                    x: Kirigami.Units.largeSpacing
-                    width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 52)
-                    implicitHeight: body.implicitHeight + Kirigami.Units.largeSpacing * 2
-                    radius: Kirigami.Units.cornerRadius
-                    color: Qt.alpha(Kirigami.Theme.textColor, 0.05)
+                    x: (parent.width - width) / 2
+                    width: page.columnWidth
+                    implicitHeight: body.implicitHeight + Look.l * 2
+                    radius: Look.cardRadius
+                    color: Look.card
+                    border.color: Look.line
                     ColumnLayout {
                         id: body
-                        x: Kirigami.Units.largeSpacing
-                        y: Kirigami.Units.largeSpacing
-                        width: parent.width - Kirigami.Units.largeSpacing * 2
-                        QQC2.Label {
+                        x: Look.l
+                        y: Look.l
+                        width: parent.width - Look.l * 2
+                        spacing: Look.xs
+                        Words {
                             objectName: "hitTitle_" + row.hit.key
                             Layout.fillWidth: true
-                            textFormat: Text.PlainText
                             text: row.hit.title
-                            font.bold: true
-                            elide: Text.ElideRight
+                            font.weight: Font.DemiBold
                             horizontalAlignment: row.hit.rtl ? Text.AlignRight : Text.AlignLeft
                         }
-                        QQC2.Label {
+                        Words {
                             Layout.fillWidth: true
-                            textFormat: Text.PlainText
                             text: row.hit.about
-                            opacity: 0.6
-                            font: Kirigami.Theme.smallFont
-                            elide: Text.ElideRight
+                            quiet: true
+                            small: true
                             horizontalAlignment: row.hit.rtl ? Text.AlignRight : Text.AlignLeft
                         }
                         Repeater {
                             model: row.hit.lines
-                            Text {
+                            // A TextEdit, not a Text: it says where its lines are, so the cut falls between two of them.
+                            TextEdit {
                                 required property var modelData
+                                objectName: "snippet"
                                 Layout.fillWidth: true
-                                textFormat: Text.RichText // escaped by app.search
-                                wrapMode: Text.Wrap
-                                maximumLineCount: 2
+                                Layout.preferredHeight: twoLines
+                                Layout.maximumHeight: twoLines
+                                property real twoLines: contentHeight
+                                function measure() {
+                                    const first = positionToRectangle(0)
+                                    const second = positionToRectangle(positionAt(1, first.y + first.height * 1.5))
+                                    twoLines = Math.ceil(Math.min(contentHeight, second.y + second.height))
+                                }
+                                onContentHeightChanged: measure()
+                                onWidthChanged: Qt.callLater(measure)
                                 clip: true
-                                Layout.maximumHeight: Kirigami.Units.gridUnit * 2.6
-                                color: Kirigami.Theme.textColor
+                                readOnly: true
+                                enabled: false // a preview: the text is read in its conversation
+                                activeFocusOnTab: false
+                                textFormat: TextEdit.RichText // escaped by app.search
+                                wrapMode: TextEdit.Wrap
+                                color: Look.ink
+                                font.pixelSize: Look.text
                                 text: modelData.html
-                                horizontalAlignment: modelData.rtl ? Text.AlignRight : Text.AlignLeft
+                                horizontalAlignment: modelData.rtl ? TextEdit.AlignRight : TextEdit.AlignLeft
                             }
                         }
                         RowLayout {
-                            QQC2.Button {
+                            Layout.topMargin: Look.s
+                            spacing: Look.s
+                            ActionButton {
                                 objectName: "read_" + row.hit.key
                                 text: "Read conversation"
                                 icon.name: "document-preview"
@@ -180,84 +211,100 @@ Item {
             }
             footer: Item {
                 width: results.width
-                implicitHeight: page.search.more ? more.implicitHeight + Kirigami.Units.largeSpacing : 0
-                QQC2.Button {
+                implicitHeight: page.search.more ? more.implicitHeight + Look.m : 0
+                ActionButton {
                     id: more
                     visible: page.search.more
-                    x: Kirigami.Units.largeSpacing
-                    y: Kirigami.Units.largeSpacing
+                    x: (parent.width - page.columnWidth) / 2
+                    y: Look.m
                     text: "More results"
                     enabled: !page.search.searching
                     onClicked: page.search.moreResults()
                 }
             }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
         RowLayout {
             Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.smallSpacing
-            QQC2.ProgressBar { visible: page.search.indexing; value: page.search.progress; implicitWidth: Kirigami.Units.gridUnit * 8 }
-            QQC2.Label { objectName: "searchIndexLine"; Layout.fillWidth: true; textFormat: Text.PlainText; text: page.search.indexLine; opacity: 0.7; font: Kirigami.Theme.smallFont; elide: Text.ElideRight }
-            QQC2.Button { objectName: "searchDeleteIndex"; flat: true; text: "Delete the index\u2026"; onClicked: deleteIndex.open() }
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Layout.topMargin: Look.m
+            Layout.bottomMargin: Look.m
+            spacing: Look.m
+            ProgressLine { visible: page.search.indexing; value: page.search.progress; implicitWidth: Look.size(144) }
+            Words { objectName: "searchIndexLine"; Layout.fillWidth: true; text: page.search.indexLine; quiet: true; small: true }
+            ActionButton { objectName: "searchDeleteIndex"; kind: "ghost"; text: "Delete the index\u2026"; onClicked: deleteIndex.open() }
         }
+    }
+    PageHeader {
+        objectName: "searchHeader"
+        visible: page.search.supported
+        anchors { top: parent.top; left: parent.left; right: parent.right }
+        title: "Search old work"
+        sub: "What was said in Claude Code and Codex conversations"
     }
     SearchIndexDialog { id: deleteIndex }
 
     // ---- one conversation ----
     ColumnLayout {
         anchors.fill: parent
+        anchors.topMargin: Look.header
         visible: page.search.supported && page.reading
         spacing: 0
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.largeSpacing
-            RowLayout {
-                QQC2.Button { objectName: "searchBack"; text: "Results"; icon.name: "go-previous"; onClicked: page.search.closeConversation() }
-                Item { Layout.fillWidth: true }
-                QQC2.Label { objectName: "matchLabel"; visible: page.search.match > 0; text: "Match " + page.search.match + " of " + page.search.matchCount; opacity: 0.7 }
-                QQC2.ToolButton {
-                    objectName: "matchPrevious"
-                    visible: page.search.match > 0
-                    enabled: page.search.match > 1
-                    icon.name: "go-up"
-                    text: "Previous match"
-                    display: QQC2.AbstractButton.IconOnly
-                    onClicked: page.search.step(-1)
-                }
-                QQC2.ToolButton {
-                    objectName: "matchNext"
-                    visible: page.search.match > 0
-                    enabled: page.search.match < page.search.matchCount
-                    icon.name: "go-down"
-                    text: "Next match"
-                    display: QQC2.AbstractButton.IconOnly
-                    onClicked: page.search.step(1)
-                }
-                ContinueButtons {
-                    key: page.conversation.key || ""
-                    sessionId: page.conversation.sessionId || ""
-                    gone: page.conversation.gone === true
-                    folderExists: page.conversation.folderExists === true
-                    folder: page.conversation.folder || ""
-                    onOpenAgent: (id) => page.openAgent(id)
-                }
+        FilterBar {
+            ActionButton { objectName: "searchBack"; text: "Results"; icon.name: "go-previous"; onClicked: page.search.closeConversation() }
+            Words { objectName: "matchLabel"; visible: page.search.match > 0; height: Look.control; leftPadding: Look.s; verticalAlignment: Text.AlignVCenter; text: "Match " + page.search.match + " of " + page.search.matchCount; quiet: true }
+            ActionButton {
+                objectName: "matchPrevious"
+                visible: page.search.match > 0
+                enabled: page.search.match > 1
+                kind: "ghost"
+                icon.name: "go-up"
+                tip: "Previous match"
+                onClicked: page.search.step(-1)
             }
-            Kirigami.Heading { level: 3; Layout.fillWidth: true; textFormat: Text.PlainText; text: page.conversation.title || ""; wrapMode: Text.Wrap; maximumLineCount: 2; horizontalAlignment: page.conversation.rtl ? Text.AlignRight : Text.AlignLeft }
-            QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: page.conversation.about || ""; font.family: "monospace"; opacity: 0.6; elide: Text.ElideMiddle }
+            ActionButton {
+                objectName: "matchNext"
+                visible: page.search.match > 0
+                enabled: page.search.match < page.search.matchCount
+                kind: "ghost"
+                icon.name: "go-down"
+                tip: "Next match"
+                onClicked: page.search.step(1)
+            }
+            ContinueButtons {
+                height: Look.control
+                key: page.conversation.key || ""
+                sessionId: page.conversation.sessionId || ""
+                gone: page.conversation.gone === true
+                folderExists: page.conversation.folderExists === true
+                folder: page.conversation.folder || ""
+                onOpenAgent: (id) => page.openAgent(id)
+            }
+        }
+        ColumnLayout {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.preferredWidth: page.columnWidth
+            Layout.maximumWidth: page.columnWidth
+            Layout.topMargin: Look.l
+            Layout.bottomMargin: Look.s
+            spacing: Look.xs
+            Words { Layout.fillWidth: true; text: page.conversation.title || ""; font.pixelSize: Look.size(17); font.weight: Font.DemiBold; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; horizontalAlignment: page.conversation.rtl ? Text.AlignRight : Text.AlignLeft }
+            Words { Layout.fillWidth: true; text: page.conversation.about || ""; font.family: "monospace"; quiet: true; small: true; elide: Text.ElideMiddle }
             Kirigami.InlineMessage { Layout.fillWidth: true; visible: page.search.problem !== ""; type: Kirigami.MessageType.Warning; text: app.plainText(page.search.problem) }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
         ListView {
             id: messages
             objectName: "conversationList"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: Kirigami.Units.smallSpacing * 2
-            topMargin: Kirigami.Units.largeSpacing
-            bottomMargin: Kirigami.Units.largeSpacing
+            spacing: Look.m
+            topMargin: Look.l
+            bottomMargin: Look.l
             boundsBehavior: Flickable.StopAtBounds
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            QQC2.ScrollBar.vertical: ThinBar {}
             model: page.search.messages
             Connections {
                 target: page.search
@@ -265,13 +312,13 @@ Item {
             }
             header: Item {
                 width: messages.width
-                implicitHeight: page.conversation.earlier === true ? earlier.implicitHeight + Kirigami.Units.largeSpacing : 0
-                QQC2.Button { id: earlier; objectName: "searchEarlier"; visible: page.conversation.earlier === true; anchors.horizontalCenter: parent.horizontalCenter; text: "Earlier"; onClicked: page.search.earlier() }
+                implicitHeight: page.conversation.earlier === true ? earlier.implicitHeight + Look.m : 0
+                ActionButton { id: earlier; objectName: "searchEarlier"; visible: page.conversation.earlier === true; anchors.horizontalCenter: parent.horizontalCenter; text: "Earlier"; onClicked: page.search.earlier() }
             }
             footer: Item {
                 width: messages.width
-                implicitHeight: page.conversation.later === true ? later.implicitHeight + Kirigami.Units.largeSpacing : 0
-                QQC2.Button { id: later; objectName: "searchLater"; visible: page.conversation.later === true; anchors.horizontalCenter: parent.horizontalCenter; y: Kirigami.Units.largeSpacing; text: "Later"; onClicked: page.search.later() }
+                implicitHeight: page.conversation.later === true ? later.implicitHeight + Look.m : 0
+                ActionButton { id: later; objectName: "searchLater"; visible: page.conversation.later === true; anchors.horizontalCenter: parent.horizontalCenter; y: Look.m; text: "Later"; onClicked: page.search.later() }
             }
             delegate: Item {
                 id: message
@@ -289,25 +336,24 @@ Item {
                 Rectangle {
                     id: box
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: Math.min(parent.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 52)
-                    implicitHeight: body.implicitHeight + Kirigami.Units.largeSpacing * 2
-                    radius: Kirigami.Units.cornerRadius
-                    color: message.kind === "owner" ? Qt.alpha(Kirigami.Theme.textColor, 0.06) : "transparent"
+                    width: page.columnWidth
+                    implicitHeight: body.implicitHeight + Look.l * 2
+                    radius: Look.cardRadius
+                    color: message.kind === "owner" ? Look.side : "transparent"
                     border.width: message.current ? 2 : 0
                     border.color: Brand.signalOrange
                     ColumnLayout {
                         id: body
-                        x: Kirigami.Units.largeSpacing
-                        y: Kirigami.Units.largeSpacing
-                        width: parent.width - Kirigami.Units.largeSpacing * 2
-                        spacing: Kirigami.Units.smallSpacing
-                        QQC2.Label {
+                        x: Look.l
+                        y: Look.l
+                        width: parent.width - Look.l * 2
+                        spacing: Look.xs
+                        Words {
                             Layout.fillWidth: true
-                            textFormat: Text.PlainText
                             text: (message.kind === "owner" ? "You" : message.kind === "command" ? "Command" : message.kind === "output" ? "Output" : page.conversation.agent || "Agent")
                                   + (message.at !== "" ? " \u00b7 " + message.at : "")
-                            font: Kirigami.Theme.smallFont
-                            opacity: 0.65
+                            small: true
+                            quiet: true
                             horizontalAlignment: message.rtl ? Text.AlignRight : Text.AlignLeft
                         }
                         TextEdit {
@@ -317,14 +363,14 @@ Item {
                             selectByMouse: true
                             textFormat: TextEdit.RichText // escaped by app.search
                             wrapMode: TextEdit.Wrap
-                            color: Kirigami.Theme.textColor
-                            selectionColor: Kirigami.Theme.highlightColor
-                            selectedTextColor: Kirigami.Theme.highlightedTextColor
-                            font.family: message.machine ? "monospace" : Kirigami.Theme.defaultFont.family
-                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
+                            color: Look.ink
+                            selectionColor: Brand.signalOrange
+                            selectedTextColor: Brand.carbon
+                            font.family: message.machine ? "monospace" : Application.font.family
+                            font.pixelSize: Look.text
                             text: message.html
                         }
-                        QQC2.Label { visible: message.cut; text: "The rest of this message is not kept in the index."; opacity: 0.65; font: Kirigami.Theme.smallFont }
+                        Words { visible: message.cut; text: "The rest of this message is not kept in the index."; quiet: true; small: true }
                     }
                 }
             }

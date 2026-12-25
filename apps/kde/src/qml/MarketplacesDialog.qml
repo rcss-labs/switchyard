@@ -7,14 +7,17 @@ import org.kde.kirigami as Kirigami
 SyDialog {
     id: dialog
     title: "Marketplaces"
-    preferredWidth: Kirigami.Units.gridUnit * 38
+    preferredWidth: Look.size(660)
     property string error: ""
     property bool busy: false
     onOpened: { error = ""; source.text = "" }
 
-    function run(method, params) {
+    function run(method, params, done) {
         busy = true
-        app.call(method, params, function(ok, r, m) { dialog.busy = false; dialog.error = ok ? "" : m })
+        app.call(method, params, function(ok, r, m) {
+            dialog.busy = false; dialog.error = ok ? "" : m
+            if (ok && done) done()
+        })
     }
 
     ColumnLayout {
@@ -28,7 +31,8 @@ SyDialog {
                 QQC2.Label { textFormat: Text.PlainText; text: modelData.name; font.bold: true }
                 QQC2.Label { textFormat: Text.PlainText; text: modelData.agent === "codex" ? "Codex" : "Claude Code"; opacity: 0.7 }
                 QQC2.Label { textFormat: Text.PlainText; text: modelData.source; font.family: "monospace"; elide: Text.ElideMiddle; Layout.fillWidth: true; opacity: 0.8 }
-                QQC2.ToolButton {
+                ActionButton {
+                    kind: "ghost"
                     icon.name: "edit-delete"
                     text: "Remove"
                     enabled: !dialog.busy
@@ -39,21 +43,22 @@ SyDialog {
         Kirigami.Separator { Layout.fillWidth: true }
         RowLayout {
             Layout.fillWidth: true
-            QQC2.ComboBox { id: cli; model: ["Claude Code", "Codex"] }
-            QQC2.TextField { id: source; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "owner/repo or a Git URL" }
-            QQC2.Button {
+            spacing: Look.s
+            Dropdown { id: cli; model: ["Claude Code", "Codex"]; implicitWidth: Look.size(150); Accessible.name: "CLI" }
+            EntryField { id: source; objectName: "marketplaceSource"; Layout.fillWidth: true; mono: true; placeholderText: "owner/repo or a Git URL"; Accessible.name: "Marketplace source"; onAccepted: add.clicked() }
+            ActionButton {
+                id: add
                 objectName: "addMarketplaceButton"
                 text: "Add"
                 icon.name: "list-add"
                 enabled: source.text.trim() !== "" && !dialog.busy
-                onClicked: { dialog.run("marketplaces.add", { agent: cli.currentIndex === 1 ? "codex" : "claude", source: source.text.trim() }); source.text = "" }
+                onClicked: {
+                    if (!enabled) return
+                    // What was typed stays until Core has taken it.
+                    dialog.run("marketplaces.add", { agent: cli.currentIndex === 1 ? "codex" : "claude", source: source.text.trim() }, function() { source.text = "" })
+                }
             }
         }
-        Kirigami.InlineMessage { Layout.fillWidth: true; visible: dialog.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(dialog.error) }
-        RowLayout {
-            Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
-            QQC2.Button { text: "Close"; onClicked: dialog.close() }
-        }
     }
+    footer: DialogButtons { objectName: "marketplaceButtons"; cancelText: "Close"; acceptText: ""; error: app.plainText(dialog.error); onRejected: dialog.close() }
 }

@@ -47,14 +47,22 @@ Item {
         z: 3
     }
 
+    ErrorBar {
+        id: errorBar
+        anchors { top: updateBanner.bottom; left: parent.left; right: parent.right }
+        z: 3
+    }
+
     RowLayout {
-        anchors { top: updateBanner.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
+        anchors { top: errorBar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
         spacing: 0
 
         Sidebar {
             id: sidebar
             // The terminal needs most of the window: on a small window the sidebar gives way.
-            Layout.preferredWidth: Math.min(app.sidebarWidth > 0 ? app.sidebarWidth : Kirigami.Units.gridUnit * 16, Math.max(Kirigami.Units.gridUnit * 12, view.width * 0.27))
+            readonly property real least: Look.size(216)
+            readonly property real most: Math.max(least, Math.min(Look.size(480), view.width * 0.27))
+            Layout.preferredWidth: Math.round(Math.max(least, Math.min(most, app.sidebarWidth > 0 ? app.sidebarWidth : Look.size(288))))
             Layout.fillHeight: true
             section: view.section
             onInboxRequested: view.openInbox()
@@ -73,22 +81,27 @@ Item {
             onSettingsRequested: (name) => view.openSettings(name)
             onNewAgentRequested: view.newAgent(null)
         }
-        // Drag the divider to resize the sidebar; the width is remembered.
-        Item {
+        // Drag the divider to resize the sidebar; the width is remembered. A line to see, wider to grab: most of it lies
+        // over the sidebar, because the terminal widget on the other side takes its own clicks.
+        Rectangle {
             Layout.fillHeight: true
-            Layout.preferredWidth: Kirigami.Units.smallSpacing
-            Kirigami.Separator { anchors { top: parent.top; bottom: parent.bottom; horizontalCenter: parent.horizontalCenter } }
+            Layout.preferredWidth: 1
+            color: Look.line
+            z: 2
             MouseArea {
                 objectName: "sidebarHandle"
-                anchors.fill: parent
+                anchors { top: parent.top; bottom: parent.bottom }
+                x: -8
+                width: 12
                 cursorShape: Qt.SplitHCursor
+                preventStealing: true
                 property real startX: 0
                 property real startWidth: 0
                 onPressed: (mouse) => { startX = mapToItem(view, mouse.x, 0).x; startWidth = sidebar.width }
                 onPositionChanged: (mouse) => {
                     if (!pressed) return
                     const dx = mapToItem(view, mouse.x, 0).x - startX
-                    app.sidebarWidth = Math.round(Math.max(Kirigami.Units.gridUnit * 12, Math.min(Kirigami.Units.gridUnit * 32, startWidth + dx)))
+                    app.sidebarWidth = Math.round(Math.max(sidebar.least, Math.min(sidebar.most, startWidth + dx)))
                 }
             }
         }

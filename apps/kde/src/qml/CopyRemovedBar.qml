@@ -10,21 +10,22 @@ Rectangle {
     property var agent: ({})
     readonly property var info: app.copies.revision >= 0 && agent.id ? app.copies.bar(agent.id) : ({})
     visible: !!info.shown
-    implicitHeight: visible ? row.implicitHeight + Kirigami.Units.largeSpacing : 0
-    color: Kirigami.Theme.alternateBackgroundColor
+    implicitHeight: visible ? row.implicitHeight + Look.m * 2 : 0
+    color: Look.side
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Look.line }
     RowLayout {
         id: row
-        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Kirigami.Units.largeSpacing; rightMargin: Kirigami.Units.largeSpacing }
-        spacing: Kirigami.Units.largeSpacing
-        Kirigami.Icon { source: "edit-delete"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Look.xl; rightMargin: Look.xl }
+        spacing: Look.m
+        Glyph { source: "edit-delete" }
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 0
-            QQC2.Label { textFormat: Text.PlainText; text: bar.info.words || ""; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            QQC2.Label { textFormat: Text.PlainText; visible: !!bar.info.scratch; text: "A scratch folder cannot be brought back."; opacity: 0.8 }
-            QQC2.Label { textFormat: Text.PlainText; visible: !!bar.info.problem; text: bar.info.problem || ""; color: Kirigami.Theme.negativeTextColor; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            spacing: Look.xs
+            Words { text: bar.info.words || ""; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Words { visible: !!bar.info.scratch; text: "A scratch folder cannot be brought back."; quiet: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Words { visible: !!bar.info.problem; text: bar.info.problem || ""; color: Look.toneInk("bad"); Layout.fillWidth: true; wrapMode: Text.Wrap }
         }
-        QQC2.Button {
+        ActionButton {
             objectName: "copyRemovedRestore"
             visible: !!bar.info.offered
             text: bar.info.restoring ? "Bringing back\u2026" : "Bring back"

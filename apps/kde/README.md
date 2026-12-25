@@ -24,7 +24,8 @@ Consequences, all handled:
 - A widget draws above QML, so while any dialog is open (`Brand.overlayCount`) the widget is hidden, not closed.
 - For the same reason the panel over the terminal is shown by masking the widget (`TerminalSlot.coveredWidth`): the
   terminal keeps its size, so its columns and rows never change. After a mask change its widgets are repainted, because
-  with the GPU composing the window an uncovered part otherwise stays black. Tooltips beside the terminal are native.
+  with the GPU composing the window an uncovered part otherwise stays black. Menus, tooltips and drop-downs are cut
+  out of the mask in the same way (`MainWindow::uncoverPopups`), and a click on the terminal closes them.
 - Konsole deletes its part when the program exits; `TerminalHost` holds a `QPointer`, notices, and the UI shows a
   one-row "terminal ended, Open again" bar.
 - `kde_terminal_interface.h` ships with `libkf6parts-dev`; the part is loaded with `KParts::PartLoader`.
@@ -35,8 +36,9 @@ Tests that prove it: `tst_terminal` (programs run inside the part, switching kee
 
 ## Layout
 
-Sidebar (New agent, search, Inbox, agents grouped Waiting on me / Running / Review / Done, Hosts, Settings, Core
-status) and a focus pane. The agent page is: one header row, at most one banner row (interrupted, terminal,
+Sidebar (New agent, search, Inbox, Questions, Plan, agents grouped Waiting on me / Running / Review / Done, "Tools",
+Settings, Core status) and a focus pane. "Tools" holds the pages opened now and then; it is closed at first, remembered,
+and opens for its own page. Hosts is in Settings. The agent page is: one header row, at most one banner row (interrupted, terminal,
 credentials, question, waiting, failed, preparing, review), then the terminal with a thin strip of icons on its right.
 Brief, Diff, Rules and Info open in a panel over the terminal (`AgentPanel.qml`, listed in `AgentPage.qml`); the branch
 or folder and the source are at the top of Info.
@@ -47,7 +49,7 @@ Black text (`PrimaryButton.qml`); orange is never used with white text.
 
 All screens of design 12.4 exist and are wired: Inbox, Send-to-agent sheet, New-agent sheet (repo, existing
 folder, scratch), Agent (terminal and every panel), Settings
-(General, Sources, Agents, Credentials, Hosts, Finish defaults, Obsidian export). Each screen has
+(General, Sources, Repositories, Credentials, Hosts, Finishing work, Templates, Obsidian export, Disk). Each screen has
 disconnected, empty and error states. When Core is unreachable the app offers "Start Switchyard Core"
 (`systemctl --user start switchyard-core.service`, argv, no shell) and shows the error output if it fails.
 
@@ -60,6 +62,14 @@ back or logged. Older Cores without `connectors.*` are handled (feature shown as
 Settings > Credentials lists credentials every agent can use (`credentials.list`, `save`, `delete`): name, store (KDE
 Wallet, Secret Service, AWS Secrets Manager, 1Password or an AWS role), environment variable and reference. A value typed
 there is only sent with the save, never shown again or kept.
+
+## Colours
+
+The app always wears its own two KDE colour schemes (`data/colors/`, built in as resources), never the Plasma
+scheme. `themeapplier.*` names the file in `KDE_COLOR_SCHEME_PATH` (a copy in the app's cache directory, so KWin can
+colour the title bar) and sets the palette from it; Kirigami and Breeze read the same file. The Theme setting's
+System follows the desktop's light or dark, live, through the settings portal: Plasma's platform theme stops
+reporting it to Qt once an application has colours of its own. The Konsole terminal keeps the user's profile colours.
 
 ## Skills and plugins, and keeping state
 

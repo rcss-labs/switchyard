@@ -57,6 +57,9 @@ QString ViewState::theme() const
 }
 void ViewState::setTheme(const QString &theme) { m_settings.setValue("appearance/theme", theme); }
 
+bool ViewState::toolsOpen() const { return m_settings.value("sidebar/toolsOpen", false).toBool(); }
+void ViewState::setToolsOpen(bool open) { m_settings.setValue("sidebar/toolsOpen", open); }
+
 int ViewState::sidebarWidth() const { return m_settings.value("window/sidebarWidth", 0).toInt(); }
 void ViewState::setSidebarWidth(int width) { m_settings.setValue("window/sidebarWidth", width); }
 QByteArray ViewState::windowGeometry() const { return m_settings.value("window/geometry").toByteArray(); }

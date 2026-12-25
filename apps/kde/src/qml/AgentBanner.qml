@@ -28,21 +28,24 @@ Rectangle {
     readonly property string notice: app.question.notice
     readonly property bool finished: asking && !!bar.finished
     readonly property color mark: Brand.askMark(finished)
-    readonly property var askColors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5, finished)
+    readonly property var askColors: Brand.ask(Look.dark, finished)
     visible: kind !== "" || asking || notice !== ""
-    readonly property real rowHeight: Kirigami.Units.gridUnit * 2.6
+    readonly property real rowHeight: Look.size(52)
     Layout.preferredHeight: visible ? rowHeight : 0
     implicitHeight: visible ? rowHeight : 0
     property string errorMessage: ""
+    // A refused click is about the agent it was made for.
+    readonly property string agentId: agent.id || ""
+    onAgentIdChanged: errorMessage = ""
+    function refused(id) { return function(ok, r, m) { if (!ok && banner.agentId === id) banner.errorMessage = m } }
     // Tinted background with a coloured accent bar. Orange is kept for the one primary button.
-    readonly property color accent: kind === "failed" ? Kirigami.Theme.negativeTextColor
-         : kind === "review" || kind === "preparing" || kind === "interrupted" ? Brand.infoBlue
-         : Kirigami.Theme.neutralTextColor
+    readonly property string tone: kind === "failed" ? "bad" : kind === "review" || kind === "preparing" || kind === "interrupted" ? "info" : "attention"
+    readonly property color accent: Look.toneDot(tone)
     color: asking ? (askHover.hovered && clickable && !app.question.open ? Qt.tint(askColors.fill, Qt.alpha(mark, 0.08)) : askColors.fill)
-         : Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(accent.r, accent.g, accent.b, 0.16))
-    readonly property color ink: asking ? askColors.text : Kirigami.Theme.textColor
-    Rectangle { objectName: "askEdge"; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: banner.asking ? banner.mark : banner.accent }
-    Kirigami.Separator { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } visible: !(banner.asking && app.question.open) }
+         : Qt.tint(Look.page, Look.toneWash(tone))
+    readonly property color ink: asking ? askColors.text : Look.ink
+    Rectangle { objectName: "askEdge"; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Look.xs; color: banner.asking ? banner.mark : banner.accent }
+    Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 1; color: Look.line; visible: !(banner.asking && app.question.open) }
 
     QQC2.AbstractButton {
         id: askButton
@@ -51,8 +54,8 @@ Rectangle {
         visible: banner.asking
         enabled: banner.clickable
         activeFocusOnTab: true
-        leftPadding: Kirigami.Units.largeSpacing
-        rightPadding: Kirigami.Units.largeSpacing
+        leftPadding: Look.xl
+        rightPadding: Look.xl
         readonly property string verb: app.question.open ? "Hide" : banner.bar.finished ? "Reply" : "Answer"
         readonly property string title: banner.bar.title || "" // not `text`: "&" there makes an Alt shortcut
         Accessible.name: title + (banner.bar.place ? ", " + banner.bar.place : "") + (banner.clickable ? ". " + verb : "")
@@ -61,28 +64,29 @@ Rectangle {
         background: Rectangle {
             color: "transparent"
             border.width: askButton.visualFocus ? 2 : 0
-            border.color: banner.finished ? banner.askColors.accent : Kirigami.Theme.focusColor
+            border.color: banner.finished ? banner.askColors.accent : Look.focus
         }
         contentItem: RowLayout {
-            spacing: Kirigami.Units.largeSpacing
+            spacing: Look.m
             // Drawn here: the theme's question icon keeps its own colour.
             Rectangle {
                 objectName: "askMark"
-                implicitWidth: Kirigami.Units.iconSizes.smallMedium
+                implicitWidth: Look.size(22)
                 implicitHeight: implicitWidth
                 radius: width / 2
                 color: banner.mark
-                QQC2.Label { objectName: "askQuestionMark"; anchors.centerIn: parent; visible: !banner.finished; text: "?"; textFormat: Text.PlainText; color: Brand.carbon; font.bold: true; Accessible.ignored: true }
+                Words { objectName: "askQuestionMark"; anchors.centerIn: parent; visible: !banner.finished; text: "?"; textFormat: Text.PlainText; color: Brand.carbon; font.weight: Font.Bold; Accessible.ignored: true }
                 Kirigami.Icon { objectName: "askCheck"; anchors.fill: parent; anchors.margins: 3; visible: banner.finished; source: "checkmark"; isMask: true; color: Brand.carbon }
             }
-            QQC2.Label {
+            Words {
                 id: askTitle
                 objectName: "askTitle"
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 text: askButton.title
                 color: banner.ink
-                font.bold: true
+                font.pixelSize: Look.size(16)
+                font.weight: Font.DemiBold
                 elide: Text.ElideRight
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
@@ -91,20 +95,20 @@ Rectangle {
                 QQC2.ToolTip.delay: 400
                 QQC2.ToolTip.text: app.plainText(askTitle.text)
             }
-            QQC2.Label {
+            Words {
                 objectName: "askPlace"
                 visible: text !== ""
                 textFormat: Text.PlainText
                 text: banner.bar.place || ""
                 color: banner.askColors.quiet
             }
-            QQC2.Label {
+            Words {
                 objectName: "askVerb"
                 visible: banner.clickable
                 textFormat: Text.PlainText
                 text: askButton.verb
                 color: banner.askColors.accent
-                font.bold: true
+                font.weight: Font.DemiBold
             }
             Kirigami.Icon {
                 visible: banner.clickable
@@ -112,7 +116,7 @@ Rectangle {
                 isMask: true
                 color: banner.askColors.accent
                 rotation: app.question.open ? 180 : 0
-                implicitWidth: Kirigami.Units.iconSizes.small
+                implicitWidth: Look.size(16)
                 implicitHeight: implicitWidth
             }
         }
@@ -122,13 +126,12 @@ Rectangle {
         visible: !banner.asking
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: banner.rowHeight
-        anchors.leftMargin: Kirigami.Units.largeSpacing
-        anchors.rightMargin: Kirigami.Units.largeSpacing
-        spacing: Kirigami.Units.largeSpacing
+        anchors.leftMargin: Look.xl
+        anchors.rightMargin: Look.xl
+        spacing: Look.m
 
-        QQC2.BusyIndicator { visible: banner.kind === "preparing"; running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-        QQC2.Label {
-            textFormat: Text.PlainText
+        QQC2.BusyIndicator { visible: banner.kind === "preparing"; running: visible; implicitWidth: Look.size(22); implicitHeight: implicitWidth }
+        Words {
             id: message
             objectName: "bannerMessage"
             Layout.fillWidth: true
@@ -136,7 +139,7 @@ Rectangle {
             wrapMode: Text.Wrap // long texts wrap in a narrow window, never cut off
             maximumLineCount: 2
             color: banner.ink
-            font.bold: true
+            font.weight: Font.DemiBold
             text: {
                 if (banner.notice !== "") return banner.notice
                 switch (banner.kind) {
@@ -155,17 +158,18 @@ Rectangle {
             QQC2.ToolTip.delay: 400
             QQC2.ToolTip.text: app.plainText(message.text)
         }
-        QQC2.Label { id: errorText; color: Kirigami.Theme.negativeTextColor; visible: text !== ""; text: banner.errorMessage; elide: Text.ElideRight; Layout.maximumWidth: Kirigami.Units.gridUnit * 14 }
+        Words { objectName: "bannerError"; color: Look.toneInk("bad"); visible: text !== ""; text: banner.errorMessage; Layout.maximumWidth: Look.size(220) }
 
         PrimaryButton {
             objectName: "continueButton"
             visible: banner.kind === "interrupted"
+            implicitHeight: Look.control
             text: "Continue"
             icon.name: "media-playback-start"
-            onClicked: app.continueAgent(banner.agent.id, function(ok, r, m) { if (!ok) banner.errorMessage = m })
+            onClicked: { banner.errorMessage = ""; app.continueAgent(banner.agent.id, banner.refused(banner.agent.id)) }
         }
-        QQC2.Button { objectName: "noticeDismiss"; visible: banner.notice !== ""; text: "Dismiss"; onClicked: app.question.dismissNotice() }
-        QQC2.Button { visible: banner.kind === "failed"; text: "Retry"; onClicked: app.call("sessions.retry", { id: banner.agent.id }, function(ok, r, m) { if (!ok) banner.errorMessage = m }) }
-        QQC2.Button { visible: banner.kind === "review" && banner.agent.prLinkAllowed === true; text: "Open PR"; onClicked: app.openWebLink(banner.agent.prUrl) }
+        ActionButton { objectName: "noticeDismiss"; visible: banner.notice !== ""; text: "Dismiss"; onClicked: app.question.dismissNotice() }
+        ActionButton { objectName: "bannerRetry"; visible: banner.kind === "failed"; text: "Retry"; onClicked: { banner.errorMessage = ""; app.call("sessions.retry", { id: banner.agent.id }, banner.refused(banner.agent.id)) } }
+        ActionButton { visible: banner.kind === "review" && banner.agent.prLinkAllowed === true; text: "Open PR"; onClicked: app.openWebLink(banner.agent.prUrl) }
     }
 }

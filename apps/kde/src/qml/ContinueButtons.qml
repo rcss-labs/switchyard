@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
@@ -12,15 +11,16 @@ RowLayout {
     property bool folderExists: true
     property string folder: ""
     signal openAgent(string id)
+    spacing: Look.s
 
-    QQC2.Button {
+    ActionButton {
         objectName: "openAgent_" + buttons.key
         visible: buttons.sessionId !== ""
         text: "Open agent"
         onClicked: buttons.openAgent(buttons.sessionId)
     }
-    QQC2.Label { visible: buttons.sessionId === "" && buttons.gone; text: "The original is gone"; opacity: 0.7 }
-    QQC2.Button {
+    Words { visible: buttons.sessionId === "" && buttons.gone; text: "The original is gone"; quiet: true }
+    ActionButton {
         objectName: "continue_" + buttons.key
         visible: buttons.sessionId === "" && !buttons.gone && buttons.folderExists
         enabled: !app.search.continuing
@@ -28,8 +28,8 @@ RowLayout {
         icon.name: "media-playback-start"
         onClicked: app.search.continueFrom(buttons.key)
     }
-    QQC2.Label { visible: buttons.sessionId === "" && !buttons.gone && !buttons.folderExists; text: "Its folder is gone"; opacity: 0.7 }
-    QQC2.Button {
+    Words { visible: buttons.sessionId === "" && !buttons.gone && !buttons.folderExists; text: "Its folder is gone"; quiet: true }
+    ActionButton {
         objectName: "continueElsewhere_" + buttons.key
         visible: buttons.sessionId === "" && !buttons.gone && !buttons.folderExists
         enabled: !app.search.continuing

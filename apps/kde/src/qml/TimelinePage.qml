@@ -5,28 +5,26 @@ import org.kde.kirigami as Kirigami
 import Switchyard.Native
 
 /// Timeline: what every agent did, and above all when it waited for the owner and how long (docs/api.md, "Timeline").
-Kirigami.Page {
+Rectangle {
     id: page
     objectName: "timelinePage"
-    padding: 0
+    color: Look.page
     readonly property var timeline: app.timeline
-    readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
-    readonly property real nameWidth: Math.min(Kirigami.Units.gridUnit * 12, width * 0.24)
+    readonly property bool dark: Look.dark
+    readonly property real nameWidth: Math.min(Look.size(216), width * 0.24)
     // The sums are never cut: the names and the axis give way.
-    readonly property real sumWidth: Math.min(Kirigami.Units.gridUnit * 14, Math.max(Math.ceil(widest.advanceWidth) + Kirigami.Units.smallSpacing, width * 0.22))
-    readonly property real barSpace: scrolls.width
-    FontMetrics { id: bold; font.bold: true }
+    readonly property real sumWidth: Math.min(Look.size(252), Math.max(Math.ceil(widest.advanceWidth) + Look.xs, width * 0.22))
+    readonly property real barSpace: Look.m // the room of the scroll bar
+    FontMetrics { id: bold; font.pixelSize: Look.text; font.weight: Font.DemiBold }
     TextMetrics { id: widest; font: bold.font; text: "waited for you 23 h 59 min" }
     readonly property var axis: timeline.axis
     readonly property var colors: ({waited: ink("waited"), your_turn: ink("your_turn"), worked: ink("worked"), review: ink("review"), limit: ink("limit"),
-                                    failed: ink("failed"), ended: ink("ended"), other: ink("other"), mark: Qt.alpha(Kirigami.Theme.textColor, 0.65),
-                                    bad: ink("failed"), hatch: Qt.alpha(Kirigami.Theme.textColor, 0.35)})
+                                    failed: ink("failed"), ended: ink("ended"), other: ink("other"), mark: Qt.alpha(Look.ink, 0.65),
+                                    bad: ink("failed"), hatch: Qt.alpha(Look.ink, 0.35)})
     // The three rows have the same columns, so what is left for the time axis is the strip's width.
     readonly property real axisWidth: Math.max(50, strip.width)
     onAxisWidthChanged: timeline.setWidth(Math.round(axisWidth))
     Component.onCompleted: timeline.setWidth(Math.round(axisWidth))
-    Kirigami.Theme.colorSet: Kirigami.Theme.View
-    Kirigami.Theme.inherit: false
     Accessible.name: "Timeline"
 
     // Waiting for the owner is what one look should find: the only strong colour.
@@ -37,67 +35,75 @@ Kirigami.Page {
         if (kind === "review") return Qt.alpha(page.dark ? "#8FC0F5" : "#1F5A96", 0.55)
         if (kind === "limit") return page.dark ? "#C084FC" : "#7E22CE"
         if (kind === "failed") return page.dark ? "#FF8F85" : "#B3261E"
-        return Qt.alpha(Kirigami.Theme.textColor, kind === "ended" ? 0.12 : 0.3)
+        return Qt.alpha(Look.ink, kind === "ended" ? 0.12 : 0.3)
     }
     component Tip: QQC2.ToolTip {
         id: tip
         contentItem: QQC2.Label { textFormat: Text.PlainText; text: tip.text; wrapMode: Text.Wrap }
     }
-    header: QQC2.ToolBar {
-        position: QQC2.ToolBar.Header
-        contentItem: RowLayout {
-            spacing: Kirigami.Units.largeSpacing
-            Kirigami.Heading { level: 3; text: "Timeline"; Layout.leftMargin: Kirigami.Units.smallSpacing }
-            Repeater {
-                model: [["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]]
-                QQC2.Button {
-                    required property var modelData
-                    objectName: "span_" + modelData[0]
-                    text: modelData[1]
-                    checkable: true
-                    checked: page.timeline.span === modelData[0]
-                    onClicked: { page.timeline.span = modelData[0]; checked = Qt.binding(() => page.timeline.span === modelData[0]) }
-                }
-            }
-            Item { Layout.fillWidth: true }
-        }
-    }
-
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Kirigami.Units.largeSpacing
-        spacing: Kirigami.Units.smallSpacing
+        spacing: 0
 
-        QQC2.Label { objectName: "timelineSentence"; Layout.fillWidth: true;
-            HoverHandler { id: sentenceOver }
-            Tip { visible: sentenceOver.hovered && page.timeline.sentenceTip !== ""; text: page.timeline.sentenceTip }
-            textFormat: Text.PlainText; wrapMode: Text.Wrap; font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2; font.bold: true; text: page.timeline.sentence }
-        QQC2.Label { Layout.fillWidth: true; visible: text !== ""; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Brand.tone(page.dark, "bad", Kirigami.Theme.textColor); text: page.timeline.problem }
-        Flow {
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.largeSpacing
+        PageHeader {
+            objectName: "timelineHeader"
+            title: "Timeline"
+            sub: "What each agent did, and when it waited"
+            Segments {
+                prefix: "span_"
+                Accessible.name: "Time shown"
+                options: [{ id: "6h", label: "6 hours" }, { id: "24h", label: "24 hours" }, { id: "7d", label: "7 days" }, { id: "30d", label: "30 days" }]
+                current: page.timeline.span
+                onPicked: (id) => page.timeline.span = id
+            }
+        }
+        FilterBar {
             Repeater {
                 model: [["waited", "waited for you"], ["your_turn", "your turn"], ["worked", "worked"], ["review", "in review"], ["limit", "limit"], ["failed", "failed"], ["ended", "ended"]]
                 Row {
                     id: legend
                     required property var modelData
-                    spacing: Kirigami.Units.smallSpacing
-                    Rectangle { width: Kirigami.Units.gridUnit * 0.7; height: width; radius: 2; color: page.ink(legend.modelData[0]); anchors.verticalCenter: parent.verticalCenter }
-                    QQC2.Label { text: legend.modelData[1]; opacity: 0.7; font: legend.modelData[0] === "your_turn" ? Kirigami.Theme.smallFont : Kirigami.Theme.defaultFont }
+                    height: Look.control
+                    rightPadding: Look.s
+                    spacing: Look.xs
+                    Rectangle { width: Look.size(12); height: width; radius: 3; color: page.ink(legend.modelData[0]); anchors.verticalCenter: parent.verticalCenter }
+                    Words { text: legend.modelData[1]; quiet: true; small: true; anchors.verticalCenter: parent.verticalCenter }
                 }
             }
-            QQC2.CheckBox { objectName: "onlyWaited"; text: "Only agents that waited for you"; checked: page.timeline.onlyWaited; onToggled: page.timeline.onlyWaited = checked }
+            ToggleOption { objectName: "onlyWaited"; text: "Only agents that waited for you"; checked: page.timeline.onlyWaited; onToggled: page.timeline.onlyWaited = checked }
         }
+
+    // The sentence, then the lanes in a card: they use the width.
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.margins: Look.xl
+        spacing: Look.m
+
+        Words { objectName: "timelineSentence"; Layout.fillWidth: true;
+            HoverHandler { id: sentenceOver }
+            Tip { visible: sentenceOver.hovered && page.timeline.sentenceTip !== ""; text: page.timeline.sentenceTip }
+            wrapMode: Text.Wrap; font.pixelSize: Look.size(17); font.weight: Font.DemiBold; text: page.timeline.sentence }
+        Words { Layout.fillWidth: true; visible: text !== ""; wrapMode: Text.Wrap; color: Look.toneInk("bad"); text: page.timeline.problem }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            color: Look.card; radius: Look.cardRadius; border.color: Look.line
+        ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Look.l
+        spacing: Look.s
 
         // Above the lanes: how many worked and how many waited at each moment. A drag over it keeps that span.
         RowLayout {
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { text: "At once"; opacity: 0.7; elide: Text.ElideRight; Layout.preferredWidth: page.nameWidth; Layout.minimumWidth: page.nameWidth; Layout.maximumWidth: page.nameWidth }
+            spacing: Look.m
+            Words { text: "At once"; quiet: true; Layout.preferredWidth: page.nameWidth; Layout.minimumWidth: page.nameWidth; Layout.maximumWidth: page.nameWidth }
             Item {
                 id: strip
                 objectName: "timelineStrip"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 2.5
+                Layout.preferredHeight: Look.size(44)
                 LaneStrip {
                     objectName: "atOnceStrip"
                     anchors.fill: parent
@@ -105,7 +111,7 @@ Kirigami.Page {
                     most: page.axis.most || 1
                     colors: page.colors
                 }
-                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Kirigami.Theme.highlightColor, 0.3) }
+                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Look.focus, 0.3) }
                 MouseArea {
                     id: drag
                     property real from: 0
@@ -117,26 +123,26 @@ Kirigami.Page {
             Item { Layout.preferredWidth: page.sumWidth + page.barSpace; Layout.minimumWidth: page.sumWidth + page.barSpace; Layout.maximumWidth: page.sumWidth + page.barSpace }
         }
         RowLayout {
-            spacing: Kirigami.Units.largeSpacing
+            spacing: Look.m
             Item { Layout.preferredWidth: page.nameWidth; Layout.minimumWidth: page.nameWidth; Layout.maximumWidth: page.nameWidth }
             Item {
                 id: tickLine
                 objectName: "timelineScale"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Kirigami.Units.gridUnit
+                Layout.preferredHeight: Look.size(18)
                 Repeater {
                     model: page.timeline.axis.ticks || []
-                    QQC2.Label {
+                    Words {
                         objectName: "tick"
                         required property var modelData
                         x: Math.max(0, Math.min(tickLine.width - width, modelData.x * tickLine.width - width / 2))
-                        textFormat: Text.PlainText; text: modelData.text; opacity: 0.7; font: Kirigami.Theme.smallFont
+                        text: modelData.text; quiet: true; small: true; elide: Text.ElideNone
                     }
                 }
             }
             Item { Layout.preferredWidth: page.sumWidth + page.barSpace; Layout.minimumWidth: page.sumWidth + page.barSpace; Layout.maximumWidth: page.sumWidth + page.barSpace }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
 
         ListView {
             id: list
@@ -147,7 +153,7 @@ Kirigami.Page {
             model: page.timeline.lanes
             boundsBehavior: Flickable.StopAtBounds
             readonly property alias hoverText: tip.text
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: scrolls }
+            QQC2.ScrollBar.vertical: ThinBar {}
             // Nothing moves under a pointer that moves: what arrives meanwhile is shown when it leaves or rests.
             // One handler and one tooltip for all lanes; the piece is found from where the pointer is.
             HoverHandler {
@@ -181,7 +187,7 @@ Kirigami.Page {
                 visible: text !== ""
                 readonly property point at: text !== "" ? list.pointer() : Qt.point(0, 0)
                 x: Math.min(list.width - width, Math.max(0, at.x - width / 2))
-                y: at.y + Kirigami.Units.gridUnit * 1.5
+                y: at.y + Look.size(27)
             }
             delegate: Item {
                 id: lane
@@ -190,18 +196,18 @@ Kirigami.Page {
                 objectName: "lane_" + key
                 property alias bar: laneStrip
                 width: list.width - page.barSpace
-                height: Kirigami.Units.gridUnit * 3.4
+                height: Look.size(60)
                 RowLayout {
                     anchors.fill: parent
-                    spacing: Kirigami.Units.largeSpacing
+                    spacing: Look.m
                     ColumnLayout {
                         Layout.preferredWidth: page.nameWidth
                         Layout.minimumWidth: page.nameWidth
                         Layout.maximumWidth: page.nameWidth
                         spacing: 0
                         opacity: lane.row.removed ? 0.55 : 1
-                        QQC2.Label { objectName: "laneName"; Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight; font.bold: true; text: lane.row.name }
-                        QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight; opacity: 0.7; font: Kirigami.Theme.smallFont; text: lane.row.under }
+                        Words { objectName: "laneName"; Layout.fillWidth: true; font.weight: Font.DemiBold; text: lane.row.name }
+                        Words { Layout.fillWidth: true; quiet: true; small: true; text: lane.row.under }
                     }
                     LaneStrip {
                         id: laneStrip
@@ -221,26 +227,29 @@ Kirigami.Page {
                         Layout.minimumWidth: page.sumWidth
                         Layout.maximumWidth: page.sumWidth
                         spacing: 0
-                        QQC2.Label { objectName: "laneWaited"; textFormat: Text.PlainText; text: lane.row.waited; font.bold: lane.row.waitedAny; color: lane.row.waitedAny ? (page.dark ? "#FFA14D" : Brand.orangeText) : Kirigami.Theme.textColor; opacity: lane.row.waitedAny ? 1 : 0.6 }
-                        QQC2.Label { objectName: "laneYours"; textFormat: Text.PlainText; text: lane.row.yours; opacity: 0.85; font: Kirigami.Theme.smallFont }
-                        QQC2.Label { textFormat: Text.PlainText; text: lane.row.worked; opacity: 0.6; font: Kirigami.Theme.smallFont }
+                        Words { objectName: "laneWaited"; Layout.fillWidth: true; text: lane.row.waited; font.weight: lane.row.waitedAny ? Font.DemiBold : Font.Normal; color: lane.row.waitedAny ? Look.toneInk("attention") : Look.quiet }
+                        Words { objectName: "laneYours"; Layout.fillWidth: true; text: lane.row.yours; small: true }
+                        Words { Layout.fillWidth: true; text: lane.row.worked; quiet: true; small: true }
                     }
                 }
             }
-            QQC2.Label { anchors.centerIn: parent; visible: list.count === 0; opacity: 0.7; text: page.timeline.loaded ? "Nothing in this span." : "Reading\u2026" }
+            Words { anchors.centerIn: parent; visible: list.count === 0; quiet: true; text: page.timeline.loaded ? "Nothing in this span." : "Reading\u2026" }
         }
 
         RowLayout {
             objectName: "timelinePicked"
             visible: page.timeline.picked.text !== undefined
             Layout.fillWidth: true
-            QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; text: page.timeline.picked.text !== undefined ? page.timeline.picked.title + " \u2014 " + page.timeline.picked.text : "" }
-            QQC2.Button { objectName: "timelineOpen"; visible: page.timeline.picked.open === true; text: "Open the agent"; onClicked: page.timeline.open(page.timeline.picked.session) }
-            QQC2.ToolButton { icon.name: "window-close"; Accessible.name: "Close"; onClicked: page.timeline.unpick() }
+            Words { Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; text: page.timeline.picked.text !== undefined ? page.timeline.picked.title + " \u2014 " + page.timeline.picked.text : "" }
+            ActionButton { objectName: "timelineOpen"; visible: page.timeline.picked.open === true; text: "Open the agent"; onClicked: page.timeline.open(page.timeline.picked.session) }
+            ActionButton { kind: "ghost"; icon.name: "window-close"; tip: "Close"; onClicked: page.timeline.unpick() }
         }
         Repeater {
             model: page.timeline.notes.concat(page.timeline.since === "" ? [] : [page.timeline.since])
-            QQC2.Label { required property string modelData; Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap; opacity: 0.6; font: Kirigami.Theme.smallFont; text: modelData }
+            Words { required property string modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; quiet: true; small: true; text: modelData }
         }
+        }
+        }
+    }
     }
 }

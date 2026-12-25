@@ -14,8 +14,8 @@ SyDialog {
     readonly property int count: agents.length
     property bool answered: false
     title: updating ? "Update now?" : "Quit Switchyard?"
-    preferredWidth: Kirigami.Units.gridUnit * 30
-    onOpened: answered = false
+    preferredWidth: Look.size(520)
+    onOpened: { answered = false; buttons.focusCancel() }
     onClosed: if (!answered) app.cancelQuit()
 
     function ask(names, why) { agents = names; reason = why; open() }
@@ -46,11 +46,15 @@ SyDialog {
             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             text: "When you open Switchyard again, they come back with their conversation. Press Continue to let them go on."
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
-            QQC2.Button { objectName: "quitCancel"; text: "Cancel"; onClicked: dialog.close() }
-            PrimaryButton { objectName: "quitConfirm"; text: dialog.updating ? "Update" : "Quit"; onClicked: { dialog.answered = true; dialog.close(); app.confirmQuit() } }
-        }
+    }
+    footer: DialogButtons {
+        id: buttons
+        acceptName: "quitConfirm"
+        cancelName: "quitCancel"
+        acceptText: dialog.updating ? "Update" : "Quit"
+        // Stopping agents takes a click or Space, never a Return that was meant for something else.
+        enterSubmits: false
+        onRejected: dialog.close()
+        onAccepted: { dialog.answered = true; dialog.close(); app.confirmQuit() }
     }
 }

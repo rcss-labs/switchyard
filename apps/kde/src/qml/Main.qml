@@ -5,6 +5,7 @@ import org.kde.kirigami as Kirigami
 
 Kirigami.ApplicationItem {
     id: root
+    Binding { target: Look; property: "dark"; value: root.Kirigami.Theme.backgroundColor.hslLightness < 0.5 }
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
     pageStack.initialPage: Kirigami.Page {
         padding: 0

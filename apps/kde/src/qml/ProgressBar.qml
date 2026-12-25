@@ -9,20 +9,19 @@ RowLayout {
     property int done: 0
     property int total: 0
     property string countName: ""
-    spacing: Kirigami.Units.smallSpacing * 1.5
+    spacing: Look.s
     Rectangle {
         Layout.fillWidth: true
-        implicitHeight: 4
+        implicitHeight: 3
         radius: 2
-        color: Qt.alpha(Kirigami.Theme.textColor, 0.12)
-        Rectangle { width: parent.width * (root.total > 0 ? Math.min(1, root.done / root.total) : 0); height: parent.height; radius: 2; color: Brand.signalOrange }
+        color: Qt.alpha(Look.ink, 0.12)
+        Rectangle { width: parent.width * (root.total > 0 ? Math.min(1, root.done / root.total) : 0); height: parent.height; radius: 2; color: Look.toneDot("good") }
     }
-    QQC2.Label {
+    Words {
         objectName: root.countName
-        textFormat: Text.PlainText
+        small: true
+        quiet: true
         text: root.done + " of " + root.total
-        font: Kirigami.Theme.smallFont
-        opacity: 0.7
         Accessible.name: text + " steps done"
     }
 }

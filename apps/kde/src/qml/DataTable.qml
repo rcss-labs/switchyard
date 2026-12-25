@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 /// A read-only table over a RowsModel that never scrolls sideways: the columns share the width by weight, and the
 /// least important ones are left out when the window is narrow. Clicking a heading sorts; clicking a row selects it.
@@ -15,15 +14,15 @@ ColumnLayout {
     property bool sortable: true
     /// False under another table that has the same columns and already shows their titles.
     property bool showHeader: true
-    property real rowHeight: Kirigami.Units.gridUnit * 1.9
+    property real rowHeight: Look.size(34)
     property Component graphDelegate: null
     signal rowClicked(string rowId)
     spacing: 0
 
-    FontMetrics { id: headingFont; font.bold: true }
+    FontMetrics { id: headingFont; font.pixelSize: Look.small; font.weight: Font.DemiBold }
     /// The width a heading needs to be shown whole: its text, the gaps and the arrow that marks the sorted column.
     function headingWidth(title) {
-        return Math.ceil(headingFont.advanceWidth(title)) + Kirigami.Units.smallSpacing * 3 + Kirigami.Units.iconSizes.small // the room of the sort arrow is always kept
+        return Math.ceil(headingFont.advanceWidth(title)) + Look.m + Look.size(16) // the room of the sort arrow is always kept
     }
     readonly property var widths: {
         const total = Math.max(1, width)
@@ -52,30 +51,30 @@ ColumnLayout {
             required property var model
             required property int column
             implicitHeight: table.rowHeight
-            color: Kirigami.Theme.alternateBackgroundColor
+            color: "transparent"
             clip: true
             readonly property bool sorted: table.model && table.model.sortColumn === column
-            QQC2.Label {
-                textFormat: Text.PlainText
-                anchors { left: parent.left; right: arrow.left; verticalCenter: parent.verticalCenter; leftMargin: Kirigami.Units.smallSpacing; rightMargin: 2 }
+            Words {
+                anchors { left: parent.left; right: arrow.left; verticalCenter: parent.verticalCenter; leftMargin: Look.xs; rightMargin: 2 }
                 text: cell.model.display
-                font.bold: true
-                elide: Text.ElideRight
+                small: true
+                quiet: true
+                font.weight: Font.DemiBold
             }
-            Kirigami.Icon {
+            Glyph {
                 id: arrow
                 visible: cell.sorted
-                anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: Kirigami.Units.smallSpacing }
-                width: Kirigami.Units.iconSizes.small; height: width
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: Look.xs }
+                size: 14
+                width: implicitWidth; height: width
                 source: table.model && table.model.sortDescending ? "arrow-down" : "arrow-up"
             }
-            Kirigami.Separator { anchors { right: parent.right; top: parent.top; bottom: parent.bottom } visible: false }
             MouseArea { anchors.fill: parent; enabled: table.sortable; cursorShape: Qt.PointingHandCursor; onClicked: table.model.sortBy(cell.column) }
             Accessible.role: Accessible.ColumnHeader
             Accessible.name: cell.model.display + (sorted ? (table.model.sortDescending ? ", sorted largest first" : ", sorted smallest first") : "")
         }
     }
-    Kirigami.Separator { Layout.fillWidth: true; visible: table.showHeader }
+    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line; visible: table.showHeader }
     TableView {
         id: view
         Layout.fillWidth: true
@@ -97,24 +96,23 @@ ColumnLayout {
             implicitHeight: table.rowHeight
             clip: true
             readonly property bool picked: table.selectable && table.selectedId === rowId
-            color: picked ? Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b, 0.22)
-                 : cellItem.row % 2 === 1 ? Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.04) : "transparent"
+            color: picked ? Look.pick : "transparent"
+            Rectangle { width: parent.width; height: 1; color: Look.line; anchors.bottom: parent.bottom }
             Loader {
-                anchors { fill: parent; leftMargin: Kirigami.Units.smallSpacing; rightMargin: Kirigami.Units.smallSpacing }
+                anchors { fill: parent; leftMargin: Look.xs; rightMargin: Look.xs }
                 sourceComponent: table.model && table.model.graphColumn === cellItem.column ? graph : label
             }
             Component {
                 id: label
                 RowLayout {
-                    spacing: Kirigami.Units.smallSpacing
+                    spacing: Look.xs
                     Swatch { visible: cellItem.mark !== ""; mark: cellItem.mark; round: cellItem.column !== 0; Layout.alignment: Qt.AlignVCenter } // a square marks a name, a dot a state
-                    QQC2.Label {
-                        textFormat: Text.PlainText
+                    Words {
                         Layout.fillWidth: true
                         text: cellItem.text
+                        font.pixelSize: Look.size(13)
                         verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                        color: cellItem.accent ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                        color: cellItem.accent ? Look.toneInk("attention") : Look.ink
                         opacity: cellItem.text === "Not available" ? 0.6 : 1
                     }
                 }
@@ -125,7 +123,7 @@ ColumnLayout {
                     samples: cellItem.samples
                     lineColor: cellItem.mark !== "" ? tint.resolved : Brand.signalOrange
                     anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-                    height: parent ? parent.height - Kirigami.Units.smallSpacing * 2 : 0
+                    height: parent ? parent.height - Look.xs * 2 : 0
                     Swatch { id: tint; visible: false; mark: cellItem.mark }
                 }
             }

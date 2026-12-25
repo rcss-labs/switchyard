@@ -2,6 +2,7 @@
 // and shows its status; the widget itself lives in TerminalHost above the QQuickWidget.
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QRect>
 #include <QSet>
@@ -24,7 +25,7 @@ public:
     TerminalBridge(AppController *controller, TerminalHost *host, QObject *parent = nullptr);
 
     QString unavailableReason() const { return TerminalHost::unavailableReason(); }
-    QString error() const { return m_error; }
+    QString error() const { return m_errors.value(m_controller->selectedAgentId()).message; }
     bool exited() const { return m_exited.contains(m_controller->selectedAgentId()); }
     bool starting() const { return m_attaching.contains(m_controller->selectedAgentId()); }
     QString mode() const;
@@ -35,6 +36,8 @@ public:
     void setSlot(const QRect &rect, bool visible, int covered, int coveredTop = 0);
     /// Gives the keyboard to the agent on screen, when its terminal is there.
     Q_INVOKABLE void focusTerminal();
+    /// The window's QML: a tooltip is placed with it (Wayland), and it takes the keyboard of a terminal that hides.
+    void setScene(QWidget *widget) { m_scene = widget; }
     /// A native tooltip left of a point of the screen: the terminal widget lies over what QML would draw there.
     Q_INVOKABLE void showToolTip(const QString &text, qreal x, qreal y);
     Q_INVOKABLE void hideToolTip();
@@ -54,12 +57,15 @@ private:
     void terminalWanted(const QString &id);
     AppController *m_controller;
     TerminalHost *m_host;
+    QWidget *m_scene = nullptr;
     QRect m_rect;
     bool m_holding = false;
     bool m_visible = false;
     int m_covered = 0, m_coveredTop = 0;
     QSet<QString> m_attaching;
-    QString m_error;
+    /// Why the agent's last attach failed, and whether it was a "Bring it here", which "Try again" then repeats.
+    struct Failure { QString message; bool takeOver = false; };
+    QHash<QString, Failure> m_errors;
     QSet<QString> m_exited;
     QString m_lastStatus;
 };

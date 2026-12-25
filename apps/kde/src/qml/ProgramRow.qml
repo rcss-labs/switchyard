@@ -10,6 +10,7 @@ ColumnLayout {
     id: row
     property string agent
     property alias text: field.text
+    readonly property string name: agent === "codex" ? "Codex" : "Claude Code"
     /// What Core answered for this agent in agents.programs, or null.
     readonly property var info: {
         for (const p of app.programs) if (p.agent === agent) return p
@@ -25,24 +26,25 @@ ColumnLayout {
     readonly property bool warning: info !== null && (!!info.problem || info.source === "missing")
     // An older Core does not know agents.programs: only the status line goes away.
     readonly property bool statusVisible: loading || (app.programsState === "ready" && info !== null)
-    spacing: Kirigami.Units.smallSpacing
+    spacing: Look.s
 
     RowLayout {
         Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
-        QQC2.TextField {
+        spacing: Look.s
+        EntryField {
             id: field
             objectName: row.agent + "PathField"
             Layout.fillWidth: true
-            font.family: "monospace"
+            implicitWidth: 100
+            mono: true
             placeholderText: "Found automatically"
-            Accessible.name: (row.agent === "codex" ? "Codex" : "Claude Code") + " program"
+            Accessible.name: row.name + " program"
         }
-        QQC2.Button { objectName: row.agent + "ChooseButton"; text: "Choose\u2026"; icon.name: "document-open"; onClicked: chooser.open() }
-        QQC2.Button {
+        ActionButton { objectName: row.agent + "ChooseButton"; text: "Choose\u2026"; Accessible.name: "Choose the " + row.name + " program"; onClicked: chooser.open() }
+        ActionButton {
             objectName: row.agent + "AutoButton"
             text: "Automatic"
-            icon.name: "edit-clear"
+            Accessible.name: "Find " + row.name + " automatically"
             enabled: field.text !== ""
             onClicked: field.text = ""
         }
@@ -51,27 +53,26 @@ ColumnLayout {
         objectName: row.agent + "ProgramStatus"
         visible: row.statusVisible
         Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
-        QQC2.BusyIndicator { visible: row.loading; running: visible; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
-        Kirigami.Icon { visible: !row.loading && row.warning; source: "dialog-warning"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
-        QQC2.Label {
+        spacing: Look.s
+        QQC2.BusyIndicator { visible: row.loading; running: visible; implicitWidth: Look.size(16); implicitHeight: implicitWidth }
+        Glyph { visible: !row.loading && row.warning; source: "dialog-warning"; size: 16; color: Look.toneInk("attention") }
+        Words {
             objectName: row.agent + "ProgramStatusText"
             Layout.fillWidth: true
-            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
-            textFormat: Text.PlainText // the text comes from Core
             wrapMode: Text.WrapAnywhere
-            opacity: row.warning ? 1 : 0.75
-            color: row.warning && !row.loading ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
-            font.family: row.warning || row.loading ? Kirigami.Theme.defaultFont.family : "monospace"
-            text: row.loading ? "Looking for it\u2026" : row.statusText
+            quiet: !row.warning
+            color: row.warning && !row.loading ? Look.toneInk("attention") : quiet ? Look.quiet : Look.ink
+            font.family: row.warning || row.loading ? Application.font.family : "monospace"
+            font.pixelSize: Look.size(13)
+            text: row.loading ? "Looking for it\u2026" : row.statusText // the text comes from Core: Words is plain
         }
     }
     // ~/.local/bin/claude is a link that changes with every update: keep the path as chosen, never resolve it.
     FileDialog {
         id: chooser
-        title: row.agent === "codex" ? "Choose Codex" : "Choose Claude Code"
+        title: "Choose " + row.name
         options: FileDialog.DontResolveSymlinks
         currentFolder: StandardPaths.writableLocation(StandardPaths.HomeLocation) + "/.local/bin"
-        onAccepted: field.text = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
+        onAccepted: field.text = app.localPath(selectedFile)
     }
 }

@@ -18,26 +18,26 @@ Rectangle {
     readonly property bool shows: !!bar.headline
     objectName: "circlesBar"
     visible: shows
-    implicitHeight: shows ? column.implicitHeight + Kirigami.Units.largeSpacing * 2 : 0
-    color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(0.95, 0.75, 0.05, 0.16))
+    implicitHeight: shows ? column.implicitHeight + Look.m * 2 : 0
+    color: Qt.tint(Look.page, Qt.rgba(0.95, 0.75, 0.05, 0.16))
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Look.line }
 
     ColumnLayout {
         id: column
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: Kirigami.Units.largeSpacing }
-        spacing: Kirigami.Units.smallSpacing
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: Look.m; leftMargin: Look.xl; rightMargin: Look.xl }
+        spacing: Look.s
         RowLayout {
-            Kirigami.Icon { source: "view-refresh"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
-            QQC2.Label { objectName: "circlesHeadline"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; font.bold: true; text: box.bar.headline || "" }
-            QQC2.ToolButton {
+            spacing: Look.s
+            Glyph { source: "view-refresh"; size: 16 }
+            Words { objectName: "circlesHeadline"; Layout.fillWidth: true; wrapMode: Text.Wrap; font.weight: Font.DemiBold; text: box.bar.headline || "" }
+            ActionButton {
+                kind: "ghost"
                 icon.name: "help-contextual"
-                display: QQC2.AbstractButton.IconOnly
-                text: "A sign, not a verdict: a test run often on purpose, a long build, reading without edits or work outside this folder look the same."
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: text
+                tip: "A sign, not a verdict: a test run often on purpose, a long build, reading without edits or work outside this folder look the same."
             }
         }
-        QQC2.Label { objectName: "circlesSentence"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: box.bar.sentence || "" }
-        QQC2.Label {
+        Words { objectName: "circlesSentence"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; text: box.bar.sentence || "" }
+        Words {
             objectName: "circlesSample"
             visible: text !== ""
             Layout.fillWidth: true
@@ -50,15 +50,14 @@ Rectangle {
         }
         Flow {
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing * 2
-            QQC2.Button { objectName: "circlesTell"; visible: !box.writing; text: "Tell it something"; onClicked: { box.telling = true; Qt.callLater(field.take) } }
-            QQC2.Button { objectName: "circlesShowTries"; visible: box.bar.kind === "same_error"; text: "Show the tries"; onClicked: box.showTries() }
-            QQC2.Button {
+            spacing: Look.s
+            ActionButton { objectName: "circlesTell"; visible: !box.writing; text: "Tell it something"; onClicked: { box.telling = true; Qt.callLater(field.take) } }
+            ActionButton { objectName: "circlesShowTries"; visible: box.bar.kind === "same_error"; text: "Show the tries"; onClicked: box.showTries() }
+            ActionButton {
                 objectName: "circlesFine"
                 text: "It is fine"
                 onClicked: app.circles.setQuiet(box.agent.id, true)
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.text: "No bar and no notice for this agent. Its menu has \"Watch for circles again\"."
+                tip: "No bar and no notice for this agent. Its menu has \"Watch for circles again\"."
             }
         }
         TellField {

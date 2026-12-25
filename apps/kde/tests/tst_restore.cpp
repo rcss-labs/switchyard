@@ -111,6 +111,8 @@ private slots:
             first.controller.setAgentSearch("jenkins");
             first.controller.setSkillFilters({{"cli", "claude"}, {"kind", "plugin"}, {"scope", "user"}, {"text", "tera"}});
             first.controller.setSidebarWidth(333);
+            QVERIFY(!first.controller.property("toolsOpen").toBool()); // closed at first
+            first.controller.setProperty("toolsOpen", true);
             first.settle();
         }
         Run second(ini(), sock());
@@ -122,6 +124,7 @@ private slots:
         QCOMPARE(second.controller.skillFilters().value("text").toString(), QString("tera"));
         QCOMPARE(second.controller.skillFilters().value("kind").toString(), QString("plugin"));
         QCOMPARE(second.controller.sidebarWidth(), 333);
+        QVERIFY(second.controller.property("toolsOpen").toBool());
         QVERIFY(second.loaded());
         QCOMPARE(second.controller.selectedAgentId(), QString()); // the skills page was open, not an agent
         QCOMPARE(second.controller.agents()->rowCount(), 1);       // the search filter applies again

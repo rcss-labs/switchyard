@@ -1,50 +1,63 @@
 import QtQuick
-import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 SettingsPane {
     id: pane
     title: "Hosts"
-    showSave: false
+    heading: "Hosts"
+    sub: "Remote machines that run Switchyard Runner. Agents on a remote host appear in the sidebar tagged with its name."
     property string removeName: ""
+    property string added: ""
+    actions: ActionButton { objectName: "hostAdd"; kind: "primary"; icon.name: "list-add"; text: "Add host"; onClicked: adding.open() }
 
-    QQC2.Label { Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.75; text: "Remote machines that run Switchyard Runner. Agents on a remote host appear in the sidebar tagged with its name." }
-    Repeater {
-        model: app.hosts
-        delegate: Rectangle {
-            required property string name
-            required property string sshTarget
-            required property string daemonVersion
-            required property string status
-            required property string updateCommand
-            required property bool hasPrograms // an older Core cannot choose them
-            required property string claudePath
-            required property string codexPath
-            Layout.fillWidth: true
-            implicitHeight: hr.implicitHeight + Kirigami.Units.largeSpacing * 2
-            radius: Kirigami.Units.cornerRadius
-            color: Kirigami.Theme.alternateBackgroundColor
-            RowLayout {
-                id: hr
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Kirigami.Units.largeSpacing }
-                Rectangle { implicitWidth: Kirigami.Units.gridUnit * 0.7; implicitHeight: implicitWidth; radius: width / 2; color: status === "connected" ? Kirigami.Theme.positiveTextColor : status === "connecting" || status === "needs_update" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.negativeTextColor }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-                    QQC2.Label { textFormat: Text.PlainText; text: name; font.bold: true }
-                    QQC2.Label { textFormat: Text.PlainText; text: (name === "local" ? "This machine" : sshTarget) + (daemonVersion !== "" ? ", Core " + daemonVersion : ""); opacity: 0.75; elide: Text.ElideRight; Layout.fillWidth: true }
-                    QQC2.Label { visible: updateCommand !== ""; textFormat: Text.PlainText; text: "Run this on this computer:"; opacity: 0.75 }
-                    // Read-only but selectable: the owner copies the command as it is.
-                    TextEdit { visible: updateCommand !== ""; text: updateCommand; readOnly: true; selectByMouse: true; font.family: "monospace"; color: Kirigami.Theme.textColor; selectedTextColor: Kirigami.Theme.highlightedTextColor; selectionColor: Kirigami.Theme.highlightColor; wrapMode: TextEdit.Wrap; Layout.fillWidth: true }
+    Words { objectName: "hostAdded"; visible: text !== ""; text: pane.added; color: Look.toneInk("good"); wrapMode: Text.Wrap; Layout.fillWidth: true }
+    Card {
+        visible: app.hostCount > 0
+        Repeater {
+            model: app.hosts
+            delegate: ColumnLayout {
+                id: host
+                required property int index
+                required property string name
+                required property string sshTarget
+                required property string daemonVersion
+                required property string status
+                required property string updateCommand
+                required property bool hasPrograms // an older Core cannot choose them
+                required property string claudePath
+                required property string codexPath
+                Layout.fillWidth: true
+                spacing: 0
+                Rectangle { visible: host.index > 0; Layout.fillWidth: true; Layout.leftMargin: Look.l; Layout.rightMargin: Look.l; implicitHeight: 1; color: Look.line }
+                SettingRow {
+                    label: host.name
+                    hint: (host.name === "local" ? "This machine" : host.sshTarget) + (host.daemonVersion !== "" ? ", Core " + host.daemonVersion : "")
+                    iconName: host.name === "local" ? "computer" : "network-server"
+                    Pill {
+                        dotted: true
+                        tone: host.status === "connected" ? "good" : host.status === "connecting" || host.status === "needs_update" ? "attention" : "bad"
+                        text: host.status === "connected" ? "Connected" : host.status === "connecting" ? "Connecting" : host.status === "needs_update" ? "Needs update" : "Disconnected"
+                    }
+                    ActionButton { objectName: "hostPrograms-" + host.name; visible: host.name !== "local" && host.hasPrograms; text: "Programs\u2026"; Accessible.name: "Programs on " + host.name; onClicked: programs.show(host.name, host.sshTarget, host.claudePath, host.codexPath) }
+                    ActionButton { objectName: "hostRemove-" + host.name; visible: host.name !== "local"; kind: "danger"; icon.name: "edit-delete"; tip: "Remove " + host.name; onClicked: { pane.removeName = host.name; confirm.open() } }
                 }
-                QQC2.Label { textFormat: Text.PlainText; text: status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : status === "needs_update" ? "Update Switchyard on this computer" : "Disconnected" }
-                QQC2.Button { objectName: "hostPrograms-" + name; visible: name !== "local" && hasPrograms; text: "Programs..."; onClicked: programs.show(name, sshTarget, claudePath, codexPath) }
-                QQC2.Button { visible: name !== "local"; text: "Remove..."; icon.name: "edit-delete"; onClicked: { pane.removeName = name; confirm.open() } }
+                ColumnLayout {
+                    visible: host.status === "needs_update" || host.updateCommand !== ""
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Look.l
+                    Layout.rightMargin: Look.l
+                    Layout.bottomMargin: Look.m
+                    spacing: Look.xs
+                    Words { visible: host.status === "needs_update"; text: "Update Switchyard on this computer"; font.weight: Font.Medium; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Words { visible: host.updateCommand !== ""; text: "Run this on this computer:"; quiet: true }
+                    // Read-only but selectable: the owner copies the command as it is.
+                    TextEdit { visible: host.updateCommand !== ""; text: host.updateCommand; readOnly: true; selectByMouse: true; font.family: "monospace"; font.pixelSize: Look.size(13); color: Look.ink; selectionColor: Brand.signalOrange; selectedTextColor: Brand.carbon; wrapMode: TextEdit.Wrap; Layout.fillWidth: true }
+                }
             }
         }
     }
-    QQC2.Label { visible: app.hostCount === 0 && app.loadErrors.hosts === undefined; text: "No hosts."; opacity: 0.75 }
+    EmptyNote { visible: app.hostCount === 0 && app.loadErrors.hosts === undefined; Layout.fillWidth: true; title: "No hosts." }
     Kirigami.InlineMessage {
         Layout.fillWidth: true
         visible: app.loadErrors.hosts !== undefined
@@ -52,22 +65,56 @@ SettingsPane {
         text: app.plainText("Could not load hosts: " + app.loadErrors.hosts)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
-    Kirigami.Heading { level: 4; text: "Add a host" }
-    RowLayout {
-        Layout.fillWidth: true
-        QQC2.TextField { id: hostName; Layout.preferredWidth: Kirigami.Units.gridUnit * 10; placeholderText: "Name, for example debian-box" }
-        QQC2.TextField { id: target; Layout.fillWidth: true; placeholderText: "user@host or an ssh config alias"; font.family: "monospace" }
-        PrimaryButton {
-            text: "Add host"
-            icon.name: "list-add"
-            enabled: hostName.text.trim() !== "" && target.text.trim() !== ""
-            onClicked: app.call("hosts.add", { name: hostName.text.trim(), ssh_target: target.text.trim() }, function(ok, r, m) {
-                pane.report(ok, ok ? "Added " + hostName.text.trim() : m)
-                if (ok) { hostName.text = ""; target.text = "" }
+
+    // Connecting to the computer takes a while: the button says so and cannot be pressed again.
+    SyDialog {
+        id: adding
+        objectName: "hostAddDialog"
+        title: "Add a host"
+        preferredWidth: Look.size(520)
+        property string error: ""
+        property bool busy: false
+        readonly property bool dirty: opened && (hostName.text !== "" || target.text !== "")
+        onDirtyChanged: app.setUnsavedSettings("The host you are adding", dirty)
+        onOpened: { error = ""; pane.added = ""; if (!busy) { hostName.text = ""; target.text = "" } hostName.forceActiveFocus() }
+        function add() {
+            if (busy || hostName.text.trim() === "" || target.text.trim() === "") return
+            const name = hostName.text.trim()
+            busy = true
+            error = ""
+            app.call("hosts.add", { name: name, ssh_target: target.text.trim() }, function(ok, r, m) {
+                adding.busy = false
+                if (!ok) { adding.error = m; return }
+                pane.added = "Added " + name
+                adding.close()
             })
         }
+        ColumnLayout {
+            spacing: Look.m
+            Labeled {
+                label: "Name"
+                EntryField { id: hostName; objectName: "hostAddName"; Layout.fillWidth: true; readOnly: adding.busy; placeholderText: "Name, for example debian-box"; Accessible.name: "Name"; onAccepted: adding.add() }
+            }
+            Labeled {
+                label: "SSH target"
+                EntryField { id: target; objectName: "hostAddTarget"; Layout.fillWidth: true; readOnly: adding.busy; mono: true; placeholderText: "user@host or an ssh config alias"; Accessible.name: "SSH target"; onAccepted: adding.add() }
+            }
+            RowLayout {
+                visible: adding.busy
+                spacing: Look.s
+                Words { objectName: "hostAddProgress"; text: "Connecting to the computer\u2026"; quiet: true }
+            }
+            Words { objectName: "hostAddError"; visible: text !== ""; text: adding.error; color: Look.toneInk("bad"); wrapMode: Text.Wrap; Layout.fillWidth: true }
+        }
+        footer: DialogButtons {
+            objectName: "hostAddButtons"
+            acceptText: "Add host"
+            busy: adding.busy
+            acceptEnabled: hostName.text.trim() !== "" && target.text.trim() !== ""
+            onRejected: adding.close()
+            onAccepted: adding.add()
+        }
     }
-    QQC2.Label { textFormat: Text.PlainText; text: pane.message; color: pane.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
     // Core asks that computer whether the paths can be used before it saves them.
     SyDialog {
@@ -77,14 +124,18 @@ SettingsPane {
         property string error: ""
         property bool busy: false
         title: "Programs on " + host
+        preferredWidth: Look.size(520)
         function show(name, ssh, claude, codex) { host = name; sshTarget = ssh; hostClaude.text = claude; hostCodex.text = codex; error = ""; open() }
         ColumnLayout {
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { text: "Full paths on that computer. Used from the next start of an agent."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-            Kirigami.FormLayout {
-                Layout.fillWidth: true
-                QQC2.TextField { id: hostClaude; objectName: "hostClaudeField"; Kirigami.FormData.label: "Claude Code:"; placeholderText: "Found automatically"; font.family: "monospace"; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 22 }
-                QQC2.TextField { id: hostCodex; objectName: "hostCodexField"; Kirigami.FormData.label: "Codex:"; placeholderText: "Found automatically"; font.family: "monospace"; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 22 }
+            spacing: Look.m
+            Words { text: "Full paths on that computer. Used from the next start of an agent."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Labeled {
+                label: "Claude Code"
+                EntryField { id: hostClaude; objectName: "hostClaudeField"; Layout.fillWidth: true; mono: true; placeholderText: "Found automatically"; Accessible.name: "Claude Code program" }
+            }
+            Labeled {
+                label: "Codex"
+                EntryField { id: hostCodex; objectName: "hostCodexField"; Layout.fillWidth: true; mono: true; placeholderText: "Found automatically"; Accessible.name: "Codex program" }
             }
             Kirigami.InlineMessage { Layout.fillWidth: true; visible: programs.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(programs.error) }
             DialogButtons {
@@ -106,8 +157,8 @@ SettingsPane {
         property string error: ""
         onOpened: error = ""
         ColumnLayout {
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { textFormat: Text.PlainText; text: "Remove the host \"" + pane.removeName + "\"? Nothing is stored on the remote machine, but its agents disappear from the list."; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            spacing: Look.l
+            Words { text: "Remove the host \"" + pane.removeName + "\"? Nothing is stored on the remote machine, but its agents disappear from the list."; wrapMode: Text.Wrap; Layout.fillWidth: true }
             Kirigami.InlineMessage { Layout.fillWidth: true; visible: confirm.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(confirm.error) }
             DialogButtons {
                 acceptText: "Remove"

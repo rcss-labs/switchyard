@@ -11,7 +11,7 @@ esac
 cd "$(dirname "$0")/.."
 build_dir="${BUILD_DIR:-/tmp/sy-build}"
 # The programs of the critical run, both built and run. A new one is only in the full run until it is added here.
-critical_tests=(tst_wire tst_client tst_models tst_markdown tst_links tst_insight tst_suggest tst_workers tst_questions tst_connectors tst_controller)
+critical_tests=(tst_wire tst_client tst_models tst_markdown tst_links tst_insight tst_suggest tst_workers tst_questions tst_connectors tst_controller tst_instance tst_scheme)
 options=() targets=()
 if $critical; then
     # Nobody debugs this build. The fake Core is not needed, nor are the tests that are not run.

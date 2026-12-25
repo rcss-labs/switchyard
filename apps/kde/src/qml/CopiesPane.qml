@@ -6,9 +6,10 @@ import org.kde.kirigami as Kirigami
 /// Settings, Disk: the old copies of the code. The one screen from which the owner deletes folders: a kept row says
 /// why, and nothing goes without the confirmation that shows every path (CopiesConfirmDialog). Names and paths come
 /// from outside: every one is plain text.
-ColumnLayout {
+SettingsPane {
     id: pane
     objectName: "copiesPane"
+    title: "Disk"
     property bool showAll: false
     property var expanded: ({}) // ids whose file names are shown
     readonly property var v: app.copies.view
@@ -24,7 +25,6 @@ ColumnLayout {
     }
     readonly property var job: v.job || ({})
     readonly property bool connected: app.connectionState === "connected"
-    spacing: Kirigami.Units.largeSpacing
     // The list is read, and measured by Core, only while it can be seen.
     onVisibleChanged: app.copies.setShown(visible)
     Component.onCompleted: if (visible) app.copies.setShown(true)
@@ -37,23 +37,25 @@ ColumnLayout {
 
     CopiesConfirmDialog {}
 
-    Panel {
+    Card {
         title: "Old copies of the code"
+      ColumnLayout {
         Layout.fillWidth: true
-        Layout.maximumWidth: Kirigami.Units.gridUnit * 56
+        Layout.margins: Look.l
+        spacing: Look.s
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: Kirigami.Units.largeSpacing
+            spacing: Look.l
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 0
-                Kirigami.Heading { objectName: "copiesTotal"; level: 3; textFormat: Text.PlainText; text: pane.v.total || ""; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                QQC2.Label { textFormat: Text.PlainText; text: pane.v.merged || ""; visible: !!pane.v.loaded; opacity: 0.75; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                Words { objectName: "copiesTotal"; font.pixelSize: Look.size(17); font.weight: Font.DemiBold; text: pane.v.total || ""; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                Words { text: pane.v.merged || ""; visible: !!pane.v.loaded; quiet: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
             }
-            QQC2.BusyIndicator { visible: !!pane.v.measuring; running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-            QQC2.Label { textFormat: Text.PlainText; text: pane.v.measuring ? "Measuring\u2026" : pane.v.measured || ""; visible: text !== ""; opacity: 0.6; font: Kirigami.Theme.smallFont }
-            QQC2.Button {
+            QQC2.BusyIndicator { visible: !!pane.v.measuring; running: visible; implicitWidth: Look.size(22); implicitHeight: implicitWidth }
+            Words { text: pane.v.measuring ? "Measuring\u2026" : pane.v.measured || ""; visible: text !== ""; quiet: true; small: true }
+            ActionButton {
                 objectName: "copiesMeasure"
                 text: "Measure again"
                 visible: !pane.v.measuring
@@ -72,19 +74,19 @@ ColumnLayout {
         RowLayout {
             visible: !!pane.v.result
             Layout.fillWidth: true
-            QQC2.Label { objectName: "copiesResult"; textFormat: Text.PlainText; text: pane.v.result || ""; Layout.fillWidth: true; wrapMode: Text.Wrap; font.bold: true }
-            QQC2.Button { objectName: "copiesResultDone"; text: "OK"; onClicked: app.copies.dismissResult() }
+            Words { objectName: "copiesResult"; text: pane.v.result || ""; Layout.fillWidth: true; wrapMode: Text.Wrap; font.weight: Font.DemiBold }
+            ActionButton { objectName: "copiesResultDone"; text: "OK"; onClicked: app.copies.dismissResult() }
         }
         Repeater {
             model: pane.v.notListed || []
-            QQC2.Label { required property var modelData; textFormat: Text.PlainText; text: modelData; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Words { required property var modelData; text: modelData; quiet: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
         }
         RowLayout {
             visible: !pane.v.loaded && !!pane.v.loading
-            QQC2.BusyIndicator { running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-            QQC2.Label { textFormat: Text.PlainText; text: "Looking at the copies\u2026"; opacity: 0.7 }
+            QQC2.BusyIndicator { running: visible; implicitWidth: Look.size(22); implicitHeight: implicitWidth }
+            Words { text: "Looking at the copies\u2026"; quiet: true }
         }
-        QQC2.Label { textFormat: Text.PlainText; visible: !!pane.v.loaded && pane.rows.length === 0; text: "There is no old copy of the code."; opacity: 0.7 }
+        Words { visible: !!pane.v.loaded && pane.rows.length === 0; text: "There is no old copy of the code."; quiet: true }
 
         Repeater {
             model: app.copies.rowIds
@@ -97,97 +99,94 @@ ColumnLayout {
                 // The first three, the rest on request, and whatever something is happening to.
                 visible: pane.showAll || index < 3 || !!copy.state
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                Kirigami.Separator { Layout.fillWidth: true }
+                spacing: Look.s
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Kirigami.Units.largeSpacing
+                    spacing: Look.l
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
                         opacity: line.copy.removable || line.copy.state ? 1 : 0.6
-                        QQC2.Label {
-                            textFormat: Text.PlainText
-                            text: line.copy.label || ""
-                            font.bold: true
+                        Words {
+                                        text: line.copy.label || ""
+                            font.weight: Font.DemiBold
                             font.underline: !!line.copy.sessionId && open.hovered
                             Layout.fillWidth: true
                             elide: Text.ElideMiddle
                             HoverHandler { id: open; cursorShape: line.copy.sessionId ? Qt.PointingHandCursor : Qt.ArrowCursor }
                             TapHandler { enabled: !!line.copy.sessionId; onTapped: app.selectAgent(line.copy.sessionId) }
                         }
-                        QQC2.Label { textFormat: Text.PlainText; text: line.copy.summary || ""; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere }
+                        Words { text: line.copy.summary || ""; small: true; Layout.fillWidth: true; wrapMode: Text.WrapAtWordBoundaryOrAnywhere }
                         Repeater {
                             model: pane.expanded[line.copy.id] ? line.copy.names : []
-                            QQC2.Label { required property var modelData; textFormat: Text.PlainText; text: modelData; font.family: "monospace"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                            Words { required property var modelData; text: modelData; font.family: "monospace"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                         }
-                        QQC2.Label {
+                        Words {
                             objectName: "copyState_" + (line.copy.id || "")
-                            textFormat: Text.PlainText
-                            visible: !!line.copy.state
+                                        visible: !!line.copy.state
                             text: line.copy.stateText || ""
-                            color: line.copy.state === "kept" || line.copy.state === "unknown" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
-                            font.bold: true
+                            color: line.copy.state === "kept" || line.copy.state === "unknown" ? Look.toneInk("attention") : Look.ink
+                            font.weight: Font.DemiBold
                             Layout.fillWidth: true
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                         }
                     }
-                    QQC2.Button {
-                        flat: true
+                    ActionButton {
+                        kind: "ghost"
                         visible: (line.copy.names || []).length > 0
                         text: pane.expanded[line.copy.id] ? "Hide" : "Show"
                         onClicked: pane.toggleNames(line.copy.id)
                     }
-                    QQC2.Label {
-                        textFormat: Text.PlainText
-                        text: line.copy.size || ""
+                    Words {
+                                text: line.copy.size || ""
                         opacity: line.copy.measured ? 1 : 0.6
                         horizontalAlignment: Text.AlignRight
-                        Layout.preferredWidth: Kirigami.Units.gridUnit * 8
+                        Layout.preferredWidth: Look.size(120)
                     }
-                    QQC2.ToolButton {
+                    ActionButton {
                         id: more
                         objectName: "copyMenu_" + (line.copy.id || "")
+                        kind: "ghost"
                         icon.name: "overflow-menu"
-                        display: QQC2.AbstractButton.IconOnly
-                        text: "Actions"
+                        tip: "Actions"
                         Accessible.name: "Actions for " + (line.copy.label || "")
                         onClicked: menu.openFor(line.copy, more)
                     }
                 }
             }
         }
-        QQC2.Button {
+        ActionButton {
             objectName: "copiesMore"
             visible: !pane.showAll && pane.rows.length > 3
             text: "Show " + (pane.rows.length - 3) + " more"
             onClicked: pane.showAll = true
         }
-        Kirigami.Separator { Layout.fillWidth: true }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
+        Words {
+            visible: !pane.job.running
+            text: "Kept: everything with work that exists only here"
+            small: true
+            quiet: true
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+        }
         RowLayout {
             Layout.fillWidth: true
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.ProgressBar { visible: !!pane.job.running; from: 0; to: Math.max(1, pane.job.total || 1); value: pane.job.done || 0 }
-            QQC2.Label { textFormat: Text.PlainText; visible: !!pane.job.running; text: (pane.job.done || 0) + " of " + (pane.job.total || 0) }
-            QQC2.Label {
-                textFormat: Text.PlainText
-                visible: !pane.job.running
-                text: "Kept: everything with work that exists only here"
-                font: Kirigami.Theme.smallFont
-                opacity: 0.7
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-            }
-            Item { Layout.fillWidth: true; visible: !!pane.job.running }
-            QQC2.BusyIndicator { visible: !!pane.v.sending; running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-            QQC2.Button {
+            spacing: Look.l
+            ProgressLine { visible: !!pane.job.running; from: 0; to: Math.max(1, pane.job.total || 1); value: pane.job.done || 0 }
+            Words { visible: !!pane.job.running; text: (pane.job.done || 0) + " of " + (pane.job.total || 0) }
+            Item { Layout.fillWidth: true }
+            QQC2.BusyIndicator { visible: !!pane.v.sending; running: visible; implicitWidth: Look.size(22); implicitHeight: implicitWidth }
+            ActionButton {
                 objectName: "copiesStop"
                 visible: !!pane.job.running
                 text: pane.job.stopping ? "Stopping after this copy\u2026" : "Stop"
                 enabled: !pane.job.stopping && pane.connected
                 onClicked: app.copies.stop()
             }
-            PrimaryButton {
+            ActionButton {
+                kind: "primary"
                 objectName: "copiesFree"
                 visible: !pane.job.running && !!pane.v.button
                 enabled: !pane.v.busy && pane.connected
@@ -195,13 +194,16 @@ ColumnLayout {
                 onClicked: app.copies.askFree()
             }
         }
+      }
     }
 
-    Panel {
+    Card {
         title: "Removed in the last 7 days"
         visible: pane.removed.length > 0
+      ColumnLayout {
         Layout.fillWidth: true
-        Layout.maximumWidth: Kirigami.Units.gridUnit * 56
+        Layout.margins: Look.l
+        spacing: Look.m
         Repeater {
             model: app.copies.removedIds
             RowLayout {
@@ -209,23 +211,22 @@ ColumnLayout {
                 required property string copyId
                 readonly property var entry: pane.removedById[copyId] || ({})
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.largeSpacing
+                spacing: Look.l
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 0
-                    QQC2.Label { textFormat: Text.PlainText; text: gone.entry.label || ""; font.bold: true; Layout.fillWidth: true; elide: Text.ElideMiddle }
-                    QQC2.Label { textFormat: Text.PlainText; text: gone.entry.when || ""; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                    QQC2.Label { textFormat: Text.PlainText; visible: !!gone.entry.problem; text: gone.entry.problem || ""; color: Kirigami.Theme.negativeTextColor; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    Words { text: gone.entry.label || ""; font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideMiddle }
+                    Words { text: gone.entry.when || ""; small: true; quiet: true }
+                    Words { visible: !!gone.entry.problem; text: gone.entry.problem || ""; color: Look.toneInk("bad"); Layout.fillWidth: true; wrapMode: Text.Wrap }
                 }
-                QQC2.Label {
+                Words {
                     objectName: "removedUnknown_" + (gone.entry.id || "")
-                    textFormat: Text.PlainText
-                    visible: !!gone.entry.notKnown
+                        visible: !!gone.entry.notKnown
                     text: "Not known yet whether it was removed"
-                    color: Kirigami.Theme.neutralTextColor
-                    font.bold: true
+                    color: Look.toneInk("attention")
+                    font.weight: Font.DemiBold
                 }
-                QQC2.Button {
+                ActionButton {
                     objectName: "copyBringBack_" + (gone.entry.id || "")
                     visible: !gone.entry.notKnown
                     text: gone.entry.restoring ? "Bringing back\u2026" : "Bring back"
@@ -234,6 +235,7 @@ ColumnLayout {
                 }
             }
         }
+      }
     }
 
     // One menu, holding the copy it was opened for: rows move while sizes arrive.
@@ -284,17 +286,15 @@ ColumnLayout {
         title: "Count as build output"
         onOpened: buildButtons.focusCancel()
         ColumnLayout {
-            spacing: Kirigami.Units.largeSpacing
-            QQC2.Label {
-                textFormat: Text.PlainText
+            spacing: Look.l
+            Words {
                 Layout.fillWidth: true
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                font.bold: true
+                font.weight: Font.DemiBold
                 objectName: "buildQuestionText"
                 text: "Count \u201c" + app.copies.shown(buildQuestion.name) + "\u201d as build output in " + app.copies.shown(buildQuestion.project.split("/").pop()) + "?"
             }
-            QQC2.Label {
-                textFormat: Text.PlainText
+            Words {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: "Every ignored file or folder of this name, in every copy of this project, no longer keeps a copy. It is deleted with a freed copy and cannot be brought back."

@@ -75,6 +75,8 @@ SyDialog {
     }
     /// The computer of the agent cannot take files yet: the owner is asked whether to start without them.
     property bool offerWithout: false
+    /// Why the last start was refused.
+    property string error: ""
     function send(withFiles) {
         const request = sheet.request()
         if (!withFiles) delete request.attachments
@@ -84,7 +86,7 @@ SyDialog {
         app.createAgent(request, function(ok, r, m) {
             sheet.busy = false
             if (!ok) {
-                error.text = app.plainText(m)
+                sheet.error = app.plainText(m)
                 sheet.offerWithout = !!request.attachments && m.indexOf("Update Switchyard on") >= 0
                 return
             }
@@ -108,7 +110,7 @@ SyDialog {
         return t
     }
     title: sourced ? "Send to agent" : "New agent"
-    preferredWidth: Kirigami.Units.gridUnit * 40
+    preferredWidth: Look.size(640)
 
     readonly property string chosenHost: hostChoices[hostBox.currentIndex] || "local"
     onChosenHostChanged: if (visible) app.suggest.setHost(chosenHost)
@@ -149,7 +151,7 @@ SyDialog {
     onAboutToShow: {
         app.suggest.reset()
         templateKey = ""; blankValues = ({})
-        busy = false; error.text = ""; offerWithout = false
+        busy = false; error = ""; offerWithout = false; moreOpen = false
         if (chips.files) chips.files.clear()
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
@@ -172,8 +174,13 @@ SyDialog {
 
     QtObject { id: workspace; property string current: "worktree" }
 
+    /// Name, branch, base branch and account are closed at first, unless one of them has something to say.
+    property bool moreOpen: false
+    readonly property bool moreNeeded: (templateKey !== "" && !!(template.name || template.base_branch || use.branch)) || error !== ""
+    onMoreNeededChanged: if (moreNeeded) moreOpen = true
+
     ColumnLayout {
-        spacing: Kirigami.Units.largeSpacing
+        spacing: Look.l
 
         TemplateCards {
             Layout.fillWidth: true
@@ -185,17 +192,15 @@ SyDialog {
         ColumnLayout {
             visible: sheet.templateKey !== ""
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
+            spacing: Look.m
             Repeater {
                 // By name only, so that typing does not rebuild the fields.
                 model: (sheet.use.blanks || []).join("\n").split("\n").filter(b => b !== "")
-                ColumnLayout {
+                LabeledField {
                     id: blank
                     required property string modelData
-                    Layout.fillWidth: true
-                    spacing: 2
-                    QQC2.Label { textFormat: Text.PlainText; text: blank.modelData; font.bold: true }
-                    QQC2.TextField {
+                    label: modelData
+                    EntryField {
                         objectName: "blank_" + blank.modelData
                         Layout.fillWidth: true
                         placeholderText: app.plainText("{" + blank.modelData + "}")
@@ -210,56 +215,62 @@ SyDialog {
                     }
                 }
             }
-            QQC2.Label { visible: preview.visible; text: "First message"; font.bold: true }
-            Rectangle {
-                id: preview
+            LabeledField {
                 visible: (sheet.template.first_prompt || "") !== ""
-                Layout.fillWidth: true
-                implicitHeight: Math.min(message.implicitHeight + Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 10)
-                radius: Kirigami.Units.cornerRadius
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.045)
-                Flickable {
-                    anchors.fill: parent
-                    anchors.margins: Kirigami.Units.largeSpacing
-                    contentHeight: message.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    Text {
-                        id: message
-                        objectName: "templateMessagePreview"
-                        width: parent.width
-                        textFormat: Text.RichText // made of escaped text by app.templates
-                        wrapMode: Text.Wrap
-                        color: Kirigami.Theme.textColor
-                        text: sheet.use.html || ""
+                label: "First message"
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: Math.min(message.implicitHeight + Look.m * 2, Look.size(180))
+                    radius: Look.radius
+                    color: Look.hover
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: Look.m
+                        contentHeight: message.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        Text {
+                            id: message
+                            objectName: "templateMessagePreview"
+                            width: parent.width
+                            textFormat: Text.RichText // made of escaped text by app.templates
+                            wrapMode: Text.Wrap
+                            color: Look.ink
+                            font.pixelSize: Look.text
+                            text: sheet.use.html || ""
+                        }
                     }
                 }
             }
         }
 
-        Kirigami.FormLayout {
-            Layout.fillWidth: true
-
-            TextBlock {
-                visible: sheet.sourced
-                Kirigami.FormData.label: "What it is about:"
+        LabeledField {
+            visible: sheet.sourced
+            label: "What it is about"
+            EntryArea {
                 Layout.fillWidth: true
-                rows: 7
+                Layout.preferredHeight: Look.size(140)
                 readOnly: true
+                Accessible.name: "What it is about"
                 text: sheet.sourced ? sheet.sourceItem.title + "\n" + sheet.sourceItem.url + "\n\n(source text, treated as untrusted)\n" + sheet.sourceItem.body : ""
             }
-            TextBlock {
+        }
+        LabeledField {
+            visible: !sheet.sourced && sheet.templateKey === ""
+            label: "What should it do?"
+            EntryArea {
                 id: prompt
                 objectName: "promptField"
-                visible: !sheet.sourced && sheet.templateKey === ""
-                Kirigami.FormData.label: "What should it do?"
                 Layout.fillWidth: true
-                rows: 5
+                area.Accessible.name: "What should it do?"
                 placeholderText: "Leave it empty to start at a blank terminal."
             }
+        }
+        LabeledField {
+            visible: app.attachments.supported
+            label: "Files"
             AttachmentChips {
                 id: chips
-                Kirigami.FormData.label: "Files:"
                 Layout.fillWidth: true
                 DropArea { // over the whole sheet: inside the form, the layout would size it
                     parent: sheet.contentItem
@@ -269,31 +280,30 @@ SyDialog {
                     onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
                 }
             }
-            Connections { target: prompt.area.Keys; function onPressed(event) { chips.paste(event) } }
-            QQC2.TextField {
-                id: name
-                Kirigami.FormData.label: "Name:"
-                Layout.fillWidth: true
-                placeholderText: "Untitled agent"
-            }
+        }
+        Connections { target: prompt.area.Keys; function onPressed(event) { chips.paste(event) } }
 
-            ColumnLayout {
-                visible: !sheet.sourced
-                Kirigami.FormData.label: "Workspace:"
-                Kirigami.FormData.buddyFor: wsRepo
-                QQC2.RadioButton { id: wsRepo; text: "Repo + new worktree"; checked: workspace.current === "worktree"; onToggled: { workspace.current = "worktree"; app.suggest.ownerChose() } }
-                QQC2.RadioButton { text: "Existing folder (no worktree)"; checked: workspace.current === "folder"; onToggled: { workspace.current = "folder"; app.suggest.ownerChose() } }
-                QQC2.RadioButton { text: "Empty scratch folder"; checked: workspace.current === "scratch"; onToggled: { workspace.current = "scratch"; app.suggest.ownerChose() } }
+        LabeledField {
+            visible: !sheet.sourced
+            label: "Work in"
+            Segments {
+                objectName: "workspaceChoice"
+                prefix: "workspace-"
+                options: [{ id: "worktree", label: "Repo + new worktree" }, { id: "folder", label: "Existing folder" }, { id: "scratch", label: "Scratch folder" }]
+                current: workspace.current
+                onPicked: (id) => { workspace.current = id; app.suggest.ownerChose() }
             }
+        }
 
-            QQC2.ComboBox {
+        LabeledField {
+            visible: workspace.current === "worktree"
+            label: "Repo"
+            EditableDropdown {
                 id: repo
                 objectName: "repoBox"
-                visible: workspace.current === "worktree"
-                Kirigami.FormData.label: "Repo:"
                 Layout.fillWidth: true
-                editable: true
-                implicitWidth: Kirigami.Units.gridUnit * 20 // a long path fills the field, it does not widen the sheet
+                implicitWidth: Look.size(340) // a long path fills the field, it does not widen the sheet
+                Accessible.name: "Repo"
                 model: app.repos.map(r => r.path)
                 /// The repository meant; a change of the list must not put another one in its place.
                 property string kept: ""
@@ -307,126 +317,168 @@ SyDialog {
             // What the suggestion says about the field above: quiet lines, never an error.
             ColumnLayout {
                 objectName: "suggestStatus"
-                visible: workspace.current === "worktree" && (app.suggest.looking || app.suggest.reason !== "" || app.suggest.hint !== "" || app.suggest.problem !== "")
+                visible: app.suggest.looking || app.suggest.reason !== "" || app.suggest.hint !== "" || app.suggest.problem !== ""
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
+                spacing: Look.xs
                 RowLayout {
                     visible: app.suggest.looking
-                    spacing: Kirigami.Units.smallSpacing
-                    QQC2.BusyIndicator { running: parent.visible; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
-                    QQC2.Label { objectName: "suggestLooking"; text: "Finding the right repository\u2026"; opacity: 0.8 }
+                    spacing: Look.s
+                    QQC2.BusyIndicator { running: parent.visible; implicitWidth: Look.size(16); implicitHeight: implicitWidth }
+                    Words { objectName: "suggestLooking"; text: "Finding the right repository\u2026"; quiet: true }
                 }
-                QQC2.Label { objectName: "suggestReason"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.reason }
-                QQC2.Label { objectName: "suggestHint"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.hint }
-                QQC2.Label { objectName: "suggestProblem"; visible: text !== ""; Layout.fillWidth: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 20; wrapMode: Text.Wrap; opacity: 0.8; textFormat: Text.PlainText; text: app.suggest.problem }
+                Words { objectName: "suggestReason"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; quiet: true; text: app.suggest.reason }
+                Words { objectName: "suggestHint"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; quiet: true; text: app.suggest.hint }
+                Words { objectName: "suggestProblem"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; quiet: true; text: app.suggest.problem }
             }
-            QQC2.TextField {
-                id: branch
-                visible: workspace.current === "worktree"
-                Kirigami.FormData.label: "Branch:"
-                Layout.fillWidth: true
-                font.family: "monospace"
-                placeholderText: sheet.use.branch || sheet.suggestedBranch()
-            }
-            QQC2.TextField {
-                id: base
-                visible: workspace.current === "worktree"
-                Kirigami.FormData.label: "Base branch:"
-                Layout.fillWidth: true
-                font.family: "monospace"
-                placeholderText: "main"
-            }
+        }
 
+        LabeledField {
+            visible: workspace.current === "folder"
+            label: "Folder"
             RowLayout {
-                visible: workspace.current === "folder"
-                Kirigami.FormData.label: "Folder:"
-                Layout.fillWidth: true
-                QQC2.TextField { id: folder; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "/path/to/folder" }
-                QQC2.Button { text: "Browse..."; icon.name: "document-open-folder"; onClicked: folderDialog.open() }
+                spacing: Look.s
+                EntryField { id: folder; Layout.fillWidth: true; mono: true; placeholderText: "/path/to/folder"; Accessible.name: "Folder" }
+                ActionButton { text: "Browse\u2026"; icon.name: "document-open-folder"; onClicked: folderDialog.open() }
             }
             Kirigami.InlineMessage {
-                visible: workspace.current === "folder"
                 Layout.fillWidth: true
+                visible: true
                 type: Kirigami.MessageType.Warning
                 text: "The agent runs in this folder as it is. Edits land directly in it, with no worktree to throw away."
             }
-            QQC2.Label {
-                textFormat: Text.PlainText
-                visible: workspace.current === "scratch"
-                Kirigami.FormData.label: "Folder:"
+        }
+        LabeledField {
+            visible: workspace.current === "scratch"
+            label: "Folder"
+            Words {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: (app.settings.scratch_root || "~/switchyard/scratch") + "/<id>, created with git init so the Diff tab works"
             }
+        }
 
-            QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
-            QQC2.Label {
-                objectName: "agentLimitHint"
-                visible: sheet.limitSuggestion !== "" && sheet.agentName === sheet.limitSuggestion
-                textFormat: Text.PlainText
-                opacity: 0.8
-                text: app.limits.toolName(sheet.limitSuggestion) + " has more left"
-            }
-            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h) }
-
-            WorksAs {
-                objectName: "worksAs"
-                visible: app.account.supported
-                Kirigami.FormData.label: "Works as:"
-                Layout.fillWidth: true
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 20
-                wanted: sheet.visible
-                repoPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
-                host: sheet.chosenHost
-            }
-
-            ColumnLayout {
-                objectName: "remoteControl"
-                visible: sheet.remoteAvailable
-                Kirigami.FormData.label: "Remote control:"
-                Kirigami.FormData.buddyFor: remoteSwitch
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.Switch {
-                    id: remoteSwitch
-                    objectName: "remoteControlSwitch"
-                    enabled: sheet.agentName === "claude"
-                    checked: sheet.agentName === "claude" && sheet.remoteOn // Codex cannot do it for one agent: off, and not asked
-                    onToggled: sheet.remoteOn = checked
-                    Accessible.name: "Remote control"
-                    Accessible.description: remoteHelp.text
+        RowLayout {
+            spacing: Look.l
+            LabeledField {
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                label: "Agent"
+                Dropdown { id: agentBox; objectName: "agentBox"; Layout.fillWidth: true; model: ["Claude Code", "Codex"]; Accessible.name: "Agent" }
+                Words {
+                    objectName: "agentLimitHint"
+                    visible: sheet.limitSuggestion !== "" && sheet.agentName === sheet.limitSuggestion
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    quiet: true
+                    small: true
+                    text: app.limits.toolName(sheet.limitSuggestion) + " has more left"
                 }
-                QQC2.Label {
+            }
+            LabeledField {
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                label: "Host"
+                Dropdown { id: hostBox; objectName: "hostBox"; Layout.fillWidth: true; Accessible.name: "Host"; model: sheet.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h) }
+            }
+        }
+
+        // The note on privacy is in view whenever remote control is on.
+        RowLayout {
+            objectName: "remoteControl"
+            visible: sheet.remoteAvailable
+            Layout.fillWidth: true
+            spacing: Look.m
+            Toggle {
+                id: remoteSwitch
+                objectName: "remoteControlSwitch"
+                Layout.alignment: Qt.AlignTop
+                enabled: sheet.agentName === "claude"
+                opacity: enabled ? 1 : 0.45
+                checked: sheet.agentName === "claude" && sheet.remoteOn // Codex cannot do it for one agent: off, and not asked
+                onToggled: sheet.remoteOn = checked
+                Accessible.name: "Remote control"
+                Accessible.description: remoteHelp.text
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Look.xs
+                Words { text: "Remote control"; font.weight: Font.Medium }
+                Words {
                     id: remoteHelp
                     objectName: "remoteControlHelp"
-                    textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 20
                     wrapMode: Text.Wrap
-                    opacity: 0.8
-                    font: Kirigami.Theme.smallFont
+                    quiet: true
+                    small: true
                     text: sheet.agentName === "claude" ? "Follow and steer this agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation."
                                                        : "Codex cannot do this for a single agent yet."
                 }
             }
         }
 
-
-        QQC2.Button {
-            objectName: "saveAsTemplate"
-            visible: app.templates.supported
-            text: "Save as template\u2026"
-            icon.name: "document-save-as"
-            flat: true
-            onClicked: sheet.saveAsTemplate(sheet.asTemplate())
+        ActionButton {
+            id: moreButton
+            objectName: "moreOptions"
+            kind: "ghost"
+            text: "More options"
+            icon.name: sheet.moreOpen ? "arrow-down" : "arrow-right"
+            Accessible.description: sheet.moreOpen ? "Shown" : "Hidden"
+            onClicked: {
+                sheet.moreOpen = !sheet.moreOpen
+                if (sheet.moreOpen) revealMore.restart()
+            }
+            // What opens is below the button: it is brought into view, once it has its place.
+            Timer {
+                id: revealMore
+                interval: 50
+                onTriggered: {
+                    const flick = sheet.flickable
+                    flick.contentY = Math.max(0, Math.min(moreButton.mapToItem(flick.contentItem, 0, 0).y - Look.s, flick.contentHeight - flick.height))
+                }
+            }
         }
-        Kirigami.InlineMessage { id: error; objectName: "sheetError"; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
-        QQC2.Button { objectName: "startWithoutFiles"; visible: sheet.offerWithout && error.text !== ""; enabled: !sheet.busy; text: "Start without the files"; onClicked: sheet.send(false) }
+        ColumnLayout {
+            visible: sheet.moreOpen
+            Layout.fillWidth: true
+            spacing: Look.l
+            LabeledField {
+                label: "Name"
+                EntryField { id: name; objectName: "nameField"; Layout.fillWidth: true; placeholderText: "Untitled agent"; Accessible.name: "Name" }
+            }
+            RowLayout {
+                visible: workspace.current === "worktree"
+                spacing: Look.l
+                LabeledField {
+                    Layout.preferredWidth: 2
+                    label: "Branch"
+                    EntryField { id: branch; objectName: "branchField"; Layout.fillWidth: true; mono: true; placeholderText: sheet.use.branch || sheet.suggestedBranch(); Accessible.name: "Branch" }
+                }
+                LabeledField {
+                    Layout.preferredWidth: 1
+                    label: "Base branch"
+                    EntryField { id: base; objectName: "baseField"; Layout.fillWidth: true; mono: true; placeholderText: "main"; Accessible.name: "Base branch" }
+                }
+            }
+        }
+        // Which account it will work as is a fact to know before starting, not an option.
+        LabeledField {
+            visible: app.account.supported
+            label: "Works as"
+            WorksAs {
+                objectName: "worksAs"
+                Layout.fillWidth: true
+                wanted: sheet.visible
+                repoPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
+                host: sheet.chosenHost
+            }
+        }
     }
 
-    // Always in view: the form scrolls, the buttons do not.
+    // Always in view: the form scrolls; the buttons, and why a start was refused, do not.
     footer: DialogButtons {
         objectName: "sheetButtons"
+        errorName: "sheetError"
+        error: sheet.error
         acceptText: sheet.sourced ? "Send to agent" : "Start agent"
         busy: sheet.busy
         acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
@@ -434,7 +486,18 @@ SyDialog {
                        && (sheet.templateKey === "" || sheet.use.complete === true)
         onRejected: sheet.close()
         onAccepted: sheet.send(true)
+        leading: [
+            ActionButton {
+                objectName: "saveAsTemplate"
+                visible: app.templates.supported
+                kind: "ghost"
+                text: "Save as template\u2026"
+                icon.name: "document-save-as"
+                onClicked: sheet.saveAsTemplate(sheet.asTemplate())
+            },
+            ActionButton { objectName: "startWithoutFiles"; visible: sheet.offerWithout && sheet.error !== ""; enabled: !sheet.busy; text: "Start without the files"; onClicked: sheet.send(false) }
+        ]
     }
 
-    FolderDialog { id: folderDialog; onAccepted: folder.text = selectedFolder.toString().replace("file://", "") }
+    FolderDialog { id: folderDialog; onAccepted: folder.text = app.localPath(selectedFolder) }
 }

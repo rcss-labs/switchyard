@@ -58,16 +58,21 @@ add_library(switchyard_kde STATIC
     app/appcontroller.cpp app/appcontroller.h
     app/terminalbridge.cpp app/terminalbridge.h
     app/terminalslot.cpp app/terminalslot.h
+    app/diffhighlighter.h
     app/mainwindow.cpp app/mainwindow.h
     app/graphs.cpp app/graphs.h
     app/themeapplier.cpp app/themeapplier.h
+    app/singleinstance.cpp app/singleinstance.h
 )
-target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
+target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme KF6::WindowSystem)
 set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Our two colour schemes, built in so the colours never depend on installed files.
+qt_add_resources(switchyard_kde switchyard_colors PREFIX /colors BASE ${CMAKE_CURRENT_SOURCE_DIR}/../data/colors
+    FILES ../data/colors/SwitchyardLight.colors ../data/colors/SwitchyardDark.colors)
 
 
 # The QML UI as a static module (URI Switchyard), also loaded by the QML tests.
-set_source_files_properties(qml/Brand.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/Brand.qml qml/Look.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Files live in qml/ but the module is flat: alias each to its base name so qrc:/qt/qml/Switchyard/Main.qml works.
 file(GLOB SY_QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
 foreach(f ${SY_QML_FILES})
@@ -81,6 +86,12 @@ qt_add_qml_module(switchyard_ui
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
     QML_FILES
+        qml/Look.qml qml/Words.qml qml/Glyph.qml qml/ActionButton.qml qml/Pill.qml qml/Toggle.qml qml/EntryField.qml qml/EntryArea.qml
+        qml/Dropdown.qml qml/Segments.qml qml/Card.qml qml/SettingRow.qml qml/NavRow.qml qml/PageHeader.qml qml/PageBody.qml
+        qml/ThinBar.qml qml/AnswerChoice.qml qml/EmptyNote.qml
+        qml/FilterBar.qml qml/ToggleOption.qml qml/SearchBox.qml
+        qml/SwitchRow.qml qml/Labeled.qml qml/FolderButton.qml
+        qml/Tick.qml qml/ProgressLine.qml qml/LabeledField.qml qml/EditableDropdown.qml
         qml/AgentBanner.qml qml/QuestionDropdown.qml
         qml/Badge.qml
         qml/TextBlock.qml
@@ -159,20 +170,20 @@ qt_add_qml_module(switchyard_ui
         qml/LinkTicketDialog.qml
         qml/Main.qml
         qml/MainView.qml
-        qml/MarkdownPane.qml
         qml/ObsidianPane.qml
         qml/PrimaryButton.qml
         qml/RemoteText.qml
         qml/RulesTab.qml
         qml/SettingsPage.qml
         qml/SettingsPane.qml
-        qml/Sidebar.qml
+        qml/Sidebar.qml qml/SidebarNav.qml qml/SidebarTools.qml qml/AgentList.qml qml/AgentRow.qml
         qml/SourcesPane.qml
-        qml/StateChip.qml
         qml/Swatch.qml
         qml/SyDialog.qml
         qml/TerminalTab.qml
         qml/UpdateBanner.qml
+        qml/ClosableMessage.qml
+        qml/ErrorBar.qml
 )
 target_link_libraries(switchyard_ui PUBLIC Qt6::Quick Qt6::QuickControls2)
 

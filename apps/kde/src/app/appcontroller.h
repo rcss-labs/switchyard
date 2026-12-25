@@ -6,6 +6,7 @@
 #include <QJSValue>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 #include <QVariantMap>
@@ -108,6 +109,7 @@ class AppController : public QObject {
     // Restored view (see ViewState). Without a ViewState these still work, they just are not saved.
     Q_PROPERTY(QString section READ section WRITE setSection NOTIFY viewChanged)
     Q_PROPERTY(QString settingsSection READ settingsSection WRITE setSettingsSection NOTIFY viewChanged)
+    Q_PROPERTY(bool toolsOpen READ toolsOpen WRITE setToolsOpen NOTIFY viewChanged)
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY viewChanged)
     Q_PROPERTY(QVariantMap inboxFilter READ inboxFilter NOTIFY viewChanged)
     Q_PROPERTY(QString agentSearch READ agentSearch NOTIFY viewChanged)
@@ -169,6 +171,8 @@ public:
     void setSettingsSection(const QString &section);
     int sidebarWidth() const { return m_sidebarWidth; }
     void setSidebarWidth(int width);
+    bool toolsOpen() const { return m_toolsOpen; }
+    void setToolsOpen(bool open);
     QVariantMap inboxFilter() const { return m_inboxFilterState; }
     QString agentSearch() const { return m_agentSearch; }
     QVariantMap skillFilters() const { return m_skillFilters; }
@@ -226,6 +230,8 @@ public:
     /// `text` that Qt Quick shows as it is even in a control that has no text-format setting (tooltips, messages): text
     /// from outside that begins like markup (`<b>`, `&lt;`) would otherwise be drawn as rich text. Adds invisible characters.
     Q_INVOKABLE static QString plainText(const QString &text);
+    /// A question about leaving or stopping agents is open now; a further request to leave is dropped while it is.
+    bool asking() const { return m_leaveProceed || m_quitProceed; }
     Q_INVOKABLE void confirmLeave(); ///< the owner answered the question: go ahead
     Q_INVOKABLE void cancelLeave();  ///< the owner chose to stay
 
@@ -350,6 +356,8 @@ public:
     /// The owner puts these away: they may leave the list.
     /// What leaving now would lose besides the global files, in words; empty when nothing.
     Q_INVOKABLE QString unsavedWork() const;
+    /// Settings says which of its categories or forms hold changes that are not stored: quitting asks about them.
+    Q_INVOKABLE void setUnsavedSettings(const QString &what, bool unsaved) { if (unsaved) m_unsavedSettings.insert(what); else m_unsavedSettings.remove(what); }
     Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
     sy::ProgressController *progress() { return &m_progress; }
     Q_PROPERTY(sy::CirclesController *circles READ circles CONSTANT)
@@ -433,6 +441,8 @@ Q_SIGNALS:
     void errorMessage(const QString &text);
 
 private:
+    /// selectAgent with the panel the agent is opened on.
+    void select(const QString &id, const QString &panel);
     void setPanel(const QString &name);
     void onReady();
     void restoreView();
@@ -501,6 +511,7 @@ private:
     sy::AccountController m_account;
     sy::BundlesController m_bundles;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
+    QSet<QString> m_unsavedSettings;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;
     QString m_quitReason;
@@ -523,6 +534,7 @@ private:
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;
     int m_sidebarWidth = 0;
+    bool m_toolsOpen = false;
     QVariantMap m_inboxFilterState, m_skillFilters;
     QVariantList m_extensions, m_marketplaces;
     bool m_extensionsSupported = true;

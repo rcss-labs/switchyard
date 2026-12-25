@@ -1,6 +1,5 @@
 import QtQuick
 import Switchyard.Native
-import org.kde.kirigami as Kirigami
 
 /// A history small enough for a table row. `samples` are numbers; null is a gap.
 Item {
@@ -13,8 +12,8 @@ Item {
         for (const v of samples) if (v !== null && v !== undefined && v > m) m = v
         return m * 1.1
     }
-    implicitHeight: Kirigami.Units.gridUnit
-    implicitWidth: Kirigami.Units.gridUnit * 8
+    implicitHeight: Look.size(18)
+    implicitWidth: Look.size(144)
     Accessible.role: Accessible.Graphic
     Accessible.name: what + " history"
     Accessible.description: samples.length === 0 ? "Not available" : "Newest figure " + (samples[samples.length - 1] === null || samples[samples.length - 1] === undefined ? "not available" : Math.round(samples[samples.length - 1]) + " percent")

@@ -5,12 +5,14 @@
 #include <QHash>
 #include <QPointer>
 #include <KStatusNotifierItem>
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QQuickWidget>
 #include <QTimer>
 #include <functional>
 
 #include "appcontroller.h"
+#include "singleinstance.h"
 #include "terminalbridge.h"
 #include "terminalhost.h"
 
@@ -60,6 +62,8 @@ public:
     void setTrayAvailable(std::function<bool()> available) { m_trayAvailable = std::move(available); }
     /// Whether the desktop is ending the session (logout, shutdown). Replaced in tests.
     void setSessionEnding(std::function<bool()> ending) { m_sessionEnding = std::move(ending); }
+    /// The hold on being the only Switchyard of this Core: a later start shows this window, a restart hands it over.
+    void setInstance(SingleInstance *instance);
     /// What actually ends the app. Replaced in tests.
     void setQuitter(std::function<void()> quitter) { m_quitter = std::move(quitter); }
 
@@ -79,10 +83,17 @@ protected:
     void withdrawPullNotices(const std::function<bool(const QString &id, const QString &kind)> &over);
 
 private:
+    void toggleFromTray();
     void quitNow();
     void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
     void placeTerminal();
+    /// The open menus, tooltips and drop-downs: QML draws them inside the scene, so the terminal widget above it
+    /// is cut away where they are. One rule for all of them, those added later too. Popup windows of their own were
+    /// not chosen: from a QQuickWidget their parent is a window that is never shown.
+    QList<QQuickItem *> popupItems() const;
+    void uncoverPopups();
+    QRegion m_popups; ///< in the central widget's coordinates, as the slot
     void updateTray();
     void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {},
                           const QString &questionId = {});
@@ -109,8 +120,22 @@ private:
         bool stays = false;
         QList<QPointer<KNotificationAction>> buttons;
         QPointer<KNotificationReplyAction> reply;
+        bool working = false; ///< the agent was at work when it was last looked at
     };
+    /// What says how an agent stands: its question, "your turn", "finished", "failed". One an agent.
     QHash<QString, AgentNotice> m_notices;
+    /// The other notices that are up, by agent and kind, so that a copy of one is not sent again.
+    QHash<QPair<QString, QString>, QPointer<KNotification>> m_otherNotices;
+    void send(KNotification *n, const QString &words);
+    /// Takes one away, sent or still waiting for its turn.
+    void withdraw(KNotification *n);
+    /// The owner has the agent in front: what only told how it stands is done with.
+    void withdrawSeen(const QString &sessionId);
+    bool isWorking(const QString &sessionId) const;
+    QString m_selectedBefore;
+    QElapsedTimer m_noticeClock;
+    QString m_lastWords;     ///< title, text and buttons of the last one sent
+    qint64 m_lastSentAt = 0; ///< on m_noticeClock; later than now while one waits
     void openAsked(const QString &sessionId);
     /// `typed` is what a reply field held: kept when its question has ended.
     void answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer,
@@ -124,6 +149,7 @@ private:
     std::function<void()> m_quitter;
     std::function<bool()> m_trayAvailable;
     std::function<bool()> m_sessionEnding;
+    SingleInstance *m_instance = nullptr;
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };

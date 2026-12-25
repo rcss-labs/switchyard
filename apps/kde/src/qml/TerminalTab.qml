@@ -13,11 +13,14 @@ Item {
     /// The same from the top: the dropdown of the orange bar.
     property real coveredTop: 0
     /// A card moves aside for the panel, unless what would be left is too narrow to read. The terminal never moves.
-    readonly property real inset: width - covered >= Kirigami.Units.gridUnit * 11 ? covered : 0
+    readonly property real inset: width - covered >= Look.size(200) ? covered : 0
     /// Done, failed or in review: the agent has nothing left to run.
     readonly property bool finished: ["done", "failed", "review"].indexOf(tab.agent.state) >= 0
 
     Rectangle { anchors.fill: parent; color: Brand.carbon }
+    /// The ground is black in both schemes.
+    readonly property color onBlack: "#F3F2EF"
+    readonly property color onBlackQuiet: "#C9C7C0"
 
     // "Starting..." while the launch is on its way; after 10 s without one, it is queued behind other agents.
     property bool waitedLong: false
@@ -43,27 +46,27 @@ Item {
         readonly property string problem: app.attachments.revision >= 0 ? app.attachments.problem(tab.agent.id || "") : ""
         visible: busy || problem !== ""
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: visible ? Math.max(Kirigami.Units.gridUnit * 2.4, filesText.implicitHeight + Kirigami.Units.largeSpacing) : 0
-        color: Kirigami.Theme.neutralBackgroundColor
+        height: visible ? Math.max(Look.size(48), filesText.implicitHeight + Look.l) : 0
+        color: Qt.tint(Look.page, Look.toneWash("attention"))
         RowLayout {
             anchors.fill: parent
-            anchors.margins: Kirigami.Units.smallSpacing
-            anchors.rightMargin: Kirigami.Units.smallSpacing + tab.inset
-            QQC2.BusyIndicator { visible: filesBar.busy; running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-            QQC2.Label {
+            anchors.leftMargin: Look.l
+            anchors.rightMargin: Look.m + tab.inset
+            spacing: Look.s
+            QQC2.BusyIndicator { visible: filesBar.busy; running: visible; implicitWidth: Look.size(22); implicitHeight: implicitWidth }
+            Words {
                 id: filesText
                 objectName: "filesText"
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                textFormat: Text.PlainText
                 text: filesBar.problem !== "" ? filesBar.problem : "Copying the files\u2026"
             }
-            QQC2.ToolButton {
+            ActionButton {
                 objectName: "filesDismiss"
+                kind: "ghost"
                 visible: filesBar.problem !== ""
                 icon.name: "dialog-close"
-                display: QQC2.AbstractButton.IconOnly
-                text: "Close"
+                tip: "Close"
                 onClicked: app.attachments.dismiss(tab.agent.id)
             }
         }
@@ -75,26 +78,25 @@ Item {
         objectName: "endedBar"
         visible: terminals.exited
         anchors { left: parent.left; right: parent.right; top: filesBar.visible ? filesBar.bottom : parent.top }
-        height: Kirigami.Units.gridUnit * 2.4
-        color: Kirigami.Theme.neutralBackgroundColor
+        height: Look.size(48)
+        color: Qt.tint(Look.page, Look.toneWash("attention"))
         RowLayout {
             anchors.fill: parent
-            anchors.margins: Kirigami.Units.smallSpacing
-            anchors.rightMargin: Kirigami.Units.smallSpacing + tab.inset
-            QQC2.Label {
+            anchors.leftMargin: Look.l
+            anchors.rightMargin: Look.m + tab.inset
+            spacing: Look.s
+            Words {
                 Layout.fillWidth: true
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
                 text: tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere" ? "This agent was taken over in another window."
                     : "The agent's terminal ended."
             }
-            QQC2.Button {
+            ActionButton {
                 visible: tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere"
                 text: "Bring it here"
                 icon.name: "view-restore"
                 onClicked: terminals.bringHere()
             }
-            QQC2.Button {
+            ActionButton {
                 objectName: "reopenButton"
                 // Not for an agent that is finished: there is nothing to run again. Core offers a run when one is wanted.
                 visible: !(tab.agent.terminal === "live" || tab.agent.terminal === "elsewhere") && !tab.finished
@@ -108,9 +110,9 @@ Item {
     ColumnLayout {
         anchors.centerIn: parent
         anchors.horizontalCenterOffset: -tab.inset / 2
-        width: Math.min(parent.width - tab.inset - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 32)
+        width: Math.min(parent.width - tab.inset - Look.xl * 2, Look.size(560))
         visible: !terminals.ready && !terminals.exited
-        spacing: Kirigami.Units.largeSpacing
+        spacing: Look.l
 
         QQC2.BusyIndicator {
             readonly property bool spin: terminals.error === "" && terminals.unavailableReason === "" && (terminals.mode === "" || (terminals.mode === "waiting" && !tab.waitedLong))
@@ -119,51 +121,47 @@ Item {
             visible: spin
         }
         // Direct terminal: why there is no terminal here. The run itself is started by Core's offer, not by looking at it.
-        QQC2.Label {
+        Words {
             objectName: "terminalWaiting"
-            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             visible: terminals.mode === "waiting" && terminals.error === ""
-            color: "white"
+            color: tab.onBlack
             text: tab.waitedLong ? "Waiting to start. Other agents are starting first." : "Starting\u2026"
         }
-        QQC2.Label {
+        Words {
             objectName: "coreTooOld"
-            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             visible: terminals.mode === "oldcore"
-            color: "white"
+            color: tab.onBlack
             text: "This Switchyard Core is too old to run agents in this app. Update Switchyard, then open the app again."
         }
-        QQC2.Label {
+        Words {
             objectName: "terminalIdle"
-            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             visible: terminals.mode === "idle" && terminals.error === ""
-            color: "white"
+            color: tab.onBlack
             text: tab.agent.waitingReason === "interrupted" ? "This agent was stopped while it was working. A step may be half done." : tab.agent.unusedForDays ? "Not used for 3 days." : "This agent has no terminal."
         }
-        QQC2.Label {
+        Words {
             objectName: "terminalElsewhere"
-            textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             visible: terminals.mode === "elsewhere" && terminals.error === ""
-            color: "white"
+            color: tab.onBlack
             text: "This agent is open in another window."
         }
-        QQC2.Button {
+        ActionButton {
             objectName: "startButton"
             Layout.alignment: Qt.AlignHCenter
             visible: terminals.mode === "idle" && terminals.error === "" && tab.agent.waitingReason !== "interrupted" && tab.agent.unusedForDays === true // only an agent that was left alone for days is started from here
@@ -171,7 +169,7 @@ Item {
             icon.name: "media-playback-start"
             onClicked: terminals.reattach()
         }
-        QQC2.Button {
+        ActionButton {
             objectName: "bringHereButton"
             Layout.alignment: Qt.AlignHCenter
             visible: terminals.mode === "elsewhere" && terminals.error === ""
@@ -179,20 +177,42 @@ Item {
             icon.name: "view-restore"
             onClicked: terminals.bringHere()
         }
-        Kirigami.PlaceholderMessage {
+        // Why there is no terminal. Drawn here: a theme's dark words are lost on this black.
+        ColumnLayout {
+            id: trouble
+            readonly property bool unavailable: terminals.unavailableReason !== ""
+            visible: unavailable || terminals.error !== ""
             Layout.fillWidth: true
-            visible: terminals.unavailableReason !== "" || terminals.error !== ""
-            icon.name: "dialog-error"
-            text: app.plainText(terminals.unavailableReason !== "" ? "Terminal not available" : "Could not attach to the agent")
-            explanation: app.plainText(terminals.unavailableReason !== "" ? terminals.unavailableReason : terminals.error)
-            helpfulAction: terminals.unavailableReason === "" ? retryAction : null
-            Kirigami.Action { id: retryAction; text: "Try again"; icon.name: "view-refresh"; onTriggered: terminals.retry() }
+            spacing: Look.m
+            Glyph { source: "dialog-error"; size: 32; color: tab.onBlackQuiet; Layout.alignment: Qt.AlignHCenter }
+            Words {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: tab.onBlack
+                font.pixelSize: Look.size(17)
+                font.weight: Font.DemiBold
+                text: trouble.unavailable ? "Terminal not available" : "Could not attach to the agent"
+            }
+            Words {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: tab.onBlackQuiet
+                text: trouble.unavailable ? terminals.unavailableReason : terminals.error
+            }
+            ActionButton {
+                Layout.alignment: Qt.AlignHCenter
+                visible: !trouble.unavailable
+                text: "Try again"
+                icon.name: "view-refresh"
+                onClicked: terminals.retry()
+            }
         }
-        QQC2.Label {
-            textFormat: Text.PlainText
+        Words {
             Layout.alignment: Qt.AlignHCenter
             visible: terminals.error === "" && terminals.unavailableReason === "" && terminals.mode === ""
-            color: "white"
+            color: tab.onBlack
             text: tab.agent.state === "preparing" ? "Preparing the workspace. The terminal appears when the agent starts." : "Starting\u2026"
         }
     }

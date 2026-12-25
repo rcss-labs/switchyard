@@ -9,14 +9,22 @@ SyDialog {
     property var agent: ({})
     property bool busy: false
     title: "Link to ticket"
-    onOpened: { error.text = ""; search.text = ""; app.setInboxFilter("", false, false) }
+    /// What the Inbox showed: the list here is the same model, so it is put back afterwards.
+    property var before: null
+    onAboutToShow: {
+        const f = app.inboxFilter // copied: the property itself follows what is set below
+        before = { source: f.source || "", unseen: f.unseenOnly === true, dismissed: f.showDismissed === true, search: app.inbox.searchText }
+        buttons.error = ""; search.text = ""
+        app.inbox.searchText = ""
+        app.setInboxFilter("", false, false)
+    }
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
-        Kirigami.SearchField { id: search; Layout.fillWidth: true; placeholderText: "Search inbox items"; onTextChanged: app.inbox.searchText = text }
+        EntryField { id: search; Layout.fillWidth: true; iconName: "search"; placeholderText: "Search inbox items"; Accessible.name: placeholderText; onTextChanged: if (dialog.visible) app.inbox.searchText = text }
         ListView {
             id: list
             Layout.fillWidth: true
-            Layout.preferredHeight: Kirigami.Units.gridUnit * 14
+            Layout.preferredHeight: Look.size(240)
             clip: true
             model: app.inbox
             delegate: QQC2.ItemDelegate {
@@ -31,7 +39,7 @@ SyDialog {
                     dialog.busy = true
                     app.call("sessions.link_source", { id: dialog.agent.id, source_item_id: itemId }, function(ok, r, m) {
                         dialog.busy = false
-                        if (ok) dialog.close(); else error.text = m
+                        if (ok) dialog.close(); else buttons.error = app.plainText(m)
                     })
                 }
             }
@@ -43,8 +51,12 @@ SyDialog {
                 explanation: "Items from Jira, GitHub and Slack appear here once a source is enabled in Settings."
             }
         }
-        Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
-        RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true } QQC2.Button { text: "Cancel"; onClicked: dialog.close() } }
     }
-    onClosed: { app.inbox.searchText = ""; app.setInboxFilter("", false, false) }
+    footer: DialogButtons { id: buttons; objectName: "linkButtons"; acceptText: ""; onRejected: dialog.close() }
+    onClosed: {
+        if (!before) return
+        app.inbox.searchText = before.search
+        app.setInboxFilter(before.source, before.unseen, before.dismissed)
+        before = null
+    }
 }

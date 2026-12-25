@@ -2,6 +2,7 @@
 
 #include <KNotification>
 #include <KNotificationReplyAction>
+#include <KWindowSystem>
 #include "models/noticeplan.h"
 #include "models/question.h"
 #include "terminalslot.h"
@@ -13,9 +14,11 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <utility>
+#include <algorithm>
 #include <QMenu>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QApplication>
 #include <QFileInfo>
@@ -49,14 +52,21 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_host = new TerminalHost(m_central);
     m_host->hide();
     m_bridge = new TerminalBridge(controller, m_host, this);
+    m_bridge->setScene(m_quick);
     TerminalSlot::setBridge(m_bridge);
 
+    // A question asked in a window hidden in the tray is never seen. Connected before the screens are loaded,
+    // so the window is up when the dialog opens.
+    connect(controller, &AppController::leaveAsked, this, &MainWindow::showMainWindow);
+    connect(controller, &AppController::quitAsked, this, &MainWindow::showMainWindow);
     m_quick->rootContext()->setContextProperty(QStringLiteral("app"), controller);
     m_quick->rootContext()->setContextProperty(QStringLiteral("terminals"), m_bridge);
     m_quick->setSource(QUrl(QStringLiteral("qrc:/qt/qml/Switchyard/Main.qml")));
     m_quick->setClearColor(palette().window().color());
 
     qApp->installEventFilter(this);
+    // A popup that opens, moves or goes draws a frame. Queued: the frame is finished first.
+    connect(m_quick->quickWindow(), &QQuickWindow::beforeSynchronizing, this, &MainWindow::uncoverPopups, Qt::QueuedConnection);
     connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered, int coveredTop) {
         m_slotRect = rect;
         m_slotVisible = visible;
@@ -71,11 +81,22 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_tray->setTitle(QStringLiteral("Switchyard"));
     m_trayMenu = new QMenu(this);
     m_tray->setContextMenu(m_trayMenu);
+    // Without this the item adds its own Quit when the menu opens, which skips asking and stopping the agents.
+    m_tray->setStandardActionsEnabled(false);
+    // What a click does is decided here. Left to itself the item would also act, on a window it may have taken over.
+    m_tray->setAssociatedWindow(nullptr);
+    connect(m_tray, &KStatusNotifierItem::activateRequested, this, &MainWindow::toggleFromTray);
     connect(controller, &AppController::countsChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::connectionStateChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
     connect(controller, &AppController::countsChanged, this, &MainWindow::withdrawNotices);
     connect(controller, &AppController::agentRemoved, this, &MainWindow::withdrawNotices);
+    m_noticeClock.start();
+    connect(controller, &AppController::selectedAgentChanged, this, [this] {
+        // Also said for news about the open agent: only opening it counts, and only where the owner sees it.
+        const QString now = m_controller->selectedAgentId();
+        if (std::exchange(m_selectedBefore, now) != now && isActiveWindow()) withdrawSeen(now);
+    });
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
     m_restoreJump.setSingleShot(true);
@@ -83,6 +104,10 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(&m_restoreJump, &QTimer::timeout, this, [this] {
         const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
         if (before && before->isVisible()) before->setFocus();
+    });
+    // The dropdown takes the keyboard in QML; opened without a click (a notification, the Plan page), Konsole still has it.
+    connect(controller->question(), &sy::QuestionsController::openChanged, this, [this] {
+        if (m_controller->question()->open()) m_quick->setFocus();
     });
     connect(controller, &AppController::jumpRequested, this, [this] {
         m_restoreJump.stop(); // the keyboard stays with the field; where it was before is still to be given back
@@ -107,6 +132,9 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // The scene goes after this and reports its terminal's place once more, when m_popups is gone.
+    disconnect(m_bridge, nullptr, this, nullptr);
+    disconnect(m_quick->quickWindow(), nullptr, this, nullptr);
     closeNotices();
     saveGeometryNow();
 }
@@ -115,9 +143,10 @@ MainWindow::~MainWindow()
 void MainWindow::closeNotices()
 {
     bool any = false;
+    // What Plasma times out by itself stays in its history; only what would stay on screen is taken away.
     for (const AgentNotice &notice : std::as_const(m_notices))
-        if (notice.notification) {
-            m_closer(notice.notification);
+        if (notice.stays && notice.notification) {
+            withdraw(notice.notification);
             any = true;
         }
     m_notices.clear();
@@ -132,7 +161,7 @@ void MainWindow::withdrawPullNotices(const std::function<bool(const QString &, c
 {
     for (auto it = m_pullNotices.begin(); it != m_pullNotices.end();) {
         const bool gone = !it.value() || over(it.key().first, it.key().second);
-        if (gone && it.value()) m_closer(it.value());
+        if (gone && it.value()) withdraw(it.value());
         if (gone) it = m_pullNotices.erase(it);
         else ++it;
     }
@@ -166,6 +195,7 @@ void MainWindow::changeEvent(QEvent *event)
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::PaletteChange && m_quick) m_quick->setClearColor(palette().window().color()); // the Theme setting
     if (event->type() == QEvent::WindowStateChange) m_controller->setWindowShown(isVisible() && !isMinimized());
+    if (event->type() == QEvent::ActivationChange && isActiveWindow()) withdrawSeen(m_controller->selectedAgentId());
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event)
@@ -194,16 +224,42 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         if (widget && widget->window() == this) {
             const QPoint at = m_central->mapFromGlobal(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
             if (type == QEvent::MouseButtonPress) {
+                // The terminal is not the scene's: a menu or drop-down would not learn of a click there.
+                if (widget == m_host || m_host->isAncestorOf(widget))
+                    for (auto *item : popupItems())
+                        if (auto *popup = item->parent()) QMetaObject::invokeMethod(popup, "close");
                 // Not while a dialog is open: the terminal is hidden then, and the click is the dialog's.
-                m_pressedOnTerminal = m_slotVisible && !m_controller->panel().isEmpty() && m_slotRect.adjusted(0, 0, -m_slotCovered, 0).contains(at);
+                m_pressedOnTerminal = m_slotVisible && (!m_controller->panel().isEmpty() || m_controller->question()->open())
+                                      && m_slotRect.adjusted(0, m_slotCoveredTop, -m_slotCovered, 0).contains(at);
             } else if (m_pressedOnTerminal) {
                 m_pressedOnTerminal = false;
                 // The click goes on to what is there first: a card moves back when the panel goes.
                 QMetaObject::invokeMethod(m_controller, &AppController::closePanel, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(m_controller->question(), &sy::QuestionsController::close, Qt::QueuedConnection);
             }
         }
     }
     return QMainWindow::eventFilter(watched, event);
+}
+
+QList<QQuickItem *> MainWindow::popupItems() const
+{
+    QList<QQuickItem *> out;
+    for (auto *layer : m_quick->quickWindow()->contentItem()->childItems()) {
+        if (!layer->inherits("QQuickOverlay")) continue;
+        for (auto *item : layer->childItems()) // the dimmers of modal popups are not popups: those hide the terminal
+            if (item->isVisible() && item->inherits("QQuickPopupItem")) out << item;
+    }
+    return out;
+}
+
+void MainWindow::uncoverPopups()
+{
+    QRegion popups;
+    for (const auto *item : popupItems()) popups += item->mapRectToScene(item->boundingRect()).toAlignedRect();
+    if (popups == m_popups) return;
+    m_popups = popups;
+    placeTerminal();
 }
 
 void MainWindow::placeTerminal()
@@ -212,37 +268,60 @@ void MainWindow::placeTerminal()
     m_host->setGeometry(m_slotRect);
     // The size stays; only what is drawn and clickable ends where a panel or the question's dropdown starts.
     const int left = m_slotRect.width() - m_slotCovered, below = m_slotRect.height() - m_slotCoveredTop;
-    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0) m_host->clearMask();
-    else m_host->setMask(left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
+    const QRegion popups = m_popups.translated(-m_slotRect.topLeft()) & QRect(QPoint(), m_slotRect.size());
+    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0 && popups.isEmpty()) {
+        m_host->clearMask();
+    } else {
+        QRegion seen = left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion();
+        seen -= popups;
+        m_host->setMask(seen.isEmpty() ? QRegion(-1, -1, 1, 1) : seen); // an empty region would clear the mask
+    }
     for (auto *w : m_host->findChildren<QWidget *>()) w->update();
     m_host->update();
-    if (m_slotVisible && m_host->hasTerminal(m_host->currentAgent())) {
-        m_host->show();
-        m_host->raise();
-    } else if (!m_slotVisible) {
-        m_host->hide();
-    }
+    // Whether it shows is the bridge's to say (sync): the page the host has on top need not be the selected agent's.
+    m_host->raise();
 }
 
 void MainWindow::showAgent(const QString &id, const QString &tab)
 {
     // From a notification or the tray, with the window not in front: the owner has not looked at the plan.
     if (!isActiveWindow()) m_controller->plan()->keepUnseen();
-    show();
-    raise();
-    activateWindow();
+    showMainWindow();
     m_controller->openAgent(id, tab);
+    withdrawSeen(id); // the window may not be in front yet, and the agent may have been the open one already
 }
 
 void MainWindow::showMainWindow()
 {
+    setWindowState(windowState() & ~Qt::WindowMinimized);
     show();
     raise();
     activateWindow();
+    // Wayland raises a window only for a token of the click that asks for it. Those of the tray and of a notification
+    // are with KWindowSystem; Qt knows only the one in the environment (a second start).
+    if (KWindowSystem::isPlatformWayland()) KWindowSystem::activateWindow(windowHandle());
+}
+
+void MainWindow::setInstance(SingleInstance *instance)
+{
+    m_instance = instance;
+    connect(instance, &SingleInstance::showRequested, this, [this](const QString &token) {
+        // The second start's token: Wayland only lets a window come forward with one, and Qt takes it from here.
+        if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toLatin1());
+        showMainWindow();
+    });
+}
+
+void MainWindow::toggleFromTray()
+{
+    // As Plasma does: a click on the icon of the window in front puts it away, provided there is a tray to bring it back.
+    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hide();
+    else showMainWindow();
 }
 
 void MainWindow::relaunch(const QString &version)
 {
+    if (m_controller->asking()) showMainWindow(); // the open question, again
     // Unsaved edits in a global file are asked about first; staying puts the "updated" banner back instead.
     m_controller->requestLeave([this, version] { relaunchNow(version); }, [this] { m_controller->relaunchFailed(); });
 }
@@ -251,6 +330,7 @@ void MainWindow::requestQuit()
 {
     // First the unsaved edits, then the agents: with the direct terminal quitting stops them, so the owner is asked
     // when any is working, and every run is stopped before the app goes.
+    if (m_controller->asking()) showMainWindow(); // asked already, perhaps in a window hidden since: bring it up
     m_controller->requestLeave([this] { m_controller->askQuit([this] { quitNow(); }); });
 }
 
@@ -258,6 +338,7 @@ void MainWindow::quitNow()
 {
     m_quitting = true;
     closeNotices();
+    if (m_instance) m_instance->release(); // a start from now on opens a new app, not a window that is going away
     m_quitter();
 }
 
@@ -273,7 +354,10 @@ void MainWindow::relaunchNow(const QString &version)
     m_relaunchStopped = false;
     saveGeometryNow(); // view state is written as it changes; this adds the window and flushes the file
     const QString exe = m_controller->executablePath();
+    // Given up before the new run starts: it would find the name taken, hand over to this one and end.
+    if (m_instance) m_instance->release();
     if (!QFileInfo(exe).isExecutable() || !m_launcher(exe, m_arguments)) {
+        if (m_instance) m_instance->reclaim();
         Q_EMIT m_controller->errorMessage(QStringLiteral("Switchyard could not restart itself. Close it and open it again to use the new version."));
         m_controller->relaunchFailed();
         return;
@@ -360,13 +444,27 @@ void MainWindow::rebuildTrayMenu()
 void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector,
                                   const QString &questionId)
 {
-    ++m_shownNotifications;
     const bool waiting = kind == QLatin1String("waiting_on_you") && !sessionId.isEmpty();
     sy::NoticePlan plan;
     plan.body = body;
     if (waiting) plan = sy::noticePlan(m_controller->session(sessionId), questionId, body, m_controller->question()->canType(sessionId));
     const bool pull = kind.startsWith(QLatin1String("pull_request_")) && !sessionId.isEmpty();
+    const bool state = !sessionId.isEmpty()
+        && (waiting || kind == QLatin1String("agent_finished") || kind == QLatin1String("agent_failed"));
+    const QPair<QString, QString> slot{sessionId, pull ? kind : kind + connector};
+    QStringList words{title, plan.body};
+    for (const sy::NoticeButton &button : std::as_const(plan.buttons)) words << button.label;
+    const QString said = words.join(QLatin1Char('\n')); // what Plasma compares
+    const QString key = QStringList{said, kind, plan.questionId}.join(QLatin1Char('\n'));
+    // The same news while it is still up stays as it is; anything else takes its place.
+    const QPointer<KNotification> old = state ? m_notices.value(sessionId).notification
+        : pull ? m_pullNotices.value(slot) : m_otherNotices.value(slot);
+    if (old && old->property("syKey").toString() == key) return;
+    if (old) withdraw(old);
+    ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays || pull ? KNotification::Persistent : KNotification::CloseOnTimeout);
+    connect(n, &KNotification::xdgActivationTokenChanged, n, [n] { KWindowSystem::setCurrentXdgActivationToken(n->xdgActivationToken()); });
+    n->setProperty("syKey", key);
     m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));
     // Plasma reads markup, and these are an agent's words.
@@ -416,20 +514,68 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         });
         n->setReplyAction(std::move(reply));
     }
-    if (waiting) {
-        // One notification an agent: the earlier one is about an earlier question.
-        if (const auto old = m_notices.value(sessionId).notification) m_closer(old);
+    // Design 13: notifications never sit on top of the controls for long. How an agent stands is left to Plasma,
+    // which takes the popup away and keeps the line in its history; closing it here would remove that line too.
+    // One with a question stays until it ends.
+    if (state) {
+        notice.working = isWorking(sessionId);
         m_notices.insert(sessionId, notice);
-    }
-    // Design 13: notifications never sit on top of the controls for long. One with a question stays until it ends.
-    if (pull) {
-        if (const auto old = m_pullNotices.value({sessionId, kind})) m_closer(old);
-        m_pullNotices.insert({sessionId, kind}, n);
-    } else if (!plan.stays) {
+    } else if (pull) {
+        m_pullNotices.insert(slot, n);
+    } else {
+        m_otherNotices.insert(slot, n);
         // With the window as context: the notification can outlive it.
-        QTimer::singleShot(5000, this, [this, n = QPointer<KNotification>(n)] { if (n) m_closer(n); });
+        QTimer::singleShot(5000, this, [this, slot, n = QPointer<KNotification>(n)] {
+            if (!n || m_otherNotices.value(slot) != n) return;
+            m_otherNotices.remove(slot);
+            withdraw(n);
+        });
     }
-    m_sender(n);
+    send(n, said);
+}
+
+void MainWindow::send(KNotification *n, const QString &words)
+{
+    // Plasma refuses one that reads like the one of less than a second before, also when that one is closed.
+    constexpr qint64 kRepeatMs = 1100;
+    const qint64 now = m_noticeClock.elapsed();
+    const qint64 at = words == m_lastWords ? std::max(now, m_lastSentAt + kRepeatMs) : now;
+    m_lastWords = words;
+    m_lastSentAt = at;
+    if (at == now) {
+        m_sender(n);
+        return;
+    }
+    n->setProperty("syWaiting", true);
+    QTimer::singleShot(at - now, this, [this, n = QPointer<KNotification>(n)] {
+        if (!n || !n->property("syWaiting").toBool()) return;
+        n->setProperty("syWaiting", false);
+        m_sender(n);
+    });
+}
+
+void MainWindow::withdraw(KNotification *n)
+{
+    if (!n->property("syWaiting").toBool()) {
+        m_closer(n);
+        return;
+    }
+    n->setProperty("syWaiting", false); // never sent: there is nothing to close
+    n->deleteLater();
+}
+
+bool MainWindow::isWorking(const QString &sessionId) const
+{
+    const auto session = m_controller->session(sessionId);
+    return session && (session->state == sy::SessionState::Running || session->state == sy::SessionState::Preparing);
+}
+
+void MainWindow::withdrawSeen(const QString &sessionId)
+{
+    const auto it = m_notices.find(sessionId);
+    if (it == m_notices.end() || it->stays) return; // a question stays until it ends
+    if (it->notification) withdraw(it->notification);
+    m_notices.erase(it);
 }
 
 void MainWindow::openAsked(const QString &sessionId)
@@ -455,12 +601,15 @@ void MainWindow::answerNotice(const QString &sessionId, const QString &questionI
     m_controller->answerFromNotice(sessionId, answer);
 }
 
-/// A question that ended takes its notification with it.
+/// A question that ended takes its notification with it, and so does an agent that goes on working or is removed.
 void MainWindow::withdrawNotices()
 {
     for (auto it = m_notices.begin(); it != m_notices.end();) {
-        const bool over = it->stays && !sy::stillAsked(m_controller->session(it.key()), it->questionId);
-        if (over && it->notification) m_closer(it->notification);
+        const auto session = m_controller->session(it.key());
+        const bool working = isWorking(it.key());
+        const bool over = it->stays ? !sy::stillAsked(session, it->questionId) : !session || (working && !it->working);
+        it->working = working;
+        if (over && it->notification) withdraw(it->notification);
         if (over || !it->notification) it = m_notices.erase(it);
         else ++it;
     }

@@ -1,18 +1,17 @@
 import QtQuick
-import QtQuick.Controls as QQC2
-import org.kde.kirigami as Kirigami
 
 /// Small orange count or "New" marker. Carbon Black text on Signal Orange; sized from its text so it never clips.
 Rectangle {
     property alias text: label.text
-    implicitHeight: label.implicitHeight + Kirigami.Units.smallSpacing
-    implicitWidth: Math.max(implicitHeight, label.implicitWidth + Kirigami.Units.largeSpacing)
+    implicitHeight: Math.max(Look.size(20), label.implicitHeight + Look.xs)
+    implicitWidth: Math.max(implicitHeight, label.implicitWidth + Look.m)
     radius: height / 2
     color: Brand.signalOrange
-    QQC2.Label {
+    Words {
         id: label
         anchors.centerIn: parent
+        small: true
         color: Brand.carbon
-        font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
+        font.weight: Font.DemiBold
     }
 }

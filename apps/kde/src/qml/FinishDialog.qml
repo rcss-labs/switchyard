@@ -12,43 +12,47 @@ SyDialog {
     title: "Finish agent"
     onOpened: {
         const d = (app.settings.finish_defaults || {})
-        pr.checked = d.open_draft_pr !== false
+        pr.checked = d.open_draft_pr !== false && agent.workspaceKind === "worktree"
         comment.checked = d.comment_back !== false && !!agent.sourceItemId
         worktree.checked = d.remove_worktree !== false && agent.workspaceKind === "worktree"
         obsidian.checked = d.export_to_obsidian === true
-        error.text = ""; warnings = []
+        buttons.error = ""; warnings = []
     }
     ColumnLayout {
-        spacing: Kirigami.Units.smallSpacing
+        spacing: Look.s
         QQC2.Label { textFormat: Text.PlainText; text: "Choose what happens when \"" + (dialog.agent.name || "") + "\" finishes."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-        QQC2.CheckBox { id: pr; objectName: "draftPrBox"; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" }
-        QQC2.CheckBox { id: comment; text: "Comment on the ticket or thread with a summary and PR link"; enabled: !!dialog.agent.sourceItemId }
-        QQC2.CheckBox { id: worktree; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
-        QQC2.CheckBox { id: obsidian; text: "Export plan, decisions and summary to Obsidian" }
+        Tick { id: pr; Layout.fillWidth: true; objectName: "draftPrBox"; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" }
+        Tick { id: comment; Layout.fillWidth: true; text: "Comment on the ticket or thread with a summary and PR link"; enabled: !!dialog.agent.sourceItemId }
+        Tick { id: worktree; Layout.fillWidth: true; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
+        Tick { id: obsidian; Layout.fillWidth: true; text: "Export plan, decisions and summary to Obsidian" }
         QQC2.Label { visible: !dialog.agent.sourceItemId; text: "Comment-back needs a source. Use Link to ticket... first."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
-        Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             visible: dialog.warnings.length > 0
             type: Kirigami.MessageType.Warning
             text: app.plainText(dialog.warnings.join("\n"))
         }
-        DialogButtons {
-            acceptText: dialog.warnings.length > 0 ? "Close" : "Finish"
-            busy: dialog.busy
-            onRejected: dialog.close()
-            onAccepted: {
-                if (dialog.warnings.length > 0) { dialog.close(); return }
-                dialog.busy = true
-                app.call("sessions.finish", { id: dialog.agent.id, steps: {
-                    open_draft_pr: pr.checked, comment_back: comment.checked,
-                    remove_worktree: worktree.checked, export_to_obsidian: obsidian.checked } },
-                    function(ok, r, m) {
-                        dialog.busy = false
-                        if (!ok) { error.text = m; return }
-                        if (r.warnings && r.warnings.length > 0) dialog.warnings = r.warnings; else dialog.close()
-                    })
-            }
+    }
+    footer: DialogButtons {
+        id: buttons
+        objectName: "finishButtons"
+        acceptText: dialog.warnings.length > 0 ? "Close" : "Finish"
+        cancelText: dialog.warnings.length > 0 ? "" : "Cancel"
+        busy: dialog.busy
+        enterSubmits: false // a pull request, a comment and the worktree: too much for a stray Return
+        onRejected: dialog.close()
+        onAccepted: {
+            if (dialog.warnings.length > 0) { dialog.close(); return }
+            dialog.busy = true
+            // A box that is off for this agent may still hold the default of the settings: it is not asked for.
+            app.call("sessions.finish", { id: dialog.agent.id, steps: {
+                open_draft_pr: pr.enabled && pr.checked, comment_back: comment.enabled && comment.checked,
+                remove_worktree: worktree.enabled && worktree.checked, export_to_obsidian: obsidian.checked } },
+                function(ok, r, m) {
+                    dialog.busy = false
+                    if (!ok) { buttons.error = app.plainText(m); return }
+                    if (r.warnings && r.warnings.length > 0) dialog.warnings = r.warnings; else dialog.close()
+                })
         }
     }
 }

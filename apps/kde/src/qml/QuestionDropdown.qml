@@ -14,9 +14,14 @@ FocusScope {
     readonly property var controls: app.question.controls
     readonly property bool finished: card.kind === "finished"
     readonly property color mark: Brand.askMark(finished)
-    readonly property var colors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5, finished)
-    readonly property real gap: Kirigami.Units.largeSpacing
+    readonly property var colors: Brand.ask(Look.dark, finished)
+    readonly property real gap: Look.m
+    readonly property real side: Look.xl
     readonly property real covered: shown ? Math.ceil(height) : 0
+
+    /// The field for an answer in words.
+    property Item field
+    Connections { target: drop.field ? drop.field.Keys : null; function onPressed(event) { drop.fieldKey(event, drop.field) } }
 
     visible: shown
     height: shown ? Math.min(maximumHeight, body.implicitHeight + footer.implicitHeight + gap * 3 + bottomLine.height) : 0
@@ -49,7 +54,7 @@ FocusScope {
     /// The field shows the draft of the question on screen, also after it was sent or given back.
     function syncDraft() {
         const text = app.question.draftText()
-        if (field.text !== text) field.text = text
+        if (field && field.text !== text) field.text = text
     }
     /// The end of a message is the question, so it is what shows first.
     function scrollToStart() {
@@ -59,7 +64,7 @@ FocusScope {
     onShownChanged: {
         if (!shown) return
         syncDraft()
-        Qt.callLater(() => { drop.scrollToStart(); (entry.visible && field.enabled ? field : drop).forceActiveFocus() })
+        Qt.callLater(() => { drop.scrollToStart(); (entry.visible && field && field.enabled ? field : drop).forceActiveFocus() })
     }
     onCardChanged: {
         if (shown) forceActiveFocus() // the keyboard stays here while the old fields go
@@ -69,7 +74,7 @@ FocusScope {
     Connections { target: app.question; function onChanged() { drop.syncDraft() } }
 
     Rectangle { anchors.fill: parent; color: drop.colors.fill }
-    Rectangle { objectName: "dropEdge"; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: drop.mark }
+    Rectangle { objectName: "dropEdge"; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Look.xs; color: drop.mark }
     Rectangle { id: bottomLine; objectName: "dropBottom"; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 2; color: drop.mark }
     // Clicks and the wheel stop here and never reach the terminal area underneath.
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: drop.forceActiveFocus(); onWheel: (wheel) => wheel.accepted = true }
@@ -77,7 +82,7 @@ FocusScope {
     Flickable {
         id: flick
         objectName: "questionScroll"
-        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top; leftMargin: drop.gap; rightMargin: drop.gap; topMargin: drop.gap; bottomMargin: drop.gap }
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: footer.top; leftMargin: drop.side; rightMargin: drop.side; topMargin: drop.gap; bottomMargin: drop.gap }
         contentWidth: width
         contentHeight: body.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
@@ -86,7 +91,7 @@ FocusScope {
 
         AskBody {
             id: body
-            width: flick.width - (flick.contentHeight > flick.height + 1 ? Kirigami.Units.gridUnit : 0)
+            width: flick.width - (flick.contentHeight > flick.height + 1 ? Look.l : 0)
             agentId: app.selectedAgentId
             card: drop.card
             controls: drop.controls
@@ -98,25 +103,24 @@ FocusScope {
 
     ColumnLayout {
         id: footer
-        anchors { left: parent.left; right: parent.right; bottom: bottomLine.top; leftMargin: drop.gap; rightMargin: drop.gap; bottomMargin: drop.gap }
-        spacing: Kirigami.Units.smallSpacing
+        anchors { left: parent.left; right: parent.right; bottom: bottomLine.top; leftMargin: drop.side; rightMargin: drop.side; bottomMargin: drop.gap }
+        spacing: Look.s
 
         // There is more below the fold.
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: drop.colors.edge; visible: flick.contentHeight > flick.height + 1 }
-        QQC2.Label {
+        Words {
             objectName: "questionNote"
             visible: text !== ""
             Layout.fillWidth: true
-            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: drop.controls.note || ""
             color: drop.controls.noteKind === "failed" || drop.controls.noteKind === "terminalOnly" ? drop.colors.accent : drop.colors.quiet
-            font.bold: drop.controls.noteKind === "failed" || drop.controls.noteKind === "terminalOnly"
+            font.weight: drop.controls.noteKind === "failed" || drop.controls.noteKind === "terminalOnly" ? Font.DemiBold : Font.Normal
         }
         Flow {
             Layout.fillWidth: true
             visible: buttons.count > 0
-            spacing: Kirigami.Units.smallSpacing
+            spacing: Look.s
             Repeater {
                 id: buttons
                 model: drop.controls.buttons || []
@@ -128,6 +132,7 @@ FocusScope {
                     Component {
                         id: primary
                         PrimaryButton {
+                            implicitHeight: Look.control
                             objectName: "answer_" + slot.index
                             text: slot.modelData.title
                             enabled: slot.modelData.enabled
@@ -138,8 +143,7 @@ FocusScope {
                     }
                     Component {
                         id: plain
-                        QQC2.Button {
-                            height: Math.max(implicitHeight, Kirigami.Units.gridUnit * 1.9) // as the primary one
+                        ActionButton {
                             objectName: "answer_" + slot.index
                             text: slot.modelData.title
                             enabled: slot.modelData.enabled
@@ -155,22 +159,17 @@ FocusScope {
             id: entry
             Layout.fillWidth: true
             visible: !!drop.controls.field
-            spacing: Kirigami.Units.smallSpacing
-            QQC2.ScrollView {
+            spacing: Look.s
+            EntryArea {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(field.implicitHeight, Kirigami.Units.gridUnit * 5)
-                QQC2.TextArea {
-                    id: field
-                    objectName: "answerField"
-                    enabled: !!drop.controls.fieldEnabled
-                    textFormat: TextEdit.PlainText
-                    wrapMode: TextEdit.Wrap
-                    placeholderText: drop.controls.placeholder || ""
-                    Accessible.name: placeholderText
-                    onTextChanged: if (drop.shown && text !== app.question.draftText()) app.question.setText(text)
-                    Keys.onPressed: (event) => drop.fieldKey(event, field)
-                    KeyNavigation.priority: KeyNavigation.BeforeItem
-                }
+                Layout.preferredHeight: Math.max(Look.control, Math.min(area.implicitHeight + 4, Look.size(96)))
+                area.objectName: "answerField"
+                area.enabled: !!drop.controls.fieldEnabled
+                area.textFormat: TextEdit.PlainText
+                placeholderText: drop.controls.placeholder || ""
+                area.Accessible.name: drop.controls.placeholder || ""
+                area.onTextChanged: if (drop.shown && area.text !== app.question.draftText()) app.question.setText(area.text)
+                Component.onCompleted: drop.field = area
             }
             Loader {
                 Layout.alignment: Qt.AlignBottom
@@ -180,7 +179,7 @@ FocusScope {
         }
         RowLayout {
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
+            spacing: Look.s
             // Choices have their own fields, so Send stands alone; also when a click on an option answers at once.
             Loader {
                 active: !!drop.controls.send && !drop.controls.field
@@ -188,11 +187,11 @@ FocusScope {
                 sourceComponent: primarySend
             }
             Item { Layout.fillWidth: true }
-            QQC2.ToolButton {
+            ActionButton {
+                kind: "ghost"
                 objectName: "showInTerminal"
                 text: "Show in terminal"
-                icon.name: "utilities-terminal"
-                Kirigami.Theme.textColor: drop.colors.text
+                icon.name: "utilities-terminal-symbolic"
                 onClicked: app.question.showInTerminal()
             }
         }
@@ -201,6 +200,7 @@ FocusScope {
     Component {
         id: primarySend
         PrimaryButton {
+            implicitHeight: Look.control
             objectName: "answerSend"
             fill: drop.mark
             text: "Send"
@@ -212,7 +212,7 @@ FocusScope {
     }
     Component {
         id: plainSend
-        QQC2.Button {
+        ActionButton {
             objectName: "answerSend"
             text: "Send"
             enabled: !!drop.controls.sendEnabled
