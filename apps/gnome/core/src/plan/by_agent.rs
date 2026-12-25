@@ -67,7 +67,7 @@ impl Line {
     /// What a screen reader is told of its row.
     pub fn spoken(&self) -> String {
         let mut said = format!("{}, {}", self.name, self.group.word());
-        if let Some(count) = self.count() {
+        if self.total > 0 {
             said += &format!(", {} of {} done", self.done, self.total);
         }
         if self.badge > 0 {

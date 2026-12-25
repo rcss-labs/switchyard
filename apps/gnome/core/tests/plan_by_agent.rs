@@ -2,7 +2,7 @@
 
 mod common;
 
-use app_core::plan::{self, Block, Left, Pick, Section, ALL, NOBODY};
+use app_core::plan::{self, Block, Left, Pick, ALL, NOBODY};
 use app_core::state::AppState;
 use app_core::testing::{busy_plan, sample_data, FakeData};
 use chrono::Local;
