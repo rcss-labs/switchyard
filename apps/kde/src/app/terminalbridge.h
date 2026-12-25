@@ -2,6 +2,7 @@
 // and shows its status; the widget itself lives in TerminalHost above the QQuickWidget.
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QRect>
 #include <QSet>
@@ -24,7 +25,7 @@ public:
     TerminalBridge(AppController *controller, TerminalHost *host, QObject *parent = nullptr);
 
     QString unavailableReason() const { return TerminalHost::unavailableReason(); }
-    QString error() const { return m_error; }
+    QString error() const { return m_errors.value(m_controller->selectedAgentId()).message; }
     bool exited() const { return m_exited.contains(m_controller->selectedAgentId()); }
     bool starting() const { return m_attaching.contains(m_controller->selectedAgentId()); }
     QString mode() const;
@@ -59,7 +60,9 @@ private:
     bool m_visible = false;
     int m_covered = 0, m_coveredTop = 0;
     QSet<QString> m_attaching;
-    QString m_error;
+    /// Why the agent's last attach failed, and whether it was a "Bring it here", which "Try again" then repeats.
+    struct Failure { QString message; bool takeOver = false; };
+    QHash<QString, Failure> m_errors;
     QSet<QString> m_exited;
     QString m_lastStatus;
 };

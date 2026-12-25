@@ -37,10 +37,14 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     connect(controller, &AppController::agentRemoved, this, [this](const QString &id) {
         m_host->dropTerminal(id);
         m_exited.remove(id);
+        m_errors.remove(id);
         sync();
     });
     connect(controller, &AppController::connectionStateChanged, this, [this] {
-        if (m_controller->connectionState() == QLatin1String("connected") && !m_error.isEmpty()) retry();
+        // What failed for the old connection is not said of the new one.
+        if (m_controller->connectionState() != QLatin1String("connected") || m_errors.isEmpty()) return;
+        m_errors.clear();
+        sync();
     });
     connect(controller, &AppController::terminalWanted, this, &TerminalBridge::terminalWanted);
     connect(host, &TerminalHost::terminalExited, this, [this](const QString &id) {
@@ -122,7 +126,7 @@ void TerminalBridge::sync()
     m_host->setVisible(visible);
     if (another || appears) m_host->showTerminal(id);
     // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.
-    const QString status = id + QLatin1Char('|') + mode() + QLatin1Char(ready() ? '1' : '0') + QLatin1Char(exited() ? '1' : '0') + QLatin1Char(starting() ? '1' : '0') + m_error;
+    const QString status = id + QLatin1Char('|') + mode() + QLatin1Char(ready() ? '1' : '0') + QLatin1Char(exited() ? '1' : '0') + QLatin1Char(starting() ? '1' : '0') + error();
     if (status != m_lastStatus) {
         m_lastStatus = status;
         Q_EMIT statusChanged();
@@ -133,17 +137,18 @@ void TerminalBridge::sync()
 void TerminalBridge::attach(const QString &id, bool takeOver)
 {
     if (const QString reason = TerminalHost::unavailableReason(); !reason.isEmpty()) {
-        m_error = reason;
+        m_errors.insert(id, {reason, takeOver});
         return;
     }
     if (m_attaching.contains(id)) return;
     m_attaching.insert(id);
-    m_error.clear();
+    m_errors.remove(id);
     sync(); // also remembers that the error is gone, so that the same error is told again
     m_controller->callRpc(QStringLiteral("sessions.attach_command"), {{"id", id}}, [this, id, takeOver](const sy::RpcResult &r) {
         m_attaching.remove(id);
+        QString failure;
         if (!r.ok) {
-            m_error = r.errorMessage;
+            failure = r.errorMessage;
         } else {
             QStringList argv;
             for (const auto &v : r.result.toObject().value("argv").toArray()) argv << v.toString();
@@ -153,16 +158,17 @@ void TerminalBridge::attach(const QString &id, bool takeOver)
                 if (takeOver) argv << QStringLiteral("--take-over");
                 argv = QStringList{QStringLiteral("env"), QStringLiteral("SWITCHYARD_CLIENT_ID=") + m_controller->clientId()} + argv;
             }
-            m_error = m_host->ensureTerminal(id, argv);
+            failure = m_host->ensureTerminal(id, argv);
         }
+        if (!failure.isEmpty()) m_errors.insert(id, {failure, takeOver});
         sync();
     });
 }
 
 void TerminalBridge::retry()
 {
-    m_error.clear();
-    sync();
+    const QString id = m_controller->selectedAgentId();
+    if (!id.isEmpty()) attach(id, m_errors.value(id).takeOver);
 }
 
 void TerminalBridge::reattach()

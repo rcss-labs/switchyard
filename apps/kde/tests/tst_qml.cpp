@@ -762,6 +762,114 @@ private slots:
         QVERIFY(s.window->terminalHost()->isProcessAlive("s3"));
     }
 
+    // The host keeps the page it showed last: on an agent without a terminal it must stay away, whatever moves over it.
+    void anAgentWithoutATerminalNeverShowsAnotherAgentsTerminal()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        TerminalHost *host = s.window->terminalHost();
+        auto typingReachesIt = [host] { return host->isAncestorOf(QApplication::focusWidget()); };
+        s.controller.openAgent("s6", "terminal"); // done, no terminal
+        s.settle(400);
+        QVERIFY(!host->isVisible());
+        s.controller.openAgent("s6", "info");
+        s.settle(600);
+        QVERIFY(!host->isVisible());
+        QVERIFY(!typingReachesIt());
+        s.window->resize(s.window->width() - 120, s.window->height() - 80);
+        s.settle(400);
+        QVERIFY(!host->isVisible());
+        s.controller.openAgent("s6", "terminal");
+        s.daemon.ask("s6", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(shown(s, "questionDropdown"));
+        QVERIFY(!host->isVisible());
+        QVERIFY(!typingReachesIt());
+    }
+
+    void theTerminalHasTheKeyboardAgainWhenItComesBackIntoView()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        TerminalHost *host = s.window->terminalHost();
+        QWidget *terminal = host->display("s3");
+        auto away = [&s] { s.openInbox(); s.window->quickWidget()->setFocus(); }; // as the click on the Inbox does
+        away();
+        QVERIFY(!host->isVisible());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(host->isVisible());
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        s.newAgent();
+        QVERIFY(!host->isVisible());
+        s.window->quickWidget()->setFocus();
+        s.closeSheets();
+        QTRY_VERIFY(host->isVisible());
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        // Not under a panel: what is typed there is for the panel.
+        click(s, "panelButton-info");
+        s.newAgent();
+        s.window->quickWidget()->setFocus();
+        s.closeSheets();
+        QTRY_VERIFY(host->isVisible());
+        QCOMPARE(s.controller.panel(), QString("info"));
+        s.settle(400);
+        QVERIFY(QApplication::focusWidget() != terminal);
+    }
+
+    void tryAgainAsksForTheTerminalAgainAndSaysWhyItFailedAgain()
+    {
+        Harness s;
+        QString why = "no launch is offered";
+        s.server.setHandler("sessions.attach_command", [&](const QJsonObject &p) {
+            if (p.value("id").toString() == "s3" && !why.isEmpty()) return FakeReply::error(sy::error_code::Conflict, why);
+            return FakeReply::ok(QJsonObject{{"argv", QJsonArray{"sleep", "100000"}}});
+        });
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        auto *bridge = s.window->quickWidget()->rootContext()->contextProperty("terminals").value<QObject *>();
+        QVERIFY(bridge);
+        QTRY_COMPARE(bridge->property("error").toString(), why);
+        auto tryAgain = [&s] {
+            QQuickItem *button = nullptr;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->property("text").toString() == "Try again" && item->isVisible()) button = item;
+            QVERIFY(button);
+            button->setObjectName("tryAgain");
+            click(s, "tryAgain");
+        };
+        why = "the run is over";
+        tryAgain();
+        QTRY_COMPARE(bridge->property("error").toString(), why);
+        why.clear();
+        tryAgain();
+        QTRY_VERIFY(s.window->terminalHost()->hasTerminal("s3") && s.window->terminalHost()->isVisible());
+        QCOMPARE(bridge->property("error").toString(), QString());
+    }
+
+    void anAttachErrorStaysWithItsOwnAgent()
+    {
+        Harness s;
+        s.server.setHandler("sessions.attach_command", [](const QJsonObject &p) {
+            if (p.value("id").toString() == "s3") return FakeReply::error(sy::error_code::Conflict, "s3 cannot be attached");
+            return FakeReply::ok(QJsonObject{{"argv", QJsonArray{"sleep", "100000"}}});
+        });
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        auto *bridge = s.window->quickWidget()->rootContext()->contextProperty("terminals").value<QObject *>();
+        QVERIFY(bridge);
+        QTRY_COMPARE(bridge->property("error").toString(), QString("s3 cannot be attached"));
+        s.controller.openAgent("s6", "terminal"); // done, no terminal
+        s.settle(400);
+        QCOMPARE(bridge->property("error").toString(), QString());
+        QVERIFY(shown(s, "terminalIdle"));
+        s.controller.openAgent("s3", "terminal");
+        s.settle(400);
+        QCOMPARE(bridge->property("error").toString(), QString("s3 cannot be attached"));
+    }
+
     // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
     // the agents correctly, for as long as the short time there is allows.
     void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()
