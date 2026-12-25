@@ -40,10 +40,11 @@ public final class AwsModel {
     }
 
     /// For snapshots and previews only: shows these profiles without asking Core.
-    public func preview(_ new: AwsProfiles, unanswered failed: Bool = false) {
+    public func preview(_ new: AwsProfiles, unanswered failed: Bool = false, failure why: AwsFailure? = nil) {
         asked += 1
         profiles = new
         unanswered = failed
+        failure = why
     }
 
     /// Core asks the profiles, and for costs, by what it has stored: the card's unsaved choices are saved first.

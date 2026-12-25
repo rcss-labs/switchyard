@@ -53,8 +53,9 @@ struct SettingsView: View {
     /// Typed into the AWS card and not left yet. An amount that is none keeps the page from being saved.
     var awsAmount: String?
     var awsRegions: String?
+    func whyBlocked(_ page: SettingsView.Pane) -> String? { page == .sources ? AwsAmount.whyNotSaved(awsAmount) : nil }
     func blocked(_ page: SettingsView.Pane) -> Bool {
-        page == .sources && awsAmount.map { AwsAmount.parse($0) == nil } ?? false
+        whyBlocked(page) != nil
     }
     func revert(_ page: SettingsView.Pane) {
         pages[page] = nil
@@ -92,7 +93,7 @@ private struct SettingsDraft<Content: View>: View {
             HStack {
                 Spacer()
                 // Why "Save" is off: the field that says it may be out of sight.
-                if drafts.blocked(page) { ProblemLine(text: AwsAmount.refusal).fixedSize() }
+                if let why = drafts.whyBlocked(page) { ProblemLine(text: why).fixedSize() }
                 Button("Revert") { drafts.revert(page) }.disabled(draft == store.settings && !drafts.blocked(page))
                 Button {
                     let sent = draft
@@ -201,6 +202,8 @@ private struct SourcesPane: View {
                 Text("Tokens are never shown again. Core keeps them in your secret store.").font(.caption).foregroundStyle(Brand.quietInk)
             }
             ConnectorCardSection(service: .jira, draft: $draft) { JqlField(jql: $draft.jiraJql) }
+            // Long, so under the short left column and not under the right one.
+            AwsCardSection(draft: $draft, typedAmount: $drafts.awsAmount, typedRegions: $drafts.awsRegions)
         } right: {
             ConnectorCardSection(service: .github, draft: $draft) {}
             ConnectorCardSection(service: .slack, draft: $draft) {
@@ -209,7 +212,6 @@ private struct SourcesPane: View {
                     .font(.caption).foregroundStyle(Brand.quietInk)
             }
             YumdrakeCardSection(draft: $draft)
-            AwsCardSection(draft: $draft, typedAmount: $drafts.awsAmount, typedRegions: $drafts.awsRegions)
         }
     }
 }

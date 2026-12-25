@@ -68,8 +68,8 @@ private struct AwsOptions: View {
         }
 
         Toggle(isOn: aws.alarms) { heading(AwsWords.alarms) }
-        TextField(AwsWords.tag, text: aws.tagKey).accessibilityLabel(AwsWords.tag)
-        TextField(AwsWords.value, text: aws.tagValue, prompt: Text(AwsWords.anyValue)).accessibilityLabel(AwsWords.value)
+        field(AwsWords.tag, text: aws.tagKey)
+        field(AwsWords.value, text: aws.tagValue, prompt: AwsWords.anyValue)
         if aws.wrappedValue.tagKey.isEmpty { ProblemLine(text: AwsWords.setATag, symbol: "info.circle", ink: Brand.quietInk) }
         if let list = store.aws.profiles { quiet(AwsWords.checked(roundSeconds: list.roundSeconds)) }
 
@@ -193,6 +193,15 @@ private struct AwsOptions: View {
         var new = aws.wrappedValue
         edit(&new)
         aws.wrappedValue = new
+    }
+
+    private func field(_ title: String, text: Binding<String>, prompt: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            Text(title).accessibilityHidden(true)
+            Spacer(minLength: 8)
+            TextField(title, text: text, prompt: prompt.map { Text($0) }).labelsHidden()
+                .textFieldStyle(.roundedBorder).frame(maxWidth: 260).accessibilityLabel(title)
+        }
     }
 
     private func heading(_ title: String) -> some View {
