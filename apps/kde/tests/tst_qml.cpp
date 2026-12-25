@@ -6710,6 +6710,36 @@ void theNewTunnelFormStaysUntilCoreAnswered()
     click(s, "tunnelOpenNew");
     QTRY_VERIFY(!shown(s, "tunnelOpenNew"));
 }
+static QQuickItem *scrollBarIn(QQuickItem *parent)
+{
+    for (auto *item : visualItems(parent))
+        if (item->property("orientation").toInt() == Qt::Vertical && item->property("size").isValid() && item->isVisible() && item->width() > 0 && item->property("size").toDouble() < 1) return item;
+    return nullptr;
+}
+
+void theBranchCopyButtonIsClearOfTheScrollBar()
+{
+    Harness s;
+    s.daemon.seedInsight();
+    QVERIFY(s.waitConnected());
+    QTRY_VERIFY(shown(s, "branchesRow"));
+    click(s, "branchesRow");
+    QTRY_VERIFY(shown(s, "branchesList"));
+    s.window->resize(960, 300);
+    s.settle(500);
+    auto *list = s.itemNamed("branchesList");
+    auto *bar = scrollBarIn(list);
+    QVERIFY2(bar, "nothing to scroll");
+    auto *copy = s.itemNamed("copyBranch_row:|/home/sam/code/shop|s1");
+    QVERIFY(copy && copy->isVisible());
+    QVERIFY2(sceneRect(copy).right() < sceneRect(bar).left(), qPrintable(QString("button ends at %1, bar starts at %2").arg(sceneRect(copy).right()).arg(sceneRect(bar).left())));
+    // The rows stand in the middle, under the margins of the header: not against the left edge.
+    auto *line = s.itemNamed("branchLine_row:|/home/sam/code/shop|s1");
+    QVERIFY(line);
+    const qreal before = sceneRect(line).left() - sceneRect(list).left(), after = sceneRect(list).right() - sceneRect(line).right();
+    QVERIFY2(before >= 24 && qAbs(before - after) <= 8, qPrintable(QString("%1 before, %2 after").arg(before).arg(after)));
+}
+
 };
 
 int main(int argc, char **argv)
