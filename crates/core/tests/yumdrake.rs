@@ -37,6 +37,10 @@ struct World {
     handoff: Handoff,
     no_successes: bool,
     disabled: bool,
+    /// Every read of one run is answered with "too many requests".
+    busy_reads: bool,
+    /// What was asked for, after `/api/v1/`.
+    asked: Vec<String>,
 }
 
 #[derive(Default)]
@@ -55,7 +59,8 @@ impl HttpClient for Yumdrake {
             ))
         };
         let handoff = {
-            let world = self.0.lock().unwrap();
+            let mut world = self.0.lock().unwrap();
+            world.asked.push(path.to_string());
             if path == "me" {
                 return ok(json!({
                     "id": if own { 7 } else { 8 },
@@ -74,16 +79,29 @@ impl HttpClient for Yumdrake {
                 if world.no_successes && states.contains(&"succeeded") {
                     return said(500, "database is locked");
                 }
+                let asked = |name| query.split('&').find_map(|part| part.strip_prefix(name));
+                let job = asked("job=").map(|job| job.parse::<i64>().unwrap());
+                let environment =
+                    asked("environment=").map(|e| e.replace("%20", " ").replace("%26", "&"));
                 let rows: Vec<&Value> = world
                     .runs
                     .iter()
                     .filter(|run| states.contains(&run["state"].as_str().unwrap()))
+                    .filter(|run| job.is_none_or(|job| run["job_source_id"] == job))
+                    .filter(|run| {
+                        let found = environment.as_deref();
+                        found.is_none_or(|environment| run["environment"] == environment)
+                    })
                     .collect();
                 return ok(json!({"runs": rows}));
             }
             let path = path.strip_prefix("runs/").expect("a run");
             let (number, what) = path.split_once('/').unwrap_or((path, ""));
             let number: i64 = number.parse().unwrap();
+            if what.is_empty() && world.busy_reads {
+                let busy = HttpResponse::json(429, &json!({}));
+                return Ok(busy.with_header("retry-after", "3600"));
+            }
             let found = world.runs.iter().find(|run| run["id"] == number).cloned();
             match what {
                 "" => return found.map_or_else(|| said(404, "no such run"), ok),
@@ -137,7 +155,7 @@ fn run(number: i64, by: i64, state: &str, services: &[(&str, &str)]) -> Value {
         .collect();
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     json!({
-        "id": number, "kind": "deploy", "job_id": "deploy-backends",
+        "id": number, "kind": "deploy", "job_source_id": 3, "job_id": "deploy-backends",
         "job_name": "Deploy backends", "environment": "staging", "state": state,
         "requested_by": by, "via": "web", "created_at": now, "finished_at": now,
         "services": services,
@@ -299,6 +317,16 @@ impl Rig {
     }
 }
 
+/// The count of the next `inbox_changed` event.
+async fn unseen(watcher: &mut Client) -> Value {
+    loop {
+        let line = watcher.recv().await.expect("the count is told");
+        if line["params"]["type"] == "inbox_changed" {
+            return line["params"]["data"]["unseen"].clone();
+        }
+    }
+}
+
 const ITEM: &str = "yumdrake:yumdrake.test/7/4812";
 
 #[tokio::test]
@@ -449,7 +477,11 @@ async fn another_account_or_server_does_not_show_or_inherit_items() {
     rig.poll().await;
     rig.ok("inbox.dismiss", json!({"id": ITEM})).await;
 
+    let mut watcher = Client::connect(&rig.cfg.socket_path).await;
+    watcher.call(1, "events.subscribe", Value::Null).await;
     rig.connect("other.test", TOKEN).await;
+    // Told at once: the next poll may be far off.
+    assert_eq!(unseen(&mut watcher).await, 0);
     assert_eq!(rig.listed().await, [0i64; 0]);
     rig.poll().await;
     let listed = rig.list().await;
@@ -462,6 +494,14 @@ async fn another_account_or_server_does_not_show_or_inherit_items() {
     assert_eq!(rig.listed().await, [0i64; 0]);
     rig.poll().await;
     assert_eq!(rig.listed().await, [4813]);
+
+    // Moving the server for the agents leaves the Inbox without a login.
+    let mut watcher = Client::connect(&rig.cfg.socket_path).await;
+    watcher.call(1, "events.subscribe", Value::Null).await;
+    let agents = json!({"name": "yumdrake_agents", "site": "third.test", "token": TOKEN});
+    rig.ok("connectors.connect", agents).await;
+    assert_eq!(unseen(&mut watcher).await, 0);
+    assert_eq!(rig.listed().await, [0i64; 0]);
 }
 
 #[tokio::test]
@@ -471,14 +511,6 @@ async fn the_source_switched_off_hides_its_items_and_on_brings_them_back() {
     rig.poll().await;
     let mut watcher = Client::connect(&rig.cfg.socket_path).await;
     watcher.call(1, "events.subscribe", Value::Null).await;
-    async fn unseen(watcher: &mut Client) -> Value {
-        loop {
-            let line = watcher.recv().await.expect("the count is told");
-            if line["params"]["type"] == "inbox_changed" {
-                return line["params"]["data"]["unseen"].clone();
-            }
-        }
-    }
     rig.enabled(json!([])).await;
     assert_eq!(unseen(&mut watcher).await, 0);
     assert_eq!(rig.listed().await, [0i64; 0]);
@@ -632,6 +664,7 @@ async fn the_repository_of_a_job_is_remembered() {
     let repo = repository(&rig.root.join("home/backends"));
     let mut frontends = failed(4830, 7);
     frontends["job_id"] = "deploy-frontends".into();
+    frontends["job_source_id"] = 4.into();
     rig.runs(vec![failed(4812, 7), frontends.clone()]);
     rig.world().prompt = "Look at it.".into();
     rig.poll().await;
@@ -677,4 +710,81 @@ async fn finishing_offers_no_comment() {
         )
         .await;
     assert_eq!(finished["warnings"], json!([]), "{finished}");
+}
+
+#[tokio::test]
+async fn successes_are_asked_only_for_the_open_jobs_and_environments() {
+    let mut rig = rig().await;
+    let elsewhere = |number, by, environment: &str| {
+        let mut run = failed(number, by);
+        run["environment"] = environment.into();
+        run
+    };
+    rig.runs(vec![
+        elsewhere(4830, 9, "prod"),
+        elsewhere(4820, 7, "qa & eu"),
+        failed(4813, 7),
+        failed(4812, 7),
+    ]);
+    let successes = |rig: &Rig| {
+        let mut asked: Vec<String> = rig
+            .world()
+            .asked
+            .drain(..)
+            .filter(|path| path.contains("state=succeeded"))
+            .collect();
+        asked.sort();
+        asked
+    };
+    rig.poll().await;
+    let first = "runs?since=7d&limit=100&state=succeeded&job=3&environment=";
+    assert_eq!(
+        successes(&rig),
+        [format!("{first}qa%20%26%20eu"), format!("{first}staging")]
+    );
+    for id in [4820, 4813] {
+        let id = format!("yumdrake:yumdrake.test/7/{id}");
+        rig.ok("inbox.dismiss", json!({"id": id})).await;
+    }
+    rig.ok("inbox.dismiss", json!({"id": ITEM})).await;
+    rig.poll().await;
+    assert_eq!(successes(&rig), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_run_already_covered_when_first_seen_is_not_news() {
+    let mut rig = rig().await;
+    let mut watcher = Client::connect(&rig.cfg.socket_path).await;
+    watcher.call(1, "events.subscribe", Value::Null).await;
+    rig.runs(vec![succeeded(4820, 9), failed(4812, 7)]);
+    rig.poll().await;
+    assert_eq!(unseen(&mut watcher).await, 0);
+    assert_eq!(rig.listed().await, [0i64; 0]);
+    let stored = rig.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].status, "settled");
+    assert!(stored[0].seen && stored[0].changes.is_empty());
+    rig.world().no_successes = true;
+    rig.poll().await;
+    assert_eq!(rig.listed().await, [0i64; 0]);
+}
+
+#[tokio::test]
+async fn a_busy_server_is_not_asked_for_one_run_after_another() {
+    let mut rig = rig().await;
+    let unknown = |number| run(number, 7, "needs_reconciliation", &[("orders", "unknown")]);
+    rig.runs(vec![unknown(3), unknown(2), unknown(1)]);
+    rig.poll().await;
+    rig.runs(vec![]);
+    rig.world().busy_reads = true;
+    rig.world().asked.clear();
+    rig.refresh().await;
+    let reads = rig
+        .world()
+        .asked
+        .iter()
+        .filter(|path| path.starts_with("runs/"))
+        .count();
+    assert_eq!(reads, 1);
+    assert_eq!(rig.listed().await, [1, 2, 3]);
 }

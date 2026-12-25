@@ -1,7 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
-use crate::yumdrake::{versions, HandoffGap, Run, NO_ANSWER};
+use crate::yumdrake::{versions, HandoffGap, Run, FAILURES_SHOWN, NO_ANSWER};
 use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
 /// Renders the brief written to `.switchyard/brief.md`.
@@ -77,20 +77,30 @@ fn run_text(run: &Run) -> String {
     }
     if !run.services.is_empty() {
         text.push_str("Services:\n");
-        for service in &run.services {
+        for service in run.services.iter().take(FAILURES_SHOWN) {
             let line = format!("{}: {}", service.service, service.state);
             text.push_str(&format!("- {}\n", single_line(&line)));
         }
+        text.push_str(&more(run.services.len()));
     }
     if !run.failures.is_empty() {
         text.push_str("Steps that failed:\n");
-        for failure in &run.failures {
+        for failure in run.failures.iter().take(FAILURES_SHOWN) {
             let place = [failure.step.as_str(), failure.service.as_str()];
             let place: Vec<&str> = place.into_iter().filter(|p| !p.is_empty()).collect();
             text.push_str(&format!("- {}\n", single_line(&place.join(" / "))));
         }
+        text.push_str(&more(run.failures.len()));
     }
     text
+}
+
+/// What says that a list of `all` rows was cut.
+fn more(all: usize) -> String {
+    match all.saturating_sub(FAILURES_SHOWN) {
+        0 => String::new(),
+        more => format!("- {more} more are in Yumdrake\n"),
+    }
 }
 
 fn kind_label(item: &SourceItem) -> &'static str {
@@ -197,6 +207,7 @@ fn fenced(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::yumdrake::{RunFailure, RunService};
     use chrono::Utc;
     use switchyard_proto::model::{
         ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink, ItemSection, SourceKind,
@@ -353,5 +364,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(row(&link), "- https://ci.example.test/job/41");
+    }
+
+    #[test]
+    fn a_brief_without_a_handoff_names_no_more_than_the_item_does() {
+        let run = Run {
+            number: 7,
+            services: (0..60)
+                .map(|n| RunService {
+                    service: format!("service-{n}"),
+                    version: "1".into(),
+                    state: "failed".into(),
+                })
+                .collect(),
+            failures: (0..55)
+                .map(|n| RunFailure {
+                    step: format!("step-{n}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let brief = render_yumdrake(&item("t", ""), Some(&run), Err(&HandoffGap::Off));
+        assert!(
+            brief.contains("- service-49: failed\n- 10 more are in Yumdrake\n"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("- step-49\n- 5 more are in Yumdrake\n"),
+            "{brief}"
+        );
+        assert!(
+            !brief.contains("service-50") && !brief.contains("step-50"),
+            "{brief}"
+        );
     }
 }

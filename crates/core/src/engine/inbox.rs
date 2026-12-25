@@ -163,7 +163,8 @@ impl Engine {
 
     pub(crate) fn inbox_list(&self, include_dismissed: bool) -> ApiResult {
         let mut items = self.store.list_source_items().map_err(store_err)?;
-        items.retain(|i| (include_dismissed || !i.dismissed) && self.listed(i));
+        let listed = self.listed();
+        items.retain(|i| (include_dismissed || !i.dismissed) && listed(i));
         items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         for item in &mut items {
             item.detail = item.detail.take().map(slim);
@@ -274,7 +275,8 @@ impl Engine {
             .store
             .list_source_items()
             .map(|items| {
-                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && self.listed(i);
+                let listed = self.listed();
+                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && listed(i);
                 items.iter().filter(unseen).count() as u32
             })
             .unwrap_or(0);

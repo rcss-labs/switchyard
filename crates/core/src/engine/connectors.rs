@@ -980,6 +980,10 @@ impl Engine {
         self.new_generation(name);
         saved?;
         self.bus.publish(&Event::ConnectorsChanged {});
+        // Which runs are listed follows the Inbox's login, which a move of the agents' clears.
+        if name == YUMDRAKE || (name == YUMDRAKE_AGENTS && moved) {
+            self.publish_unseen();
+        }
         to_value(&self.status(name).await?)
     }
 

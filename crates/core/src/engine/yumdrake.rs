@@ -4,6 +4,7 @@
 use super::connectors::yumdrake_url;
 use super::*;
 use chrono::TimeDelta;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use switchyard_intake::brief;
 use switchyard_intake::yumdrake::{
@@ -14,34 +15,80 @@ use switchyard_proto::{SourceItem, SourceKind, LOCAL_HOST};
 use switchyard_store::SETTLED;
 use switchyard_workspace::expand_tilde;
 
+/// What a later run has to share with a failed one: the job and the environment.
+type Pair = (i64, String);
+
+fn pair_of(run: &Run) -> Pair {
+    (run.job_source_id, run.environment.clone())
+}
+
+/// Whether asking again now would be in vain, or only add to the server's load.
+fn server_is_away(error: &IntakeError) -> bool {
+    matches!(
+        error,
+        IntakeError::RateLimited { .. }
+            | IntakeError::Unavailable { .. }
+            | IntakeError::Transport(_)
+    )
+}
+
+/// The later successes of the jobs and environments of `open`, the pairs they could not be
+/// read for, and why.
+async fn successes_for(
+    source: &YumdrakeSource,
+    open: &[(SourceItem, Run, bool)],
+) -> (Vec<Run>, BTreeSet<Pair>, Option<IntakeError>) {
+    // Each with its oldest open run: nothing before that one settles anything.
+    let mut pairs: BTreeMap<Pair, i64> = BTreeMap::new();
+    for (_, run, _) in open {
+        let oldest = pairs.entry(pair_of(run)).or_insert(run.number);
+        *oldest = run.number.min(*oldest);
+    }
+    let (mut runs, mut unread, mut error) = (Vec::new(), BTreeSet::new(), None);
+    for (pair, oldest) in pairs {
+        if error.as_ref().is_some_and(server_is_away) {
+            unread.insert(pair);
+            continue;
+        }
+        match source.successes(pair.0, &pair.1, oldest).await {
+            Ok(found) => runs.extend(found),
+            Err(failed) => {
+                unread.insert(pair);
+                error = Some(failed);
+            }
+        }
+    }
+    (runs, unread, error)
+}
+
 /// How long a failed run stays the owner's business.
 const KEPT: TimeDelta = TimeDelta::days(7);
 /// How long the brief waits for the run itself, when there is no handoff of it.
 const RUN_WAIT: Duration = Duration::from_secs(10);
 
 impl Engine {
-    /// Whether the Inbox shows an item: what a session works on always.
-    pub(super) fn listed(&self, item: &SourceItem) -> bool {
-        match item.source {
+    /// Says of each item whether the Inbox shows it: what a session works on always. The
+    /// settings are read once, for a whole list.
+    pub(super) fn listed(&self) -> impl Fn(&SourceItem) -> bool + '_ {
+        let settings = self.settings();
+        // Without the source, or for another login, nothing could settle a run.
+        let login = yumdrake_url(&settings)
+            .zip(self.yumdrake_user())
+            .filter(|_| settings.enabled_sources.contains(&SourceKind::Yumdrake));
+        move |item| match item.source {
             _ if item.session_id.is_some() => true,
             // Of Slack, only what the owner marked.
             SourceKind::Slack => item.status == "reacted",
-            SourceKind::Yumdrake => self.yumdrake_listed(item),
+            SourceKind::Yumdrake => {
+                let of_login = login.as_ref().is_some_and(|(server, user)| {
+                    parse_external_id(&item.external_id).is_some_and(|(_, _, number)| {
+                        external_id(server, *user, number) == item.external_id
+                    })
+                });
+                of_login && item.status != SETTLED && !self.aged(item.updated_at)
+            }
             SourceKind::Jira | SourceKind::Github => true,
         }
-    }
-
-    /// Without the source, or for another login, nothing could settle a run.
-    fn yumdrake_listed(&self, item: &SourceItem) -> bool {
-        let settings = self.settings();
-        let on = settings.enabled_sources.contains(&SourceKind::Yumdrake);
-        let login = yumdrake_url(&settings).zip(self.yumdrake_user());
-        let of_login = |(server, user): (String, i64)| {
-            parse_external_id(&item.external_id).is_some_and(|(_, _, number)| {
-                external_id(&server, user, number) == item.external_id
-            })
-        };
-        on && item.status != SETTLED && !self.aged(item.updated_at) && login.is_some_and(of_login)
     }
 
     fn aged(&self, at: DateTime<Utc>) -> bool {
@@ -77,12 +124,13 @@ impl Engine {
         if open.is_empty() {
             return Ok(());
         }
-        let succeeded = source.runs(&["succeeded"]).await;
+        let (succeeded, unread, error) = successes_for(source, &open).await;
         for (mut item, run, stored) in open {
-            let covered = succeeded.as_ref().is_ok_and(|succeeded| {
-                let mut later = failed.iter().chain(succeeded);
+            // Without the successes of its job and environment a run stays as it is.
+            let covered = !unread.contains(&pair_of(&run)) && {
+                let mut later = failed.iter().chain(&succeeded);
                 later.any(|later| settles(later, &run, owner))
-            });
+            };
             match (covered, stored) {
                 (false, _) => self.keep_run(&item, &run),
                 (true, true) => self.settle_run(&item.id),
@@ -94,7 +142,7 @@ impl Engine {
                 }
             }
         }
-        succeeded.map(|_| ())
+        error.map_or(Ok(()), Err)
     }
 
     /// Reads the open items the poll no longer returns: a run that needed reconciliation may
@@ -118,8 +166,10 @@ impl Engine {
                 continue;
             }
             // Without an answer the item stays.
-            let Ok(run) = source.run(number).await else {
-                continue;
+            let run = match source.run(number).await {
+                Ok(run) => run,
+                Err(error) if server_is_away(&error) => break,
+                Err(_) => continue,
             };
             if run.number != number || run.requested_by != source.user_id() {
                 continue;

@@ -378,7 +378,7 @@ impl Store {
             item.body = read.body.clone();
             item.url = read.url.clone();
             // A read that began before the item was settled does not undo that.
-            if item.status != SETTLED {
+            if item.source != SourceKind::Yumdrake || item.status != SETTLED {
                 item.status = read.status.clone();
             }
             item.updated_at = read.updated_at;
