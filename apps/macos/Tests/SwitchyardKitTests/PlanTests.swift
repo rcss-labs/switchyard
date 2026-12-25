@@ -133,6 +133,29 @@ import FakeCoreKit
         #expect(server.state.planSeenCount == 2)
     }
 
+    /// Settings shows everything agents are told, as Core sends it now.
+    @Test func whatAgentsAreToldFollowsCoreWhileSettingsIsOpen() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        store.route = .settings
+        var new = fixture
+        new.taughtText = "State your plan.\n\nOpen another agent with yard new."
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == new.taughtText })
+        new.taughtText = ""
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == nil })
+        new.taughtText = "Again."
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == "Again." })
+        new.taughtText = nil
+        server.state.plan = new
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { store.plan.taughtText == nil })
+    }
+
     @Test func anUpdateKeepsWhatTheOwnerOpened() async throws {
         let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
         // On the screen: closed, it is read only once a minute.

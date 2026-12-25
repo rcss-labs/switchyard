@@ -252,6 +252,12 @@ public final class PlanModel {
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var taken = 0
 
+    /// Everything agents are told, as Core words it: the plan and whatever else applies. Nil when there is nothing.
+    public var taughtText: String? {
+        guard supported, let text = plan?.taughtText, !text.isEmpty else { return nil }
+        return text
+    }
+
     public func entered() {
         // Also before Core is known to have plans: the app can start on this screen.
         guard !visible else { return }
@@ -335,6 +341,11 @@ public final class PlanModel {
             } catch {
                 shownWell = false
             }
+            return
+        }
+        // Settings shows what agents are told: a switch changed there is answered at once, with no reading started.
+        if store?.route == .settings {
+            try? await call { try await $0.plan(look: false) }
             return
         }
         // Only what waits is counted: Core answers from what it holds and starts no reading.

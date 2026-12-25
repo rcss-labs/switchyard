@@ -160,6 +160,22 @@ import FakeCoreKit
         #expect(!model.form.canSubmit)
     }
 
+    /// Core has the owner's token after half a first connect, so the field may be left empty as its hint says.
+    @Test func aLoginTakenInThisFormNeedsItsTokenNoMore() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try yumdrakeForm(store, token: "mine-made-up", agents: "bad-made-up")
+        #expect(model.form.mode == .connect)
+        await model.submit()
+        model.form.token = ""
+        #expect(model.form.hint(for: .token) == "Leave empty to keep the present token")
+        #expect(model.form.canSubmit)
+        model.form.agentsToken = "theirs-made-up"
+        await model.submit()
+        #expect(model.finished)
+        #expect(sent(server, "connectors.connect") == 3)
+    }
+
     @Test func aClosedFormHoldsNoToken() async throws {
         let (server, store) = try await loaded()
         defer { store.stop(); server.stop() }
