@@ -612,7 +612,7 @@ Capability `plan`: every agent's goals and steps on one screen. It only shows; n
 
 ```
 plan.get    {look?: bool} -> Plan             look: true when left out
-plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
+plan.seen   {} -> Plan                        "Mark all as seen", and when the screen is left after "All agents" was shown
 plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
 plan.step   {session_id, id, state, note?, waiting_for?} -> {}
 plan.show   {session_id} -> {plan?}           the agent's own stated plan, for `yard plan show`
