@@ -10,12 +10,23 @@ public struct TimelineRange: Codable, Sendable, Equatable {
     public init(_ from: Date, _ to: Date) { self.from = from; self.to = to }
 }
 
-public enum PieceKind: String, Codable, Sendable, Equatable {
-    case worked, waited, yourTurn = "your_turn", review, limit, failed, ended, mixed
-    /// A kind from a newer Core: drawn as no activity.
-    case unknown
+public enum PieceKind: Codable, Sendable, Equatable {
+    case worked, waited, yourTurn, review, limit, failed, ended, mixed
+    /// A kind from a newer Core, in its word: drawn as no activity.
+    case other(String)
+
+    private static let named: [String: PieceKind] = ["worked": .worked, "waited": .waited, "your_turn": .yourTurn, "review": .review,
+                                                     "limit": .limit, "failed": .failed, "ended": .ended, "mixed": .mixed]
+
     public init(from d: Decoder) throws {
-        self = PieceKind(rawValue: try d.singleValueContainer().decode(String.self)) ?? .unknown
+        let word = try d.singleValueContainer().decode(String.self)
+        self = Self.named[word] ?? .other(word)
+    }
+
+    public func encode(to e: Encoder) throws {
+        var container = e.singleValueContainer()
+        if case .other(let word) = self { try container.encode(word) }
+        else { try container.encode(Self.named.first { $0.value == self }?.key ?? "") }
     }
 }
 
@@ -23,10 +34,11 @@ public struct TimelinePiece: Codable, Sendable, Equatable {
     public var from: Date
     public var to: Date
     public var kind: PieceKind
-    public var reason: WaitingReason?
+    /// `question`, `terminal`, `interrupted`, or a newer one.
+    public var reason: String?
     public var step: String?
 
-    public init(from: Date, to: Date, kind: PieceKind, reason: WaitingReason? = nil, step: String? = nil) {
+    public init(from: Date, to: Date, kind: PieceKind, reason: String? = nil, step: String? = nil) {
         self.from = from; self.to = to; self.kind = kind; self.reason = reason; self.step = step
     }
 }
@@ -54,7 +66,7 @@ public struct TimelineMark: Codable, Sendable, Equatable {
         case "tag": "tag"
         case "circles": "went in circles"
         case "step": "step finished"
-        default: "noted"
+        default: kind
         }
     }
 }
@@ -143,7 +155,7 @@ public enum TimelineSpan: Equatable, Sendable {
 
 public enum TimelineWords {
     public static func duration(_ seconds: Int) -> String {
-        if seconds < 60 { return "under 1 min" }
+        if seconds > 0 && seconds < 60 { return "under 1 min" }
         let minutes = seconds / 60
         if minutes < 60 { return "\(minutes) min" }
         return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
@@ -167,8 +179,10 @@ public final class TimelineModel {
     public private(set) var span: TimelineSpan = .hours(24)
     /// The removed agents that ran for under a minute are listed as rows.
     public var showShort = false
-    /// The part of a bar that was clicked.
+    /// The part of a bar that was clicked, or chosen with the arrow keys.
     public var selected: Selected?
+    /// The row that the arrow keys are on.
+    public private(set) var current: String?
     /// What is under the pointer. Read only by the card that shows it, so that a move draws no row again.
     public private(set) var under: Hover?
     /// The pixels across a row's bar.
@@ -184,6 +198,19 @@ public final class TimelineModel {
     @ObservationIgnored private var taken = 0
     /// The span that `data` was read for.
     @ObservationIgnored private var shownSpan: TimelineSpan?
+    /// A span is being dragged over the axis: no reading moves it meanwhile.
+    @ObservationIgnored private var dragged = false
+    /// The width the newest reading was asked for; 0 before the first.
+    @ObservationIgnored private var readWidth = 0
+    @ObservationIgnored private var resized: Task<Void, Never>?
+    /// The newest reading failed while the pointer held the picture: it is said when it lets go.
+    @ObservationIgnored private var waitingError: String?
+    /// A Core that knows `fit` has answered: its waits are not joined again.
+    @ObservationIgnored private var fits = false
+    /// Counts the changes of `data`.
+    @ObservationIgnored private var version = 0
+    /// The last picture: it is asked for again and again while nothing changes, as in a drag.
+    @ObservationIgnored private var drawn: (key: PictureKey, picture: TimelinePicture)?
     /// Where the time asked for began: `data.from` may be later.
     private var askedFrom: Date?
 
@@ -200,17 +227,77 @@ public final class TimelineModel {
         public var y: Double
     }
 
+    private struct PictureKey: Equatable {
+        var version: Int
+        var width: Double
+        var showShort: Bool
+        var live: Bool
+        var zone: TimeZone
+    }
+
     public func picture(width: Double) -> TimelinePicture? {
+        // Read before the cache is looked at, so that whoever asks is told of a change.
+        let data = data, showShort = showShort
         guard let data else { return nil }
         var live = true
         if case .between = shownSpan ?? span { live = false }
-        return TimelinePicture(data, width: width, showShort: showShort, live: live, timeZone: .current)
+        let key = PictureKey(version: version, width: width, showShort: showShort, live: live, zone: .current)
+        if let drawn, drawn.key == key { return drawn.picture }
+        let picture = TimelinePicture(data, width: width, showShort: showShort, live: live, timeZone: key.zone, fitted: fits)
+        drawn = (key, picture)
+        return picture
+    }
+
+    private var rows: [TimelinePicture.Row] { picture(width: Double(width))?.rows ?? [] }
+
+    /// The bar has this many pixels. What was joined for a much different width is read again.
+    public func setWidth(_ pixels: Int) {
+        width = max(1, pixels)
+        resized?.cancel()
+        guard readWidth > 0, abs(width - readWidth) * 10 > readWidth else { return }
+        resized = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            if !Task.isCancelled { await self?.load() }
+        }
+    }
+
+    public func dragging(_ on: Bool) {
+        dragged = on
+        if on { return }
+        if holding { showWhenResting() } else { showWaiting() }
+    }
+
+    /// The dragged time, unless it is under a minute.
+    public func zoom(_ from: Date, _ to: Date) async {
+        if to.timeIntervalSince(from) >= 60 { await choose(.between(from, to)) }
+    }
+
+    /// Up or down a row.
+    public func move(_ by: Int) {
+        let rows = rows
+        guard !rows.isEmpty else { return }
+        let at = rows.firstIndex { $0.id == current }.map { min(max(0, $0 + by), rows.count - 1) } ?? (by > 0 ? 0 : rows.count - 1)
+        current = rows[at].id
+        if selected?.sessionId != current { selected = nil }
+    }
+
+    /// Left or right a part of a row's bar: of this row, or of the one the keys are on.
+    public func step(_ by: Int, in sessionId: String? = nil) {
+        let rows = rows
+        guard let row = rows.first(where: { $0.id == sessionId ?? current }) ?? rows.first, !row.segments.isEmpty else { return }
+        var to = by > 0 ? 0 : row.segments.count - 1
+        if let selected, selected.sessionId == row.id {
+            let middle = selected.segment.from.addingTimeInterval(selected.segment.to.timeIntervalSince(selected.segment.from) / 2)
+            if let at = row.segments.lastIndex(where: { $0.from <= middle && middle <= $0.to }) { to = min(max(0, at + by), row.segments.count - 1) }
+        }
+        current = row.id
+        selected = Selected(sessionId: row.id, segment: row.segments[to])
     }
 
     /// `x` is along the row's bar; `atX` and `atY` say where the pointer is on the screen.
     public func point(_ row: TimelinePicture.Row, x: Double, atX: Double, atY: Double) {
         hold(true)
-        let new = row.text(at: x, now: now()).map { Hover(text: $0, x: atX, y: atY) }
+        let new = row.text(at: x).map { Hover(text: $0, x: atX, y: atY) }
         if new != under { under = new }
     }
 
@@ -220,6 +307,7 @@ public final class TimelineModel {
     }
 
     public func click(_ row: TimelinePicture.Row, x: Double) {
+        current = row.id
         selected = row.segment(at: x).map { Selected(sessionId: row.id, segment: $0) }
         pointerLeft()
     }
@@ -227,32 +315,47 @@ public final class TimelineModel {
     /// What was clicked, in words, with the agent's name.
     public var selectedText: String? {
         guard let selected, let row = picture(width: Double(width))?.row(selected.sessionId) else { return nil }
-        return "\(name(of: selected.sessionId))\n\(row.words(selected.segment, now: now()))"
+        return "\(name(of: selected.sessionId))\n\(row.words(selected.segment))"
     }
 
     public func load() async {
         guard supported, let store else { return }
         asked += 1
         let number = asked, span = span, range = span.range(now: now())
-        let resolution = max(1, Int(range.to.timeIntervalSince(range.from)) / max(1, width))
+        readWidth = max(1, width)
+        let resolution = max(1, Int(range.to.timeIntervalSince(range.from)) / readWidth)
         do {
             let answer = try await store.client.timeline(range, resolutionSeconds: resolution)
             // An answer for a span that is not chosen any more never takes its place.
             guard span == self.span, number > taken else { return }
             taken = number
-            error = nil
-            if holding, shownSpan == span { waitingReading = (answer, range); showWhenResting() }
+            waitingError = nil
+            // Only a Core that knows `fit` names breaks or short agents, or begins later than asked.
+            if answer.breaks != nil || answer.lanes.contains(where: { $0.short == true }) || answer.from.timeIntervalSince(range.from) > 1 { fits = true }
+            if holding || dragged, shownSpan == span { waitingReading = (answer, range); showWhenResting() }
             else { show(answer, asked: range, for: span) }
         } catch {
-            if span == self.span, number > taken { self.error = error.localizedDescription }
+            guard span == self.span, number > taken else { return }
+            if holding || dragged {
+                waitingError = error.localizedDescription
+                showWhenResting()
+            } else {
+                self.error = error.localizedDescription
+            }
         }
     }
 
     private func show(_ answer: Timeline, asked range: TimelineRange, for span: TimelineSpan) {
         waitingReading = nil
+        error = nil
         shownSpan = span
         if askedFrom != range.from { askedFrom = range.from }
-        if data != answer { data = answer }
+        if data != answer {
+            data = answer
+            version += 1
+            // What the card says may not be so any more.
+            under = nil
+        }
         follow()
     }
 
@@ -270,6 +373,8 @@ public final class TimelineModel {
     public func choose(_ span: TimelineSpan) async {
         self.span = span
         selected = nil
+        dragged = false
+        waitingError = nil
         await load()
     }
 
@@ -280,14 +385,19 @@ public final class TimelineModel {
     }
 
     private func showWaiting() {
+        guard !dragged else { return }
         if let waitingReading, let shownSpan { show(waitingReading.answer, asked: waitingReading.asked, for: shownSpan) }
+        if let waitingError {
+            error = waitingError
+            self.waitingError = nil
+        }
     }
 
     /// A pointer that rests holds a reading only for a short while.
     private func showWhenResting() {
         guard resting == nil else { return }
         resting = Task { [weak self] in
-            while let self, self.waitingReading != nil {
+            while let self, self.waitingReading != nil || self.waitingError != nil, !self.dragged {
                 let wait = self.movedAt + self.rest - .now
                 if wait <= .zero { self.showWaiting(); break }
                 try? await Task.sleep(for: wait)
@@ -310,7 +420,10 @@ public final class TimelineModel {
 
     public var longestLine: String? {
         guard let data, data.waited.seconds > 0, let longest = data.waited.longest else { return nil }
-        return "Longest: \(TimelineWords.duration(longest.seconds)) (\(name(of: longest.sessionId)), \(LimitClock.text(longest.from, now: now())))"
+        var name = name(of: longest.sessionId)
+        if name.count > 40 { name = name.prefix(40) + "\u{2026}" }
+        let at = picture(width: Double(width))?.when(longest.from) ?? ""
+        return "Longest: \(TimelineWords.duration(longest.seconds)) (\(name), \(at))"
     }
 
     /// Where recording began, only when the time asked for begins before it, and the agents left out.

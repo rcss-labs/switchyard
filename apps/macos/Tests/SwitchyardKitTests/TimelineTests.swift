@@ -10,7 +10,7 @@ import FakeCoreKit
     private let base = Date(timeIntervalSince1970: 1_798_196_400)
 
     /// Seconds after `base`, and a kind.
-    private func piece(_ from: Double, _ to: Double, _ kind: PieceKind, reason: WaitingReason? = nil, step: String? = nil) -> TimelinePiece {
+    private func piece(_ from: Double, _ to: Double, _ kind: PieceKind, reason: String? = nil, step: String? = nil) -> TimelinePiece {
         TimelinePiece(from: base + from, to: base + to, kind: kind, reason: reason, step: step)
     }
 
@@ -30,7 +30,7 @@ import FakeCoreKit
     }
 
     private func drawn(_ row: TimelinePicture.Row) -> [String] {
-        row.segments.map { "\($0.kind) \(Int($0.x0.rounded()))-\(Int($0.x1.rounded()))" }
+        row.parts.map { "\($0.kind) \(Int($0.x0.rounded()))-\(Int($0.x1.rounded()))" }
     }
 
     // MARK: - Joining
@@ -45,15 +45,15 @@ import FakeCoreKit
     }
 
     @Test func aWaitIsSeenAndTwoWaitsCloseTogetherAreOne() throws {
-        let one = lane("a", [piece(0, 200, .worked), piece(200, 201, .waited, reason: .question), piece(201, 500, .worked),
-                             piece(500, 540, .waited, reason: .question), piece(540, 548, .yourTurn), piece(548, 560, .waited, reason: .terminal),
+        let one = lane("a", [piece(0, 200, .worked), piece(200, 201, .waited, reason: "question"), piece(201, 500, .worked),
+                             piece(500, 540, .waited, reason: "question"), piece(540, 548, .yourTurn), piece(548, 560, .waited, reason: "terminal"),
                              piece(560, 999, .worked), piece(999, 1000, .waited)])
         let row = picture(timeline([one])).rows[0]
         #expect(drawn(row) == ["worked 0-200", "waited 200-206", "worked 201-500", "waited 500-560", "worked 560-999", "waited 994-1000"])
         let joined = row.segments[3]
-        // What was asked is not the same, and the time between them was not a wait.
-        #expect(joined.seconds == 52 && joined.reason == nil && joined.from == base + 500 && joined.to == base + 560)
-        #expect(row.segments[1].reason == .question)
+        // The whole range, with what was waited in it; what was asked is not the same.
+        #expect(joined.waits == 2 && joined.seconds == 52 && joined.reason == nil && joined.from == base + 500 && joined.to == base + 560)
+        #expect(row.segments[1].reason == "question")
     }
 
     // MARK: - The axis
@@ -68,7 +68,7 @@ import FakeCoreKit
         #expect(zip(at.ticks, at.ticks.dropFirst()).allSatisfy { $1.x - $0.x >= 60 })
         let narrow = picture(timeline([lane("a", [piece(1000, 5000, .worked)])], to: 8100), width: 240).axis
         #expect(narrow.ticks.map(\.label) == ["12:00", "now"])
-        #expect(picture(timeline([lane("a", [piece(1000, 5000, .worked)])], to: 8100), live: false).axis.ticks.last?.label == "13:15")
+        #expect(picture(timeline([lane("a", [piece(1000, 5000, .worked)])], to: 8100), live: false).axis.ticks.allSatisfy { $0.kind == .time })
     }
 
     @Test func aSpanOfDaysShowsDays() {
@@ -84,14 +84,15 @@ import FakeCoreKit
                             to: 70_200, breaks: [TimelineRange(base + 900, base + 69_300)])
         let made = picture(data, width: 1028)
         let fold = made.axis.folds[0]
-        #expect(made.axis.folds.count == 1 && fold.x == 500 && TimelinePicture.Axis.foldWidth == 28)
+        #expect(made.axis.folds.count == 1 && fold.x == 500 && made.axis.foldWidth == 28)
         #expect(fold.label == "19 h" && fold.help == "Nothing happened for 19 h")
         #expect(made.axis.x(base + 69_300) == 528 && made.axis.date(528 + 250) == base + 69_750)
         // The bar goes on through the band in its neutral colour: nothing of a state is drawn there.
         let row = made.rows[0]
         #expect(row.x0 == 0 && row.x1 == 1028)
         #expect(drawn(row) == ["worked 0-500", "worked 528-1028"])
-        #expect(made.axis.ticks.allSatisfy { $0.label == "now" || $0.x < 500 - 30 || $0.x > 528 + 30 })
+        #expect(made.axis.ticks.contains { $0.kind == .fold && $0.label == "19 h" && $0.x == 514 })
+        #expect(made.axis.ticks.allSatisfy { $0.kind != .time || $0.x < 500 || $0.x >= 528 })
     }
 
     // MARK: - Rows
@@ -124,7 +125,7 @@ import FakeCoreKit
         #expect(folded.rows.map(\.id) == ["a", "alive", "long"])
         #expect(folded.shortLine == "2 agents ran for under a minute.")
         let shown = picture(data, showShort: true)
-        #expect(shown.rows.map(\.id) == ["a", "alive", "told", "long", "brief"])
+        #expect(shown.rows.map(\.id) == ["a", "alive", "long", "told", "brief"])
         #expect(shown.shortLine == "2 agents ran for under a minute.")
         var one = data
         one.lanes.removeLast()
@@ -155,7 +156,7 @@ import FakeCoreKit
 
     @Test func theLegendNamesOnlyWhatIsInThePicture() {
         let data = timeline([lane("a", [piece(0, 100, .limit), piece(100, 300, .worked), piece(300, 400, .waited)]),
-                             lane("b", [piece(0, 100, .yourTurn), piece(100, 200, .unknown)])])
+                             lane("b", [piece(0, 100, .yourTurn), piece(100, 200, .other("paused"))])])
         #expect(picture(data).legend.map(\.word) == ["worked", "waited for you", "finished, idle", "at a limit"])
     }
 
@@ -164,7 +165,7 @@ import FakeCoreKit
     @Test func theSentenceSaysHowLongAndWhoWaitedLongest() async throws {
         let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
         await store.timeline.load()
-        let at = LimitClock.text(fixture.waited.longest!.from, now: Date())
+        let at = store.timeline.picture(width: 800)!.when(fixture.waited.longest!.from)
         #expect(store.timeline.sentence == "Agents waited for you 48 min")
         #expect(store.timeline.longestLine == "Longest: 48 min (retry-api, \(at))")
         #expect(store.timeline.name(of: "s-gone") == "Not available")
@@ -178,33 +179,143 @@ import FakeCoreKit
 
     @Test func pointingAtABarSaysWhenWhatAndWhatHappened() {
         let marks = [TimelineMark(at: base + 310, kind: "question", text: "Allow it?"), TimelineMark(at: base + 320, kind: "subagent", text: "Look"),
-                     TimelineMark(at: base + 700, kind: "merged", text: "#41"), TimelineMark(at: base + 780, kind: "tag", text: "v1")]
-        let row = picture(timeline([lane("a", [piece(0, 300, .worked, step: "Retry"), piece(300, 780, .waited, reason: .question), piece(780, 1000, .worked)],
+                     TimelineMark(at: base + 700, kind: "rocket", text: "#41"), TimelineMark(at: base + 780, kind: "tag", text: "v1")]
+        let row = picture(timeline([lane("a", [piece(0, 300, .worked, step: "Retry"), piece(300, 780, .waited, reason: "question"), piece(780, 1000, .worked)],
                                          marks: marks)])).rows[0]
-        let now = base + 1000
-        func time(_ seconds: Double) -> String { LimitClock.text(base + seconds, now: now) }
-        #expect(row.words(row.segments[1], now: now) == "\(time(300)) to \(time(780)) (8 min): waited for you: a question\n\(time(310)) asked: Allow it?\n\(time(700)) merged: #41")
-        #expect(row.words(row.segments[0], now: now) == "\(time(0)) to \(time(300)) (5 min): worked\nStep: Retry")
+        #expect(row.words(row.segments[1]) == "11:05 to 11:13 (8 min): waited for you: a question\n11:05 asked: Allow it?\n11:11 rocket: #41")
+        #expect(row.words(row.segments[0]) == "11:00 to 11:05 (5 min): worked\nStep: Retry")
         // A wait is drawn over its neighbours, so it is the one pointed at.
         #expect(row.segment(at: 300) == row.segments[1])
         #expect(row.segment(at: 100) == row.segments[0])
         #expect(row.segment(at: -5) == nil)
-        #expect(row.text(at: 100, now: now) == row.words(row.segments[0], now: now))
+        #expect(row.text(at: 100) == row.words(row.segments[0]))
     }
 
     @Test func atMostFourEventsAreSaid() {
         let marks = (0..<6).map { TimelineMark(at: base + Double($0) * 10, kind: "tag", text: "v\($0)") }
         let row = picture(timeline([lane("a", [piece(0, 1000, .worked)], marks: marks)])).rows[0]
-        #expect(row.words(row.segments[0], now: base).components(separatedBy: "tag:").count == 5)
+        #expect(row.words(row.segments[0]).components(separatedBy: "tag:").count == 5)
     }
 
     @Test func aTimeNotRecordedInsideABarSaysSo() {
         var data = timeline([lane("a", [piece(0, 200, .worked), piece(600, 1000, .worked)])])
         data.gaps = [TimelineRange(base + 200, base + 600)]
         let row = picture(data).rows[0]
-        let now = base + 1000
-        #expect(row.text(at: 400, now: now) == "\(LimitClock.text(base + 200, now: now)) to \(LimitClock.text(base + 600, now: now)) (6 min): not recorded")
-        #expect(row.text(at: 1200, now: now) == nil)
+        #expect(row.text(at: 400) == "11:03 to 11:10 (6 min): not recorded")
+        #expect(row.text(at: 1200) == nil)
+    }
+
+    @Test func whatANewerCoreSaysIsSaidInItsOwnWord() throws {
+        let newer = try CoreJSON.decoder.decode(TimelinePiece.self, from: Data(#"{"from":"2026-12-25T11:00:00Z","to":"2026-12-25T11:10:00Z","kind":"paused","reason":"nap"}"#.utf8))
+        #expect(newer.kind == .other("paused") && newer.reason == "nap")
+        #expect(try CoreJSON.decoder.decode(TimelinePiece.self, from: CoreJSON.encoder.encode(newer)) == newer)
+        let row = picture(timeline([lane("a", [newer, piece(600, 1000, .waited, reason: "a_vote")])])).rows[0]
+        #expect(row.segments[0].kind == .quiet && row.words(row.segments[0]) == "11:00 to 11:10 (10 min): paused")
+        #expect(row.words(row.segments[1]) == "11:10 to 11:16 (6 min): waited for you: a_vote")
+        #expect(TimelineMark(at: base, kind: "rocket").word == "rocket")
+    }
+
+    // MARK: - Dates, lengths, lines
+
+    @Test func timesSayTheirDayWhenTheAxisHasMoreThanOne() {
+        // From 22:00 on the 25th to 04:00 on the 26th.
+        let made = picture(timeline([lane("a", [piece(39_600, 61_200, .worked)])], to: 61_200))
+        #expect(made.rows[0].words(made.rows[0].segments[0]) == "25 Dec 22:00 to 26 Dec 04:00 (6 h): worked")
+        #expect(made.when(base) == "25 Dec 11:00")
+        #expect(made.axis.ticks.map(\.label) == ["25 Dec 22:00", "23:00", "26 Dec 00:00", "01:00", "02:00", "03:00", "now"])
+    }
+
+    @Test func theLengthOfABreakIsAlwaysWritten() {
+        func fold(_ hours: Double) -> String { TimelinePicture.Fold(from: base, to: base + hours * 3600, x: 0, width: 28).label }
+        #expect(fold(19.6) == "20 h" && fold(71) == "71 h" && fold(80) == "3 d" && fold(0.5) == "30 min")
+        // The usual morning: the night ends just before now. The length moves left of "now".
+        let data = timeline([lane("a", [piece(0, 900, .worked), piece(70_000, 70_010, .worked)])], to: 70_010, breaks: [TimelineRange(base + 900, base + 70_000)])
+        let axis = picture(data).axis
+        let written = axis.ticks.first { $0.kind == .fold }
+        #expect(written?.label == "19 h" && written!.middle < axis.folds[0].x + 14 && axis.ticks.last?.kind == .now)
+        #expect(written!.middle + 14 + 12 <= axis.ticks.last!.middle - 10.5)
+        #expect(axis.folds[0].help == "Nothing happened for 19 h")
+        // No room for both: the length stays.
+        let narrow = picture(data, width: 40).axis
+        #expect(narrow.ticks.contains { $0.kind == .fold } && !narrow.ticks.contains { $0.kind == .now })
+    }
+
+    @Test func eachStretchBetweenBreaksBeginsWithADate() {
+        let day = 86400.0
+        let data = timeline([lane("a", [piece(0, 3600, .worked), piece(2 * day, 2 * day + 3600, .worked)])], to: 2 * day + 3600,
+                            breaks: [TimelineRange(base + 3600, base + 2 * day)])
+        let axis = picture(data).axis
+        let labels = axis.ticks.filter { $0.kind == .time }
+        #expect(labels.contains { $0.label == "25 Dec 11:00" })
+        #expect(labels.contains { $0.label == "27 Dec 11:00" && $0.middle > axis.folds[0].x })
+        // Two days on the clock and two hours that are not folded: the steps are those of hours.
+        #expect(labels.contains { $0.label.hasSuffix(":30") || $0.label.hasSuffix(":15") })
+    }
+
+    @Test func waitsDoNotChainIntoOneLongWait() {
+        let chain = lane("a", [piece(0, 100, .worked), piece(100, 101, .waited), piece(101, 109, .worked), piece(109, 110, .waited),
+                               piece(110, 118, .worked), piece(118, 119, .waited), piece(119, 1000, .worked)])
+        // Each would take in more other time than was waited, and than the least width needs.
+        #expect(picture(timeline([chain])).rows[0].segments.filter { $0.kind == .waited }.map(\.waits) == [1, 1, 1])
+    }
+
+    @Test func aJoinedWaitSaysHowManyAndHowLongInAll() {
+        let one = lane("a", [piece(0, 300, .worked), piece(300, 600, .waited), piece(600, 605, .worked), piece(605, 905, .waited), piece(905, 1000, .worked)])
+        let row = picture(timeline([one])).rows[0]
+        #expect(row.words(row.segments[1]) == "11:05 to 11:15: waited for you\n2 waits, 10 min in all")
+    }
+
+    /// What a Core with `fit` keeps apart stays apart.
+    @Test func waitsOfAFittedAnswerAreNotJoinedAgain() {
+        var data = timeline([lane("a", [piece(0, 300, .worked), piece(300, 600, .waited), piece(600, 605, .worked), piece(605, 905, .waited)])])
+        data.breaks = []
+        #expect(picture(data).rows[0].segments.filter { $0.kind == .waited }.count == 2)
+    }
+
+    @Test func aPieceAcrossABreakIsOneAndSaysItsOwnWords() {
+        let data = timeline([lane("a", [piece(0, 300, .worked), piece(300, 70_000, .yourTurn), piece(70_000, 70_200, .worked)])],
+                            to: 70_200, breaks: [TimelineRange(base + 600, base + 69_700)])
+        let made = picture(data, width: 928)
+        let row = made.rows[0]
+        #expect(row.segments.map(\.kind) == [.worked, .finished, .worked])
+        #expect(row.words(row.segments[1]).hasPrefix("25 Dec 11:05 to 26 Dec 06:26 (19 h 21 min): finished, idle"))
+        // Drawn in two, with the band between, which says the break all over.
+        #expect(row.parts.filter { $0.kind == .finished }.count == 2)
+        #expect(row.text(at: made.axis.folds[0].x + 1) == made.axis.folds[0].help)
+        #expect(row.text(at: made.axis.folds[0].x + 27) == made.axis.folds[0].help)
+    }
+
+    /// The band does not hide the bar of a short agent that is listed.
+    @Test func theBarOfAShortAgentInsideABreakIsDrawn() {
+        let data = timeline([lane("a", [piece(0, 900, .worked), piece(69_300, 70_200, .worked)]), lane("b", [piece(30_000, 30_030, .worked)], removed: true)],
+                            to: 70_200, breaks: [TimelineRange(base + 900, base + 69_300)])
+        let made = picture(data, width: 1028, showShort: true)
+        #expect(!made.rows[1].parts.isEmpty)
+    }
+
+    @Test func theStepsOfTheAxisAreLocalTimeOverAClockChange() throws {
+        let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
+        func date(_ text: String) -> Date { CoreJSON.parseDate(text)! }
+        func made(_ from: String, _ to: String) -> TimelinePicture.Axis {
+            let piece = TimelinePiece(from: date(from), to: date(to), kind: .worked)
+            let data = Timeline(from: date(from), to: date(to), gaps: [], lanes: [lane("a", [piece])], atOnce: [], waited: TimelineWaited(seconds: 0, addedSeconds: 0))
+            return TimelinePicture(data, width: 1000, showShort: false, live: true, timeZone: berlin).axis
+        }
+        // The clock goes back on 25 October 2026 at 03:00.
+        let days = made("2026-10-23T22:00:00Z", "2026-10-28T23:00:00Z")
+        #expect(days.ticks.map(\.label) == ["24 Oct", "25 Oct", "26 Oct", "27 Oct", "28 Oct", "now"])
+        #expect(days.ticks[2].x == days.x(date("2026-10-25T23:00:00Z")))
+        let hours = made("2026-10-24T22:00:00Z", "2026-10-25T23:00:00Z")
+        #expect(hours.ticks.first { $0.label == "12:00" }?.x == hours.x(date("2026-10-25T11:00:00Z")))
+    }
+
+    @Test func aShortAgentSaysItsWaitElseWhenItWas() {
+        var brief = lane("brief", [piece(10, 40, .waited)], removed: true)
+        brief.short = true
+        let data = timeline([lane("a", [piece(0, 1000, .worked)]), brief, lane("quiet", [piece(20, 40, .worked)], removed: true)])
+        let rows = picture(data, showShort: true).rows
+        #expect(rows.map(\.secondLine) == ["did not wait", "waited for you under 1 min", "25 Dec 11:00"])
+        #expect(TimelineWords.duration(0) == "0 min" && TimelineWords.duration(1) == "under 1 min")
     }
 
     @Test func oneQuietLineSaysWhereRecordingBegan() async throws {
@@ -236,13 +347,6 @@ import FakeCoreKit
         #expect(newer.breaks?.count == 1 && newer.lanes[0].short == true)
     }
 
-    @Test func aNewerKindAndMarkAreStillNamed() throws {
-        let newer = try CoreJSON.decoder.decode(TimelinePiece.self, from: Data(#"{"from":"2026-12-23T00:00:00Z","to":"2026-12-23T01:00:00Z","kind":"paused","reason":"nap"}"#.utf8))
-        #expect(newer.kind == .unknown)
-        #expect(TimelineMark(at: Date(), kind: "rocket").word == "noted")
-        #expect(TimelineWords.duration(40) == "under 1 min" && TimelineWords.duration(3 * 3600 + 600) == "3 h 10 min")
-    }
-
     // MARK: - Pointer and readings
 
     @Test func thePointerAndTheClickNameWhatIsUnderThem() async throws {
@@ -251,14 +355,14 @@ import FakeCoreKit
         let row = try #require(store.timeline.picture(width: 800)?.rows.first)
         let wait = try #require(row.segments.first { $0.kind == .waited })
         store.timeline.point(row, x: (wait.x0 + wait.x1) / 2, atX: 200, atY: 100)
-        #expect(store.timeline.under?.text == row.words(wait, now: store.timeline.now()))
+        #expect(store.timeline.under?.text == row.words(wait))
         #expect(store.timeline.selectedText == nil)
         #expect(store.timeline.under?.x == 200 && store.timeline.under?.y == 100)
         store.timeline.point(row, x: row.x0 - 20, atX: 0, atY: 0)
         #expect(store.timeline.under == nil)
         store.timeline.click(row, x: (wait.x0 + wait.x1) / 2)
         #expect(store.timeline.selected == .init(sessionId: "s-retry", segment: wait))
-        #expect(store.timeline.selectedText == "retry-api\n" + row.words(wait, now: store.timeline.now()))
+        #expect(store.timeline.selectedText == "retry-api\n" + row.words(wait))
         store.timeline.click(row, x: row.x0 - 20)
         #expect(store.timeline.selected == nil)
     }
@@ -347,4 +451,104 @@ import FakeCoreKit
         await store.timeline.load()
         #expect(store.timeline.name(of: "s-retry") == "retry\\u{202e}ipa")
     }
+
+    // MARK: - Keyboard, drag and width
+
+    @Test func theArrowKeysChooseARowAndItsPieces() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        var two = fixture
+        two.lanes[1].removed = false
+        two.lanes[1].pieces = [two.lanes[1].pieces[0]]
+        server.state.reach.timeline = two
+        await store.timeline.load()
+        let rows = try #require(store.timeline.picture(width: 800)).rows
+        store.timeline.move(1)
+        #expect(store.timeline.current == rows[0].id)
+        store.timeline.step(1)
+        #expect(store.timeline.selected == .init(sessionId: rows[0].id, segment: rows[0].segments[0]))
+        store.timeline.step(1)
+        #expect(store.timeline.selected?.segment == rows[0].segments[1])
+        store.timeline.step(-1); store.timeline.step(-1)
+        #expect(store.timeline.selected?.segment == rows[0].segments[0])
+        store.timeline.move(1)
+        #expect(store.timeline.current == rows[1].id && store.timeline.selected == nil)
+        store.timeline.move(1)
+        #expect(store.timeline.current == rows[1].id)
+        store.timeline.step(-1)
+        #expect(store.timeline.selected?.segment == rows[1].segments.last)
+    }
+
+    @Test func noReadingMovesTheAxisDuringADragHoweverLongItLasts() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        store.timeline.rest = .milliseconds(100)
+        store.timeline.dragging(true)
+        var newer = fixture; newer.moreLanes = 9
+        server.state.reach.timeline = newer
+        await store.timeline.load()
+        store.timeline.pointerLeft()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(store.timeline.data?.moreLanes == 3)
+        store.timeline.dragging(false)
+        #expect(store.timeline.data?.moreLanes == 9)
+    }
+
+    @Test func aDragUnderAMinuteDoesNotZoom() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        let to = Date(timeIntervalSince1970: 1_798_000_000)
+        await store.timeline.zoom(to - 59, to)
+        #expect(store.timeline.span == .hours(24))
+        await store.timeline.zoom(to - 60, to)
+        #expect(store.timeline.span == .between(to - 60, to))
+    }
+
+    @Test func aWidthThatChangedMuchIsReadAgain() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        store.timeline.setWidth(1000)
+        await store.timeline.load()
+        store.timeline.setWidth(1080)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(server.state.reach.called("timeline.get").count == 1)
+        store.timeline.setWidth(700)
+        store.timeline.setWidth(500)
+        #expect(await waitUntil { server.state.reach.called("timeline.get").count == 2 })
+        try await Task.sleep(for: .milliseconds(400))
+        let calls = server.state.reach.called("timeline.get")
+        #expect(calls.count == 2 && calls.last?["resolution_seconds"] == .number(172))
+    }
+
+    @Test func theHoverCardGoesWhenWhatItSaidIsReadAnew() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        store.timeline.rest = .milliseconds(100)
+        let row = try #require(store.timeline.picture(width: 800)?.rows.first)
+        store.timeline.point(row, x: row.x0, atX: 0, atY: 0)
+        #expect(store.timeline.under != nil)
+        var newer = fixture; newer.moreLanes = 9
+        server.state.reach.timeline = newer
+        await store.timeline.load()
+        #expect(await waitUntil { store.timeline.data?.moreLanes == 9 })
+        #expect(store.timeline.under == nil)
+    }
+
+
+    @Test func aFailedReadingMovesNothingWhileThePointerHolds() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        store.timeline.hold(true)
+        server.state.reach.offered = []
+        await store.timeline.load()
+        #expect(store.timeline.error == nil)
+        store.timeline.hold(false)
+        #expect(store.timeline.error != nil)
+        // Nor does a good one take the line away under the pointer.
+        store.timeline.hold(true)
+        server.state.reach.offered = ["timeline"]
+        await store.timeline.load()
+        #expect(store.timeline.error != nil)
+        store.timeline.hold(false)
+        #expect(store.timeline.error == nil)
+    }
+
 }

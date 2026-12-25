@@ -32,7 +32,7 @@ public struct TimelinePicture: Equatable, Sendable {
             case .failed: self = .failed
             case .limit: self = .limit
             case .review: self = .review
-            case .ended, .unknown: self = .quiet
+            case .ended, .other: self = .quiet
             }
         }
     }
@@ -42,11 +42,22 @@ public struct TimelinePicture: Equatable, Sendable {
         public var from: Date
         public var to: Date
         public var kind: Kind
+        /// Core's own word for a kind that is not known here.
+        public var other: String?
         /// Why it waited, when every wait in it says the same.
-        public var reason: WaitingReason?
+        public var reason: String?
         public var step: String?
         /// Of a wait: only the time that was waited.
         public var seconds: Int
+        /// How many waits are drawn as this one.
+        public var waits = 1
+        public var x0: Double
+        public var x1: Double
+    }
+
+    /// A stretch of one colour as it is painted.
+    public struct Part: Equatable, Sendable {
+        public var kind: Kind
         public var x0: Double
         public var x1: Double
     }
@@ -58,6 +69,14 @@ public struct TimelinePicture: Equatable, Sendable {
         var x1: Double
     }
 
+    /// Local times, with the day where the axis has more than one.
+    struct Clock: Equatable, Sendable {
+        var zone: TimeZone
+        var dated: Bool
+
+        func when(_ date: Date) -> String { TimelinePicture.formatter(dated ? "d MMM HH:mm" : "HH:mm", zone).string(from: date) }
+    }
+
     public struct Row: Equatable, Sendable, Identifiable {
         public var id: String
         public var removed: Bool
@@ -67,6 +86,8 @@ public struct TimelinePicture: Equatable, Sendable {
         public var x0: Double
         public var x1: Double
         public var segments: [Segment]
+        /// The segments as they are painted: not over a folded time, except a short agent's, which lies in one.
+        public var parts: [Part]
         /// An agent that was over before the axis begins: when it ran. It has no bar.
         public var before: Date?
         /// The line under the name.
@@ -74,37 +95,37 @@ public struct TimelinePicture: Equatable, Sendable {
         var marks: [TimelineMark]
         /// The times inside the bar in which Core did not run, with their places.
         var gaps: [Gap]
+        var folds: [Fold]
+        var clock: Clock
 
         /// What is at this place of the bar. A wait lies on top of its neighbours.
         public func segment(at x: Double) -> Segment? {
             segments.first { $0.kind == .waited && $0.x0 <= x && x <= $0.x1 } ?? segments.first { $0.x0 <= x && x <= $0.x1 }
         }
 
-        /// What is said about this place of the bar.
-        public func text(at x: Double, now: Date) -> String? {
-            if let segment = segment(at: x) { return words(segment, now: now) }
-            return gaps.first { $0.x0 <= x && x <= $0.x1 }.map { "\(Self.times($0.from, $0.to, Int($0.to.timeIntervalSince($0.from)), now: now)): not recorded" }
+        /// What is said about this place of the bar, or of a folded time there.
+        public func text(at x: Double) -> String? {
+            if let fold = folds.first(where: { $0.x <= x && x <= $0.x + $0.width }) { return fold.help }
+            if let segment = segment(at: x) { return words(segment) }
+            return gaps.first { $0.x0 <= x && x <= $0.x1 }.map { "\(times($0.from, $0.to, Int($0.to.timeIntervalSince($0.from)))): not recorded" }
         }
 
-        private static func times(_ from: Date, _ to: Date, _ seconds: Int, now: Date) -> String {
-            "\(LimitClock.text(from, now: now)) to \(LimitClock.text(to, now: now)) (\(TimelineWords.duration(seconds)))"
+        private func times(_ from: Date, _ to: Date, _ seconds: Int) -> String {
+            "\(clock.when(from)) to \(clock.when(to)) (\(TimelineWords.duration(seconds)))"
         }
 
         /// "13:04 to 13:12 (8 min): waited for you: a question", the plan step and at most four events.
-        public func words(_ segment: Segment, now: Date) -> String {
-            var state = segment.kind.word
-            if segment.kind == .waited {
-                switch segment.reason {
-                case .question: state += ": a question"
-                case .terminal: state += ": it asked in its terminal"
-                case .interrupted: state += ": interrupted"
-                case .unknown, nil: break
-                }
+        public func words(_ segment: Segment) -> String {
+            var state = segment.other ?? segment.kind.word
+            if segment.kind == .waited, let reason = segment.reason {
+                state += ": " + (["question": "a question", "terminal": "it asked in its terminal"][reason] ?? reason)
             }
-            var lines = ["\(Self.times(segment.from, segment.to, segment.seconds, now: now)): \(state)"]
+            var lines = segment.waits > 1
+                ? ["\(clock.when(segment.from)) to \(clock.when(segment.to)): \(state)", "\(segment.waits) waits, \(TimelineWords.duration(segment.seconds)) in all"]
+                : ["\(times(segment.from, segment.to, segment.seconds)): \(state)"]
             if let step = segment.step { lines.append("Step: \(step)") }
             lines += marks.filter { $0.kind != "subagent" && $0.at >= segment.from && $0.at < segment.to }.prefix(4).map { mark in
-                "\(LimitClock.text(mark.at, now: now)) \(mark.word)" + (mark.text.map { ": \($0)" } ?? "")
+                "\(clock.when(mark.at)) \(mark.word)" + (mark.text.map { ": \($0)" } ?? "")
             }
             // Each line by itself: a turned or broken text of an agent's does not reach the next.
             return lines.map(CopyText.visible).joined(separator: "\n")
@@ -116,26 +137,32 @@ public struct TimelinePicture: Equatable, Sendable {
         public var from: Date
         public var to: Date
         public var x: Double
+        public var width: Double
 
         public var label: String {
-            let seconds = Int(to.timeIntervalSince(from).rounded())
-            if seconds >= 2 * 86400 { return "\(seconds / 86400) d" }
-            if seconds >= 3600 { return "\(seconds / 3600) h" }
-            return "\(max(1, seconds / 60)) min"
+            let seconds = to.timeIntervalSince(from)
+            if seconds < 3600 { return "\(Int((seconds / 60).rounded())) min" }
+            if seconds < 72 * 3600 { return "\(Int((seconds / 3600).rounded())) h" }
+            return "\(Int((seconds / 86400).rounded())) d"
         }
         public var help: String { "Nothing happened for \(label)" }
     }
 
     public struct Tick: Equatable, Sendable {
+        public enum Kind: Sendable, Equatable { case time, fold, now }
+        /// The time's place, and the middle of the label, which stays inside the axis.
         public var x: Double
+        public var middle: Double
         public var label: String
+        public var kind: Kind
     }
 
     public struct Axis: Equatable, Sendable {
-        public static let foldWidth = 28.0
         public var start: Date
         public var end: Date
         public var width: Double
+        /// The pixels of one folded time: fewer where there are many in a narrow window.
+        public var foldWidth: Double
         public var folds: [Fold]
         public var ticks: [Tick]
         var pixelsPerSecond: Double
@@ -144,8 +171,8 @@ public struct TimelinePicture: Equatable, Sendable {
             var x = 0.0, at = start
             for fold in folds {
                 if date < fold.from { break }
-                if date < fold.to { return fold.x + date.timeIntervalSince(fold.from) / fold.to.timeIntervalSince(fold.from) * Self.foldWidth }
-                x = fold.x + Self.foldWidth
+                if date < fold.to { return fold.x + date.timeIntervalSince(fold.from) / fold.to.timeIntervalSince(fold.from) * foldWidth }
+                x = fold.x + foldWidth
                 at = fold.to
             }
             return x + date.timeIntervalSince(at) * pixelsPerSecond
@@ -156,8 +183,8 @@ public struct TimelinePicture: Equatable, Sendable {
             var passed = 0.0, at = start
             for fold in folds {
                 if x < fold.x { break }
-                if x < fold.x + Self.foldWidth { return fold.from.addingTimeInterval((x - fold.x) / Self.foldWidth * fold.to.timeIntervalSince(fold.from)) }
-                passed = fold.x + Self.foldWidth
+                if x < fold.x + foldWidth { return fold.from.addingTimeInterval((x - fold.x) / foldWidth * fold.to.timeIntervalSince(fold.from)) }
+                passed = fold.x + foldWidth
                 at = fold.to
             }
             return at.addingTimeInterval((x - passed) / pixelsPerSecond)
@@ -170,6 +197,10 @@ public struct TimelinePicture: Equatable, Sendable {
     public var shortLine: String?
     /// The kinds that are in the picture.
     public var legend: [Kind]
+
+    var clock: Clock
+    /// A time as the screen says it.
+    public func when(_ date: Date) -> String { clock.when(date) }
 
     public func row(_ sessionId: String) -> Row? { rows.first { $0.id == sessionId } }
 
@@ -192,7 +223,8 @@ public struct TimelinePicture: Equatable, Sendable {
         }
     }
 
-    public init(_ data: Timeline, width: Double, showShort: Bool, live: Bool, timeZone: TimeZone) {
+    /// `fitted`: the answer is one of `fit`, whose waits are not joined again.
+    public init(_ data: Timeline, width: Double, showShort: Bool, live: Bool, timeZone: TimeZone, fitted: Bool = false) {
         let width = max(1, width)
         let agents = data.lanes.map(Agent.init).filter { !$0.pieces.isEmpty }
         let short = agents.filter(\.short).count
@@ -201,20 +233,25 @@ public struct TimelinePicture: Equatable, Sendable {
         let first = (long.isEmpty ? agents : long).compactMap(\.pieces.first?.from).min()
         let axis = Self.axis(data, first: first, width: width, live: live, timeZone: timeZone)
         self.axis = axis
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let clock = Clock(zone: timeZone, dated: !calendar.isDate(axis.start, inSameDayAs: axis.end))
+        self.clock = clock
+        /// Agents that exist, then removed ones, then those of under a minute.
+        func group(_ agent: Agent) -> Int { agent.short ? 2 : agent.lane.removed == true ? 1 : 0 }
         rows = agents.filter { showShort || !$0.short }
-            // Agents that exist first; inside, the most active first.
+            // Inside a group the most active first.
             .sorted { a, b in
-                let (p, q) = (a.lane.removed == true, b.lane.removed == true)
-                if p != q { return q }
+                if group(a) != group(b) { return group(a) < group(b) }
                 return a.busy != b.busy ? a.busy > b.busy : a.lane.sessionId < b.lane.sessionId
             }
-            .map { Self.row($0, axis, data.gaps, timeZone) }
+            .map { Self.row($0, axis, data.gaps, clock, fitted: fitted || data.breaks != nil) }
         shortLine = short == 0 ? nil : short == 1 ? "1 agent ran for under a minute." : "\(short) agents ran for under a minute."
         let drawn = Set(rows.flatMap { $0.segments.map(\.kind) })
         legend = Kind.allCases.filter { $0 != .quiet && drawn.contains($0) }
     }
 
-    private static func formatter(_ pattern: String, _ zone: TimeZone) -> DateFormatter {
+    static func formatter(_ pattern: String, _ zone: TimeZone) -> DateFormatter {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = zone
@@ -237,55 +274,120 @@ public struct TimelinePicture: Equatable, Sendable {
             let step: Double = hours < 1 ? 300 : hours < 12 ? 900 : hours < 72 ? 3600 : 6 * 3600
             start = max(data.from, floor(first, step, timeZone))
         }
-        let breaks = (data.breaks ?? []).compactMap { range -> TimelineRange? in
+        var breaks = (data.breaks ?? []).compactMap { range -> TimelineRange? in
             let from = max(range.from, start), to = min(range.to, end)
             return to > from ? TimelineRange(from, to) : nil
         }.sorted { $0.from < $1.from }
-        let folded = breaks.reduce(0) { $0 + $1.to.timeIntervalSince($1.from) }
-        let scale = max(1, width - Axis.foldWidth * Double(breaks.count)) / max(1, end.timeIntervalSince(start) - folded)
+        var folded = breaks.reduce(0) { $0 + $1.to.timeIntervalSince($1.from) }
+        // Nothing but breaks: there is nothing to give room to.
+        if folded >= end.timeIntervalSince(start) { (breaks, folded) = ([], 0) }
+        let foldWidth = breaks.isEmpty ? 0 : min(28, width * 0.33 / Double(breaks.count))
+        let scale = max(1, width - foldWidth * Double(breaks.count)) / max(1, end.timeIntervalSince(start) - folded)
         var folds: [Fold] = []
         var x = 0.0, at = start
         for range in breaks {
             x += max(0, range.from.timeIntervalSince(at)) * scale
-            folds.append(Fold(from: range.from, to: range.to, x: x))
-            x += Axis.foldWidth
+            folds.append(Fold(from: range.from, to: range.to, x: x, width: foldWidth))
+            x += foldWidth
             at = range.to
         }
-        var axis = Axis(start: start, end: end, width: width, folds: folds, ticks: [], pixelsPerSecond: scale)
+        var axis = Axis(start: start, end: end, width: width, foldWidth: foldWidth, folds: folds, ticks: [], pixelsPerSecond: scale)
         axis.ticks = ticks(axis, live: live, timeZone: timeZone)
         return axis
     }
 
+    /// The length of every break, "now", the first moment of each stretch between breaks, and round local times:
+    /// each of the later ones only where it touches none before it.
     private static func ticks(_ axis: Axis, live: Bool, timeZone: TimeZone) -> [Tick] {
-        let steps: [Double] = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 2 * 86400, 7 * 86400, 14 * 86400]
-        let days = axis.end.timeIntervalSince(axis.start) > 2 * 86400
-        // Far enough apart that no two labels touch.
-        let step = steps.first { $0 * axis.pixelsPerSecond >= 90 && (!days || $0 >= 86400) } ?? 14 * 86400
-        let time = formatter("HH:mm", timeZone), day = formatter("d MMM", timeZone)
-        var ticks: [Tick] = []
-        var at = floor(axis.start, step, timeZone)
-        while at <= axis.end {
-            let x = axis.x(at)
-            // Not on a band or its length, and not on the label at the right end.
-            let free = x <= axis.width - 60 && !axis.folds.contains { x > $0.x - 40 && x < $0.x + Axis.foldWidth + 40 }
-            if at >= axis.start, free {
-                let midnight = floor(at, 86400, timeZone) == at
-                ticks.append(Tick(x: x, label: (step >= 86400 || midnight ? day : time).string(from: at)))
-            }
-            at += step
+        let letter = 7.0, apart = 12.0
+        var labels: [(left: Double, right: Double, tick: Tick)] = []
+        func inside(_ left: Double, _ wide: Double) -> Double { min(max(0, left), max(0, axis.width - wide)) }
+        func add(_ left: Double, _ x: Double, _ label: String, _ kind: Tick.Kind) {
+            let wide = letter * Double(label.count)
+            labels.append((left, left + wide, Tick(x: x, middle: left + wide / 2, label: label, kind: kind)))
         }
-        ticks.append(Tick(x: axis.width, label: live ? "now" : (days ? day : time).string(from: axis.end)))
-        return ticks
+        @discardableResult func put(_ left: Double, _ x: Double, _ label: String, _ kind: Tick.Kind) -> Bool {
+            let wide = letter * Double(label.count)
+            if labels.contains(where: { left < $0.right + apart && left + wide + apart > $0.left }) { return false }
+            add(left, x, label, kind)
+            return true
+        }
+        @discardableResult func centred(_ x: Double, _ label: String, _ kind: Tick.Kind) -> Bool {
+            put(inside(x - letter * Double(label.count) / 2, letter * Double(label.count)), x, label, kind)
+        }
+        // Every length is written: from the right, each moved left of "now" or of the one after it.
+        var limit = live ? axis.width - letter * 3 - apart : axis.width
+        for fold in axis.folds.reversed() {
+            let wide = letter * Double(fold.label.count), x = fold.x + fold.width / 2
+            let centre = inside(x - wide / 2, wide)
+            let beside = min(centre, limit - wide)
+            let left = beside >= 0 ? beside : centre
+            add(left, x, fold.label, .fold)
+            limit = left - apart
+        }
+        if live { centred(axis.width, "now", .now) }
+
+        let steps = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 2 * 86400, 7 * 86400]
+        // By the time that is drawn: what is folded takes no steps.
+        let shown = axis.end.timeIntervalSince(axis.start) - axis.folds.reduce(0) { $0 + $1.to.timeIntervalSince($1.from) }
+        let days = shown > 72 * 3600
+        let step = steps.first { Double($0) * axis.pixelsPerSecond >= 90 && (!days || $0 >= 86400) } ?? 7 * 86400
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var utc = calendar
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let time = formatter("HH:mm", timeZone), day = formatter("d MMM", timeZone), both = formatter("d MMM HH:mm", timeZone)
+        let first = calendar.startOfDay(for: axis.start), last = calendar.startOfDay(for: axis.end)
+        /// The days that a label says already.
+        var named: Set<Date> = []
+        // A date where each stretch begins, so that none is without one.
+        // A span of days without a break has a day on every label.
+        if !axis.folds.isEmpty || (first != last && step < 86400) {
+            for start in [axis.start] + axis.folds.map(\.to) {
+                let label = (first == last ? time : both).string(from: start)
+                let wide = letter * Double(label.count), x = axis.x(start)
+                // After the length of the break before it.
+                let after = labels.filter { $0.tick.kind == .fold && $0.tick.x < x }.map { $0.right + apart }.max() ?? 0
+                if put(inside(max(x, after), wide), x, label, .time) { named.insert(calendar.startOfDay(for: start)) }
+            }
+        }
+        var date = first
+        // Over the days of the local calendar, so that a change of the clock moves no step.
+        while date <= last {
+            var parts = calendar.dateComponents([.year, .month, .day], from: date)
+            let number = utc.date(from: parts).map { Int($0.timeIntervalSince1970 / 86400) + 2_440_588 } ?? 0
+            if step < 86400 || number % (step / 86400) == 0 {
+                for second in stride(from: 0, to: 86400, by: step) {
+                    parts.hour = second / 3600
+                    parts.minute = second % 3600 / 60
+                    guard let at = calendar.date(from: parts), at >= axis.start, at <= axis.end else { continue }
+                    let x = axis.x(at)
+                    if axis.folds.contains(where: { x >= $0.x && x <= $0.x + $0.width }) { continue }
+                    if step >= 86400 {
+                        centred(x, day.string(from: at), .time)
+                    } else if first != last, !named.contains(date) {
+                        if centred(x, both.string(from: at), .time) { named.insert(date) }
+                    } else {
+                        centred(x, time.string(from: at), .time)
+                    }
+                }
+            }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: date) else { break }
+            date = next
+        }
+        return labels.sorted { $0.left < $1.left }.map(\.tick)
     }
 
-    private static func row(_ agent: Agent, _ axis: Axis, _ notRecorded: [TimelineRange], _ timeZone: TimeZone) -> Row {
+    private static func row(_ agent: Agent, _ axis: Axis, _ notRecorded: [TimelineRange], _ clock: Clock, fitted: Bool) -> Row {
         let lane = agent.lane, pieces = agent.pieces
         let before = pieces[pieces.count - 1].to <= axis.start ? pieces[0].from : nil
-        let waited = lane.waitedSeconds > 0 ? "waited for you \(TimelineWords.duration(lane.waitedSeconds))" : "did not wait"
+        // The axis may begin after an agent of under a minute, so its row says when it was, unless it waited.
+        let second = lane.waitedSeconds > 0 ? "waited for you \(TimelineWords.duration(lane.waitedSeconds))"
+            : agent.short ? formatter("d MMM HH:mm", clock.zone).string(from: pieces[0].from) : "did not wait"
         var x0 = axis.x(max(pieces[0].from, axis.start)), x1 = axis.x(pieces[pieces.count - 1].to)
         x0 = max(0, min(x0, axis.width - leastBar))
         x1 = min(axis.width, max(x1, x0 + leastBar))
-        var segments = before == nil ? joined(pieces, axis) : []
+        var segments = before == nil ? joined(pieces, axis, fitted: fitted) : []
         for i in segments.indices where segments[i].kind == .waited && segments[i].x1 - segments[i].x0 < leastWait {
             segments[i].x1 = min(x1, segments[i].x0 + leastWait)
             segments[i].x0 = max(x0, segments[i].x1 - leastWait)
@@ -295,33 +397,34 @@ public struct TimelinePicture: Equatable, Sendable {
             segments[0].x0 = min(segments[0].x0, x0)
             segments[segments.count - 1].x1 = max(segments[segments.count - 1].x1, x1)
         }
+        var parts: [Part] = []
+        for segment in segments {
+            var from = segment.x0
+            for fold in axis.folds where !agent.short && fold.x < segment.x1 && fold.x + fold.width > from {
+                if fold.x > from { parts.append(Part(kind: segment.kind, x0: from, x1: fold.x)) }
+                from = fold.x + fold.width
+            }
+            if segment.x1 > from { parts.append(Part(kind: segment.kind, x0: from, x1: segment.x1)) }
+        }
         return Row(id: lane.sessionId, removed: lane.removed == true, waitedSeconds: lane.waitedSeconds, workedSeconds: lane.workedSeconds,
-                   x0: x0, x1: x1, segments: segments, before: before,
-                   secondLine: before.map { formatter("d MMM HH:mm", timeZone).string(from: $0) } ?? waited,
-                   marks: lane.marks, gaps: notRecorded.compactMap { gap in
+                   x0: x0, x1: x1, segments: segments, parts: parts, before: before, secondLine: second, marks: lane.marks, gaps: notRecorded.compactMap { gap in
                        let from = max(gap.from, pieces[0].from), to = min(gap.to, pieces[pieces.count - 1].to)
                        return to > from ? Gap(from: from, to: to, x0: axis.x(from), x1: axis.x(to)) : nil
-                   })
+                   }, folds: axis.folds, clock: clock)
     }
 
     /// The pieces outside the folded times, joined so that each part can be seen and pointed at. The steps
     /// are those of Core's `fit`, so that both give one picture.
-    private static func joined(_ pieces: [TimelinePiece], _ axis: Axis) -> [Segment] {
+    private static func joined(_ pieces: [TimelinePiece], _ axis: Axis, fitted: Bool) -> [Segment] {
         var parts: [Segment] = []
         for piece in pieces {
-            var from = max(piece.from, axis.start)
-            let to = min(piece.to, axis.end)
-            func add(_ a: Date, _ b: Date) {
-                guard b > a else { return }
-                parts.append(Segment(from: a, to: b, kind: Kind(piece.kind), reason: piece.reason, step: piece.step,
-                                     seconds: Int(b.timeIntervalSince(a).rounded()), x0: axis.x(a), x1: axis.x(b)))
-            }
-            // A time across a folded one is two: the band lies between them.
-            for fold in axis.folds where fold.from < to && fold.to > from {
-                add(from, fold.from)
-                from = fold.to
-            }
-            add(from, to)
+            let a = max(piece.from, axis.start), b = min(piece.to, axis.end)
+            guard b > a else { continue }
+            var other: String?
+            if case .other(let word) = piece.kind { other = word }
+            // A piece across a folded time is one: it is painted around the band.
+            parts.append(Segment(from: a, to: b, kind: Kind(piece.kind), other: other, reason: piece.reason, step: piece.step,
+                                 seconds: Int(b.timeIntervalSince(a).rounded()), x0: axis.x(a), x1: axis.x(b)))
         }
         func isNarrow(_ part: Segment) -> Bool { part.kind != .waited && part.x1 - part.x0 < narrow }
         func stretched(_ part: Segment, from: Date, _ x0: Double, to: Date, _ x1: Double) -> Segment {
@@ -341,15 +444,23 @@ public struct TimelinePicture: Equatable, Sendable {
             whole.append(part)
         }
 
-        // Waits close to each other are one, with what lies between them.
+        // Waits close to each other are one with what lies between them, as long as that is no more than was
+        // waited, or than the least width of a wait covers anyway: so they never chain into one long wait.
+        let least = leastWait / axis.pixelsPerSecond
         var waits: [Segment] = []
         for part in whole {
-            guard part.kind == .waited, let i = waits.lastIndex(where: { $0.kind == .waited }), part.x0 - waits[i].x1 < waitsApart else {
+            guard !fitted, part.kind == .waited, let i = waits.lastIndex(where: { $0.kind == .waited }), part.x0 - waits[i].x1 < waitsApart else {
+                waits.append(part)
+                continue
+            }
+            let waited = waits[i].seconds + part.seconds
+            guard part.to.timeIntervalSince(waits[i].from) - Double(waited) <= max(Double(waited), least) else {
                 waits.append(part)
                 continue
             }
             var one = stretched(waits[i], from: waits[i].from, waits[i].x0, to: part.to, part.x1)
-            one.seconds = waits[i].seconds + part.seconds
+            one.seconds = waited
+            one.waits += part.waits
             if one.reason != part.reason { one.reason = nil }
             one.step = one.step ?? part.step
             waits.removeSubrange(i...)
@@ -396,7 +507,7 @@ public struct TimelinePicture: Equatable, Sendable {
         // Neighbours of one kind are one.
         var out: [Segment] = []
         for part in drawn {
-            guard let last = out.last, last.kind == part.kind, part.kind != .waited, part.from == last.to else {
+            guard let last = out.last, last.kind == part.kind, last.other == part.other, part.kind != .waited, part.from == last.to else {
                 out.append(part)
                 continue
             }
