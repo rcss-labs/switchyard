@@ -4872,6 +4872,7 @@ private slots:
         QCOMPARE(s.daemon.answers[1].value("answer").toObject().value("text").toString(), QString("not today"));
 
         // A reply for a question that ended meanwhile is kept as a draft of the agent, and said.
+        s.settle(1200); // the same words again: only after this long is it sent, and a reply can only come to a sent one
         ask(messageQuestion());
         QPointer<KNotificationReplyAction> late = s.window->noticeReply("s3");
         s.daemon.ask("s3", commandQuestion("p4", "make test"));
@@ -5358,6 +5359,111 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // KStatusNotifierItem adds a Quit of its own when the menu opens, and that one stops no agent.
+    void theTrayMenuHasOneQuitAndItIsOurs()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMenu *menu = s.window->tray()->contextMenu();
+        QMetaObject::invokeMethod(menu, "aboutToShow"); // what the desktop does before it draws the menu
+        QStringList entries;
+        for (auto *action : menu->actions())
+            if (!action->isSeparator()) entries << action->text();
+        QCOMPARE(entries.filter("Quit").size(), 1);
+        QCOMPARE(entries.last(), QString("Quit"));
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        menu->actions().last()->trigger();
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+    }
+
+    void anIdenticalNoticeThatIsStillUpIsKeptAndADifferentOneReplacesIt()
+    {
+        QList<KNotification *> closed, sent;
+        Harness s;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        const auto notice = [&](const char *kind, const QString &body) {
+            s.daemon.pushNotice(kind, "Jenkins agent image", body, "s3", {});
+            s.settle(200);
+        };
+        notice("waiting_on_you", "Finished, your turn");
+        notice("waiting_on_you", "Finished, your turn");
+        QCOMPARE(sent.size(), 1);
+        QVERIFY2(closed.isEmpty(), "the one that is up was closed for its own copy");
+        notice("credential_unavailable", "Run `aws sso login` to continue.");
+        notice("credential_unavailable", "Run `aws sso login` to continue.");
+        QCOMPARE(sent.size(), 2);
+        QVERIFY(closed.isEmpty());
+        notice("waiting_on_you", "Asks something in its terminal");
+        QCOMPARE(sent.size(), 3);
+        QCOMPARE(closed, (QList<KNotification *>{sent[0]}));
+    }
+
+    // Plasma refuses a notification that reads like the one of less than a second before, closed or not: the next
+    // question in the same words was then never shown.
+    void theSameWordsForTheNextQuestionWaitUntilPlasmaTakesThemAgain()
+    {
+        QList<KNotification *> closed, sent;
+        QList<qint64> at;
+        QElapsedTimer clock;
+        clock.start();
+        Harness s;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; at << clock.elapsed(); },
+                                        [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        for (const char *id : {"p1", "p2", "p3"}) {
+            s.daemon.ask("s3", commandQuestion(id));
+            s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Wants to run a command", "s3", id);
+            s.settle(100);
+        }
+        // p2 was replaced before its turn came: it is never sent.
+        QTRY_COMPARE_WITH_TIMEOUT(sent.size(), 2, 4000);
+        s.settle(1500);
+        QCOMPARE(sent.size(), 2);
+        QVERIFY2(at[1] - at[0] >= 1000, qPrintable(QString("%1 ms apart").arg(at[1] - at[0])));
+        QCOMPARE(sent[1], s.window->lastNotification());
+        QCOMPARE(closed, (QList<KNotification *>{sent[0]}));
+    }
+
+    void finishedFailedAndYourTurnStayInTheHistoryUntilSeenOrWorking()
+    {
+        QList<KNotification *> closed, sent;
+        Harness s;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        const auto state = [&](const char *id, SessionState to) {
+            auto session = s.daemon.sessions.value(id);
+            session.state = to;
+            session.waitingReason.reset();
+            if (to == SessionState::WaitingOnMe) session.waitingReason = WaitingReason::Question;
+            s.daemon.pushSession(session);
+            s.settle(200);
+        };
+        s.controller.selectAgent("s1");
+        state("s3", SessionState::WaitingOnMe);
+        s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Finished, your turn", "s3", {});
+        s.daemon.pushNotice("agent_failed", "x failed", "no Remote Control", "s4", {});
+        state("s5", SessionState::Done);
+        s.daemon.pushNotice("agent_finished", "y: finished", "The agent exited.", "s5", {});
+        QTRY_COMPARE(sent.size(), 3);
+        for (auto *n : std::as_const(sent)) QVERIFY(!(n->flags() & KNotification::Persistent)); // Plasma takes the popup away
+        s.settle(5600);
+        QVERIFY2(closed.isEmpty(), "the app withdrew it, and with it the line in Plasma's history");
+
+        // News about an agent that still waits takes nothing away.
+        state("s3", SessionState::WaitingOnMe);
+        QVERIFY(closed.isEmpty());
+        state("s3", SessionState::Running);
+        QCOMPARE(closed, (QList<KNotification *>{sent[0]})); // it goes on working
+        s.controller.openAgent("s5", "terminal");
+        QTRY_COMPARE(closed.size(), 2); // the owner looked
+        QCOMPARE(closed.last(), sent[2]);
+        s.window->showAgent("s4", "terminal");
+        QTRY_COMPARE(closed.size(), 3);
+        QCOMPARE(closed.last(), sent[1]);
+    }
+
     void quittingTakesTheQuestionNotificationsAway_data()
     {
         QTest::addColumn<bool>("sessionEnds");
@@ -5380,6 +5486,9 @@ private slots:
         s.daemon.pushNotice("pull_request_checks", "Jenkins agent image", "Lint", "s3", {});
         QTRY_COMPARE(s.window->shownNotifications(), 2);
         KNotification *pull = s.window->lastNotification();
+        s.daemon.pushNotice("agent_finished", "y: finished", "The agent exited.", "s5", {});
+        QTRY_COMPARE(s.window->shownNotifications(), 3);
+        KNotification *history = s.window->lastNotification();
         QVERIFY(closed.isEmpty());
         if (sessionEnds) {
             s.window->setSessionEnding([] { return true; });
@@ -5393,6 +5502,7 @@ private slots:
         }
         QVERIFY(closed.contains(stays));
         QVERIFY(closed.contains(pull)); // at once, not only when the window is destroyed
+        QVERIFY(!closed.contains(history)); // it stays in Plasma's history
     }
 
 
