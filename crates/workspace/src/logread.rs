@@ -414,7 +414,11 @@ fn classify(head: &[u8], length: u64, entry: &mut Entry, now: DateTime<Utc>) -> 
         Some(level) => (level_of_proto(level), Some("field")),
         None => {
             let level = level_of_proto(level_of(looked));
-            (level, (level != LogLevel::Other).then_some("word"))
+            let source = match json {
+                Some(_) => "field",
+                None => "word",
+            };
+            (level, (level != LogLevel::Other).then_some(source))
         }
     };
     let said = Said {
@@ -916,6 +920,16 @@ struct State {
     asked: Option<Option<Query>>,
 }
 
+impl State {
+    /// Nothing more is read of it: a search would never end.
+    fn fail(&mut self, why: String) {
+        self.phase = LogState::Failed;
+        self.notes.push(why);
+        self.view = None;
+        self.asked = None;
+    }
+}
+
 struct Log {
     path: String,
     id: String,
@@ -1177,8 +1191,7 @@ impl Worker {
                     self.source = cache;
                 }
                 Err(why) => {
-                    state.phase = LogState::Failed;
-                    state.notes.push(why);
+                    state.fail(why);
                     return;
                 }
             }
@@ -1199,9 +1212,8 @@ impl Worker {
                     }
                 }
                 Err(e) => {
-                    let mut state = self.log.state();
-                    state.phase = LogState::Failed;
-                    state.notes.push(format!("it cannot be read: {e}"));
+                    let why = format!("it cannot be read: {e}");
+                    self.log.state().fail(why);
                     return;
                 }
             }
@@ -1850,6 +1862,9 @@ impl Logs {
         }
         let query = Query::compile(filter_id, ask)?;
         let mut state = log.state();
+        if state.phase == LogState::Failed {
+            return Err(refused(state.notes.last().cloned().unwrap_or_default()));
+        }
         let view = View::new(filter_id);
         let answer = view.answer(state.generation);
         state.view = Some(view);

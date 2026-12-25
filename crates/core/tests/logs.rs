@@ -351,3 +351,36 @@ async fn an_old_generation_is_refused_and_nothing_is_given() {
     }
     assert_eq!(lines["generation"], 2, "{lines}");
 }
+
+#[tokio::test]
+async fn the_first_call_after_a_runner_restart_does_not_wait_for_the_reading() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    rig.add_host("box").await;
+    let mut host = host.unwrap();
+    // Large enough that a debug build reads it for many seconds.
+    let path = write(&host.home, "big.log", &lines(1_500_000, 0));
+    let id = open(&mut rig, &path, Some("box")).await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    host.start_runner();
+    rig.wait_host("box", "connected").await;
+    let began = std::time::Instant::now();
+    let now = rig.ok("logs.get", json!({"id": id})).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(now["file"]["generation"], 2, "{now}");
+    assert_eq!(now["file"]["state"], "reading", "{now}");
+    // Opened again once: the reading goes on to its end.
+    let now = until_ready(&mut rig, &id, None).await;
+    assert_eq!(now["file"]["generation"], 2, "{now}");
+    assert_eq!(now["file"]["lines"], 1_500_000, "{now}");
+}

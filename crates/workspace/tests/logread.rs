@@ -829,3 +829,39 @@ fn nothing_is_given_for_an_old_generation() {
     assert_eq!(part(None).unwrap().data, b"new\n");
     assert_eq!(part(Some(1)).unwrap_err(), Refusal::Replaced);
 }
+
+#[test]
+fn a_log_that_failed_takes_no_filter() {
+    let rig = Rig::new();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(b"binary\0content\n").unwrap();
+    rig.open(&rig.file("app.log.gz", &gz.finish().unwrap()));
+    // Asked for while it is still being unpacked, or already refused.
+    let early = rig.start_filter("e", words("content"));
+    let file = rig.wait(|f| f.state == LogState::Failed);
+    let why = file.notes.last().unwrap().clone();
+    if early.is_ok() {
+        assert!(rig.logs.now("l", Some("e")).unwrap().filter.is_none());
+    }
+    assert_eq!(
+        rig.start_filter("f", words("content")),
+        Err(Refusal::Refused(why))
+    );
+}
+
+#[test]
+fn a_mongodb_line_has_its_time_and_level() {
+    let rig = Rig::new();
+    let file =
+        rig.read(b"{\"t\":{\"$date\":\"2026-03-01T10:11:12Z\"},\"s\":\"E\",\"msg\":\"down\"}\n");
+    assert_eq!(file.format.level.as_deref(), Some("field"));
+    let line = &rig.lines(1, 1, None)[0];
+    assert_eq!(
+        (line.at, line.level, line.text.as_str()),
+        (
+            Some(time("2026-03-01T10:11:12Z")),
+            Some(LogLevel::Error),
+            "down"
+        )
+    );
+}

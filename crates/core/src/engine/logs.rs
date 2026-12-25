@@ -19,6 +19,8 @@ use switchyard_workspace::logread::{asks_nothing, Logs, Refusal, Selection, NOT_
 const POLL: Duration = Duration::from_millis(500);
 /// How long another computer has to answer: whoever looks at its log is waiting.
 const ANSWERS: Duration = Duration::from_secs(12);
+/// How long a log that is opened again is waited for, before it is answered as it is.
+const AGAIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 struct Open {
@@ -26,6 +28,8 @@ struct Open {
     path: String,
     /// The highest generation of the file that was heard of.
     generation: u64,
+    /// One at a time opens it again.
+    reopening: Arc<tokio::sync::Mutex<()>>,
     used: Instant,
     /// The filter as it was asked, for a Runner that has forgotten the log.
     filter: Option<(String, LogsFilter)>,
@@ -154,6 +158,16 @@ impl Engine {
     }
 
     async fn reopen_log(&self, id: &str, entry: &Open) -> Result<(), RpcError> {
+        let _one = entry.reopening.lock().await;
+        let status = || Op::LogStatus {
+            id: id.into(),
+            filter_id: None,
+        };
+        // Another caller may have opened it while this one waited.
+        match self.log_op::<LogNow>(&entry.host, status()).await? {
+            Err(Refusal::Missing(why)) if why == NOT_OPEN => {}
+            answer => return answer.map(|_| ()).map_err(refusal),
+        }
         // The file may have changed meanwhile: it counts as read anew.
         let known = self.log_entry(id)?.generation;
         let open = Op::LogOpen {
@@ -165,26 +179,23 @@ impl Engine {
             .await?
             .map_err(refusal)?;
         self.saw_generation(id, known + 1);
-        // What was asked for is read again before it is answered, as far as that is quick.
-        for _ in 0..100 {
-            let status = Op::LogStatus {
-                id: id.into(),
-                filter_id: None,
-            };
-            let now = self.log_op::<LogNow>(&entry.host, status).await?;
-            if now.map_err(refusal)?.file.state != switchyard_proto::LogState::Reading {
-                break;
+        // A small file is read before it is answered; a big one is answered as it is read.
+        let read = async {
+            while let Ok(Ok(now)) = self.log_op::<LogNow>(&entry.host, status()).await {
+                if now.file.state != switchyard_proto::LogState::Reading {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        };
+        let _ = tokio::time::timeout(AGAIN, read).await;
         if let Some((filter_id, ask)) = &entry.filter {
             let filter = Op::LogFilter {
                 filter_id: filter_id.clone(),
                 ask: ask.clone(),
             };
-            self.log_op::<LogFilter>(&entry.host, filter)
-                .await?
-                .map_err(refusal)?;
+            // A file that cannot be read now refuses it; its state says why.
+            let _ = self.log_op::<LogFilter>(&entry.host, filter).await?;
         }
         Ok(())
     }
@@ -279,6 +290,7 @@ impl Engine {
                     host,
                     path: p.path,
                     generation: file.generation,
+                    reopening: Default::default(),
                     used: Instant::now(),
                     filter: None,
                     file: Some(file.clone()),
