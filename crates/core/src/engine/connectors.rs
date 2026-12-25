@@ -25,6 +25,8 @@ const CONNECTORS: [&str; 6] = [
 ];
 /// The owner's own login, which fills the Inbox.
 const YUMDRAKE: &str = "yumdrake";
+/// Read with the owner's SSO profiles: there is no token.
+const AWS: &str = "aws";
 /// The login that agents get.
 pub(super) const YUMDRAKE_AGENTS: &str = "yumdrake_agents";
 const SHARED_TOKEN: &str = "Agents need a token of their own.";
@@ -190,6 +192,7 @@ pub(super) fn service_name(name: &str) -> &'static str {
         "github" => "GitHub",
         "slack" => "Slack",
         "yumdrake" | "yumdrake_agents" => "Yumdrake",
+        "aws" => "AWS",
         _ => "1Password",
     }
 }
@@ -919,6 +922,9 @@ impl Engine {
     /// connection that closes before the saving began saves nothing.
     pub(crate) async fn connectors_connect(&self, conn: &Conn, p: ConnectParams) -> ApiResult {
         let name = p.name.as_str();
+        if name == AWS {
+            return self.aws_connect(conn).await;
+        }
         let generation = self.connector_generation(name);
         let given = p
             .token
@@ -1185,6 +1191,10 @@ impl Engine {
     }
 
     pub(crate) async fn connectors_check(&self, name: &str) -> ApiResult {
+        // It has no token: what follows would read another login's.
+        if name == AWS {
+            return Err(super::aws::not_yet());
+        }
         self.check_login(name).await?;
         let mut entry = self.status(name).await?;
         // The owner asked: a command installed just now is looked for again.
@@ -1230,6 +1240,10 @@ impl Engine {
     }
 
     pub(crate) async fn connectors_disconnect(&self, name: &str) -> ApiResult {
+        // It has no token: what follows would delete another login's.
+        if name == AWS {
+            return Err(super::aws::not_yet());
+        }
         let _change = self.connectors.change.lock().await;
         self.new_generation(name);
         let deleted = self.delete_token(name).await.and_then(|()| {

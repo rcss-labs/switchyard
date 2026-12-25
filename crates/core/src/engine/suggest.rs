@@ -1207,10 +1207,10 @@ impl Engine {
             Some(item) => format!("{}@{}", item.id, item.updated_at.to_rfc3339()),
             None => format!("text:{:x}", hash_of(&text)),
         };
-        // What a run says may not be sent to an AI, so for one no program is run.
+        // What a run or AWS says may not be sent to an AI, so for those no program is run.
         let of_a_run = item
             .as_ref()
-            .is_some_and(|i| i.source == SourceKind::Yumdrake);
+            .is_some_and(|i| matches!(i.source, SourceKind::Yumdrake | SourceKind::Aws));
         if let Some(path) = item.as_ref().and_then(|i| self.remembered_repository(i)) {
             return to_value(&used_last_time(path));
         }

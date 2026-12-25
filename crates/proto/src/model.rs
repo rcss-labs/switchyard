@@ -22,7 +22,9 @@ wire_enum!(SourceKind {
     Github,
     Slack,
     /// The owner's own failed runs.
-    Yumdrake
+    Yumdrake,
+    /// Firing CloudWatch alarms and unusual costs.
+    Aws
 });
 wire_enum!(AgentKind { Claude, Codex });
 wire_enum!(WorkspaceKind {
@@ -972,6 +974,86 @@ pub struct Settings {
     /// Ask AWS once, at each start of an agent that has AWS, which account it is.
     pub ask_aws_identity: bool,
     pub account_marks: Vec<crate::account::AccountMark>,
+    pub aws: AwsSettings,
+}
+
+/// `Settings.aws`. `settings.save` replaces the whole of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AwsSettings {
+    /// Where alarms are looked for. Empty: the regions of the profiles that are on.
+    pub regions: Vec<String>,
+    /// Alarms in the Inbox.
+    pub alarms: bool,
+    /// Only an alarm with this tag is shown. Empty: none is.
+    pub tag_key: String,
+    /// Empty: any value.
+    pub tag_value: String,
+    /// Unusual costs in the Inbox.
+    pub costs: bool,
+    /// The profiles asked about costs. Empty: all that are on.
+    pub cost_profiles: Vec<String>,
+    /// The impact in US dollars from which a cost is shown; 0 or more.
+    pub cost_min_usd: f64,
+    /// Only what the owner changed: a profile that is not named here is on, unless an earlier
+    /// one has its account.
+    pub profiles: Vec<AwsProfileChoice>,
+}
+
+impl Default for AwsSettings {
+    fn default() -> Self {
+        Self {
+            regions: Vec::new(),
+            alarms: true,
+            tag_key: String::new(),
+            tag_value: String::new(),
+            costs: true,
+            cost_profiles: Vec::new(),
+            cost_min_usd: 5.0,
+            profiles: Vec::new(),
+        }
+    }
+}
+
+/// Whether the owner has one SSO profile on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsProfileChoice {
+    pub name: String,
+    pub on: bool,
+}
+
+/// One SSO profile of the owner's AWS configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsProfile {
+    pub name: String,
+    pub account_id: String,
+    /// The region the profile names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    pub on: bool,
+    /// Only on a profile that is off: the one that is on for the same account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<String>,
+    /// The sentence to show for what is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Only for an expired login: what the owner can run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// The answer of `aws.profiles`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AwsProfiles {
+    pub profiles: Vec<AwsProfile>,
+    /// The regions in use, also when the setting is empty.
+    pub regions: Vec<String>,
+    /// How often alarms are checked.
+    pub round_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cost_check: Option<DateTime<Utc>>,
+    /// What the cost checks cost, for the profiles that are asked.
+    pub cost_per_month_usd: f64,
 }
 
 impl Default for Settings {
@@ -1006,6 +1088,7 @@ impl Default for Settings {
             toolbox_names: Vec::new(),
             ask_aws_identity: true,
             account_marks: Vec::new(),
+            aws: AwsSettings::default(),
         }
     }
 }
@@ -1104,7 +1187,8 @@ wire_enum!(ConnectorAccess { ReadOnly, Changes });
 /// One connector: what is stored and what the service last said. The token is never returned.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectorStatus {
-    /// `jira`, `github`, `slack`, `onepassword`, `yumdrake` (the Inbox) or `yumdrake_agents`.
+    /// `jira`, `github`, `slack`, `onepassword`, `yumdrake` (the Inbox), `yumdrake_agents` or
+    /// `aws`.
     pub name: String,
     pub is_set: bool,
     /// An older Core sends none.
@@ -1134,6 +1218,9 @@ pub struct ConnectorStatus {
     /// `yumdrake_agents`: whether the command `yumdrake` is missing on this computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_missing: Option<bool>,
+    /// What the owner can run about `problem`. Only `aws` says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 /// Result of `usage.summary`.

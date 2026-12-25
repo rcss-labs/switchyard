@@ -27,6 +27,11 @@ impl Engine {
         sent: switchyard_proto::Settings,
         keys: &[String],
     ) -> ApiResult {
+        // Before the merge: as JSON a number that is none becomes null.
+        let amount = sent.aws.cost_min_usd;
+        if keys.iter().any(|key| key == "aws") && !(amount.is_finite() && amount >= 0.0) {
+            return Err(invalid("the amount is a number of US dollars, 0 or more"));
+        }
         let guard = self.settings_lock.lock().unwrap();
         // What the request did not send stays as it is stored.
         let mut merged = serde_json::to_value(self.settings()).map_err(internal)?;
