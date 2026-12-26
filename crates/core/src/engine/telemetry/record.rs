@@ -122,7 +122,11 @@ impl Recorder {
         let waits = state == AgentState::Waiting;
         if !waits {
             if let Some((from, reason)) = agent.wait.take() {
-                record_duration(&mut agent.figures.waits, reason, from, now);
+                // Core shows the agent as waiting a moment before it names the limit.
+                let limit_named = state == AgentState::Limit && (now - from).num_seconds() < 1;
+                if !limit_named {
+                    record_duration(&mut agent.figures.waits, reason, from, now);
+                }
             }
         }
         // What an agent does at its first sight began before: nothing is counted of it.
@@ -1101,6 +1105,20 @@ mod tests {
         recorder.observe(&stopped, at(220));
         recorder.observe(&session("a", "running"), at(230));
         assert_eq!(copy(&recorder, 240).waits.values().next().unwrap().count, 2);
+    }
+
+    #[test]
+    fn the_wait_that_core_shows_just_before_a_limit_stop_is_none() {
+        // As the engine tells it after a `StopFailure`: waiting first, the stop a moment later.
+        let recorder = recorder();
+        let mut stopped = waiting("a", "question", false);
+        stopped.limit_stop = limited("a", "running").limit_stop;
+        recorder.observe(&session("a", "running"), at(0));
+        recorder.observe(&waiting("a", "question", false), at(10));
+        let moment = at(10) + chrono::TimeDelta::milliseconds(4);
+        recorder.observe(&stopped, moment);
+        recorder.observe(&session("a", "running"), at(100));
+        assert!(copy(&recorder, 100).waits.is_empty());
     }
 
     #[test]
