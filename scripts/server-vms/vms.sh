@@ -436,17 +436,20 @@ freerdp_image() {
   ) 8>"$STATE/docker.lock"
 }
 
-# rdp_client <machine> <shell command reading FreeRDP arguments on stdin>
+# rdp_client <machine> <shell command reading FreeRDP arguments on stdin> [more arguments]
+# FreeRDP takes no other argument beside /args-from, so all of them go through stdin.
 rdp_client() {
   local m=$1 script=$2
+  shift 2
   {
+    (($# == 0)) || printf '%s\n' "$@"
     printf '/v:127.0.0.1:%s\n/u:pwuser\n/cert:ignore\n' "${RDP_PORT[$m]}"
     printf '/p:%s\n' "$(secret "$m.pwuser.password")"
   } | docker run --rm -i --name "$FREERDP_NAME" --network host "$FREERDP_IMAGE" sh -c "$script"
 }
 
 verify_one() {
-  local m=$1 u code i found=1 client
+  local m=$1 u code
   running "$m" || die "$m: not running"
   for u in "${USERS[@]}"; do
     vm_ssh "$m" "$u" 'exit 0' || die "$m: $u cannot log in"
@@ -466,27 +469,36 @@ verify_one() {
   freerdp_image
   if [[ $m == windows ]]; then
     code=0
-    rdp_client windows 'xfreerdp3 /args-from:stdin +auth-only' >"$RUN/rdp-windows.log" 2>&1 || code=$?
-    grep -iE 'exit status|ERRCONNECT|authentication only' "$RUN/rdp-windows.log" | sed 's/^/windows rdp: /' || true
-    echo "windows rdp NLA login: client exit code $code"
-    [[ $code == 0 ]] || die "windows: RDP login failed, see $RUN/rdp-windows.log"
+    # With NLA the credentials are checked before any desktop exists.
+    rdp_client windows 'xfreerdp3 /args-from:stdin' +auth-only >"$RUN/rdp-windows.log" 2>&1 || code=$?
+    echo "windows rdp NLA authentication: client exit code $code"
+    [[ $code == 0 ]] || die "windows: RDP login refused, see $RUN/rdp-windows.log"
   else
-    # xrdp has no NLA, so only a whole session proves the password: log in and look for it.
-    rdp_client linux 'cat >/tmp/a; xvfb-run -a sh -c "timeout 40 xfreerdp3 /args-from:stdin </tmp/a"' \
-      >"$RUN/rdp-linux.log" 2>&1 &
-    client=$!
-    for ((i = 0; i < 35; i++)); do
-      sleep 1
-      if vm_ssh linux pwuser 'pgrep -u pwuser -x xfce4-session >/dev/null'; then
-        found=0
-        break
-      fi
-    done
-    wait "$client" || true
-    [[ $found == 0 ]] || die "linux: no desktop session after RDP login, see $RUN/rdp-linux.log"
-    echo "linux rdp: logged in, xfce4-session runs for pwuser"
-    vm_ssh linux pwuser 'pkill -u pwuser -x xfce4-session; exit 0' || true
+    # xrdp has no NLA, so only a whole session proves the password.
+    rdp_session linux
   fi
+}
+
+# A whole RDP login on Linux: connect, then look for the desktop session from inside.
+# Windows is left at NLA authentication: a session was seen there by hand (query user
+# showed rdp-tcp Active), but an automated check after an earlier, disconnected session
+# did not see it become active again.
+rdp_session() {
+  local m=$1 i client found=1
+  rdp_client "$m" 'cat >/tmp/a; xvfb-run -a sh -c "timeout 60 xfreerdp3 /args-from:stdin </tmp/a"' \
+    >"$RUN/rdp-$m-session.log" 2>&1 &
+  client=$!
+  for ((i = 0; i < 25; i++)); do
+    sleep 2
+    if vm_ssh "$m" pwuser 'pgrep -u pwuser -x xfce4-session >/dev/null' >/dev/null 2>&1; then
+      found=0
+      break
+    fi
+  done
+  wait "$client" || true
+  [[ $found == 0 ]] || die "$m: no desktop session after RDP login, see $RUN/rdp-$m-session.log"
+  echo "$m rdp: logged in, a desktop session ran for pwuser"
+  vm_ssh "$m" pwuser 'pkill -u pwuser -x xfce4-session' >/dev/null 2>&1 || true
 }
 
 # ---------- removal ----------

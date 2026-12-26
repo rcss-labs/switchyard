@@ -35,6 +35,12 @@ read-only, and `down` leaves it alone. No product key, no activation. Setup's `L
 switches skip the TPM and Secure Boot checks. Being a client Windows, it allows **one
 desktop session at a time**: a second RDP login takes over or waits for the first.
 The `setupadmin` account (password in the logins file) is the only administrator.
+`verify` checks Windows RDP up to NLA authentication; a full desktop session was seen by hand.
+
+## Between test runs
+
+`./vms.sh reset windows` (or `linux`) takes seconds and undoes everything since set-up:
+logged-on or disconnected sessions, a locked account, changed files. Use it before each run.
 
 ## Good to know
 
