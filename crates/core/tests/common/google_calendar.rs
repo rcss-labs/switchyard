@@ -67,6 +67,8 @@ pub struct Asked {
 struct Failing {
     account: Option<String>,
     calendar: Option<String>,
+    /// Only the list of calendars.
+    list_only: bool,
     /// From this page on; the first is 0.
     page: usize,
     failure: Failure,
@@ -151,12 +153,20 @@ impl GoogleCalendar {
         times: Option<usize>,
     ) {
         self.state.lock().unwrap().failing.push(Failing {
+            list_only: false,
             account: account.map(str::to_string),
             calendar: calendar.map(str::to_string),
             page,
             failure,
             times,
         });
+    }
+
+    /// The list of calendars fails, the events do not.
+    pub fn fail_list(&self, failure: Failure) {
+        self.failing(None, None, 0, failure, None);
+        let mut state = self.state.lock().unwrap();
+        state.failing.last_mut().unwrap().list_only = true;
     }
 
     pub fn mend(&self) {
@@ -211,6 +221,7 @@ impl GoogleCalendar {
                     .as_ref()
                     .is_none_or(|c| Some(c) == calendar.as_ref())
                 && page >= f.page
+                && !(f.list_only && calendar.is_some())
                 && f.times != Some(0)
         });
         if let Some(failing) = failing {

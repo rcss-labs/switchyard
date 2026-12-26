@@ -26,6 +26,8 @@ struct World {
     rig: Rig,
     stand: Stand,
     calendar: Arc<GoogleCalendar>,
+    /// When the card last asked for a round, by Core's clock.
+    card_asked: Option<DateTime<Utc>>,
 }
 
 async fn world() -> World {
@@ -37,11 +39,15 @@ async fn world() -> World {
     calendar.account(WORK);
     let params = json!({"client_id": CLIENT, "secret": CLIENT_SECRET});
     rig.ok("calendar.set_client", params).await;
-    World {
+    let world = World {
         rig,
         stand,
         calendar,
-    }
+        card_asked: None,
+    };
+    // The round of the new client, with no account to ask.
+    world.asked(0).await;
+    world
 }
 
 impl World {
@@ -65,33 +71,65 @@ impl World {
         end
     }
 
-    /// Waits for the round that was asked for, with its waits of seconds not waited for.
-    async fn asked(&self) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    /// Waits until the loop has taken up the round that was asked for after `before`.
+    async fn taken_up(&self, before: u64) {
+        let engine = self.engine();
+        let wait = async {
+            while engine.calendar_asks() <= before {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .expect("no round was asked for");
+    }
+
+    /// Waits for the rounds that run, with their waits of seconds not waited for.
+    async fn settle(&self) {
         tokio::time::pause();
         self.engine().calendar_settle().await;
         tokio::time::resume();
     }
 
-    /// Signs in and waits for the round that follows.
-    async fn sign_in(&self, account: &str) -> String {
-        let refresh = self.stand.google.refresh_token(CLIENT, account);
-        self.engine()
-            .calendar_add_account(account, CLIENT, Secret::new(refresh.clone()))
-            .await
-            .unwrap();
-        self.asked().await;
-        refresh
+    /// Waits for the round that was asked for after `before`.
+    async fn asked(&self, before: u64) {
+        self.taken_up(before).await;
+        self.settle().await;
     }
 
-    /// The clock goes on and Core ticks once.
-    async fn step(&self, seconds: i64) {
+    fn asks(&self) -> u64 {
+        self.engine().calendar_asks()
+    }
+
+    /// The clock goes on and nothing else.
+    fn later(&self, seconds: i64) {
         self.rig
             .cfg
             .clock_ahead
             .fetch_add(seconds, Ordering::SeqCst);
+    }
+
+    /// Signs in and waits for the round that follows.
+    async fn sign_in(&self, account: &str) -> String {
+        let refresh = self.stand.google.refresh_token(CLIENT, account);
+        let before = self.asks();
+        self.add(account, &refresh).await;
+        self.asked(before).await;
+        refresh
+    }
+
+    async fn add(&self, account: &str, refresh: &str) {
+        self.engine()
+            .calendar_add_account(account, CLIENT, Secret::new(refresh.to_string()))
+            .await
+            .unwrap();
+    }
+
+    /// The clock goes on and Core ticks once.
+    async fn step(&self, seconds: i64) {
+        self.later(seconds);
         self.engine().calendar_tick();
-        self.asked().await;
+        self.settle().await;
     }
 
     /// A round by the clock.
@@ -104,8 +142,15 @@ impl World {
     }
 
     async fn account(&mut self, account: &str) -> Value {
+        let (before, now) = (self.asks(), self.now());
+        let asks = self
+            .card_asked
+            .is_none_or(|at| now - at >= TimeDelta::seconds(60));
         let answer = self.rig.ok("calendar.accounts", json!({})).await;
-        self.asked().await;
+        if asks {
+            self.card_asked = Some(now);
+            self.asked(before).await;
+        }
         let all = answer["accounts"].as_array().unwrap().clone();
         all.into_iter().find(|a| a["account"] == account).unwrap()
     }
@@ -117,10 +162,11 @@ impl World {
     async fn settings(&mut self, change: impl FnOnce(&mut Value)) {
         let mut settings = self.rig.ok("settings.get", json!({})).await;
         change(&mut settings["calendar"]);
+        let before = self.asks();
         self.rig
             .ok("settings.save", json!({"settings": settings}))
             .await;
-        self.asked().await;
+        self.asked(before).await;
     }
 
     fn listen(&self) -> Ears {
@@ -265,7 +311,7 @@ async fn five_minutes_between_rounds_and_one_at_a_time() {
     assert_eq!(w.stand.google.held(), 1);
     assert_eq!(w.stand.google.requests(), tokens + 1);
     w.stand.google.release();
-    w.asked().await;
+    w.settle().await;
     // The one that was asked meanwhile came after it.
     assert_eq!(w.calendar.asked(DANA, DANA), 4);
 }
@@ -510,10 +556,11 @@ async fn a_removed_account_holds_no_more() {
     w.meeting(DANA, "a", "Sprint review", -MINUTE, 30 * MINUTE);
     w.sign_in(DANA).await;
     assert!(w.hold().on);
+    let before = w.asks();
     w.rig
         .ok("calendar.remove_account", json!({"account": DANA}))
         .await;
-    w.asked().await;
+    w.asked(before).await;
     assert_eq!(w.hold(), Hold::default());
     assert_eq!(w.now_row().await, json!({}));
 }
@@ -534,7 +581,7 @@ async fn a_start_of_core_ends_no_hold_before_the_first_round() {
     assert!(w.hold().on);
     assert!(ears.notices("hold_summary").is_empty());
     w.stand.google.release();
-    w.asked().await;
+    w.settle().await;
     assert_eq!(w.hold().held, 1);
     assert!(ears.notices("hold_summary").is_empty());
 }
@@ -564,7 +611,7 @@ async fn the_word_before_comes_once_and_only_when_agents_wait() {
     );
     assert!(said[0]["session_id"].is_null());
     assert!(said[0].get("connector").is_none_or(Value::is_null));
-    w.asked().await;
+    w.settle().await;
     w.step(MINUTE).await;
     assert!(ears.notices("meeting_soon").is_empty(), "told already");
 
@@ -632,6 +679,299 @@ async fn a_quiet_hour_sends_no_calendar_changed() {
     assert_eq!(ears.changes(), 1, "the row has a next meeting");
     w.step(MINUTE).await;
     assert_eq!(ears.changes(), 0, "minutes that passed are no change");
+}
+
+/// Waits, in real time, for what a round that hangs does not let `settle` wait for.
+async fn until(what: &str, mut check: impl FnMut() -> bool) {
+    common::direct::until(what, &mut check).await;
+}
+
+#[tokio::test]
+async fn a_sleep_says_nothing_when_the_first_round_works() {
+    let w = world().await;
+    w.meeting(DANA, "a", "Sprint review", -10 * MINUTE, 3 * 60 * MINUTE);
+    w.sign_in(DANA).await;
+    let mut ears = w.listen();
+    w.step(70 * MINUTE).await;
+    assert!(w.hold().on);
+    assert!(ears.notices("connector_refused").is_empty());
+}
+
+#[tokio::test]
+async fn an_old_answer_is_said_only_when_the_next_round_has_ended() {
+    let w = world().await;
+    w.meeting(DANA, "a", "Sprint review", -10 * MINUTE, 3 * 60 * MINUTE);
+    w.sign_in(DANA).await;
+    let mut ears = w.listen();
+    w.calendar.fail(None, None, Failure::Down);
+    w.later(61 * MINUTE);
+    w.engine().calendar_tick();
+    assert!(!w.hold().on);
+    assert!(ears.notices("connector_refused").is_empty(), "too soon");
+    w.settle().await;
+    assert_eq!(ears.notices("connector_refused").len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_is_as_old_as_its_asking() {
+    let w = world().await;
+    // Each question wants a new token, which the stand-in can keep back.
+    w.stand.google.lasts(30);
+    w.sign_in(DANA).await;
+    w.meeting(DANA, "a", "Sprint review", -MINUTE, 3 * 60 * MINUTE);
+    w.stand.google.hold();
+    w.later(5 * MINUTE + 1);
+    w.engine().calendar_tick();
+    until("the token is asked", || w.stand.google.held() == 1).await;
+    w.later(61 * MINUTE);
+    w.stand.google.release();
+    w.settle().await;
+    assert_eq!(w.hold(), Hold::default());
+}
+
+#[tokio::test]
+async fn an_answer_from_the_future_is_not_trusted() {
+    let mut w = world().await;
+    w.meeting(DANA, "a", "Sprint review", -30 * MINUTE, 3 * 60 * MINUTE);
+    w.sign_in(DANA).await;
+    assert!(w.hold().on);
+    w.calendar.fail(None, None, Failure::Down);
+    w.step(-10 * MINUTE).await;
+    assert_eq!(w.hold(), Hold::default());
+    assert!(w.now_row().await.get("meeting").is_none());
+}
+
+#[tokio::test]
+async fn the_word_before_waits_for_the_end_of_a_hold() {
+    let mut w = world().await;
+    w.meeting(DANA, "a", "Sprint review", 9 * MINUTE, 39 * MINUTE);
+    w.sessions(&["api-retry"], SessionState::WaitingOnMe).await;
+    let mut ears = w.listen();
+    w.engine().hold_start(60).unwrap();
+    w.sign_in(DANA).await;
+    assert!(ears.notices("meeting_soon").is_empty());
+    w.later(MINUTE);
+    w.engine().hold_release().unwrap();
+    w.engine().calendar_tick();
+    let said = ears.notices("meeting_soon");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["title"], "Sprint review in 8 minutes");
+}
+
+#[tokio::test]
+async fn the_word_before_that_nobody_hears_is_said_later() {
+    let mut w = world().await;
+    w.meeting(DANA, "a", "Sprint review", 9 * MINUTE, 39 * MINUTE);
+    w.sessions(&["api-retry"], SessionState::WaitingOnMe).await;
+    w.sign_in(DANA).await;
+    let mut ears = w.listen();
+    w.engine().calendar_tick();
+    assert_eq!(ears.notices("meeting_soon").len(), 1);
+}
+
+#[tokio::test]
+async fn a_meeting_that_is_moved_is_said_for_its_new_time() {
+    let mut w = world().await;
+    w.sessions(&["api-retry"], SessionState::WaitingOnMe).await;
+    w.meeting(DANA, "a", "Sprint review", 9 * MINUTE, 39 * MINUTE);
+    let mut ears = w.listen();
+    w.sign_in(DANA).await;
+    assert_eq!(ears.notices("meeting_soon").len(), 1);
+    w.meeting(DANA, "a", "Sprint review", 30 * MINUTE, 60 * MINUTE);
+    w.round().await;
+    assert!(ears.notices("meeting_soon").is_empty());
+    w.step(17 * MINUTE).await;
+    assert_eq!(ears.notices("meeting_soon").len(), 1);
+}
+
+#[tokio::test]
+async fn an_account_that_hangs_delays_no_other() {
+    let w = world().await;
+    w.sign_in(WORK).await;
+    // Asked again and again, with waits of real seconds.
+    w.calendar.fail(Some(WORK), None, Failure::Down);
+    w.later(5 * MINUTE + 1);
+    let before = w.calendar.asked(WORK, WORK);
+    w.engine().calendar_tick();
+    until("work is asked", || w.calendar.asked(WORK, WORK) > before).await;
+    // A new sign-in does not wait for it.
+    w.meeting(DANA, "a", "Sprint review", -MINUTE, 25 * MINUTE);
+    let refresh = w.stand.google.refresh_token(CLIENT, DANA);
+    w.add(DANA, &refresh).await;
+    until("dana holds", || w.hold().on).await;
+    // Nor does the end of the hold.
+    let mut ears = w.listen();
+    w.update_notice();
+    w.later(26 * MINUTE);
+    w.engine().calendar_tick();
+    assert_eq!(w.hold(), Hold::default());
+    assert_eq!(ears.notices("hold_summary").len(), 1);
+}
+
+#[tokio::test]
+async fn a_start_waits_for_the_calendar_that_is_not_read_yet() {
+    let mut w = world().await;
+    w.calendar.calendar(DANA, TEAM, "Team");
+    w.settings(|c| c["calendars"] = json!([{"account": DANA, "id": TEAM, "on": true}]))
+        .await;
+    let team = vec![event(
+        "a",
+        "Sprint review",
+        w.at(-MINUTE),
+        w.at(30 * MINUTE),
+    )];
+    w.calendar.put(DANA, TEAM, team);
+    w.sign_in(DANA).await;
+    w.update_notice();
+    w.rig.ok("system.ping", json!({})).await;
+    w.rig.stop_core().await;
+    w.calendar.fail(None, Some(TEAM), Failure::Down);
+    let before = w.calendar.asked(DANA, DANA);
+    w.rig.start_core().await;
+    let mut ears = w.listen();
+    until("the own calendar is read", || {
+        w.calendar.asked(DANA, DANA) > before
+    })
+    .await;
+    w.engine().calendar_tick();
+    assert!(w.hold().on);
+    assert!(ears.notices("hold_summary").is_empty());
+    w.calendar.mend();
+    w.settle().await;
+    assert_eq!(w.hold().held, 1);
+    assert!(ears.notices("hold_summary").is_empty());
+}
+
+#[tokio::test]
+async fn each_calendar_is_tried_once_before_one_is_tried_again() {
+    let mut w = world().await;
+    w.calendar.calendar(DANA, TEAM, "Team");
+    w.settings(|c| c["calendars"] = json!([{"account": DANA, "id": TEAM, "on": true}]))
+        .await;
+    w.sign_in(DANA).await;
+    let team = vec![event(
+        "a",
+        "Sprint review",
+        w.at(-MINUTE),
+        w.at(30 * MINUTE),
+    )];
+    w.calendar.put(DANA, TEAM, team);
+    w.calendar.fail(None, Some(DANA), Failure::Down);
+    let before = w.calendar.requests().len();
+    w.round().await;
+    let asked: Vec<String> = w
+        .calendar
+        .requests()
+        .split_off(before)
+        .into_iter()
+        .filter_map(|r| r.calendar)
+        .collect();
+    // The primary one first, and it alone again.
+    assert_eq!(asked[..3], [DANA, TEAM, DANA]);
+    assert_eq!(asked.iter().filter(|c| *c == TEAM).count(), 1);
+    assert!(w.hold().on);
+    // The round counts as failed all the same.
+    w.round().await;
+    w.round().await;
+    assert_eq!(w.account(DANA).await["state"], "unreachable");
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_leaves_the_known_one() {
+    let mut w = world().await;
+    w.sign_in(DANA).await;
+    w.meeting(DANA, "a", "Sprint review", -MINUTE, 30 * MINUTE);
+    w.calendar.fail_list(Failure::Down);
+    w.step(61 * MINUTE).await;
+    w.round().await;
+    w.round().await;
+    assert!(w.calendar.lists(DANA) > 1);
+    assert_eq!(w.account(DANA).await["state"], "unreachable");
+    assert_eq!(w.account(DANA).await["calendars"][0]["id"], DANA);
+}
+
+#[tokio::test]
+async fn a_round_with_no_calendar_that_can_be_read_has_failed() {
+    let mut w = world().await;
+    w.sign_in(DANA).await;
+    w.calendar.fail(None, Some(DANA), Failure::NotFound);
+    for _ in 0..3 {
+        w.round().await;
+    }
+    assert_eq!(w.account(DANA).await["state"], "unreachable");
+}
+
+#[tokio::test]
+async fn a_calendar_that_is_off_is_forgotten() {
+    let mut w = world().await;
+    w.calendar.calendar(DANA, TEAM, "Team");
+    let team = vec![event(
+        "a",
+        "Sprint review",
+        w.at(-MINUTE),
+        w.at(30 * MINUTE),
+    )];
+    w.calendar.put(DANA, TEAM, team);
+    w.settings(|c| c["calendars"] = json!([{"account": DANA, "id": TEAM, "on": true}]))
+        .await;
+    w.sign_in(DANA).await;
+    assert!(w.hold().on);
+    w.settings(|c| c["calendars"] = json!([])).await;
+    w.calendar.fail(None, Some(TEAM), Failure::Down);
+    w.settings(|c| c["calendars"] = json!([{"account": DANA, "id": TEAM, "on": true}]))
+        .await;
+    assert_eq!(w.hold(), Hold::default());
+    assert!(w.now_row().await.get("meeting").is_none());
+}
+
+#[tokio::test]
+async fn a_new_login_starts_with_no_failures() {
+    let mut w = world().await;
+    w.sign_in(DANA).await;
+    w.calendar.fail(None, None, Failure::Down);
+    w.round().await;
+    w.round().await;
+    w.later(MINUTE);
+    w.sign_in(DANA).await;
+    w.round().await;
+    assert_eq!(w.account(DANA).await["state"], "connected");
+}
+
+#[tokio::test]
+async fn a_removal_during_a_round_leaves_nothing() {
+    let mut w = world().await;
+    w.stand.google.lasts(30);
+    w.sign_in(DANA).await;
+    w.meeting(DANA, "a", "Sprint review", -MINUTE, 30 * MINUTE);
+    w.stand.google.hold();
+    w.later(5 * MINUTE + 1);
+    w.engine().calendar_tick();
+    until("the token is asked", || w.stand.google.held() == 1).await;
+    w.rig
+        .ok("calendar.remove_account", json!({"account": DANA}))
+        .await;
+    w.stand.google.release();
+    w.settle().await;
+    assert_eq!(w.hold(), Hold::default());
+    assert_eq!(w.now_row().await, json!({}));
+}
+
+#[tokio::test]
+async fn a_stop_during_a_round_leaves_none_running() {
+    let mut w = world().await;
+    w.stand.google.lasts(30);
+    w.sign_in(DANA).await;
+    w.stand.google.hold();
+    w.later(5 * MINUTE + 1);
+    w.engine().calendar_tick();
+    until("the token is asked", || w.stand.google.held() == 1).await;
+    let engine = w.engine();
+    w.rig.ok("system.ping", json!({})).await;
+    w.rig.stop_core().await;
+    tokio::time::timeout(Duration::from_secs(10), engine.calendar_settle())
+        .await
+        .expect("a round still counts as running");
+    w.stand.google.release();
 }
 
 #[derive(Clone, Default)]

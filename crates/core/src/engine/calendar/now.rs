@@ -89,6 +89,11 @@ impl Engine {
         if before == 0 || lead > TimeDelta::minutes(before.into()) || told.contains(&key) {
             return;
         }
+        // Said after the hold, or after its wait at a start, with the minutes that are left then.
+        // And only to somebody: what nobody hears is not told.
+        if self.hold_get().on || self.bus.subscriber_count() == 0 {
+            return;
+        }
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };

@@ -4,12 +4,13 @@
 mod common;
 
 use common::direct::{until, Rig};
-use common::google::{rig, Stand, CLIENT, CLIENT_SECRET};
+use common::google::{rig_with, Stand, CLIENT, CLIENT_SECRET};
 use common::Client;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use switchyard_core::config::CoreConfig;
 use switchyard_core::engine::{CalendarError, Engine, LoginEnd};
 use switchyard_secrets::{calendar_key, Secret, CALENDAR_CLIENT_KEY};
 
@@ -17,6 +18,12 @@ const DANA: &str = "dana@example.com";
 const WORK: &str = "dana@work.example";
 const TESTING: &str =
     "Your Google project is in Testing, so logins end after 7 days. Set it to In production.";
+
+/// A Core without the loop of the calendar: these tests count what is asked of Google.
+async fn rig() -> (Rig, Stand) {
+    let no_loop = |cfg: &mut CoreConfig| cfg.calendar_round_every = Some(Duration::MAX);
+    rig_with(no_loop, |_| None).await
+}
 
 fn engine(rig: &Rig) -> Arc<Engine> {
     rig.core.as_ref().unwrap().engine.clone()
