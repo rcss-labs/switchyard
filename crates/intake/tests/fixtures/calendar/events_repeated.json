@@ -1,0 +1,29 @@
+{
+  "kind": "calendar#events",
+  "summary": "dana@example.com",
+  "timeZone": "Europe/Berlin",
+  "accessRole": "owner",
+  "defaultReminders": [{"method": "popup", "minutes": 10}],
+  "items": [
+    {
+      "kind": "calendar#event", "id": "standup_20261228T080000Z", "iCalUID": "standup@google.com",
+      "status": "confirmed", "summary": "Standup", "eventType": "default",
+      "recurringEventId": "standup", "originalStartTime": {"dateTime": "2026-12-28T09:00:00+01:00", "timeZone": "Europe/Berlin"},
+      "start": {"dateTime": "2026-12-28T09:00:00+01:00", "timeZone": "Europe/Berlin"},
+      "end": {"dateTime": "2026-12-28T09:15:00+01:00", "timeZone": "Europe/Berlin"},
+      "attendees": [{"email": "dana@example.com", "self": true, "responseStatus": "accepted"}, {"email": "robin@example.com", "responseStatus": "accepted"}]
+    },
+    {
+      "kind": "calendar#event", "id": "standup_20261229T080000Z", "iCalUID": "standup@google.com",
+      "status": "confirmed", "summary": "Standup", "eventType": "default",
+      "recurringEventId": "standup", "originalStartTime": {"dateTime": "2026-12-29T09:00:00+01:00", "timeZone": "Europe/Berlin"},
+      "start": {"dateTime": "2026-12-29T11:00:00+01:00", "timeZone": "Europe/Berlin"},
+      "end": {"dateTime": "2026-12-29T11:15:00+01:00", "timeZone": "Europe/Berlin"},
+      "attendees": [{"email": "dana@example.com", "self": true, "responseStatus": "accepted"}, {"email": "robin@example.com", "responseStatus": "accepted"}]
+    },
+    {
+      "kind": "calendar#event", "id": "standup_20261230T080000Z", "status": "cancelled",
+      "recurringEventId": "standup", "originalStartTime": {"dateTime": "2026-12-30T09:00:00+01:00"}
+    }
+  ]
+}
