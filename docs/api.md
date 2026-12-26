@@ -982,7 +982,7 @@ KeyPrint    {key_type, fingerprint, at}
 
 **The secret is never** in a log, a notice, an event, a command line, an environment variable, a file, or an answer other than that of `servers.secret`.
 
-**Event.** `servers_changed {session_id}` after every change of a session's list or of a server's state or key. Also when a list was answered before the RDP program of this computer was looked for again and it turns out to be another one.
+**Event.** `servers_changed {session_id}` after every change of a session's list or of a server's state or key. Also when a list was answered before the RDP program of this computer was looked for again and it turns out to be another one. Also when `usable`, `note` or `update_command` of the last list of a session would be another now: the agent started, stopped or finished, or its host went away, came back or was updated.
 
 **Notice.** Kind `server_needs_you`: an agent's own connection made a server `needs_you`. Title: the session's name. Body: the server's name and `problem.text`. Once for a server and a kind of problem, and again only after it worked or was changed. A try from the app makes none.
 

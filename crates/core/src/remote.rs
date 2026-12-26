@@ -188,7 +188,9 @@ impl HostLinks {
         let bus = self.dispatcher.bus().clone();
         let (host_name, target) = (name.to_string(), ssh_target.to_string());
         let programs = self.programs.clone();
+        let dispatcher = self.dispatcher.clone();
         let on_status = Arc::new(move |status: LinkStatus| {
+            dispatcher.api().host_changed(&host_name);
             bus.publish(&Event::HostChanged(host_record(
                 &host_name, &target, &status, &programs,
             )));

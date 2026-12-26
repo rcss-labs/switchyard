@@ -239,7 +239,9 @@ impl Engine {
                 server
             })
             .collect();
-        let (usable, note) = self.servers_usable(&session);
+        let said = self.servers_use(&session);
+        self.servers_listed(session_id, &said);
+        let (usable, note, update_command) = said;
         Ok(Servers {
             servers,
             protocols: PROTOCOLS.iter().map(|p| p.to_string()).collect(),
@@ -247,7 +249,7 @@ impl Engine {
             secret_store: self.broker.secret_store_name().into(),
             usable,
             note,
-            update_command: self.servers_update_command(&session),
+            update_command,
             rdp_program: self.servers_rdp_program(Some(session_id)).await,
         })
     }
