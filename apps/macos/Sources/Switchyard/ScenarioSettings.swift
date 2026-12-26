@@ -73,7 +73,7 @@ enum SettingsTour {
         await shot("old-name-finish-defaults")
 
         await size(960, 600)
-        for page in [SettingsPage.general, .sources, .repositories, .templates, .credentials, .hosts] {
+        for page in [SettingsPage.general, .sources, .agents, .repositories, .templates, .credentials, .hosts] {
             await open(page)
             await shot("small-\(slug(page))")
         }
@@ -84,6 +84,11 @@ enum SettingsTour {
         await shot("small-general-unsaved")
         await open(.repositories)
         await shot("small-repositories-dot")
+        // Kept also across another screen.
+        store.route = .inbox
+        await wait()
+        await open(.general)
+        await shot("small-general-after-inbox")
         if let template = store.templates.list.first {
             var changed = template
             changed.name += " (changed)"
@@ -94,6 +99,21 @@ enum SettingsTour {
         await size(1360, 860)
         await open(.general)
         await shot("general-unsaved")
+        store.route = .inbox
+        await wait()
+        await open(.general)
+        await shot("general-after-inbox")
+        if let template = store.templates.list.first {
+            var nameless = template
+            nameless.name = ""
+            await open(.templates)
+            store.templates.edit(nameless, as: template.id)
+            await shot("template-without-name")
+            await size(960, 600)
+            await shot("small-template-without-name")
+            await size(1360, 860)
+            store.templates.edit(template, as: template.id)
+        }
         await open(.templates)
         await shot("templates-unsaved")
         await open(.sources)

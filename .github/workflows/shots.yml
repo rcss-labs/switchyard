@@ -35,12 +35,7 @@ jobs:
 
       - name: Build
         id: build
-        run: cd apps/macos && swift build
-
-      # ci.yml runs test.sh --critical; all tests here, for the AWS ones and the app's own.
-      - name: Test the Mac app
-        timeout-minutes: 20
-        run: apps/macos/scripts/test.sh
+        run: cd apps/macos && swift build --build-tests
 
       - name: Take the pictures
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -51,10 +46,14 @@ jobs:
           socket="/tmp/switchyard-shots-$$.sock"
           core_pid=
           trap '[[ -n $core_pid ]] && kill "$core_pid" 2>/dev/null; rm -f "$socket"' EXIT
-          for scenario in settings; do
+          for scenario in servers settings; do
+            case "$scenario" in
+              servers) fake=(--servers --direct) ;;
+              *) fake=(--copies) ;;
+            esac
             for look in light dark; do
               out="shots/$look/$scenario"
-              "$root/.build/debug/FakeCore" --socket "$socket" --update none --copies &
+              "$root/.build/debug/FakeCore" --socket "$socket" --update none "${fake[@]}" &
               core_pid=$!
               sleep 1
               mkdir -p "$out"
@@ -83,3 +82,9 @@ jobs:
           name: mac-pictures
           path: shots
           retention-days: 1
+
+      # ci.yml runs test.sh --critical; all tests here, for the AWS ones and the app's own.
+      - name: Test the Mac app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: apps/macos/scripts/test.sh
