@@ -19,10 +19,19 @@ use switchyard_proto::*;
 /// How often the status is asked while the page is shown.
 const ASK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
-/// The overrule of one tool: its row, and the stored word that its choices were made for.
+/// The overrule of one tool: its row, and what its choices were made from.
 struct Own {
     row: adw::ComboRow,
-    stored: RefCell<String>,
+    shown: RefCell<Shown>,
+}
+
+#[derive(Default)]
+struct Shown {
+    /// The word that is shown, and the word that is saved.
+    word: String,
+    stored: String,
+    /// The labels of the choices now in the row.
+    labels: Vec<String>,
 }
 
 impl Own {
@@ -33,20 +42,29 @@ impl Own {
         row.set_widget_name(&format!("sy-telemetry-own-{tool}"));
         Own {
             row,
-            stored: RefCell::default(),
+            shown: RefCell::default(),
         }
     }
 
-    fn show(&self, stored: &str) {
-        let (choices, at) = own_choices(stored);
-        let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
-        self.stored.replace(stored.into());
-        self.row.set_model(Some(&string_list(&choices)));
+    /// Shows `word`; `stored` is the word that is saved, which stays listed while it is unknown.
+    fn show(&self, word: &str, stored: &str) {
+        let (labels, at) = own_choices(word, stored);
+        let mut shown = self.shown.borrow_mut();
+        if shown.labels != labels {
+            let labels_ref: Vec<&str> = labels.iter().map(String::as_str).collect();
+            self.row.set_model(Some(&string_list(&labels_ref)));
+        }
+        *shown = Shown {
+            word: word.into(),
+            stored: stored.into(),
+            labels,
+        };
         self.row.set_selected(at);
     }
 
     fn word(&self) -> String {
-        own_word(self.row.selected(), &self.stored.borrow())
+        let shown = self.shown.borrow();
+        own_word(self.row.selected(), &shown.word, &shown.stored)
     }
 }
 
@@ -104,7 +122,7 @@ impl TelemetryPage {
 
         let sending = group("", INTRO);
         let on = adw::SwitchRow::new();
-        on.set_title("Send figures");
+        on.set_title("Send telemetry");
         on.set_widget_name("sy-telemetry-on");
         let address = entry_row("Address", "");
         address.set_widget_name("sy-telemetry-address");
@@ -209,7 +227,8 @@ impl TelemetryPage {
             problem,
             timer: Cell::default(),
         });
-        page.fill(&page.base.borrow().telemetry);
+        let base = page.base.borrow().telemetry.clone();
+        page.fill(&base, &base);
 
         // Every widget of the draft says when it no longer is what is saved.
         let note = |page: &Rc<TelemetryPage>| {
@@ -270,20 +289,22 @@ impl TelemetryPage {
     }
 
     /// Puts these settings in the widgets.
-    fn fill(&self, stored: &TelemetrySettings) {
-        self.on.set_active(stored.on);
-        self.address.set_text(&stored.endpoint);
+    fn fill(&self, shown: &TelemetrySettings, stored: &TelemetrySettings) {
+        self.on.set_active(shown.on);
+        if self.address.text() != shown.endpoint {
+            self.address.set_text(&shown.endpoint);
+        }
         let names = [
-            stored.names.agents,
-            stored.names.repositories,
-            stored.names.hosts,
-            stored.names.custom_tools,
+            shown.names.agents,
+            shown.names.repositories,
+            shown.names.hosts,
+            shown.names.custom_tools,
         ];
         for (row, on) in self.names.iter().zip(names) {
             row.set_active(on);
         }
-        self.claude.show(&stored.own.claude);
-        self.codex.show(&stored.own.codex);
+        self.claude.show(&shown.own.claude, &stored.own.claude);
+        self.codex.show(&shown.own.codex, &stored.own.codex);
     }
 
     /// What the widgets hold.
@@ -325,7 +346,7 @@ impl TelemetryPage {
         if changed(&now.telemetry, &stored) {
             let draft = merged(&self.draft(), &stored, &now.telemetry);
             self.base.replace(now.clone());
-            self.fill(&draft);
+            self.fill(&draft, &now.telemetry);
             self.note_unsaved();
         }
     }
@@ -456,7 +477,7 @@ impl TelemetryPage {
                 };
                 let error = match result {
                     Ok(()) => {
-                        page.fill(&draft.telemetry);
+                        page.fill(&draft.telemetry, &draft.telemetry);
                         page.base.replace(draft);
                         page.note_unsaved();
                         if let Some(why) = kept {

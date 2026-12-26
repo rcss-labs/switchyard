@@ -563,7 +563,7 @@ fn the_status_line_says_each_state() {
     host.again();
     pump_until("waiting", || {
         host.text("sy-telemetry-status")
-            .starts_with("Waiting for the collector \u{b7} next try ")
+            .starts_with("Waiting to send again \u{b7} next try ")
     });
     assert_eq!(
         host.text("sy-telemetry-problem"),
@@ -575,7 +575,7 @@ fn the_status_line_says_each_state() {
     );
     host.again();
     pump_until("a problem", || {
-        host.text("sy-telemetry-status") == "Not taken \u{b7} the collector said 404"
+        host.text("sy-telemetry-status") == "Problem \u{b7} the collector said 404"
     });
     host.close();
 }

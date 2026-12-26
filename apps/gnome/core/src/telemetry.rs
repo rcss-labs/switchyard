@@ -71,8 +71,8 @@ pub fn status_line(status: &TelemetryStatus, now: DateTime<Utc>) -> String {
     let mut parts: Vec<String> = vec![];
     match status.state.as_str() {
         STATE_OK => {}
-        STATE_WAITING => parts.push("Waiting for the collector".into()),
-        STATE_PROBLEM => parts.push("Not taken".into()),
+        STATE_WAITING => parts.push("Waiting to send again".into()),
+        STATE_PROBLEM => parts.push("Problem".into()),
         word => parts.push(word.into()),
     }
     if let Some(next) = status.next_try_at {
@@ -91,7 +91,7 @@ pub fn status_line(status: &TelemetryStatus, now: DateTime<Utc>) -> String {
         parts.push("without the names of agents: it was too large".into());
     }
     if parts.is_empty() {
-        return "On. Nothing has been sent yet.".into();
+        return "On. Nothing was sent yet.".into();
     }
     parts.join(" \u{b7} ")
 }
@@ -214,28 +214,57 @@ const OWN_WORDS: [(&str, &str); 3] = [
     (OWN_LEAVE, "Leave out"),
 ];
 
-/// The choices of the overrule and the one that is stored. A word of a newer version is one more
-/// choice, as it came.
-pub fn own_choices(stored: &str) -> (Vec<String>, u32) {
-    let mut choices: Vec<String> = OWN_WORDS
+/// The words the overrule offers, with their labels: the three known ones, then the stored word
+/// if this version does not know it, then the chosen word if it is unknown and different. A word
+/// of a newer version is one more choice, as it came.
+fn own_options(word: &str, stored: &str) -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> = OWN_WORDS
         .iter()
-        .map(|(_, label)| label.to_string())
+        .map(|(word, label)| (word.to_string(), label.to_string()))
         .collect();
-    let at = OWN_WORDS.iter().position(|(word, _)| *word == stored);
-    let at = at.unwrap_or_else(|| {
-        choices.push(stored.into());
-        OWN_WORDS.len()
-    });
-    (choices, at as u32)
+    for unknown in [stored, word] {
+        let known = OWN_WORDS.iter().any(|(known, _)| *known == unknown);
+        if !known && !options.iter().any(|(listed, _)| listed == unknown) {
+            options.push((unknown.into(), unknown.into()));
+        }
+    }
+    options
 }
 
-/// The word of the choice at `index`, of the choices made for `stored`.
-pub fn own_word(index: u32, stored: &str) -> String {
-    let word = OWN_WORDS.get(index as usize).map(|(word, _)| *word);
-    word.unwrap_or(stored).to_string()
+/// The labels of the overrule and the index of `word`. `stored` is the word that is saved: it stays
+/// listed while this version does not know it, also when the owner chose another.
+pub fn own_choices(word: &str, stored: &str) -> (Vec<String>, u32) {
+    let options = own_options(word, stored);
+    let at = options.iter().position(|(listed, _)| listed == word).unwrap_or(0);
+    (options.into_iter().map(|(_, label)| label).collect(), at as u32)
+}
+
+/// The word of the choice at `index`, of the choices made by `own_choices(word, stored)`.
+pub fn own_word(index: u32, word: &str, stored: &str) -> String {
+    own_options(word, stored)
+        .get(index as usize)
+        .map_or_else(|| word.to_string(), |(word, _)| word.clone())
+}
+
+/// The draft as Core keeps it: `raw` with `typed` laid over it, key by key, so that what a newer
+/// Core put in the settings survives a save.
+pub fn laid_over(raw: Value, typed: &Value) -> Value {
+    match (raw, typed) {
+        (Value::Object(mut raw), Value::Object(typed)) => {
+            for (key, value) in typed {
+                let under = raw.remove(key).unwrap_or(Value::Null);
+                raw.insert(key.clone(), laid_over(under, value));
+            }
+            Value::Object(raw)
+        }
+        (_, typed) => typed.clone(),
+    }
 }
 
 pub fn tested_line(tested: &TelemetryTested, unsaved: bool) -> String {
+    if !tested.ok {
+        return format!("The test failed: {}", said(&tested.answer));
+    }
     let of = if unsaved { " of what is saved" } else { "" };
     format!("Test{of}: {}", said(&tested.answer))
 }
@@ -361,6 +390,29 @@ mod tests {
     }
 
     #[test]
+    fn unknown_settings_of_a_newer_core_are_laid_under_the_draft() {
+        let raw = json!({
+            "header": "x",
+            "on": true,
+            "names": {"branches": true, "agents": false},
+        });
+        let typed = json!({
+            "on": false,
+            "endpoint": "http://localhost:4318",
+            "names": {"agents": true},
+        });
+        assert_eq!(
+            laid_over(raw, &typed),
+            json!({
+                "header": "x",
+                "on": false,
+                "endpoint": "http://localhost:4318",
+                "names": {"branches": true, "agents": true},
+            })
+        );
+    }
+
+    #[test]
     fn the_status_line_says_each_state() {
         let now = at(14, 5, 20);
         let off = TelemetryStatus {
@@ -376,12 +428,12 @@ mod tests {
             state: "ok".into(),
             ..Default::default()
         };
-        assert_eq!(status_line(&fresh, now), "On. Nothing has been sent yet.");
+        assert_eq!(status_line(&fresh, now), "On. Nothing was sent yet.");
         let mut waiting = sent("waiting");
         waiting.next_try_at = Some(at(14, 6, 10));
         assert_eq!(
             status_line(&waiting, now),
-            "Waiting for the collector \u{b7} next try 14:06:10 \u{b7} last sent 14:05:10 \
+            "Waiting to send again \u{b7} next try 14:06:10 \u{b7} last sent 14:05:10 \
              \u{b7} 212 figures \u{b7} the collector said 200"
         );
         let mut problem = TelemetryStatus {
@@ -391,7 +443,7 @@ mod tests {
         };
         assert_eq!(
             status_line(&problem, now),
-            "Not taken \u{b7} the collector said 404 page not found"
+            "Problem \u{b7} the collector said 404 page not found"
         );
         // A newer word is shown as it came.
         problem.state = "paused".into();
@@ -453,13 +505,20 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((status.figures, tools[0].agent.as_str()), (3, "opencode"));
-        // An unknown overrule is offered as it came, and kept.
-        let (choices, at) = own_choices("ask");
+        // An unknown overrule that is stored stays listed, also after the owner chose another.
+        let (choices, at) = own_choices("ask", "ask");
         assert_eq!(choices, ["By itself", "Send anyway", "Leave out", "ask"]);
         assert_eq!(at, 3);
-        assert_eq!(own_word(at, "ask"), "ask");
-        assert_eq!(own_choices("leave").1, 2);
-        assert_eq!(own_word(1, "ask"), "send");
+        assert_eq!(own_word(at, "ask", "ask"), "ask");
+        let (choices, at) = own_choices("send", "ask");
+        assert_eq!(choices, ["By itself", "Send anyway", "Leave out", "ask"]);
+        assert_eq!(at, 1);
+        assert_eq!(own_word(at, "send", "ask"), "send");
+        assert_eq!(own_choices("leave", "leave").1, 2);
+        // A word of a newer version that the owner chose is listed too.
+        let (choices, at) = own_choices("new", "ask");
+        assert_eq!(choices.len(), 5);
+        assert_eq!(own_word(at, "new", "ask"), "new");
     }
 
     #[test]
