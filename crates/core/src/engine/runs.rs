@@ -123,6 +123,9 @@ struct RunRecord {
     /// The launch carried `helper.next_message`, and no turn has been heard since.
     #[serde(default)]
     message: bool,
+    /// That message is [`CONTINUE_PROMPT`]: the owner never wrote it, so nothing is said of it.
+    #[serde(default)]
+    own_words: bool,
 }
 
 /// One file per session, `<data>/runs/<session>.json`.
@@ -711,7 +714,7 @@ impl Engine {
                     if restarts_here {
                         // Its report about the old CLI is still on the way.
                         let old = slot.run.take().expect("just seen");
-                        unheard = old.record.message;
+                        unheard = old.record.message && !old.record.own_words;
                         slot.ended.push(old.record.run_id);
                     } else if !p.take_over {
                         return Err(conflict(match (&run.conn, run.record.hosted) {
@@ -781,6 +784,8 @@ impl Engine {
                                         .helper
                                         .as_ref()
                                         .is_some_and(|h| h.next_message.is_some()),
+                                    own_words: offer.options.first_prompt.as_deref()
+                                        == Some(CONTINUE_PROMPT),
                                 },
                                 conn: (!gone).then(|| conn.clone()),
                                 lost: gone.then(Instant::now),
@@ -1062,18 +1067,23 @@ impl Engine {
                 r.until = Instant::now() + RESERVED_FOR;
             }
             let offered = slot.offer.is_some();
+            // What is kept is a newer launch's, also when that launch is gone again.
+            let newer = offered
+                || run
+                    .as_ref()
+                    .is_some_and(|r| slot.generation > r.record.generation);
             let message = run
                 .as_ref()
                 .is_some_and(|r| r.record.message && r.stop != Some(StopCause::Ended));
             // Sent twice or lost are both worse than asked about: only a message that is known
-            // not to have arrived is kept. With a launch waiting, what is kept is that one's.
+            // not to have arrived is kept. After a newer launch, what is kept is that one's.
             if message {
                 match exit.next_message {
                     Some(MessageFate::Taken) => {}
-                    Some(MessageFate::NotSent) if !offered => {}
-                    _ => in_doubt = true,
+                    Some(MessageFate::NotSent) if !newer => {}
+                    _ => in_doubt = run.as_ref().is_some_and(|r| !r.record.own_words),
                 }
-                if !offered && exit.next_message != Some(MessageFate::NotSent) {
+                if !newer && exit.next_message != Some(MessageFate::NotSent) {
                     slot.prompt = None;
                 }
             }
@@ -1542,6 +1552,13 @@ impl Engine {
                 true
             });
         }
+        // Such a message may already be going out with a start of its own: a second start would
+        // send it twice.
+        if session.agent == AgentKind::Opencode && self.message_on_its_way(id) {
+            self.wanted_again(id);
+            self.runs.kick();
+            return self.no_longer_interrupted(id);
+        }
         // A message still kept for OpenCode is one that did not arrive: it is what goes on.
         let kept = (session.agent == AgentKind::Opencode)
             .then(|| self.undelivered_prompt(id))
@@ -1553,6 +1570,19 @@ impl Engine {
                 "the agent could not be started again; it is still interrupted".into()
             })));
         }
+        self.no_longer_interrupted(id)
+    }
+
+    /// A run that has not been heard yet, or a launch that waits, carries a message.
+    fn message_on_its_way(&self, id: &str) -> bool {
+        self.runs().slots.get(id).is_some_and(|slot| {
+            let offered = slot.offer.as_ref().and_then(|o| o.launch.helper.as_ref());
+            slot.run.as_ref().is_some_and(|r| r.record.message)
+                || offered.is_some_and(|h| h.next_message.is_some())
+        })
+    }
+
+    fn no_longer_interrupted(&self, id: &str) -> ApiResult {
         to_value(&self.update_session(id, |s| {
             if s.waiting_reason != Some(WaitingReason::Interrupted) {
                 return false;
