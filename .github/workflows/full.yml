@@ -17,7 +17,7 @@ jobs:
   rust:
     name: Rust (${{ matrix.name }})
     runs-on: ${{ matrix.os != 'mac' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'switchyard-mac' || 'macos-26' }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +59,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        # All of it, so that one red test does not hide the files after it.
+        run: cargo test --workspace --no-fail-fast
 
       # Left out of ci.yml, whose time is short: files of more than 4 GB.
       - name: Big log files

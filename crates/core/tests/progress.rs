@@ -522,6 +522,36 @@ async fn a_tool_call_does_not_rewrite_the_lists_and_finished_subagents_go() {
     assert!(!workers.contains(&"sub-01"), "{workers:?}");
 }
 
+/// Reads the pipe until a writer has come and gone. Waits for one at most ten seconds: opening it
+/// the usual way would wait for ever.
+fn drain(pipe: &std::path::Path) -> Result<(), String> {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut open = std::fs::OpenOptions::new();
+    let opened = open.read(true).custom_flags(libc::O_NONBLOCK).open(pipe);
+    let mut file = opened.map_err(|e| format!("opening the pipe: {e}"))?;
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let mut written = false;
+    let mut part = [0; 4096];
+    while std::time::Instant::now() < until {
+        match file.read(&mut part) {
+            Ok(0) if written => return Ok(()),
+            Ok(0) => {}
+            Ok(_) => written = true,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Err(e) => return Err(format!("reading the pipe: {e}")),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // A writer that comes now finds no pipe to wait at.
+    let _ = std::fs::remove_file(pipe);
+    Err(if written {
+        "the progress was begun but not finished within 10 seconds".into()
+    } else {
+        "nobody wrote the progress of the slow agent within 10 seconds".into()
+    })
+}
+
 /// A disk that does not answer for one agent holds up no hook of another.
 #[tokio::test]
 async fn a_slow_disk_of_one_agent_stops_no_other() {
@@ -540,7 +570,7 @@ async fn a_slow_disk_of_one_agent_stops_no_other() {
         // Also when the test fails: a writer that waits would hang it.
         std::thread::spawn(move || {
             let _ = told.recv_timeout(Duration::from_secs(3));
-            let _ = std::fs::read(pipe);
+            drain(&pipe)
         })
     };
     let started = std::time::Instant::now();
@@ -553,5 +583,5 @@ async fn a_slow_disk_of_one_agent_stops_no_other() {
         started.elapsed()
     );
     done.send(()).unwrap();
-    release.join().unwrap();
+    release.join().unwrap().unwrap();
 }
