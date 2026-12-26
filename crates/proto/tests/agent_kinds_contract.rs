@@ -21,6 +21,17 @@ fn the_kinds_answer_reads_as_the_fixture() {
 }
 
 #[test]
+fn a_kind_without_asks_less_leaves_it_out() {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    for (row, asks_less) in [(0, false), (1, false), (2, true)] {
+        let read: KindOnWire = serde_json::from_value(fixture["kinds"][row].clone()).unwrap();
+        assert_eq!(read.asks_less.is_some(), asks_less);
+        let written = serde_json::to_value(&read).unwrap();
+        assert_eq!(written.get("asks_less").is_some(), asks_less);
+    }
+}
+
+#[test]
 fn an_ability_of_a_newer_version_is_kept() {
     let mut newer: Value = serde_json::from_str(FIXTURE).unwrap();
     newer["kinds"][0]["wire"] = json!("another");

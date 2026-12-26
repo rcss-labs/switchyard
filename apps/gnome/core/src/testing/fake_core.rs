@@ -1436,6 +1436,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 pinned: false,
                 last_event_at: None,
                 other_agents: vec![],
+                opened_by: None,
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),
