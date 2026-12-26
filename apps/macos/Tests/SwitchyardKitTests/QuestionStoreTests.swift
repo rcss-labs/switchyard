@@ -59,7 +59,7 @@ extension AppStore {
         try await body(Setup(server: server, store: store, terminals: terminals, notifier: notifier))
     }
 
-    private let permission = Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "Lists files", detail: "ls", yesNo: true)
+    private let permission = Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "Lists files", detail: "ls", yesNo: true, brief: true)
     private let message = Question(id: "m1", kind: .message, title: "Should I apply it?", text: "Should I apply it?", yesNo: true)
 
     private func open(_ t: Setup, _ id: String) {

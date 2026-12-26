@@ -109,7 +109,7 @@ extension AppStore {
             acts.append(JumpEntry(id: id, group: .act, title: title, detail: "", action: action, words: title.lowercased()))
         }
         if !typed.isEmpty {
-            for question in openQuestions where canAnswerHere(question) && !question.ask.incomplete && (question.ask.kind == .permission || (question.ask.kind == .message && question.ask.yesNo)) {
+            for question in openQuestions where canAnswerHere(question) && !question.ask.incomplete && (question.ask.kind == .permission ? question.ask.brief : question.ask.kind == .message && question.ask.yesNo) {
                 let name = title(for: question.session)
                 var entry = JumpEntry(id: "yes-\(question.id)", group: .act, title: "Answer Yes to \(name)", detail: key(for: question.session),
                                       command: question.ask.detail ?? question.ask.text ?? question.ask.title,
@@ -187,7 +187,10 @@ extension AppStore {
             newAgentTask = ""
             newAgentTemplate = id
             showNewAgent = true
-        case .answerYes(let id, let key): Task { await answer(.yes(auto: false), session: id, question: key) }
+        case .answerYes(let id, let key):
+            // Checked again now: the question listed may have changed since, and a command that is no longer brief is not answered here.
+            guard let ask = ask(for: id), ask.key == key, !ask.incomplete, ask.kind != .permission || ask.brief else { return }
+            Task { await answer(.yes(auto: false), session: id, question: key) }
         case .questions: route = .questions
         case .plan: route = .plan
         case .timeline: route = .timeline

@@ -64,6 +64,12 @@ import Testing
         #expect(!plain.incomplete && flagged.incomplete)
     }
 
+    @Test func aMissingBriefFlagDecodesAsFalse() throws {
+        let plain = try CoreJSON.decoder.decode(Question.self, from: Data(#"{"id":"q","kind":"permission","title":"t","text":"x"}"#.utf8))
+        let flagged = try CoreJSON.decoder.decode(Question.self, from: Data(#"{"id":"q","kind":"permission","title":"t","text":"x","brief":true}"#.utf8))
+        #expect(!plain.brief && flagged.brief)
+    }
+
     @Test func aPartialPermissionHasNoYesButNoAndTheSentenceToAnswerInTheTerminal() throws {
         let answer = try ask(partial)
         #expect(answer.incomplete)
@@ -233,8 +239,15 @@ import Testing
         return AskNotice.of(session, ask: ask, id: "n", name: "Fix", canType: false, answers: answers)
     }
 
+    @Test func aNoticeOfAPermissionThatIsNotBriefHasNoYesAndOpens() throws {
+        let question = Question(id: "q1", kind: .permission, title: "Wants to run a command", text: "ls", detail: "rm -rf build\nmake")
+        let n = try notice(question, answers: .hook)
+        #expect(n.choices.map(\.title) == ["No"] && n.open && !n.reply)
+        #expect(n.body.contains(AnswerControls.openToAnswerYes))
+    }
+
     @Test func anApiPermissionNoticeHasYesAndNoAndNoReplyBox() throws {
-        let question = Question(id: "q1", kind: .permission, title: "Wants to run a command", text: "ls", yesNo: true)
+        let question = Question(id: "q1", kind: .permission, title: "Wants to run a command", text: "ls", detail: "ls", yesNo: true, brief: true)
         let n = try notice(question, answers: .api)
         #expect(n.choices.map(\.title) == ["Yes", "No"] && !n.reply && !n.open)
     }

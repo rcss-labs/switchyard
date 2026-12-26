@@ -13,7 +13,8 @@ extension FakeCoreState {
             upsert(waiting)
         }
         func permission(_ id: String, _ title: String, _ text: String, _ detail: String, from: String? = nil, position: Int = 1, count: Int = 1) -> Question {
-            Question(id: id, kind: .permission, title: title, text: text, detail: detail, yesNo: true, from: from, position: position, count: count)
+            Question(id: id, kind: .permission, title: title, text: text, detail: detail, yesNo: true, from: from, position: position, count: count,
+                     brief: !detail.contains("\n") && detail.count <= 80)
         }
         add("q-command", "Create the dev DocumentDB cluster", question: permission(
             "qc", "Wants to run a command", "Create the DocumentDB cluster in the dev account",

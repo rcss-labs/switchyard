@@ -16,6 +16,8 @@ public struct AgentAsk: Equatable, Sendable {
     public var yesNo = false
     /// Only parts of a permission are known: no Yes for it.
     public var incomplete = false
+    /// A permission whose command is short enough to be answered Yes to, shown whole.
+    public var brief = false
     /// Which subagent asks.
     public var asker: String?
     /// "1 of 3".
@@ -53,7 +55,7 @@ public struct AgentAsk: Equatable, Sendable {
         // A choice shows each question with its options; a permission without a description repeats its title.
         let text = kind == .choice || (kind == .permission && q.text == q.title) ? nil : nonEmpty(q.text)
         return AgentAsk(key: q.id, questionId: q.id, kind: kind, title: title, text: text, detail: q.detail.flatMap(nonEmpty),
-                        questions: q.questions, yesNo: q.yesNo, incomplete: q.incomplete, asker: q.from.flatMap(nonEmpty), place: q.count > 1 ? "\(q.position) of \(q.count)" : nil)
+                        questions: q.questions, yesNo: q.yesNo, incomplete: q.incomplete, brief: q.brief, asker: q.from.flatMap(nonEmpty), place: q.count > 1 ? "\(q.position) of \(q.count)" : nil)
     }
 
     private static func nonEmpty(_ text: String) -> String? {
@@ -155,6 +157,8 @@ public struct AnswerControls: Equatable, Sendable {
 
     /// Said where a partial permission takes no Yes.
     public static let answerYesInTerminal = "Answer Yes in the terminal."
+    /// Said in a notification of a permission that is not brief: its open button answers it.
+    public static let openToAnswerYes = "Open Switchyard to answer Yes."
 
     public static func of(_ ask: AgentAsk, agent: AgentKind, answers: AnswerWay, canType: Bool, terminalOnly: Bool, busy: Bool, draft: AnswerDraft) -> AnswerControls {
         var controls = AnswerControls()
