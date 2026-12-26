@@ -1,10 +1,10 @@
 # Find agents from the desktop's search
 
-You can find an agent from the search of your desktop: KRunner on KDE, the overview on GNOME, and Spotlight on the Mac. Type an agent's name, its ticket key, its project or its branch. Press Return and Switchyard opens on that agent.
+You can find an agent from the search of your desktop: KRunner on KDE and the overview on GNOME. On the Mac, an address opens an agent, and Switchyard also hands its agents to Spotlight (see below). Type an agent's name, its ticket key, its project or its branch. Press Return and Switchyard opens on that agent.
 
 The search only opens things. It never answers a question, never starts an agent and never sends anything. Switchyard does that, once you are in the app.
 
-The Mac's part is decided by a trial. Its address scheme is certain and is described below.
+**On the Mac, count on the addresses only.** Switchyard writes the names of your agents into the Mac's search index, and the Mac accepts them. Whether Spotlight's window then shows them has not been checked yet, and there is a report that macOS 27 does not.
 
 ## What to type
 
@@ -19,13 +19,13 @@ The Mac's part is decided by a trial. Its address scheme is certain and is descr
 
 **GNOME (overview).** The same two parts show: the agents, then "Questions" below the name. GNOME shows three agents for each app.
 
-**Mac (Spotlight).** Spotlight shows the name with its ticket key, and below it the project and the branch. It shows no state. A state would be out of date as soon as the app closes. The app says which agent is asking, once it is open.
+**Mac (Spotlight).** What Switchyard hands to Spotlight is the name with its ticket key, and below it the project and the branch. There is no state. A state would be out of date as soon as the app closes. The app says which agent is asking, once it is open.
 
 Each search shows at most six lines. Agents that wait for you come first, then the latest.
 
 ## The words "agent" and "yard"
 
-Switchyard offers more after one of two words.
+On KDE and GNOME, Switchyard offers more after one of two words. On the Mac the address `switchyard://new?text=TEXT` opens the form instead.
 
 - **After "agent":** `agent fix the login` offers **New agent: fix the login**. Return opens the New agent form with that text as the first prompt. Nothing starts until you press **Start** in the form.
 - **After "yard":** `yard` alone lists **Questions**, **New agent** and **Open Switchyard**.
@@ -56,7 +56,7 @@ On the Mac, the first switch has one more line: the names are stored in this Mac
 | | App open | App closed |
 |---|---|---|
 | KDE and GNOME | Everything. Return brings the running window to that agent. | Everything. Return starts the app on that agent. The agents come back then, as they do at every start. |
-| Mac | Everything. | Agents are found in the index as it was when the app closed. "New agent" from Spotlight depends on the trial. With only the address scheme, nothing is found. |
+| Mac | Addresses open a place in the running window. | An address starts the app on its place. The search index stays as it was when the app closed. |
 
 If Switchyard Core is stopped, the search shows one line after "yard": **Switchyard Core is not running**. Return on it shows the app's window. On the Mac the index still answers, even with Core stopped.
 

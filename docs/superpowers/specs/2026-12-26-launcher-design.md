@@ -51,7 +51,7 @@ Today this needs the window first: the jump field lives inside it.
 **The Mac starts with a trial, because two things there are in doubt.**
 
 - Apple's tool that makes the metadata for App Intents runs as a step of Xcode's build; a plain `swift build` does not run it (Apple Developer Forums, threads 759160 and 766501). Our app is built with `swift build` and signed ad hoc.
-- A report of June 2026 says that on macOS 27 items written with plain Core Spotlight (`CSSearchableItem`) are stored but not shown by Spotlight, while entities of App Intents (`IndexedEntity`) are shown (Apple Developer Forums, thread 835514; no answer from Apple). The Mac that builds Switchyard runs macOS 27.
+- A report of June 2026 says that on macOS 27 items written with plain Core Spotlight (`CSSearchableItem`) are stored but not shown by Spotlight, while entities of App Intents (`IndexedEntity`) are shown (Apple Developer Forums, thread 835514; no answer from Apple). Our release machine runs macOS 26 (see "Trial result"); the owner's Mac may be newer.
 
 So a trial of three hours, with a throwaway app built and signed as ours is, comes before any Mac code, and picks one of three outcomes by the owner's rule:
 
@@ -62,6 +62,19 @@ So a trial of three hours, with a throwaway app built and signed as ours is, com
 | **C. Address scheme only** | Neither. | `switchyard://…`, no section in Settings, and the owner hears why. |
 
 The address scheme and the pure part (what the items are, what an address means) are the same in all three and are built without waiting for the trial.
+
+### Trial result
+
+Run on 2026-12-26 as a job on the runner `switchyard-mac`, with nobody at the screen: a virtual machine with macOS 26.6.2, Swift 6.3.3 and only the command line tools, no Xcode. This is the machine that builds the releases.
+
+| Question | Answer |
+|---|---|
+| An ad hoc signed app gets `switchyard-trial://agent/x`, running and closed | Yes. |
+| It writes items to a `CSSearchableIndex` of its own name, finds them with `CSSearchQuery`, and deletes them all | Yes, each without an error; no entitlement or Developer ID was asked for. |
+| The metadata of App Intents after `swift build` | No. `appintentsmetadataprocessor` is not in the command line tools; it comes with Xcode. |
+| What Spotlight's window shows, and whether Return hands the item to the app | Not seen: nobody looked, and indexing is off on that machine. |
+
+**Outcome: not A.** The releases are built without Xcode, and the owner's rule is no App Intents when they need it. **B is built, and not yet confirmed**: the index is accepted, but nobody has seen an item in Spotlight, and the report about macOS 27 stands. Until somebody has looked on the owner's Mac, the guide promises only the address scheme. If the look finds nothing, this becomes outcome C and the index and its section in Settings are taken out.
 
 ## Which half runs
 
@@ -134,7 +147,7 @@ The helper never starts Core and never starts an agent.
 - `/search` speaks `org.gnome.Shell.SearchProvider2`: `GetInitialResultSet`, `GetSubsearchResultSet`, `GetResultMetas`, `ActivateResult`, `LaunchSearch`.
 - Each call is one `launcher.query` on Core's socket, held open while the helper lives, with 300 ms to answer.
 - Return starts `switchyard` with the place in the environment (`SWITCHYARD_OPEN`: `agent:ID`, `ask:ID`, `new`, `questions`, `item:ID`, `show`; `SWITCHYARD_OPEN_TEXT`) and KRunner's activation token. The helper starts nothing for an id that is not one of these places.
-- KRunner's `Run` carries only the id of the line, not what was typed. So the helper keeps, in memory and until `Teardown`, the text of the one "New agent" line it last offered. GNOME sends the words again with `ActivateResult`. Beyond that it stores nothing, and it writes no typed words to a log.
+- KRunner's `Run` carries only the id of the line, not what was typed. So the helper keeps, in memory, the text of the one "New agent" line it last offered, until a few seconds after `Teardown`: on Wayland KRunner sends `Teardown` before `Run`. It does not end while it keeps one, for 10 minutes at most. GNOME sends the words again with `ActivateResult`. Beyond that it stores nothing, and it writes no typed words to a log.
 - D-Bus through `zbus` (MIT; the GNOME app already ships 5.19.0 through its tray).
 
 **The Linux apps** read `SWITCHYARD_OPEN` at start. A second start hands the place to the running app and ends: KDE through a new method `Open(place, text, token)` beside `Show`, GNOME through one new app action. A place of an unknown kind only shows the window.
@@ -163,6 +176,8 @@ What follows about the index holds for outcomes A and B; with A an item is an en
 - **No new barrier, and none claimed.** Whatever the helper tells, Core's socket already tells any program of the owner.
 - **One new opening, said plainly.** The helper answers on the session bus. A sandboxed program (Flatpak, Snap) that may talk to that name could read names of agents, though it cannot reach Core's socket. It can read no more than names, and can make the app open a place, not act.
 - **The helper has no method that acts.** It cannot start, answer, finish or change a setting. The Mac's address scheme cannot either: a web page may open `switchyard://new?text=…`, and all it gets is a form the owner must still send, marked as filled in from a link. The text is shown as text, cut at 2,000 characters, without control characters.
+- **A text that came with a place is sent nowhere by itself.** The New agent form normally asks Claude Code or Codex for a fitting repository while the owner types; for a text from the search or from an address it waits until the owner edits the text or presses a button. (Added in the review of the KDE part.)
+- **An `item:` place is a click on that item**: the app marks it seen, reads it from its service and, when the owner has the ticket check on, runs that check.
 - **`SWITCHYARD_OPEN` is no barrier either.** Any program of the owner can set it; it opens a place and nothing more, and an app that reads a place it does not know only shows its window.
 - **Typed words** travel over D-Bus and in the environment of the started app, never on a command line.
 - **What the desktop keeps.** KRunner and GNOME ask live. Spotlight keeps an index on disk; the Mac's extra line says so.
@@ -221,7 +236,7 @@ Reviewed on 2026-12-26 by a reader who did not write this, against the code, `do
 
 - **The Mac's order is turned round.** The design built plain Core Spotlight first and tried App Intents later. A report says plain items are not shown on macOS 27, so the trial comes first and has three outcomes.
 - **No address scheme on Linux.** The design added `MimeType=x-scheme-handler/switchyard` to desktop files whose `Exec` takes no address, so it could not have worked; made to work, it would have put text on a command line, which "Must not happen" forbids.
-- **KRunner's `Run` does not carry the typed words.** "It stores nothing" could not be kept for "New agent: TEXT": the helper remembers that one text until `Teardown`.
+- **KRunner's `Run` does not carry the typed words.** "It stores nothing" could not be kept for "New agent: TEXT": the helper remembers that one text until a few seconds after `Teardown` (corrected while building: KRunner 6.24 on Wayland sends `Teardown` before `Run`).
 - **The Mac's items carry no state.** Agents stop when the app quits, so "running" in a closed app's index would be false.
 - **A form filled in by an address says so.** A link on a web page can put words there; the owner should know before pressing Start.
 - **KRunner starts the helper by itself**: moved from "Not verified" to "Facts".
