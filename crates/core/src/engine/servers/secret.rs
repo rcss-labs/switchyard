@@ -13,10 +13,10 @@ use switchyard_proto::{
     NoticeKind, Server, ServerProblem, ServerResult, AUTH_KEY_FILE, AUTH_OWN, AUTH_PASSWORD,
     DETAIL_MISSING, DETAIL_NAME, DETAIL_OPEN, DETAIL_REFUSED, DETAIL_TIMEOUT, HOST_KEY_ACCEPTED,
     HOST_KEY_CHANGED, HOST_KEY_OFFERED, OUTCOME_HOST_KEY, OUTCOME_KEY_FILE, OUTCOME_NO_PROGRAM,
-    OUTCOME_OK, OUTCOME_OLD_PROGRAM, OUTCOME_REFUSED, OUTCOME_UNREACHABLE, PROBLEM_FAILED,
-    PROBLEM_KEY_FILE, PROBLEM_NO_PROGRAM, PROBLEM_OLD_PROGRAM, PROBLEM_PASSPHRASE, PROBLEM_REFUSED,
-    PROBLEM_UNREACHABLE, PROTOCOL_RDP, PROTOCOL_SSH, STATE_NEEDS_YOU, STATE_READY,
-    STATE_UNREACHABLE,
+    OUTCOME_OK, OUTCOME_OLD_PROGRAM, OUTCOME_REACHED, OUTCOME_REFUSED, OUTCOME_UNREACHABLE,
+    PROBLEM_FAILED, PROBLEM_KEY_FILE, PROBLEM_NO_PROGRAM, PROBLEM_OLD_PROGRAM, PROBLEM_PASSPHRASE,
+    PROBLEM_REACHED, PROBLEM_REFUSED, PROBLEM_UNREACHABLE, PROTOCOL_RDP, PROTOCOL_SSH,
+    STATE_NEEDS_YOU, STATE_NEW, STATE_READY, STATE_UNREACHABLE,
 };
 use switchyard_secrets::{server_account, Secret};
 
@@ -314,6 +314,9 @@ impl Engine {
         let which = of(&p.session_id, &p.id);
         let outcome = p.outcome.as_str();
         let now = self.now();
+        if outcome == OUTCOME_REACHED {
+            return self.server_reached(&p, &stored, now);
+        }
         // Whether "refused" is the server's word on a login it was given, and why not.
         let (logged_in, counts, no_passphrase, withheld) = {
             let mut memory = self.memory();
@@ -440,6 +443,42 @@ impl Engine {
         self.server_tell_owner(&session, &stored.server);
         self.memory().tried.remove(&which);
         answer
+    }
+
+    /// The server answered and no login was tried: that is noted on its row and nothing else,
+    /// no refusal ends and nothing is counted.
+    fn server_reached(
+        &self,
+        p: &ServersResultParams,
+        stored: &Stored,
+        now: DateTime<Utc>,
+    ) -> ApiResult {
+        let which = of(&p.session_id, &p.id);
+        let (seen, logged_in) = {
+            let mut memory = self.memory();
+            let attempt = memory.attempt(which.clone(), &p.attempt, now);
+            let seen = !attempt.other_key
+                && attempt.key.as_ref().is_some_and(|(key, _, revision)| {
+                    stored.accepted.as_ref() == Some(key) && *revision == p.revision
+                });
+            (seen, attempt.ok)
+        };
+        if seen && !logged_in {
+            self.change_server(&p.session_id, &p.id, |stored| {
+                if stored.refused.is_some() || stored.server.revision != p.revision {
+                    return false;
+                }
+                stored.server.state = STATE_NEW.into();
+                stored.server.problem = Some(ServerProblem {
+                    kind: PROBLEM_REACHED.into(),
+                    text: "It answers. The password was not tried.".into(),
+                });
+                stored.server.worked_at = Some(now);
+                true
+            })?;
+            self.memory().tried.remove(&which);
+        }
+        to_value(&ServerResult { logged_in })
     }
 
     /// Tells the owner once that an agent cannot go on with a server without them.

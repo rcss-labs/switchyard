@@ -1067,6 +1067,59 @@ async fn a_finished_agents_key_cannot_be_accepted() {
     assert_eq!(w.first(&s).await["host_key"]["state"], "offered");
 }
 
+#[tokio::test]
+async fn an_answer_without_a_login_is_not_ready() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let desk = with(server("desk"), json!({"protocol": "rdp"}));
+    let id = w.add(&s, desk, Some(PASSWORD)).await;
+    w.trust(&s, &id).await;
+    // Only the server's certificate shows that it answered.
+    w.result(&s, &id, "reached", None).await;
+    assert_eq!(w.first(&s).await.get("problem"), None);
+
+    let shown = attempt();
+    w.offer(&s, &id, &shown, KEY_A).await;
+    assert!(!w.ended(&s, &id, &shown, "reached", None).await);
+    let row = w.first(&s).await;
+    assert_eq!(row["state"], "new", "{row}");
+    assert_eq!(row["problem"]["kind"], "reached");
+    assert_eq!(
+        row["problem"]["text"],
+        "It answers. The password was not tried."
+    );
+    assert!(row["worked_at"].is_string(), "when it was tried");
+
+    // It ends no refusal, and no count of logins that did not finish.
+    for refused in [true, false] {
+        let changed = with(server("desk"), json!({"protocol": "rdp", "id": id}));
+        w.save(&s, changed, Some(PASSWORD)).await;
+        for _ in 0..2 {
+            let login = attempt();
+            w.offer(&s, &id, &login, KEY_A).await;
+            assert!(w.ask(&s, &id, &login, "rdp").await.is_ok());
+            let outcome = if refused { "refused" } else { "failed" };
+            w.ended(&s, &id, &login, outcome, None).await;
+            if refused {
+                break;
+            }
+        }
+        let shown = attempt();
+        w.offer(&s, &id, &shown, KEY_A).await;
+        w.ended(&s, &id, &shown, "reached", None).await;
+        if refused {
+            assert_eq!(w.first(&s).await["problem"]["kind"], "refused");
+            assert_eq!(w.login(&s, &id, "rdp").await, Err(REFUSED));
+        } else {
+            let third = attempt();
+            w.offer(&s, &id, &third, KEY_A).await;
+            assert!(w.ask(&s, &id, &third, "rdp").await.is_ok());
+            w.ended(&s, &id, &third, "failed", None).await;
+            assert_eq!(w.first(&s).await["state"], "needs_you");
+        }
+    }
+}
+
 // ---- the list ----
 
 #[tokio::test]

@@ -150,6 +150,8 @@ Core answers only when all of this holds:
 
 **A connection is of one revision.** The helpers of a connection say which revision of the server they were started for, over SSH and over RDP. When the owner has changed the server since, Core answers nothing and stores nothing: an old connection cannot use the new password or show a key for the new address.
 
+**An answer is not a login.** Where the check reaches an RDP server and cannot try the password (no NLA, no FreeRDP), it says `reached`: the row stays "new", with "It answers. The password was not tried."
+
 **The login reports itself.** `yard` says `ok` at the moment the login works (`LocalCommand`), so what happens to the connection afterwards is never taken for a refused login. A login that got the password and never reports is counted: three of them since the last one that worked, or since the owner acted, hold the password back with "Three logins in a row did not finish." Connections that still run are not counted.
 
 **What an agent could still do. Said openly, because none of this is a lock:**
