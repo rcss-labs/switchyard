@@ -130,6 +130,12 @@ impl WorkerCache {
     fn look<T>(&self, homes: &Homes, ask: &WorkersAsk, then: impl FnOnce(&Logs) -> T) -> Option<T> {
         // a plain id, or no file at all
         crate::ops::session_dir(homes.data, &ask.id)?;
+        let empty: fn() -> Logs = match ask.agent {
+            AgentKind::Claude => || Logs::Claude(Box::default()),
+            AgentKind::Codex => || Logs::Codex(Box::default()),
+            // It keeps no log of its workers that could be read.
+            AgentKind::Opencode => return None,
+        };
         let session = self
             .sessions
             .lock()
@@ -144,10 +150,7 @@ impl WorkerCache {
             slot
         });
         for _ in 0..2 {
-            let logs = slot.get_or_insert_with(|| match ask.agent {
-                AgentKind::Claude => Logs::Claude(Box::default()),
-                AgentKind::Codex => Logs::Codex(Box::default()),
-            });
+            let logs = slot.get_or_insert_with(empty);
             let read = match logs {
                 Logs::Claude(logs) => logs.read(homes.claude, ask),
                 Logs::Codex(logs) => logs.read(homes, ask),

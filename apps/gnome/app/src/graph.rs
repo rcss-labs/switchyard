@@ -41,6 +41,8 @@ pub fn tool_colour(tool: AgentKind) -> Rgb {
     match tool {
         AgentKind::Claude => orange(),
         AgentKind::Codex => blue(),
+        // No colour of its own yet.
+        AgentKind::Opencode => (0.5, 0.5, 0.5),
     }
 }
 

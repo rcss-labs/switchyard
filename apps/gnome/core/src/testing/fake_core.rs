@@ -1728,6 +1728,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     let set = match p.agent {
                         AgentKind::Claude => &data.settings.claude_path,
                         AgentKind::Codex => &data.settings.codex_path,
+                        AgentKind::Opencode => &data.settings.opencode_path,
                     };
                     if set.is_empty() {
                         p.clone()

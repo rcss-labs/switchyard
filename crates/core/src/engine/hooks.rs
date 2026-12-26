@@ -54,7 +54,8 @@ impl Engine {
                 .get("session_id")
                 .and_then(|v| v.as_str())
                 .filter(|v| !v.is_empty()),
-            AgentKind::Codex | AgentKind::Claude => None,
+            // Core names the conversation of the others.
+            AgentKind::Codex | AgentKind::Claude | AgentKind::Opencode => None,
         };
         if let Some(conversation) = learned {
             let _ = self.update_session(&session.id, |s| {
@@ -73,12 +74,10 @@ impl Engine {
             self.collisions.wrote(&session.id, self.now());
         }
         self.progress_event(&session, &event);
-        match asked {
+        match (asked, can(session.agent).answers) {
             // Claude shows its dialog while this hook runs on: it can wait for the answer.
-            Some(question) if can(session.agent).answers == Answers::Hook => {
-                Ok(serde_json::json!({ "question_id": question }))
-            }
-            _ => empty(),
+            (Some(question), Answers::Hook) => Ok(serde_json::json!({ "question_id": question })),
+            (Some(_), Answers::Keys | Answers::Api) | (None, _) => empty(),
         }
     }
 

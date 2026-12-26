@@ -78,6 +78,9 @@ impl std::fmt::Debug for Launch {
     }
 }
 
+/// Said wherever an OpenCode agent would be started.
+pub const OPENCODE_CANNOT_START: &str = "OpenCode cannot be started yet";
+
 pub fn build(spec: &LaunchSpec) -> Result<Launch> {
     let mut env = spec.env.clone();
     env.insert("SWITCHYARD_SESSION_ID".into(), spec.session_id.clone());
@@ -134,6 +137,7 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
                 argv.extend(["resume".into(), id.clone()]);
             }
         }
+        AgentKind::Opencode => return Err(WorkspaceError::NotYet(OPENCODE_CANNOT_START)),
     }
     if let Some(prompt) = prompt {
         // `--` so a prompt starting with '-' is never parsed as a flag.
@@ -152,6 +156,13 @@ mod tests {
     use super::*;
 
     const UUID: &str = "6f1c0a52-5d9e-4c1b-9a53-0d4f7e2b8c11";
+
+    #[test]
+    fn an_opencode_agent_cannot_be_started_yet() {
+        let spec = LaunchSpec::new(AgentKind::Opencode, "/w", UUID);
+        let refused = build(&spec).unwrap_err();
+        assert_eq!(refused.to_string(), "OpenCode cannot be started yet");
+    }
 
     #[test]
     fn resuming_swaps_the_session_flag_and_codex_gets_a_resume_subcommand() {
