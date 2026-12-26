@@ -440,6 +440,7 @@ fn both_helpers_get_the_same_attempt() {
         assert_eq!(attempt.len(), 32, "{attempt}");
         assert!(attempt.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
         assert!(keys.iter().all(|k| k["attempt"] == attempt.as_str()));
+        assert_eq!(w.calls("servers.result")[0]["attempt"], attempt.as_str());
         assert!(w
             .read("env")
             .contains(&format!("SWITCHYARD_ASKPASS=s-1:{attempt}\n")));

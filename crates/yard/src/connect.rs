@@ -355,8 +355,15 @@ fn could_not_reach(server: &Server, detail: Option<&str>, tail: &str) -> String 
     format!("{}: Could not reach {}{why}.", server.name, server.address)
 }
 
-fn report(ctx: &Ctx, session: &str, server: &Server, outcome: &str, detail: Option<&str>) {
-    let mut params = json!({"session_id": session, "id": server.id,
+fn report(
+    ctx: &Ctx,
+    session: &str,
+    server: &Server,
+    attempt: &str,
+    outcome: &str,
+    detail: Option<&str>,
+) {
+    let mut params = json!({"session_id": session, "id": server.id, "attempt": attempt,
         "revision": server.revision, "outcome": outcome});
     if let Some(detail) = detail {
         params["detail"] = Value::from(detail);
@@ -600,7 +607,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     let ssh = ssh_command(server, &attempt, &yard, words, terminal)?;
 
     let failed = |outcome, detail, sentence: String| {
-        report(ctx, &session, server, outcome, detail);
+        report(ctx, &session, server, &attempt, outcome, detail);
         Err(Failure::new(sentence))
     };
     if let (AUTH_KEY_FILE, Some(path)) = (server.auth.as_str(), server.key_file.as_deref()) {
@@ -728,7 +735,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     if ended.code.is_none() {
         return Ok(NOT_RUN);
     }
-    report(ctx, &session, server, result, detail.as_deref());
+    report(ctx, &session, server, &attempt, result, detail.as_deref());
     match result {
         OUTCOME_HOST_KEY | OUTCOME_REFUSED => {
             // Core's word on it, now that it has the report.
