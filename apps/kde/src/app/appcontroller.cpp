@@ -220,6 +220,7 @@ AppController::AppController(QObject *parent)
         m_toolbox.setSupported(m_client.hasCapability(QStringLiteral("toolbox")));
         m_account.setSupported(m_client.hasCapability(QStringLiteral("account")));
         m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
+        m_servers.setDatabases(m_client.hasCapability(QStringLiteral("databases")));
         m_servers.setSupported(m_client.hasCapability(QStringLiteral("servers")));
         m_attachments.setBundles(m_bundles.supported(), [this](const QString &agent, const QString &path) {
             m_bundles.add(agent, path);

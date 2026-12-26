@@ -1,6 +1,7 @@
 // The servers of an agent in the fake Core (docs/api.md, "Servers"): invented machines, and no connection to any.
 #include "fakedaemon.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonArray>
 
@@ -14,7 +15,10 @@ QJsonObject keyPrint(const QString &type, const QString &fingerprint)
 QJsonObject answerOf(const QJsonArray &servers = {})
 {
     return {{"servers", servers}, {"protocols", QJsonArray{"ssh", "rdp"}}, {"computer", "this computer"}, {"secret_store", "KWallet"},
-            {"usable", true}, {"rdp_program", QJsonObject{{"name", "FreeRDP"}, {"takes_password", true}}}};
+            {"usable", true}, {"rdp_program", QJsonObject{{"name", "FreeRDP"}, {"takes_password", true}}},
+            {"database_protocols", QJsonArray{"postgres", "mongodb"}},
+            {"database_howto", QJsonObject{{"postgres", "CREATE ROLE LOGIN LOGIN PASSWORD '...';\nGRANT pg_read_all_data TO LOGIN;\nREVOKE CREATE ON SCHEMA public FROM PUBLIC;"},
+                                           {"mongodb", "db.getSiblingDB(\"admin\").createUser({user: \"LOGIN\", pwd: passwordPrompt(), roles: [{role: \"read\", db: \"DATABASE\"}]})"}}}};
 }
 QJsonObject server(const QString &id, const QString &name, const QString &protocol, const QString &address, const QString &user,
                    const QString &auth, const QString &state)
@@ -24,6 +28,45 @@ QJsonObject server(const QString &id, const QString &name, const QString &protoc
     if (!user.isEmpty()) s.insert("user", user);
     if (state == "ready") s.insert("worked_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     return s;
+}
+/// The three databases of the design's sketches; "orders" goes through the server v1.
+QList<QJsonObject> databases()
+{
+    const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    const QJsonObject limits{{"seconds", 30}, {"rows", 500}};
+    QJsonObject orders = server("d1", "orders", "postgres", "orders.internal", "agent_ro", "password", "ready");
+    orders.insert("host_key", QJsonObject{{"state", "accepted"}, {"accepted", keyPrint("x509", "AA:BB:CC")}});
+    orders.insert("database", "shop");
+    orders.insert("through", "v1");
+    orders.insert("tls", QJsonObject{{"mode", "ca"}, {"ca", QJsonObject{{"name", "global-bundle.pem"}, {"certificates", 108}, {"sha256", QString(64, '0')}}}});
+    orders.insert("limits", limits);
+    orders.insert("hide", QJsonArray{"email", "phone", "*name*"});
+    orders.insert("access", QJsonObject{{"checked_at", now}, {"reads_only", true}, {"findings", QJsonArray{}}});
+    QJsonObject events = server("d2", "events", "mongodb", "10.0.4.9", "reader", "password", "needs_you");
+    events.insert("port", 27018);
+    events.insert("host_key", QJsonObject{{"state", "accepted"}, {"accepted", keyPrint("x509", "DD:EE:FF")}});
+    events.insert("database", "events");
+    events.insert("tls", QJsonObject{{"mode", "pinned"}});
+    events.insert("limits", limits);
+    events.insert("problem", QJsonObject{{"kind", "can_write"}, {"text", "This login can write: It may insert and remove in \"events\". Use a login that can only read."}});
+    events.insert("access", QJsonObject{{"checked_at", now}, {"reads_only", false}, {"findings", QJsonArray{"It may insert and remove in \"events\"."}}});
+    QJsonObject billing = server("d3", "billing", "postgres", "billing.cluster.eu-west-1.rds.amazonaws.com", "agent_ro", "aws_sso", "new");
+    billing.insert("host_key", QJsonObject{{"state", "none"}});
+    billing.insert("tls", QJsonObject{{"mode", "public"}});
+    billing.insert("aws", QJsonObject{{"profile", "admin"}, {"region", "eu-west-1"}});
+    billing.insert("limits", QJsonObject{{"seconds", 600}, {"rows", 10000}});
+    return {orders, events, billing};
+}
+/// What Core answers of a saved `tls`: the CA file's name, number of certificates and print, never its text.
+QJsonObject shownTls(const QJsonObject &input, const QString &name, const QJsonObject &before)
+{
+    QJsonObject tls{{"mode", input.value("mode")}};
+    if (const QString text = input.value("ca").toString(); !text.isEmpty())
+        tls.insert("ca", QJsonObject{{"name", name}, {"certificates", int(text.count("-----BEGIN CERTIFICATE-----"))},
+                                     {"sha256", QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex())}});
+    else if (input.value("mode") == before.value("mode") && before.contains("ca"))
+        tls.insert("ca", before.value("ca"));
+    return tls;
 }
 }
 
@@ -37,7 +80,11 @@ void FakeDaemon::seedServers(const QString &session)
     legacy.insert("problem", QJsonObject{{"kind", "refused"}, {"text", "The server refused the password."}});
     QJsonObject desk = server("v3", "win-desk", "rdp", "win1.example", "CORP\\sam", "password", "ready");
     desk.insert("host_key", QJsonObject{{"state", "accepted"}, {"accepted", keyPrint("x509", "3F:9A:11:C0:7B:52:0E:44:9D:21:6A:F8:13:BC:5E:70:8C:2A:DE:91:04:77:B3:6F:E2:58:CD:19:A6:30:FB:8D")}});
-    serverLists.insert(session, answerOf({server("v1", "db1", "ssh", "db1.example", "deploy", "password", "ready"), build, desk, legacy}));
+    QJsonArray servers{server("v1", "db1", "ssh", "db1.example", "deploy", "password", "ready"), build, desk, legacy};
+    // A fake that says it has the capability has databases too.
+    if (capabilities.contains("databases"))
+        for (const QJsonObject &database : databases()) servers << database;
+    serverLists.insert(session, answerOf(servers));
     if (!capabilities.contains("servers")) capabilities << "servers";
 }
 
@@ -91,6 +138,8 @@ void FakeDaemon::installServers()
         saved.insert("has_secret", p.contains("secret") || kept);
         saved.insert("host_key", at < 0 ? QJsonObject{{"state", "none"}} : before.value("host_key").toObject());
         saved.insert("state", "new");
+        if (saved.contains("tls"))
+            saved.insert("tls", shownTls(saved.value("tls").toObject(), saved.take("ca_name").toString(), before.value("tls").toObject()));
         saved.insert("revision", before.value("revision").toInt() + 1);
         if (at < 0) servers << saved;
         else servers.replace(at, saved);
