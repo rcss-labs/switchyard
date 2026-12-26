@@ -53,13 +53,16 @@ fn names_an_exporter(value: &str) -> bool {
         .any(|entry| !entry.is_empty() && entry != "none")
 }
 
-/// From `~/.claude/settings.json` (its `env`) and Core's own environment.
+/// From `~/.claude/settings.json` (its `env`) and Core's own environment, which decides alone
+/// when the file cannot be used: Claude Code gets the environment in any case.
 pub(crate) fn claude(settings_json: Option<&str>, env: &BTreeMap<String, String>) -> Finding {
-    let Some(text) = settings_json else {
-        return not_sending("settings.json is missing, over 1 MB or unreadable");
-    };
-    let Ok(settings) = serde_json::from_str::<serde_json::Value>(text) else {
-        return not_sending("settings.json does not parse");
+    let (settings, unusable) = match settings_json.map(serde_json::from_str::<serde_json::Value>) {
+        Some(Ok(settings)) => (settings, None),
+        Some(Err(_)) => (Default::default(), Some("settings.json does not parse")),
+        None => (
+            Default::default(),
+            Some("settings.json is missing, over 1 MB or unreadable"),
+        ),
     };
     let file: BTreeMap<String, String> = settings
         .get("env")
@@ -80,9 +83,9 @@ pub(crate) fn claude(settings_json: Option<&str>, env: &BTreeMap<String, String>
     let switch = claude_setting("CLAUDE_CODE_ENABLE_TELEMETRY", &file, env);
     let switched_on = matches!(switch, Some((value, _)) if value == "1" || value == "true");
     if !switched_on {
-        return not_sending(
+        return not_sending(unusable.unwrap_or(
             "neither settings.json nor the environment switches CLAUDE_CODE_ENABLE_TELEMETRY on",
-        );
+        ));
     }
     let metrics = claude_setting("OTEL_METRICS_EXPORTER", &file, env)
         .filter(|(value, _)| names_an_exporter(value));
@@ -149,19 +152,19 @@ pub(crate) fn codex(config_toml: Option<&str>) -> Finding {
 pub(crate) fn decide(agent: AgentKind, found: Finding, overrule: &str) -> Finding {
     let leaves = match overrule {
         OWN_SEND => Leaves::default(),
-        OWN_LEAVE => match agent {
-            AgentKind::Claude => Leaves {
-                tokens: true,
-                cost: true,
-                tool_calls: true,
-                subagents: true,
-            },
-            AgentKind::Codex => Leaves {
-                tokens: true,
-                tool_calls: true,
-                ..Leaves::default()
-            },
+        // Not a match: a further kind of agent leaves nothing until it has a line here.
+        OWN_LEAVE if agent == AgentKind::Claude => Leaves {
+            tokens: true,
+            cost: true,
+            tool_calls: true,
+            subagents: true,
         },
+        OWN_LEAVE if agent == AgentKind::Codex => Leaves {
+            tokens: true,
+            tool_calls: true,
+            ..Leaves::default()
+        },
+        OWN_LEAVE => Leaves::default(),
         _ => return found,
     };
     Finding { leaves, ..found }
@@ -329,13 +332,24 @@ mod tests {
     }
 
     #[test]
+    fn without_a_usable_file_the_environment_decides() {
+        let env = env(&[
+            ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
+            ("OTEL_METRICS_EXPORTER", "otlp"),
+        ]);
+        for file in [None, Some("{ not json")] {
+            let found = claude(file, &env);
+            assert!(found.sends_itself, "{file:?}");
+            assert!(found.leaves.tokens && found.leaves.cost, "{file:?}");
+            assert!(!found.leaves.tool_calls, "{file:?}");
+        }
+    }
+
+    #[test]
     fn a_broken_file_is_not_sending() {
-        let claude_found = claude(
-            Some("{ not json"),
-            &env(&[("CLAUDE_CODE_ENABLE_TELEMETRY", "1")]),
-        );
+        let claude_found = claude(Some("{ not json"), &BTreeMap::new());
         assert!(!claude_found.sends_itself);
-        assert!(!claude_found.why.is_empty());
+        assert!(claude_found.why.contains("does not parse"));
         let codex_found = codex(Some("[otel\nexporter ="));
         assert!(!codex_found.sends_itself);
         assert!(!codex_found.why.is_empty());
