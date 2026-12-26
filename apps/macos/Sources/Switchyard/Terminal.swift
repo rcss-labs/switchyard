@@ -83,6 +83,7 @@ final class TerminalRegistry {
     @ObservationIgnored var locateYard: () -> String? = { YardLocator.locate() }
     /// The owner pressed Enter, `y` or a digit in an agent's terminal.
     @ObservationIgnored var onAnswerKey: (@MainActor (String) -> Void)?
+    @ObservationIgnored var passesKey: (@MainActor (_ isRepeat: Bool) -> Bool)?
     @ObservationIgnored var dialogOpen: (@MainActor (String) -> Bool)?
     /// Files and pictures dropped or pasted on an agent's terminal, when Core can take them.
     @ObservationIgnored var takesFiles: (@MainActor () -> Bool)?
@@ -110,6 +111,7 @@ final class TerminalRegistry {
         let clientId = self.clientId, locate = locateYard
         let t = AgentTerminal(agentId: id, program: { locate().map { .run(session: id, yard: $0, clientId: clientId, takeOver: takeOver) } })
         t.view.onAnswerKey = { [weak self] in self?.onAnswerKey?(id) }
+        t.view.passesKey = { [weak self] isRepeat in self?.passesKey?(isRepeat) ?? true }
         t.view.dialogOpen = { [weak self] in self?.dialogOpen?(id) == true }
         t.view.takesFiles = { [weak self] in self?.takesFiles?() == true }
         t.view.onFiles = { [weak self] content in self?.onFiles?(id, content) }

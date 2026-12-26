@@ -432,6 +432,10 @@ Settings Settings::fromJson(const QJsonObject &o)
     if (o.value("remote_control").isBool()) s.remoteControl = o.value("remote_control").toBool();
     text("yumdrake_url", s.yumdrakeUrl);
     if (o.value("teach_open_agents").isBool()) s.teachOpenAgents = o.value("teach_open_agents").toBool();
+    if (o.value("launcher").isObject()) {
+        const auto l = o.value("launcher").toObject();
+        s.launcher = LauncherSettings{flag(l, "agents", true), flag(l, "inbox", false)};
+    }
     s.received = o;
     return s;
 }
@@ -450,6 +454,12 @@ QJsonObject Settings::toJson() const
     if (remoteControl) out.insert("remote_control", *remoteControl);
     if (!yumdrakeUrl.isEmpty() || received.contains("yumdrake_url")) out.insert("yumdrake_url", yumdrakeUrl);
     if (teachOpenAgents) out.insert("teach_open_agents", *teachOpenAgents);
+    if (launcher) {
+        QJsonObject l = received.value("launcher").toObject();
+        l.insert("agents", launcher->agents);
+        l.insert("inbox", launcher->inbox);
+        out.insert("launcher", l);
+    }
     return out;
 }
 

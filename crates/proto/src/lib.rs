@@ -14,6 +14,7 @@ pub mod databases;
 pub mod files_seen;
 pub mod insight;
 pub mod kinds;
+pub mod launcher;
 pub mod linkkey;
 pub mod logs;
 pub mod model;
@@ -50,6 +51,7 @@ pub use databases::{
 pub use files_seen::*;
 pub use insight::*;
 pub use kinds::*;
+pub use launcher::*;
 pub use logs::*;
 pub use model::*;
 pub use plan::*;

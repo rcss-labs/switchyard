@@ -499,13 +499,8 @@ impl MainWindow {
             }
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
             UiCommand::OpenQuestions => self.select(Selection::Questions, None),
-            UiCommand::AskAgent(id) => {
-                self.window.present();
-                self.select(Selection::Agent(id), None);
-                // Once the page is on show.
-                let agent = self.agent.clone();
-                glib::idle_add_local_once(move || agent.open_question());
-            }
+            UiCommand::AskAgent(id) => self.ask(id, false),
+            UiCommand::AskFromSearch(id) => self.ask(id, true),
             UiCommand::OpenAgent(id, panel) => {
                 self.window.present();
                 self.select(Selection::Agent(id), panel)
@@ -552,6 +547,13 @@ impl MainWindow {
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
             UiCommand::NewAgent => {
                 dialogs::new_agent(&self.ctx, &self.window, "", None);
+            }
+            UiCommand::OpenItem(id) => {
+                self.select(Selection::Inbox, None);
+                self.inbox.show_item(&id);
+            }
+            UiCommand::NewAgentWith(task) => {
+                dialogs::new_agent_held(&self.ctx, &self.window, &task);
             }
             UiCommand::NewAgentFromTemplate(id) => {
                 dialogs::new_agent(&self.ctx, &self.window, "", Some(&id));
@@ -1550,6 +1552,18 @@ impl MainWindow {
                     .toast(&format!("Could not restart Switchyard: {message}"));
             }
         }
+    }
+
+    /// The agent's page, at its question.
+    fn ask(self: &Rc<Self>, id: String, from_search: bool) {
+        self.window.present();
+        self.select(Selection::Agent(id), None);
+        // Once the page is on show.
+        let agent = self.agent.clone();
+        glib::idle_add_local_once(move || match from_search {
+            true => agent.open_question_from_search(),
+            false => agent.open_question(),
+        });
     }
 
     pub fn command(&self, command: UiCommand) {

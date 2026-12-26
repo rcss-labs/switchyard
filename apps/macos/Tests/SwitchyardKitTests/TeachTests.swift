@@ -85,11 +85,12 @@ import FakeCoreKit
     @Test func aListAskedForEarlierDoesNotBringBackAnEntryThatWasRefused() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         await store.teach.open(infra)
-        let old = try JSONValue(encoding: TeachList(project: infra, entries: [entry]))
-        server.override = { method, _ in method == "teach.list" ? .success(old) : nil }
-        server.delays = ["teach.list": .milliseconds(300)]
+        // The answer is made before the refusal and arrives after it. The list that the refusal's own event asks for
+        // is made later, so it is not old.
+        server.lateDelays = ["teach.list": .milliseconds(300)]
+        let before = count(server, "teach.list")
         async let late: Void = store.teach.open(infra)
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await waitUntil { count(server, "teach.list") > before })
         await store.teach.refuse(entry, in: infra)
         await late
         #expect(store.teach.list(infra)?.entries.first?.state == .refused)

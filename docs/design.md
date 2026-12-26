@@ -102,6 +102,7 @@ Agents already write the code well. What is missing is the layer around them: in
 | IPC | JSON-RPC 2.0 over a Unix socket + event stream | **(call)** |
 | Remote model | Same daemon runs on the remote host, local app connects over SSH | **(call)** |
 | AWS attribution | `SourceIdentity` / session tags per agent | **(call)** |
+| Desktop search | Agents found from the desktop's own search (KRunner, GNOME, Spotlight); it only opens the app, never answers or starts; names on by default, Inbox titles off (`docs/launcher.md`) | owner |
 
 ## 4. Architecture
 
@@ -383,6 +384,13 @@ Notifications auto-dismiss after a few seconds so they never sit on top of the c
 - Turn on or off, install from a marketplace, update, remove; add and remove marketplaces.
 - The parts of a plugin that are programs (hooks, MCP servers) are named.
 - Each agent's Info tab lists the skills and plugins it sees.
+
+### 12.7 Desktop search
+
+- Agents are found from KRunner (KDE), GNOME's overview and Spotlight (Mac), by name, ticket key, project and branch. The search only opens the app; it never answers, starts or sends.
+- A small helper program on Linux speaks both desktops' search protocols and asks Core; the Mac app writes its own index and has an address scheme (`switchyard://`). No App Intents: their metadata needs Xcode, which the release machine does not have. Whether Spotlight shows the index is not yet seen ("Trial result" in `docs/superpowers/specs/2026-12-26-launcher-design.md`).
+- Settings, General, "Desktop search": names of agents on by default; Inbox titles off by default. Off removes the names from the Mac's index.
+- The owner's guide, with what works while the app is closed: [launcher.md](launcher.md).
 
 ## 13. Notifications
 

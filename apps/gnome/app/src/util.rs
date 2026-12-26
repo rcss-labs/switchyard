@@ -389,6 +389,32 @@ pub fn two_columns(
     min_width: f64,
     side_width: i32,
 ) -> adw::BreakpointBin {
+    let (outer, breakpoint) = two_columns_box(main, side, min_width, side_width);
+    breakpoint_bin(&outer, breakpoint)
+}
+
+/// The bin a breakpoint needs. A scroller inside such a bin scrolls; a bin inside a scroller keeps the
+/// scroller from scrolling.
+pub fn breakpoint_bin(
+    child: &impl IsA<gtk::Widget>,
+    breakpoint: adw::Breakpoint,
+) -> adw::BreakpointBin {
+    let bin = adw::BreakpointBin::new();
+    bin.set_width_request(280);
+    bin.set_height_request(120);
+    bin.set_child(Some(child));
+    bin.add_breakpoint(breakpoint);
+    bin
+}
+
+/// The columns of `two_columns` without the bin: the plain outer box, and the breakpoint for a bin that
+/// the caller puts around it, where `min_width` is that bin's width.
+pub fn two_columns_box(
+    main: &impl IsA<gtk::Widget>,
+    side: &impl IsA<gtk::Widget>,
+    min_width: f64,
+    side_width: i32,
+) -> (gtk::Box, adw::Breakpoint) {
     // The side column is clamped, so it keeps its width however wide its text could grow.
     let side_wrap = adw::Clamp::new();
     side_wrap.set_maximum_size(100_000);
@@ -398,10 +424,6 @@ pub fn two_columns(
     main.set_hexpand(true);
     outer.append(main);
     outer.append(&side_wrap);
-    let bin = adw::BreakpointBin::new();
-    bin.set_width_request(280);
-    bin.set_height_request(120);
-    bin.set_child(Some(&outer));
     let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MinWidth,
         min_width,
@@ -419,8 +441,7 @@ pub fn two_columns(
         Some(&side_width.to_value()),
     );
     breakpoint.add_setter(&side_wrap, "hexpand", Some(&false.to_value()));
-    bin.add_breakpoint(breakpoint);
-    bin
+    (outer, breakpoint)
 }
 
 /// A small dot in a tool's colour, for legends.

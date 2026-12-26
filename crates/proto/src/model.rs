@@ -1005,6 +1005,7 @@ pub struct Settings {
     pub ask_aws_identity: bool,
     pub account_marks: Vec<crate::account::AccountMark>,
     pub aws: AwsSettings,
+    pub launcher: crate::launcher::LauncherSettings,
 }
 
 /// `Settings.aws`. `settings.save` replaces the whole of it.
@@ -1120,6 +1121,7 @@ impl Default for Settings {
             ask_aws_identity: true,
             account_marks: Vec::new(),
             aws: AwsSettings::default(),
+            launcher: Default::default(),
         }
     }
 }
