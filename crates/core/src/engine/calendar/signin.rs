@@ -27,7 +27,8 @@ const TOLD: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
 const LOOK: Duration = Duration::from_millis(250);
 /// One connection to the listener: its time, its length and how many at once.
 const REQUEST_TIME: Duration = Duration::from_secs(5);
-const LONGEST_REQUEST: usize = 8 * 1024;
+/// Cookies for 127.0.0.1 are shared by all ports, so a browser may send many.
+const LONGEST_REQUEST: usize = 64 * 1024;
 const REQUESTS_AT_ONCE: usize = 4;
 /// Of the list of calendars.
 const PAGES: usize = 10;
@@ -90,14 +91,43 @@ impl Engine {
     /// Begins a sign-in and answers the address to open. It goes on by itself until the browser
     /// came back, 5 minutes passed, the app's connection ended, a newer one began or Core stops.
     pub(crate) async fn calendar_sign_in(&self, conn: &Conn) -> ApiResult {
-        let client_id = CalendarFile::load(&self.cfg.data_dir).client_id;
-        if client_id.is_empty() {
-            return Err(rpc(error_code::NOT_FOUND, "Add your Google client first."));
-        }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(internal)?;
         let port = listener.local_addr().map_err(internal)?.port();
+        // Only the flag: a kept sender would keep the connection open.
+        let gone = conn.gone.clone();
+        let given_up = Arc::new(AtomicBool::new(false));
+        let abandoned = given_up.clone();
+        // As one change of the client and the accounts, so that the client cannot be changed or
+        // removed between reading it and saying that a sign-in waits.
+        let url = self
+            .calendar_change(move |engine| {
+                // Nobody waits for it any more: it must not replace a newer one.
+                if abandoned.load(Ordering::SeqCst) {
+                    return Err(rpc(error_code::CONFLICT, "The sign-in was given up."));
+                }
+                engine.calendar_begin(listener, port, gone)
+            })
+            .await
+            .map_err(|e| {
+                given_up.store(true, Ordering::SeqCst);
+                rpc(error_code::CREDENTIALS_UNAVAILABLE, e)
+            })??;
+        to_value(&SignInAnswer { url })
+    }
+
+    /// Says that a sign-in waits and leaves it to a task of its own; gives the address to open.
+    fn calendar_begin(
+        &self,
+        listener: TcpListener,
+        port: u16,
+        gone: Arc<AtomicBool>,
+    ) -> Result<String, RpcError> {
+        let client_id = CalendarFile::load(&self.cfg.data_dir).client_id;
+        if client_id.is_empty() {
+            return Err(rpc(error_code::NOT_FOUND, "Add your Google client first."));
+        }
         let number = {
             let mut seen = self.calendar.seen.lock().unwrap();
             let newest = &self.calendar.signin.newest;
@@ -123,11 +153,9 @@ impl Engine {
             &attempt.pkce.challenge,
             &attempt.state,
         );
-        // Only the flag: a kept sender would keep the connection open.
-        let gone = conn.gone.clone();
         let engine = self.arc();
         tokio::spawn(async move { engine.calendar_signing_in(listener, attempt, gone).await });
-        to_value(&SignInAnswer { url })
+        Ok(url)
     }
 
     async fn calendar_signing_in(
@@ -138,28 +166,39 @@ impl Engine {
     ) {
         let number = attempt.number;
         let deadline = self.now() + WAIT;
-        let answered = async {
-            // The listener is closed as soon as one callback is taken.
-            let callback = first_callback(listener, attempt.state.as_str().into());
-            let (browser, callback) = tokio::select! {
-                taken = callback => taken,
-                () = self.calendar_passed(deadline) => return (None, Err(NOT_FINISHED.into())),
-            };
-            let granted = match callback {
-                Callback::Code(code) => self.calendar_granted(&attempt, &code).await,
-                Callback::Cancelled => Err(CANCELLED.into()),
-                Callback::Failed => Err(DENIED_OTHERWISE.into()),
-            };
-            (Some(browser), granted)
+        let over = self.calendar_sign_in_over(number, &gone);
+        tokio::pin!(over);
+        // The listener is closed as soon as one callback is taken. `Err(true)`: too late.
+        let taken = tokio::select! {
+            taken = first_callback(listener, attempt.state.as_str().into()) => Ok(taken),
+            () = self.calendar_passed(deadline) => Err(true),
+            () = &mut over => Err(false),
         };
-        let answered = tokio::select! {
-            answered = answered => Some(answered),
-            () = self.calendar_sign_in_over(number, &gone) => None,
+        // The browser stays here, so that it gets a page also when the sign-in is cancelled.
+        let (browser, granted) = match taken {
+            Ok((browser, callback)) => {
+                let granted = async {
+                    match callback {
+                        Callback::Code(code) => self.calendar_granted(&attempt, &code).await,
+                        Callback::Cancelled => Err(CANCELLED.into()),
+                        Callback::Failed => Err(DENIED_OTHERWISE.into()),
+                    }
+                };
+                let granted = tokio::select! {
+                    granted = granted => Some(granted),
+                    () = &mut over => None,
+                };
+                (Some(browser), granted)
+            }
+            Err(true) => (None, Some(Err(NOT_FINISHED.to_string()))),
+            Err(false) => (None, None),
         };
         // Also a connection that ended since it was last looked at.
-        let over = gone.load(Ordering::SeqCst) || *self.calendar.signin.newest.borrow() != number;
-        let Some((browser, granted)) = answered.filter(|_| !over) else {
+        let cancelled =
+            gone.load(Ordering::SeqCst) || *self.calendar.signin.newest.borrow() != number;
+        let Some(granted) = granted.filter(|_| !cancelled) else {
             self.calendar_sign_in_is(number, None);
+            last_page(browser, PAGE_CANCELLED).await;
             return;
         };
         // From here on nothing cancels: what is being saved is saved whole.
@@ -180,9 +219,7 @@ impl Engine {
                 problem: Some(problem),
             }),
         );
-        if let Some(mut browser) = browser {
-            let _ = timeout(REQUEST_TIME, reply(&mut browser, "200 OK", page)).await;
-        }
+        last_page(browser, page).await;
         if failed {
             let until = self.now() + TOLD;
             // No longer about the app's connection.
@@ -389,13 +426,18 @@ async fn one_request(mut stream: TcpStream, state: Arc<str>) -> Option<(TcpStrea
     let mut head = vec![0; LONGEST_REQUEST];
     let mut read = 0;
     // To the empty line after the headers.
-    while !head[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+    loop {
         let more = stream.read(&mut head[read..]).await.ok()?;
         // The end, or no room left.
         if more == 0 {
             return None;
         }
+        // Only what is new, and the end of what was there.
+        let from = read.saturating_sub(3);
         read += more;
+        if head[from..read].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
     }
     let line = head[..read].split(|b| *b == b'\r').next()?;
     match callback_of(line, &state) {
@@ -432,6 +474,13 @@ fn callback_of(line: &[u8], state: &str) -> Option<Callback> {
     }
     let code = value("code").filter(|code| !code.is_empty())?;
     Some(Callback::Code(Secret::new(code)))
+}
+
+/// Tells the browser, when one waits, how it ended.
+async fn last_page(browser: Option<TcpStream>, page: &'static str) {
+    if let Some(mut browser) = browser {
+        let _ = timeout(REQUEST_TIME, reply(&mut browser, "200 OK", page)).await;
+    }
 }
 
 /// A page of fixed words, and the end of the connection.

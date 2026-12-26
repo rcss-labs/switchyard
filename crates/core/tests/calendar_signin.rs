@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::direct::Rig;
+use common::direct::{until, Rig};
 use common::google::{rig_with, Stand, CLIENT, CLIENT_SECRET, EVENTS_SCOPE, LIST_SCOPE};
 use common::Client;
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 const DANA: &str = "dana@example.com";
 const WORK: &str = "dana@work.example";
 const TRY_AGAIN_LATER: &str = "Google cannot take the sign-in now. Try again later.";
+const PAGE_CANCELLED: &str = "Sign-in was cancelled. You can close this page.";
 
 // ---- the list of calendars ----
 
@@ -40,6 +41,10 @@ fn own(account: &str) -> Value {
 
 impl List {
     fn answer(&mut self, request: &HttpRequest) -> Option<HttpResponse> {
+        // Who reads the events of a saved account finds none.
+        if request.url.contains("/events") {
+            return Some(HttpResponse::json(200, &json!({"items": []})));
+        }
         if !request.url.contains("/users/me/calendarList") {
             return None;
         }
@@ -127,6 +132,33 @@ impl Test {
         get(s.port, &format!("/callback?state={}&code={code}", s.state)).await
     }
 
+    /// The owner agrees while Google keeps its answer back; the browser waits for its page.
+    async fn agree_held(&self, s: &SignIn, account: &str) -> tokio::task::JoinHandle<String> {
+        self.stand.google.hold();
+        let target = format!("/callback?state={}&code={}", s.state, self.code(s, account));
+        let port = s.port;
+        let browser = tokio::spawn(async move { get(port, &target).await });
+        until("the code is exchanged", || self.stand.google.held() == 1).await;
+        browser
+    }
+
+    /// The forms that exchanged a code. Others, of access tokens, are not the sign-in's.
+    fn exchanges(&self) -> Vec<std::collections::BTreeMap<String, String>> {
+        let mut forms = self.stand.google.forms();
+        forms.retain(|f| f["grant_type"] == "authorization_code");
+        forms
+    }
+
+    async fn no_sign_in(&mut self) {
+        for _ in 0..100 {
+            if self.card().await.get("sign_in").is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("still told: {}", self.card().await);
+    }
+
     async fn card(&mut self) -> Value {
         self.rig.ok("calendar.accounts", Value::Null).await
     }
@@ -206,6 +238,16 @@ fn assert_not_found(answer: &str) {
     assert_eq!(page_of(answer), "", "{answer}");
 }
 
+/// Takes the events that came; whether the calendar changed is among them.
+async fn told(watcher: &mut Client) -> bool {
+    let mut told = false;
+    let wait = Duration::from_millis(300);
+    while let Ok(Some(line)) = tokio::time::timeout(wait, watcher.recv_forever()).await {
+        told |= line["params"]["type"] == "calendar_changed";
+    }
+    told
+}
+
 // ---- tests ----
 
 #[tokio::test]
@@ -225,6 +267,7 @@ async fn a_sign_in_ends_with_an_account_and_its_token_in_the_key_store() {
         s.url
     );
     assert_eq!(t.card().await["sign_in"], json!({"state": "waiting"}));
+    assert!(told(&mut watcher).await, "not told that it began");
     let answer = t.agree(&s, DANA).await;
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     assert_eq!(
@@ -251,13 +294,7 @@ async fn a_sign_in_ends_with_an_account_and_its_token_in_the_key_store() {
     for request in &asked[..2] {
         assert_eq!(t.stand.google.account_of(request).as_deref(), Some(DANA));
     }
-    // The apps were told when it began and when it ended.
-    let mut changes = 0;
-    let wait = Duration::from_millis(300);
-    while let Ok(Some(line)) = tokio::time::timeout(wait, watcher.recv_forever()).await {
-        changes += usize::from(line["params"]["type"] == "calendar_changed");
-    }
-    assert!(changes >= 2, "{changes}");
+    assert!(told(&mut watcher).await, "not told that it ended");
     // A second sign-in of the account: one entry, a new token.
     let s = t.begin().await;
     t.agree(&s, DANA).await;
@@ -269,19 +306,131 @@ async fn a_sign_in_ends_with_an_account_and_its_token_in_the_key_store() {
 }
 
 #[tokio::test]
-async fn it_waits_until_the_account_is_saved() {
+async fn a_slow_key_store_is_waited_for() {
     let mut t = ready().await;
     let s = t.begin().await;
-    *t.stand.keychain.slow_set.lock().unwrap() = Some(Duration::from_millis(600));
+    t.stand.keychain.hold_set.store(true, Ordering::SeqCst);
     let target = format!("/callback?state={}&code={}", s.state, t.code(&s, DANA));
     let port = s.port;
     let browser = tokio::spawn(async move { get(port, &target).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    until("the login is being written", || {
+        t.stand.keychain.setting.load(Ordering::SeqCst)
+    })
+    .await;
+    // Longer than another change of the client or an account may take.
+    tokio::time::sleep(t.rig.cfg.secret_timeout + Duration::from_millis(400)).await;
     let card = t.card().await;
     assert_eq!(card["sign_in"], json!({"state": "waiting"}), "{card}");
     assert_eq!(card["accounts"], json!([]), "{card}");
-    assert!(browser.await.unwrap().contains("is connected"));
+    t.stand.keychain.hold_set.store(false, Ordering::SeqCst);
+    let answer = browser.await.unwrap();
+    assert!(answer.contains("is connected"), "{answer}");
+    let card = t.card().await;
+    assert!(card.get("sign_in").is_none(), "{card}");
+    assert_eq!(card["accounts"][0]["account"], DANA, "{card}");
+}
+
+#[tokio::test]
+async fn a_write_that_fails_is_told() {
+    let mut t = ready().await;
+    let s = t.begin().await;
+    t.stand.keychain.hold_set.store(true, Ordering::SeqCst);
+    let target = format!("/callback?state={}&code={}", s.state, t.code(&s, DANA));
+    let port = s.port;
+    let browser = tokio::spawn(async move { get(port, &target).await });
+    until("the login is being written", || {
+        t.stand.keychain.setting.load(Ordering::SeqCst)
+    })
+    .await;
+    t.stand.keychain.broken.store(true, Ordering::SeqCst);
+    t.stand.keychain.hold_set.store(false, Ordering::SeqCst);
+    let answer = browser.await.unwrap();
+    assert!(answer.contains("is not connected"), "{answer}");
+    assert_eq!(t.problem().await, "The key store cannot be written.");
+    t.nothing_saved().await;
+}
+
+#[tokio::test]
+async fn a_client_removed_at_the_same_time_leaves_no_sign_in() {
+    let mut t = ready().await;
+    let slow = Duration::from_millis(500);
+    *t.stand.keychain.slow_delete.lock().unwrap() = Some(slow);
+    let disconnect = json!({"client_id": ""});
+    t.rig
+        .client
+        .send(7, "calendar.set_client", disconnect)
+        .await;
+    until("the client is being removed", || {
+        t.stand.keychain.slow_delete.lock().unwrap().is_none()
+    })
+    .await;
+    let mut app = Client::connect(&t.rig.cfg.socket_path).await;
+    let answer = app.call(1, "calendar.sign_in", json!({})).await;
+    assert_eq!(answer["error"]["code"], -32001, "{answer}");
     assert!(t.card().await.get("sign_in").is_none());
+}
+
+#[tokio::test]
+async fn a_connection_closed_while_the_code_is_exchanged_saves_nothing() {
+    let mut t = ready().await;
+    let s = t.begin().await;
+    let browser = t.agree_held(&s, DANA).await;
+    drop(s.app);
+    assert_eq!(page_of(&browser.await.unwrap()), PAGE_CANCELLED);
+    t.stand.google.release();
+    t.no_sign_in().await;
+    t.nothing_saved().await;
+    assert!(t.list.lock().unwrap().asked.is_empty());
+}
+
+#[tokio::test]
+async fn a_second_sign_in_while_the_code_is_exchanged_saves_nothing_of_the_first() {
+    let mut t = ready().await;
+    let first = t.begin().await;
+    let browser = t.agree_held(&first, DANA).await;
+    let second = t.begin().await;
+    assert_eq!(page_of(&browser.await.unwrap()), PAGE_CANCELLED);
+    t.stand.google.release();
+    // The second waits, and nothing is said about the first.
+    assert_eq!(t.card().await["sign_in"], json!({"state": "waiting"}));
+    t.nothing_saved().await;
+    assert!(t.agree(&second, DANA).await.contains("is connected"));
+}
+
+#[tokio::test]
+async fn a_client_that_changed_while_the_code_was_exchanged_saves_nothing() {
+    let mut t = ready().await;
+    let s = t.begin().await;
+    let browser = t.agree_held(&s, DANA).await;
+    // No call changes the client while a sign-in waits.
+    let other = "9-other.apps.googleusercontent.com";
+    let (code, why) = t
+        .rig
+        .err("calendar.set_client", json!({"client_id": other}))
+        .await;
+    assert_eq!(code, -32005, "{why}");
+    // So the file is changed behind Core's back.
+    let file = t.rig.cfg.data_dir.join("calendar.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(CLIENT, other)).unwrap();
+    t.stand.google.release();
+    assert!(browser.await.unwrap().contains("is not connected"));
+    assert_eq!(t.problem().await, "Sign in again: the client changed.");
+    t.nothing_saved().await;
+}
+
+#[tokio::test]
+async fn nothing_that_was_sent_is_in_googles_sentence() {
+    let mut t = ready().await;
+    // The secret lies across the 200th character.
+    let message = format!("{} {CLIENT_SECRET}", "x".repeat(190));
+    let error = json!({"errors": [{"reason": "domainPolicy"}], "message": message});
+    t.list.lock().unwrap().failure = Some((403, json!({"error": error})));
+    let s = t.begin().await;
+    t.agree(&s, DANA).await;
+    let problem = t.problem().await;
+    assert!(problem.starts_with("xxx"), "{problem}");
+    assert!(!problem.contains("GOC"), "{problem}");
 }
 
 #[tokio::test]
@@ -382,7 +531,7 @@ async fn a_wrong_state_is_refused_and_the_sign_in_goes_on() {
         assert_not_found(&get(s.port, &target).await);
     }
     assert_eq!(t.card().await["sign_in"], json!({"state": "waiting"}));
-    assert_eq!(t.stand.google.requests(), 0, "the code went to nobody");
+    assert!(t.exchanges().is_empty(), "the code went to nobody");
     let answer = get(s.port, &format!("/callback?state={}&code={code}", s.state)).await;
     assert!(answer.contains("is connected"), "{answer}");
 }
@@ -408,7 +557,7 @@ async fn a_second_callback_finds_nothing() {
     let s = t.begin().await;
     t.agree(&s, DANA).await;
     assert!(connect(s.port).await.is_err(), "the port is still open");
-    assert_eq!(t.stand.google.requests(), 1);
+    assert_eq!(t.exchanges().len(), 1);
 }
 
 #[tokio::test]
@@ -445,7 +594,7 @@ async fn no_at_google_saves_nothing() {
         closed(s.port).await;
         t.nothing_saved().await;
     }
-    assert_eq!(t.stand.google.requests(), 0);
+    assert!(t.exchanges().is_empty());
 }
 
 #[tokio::test]
@@ -548,7 +697,7 @@ async fn google_refuses_the_code_or_cannot_be_reached() {
     // The refusal repeated what was sent.
     assert!(!problem.contains("code-marker"), "{problem}");
     assert!(!problem.contains(CLIENT_SECRET), "{problem}");
-    let verifier = t.stand.google.forms().last().unwrap()["code_verifier"].clone();
+    let verifier = t.exchanges().last().unwrap()["code_verifier"].clone();
     assert!(!problem.contains(&verifier), "{problem}");
     t.nothing_saved().await;
 
@@ -594,12 +743,12 @@ async fn the_listener_is_on_loopback_only() {
 async fn a_slow_or_endless_request_is_dropped() {
     let mut t = ready().await;
     let s = t.begin().await;
-    // Longer than 8 KB, with the right state.
+    // Longer than 64 KB, with the right state.
     let mut endless = connect(s.port).await.unwrap();
     let request = format!(
         "GET /callback?state={}&code=x HTTP/1.1\r\nX: {}",
         s.state,
-        "x".repeat(9000)
+        "x".repeat(70_000)
     );
     let _ = endless.write_all(request.as_bytes()).await;
     let started = std::time::Instant::now();
@@ -620,6 +769,20 @@ async fn a_slow_or_endless_request_is_dropped() {
     }
     assert_eq!(t.card().await["sign_in"], json!({"state": "waiting"}));
     assert!(t.agree(&s, DANA).await.contains("is connected"));
+}
+
+#[tokio::test]
+async fn a_browser_with_many_cookies_is_read() {
+    let t = ready().await;
+    let s = t.begin().await;
+    let request = format!(
+        "GET /callback?state={}&code={} HTTP/1.1\r\nCookie: a={}\r\n\r\n",
+        s.state,
+        t.code(&s, DANA),
+        "x".repeat(30_000)
+    );
+    let answer = send(s.port, &request).await;
+    assert!(answer.contains("is connected"), "{answer}");
 }
 
 #[derive(Clone, Default)]
@@ -654,13 +817,14 @@ fn files_under(dir: &std::path::Path) -> String {
 async fn no_code_token_or_secret_is_in_a_log_an_event_or_an_answer() {
     let log = Log::default();
     let sink = log.clone();
-    // The tasks of this test's Core run on this one thread.
-    let _guard = tracing::subscriber::set_default(
+    // For every thread, the blocking ones too; so it also has what the other tests log.
+    tracing::subscriber::set_global_default(
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
             .with_writer(move || sink.clone())
             .finish(),
-    );
+    )
+    .expect("only this test sets one");
     let mut t = ready().await;
     let mut watcher = Client::connect(&t.rig.cfg.socket_path).await;
     watcher.call(1, "events.subscribe", Value::Null).await;
@@ -672,6 +836,7 @@ async fn no_code_token_or_secret_is_in_a_log_an_event_or_an_answer() {
         states.push(s.state.clone());
         // What the app gets: the address, which has the challenge and the state.
         shown.push_str(&s.url.replace(&s.state, ""));
+        shown.push_str(&t.card().await.to_string());
         shown.push_str(&t.agree(&s, DANA).await);
         shown.push_str(&t.card().await.to_string());
     }
@@ -681,21 +846,25 @@ async fn no_code_token_or_secret_is_in_a_log_an_event_or_an_answer() {
     }
     shown.push_str(&files_under(&t.rig.cfg.data_dir));
     tracing::info!("the log works");
+    tokio::task::spawn_blocking(|| tracing::info!("also on a blocking thread"))
+        .await
+        .unwrap();
     let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
-    assert!(log.contains("the log works"));
+    assert!(log.contains("the log works") && log.contains("also on a blocking thread"));
     let mut secrets = vec![
         "code-marker".to_string(),
         "access-marker".to_string(),
         "refresh-marker".to_string(),
         CLIENT_SECRET.to_string(),
     ];
-    let verifiers = t.stand.google.forms();
-    secrets.extend(verifiers.iter().map(|f| f["code_verifier"].clone()));
+    let exchanges = t.exchanges();
+    secrets.extend(exchanges.iter().map(|f| f["code_verifier"].clone()));
     for secret in &secrets {
         assert!(!shown.contains(secret), "{secret} is shown: {shown}");
         assert!(!log.contains(secret), "{secret} is in the log: {log}");
     }
     for state in &states {
         assert!(!log.contains(state), "the state is in the log: {log}");
+        assert!(!shown.contains(state), "the state is shown: {shown}");
     }
 }
