@@ -2,12 +2,12 @@
 //! collector says is plain text, never markup.
 
 use crate::connectors::plain;
-use crate::ctx::{on_main, Ctx};
+use crate::ctx::Ctx;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::state::AppState;
 use app_core::telemetry::*;
-use app_core::RpcResult;
+use app_core::{RpcError, RpcResult};
 use chrono::Utc;
 use gtk::glib;
 use serde_json::{json, Value};
@@ -91,6 +91,19 @@ pub struct TelemetryPage {
     status: gtk::Label,
     problem: gtk::Label,
     timer: Cell<Option<glib::SourceId>>,
+    /// Counts the tests and the saves that worked: an answer to a test that is not the newest
+    /// is dropped.
+    tests: Cell<u32>,
+    /// Counts the status asks; an answer older than the one shown is dropped.
+    asks: Cell<u32>,
+    shown_ask: Cell<u32>,
+}
+
+/// The settings of Core as they came, and as the typed settings read them.
+fn read_settings(fresh: Value) -> RpcResult<(Value, Settings)> {
+    let parsed =
+        serde_json::from_value(fresh.clone()).map_err(|e| RpcError::Decode(e.to_string()))?;
+    Ok((fresh, parsed))
 }
 
 /// A line under a group of rows, hidden while it says nothing.
@@ -226,6 +239,9 @@ impl TelemetryPage {
             status,
             problem,
             timer: Cell::default(),
+            tests: Cell::default(),
+            asks: Cell::default(),
+            shown_ask: Cell::default(),
         });
         let base = page.base.borrow().telemetry.clone();
         page.fill(&base, &base);
@@ -265,9 +281,9 @@ impl TelemetryPage {
             }
         });
         let weak = Rc::downgrade(&page);
-        show.connect_clicked(move |_| {
+        show.connect_clicked(move |button| {
             if let Some(page) = weak.upgrade() {
-                page.preview();
+                page.preview(button);
             }
         });
         // The status is asked only while the page is on screen.
@@ -368,6 +384,8 @@ impl TelemetryPage {
 
     fn ask(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        let number = self.asks.get() + 1;
+        self.asks.set(number);
         self.ctx.call::<Value>(
             method::TELEMETRY_STATUS,
             json!({}),
@@ -375,6 +393,10 @@ impl TelemetryPage {
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
+                if number < page.shown_ask.get() {
+                    return;
+                }
+                page.shown_ask.set(number);
                 match answer.and_then(read_status) {
                     Ok((status, tools)) => {
                         say(&page.unasked, "");
@@ -423,21 +445,23 @@ impl TelemetryPage {
     }
 
     /// `settings.save` replaces `telemetry` whole, so what is stored is read first: a switch that
-    /// another app turned off since then must not be sent back on.
+    /// another app turned off since then must not be sent back on. What is sent is made from the
+    /// draft of the click, not from the widgets when the answer comes.
     fn save(self: &Rc<Self>, button: &gtk::Button) {
         button.set_sensitive(false);
         say(&self.saved, "");
         say(&self.address_error, "");
+        let clicked = self.draft();
         let (button, weak) = (button.clone(), Rc::downgrade(self));
-        self.ctx.call::<Settings>(
+        self.ctx.call::<Value>(
             method::SETTINGS_GET,
             json!({}),
-            move |fresh: RpcResult<Settings>| {
+            move |fresh: RpcResult<Value>| {
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
-                match fresh {
-                    Ok(fresh) => page.store(fresh, &button),
+                match fresh.and_then(read_settings) {
+                    Ok(fresh) => page.send(fresh, clicked, false, button),
                     Err(e) => {
                         button.set_sensitive(true);
                         say(&page.saved, &e.user_message());
@@ -447,60 +471,51 @@ impl TelemetryPage {
         );
     }
 
-    fn store(self: &Rc<Self>, fresh: Settings, button: &gtk::Button) {
-        let mut draft = fresh.clone();
-        draft.telemetry = merged(
-            &self.draft(),
-            &self.base.borrow().telemetry,
-            &fresh.telemetry,
-        );
-        self.send(draft, fresh, None, button.clone());
-    }
-
-    /// `kept` is why Core refused the address, when this is the second try with the saved one.
+    /// Saves `clicked` on top of what is stored now. `second` is the try with the stored address,
+    /// after Core refused the one that was typed while telemetry was being switched off.
     fn send(
         self: &Rc<Self>,
-        draft: Settings,
-        fresh: Settings,
-        kept: Option<String>,
+        fresh: (Value, Settings),
+        clicked: TelemetrySettings,
+        second: bool,
         button: gtk::Button,
     ) {
-        let (controller, sent, before) =
-            (self.ctx.controller.clone(), draft.clone(), fresh.clone());
+        let (raw, stored) = fresh;
+        let base = self.base.borrow().telemetry.clone();
+        let sent = merged(&clicked, &base, &stored.telemetry);
+        if sent == stored.telemetry {
+            self.ctx.controller.load_settings();
+            button.set_sensitive(true);
+            return self.on_saved(&clicked, stored, sent, second);
+        }
+        // Unknown keys of a newer Core stay as they are: the typed draft is laid over them.
+        let typed = serde_json::to_value(&sent).unwrap_or(Value::Null);
+        let telemetry = laid_over(raw.get("telemetry").cloned().unwrap_or(Value::Null), &typed);
         let weak = Rc::downgrade(self);
-        on_main(
-            move |done| controller.save_settings(sent, before, done),
-            move |result: RpcResult<()>| {
+        self.ctx.call::<Value>(
+            method::SETTINGS_SAVE,
+            json!({"settings": {"telemetry": telemetry}}),
+            move |result: RpcResult<Value>| {
                 button.set_sensitive(true);
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
                 let error = match result {
-                    Ok(()) => {
-                        page.fill(&draft.telemetry, &draft.telemetry);
-                        page.base.replace(draft);
-                        page.note_unsaved();
-                        if let Some(why) = kept {
-                            let why = format!("{why} The saved address was kept.");
-                            say(&page.address_error, &why);
-                        }
-                        say(&page.saved, "Saved");
-                        return page.ask();
-                    }
+                    Ok(_) => return page.on_saved(&clicked, stored, sent, second),
                     Err(e) => e,
                 };
                 match refusal(&error) {
                     // A bad address must not keep telemetry on. Only while this save switches it
                     // off: else what was typed stays, to be put right.
-                    Some(why)
-                        if fresh.telemetry.on
-                            && !draft.telemetry.on
-                            && draft.telemetry.endpoint != fresh.telemetry.endpoint =>
+                    Some(_)
+                        if stored.telemetry.on
+                            && !sent.on
+                            && sent.endpoint != stored.telemetry.endpoint =>
                     {
-                        let mut draft = draft;
-                        draft.telemetry.endpoint = fresh.telemetry.endpoint.clone();
+                        let mut again = clicked;
+                        again.endpoint = stored.telemetry.endpoint.clone();
                         button.set_sensitive(false);
-                        page.send(draft, fresh, Some(why), button);
+                        page.send((raw, stored), again, true, button);
                     }
                     Some(why) => say(&page.address_error, &why),
                     None => say(&page.saved, &error.user_message()),
@@ -509,10 +524,38 @@ impl TelemetryPage {
         );
     }
 
+    /// A save that worked: what is shown is what was clicked, as far as it is still the draft.
+    fn on_saved(
+        self: &Rc<Self>,
+        clicked: &TelemetrySettings,
+        mut stored: Settings,
+        sent: TelemetrySettings,
+        second: bool,
+    ) {
+        stored.telemetry = sent.clone();
+        let now = merged(&self.draft(), clicked, &sent);
+        self.base.replace(stored);
+        self.fill(&now, &sent);
+        self.note_unsaved();
+        if second {
+            say(
+                &self.address_error,
+                "Switched off. The address was not saved.",
+            );
+        }
+        say(&self.saved, "Saved");
+        // A test that is still under way is of what was saved before.
+        self.tests.set(self.tests.get() + 1);
+        say(&self.tested, "");
+        self.ask();
+    }
+
     fn test(self: &Rc<Self>, button: &gtk::Button) {
         button.set_sensitive(false);
         say(&self.tested, "Testing\u{2026}");
         let unsaved = self.is_unsaved();
+        let number = self.tests.get() + 1;
+        self.tests.set(number);
         let (button, weak) = (button.clone(), Rc::downgrade(self));
         self.ctx
             .call::<TelemetryTested>(method::TELEMETRY_TEST, json!({}), move |answer| {
@@ -520,23 +563,32 @@ impl TelemetryPage {
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
+                if page.tests.get() != number {
+                    return;
+                }
                 match answer {
                     Ok(tested) => say(&page.tested, &tested_line(&tested, unsaved)),
-                    Err(e) => say(&page.tested, &e.user_message()),
+                    Err(e) => say(
+                        &page.tested,
+                        &format!("The test failed: {}", e.user_message()),
+                    ),
                 }
                 page.ask();
             });
     }
 
-    fn preview(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
+    fn preview(self: &Rc<Self>, button: &gtk::Button) {
+        button.set_sensitive(false);
+        let (button, weak) = (button.clone(), Rc::downgrade(self));
         self.ctx
             .call::<TelemetryPreview>(method::TELEMETRY_PREVIEW, json!({}), move |answer| {
+                button.set_sensitive(true);
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
                 match answer {
-                    Ok(preview) => page.present(&preview),
+                    Ok(preview) if page.root.is_mapped() => page.present(&preview),
+                    Ok(_) => {}
                     Err(e) => say(&page.tested, &e.user_message()),
                 }
             });

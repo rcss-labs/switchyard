@@ -124,8 +124,10 @@ fn the_tabs_make_room_for_every_page_there_is() {
 fn a_test_answer_does_not_outlive_a_save() {
     let host = Host::open(|_| {});
     host.click("sy-telemetry-test");
-    pump_until("the answer", || !host.text("sy-telemetry-tested").is_empty()
-        && host.text("sy-telemetry-tested") != "Testing\u{2026}");
+    pump_until("the answer", || {
+        !host.text("sy-telemetry-tested").is_empty()
+            && host.text("sy-telemetry-tested") != "Testing\u{2026}"
+    });
     host.widget::<adw::SwitchRow>("sy-telemetry-name-agents")
         .set_active(true);
     host.click("sy-settings-save");
@@ -156,7 +158,13 @@ fn what_was_said_of_the_address_and_the_cursor_stay() {
     host.core.data().settings.telemetry.names.hosts = true;
     host.controller.load_settings();
     pump_until("the new settings", || {
-        host.controller.snapshot().settings.unwrap().telemetry.names.hosts
+        host.controller
+            .snapshot()
+            .settings
+            .unwrap()
+            .telemetry
+            .names
+            .hosts
     });
     host.view.refresh(&host.controller.snapshot());
     pump_until_idle();
@@ -176,7 +184,9 @@ fn an_older_status_never_replaces_a_newer_one() {
         host.asked(method::TELEMETRY_STATUS) > asked
     });
     host.status(json!({"state": "paused", "figures": 0, "without_names": false, "tools": []}));
-    pump_until("the newer one", || host.text("sy-telemetry-status") == "paused");
+    pump_until("the newer one", || {
+        host.text("sy-telemetry-status") == "paused"
+    });
     // Everything the line says from now on: a later look would put an old answer right again.
     let said: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
     let sink = said.clone();
@@ -200,7 +210,9 @@ fn the_preview_is_asked_once_and_not_shown_on_another_page() {
     host.view.show_page(SettingsPage::General);
     pause(1200);
     assert!(show.is_sensitive());
-    assert!(all(&host.root(), &|w| w.widget_name() == "sy-telemetry-preview-text").is_empty());
+    assert!(all(&host.root(), &|w| w.widget_name()
+        == "sy-telemetry-preview-text")
+    .is_empty());
     host.close();
 }
 
@@ -452,10 +464,10 @@ fn a_refused_address_does_not_keep_telemetry_on() {
     let stored = host.core.data().settings.telemetry.clone();
     assert!(!stored.on);
     assert_eq!(stored.endpoint, "http://localhost:4318");
-    assert_eq!(address.text(), "http://localhost:4318");
+    assert_eq!(address.text(), "http://example.com", "what was typed stays");
     assert_eq!(
         host.text("sy-telemetry-address-error"),
-        "Use https, or http to this computer. The saved address was kept."
+        "Switched off. The address was not saved."
     );
     host.close();
 }

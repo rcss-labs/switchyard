@@ -338,9 +338,10 @@ impl SettingsView {
         tab_holder.append(&strip);
         tab_holder.append(&dropdown);
         tab_bin.set_child(Some(&tab_holder));
+        // All ten tabs are about 969 px wide: below 1000 px they become a drop-down.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            950.0,
+            1000.0,
             adw::LengthUnit::Px,
         ));
         narrow.add_setter(&strip, "visible", Some(&false.to_value()));
