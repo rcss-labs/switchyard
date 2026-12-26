@@ -54,15 +54,36 @@ impl Engine {
         if can(session.agent).answers != Answers::Api {
             return self.told(session, &event);
         }
-        if event.event == "Notification" && event.payload["notification_type"] == "blind" {
-            self.went_blind(&session.id, event.payload["unsent"] == true);
-            return empty();
+        if event.event == "Notification" {
+            if let Some(kind @ ("blind" | "seeing")) = event.payload["notification_type"].as_str() {
+                return self.run_notice(&session.id, kind, &event.payload);
+            }
         }
         let id = session.id.clone();
         self.note_model(&session, &event);
         let answered = self.told(session, &event);
         self.sees_again(&id);
         answered
+    }
+
+    /// `blind` and `seeing` come only from the session's own `yard run`; any other caller is ignored.
+    fn run_notice(&self, id: &str, kind: &str, payload: &serde_json::Value) -> ApiResult {
+        if !self.is_its_run(id) {
+            tracing::warn!(
+                session = id,
+                notice = kind,
+                "notice ignored: not from the session's run"
+            );
+            return empty();
+        }
+        if kind == "blind" {
+            self.set_until_seeing(id, payload["until_seeing"] == true);
+            self.went_blind(id, payload["unsent"] == true);
+        } else {
+            self.set_until_seeing(id, false);
+            self.sees_again(id);
+        }
+        empty()
     }
 
     fn went_blind(&self, id: &str, unsent: bool) {
@@ -84,6 +105,7 @@ impl Engine {
 
     /// What could not be seen was the run that is over now.
     pub(super) fn forget_blind(&self, id: &str) {
+        self.set_until_seeing(id, false);
         let _ = self.update_session(id, |s| {
             let blind = matches!(s.failure_reason.as_deref(), Some(BLIND | BLIND_UNSENT));
             if blind {
@@ -95,10 +117,13 @@ impl Engine {
 
     /// Whatever a live session says of its failing is over once its agent is heard.
     fn sees_again(&self, id: &str) {
+        let until_seeing = self.is_until_seeing(id);
         let _ = self.update_session(id, |s| {
+            let blind = matches!(s.failure_reason.as_deref(), Some(BLIND | BLIND_UNSENT));
             let clears = super::runs::is_live(s.state)
                 && s.waiting_reason != Some(WaitingReason::Interrupted)
-                && s.failure_reason.is_some();
+                && s.failure_reason.is_some()
+                && !(until_seeing && blind);
             if clears {
                 s.failure_reason = None;
             }

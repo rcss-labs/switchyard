@@ -71,6 +71,18 @@ impl Engine {
         }
     }
 
+    /// Is the caller the run of this session? A session with no run yet is answered for by anyone.
+    pub(super) fn is_its_run(&self, session_id: &str) -> bool {
+        match self.asker() {
+            Asker::Inside => true,
+            Asker::Run(id) => id == session_id,
+            _ => !self
+                .run_yards()
+                .iter()
+                .any(|(session, _)| session == session_id),
+        }
+    }
+
     /// Refuses a caller that is not the run of this session, nor below it.
     pub(super) fn asked_by_its_run(&self, session_id: &str) -> Result<(), RpcError> {
         let peer = peer::current();

@@ -1266,13 +1266,11 @@ fn thirty_seconds_without_a_stream_say_blind() {
     let blind = rig.wait_event("Notification", 1);
     assert_eq!(blind["notification_type"], "blind");
     assert!(blind.get("unsent").is_none());
+    assert_eq!(blind["until_seeing"], true);
     assert!(cut.elapsed() >= Duration::from_secs(29));
-    // the next event takes it back
-    wait_until("an event after it", 20, || {
-        let names = rig.names();
-        let at = names.iter().position(|n| n == "Notification").unwrap();
-        names.len() > at + 1
-    });
+    // the stream is back: the word of seeing takes it back
+    let seeing = rig.wait_event("Notification", 2);
+    assert_eq!(seeing["notification_type"], "seeing");
     yard.end();
     rig.all_gone();
 }
@@ -1328,6 +1326,7 @@ fn a_server_that_never_listens_starts_the_screen_alone() {
     let notice = rig.wait_event("Notification", 1);
     assert_eq!(notice["notification_type"], "blind");
     assert_eq!(notice["unsent"], true);
+    assert_eq!(notice["until_seeing"], true);
     assert_eq!(rig.names(), ["Notification"]);
     assert_eq!(rig.processes("serve").len(), 1, "no second try");
     assert!(yard.text().contains("Waiting for OpenCode's server"));
