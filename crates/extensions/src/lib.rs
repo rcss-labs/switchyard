@@ -19,6 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use switchyard_proto::kinds;
 use switchyard_proto::model::{
     AgentKind, AvailablePlugin, Extension, ExtensionDetail, ExtensionKind, ExtensionScope,
     Marketplace,
@@ -91,17 +92,32 @@ pub struct Extensions {
 }
 
 fn agent_tag(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-    }
+    kinds::of(agent).wire
 }
 
 fn agent_name(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
-    }
+    kinds::of(agent).name
+}
+
+fn kind_of_wire(word: &str) -> Option<AgentKind> {
+    AgentKind::ALL
+        .iter()
+        .copied()
+        .find(|&kind| kinds::of(kind).wire == word)
+}
+
+/// The kinds whose table row has the ability `pick` reads.
+fn kinds_with(pick: impl Fn(&kinds::Abilities) -> bool) -> Vec<AgentKind> {
+    AgentKind::ALL
+        .iter()
+        .copied()
+        .filter(|&kind| pick(&kinds::of(kind).abilities))
+        .collect()
+}
+
+/// The folder of a tool in the home of the computer, without the `~/`.
+fn tool_home(agent: AgentKind) -> &'static str {
+    kinds::of(agent).home.trim_start_matches("~/")
 }
 
 fn hex_encode(text: &str) -> String {
@@ -152,10 +168,8 @@ fn parse_id(id: &str) -> Result<ParsedId> {
     if parts.len() != 5 {
         return Err(bad());
     }
-    let agent = match parts[0] {
-        "claude" => AgentKind::Claude,
-        "codex" => AgentKind::Codex,
-        _ => return Err(bad()),
+    let Some(agent) = kind_of_wire(parts[0]) else {
+        return Err(bad());
     };
     let kind = match parts[1] {
         "plugin" => ExtensionKind::Plugin,
@@ -209,8 +223,8 @@ impl Extensions {
             runner,
             home: home.into(),
             path: None,
-            claude: "claude".into(),
-            codex: "codex".into(),
+            claude: kinds::of(AgentKind::Claude).program.into(),
+            codex: kinds::of(AgentKind::Codex).program.into(),
             shared: Arc::default(),
             codex_list_timeout: CODEX_LIST_TIMEOUT,
             codex_hang_memory: CODEX_HANG_MEMORY,
@@ -266,7 +280,7 @@ impl Extensions {
         let program = self.program(agent).to_string();
         if agent == AgentKind::Codex && timeout == CHANGE_TIMEOUT {
             // Codex refuses to run changes when CODEX_HOME does not exist yet.
-            let _ = fs::create_dir_all(self.home.join(".codex"));
+            let _ = fs::create_dir_all(self.home.join(tool_home(AgentKind::Codex)));
             // The owner is changing things: ask Codex again next time.
             self.shared().codex_hung_until = None;
         }
@@ -276,8 +290,14 @@ impl Extensions {
             args: args.iter().map(|a| a.to_string()).collect(),
             env: vec![
                 ("HOME".into(), home.clone()),
-                ("CLAUDE_CONFIG_DIR".into(), format!("{home}/.claude")),
-                ("CODEX_HOME".into(), format!("{home}/.codex")),
+                (
+                    "CLAUDE_CONFIG_DIR".into(),
+                    format!("{home}/{}", tool_home(AgentKind::Claude)),
+                ),
+                (
+                    "CODEX_HOME".into(),
+                    format!("{home}/{}", tool_home(AgentKind::Codex)),
+                ),
             ]
             .into_iter()
             .chain(self.path.clone().map(|p| ("PATH".into(), p)))
@@ -370,7 +390,7 @@ impl Extensions {
     pub fn list_with_warnings(&self, filter: &ListFilter) -> Listing {
         let agents: Vec<AgentKind> = match filter.agent {
             Some(a) => vec![a],
-            None => vec![AgentKind::Claude, AgentKind::Codex],
+            None => kinds_with(|abilities| abilities.skills),
         };
         let parts: Vec<Listing> = std::thread::scope(|scope| {
             let handles: Vec<_> = agents
@@ -580,8 +600,14 @@ impl Extensions {
     /// Codex's settings and plugin cache, read when the CLI cannot be asked. `None` when the
     /// settings file is not there to read.
     fn codex_plugins_from_disk(&self) -> Option<Vec<Extension>> {
-        let (text, _) =
-            fsx::read_capped(&self.home.join(".codex/config.toml"), 1024 * 1024).ok()?;
+        let (text, _) = fsx::read_capped(
+            &self
+                .home
+                .join(tool_home(AgentKind::Codex))
+                .join("config.toml"),
+            1024 * 1024,
+        )
+        .ok()?;
         Some(
             codexcfg::configured_plugins(&text)
                 .into_iter()
@@ -676,7 +702,8 @@ impl Extensions {
     ) -> Option<PathBuf> {
         let base = self
             .home
-            .join(".codex/plugins/cache")
+            .join(tool_home(AgentKind::Codex))
+            .join("plugins/cache")
             .join(marketplace)
             .join(name);
         if let Some(v) = version.filter(|v| util::is_valid_name(v)) {
@@ -748,7 +775,7 @@ impl Extensions {
         let mut off = BTreeSet::new();
         match agent {
             AgentKind::Claude => {
-                let user = self.home.join(".claude");
+                let user = self.home.join(tool_home(AgentKind::Claude));
                 roots.push((user.join("skills"), ExtensionScope::User, "-".into(), true));
                 let mut settings = vec![user];
                 if let Some(r) = repo {
@@ -763,7 +790,7 @@ impl Extensions {
                 off = fsx::skills_switched_off(&settings);
             }
             AgentKind::Codex => {
-                let codex = self.home.join(".codex/skills");
+                let codex = self.home.join(tool_home(AgentKind::Codex)).join("skills");
                 roots.push((
                     self.home.join(".agents/skills"),
                     ExtensionScope::User,
@@ -1076,8 +1103,12 @@ impl Extensions {
     /// under a fixed root, never taken from the listing, and checked after canonicalising.
     fn remove_user_skill(&self, parsed: &ParsedId) -> Result<()> {
         let root = match (parsed.agent, parsed.loc.as_str(), parsed.scope.as_str()) {
-            (AgentKind::Claude, "-", "user") => self.home.join(".claude/skills"),
-            (AgentKind::Codex, "codex", "user") => self.home.join(".codex/skills"),
+            (AgentKind::Claude, "-", "user") => {
+                self.home.join(tool_home(AgentKind::Claude)).join("skills")
+            }
+            (AgentKind::Codex, "codex", "user") => {
+                self.home.join(tool_home(AgentKind::Codex)).join("skills")
+            }
             (AgentKind::Codex, "agents", "user") => self.home.join(".agents/skills"),
             _ => {
                 return Err(ExtensionsError::Unsupported(
@@ -1527,4 +1558,18 @@ fn cli_message(out: &CommandOutput) -> String {
         .or_else(|| Some(out.stdout.trim().to_string()).filter(|s| !s.is_empty()))
         .unwrap_or_else(|| format!("exited with status {}", out.status));
     redact(&raw).chars().take(MAX_MESSAGE_CHARS).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kind_without_skills_lists_none() {
+        assert!(kinds_with(|_| false).is_empty());
+        assert_eq!(
+            kinds_with(|abilities| abilities.skills),
+            vec![AgentKind::Claude, AgentKind::Codex]
+        );
+    }
 }
