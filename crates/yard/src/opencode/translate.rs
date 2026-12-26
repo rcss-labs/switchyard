@@ -336,9 +336,11 @@ impl Conversation {
                 steps.push(self.form_notice(sid));
             }
         }
-        if self.blind {
-            steps.push(self.blind_notice());
-        }
+        steps.push(if self.blind {
+            self.blind_notice()
+        } else {
+            self.seeing_notice()
+        });
         steps
     }
 
@@ -477,7 +479,16 @@ impl Conversation {
         self.tell(
             &self.root,
             "Notification",
-            json!({"notification_type": "blind"}),
+            json!({"notification_type": "blind", "until_seeing": true}),
+        )
+    }
+
+    /// The stream is back and the state was read: Core takes the warning back.
+    fn seeing_notice(&self) -> Step {
+        self.tell(
+            &self.root,
+            "Notification",
+            json!({"notification_type": "seeing"}),
         )
     }
 
@@ -637,7 +648,6 @@ impl Conversation {
     fn resync(&mut self, snapshot: &Snapshot, steps: &mut Vec<Step>) {
         self.down_since = None;
         let was_blind = std::mem::take(&mut self.blind);
-        let first = steps.len();
         for now in &snapshot.sessions {
             let note = self.note(&now.id);
             if let Some(info) = &now.info {
@@ -719,12 +729,9 @@ impl Conversation {
             self.note(&sid).text = None;
             self.ended(&sid, end, steps);
         }
-        // Core takes "blind" back at the next event it hears.
-        let told = steps[first..]
-            .iter()
-            .any(|s| !matches!(s, Step::Over { .. }));
-        if was_blind && !told {
-            steps.push(self.tell(&self.root, "SessionStart", Value::Null));
+        // Core takes "blind" back with the word that the stream is back.
+        if was_blind {
+            steps.push(self.seeing_notice());
         }
     }
 }
@@ -787,6 +794,13 @@ mod tests {
 
     fn none() -> Vec<String> {
         Vec::new()
+    }
+
+    fn last_tell(steps: &[Step]) -> (&'static str, Value) {
+        match steps.last() {
+            Some(Step::Tell { event, payload }) => (event, payload.clone()),
+            other => panic!("the last step is not a tell: {other:?}"),
+        }
     }
 
     #[test]
@@ -992,12 +1006,38 @@ mod tests {
         assert_eq!(sum.after(29_000), none());
         assert_eq!(sum.after(1_000), ["Notification"]);
         assert_eq!(sum.after(60_000), none(), "once");
-        // nothing to tell after it: something is told all the same, to take it back
+        // nothing to tell after it: the stream's return is said all the same, to take it back
         let idle = Seen::Resync(Snapshot::default());
         let steps = sum.conversation.to_hook(&idle, sum.now);
-        assert_eq!(names(&steps), ["SessionStart"]);
+        assert_eq!(names(&steps), ["Notification"]);
+        assert_eq!(last_tell(&steps).1["notification_type"], "seeing");
         sum.after(0);
         assert_eq!(sum.after(1000), ["Stop"]);
+    }
+
+    #[test]
+    fn a_short_cut_says_nothing_of_seeing() {
+        let mut sum = Sum::new();
+        sum.of(ROOT, "started");
+        sum.conversation.to_hook(&Seen::Cut, sum.now);
+        assert_eq!(sum.after(10_000), none());
+        let idle = Seen::Resync(Snapshot::default());
+        assert_eq!(names(&sum.conversation.to_hook(&idle, sum.now)), none());
+    }
+
+    #[test]
+    fn what_is_told_again_ends_with_blind_or_seeing() {
+        let mut sum = Sum::new();
+        sum.of(ROOT, "started");
+        let (event, payload) = last_tell(&sum.conversation.present(false));
+        assert_eq!(event, "Notification");
+        assert_eq!(payload["notification_type"], "seeing");
+        sum.conversation.to_hook(&Seen::Cut, sum.now);
+        assert_eq!(sum.after(30_000), ["Notification"]);
+        let (event, payload) = last_tell(&sum.conversation.present(false));
+        assert_eq!(event, "Notification");
+        assert_eq!(payload["notification_type"], "blind");
+        assert_eq!(payload["until_seeing"], true);
     }
 
     #[test]
