@@ -208,6 +208,35 @@ async fn graduating_makes_a_new_id() {
 }
 
 #[tokio::test]
+async fn the_message_of_graduating_outlives_a_restart_of_core() {
+    let mut rig = rig().await;
+    let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+    has_worked(&mut rig, &id).await;
+    let destination = rig.root.join("projects/idea");
+    let asked = json!({"id": id, "destination": destination});
+    rig.ok("sessions.graduate", asked).await;
+    let new = conversation(&mut rig, &id).await;
+    yard.ended().await;
+    // Nobody has claimed the launch: it goes with this Core.
+    rig.stop_core().await;
+    rig.start_core().await;
+
+    let yard = rig.yard(&id).await;
+    let launch = yard.launch();
+    assert_eq!(launch.argv[1..], ["--session", &new]);
+    let helper = launch.helper.unwrap();
+    assert_eq!(helper.next_message, None);
+    let message = helper.first_message.expect("no message");
+    assert!(message.contains("This folder moved to"), "{message}");
+    assert!(!message.contains("hello"), "{message}");
+
+    has_worked(&mut rig, &id).await;
+    closed(&mut rig, &id, yard).await;
+    let again = rig.yard(&id).await.launch().helper.unwrap();
+    assert_eq!((again.first_message, again.next_message), (None, None));
+}
+
+#[tokio::test]
 async fn nothing_of_the_launch_says_auto_or_model() {
     let mut rig = rig().await;
     let (id, yard, first) = launched(&mut rig, json!({"first_prompt": "hello"})).await;

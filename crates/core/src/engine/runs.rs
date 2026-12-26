@@ -498,12 +498,14 @@ impl Engine {
             });
             slot.next_try = None;
             // Only the message for a resumed conversation can get lost: the first prompt of a new
-            // one is in the stored request.
-            slot.prompt = options
-                .resume
-                .is_some()
-                .then(|| options.first_prompt.clone())
-                .flatten();
+            // one is in the stored request. The one of graduating (`keep_prompt`) is in neither.
+            slot.prompt = match options.resume {
+                Some(_) => options.first_prompt.clone(),
+                None => slot
+                    .prompt
+                    .take()
+                    .filter(|kept| options.first_prompt.as_ref() == Some(kept)),
+            };
             slot.run.as_mut().and_then(|run| {
                 run.restarting = true;
                 Some((run.conn.clone()?, run.record.generation))
@@ -516,6 +518,18 @@ impl Engine {
             conn.notify(method::RUN_RESTART, json!({"generation": generation}));
         }
         Ok(())
+    }
+
+    /// A message for a conversation that does not exist yet and is in no stored request: the
+    /// next start finds it here, also after a restart of Core.
+    pub(crate) fn keep_prompt(&self, id: &str, prompt: &str) {
+        let record = {
+            let mut inner = self.runs();
+            let slot = inner.slot(id);
+            slot.prompt = Some(prompt.to_string());
+            slot.record()
+        };
+        self.save_record(id, &record);
     }
 
     /// The message of the last launch is not to be given again.
