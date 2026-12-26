@@ -33,7 +33,7 @@ QString lineOf(const QJsonObject &status)
     const bool waiting = state == QLatin1String("waiting");
     QStringList parts;
     if (waiting) parts << QStringLiteral("Waiting to send again");
-    else if (state == QLatin1String("problem")) parts << QStringLiteral("Not accepted");
+    else if (state == QLatin1String("problem")) parts << QStringLiteral("Problem");
     else if (state != QLatin1String("ok")) parts << shownText(state); // a word of a newer Core, as it came
     if (const QString sent = when(status.value("last_sent_at")); !sent.isEmpty()) {
         const int figures = status.value("figures").toInt();

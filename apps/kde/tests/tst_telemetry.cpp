@@ -422,7 +422,7 @@ private slots:
 
         const QString refused = "The collector did not accept the data: <b>no</b>";
         again({{"state", "problem"}, {"problem", refused}, {"last_sent_at", at}, {"last_answer", "400"}, {"figures", 1}, {"without_names", true}});
-        QTRY_COMPARE(p.text("telemetryState"), QString("Not accepted \u00b7 last sent %1 \u00b7 1 figure \u00b7 the collector said 400").arg(local(at)));
+        QTRY_COMPARE(p.text("telemetryState"), QString("Problem \u00b7 last sent %1 \u00b7 1 figure \u00b7 the collector said 400").arg(local(at)));
         QCOMPARE(p.text("telemetryProblem"), refused);
         QCOMPARE(p.item("telemetryProblem")->property("textFormat").toInt(), int(Qt::PlainText));
         QVERIFY(p.shown("telemetryWithoutNames"));
