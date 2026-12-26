@@ -390,6 +390,20 @@ pub fn read_only(
     }
 }
 
+/// Opens the read-only transaction, if it is not open yet. [`read_only`] and [`fixed`] do it by
+/// themselves; alone it tells a transaction that is refused from a statement that is.
+pub fn begin(session: &mut Session) -> Result<(), Failed> {
+    if session.begun {
+        return Ok(());
+    }
+    let mut wire = session.wire.take().ok_or(Failed::Closed)?;
+    wire.deadline = Instant::now() + session.patience;
+    wire.transaction()?;
+    session.begun = true;
+    session.wire = Some(wire);
+    Ok(())
+}
+
 /// A statement of ours inside the same read-only transaction, before the agent's text.
 /// `&'static str`, so that no text of an agent can reach it.
 pub fn fixed(
@@ -465,9 +479,7 @@ impl Session {
         let mut wire = self.wire.take().ok_or(Failed::Closed)?;
         wire.deadline = Instant::now() + self.patience;
         if !self.begun {
-            wire.own("BEGIN READ ONLY\0")?;
-            // With a query run, the transaction can no longer be switched to writing.
-            wire.own("SELECT 1\0")?;
+            wire.transaction()?;
             self.begun = true;
         }
         let answer = wire.extended(statement, rows, sink)?;
@@ -594,6 +606,12 @@ impl Wire {
         let secret = ask()?;
         self.deadline = Instant::now() + LOGIN_TIME;
         Ok(secret)
+    }
+
+    fn transaction(&mut self) -> Result<(), Failed> {
+        self.own("BEGIN READ ONLY\0")?;
+        // With a query run, the transaction can no longer be switched to writing.
+        self.own("SELECT 1\0")
     }
 
     /// `BEGIN` or `SELECT 1` of ours, through the simple protocol.

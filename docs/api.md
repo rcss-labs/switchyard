@@ -1051,7 +1051,7 @@ ServerInput {…, database?, tls?: {mode, ca?}, ca_name?, through?, aws?: {profi
 - `through`: the `id` of an `ssh` server of the same session, not the database itself.
 - `aws`: required with `aws_sso`, refused otherwise. `profile`: 1 to 64 of letters, digits, `_`, `-`, `.`; `region`: at most 32 of lower-case letters, digits and `-`. Neither begins with `-`.
 - `limits`: `seconds` 1 to 600, `rows` 1 to 10 000. Left out: 30 and 500.
-- `hide`: at most 50 patterns of 1 to 64 letters, digits, `_`, `-`, `.`, `*`. A column or field whose name matches (case ignored, `*` any run) is printed as `[hidden]`. It is no barrier.
+- `hide`: at most 50 patterns of 1 to 64 letters, digits, `_`, `-`, `.`, `*`. A column or field whose name matches (case ignored, `*` any run) is printed as `[hidden]`. A pattern is held against the key alone, against the dotted path from the top (`customer.email`) and against each part of a key that has dots; `{"distinct": …, "key": "email"}` hides its values when the key or its path matches. It is no barrier.
 
 `data.field` of a refusal is also one of `database`, `tls`, `through`, `aws`, `limits`, `hide`. A change from an app that does not know databases has no `tls` and is refused, so it cannot strip a database of its fields. -32005: a session whose host's Runner is older ("Update Switchyard on NAME to use databases."); removing a server that a database goes through, or making it `rdp` ("NAME goes through this server. Change or remove NAME first.").
 
