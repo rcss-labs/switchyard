@@ -15,9 +15,10 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use switchyard_proto::{
-    method, AdoptRun, ClaimRun, ExitCause, Interruption, InterruptionCause, Launch, LaunchHelper,
-    LaunchKind, NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll,
-    StopAllResult, StopPlan, StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
+    method, AdoptRun, AgentKind, ClaimRun, ExitCause, Interruption, InterruptionCause, Launch,
+    LaunchHelper, LaunchKind, MessageFate, NoticeKind, RegisterTerminal, RunExit, RunExited,
+    RunStarted, StopAll, StopAllResult, StopPlan, StopReason, TerminalStatus, WaitingReason,
+    LOCAL_HOST,
 };
 
 /// How long Core waits for a run to end after asking `yard run` to stop it. Its own sequence
@@ -29,6 +30,14 @@ const QUICK_EXIT: Duration = Duration::from_secs(10);
 const RESERVED_FOR: Duration = Duration::from_secs(10);
 /// A client that was asked to open a terminal and did not is passed over after this.
 const CLAIM_WAIT: Duration = Duration::from_secs(15);
+/// On a host two report a run's end: the Runner there, which knows what became of the message,
+/// and the `yard run` here when its ssh ends. The first is waited for this long.
+const HOSTS_WORD: Duration = Duration::from_secs(3);
+/// What `sessions.continue` says to the agent.
+pub(super) const CONTINUE_PROMPT: &str =
+    "You were interrupted. Check what is already done, then continue.";
+const MAY_NOT_HAVE_ARRIVED: &str = "Your last message may not have reached the agent. Look at the \
+                                    conversation before you send it again.";
 /// Agents that come back start two at a time; one counts as started after this at the latest.
 const STARTS_AT_ONCE: usize = 2;
 const START_SLOT: Duration = Duration::from_secs(10);
@@ -111,6 +120,9 @@ struct RunRecord {
     yard: Option<ProcId>,
     /// The launch resumed a conversation.
     resumed: bool,
+    /// The launch carried `helper.next_message`, and no turn has been heard since.
+    #[serde(default)]
+    message: bool,
 }
 
 /// One file per session, `<data>/runs/<session>.json`.
@@ -155,6 +167,15 @@ struct Slot {
 }
 
 impl Slot {
+    /// The message of the last launch is not to be given again, nor said to be in doubt.
+    fn forget_message(&mut self) -> bool {
+        let of_run = self
+            .run
+            .as_mut()
+            .is_some_and(|r| std::mem::take(&mut r.record.message));
+        self.prompt.take().is_some() || of_run
+    }
+
     fn record(&self) -> Record {
         Record {
             folder: String::new(),
@@ -287,7 +308,7 @@ impl Engine {
             if let Some(open) = turn_after(event) {
                 if slot.turn_open != Some(open) || slot.prompt.is_some() {
                     slot.turn_open = Some(open);
-                    slot.prompt = None;
+                    slot.forget_message();
                     save = Some(slot.record());
                 }
             }
@@ -464,6 +485,7 @@ impl Engine {
         let whole = (session.host == LOCAL_HOST).then(|| env.clone());
         self.agent_envs.started(&session.id, added, whole);
         self.account_at_start(&session.id);
+        let mut replaced = false;
         let restart = {
             let mut inner = self.runs();
             let slot = inner.slot(&session.id);
@@ -497,6 +519,13 @@ impl Engine {
                 announced: None,
             });
             slot.next_try = None;
+            // What waited after it did not arrive, and another message takes its place. (That
+            // of a run that is still there is judged when the run ends.)
+            replaced = session.agent == AgentKind::Opencode
+                && slot.run.is_none()
+                && slot.prompt.as_deref().is_some_and(|kept| {
+                    kept != CONTINUE_PROMPT && options.first_prompt.as_deref() != Some(kept)
+                });
             // Only the message for a resumed conversation can get lost: the first prompt of a new
             // one is in the stored request. The one of graduating (`keep_prompt`) is in neither.
             slot.prompt = match options.resume {
@@ -512,6 +541,9 @@ impl Engine {
             })
         };
         self.slot_changed(&session.id);
+        if replaced {
+            self.say_message_in_doubt(&session.id);
+        }
         if let Some((conn, generation)) = restart {
             // If it cannot be told, its connection is ending, and the offer goes to another. The
             // run may end by itself meanwhile: the next one must not take this for its own.
@@ -537,7 +569,7 @@ impl Engine {
         let record = {
             let mut inner = self.runs();
             let slot = inner.slot(id);
-            slot.prompt.take().map(|_| slot.record())
+            slot.forget_message().then(|| slot.record())
         };
         if let Some(record) = record {
             self.save_record(id, &record);
@@ -555,7 +587,10 @@ impl Engine {
         match call {
             Call::RunsClaim(p) => self.runs_claim(conn, p).await,
             Call::RunsStarted(p) => self.runs_started(Some(conn), p, None).await,
-            Call::RunsExited(p) => self.runs_exited(p),
+            Call::RunsExited(p) => {
+                self.wait_for_the_hosts_word(&p).await;
+                self.runs_exited(p)
+            }
             Call::RunsAdopt(p) => self.runs_adopt(conn, p),
             Call::RunsStopAll(p) => self.runs_stop_all(conn, p).await,
             Call::TerminalsRegister(p) => self.terminals_register(conn, p),
@@ -646,6 +681,8 @@ impl Engine {
             let session = self.session(id)?;
             self.settle_old_agent_of_host(&session)?;
             let yard = conn.peer_pid.and_then(ProcId::of);
+            // A run that makes way without a word of its end may have had a message.
+            let mut unheard = false;
             let next = {
                 let mut inner = self.runs();
                 let hosted = p
@@ -659,6 +696,7 @@ impl Engine {
                     if restarts_here {
                         // Its report about the old CLI is still on the way.
                         let old = slot.run.take().expect("just seen");
+                        unheard = old.record.message;
                         slot.ended.push(old.record.run_id);
                     } else if !p.take_over {
                         return Err(conflict(match (&run.conn, run.record.hosted) {
@@ -723,6 +761,11 @@ impl Engine {
                                     proven: false,
                                     yard,
                                     resumed: offer.options.resume.is_some(),
+                                    message: offer
+                                        .launch
+                                        .helper
+                                        .as_ref()
+                                        .is_some_and(|h| h.next_message.is_some()),
                                 },
                                 conn: (!gone).then(|| conn.clone()),
                                 lost: gone.then(Instant::now),
@@ -739,6 +782,9 @@ impl Engine {
                     }
                 }
             };
+            if unheard {
+                self.say_message_in_doubt(id);
+            }
             match next {
                 Next::Take(launch) => {
                     self.slot_changed(id);
@@ -974,6 +1020,7 @@ impl Engine {
     fn run_over(&self, id: &str, run_id: &str, run: Option<Run>, exit: RunExit) {
         self.end_questions(id);
         self.forget_blind(id);
+        let mut in_doubt = false;
         let offered = {
             let mut inner = self.runs();
             let closed_by = match (&run, exit.cause) {
@@ -999,8 +1046,27 @@ impl Engine {
             if let Some(r) = slot.offer.as_mut().and_then(|o| o.reserved.as_mut()) {
                 r.until = Instant::now() + RESERVED_FOR;
             }
-            slot.offer.is_some()
+            let offered = slot.offer.is_some();
+            let message = run
+                .as_ref()
+                .is_some_and(|r| r.record.message && r.stop != Some(StopCause::Ended));
+            // Sent twice or lost are both worse than asked about: only a message that is known
+            // not to have arrived is kept. With a launch waiting, what is kept is that one's.
+            if message {
+                match exit.next_message {
+                    Some(MessageFate::Taken) => {}
+                    Some(MessageFate::NotSent) if !offered => {}
+                    _ => in_doubt = true,
+                }
+                if !offered && exit.next_message != Some(MessageFate::NotSent) {
+                    slot.prompt = None;
+                }
+            }
+            offered
         };
+        if in_doubt {
+            self.say_message_in_doubt(id);
+        }
         let stop = run.as_ref().and_then(|r| r.stop);
         let quick = run.as_ref().is_some_and(|r| {
             r.record.resumed && r.started.unwrap_or(r.claimed).elapsed() < QUICK_EXIT
@@ -1034,6 +1100,47 @@ impl Engine {
             let (engine, id) = (self.arc(), id.to_string());
             tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });
         }
+    }
+
+    fn say_message_in_doubt(&self, id: &str) {
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        self.bus.publish(&Event::Notice {
+            kind: NoticeKind::WaitingOnYou,
+            title: session.name,
+            body: MAY_NOT_HAVE_ARRIVED.into(),
+            session_id: Some(session.id),
+            connector: None,
+            question_id: None,
+        });
+    }
+
+    /// Holds the report of this side's `yard run` about a run on a host, so that the Runner's
+    /// word on the message is the one that counts.
+    async fn wait_for_the_hosts_word(&self, p: &RunExited) {
+        if p.exit.next_message.is_some()
+            || !self
+                .session(&p.session_id)
+                .is_ok_and(|s| s.host != LOCAL_HOST)
+        {
+            return;
+        }
+        let mut changes = self.runs.changed.subscribe();
+        let came = async {
+            loop {
+                let open = self
+                    .runs()
+                    .slots
+                    .get(&p.session_id)
+                    .and_then(|s| s.run.as_ref())
+                    .is_some_and(|r| r.record.run_id == p.run_id && r.record.message);
+                if !open || changes.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(HOSTS_WORD, came).await;
     }
 
     /// Ends what the session's earlier runs left behind on this computer (a host's Runner does it
@@ -1420,15 +1527,12 @@ impl Engine {
                 true
             });
         }
-        if !self
-            .restart_run(
-                id,
-                Some(
-                    "You were interrupted. Check what is already done, then continue.".to_string(),
-                ),
-            )
-            .await
-        {
+        // A message still kept for OpenCode is one that did not arrive: it is what goes on.
+        let kept = (session.agent == AgentKind::Opencode)
+            .then(|| self.undelivered_prompt(id))
+            .flatten();
+        let prompt = kept.unwrap_or_else(|| CONTINUE_PROMPT.to_string());
+        if !self.restart_run(id, Some(prompt)).await {
             let why = self.session(id).ok().and_then(|s| s.failure_reason);
             return Err(conflict(why.unwrap_or_else(|| {
                 "the agent could not be started again; it is still interrupted".into()
@@ -1582,6 +1686,7 @@ impl Engine {
                 exit_code: None,
                 signal: None,
                 cause: ExitCause::Stopped,
+                next_message: None,
             };
             engine.run_over(&id, &run_id, run, exit);
         });

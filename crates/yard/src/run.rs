@@ -311,6 +311,7 @@ pub fn stop_tree(
         exit_code,
         signal,
         cause: ExitCause::Stopped,
+        next_message: None,
     }
 }
 
@@ -518,6 +519,7 @@ fn not_started() -> RunExit {
         exit_code: Some(127),
         signal: None,
         cause: ExitCause::Exited,
+        next_message: None,
     }
 }
 
@@ -707,6 +709,7 @@ impl Runner {
                         exit_code: None,
                         signal: None,
                         cause,
+                        next_message: None,
                     };
                     self.report_exit(&launch.run_id, &exit);
                     return Ok(match cause {
@@ -866,6 +869,7 @@ impl Runner {
                     exit_code,
                     signal,
                     cause: cause.unwrap_or(by_itself),
+                    next_message: None,
                 }
             }
             None => {
