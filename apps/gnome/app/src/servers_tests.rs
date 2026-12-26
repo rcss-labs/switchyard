@@ -484,13 +484,14 @@ fn what_is_not_offered_and_an_update_for_a_host() {
             ssh_target: "old-box".into(),
             daemon_version: Some("0.1.0".into()),
             status: switchyard_proto::HostStatus::Connected,
-            update_command: Some("yard host add old-box".into()),
+            update_command: None,
             claude_path: None,
             codex_path: None,
         });
         let fake = data.servers.as_mut().unwrap();
         let list = fake.lists.get_mut(&data.sessions[0].id).unwrap();
         list.usable = false;
+        list.update_command = Some("yard host add old-box".into());
         list.note = Some(note.into());
         list.protocols = vec!["ssh".into(), "winrm".into()];
     });

@@ -487,7 +487,7 @@ impl Form {
             block.wrong(Some(words).filter(|_| Some(*of) == field));
         }
         // A field that is not on screen cannot say it.
-        let hidden = field.map_or(true, |field| !self.block(field).root.is_visible());
+        let hidden = field.is_none_or(|field| !self.block(field).root.is_visible());
         self.error.set_text(&visible(words));
         self.error.set_visible(hidden && !words.is_empty());
         if let Some(field) = field.filter(|_| !hidden) {

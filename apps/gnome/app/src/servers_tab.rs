@@ -235,13 +235,7 @@ impl ServersTab {
             .and_then(|l| l.note.as_deref().filter(|_| !l.usable));
         self.note.set_visible(note.is_some());
         self.note.set_text(&visible(note.unwrap_or_default()));
-        let host = session
-            .map(|s| s.host.as_str())
-            .filter(|h| otherhosts::elsewhere(h));
-        let command = host
-            .filter(|_| note.is_some() && !finished)
-            .and_then(|host| state.hosts.iter().find(|h| h.name == host))
-            .and_then(|host| host.update_command.as_deref());
+        let command = list.as_ref().and_then(|l| l.update_command.as_deref());
         self.update.set_visible(command.is_some());
         self.command.set_text(&visible(command.unwrap_or_default()));
         self.intro.set_visible(!finished);

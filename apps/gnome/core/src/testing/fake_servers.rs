@@ -39,6 +39,7 @@ pub fn no_servers() -> Servers {
         secret_store: "your keyring".into(),
         usable: true,
         note: None,
+        update_command: None,
         rdp_program: Some(RdpProgram {
             name: "FreeRDP".into(),
             takes_password: true,

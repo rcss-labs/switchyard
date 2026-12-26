@@ -128,9 +128,7 @@ fn servers(data: &mut FakeData, set: &str) {
             list.computer = "build-box".into();
             list.usable = false;
             list.note = Some("Update Switchyard on build-box to use servers.".into());
-            for host in data.hosts.iter_mut().filter(|h| h.name == "build-box") {
-                host.update_command = Some("yard host add dev@build-box.internal".into());
-            }
+            list.update_command = Some("yard host add build-box dev@build-box.internal".into());
             for session in &mut data.sessions {
                 session.host = "build-box".into();
             }

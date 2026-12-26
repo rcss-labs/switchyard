@@ -171,7 +171,15 @@ pub fn state_words(server: &Server, trying: bool, now: DateTime<Utc>) -> (String
         };
         return (what.into(), Tone::Problem);
     }
+    let reached = |p: &ServerProblem| p.kind == PROBLEM_KIND_REACHED;
     match server.state.as_str() {
+        STATE_NEW if server.problem.as_ref().is_some_and(reached) => {
+            let words = match server.worked_at {
+                Some(at) => format!("Answers \u{b7} {}", when(at, now)),
+                None => "Answers".into(),
+            };
+            (words, Tone::Quiet)
+        }
         STATE_NEW => ("Not tried yet".into(), Tone::Quiet),
         STATE_READY => match server.worked_at {
             Some(at) => (format!("Ready \u{b7} {}", when(at, now)), Tone::Good),
@@ -530,7 +538,12 @@ mod tests {
             kind: "reached".into(),
             text: "It answers. The password was not tried.".into(),
         });
-        assert_eq!(state_words(&odd, false, now()).0, "Not tried yet");
+        odd.worked_at = None;
+        let answers = state_words(&odd, false, now());
+        assert_eq!(answers, ("Answers".into(), Tone::Quiet));
+        odd.worked_at = Some(now());
+        let answers = state_words(&odd, false, now());
+        assert!(answers.0.starts_with("Answers \u{b7} ") && answers.1 == Tone::Quiet);
         assert_eq!(problem_words(&odd).unwrap().1, Tone::Quiet);
     }
 
