@@ -6,10 +6,7 @@
 
 use super::super::*;
 use super::SERVERS_BROUGHT_IN;
-use switchyard_proto::{
-    HostStatus, ServerProblem, AUTH_KEY_FILE, HOST_KEY_CHANGED, HOST_KEY_OFFERED, LOCAL_HOST,
-    PROBLEM_FAILED, STATE_NEEDS_YOU,
-};
+use switchyard_proto::{HostStatus, LOCAL_HOST};
 
 #[derive(Default)]
 pub(crate) struct Kept {
@@ -76,7 +73,7 @@ impl Engine {
         // Read again: it may have been taken up while this waited for its turn.
         if let Ok(Some(session)) = self.store.get_session(session_id) {
             if finished(session.state) {
-                self.end_secrets(session_id);
+                self.end_secrets(session_id).await;
             }
         }
     }
@@ -86,7 +83,7 @@ impl Engine {
         let _turn = self.servers.life.turn.lock().await;
         // The rows name the entries, so the entries go first, and the rows stay for the next
         // start when they could not.
-        if self.end_secrets(session_id) {
+        if self.end_secrets(session_id).await {
             if let Err(e) = self.store.delete_servers_of(session_id) {
                 tracing::warn!(session = %session_id, "servers not deleted: {e}");
             }
@@ -113,67 +110,23 @@ impl Engine {
     }
 
     /// False when the secrets could not be deleted.
-    fn end_secrets(&self, session_id: &str) -> bool {
-        let had: Vec<(String, String)> = self
-            .server_rows(session_id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|row| row.stored.server)
-            .filter(|server| server.has_secret)
-            .map(|server| (server.id, server.auth))
-            .collect();
-        if let Err(e) = self.servers_secrets_gone(session_id) {
+    async fn end_secrets(&self, session_id: &str) -> bool {
+        if let Err(e) = self.servers_secrets_gone(session_id).await {
             tracing::warn!(session = %session_id, "server secrets not deleted: {}", e.message);
             return false;
-        }
-        for (id, auth) in had {
-            // Fails when the session is being removed with its rows.
-            let _ = self.say_secret_deleted(session_id, &id, &auth);
         }
         true
     }
 
-    /// An agent that is taken up again shows why a server has no password any more.
-    fn say_secret_deleted(&self, session_id: &str, id: &str, auth: &str) -> Result<(), RpcError> {
-        let what = match auth == AUTH_KEY_FILE {
-            true => "passphrase",
-            false => "password",
-        };
-        self.change_server(session_id, id, |stored| {
-            let server = &mut stored.server;
-            // A key that waits for the owner is what stays shown.
-            let key = [HOST_KEY_OFFERED, HOST_KEY_CHANGED];
-            if key.contains(&server.host_key.state.as_str()) {
-                return false;
-            }
-            server.state = STATE_NEEDS_YOU.into();
-            server.problem = Some(ServerProblem {
-                kind: PROBLEM_FAILED.into(),
-                text: format!("Its {what} was deleted when the agent finished. Type it again."),
-            });
-            true
-        })?;
-        Ok(())
-    }
-
-    /// Deletes the entries that are noted, and strikes off each one that is gone.
+    /// Deletes the entries that are noted. A note of one that a row names, as a stop just
+    /// after a save leaves it, is only struck off.
     async fn delete_leftovers(&self) {
         for account in self.store.secret_leftovers().unwrap_or_default() {
-            let (broker, entry) = (self.broker.clone(), account.clone());
-            let deleted = blocking(self.cfg.secret_timeout, move || {
-                broker.delete_server_secret(&entry)
-            })
-            .await;
-            match deleted {
-                Ok(Ok(())) => {
-                    let _ = self.store.clear_secret_leftover(&account);
-                }
-                Ok(Err(e)) => tracing::warn!("a server's secret stays until the next start: {e}"),
+            match self.server_entry_delete(&account).await {
+                Ok(true) => {}
                 // A key store that does not answer would be waited for once for each entry.
-                Err(e) => {
-                    tracing::warn!("server secrets stay until the next start: {e}");
-                    break;
-                }
+                Ok(false) => break,
+                Err(e) => tracing::warn!("a server's secret stays noted: {}", e.message),
             }
         }
     }
