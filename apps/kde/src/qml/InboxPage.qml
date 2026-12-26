@@ -365,8 +365,11 @@ Item {
                         held.push({ id: row.itemId, from: i, offset: row.y - contentY })
                     }
                 }
+                /// The view took a new layout, and its place is not put back yet.
+                property bool placeLost: false
                 function keepPlace() {
-                    holding = false
+                    if (!placeLost) return
+                    placeLost = false
                     forceLayout()
                     if (heldTop) return positionViewAtBeginning()
                     const at = ({})
@@ -381,12 +384,19 @@ Item {
                     contentY -= anchor.offset
                     returnToBounds()
                 }
+                /// The rows get their height when they are painted: until then the places noted first stay the right ones.
+                function letGo() {
+                    keepPlace()
+                    holding = false
+                }
                 Connections {
                     target: app.inbox
                     function onLayoutAboutToBeChanged() { list.holdPlace() }
-                    // The view takes the change after this handler does.
-                    function onLayoutChanged() { Qt.callLater(list.keepPlace) }
-                    function onDataChanged() { page.refreshChosen() }
+                    // The view takes the change after this handler does. A frame may be painted before the later call.
+                    function onLayoutChanged() { list.placeLost = true; Qt.callLater(list.letGo) }
+                    // The model ends every reading and every move with this, when the view has taken all of them: the
+                    // place is put back here, before anything can be painted.
+                    function onDataChanged() { list.keepPlace(); page.refreshChosen() }
                     function onModelReset() { page.ensureChosen(); page.prunePicked() }
                     function onRowsInserted() { page.ensureChosen() }
                     function onRowsRemoved() { page.ensureChosen(); page.prunePicked() }
