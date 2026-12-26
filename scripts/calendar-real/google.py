@@ -14,6 +14,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -28,7 +29,7 @@ ACCOUNT = "dana@example.com"
 TEAM = "team@group.calendar.google.com"
 HOLIDAYS = "holidays@group.v.calendar.google.com"
 # What of a query is written to the log.
-LOGGED = ("timeMin", "timeMax", "singleEvents", "orderBy", "maxResults", "pageToken",
+LOGGED = ("fields", "timeMin", "timeMax", "singleEvents", "orderBy", "maxResults", "pageToken",
           "response_type", "code_challenge_method", "prompt", "scope")
 
 
@@ -65,6 +66,7 @@ class Google:
                 "id": uid, "iCalUID": uid + "@example.com", "status": "confirmed",
                 "eventType": "default", "summary": title,
                 "htmlLink": "https://www.google.com/calendar/event?eid=" + uid,
+                "description": "Notes of " + title, "location": "Room " + title,
                 "start": {"dateTime": start}, "end": {"dateTime": end},
                 "attendees": [{"email": ACCOUNT, "self": True, "responseStatus": "accepted"},
                               {"email": "kim@example.com", "responseStatus": "accepted"}],
@@ -106,6 +108,61 @@ class Google:
 def instant(point):
     text = point.get("dateTime") or point["date"] + "T00:00:00Z"
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def parse_mask(text):
+    """Google's `fields`: names with `a/b` and `a(b,c)`. {} under a name means all of it."""
+    tokens = re.findall(r"[A-Za-z]+|[(),/]", text)
+    if "".join(tokens) != text:
+        raise ValueError(text)
+
+    def one(tree):
+        name = tokens.pop(0)
+        if not name.isalpha():
+            raise ValueError(text)
+        node = tree.setdefault(name, {})
+        if tokens and tokens[0] == "/":
+            tokens.pop(0)
+            one(node)
+        elif tokens and tokens[0] == "(":
+            tokens.pop(0)
+            several(node)
+            if not tokens or tokens.pop(0) != ")":
+                raise ValueError(text)
+
+    def several(tree):
+        if not tokens:
+            raise ValueError(text)
+        one(tree)
+        while tokens and tokens[0] == ",":
+            tokens.pop(0)
+            one(tree)
+
+    tree = {}
+    several(tree)
+    if tokens:
+        raise ValueError(text)
+    return tree
+
+
+def masked(value, tree):
+    """Only what the mask names."""
+    if not tree:
+        return value
+    if isinstance(value, list):
+        return [masked(item, tree) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {k: masked(v, tree[k]) for k, v in value.items() if k in tree}
+
+
+def answer_page(items, query, size):
+    """A page of `items`, or what of it `fields` asks for. Core has to ask with a mask."""
+    try:
+        tree = parse_mask(query["fields"])
+    except (KeyError, ValueError):
+        return refusal(400, "a fields mask that can be read is needed", "invalid")
+    return 200, masked(page(items, query, size), tree)
 
 
 def page(items, query, size):
@@ -235,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
         if kind != "Bearer" or not ends or ends <= now():
             return refusal(401, "Invalid Credentials", "authError")
         if path == "/calendar/v3/users/me/calendarList":
-            return 200, page(google.calendars(), query, google.page_size)
+            return answer_page(google.calendars(), query, google.page_size)
         parts = path.split("/")
         if len(parts) != 6 or parts[3] != "calendars" or parts[5] != "events":
             return refusal(404, "Not Found", "notFound")
@@ -251,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
             return refusal(400, "timeMin and timeMax are needed", "invalid")
         found = [e for e in events if instant(e["end"]) > low and instant(e["start"]) < high]
         found.sort(key=lambda e: instant(e["start"]))
-        return 200, page(found, query, google.page_size)
+        return answer_page(found, query, google.page_size)
 
     def control(self, google, path, body):
         asked = json.loads(body or "{}")
