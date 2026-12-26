@@ -29,7 +29,8 @@ pub fn group(ctx: &Rc<Ctx>, state: &AppState) -> adw::PreferencesGroup {
     };
     let agents = row(
         "Find agents from the desktop's search",
-        "Their names, ticket keys, projects and branches show as you type.",
+        "Their names, ticket keys, projects and branches show as you type. A name can be a \
+         ticket's title that somebody else wrote.",
         "sy-setting-search-agents",
     );
     let inbox = row(
