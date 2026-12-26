@@ -63,11 +63,13 @@ If you want a repository's plugin, MCP server or permission rule, put it into yo
 
 An agent can open other agents with `yard new`, but not an OpenCode agent, because OpenCode asks nothing by default. It is told to name another kind or to ask you. This also holds when OpenCode is the default agent of the repository or of Switchyard.
 
+The same holds when a process of an agent uses `yard new` or the API.
+
 This closes the usual way and is not a wall: an agent runs as you, and a program that talks to Switchyard's socket itself can do what you can do.
 
 ## Ask before it acts
 
-OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise. To make OpenCode ask before it runs a command or changes a file, add this to your OpenCode configuration:
+OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise. Switchyard says so on the page of every OpenCode agent, however the agent was started. To make OpenCode ask before it runs a command or changes a file, add this to your OpenCode configuration:
 
 ```jsonc
 {
@@ -103,6 +105,8 @@ Switchyard refuses an answer that comes from a process of an agent. It cannot re
 Sometimes Switchyard cannot see what an OpenCode agent does. It then shows:
 
 > Switchyard cannot see what this agent does. It runs; answer it in its terminal.
+
+The message goes when Switchyard sees the agent again, or when its run ends.
 
 The agent goes on. Answer it in its terminal. If the agent had a first message that Switchyard could not send, the message says so, and you type it in the terminal.
 
