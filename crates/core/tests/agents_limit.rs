@@ -7,8 +7,10 @@ use common::direct::{id_of, rig, Rig};
 use common::Client;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use switchyard_proto::error_code;
+use switchyard_proto::{error_code, OpenedBy, Session, SessionState};
 
+const TWENTY_OPEN: &str = "Agents on this computer already have 20 open agents that they opened. \
+     Go on with those, or ask the owner to open one in Switchyard.";
 const TEN_IN_TEN_MINUTES: &str = "Agents on this computer opened 10 agents in the last 10 minutes. \
      Go on without a new one, or ask the owner to open it in Switchyard.";
 
@@ -59,6 +61,35 @@ async fn agents_here_open_at_most_10_agents_in_10_minutes() {
     clock.fetch_add(601, Ordering::SeqCst);
     let answer = rig.client.call(1, "agents.open", opening(&opener)).await;
     assert!(answer.get("error").is_none(), "after ten minutes: {answer}");
+}
+
+#[tokio::test]
+async fn agents_here_have_at_most_20_open_agents() {
+    let mut rig = rig().await;
+    let opener = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    let store = rig.store();
+    let base: Session = serde_json::from_value(rig.session(&opener).await).unwrap();
+    for n in 0..20 {
+        let mut opened = base.clone();
+        opened.id = format!("opened-by-agent-{n}");
+        opened.opened_by = Some(OpenedBy {
+            agent: Some("planner".into()),
+            host: "local".into(),
+        });
+        store.upsert_session(&opened).unwrap();
+    }
+    let answer = rig.client.call(1, "agents.open", opening(&opener)).await;
+    assert_eq!(
+        refused(&answer),
+        (error_code::CONFLICT, TWENTY_OPEN.to_string()),
+        "the 21st"
+    );
+
+    let mut one = store.get_session("opened-by-agent-0").unwrap().unwrap();
+    one.state = SessionState::Done;
+    store.upsert_session(&one).unwrap();
+    let answer = rig.client.call(1, "agents.open", opening(&opener)).await;
+    assert!(answer.get("error").is_none(), "one is over: {answer}");
 }
 
 #[tokio::test]
