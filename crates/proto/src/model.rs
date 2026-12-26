@@ -731,9 +731,14 @@ pub const HELPER_OPENCODE_SERVER: &str = "opencode_server";
 pub struct LaunchHelper {
     pub kind: String,
     pub argv: Vec<String>,
-    /// Switchyard's words for the agent, then the owner's message. Not in `Debug`.
+    /// Switchyard's words for the agent, then the owner's message. Sent only when the
+    /// conversation has no message yet. Not in `Debug`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_message: Option<String>,
+    /// The message with which a conversation that exists goes on. Sent once for this launch.
+    /// Not in `Debug`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_message: Option<String>,
 }
 
 impl std::fmt::Debug for LaunchHelper {
