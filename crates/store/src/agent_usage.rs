@@ -7,11 +7,17 @@ use super::{Result, Store};
 pub type Totals = switchyard_proto::UsageTotals;
 
 impl Store {
-    pub fn usage_seen(&self, _session_id: &str, _model: &str) -> Result<Option<Totals>> {
+    pub fn usage_seen(
+        &self,
+        _session_id: &str,
+        _conversation_id: &str,
+        _model: &str,
+    ) -> Result<Option<Totals>> {
         Ok(None)
     }
 
-    pub fn set_usage_seen(&self, _session_id: &str, _model: &str, _totals: &Totals) -> Result<()> {
+    /// The conversation and the model are those of `totals`.
+    pub fn set_usage_seen(&self, _session_id: &str, _totals: &Totals) -> Result<()> {
         Ok(())
     }
 }

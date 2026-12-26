@@ -51,7 +51,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `teach.add` | `{project, id, line?}` | `TeachView` |
 | `teach.refuse` | `{project, id, undo?}` | `TeachView` |
 | `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
-| `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions") |
+| `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions"); `{reply}` in place of `output` for a kind answered by API (see "OpenCode") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
 | `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |
 | `runs.exited` | `{session_id, run_id, exit_code?, signal?, cause}` | `{}` |
@@ -1407,11 +1407,11 @@ OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`.
 
 **Two programs.** `yard run` starts the server (`opencode serve --hostname 127.0.0.1 --port N`), then the screen (`opencode --server http://127.0.0.1:N --session ID`, with `--prompt` at a first start). The server's password is made by `yard run` and is only in the environment of the two (`OPENCODE_PASSWORD`): never in a file, a log, a command line or a message to Core. The server listens on loopback only.
 
-**`Launch.helper`** is `{kind: "opencode_server", argv}`: the server's command without the port; `argv` of the launch is the screen's command. `yard run` adds `--port N` to the one and `--server URL` to the other, and refuses a kind it does not know or a `--hostname` other than `127.0.0.1`. A `Launch` without it is written as before. On a host Core offers an OpenCode launch only when the Runner there is new enough: -32005 "Update Switchyard on this computer to use OpenCode."
+**`Launch.helper`** is `{kind: "opencode_server", argv}`: the server's command without the port; `argv` of the launch is the screen's command. `yard run` adds `--port N` to the one and `--server URL` to the other, and refuses a kind it does not know or a `--hostname` other than `127.0.0.1`. The server's program is always the program of the screen: whoever finds the full path of the one, Core or the Runner of a host, writes it into both. A `Launch` without it is written as before. On a host Core offers an OpenCode launch only when the Runner there is new enough: -32005 "Update Switchyard on this computer to use OpenCode."
 
 **The conversation.** `Session.conversation_id` is OpenCode's session id, taken from `session_id` of `SessionStart`. A later start continues it with `--session ID`. When OpenCode refuses Switchyard's id at the first start (trial), `yard run` makes a session (`POST /api/session`) before the screen.
 
-**Events.** `yard run` reads `GET /api/event` and sends each event as `hook.event`, with the payload fields Core already reads (`session_id`, `tool_name`, `tool_input`, `last_assistant_message`, `error`, `notification_type`, `agent_id`). The names of OpenCode's events are those of its server page; their fields, and so what fills each payload field, wait for the trial.
+**Events.** `yard run` reads `GET /api/event` and sends each event as `hook.event`, with the payload fields Core already reads (`session_id`, `tool_name`, `tool_input`, `last_assistant_message`, `error`, `notification_type`, `agent_id`, `agent_type`). The names of OpenCode's events are those of its server page; their fields, and so what fills each payload field, wait for the trial.
 
 | OpenCode | `hook.event` | Waits for the trial |
 |---|---|---|
