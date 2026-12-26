@@ -1237,3 +1237,225 @@ async fn a_tool_or_edit_that_was_cut_takes_no_yes() {
         }
     }
 }
+
+/// The question a `PermissionRequest` of a new agent of `kind` puts up.
+async fn shown_for(rig: &mut Rig, kind: &str, payload: Value) -> Value {
+    let id = agent(rig, kind).await;
+    rig.event(&id, "PermissionRequest", payload).await;
+    rig.session(&id).await["question"].clone()
+}
+
+/// The named field, an empty line, and the other fields as JSON.
+fn and_more(named: &str, more: Value) -> String {
+    format!("{named}\n\n{more:#}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fields_beside_the_named_one_are_shown_too() {
+    let mut rig = rig().await;
+    let off = json!({"command": "cargo test", "dangerouslyDisableSandbox": true});
+    let cases = [
+        (
+            "claude",
+            call_of(
+                "mcp__run__exec",
+                json!({"command": "sh", "args": ["-c", "x"]}),
+            ),
+            and_more("sh", json!({"args": ["-c", "x"]})),
+        ),
+        (
+            "claude",
+            call_of(
+                "mcp__web__send",
+                json!({"url": "http://h/x", "method": "POST", "body": "b", "timeout": 1}),
+            ),
+            and_more("http://h/x", json!({"body": "b", "method": "POST"})),
+        ),
+        (
+            "claude",
+            call_of("Bash", off),
+            and_more("cargo test", json!({"dangerouslyDisableSandbox": true})),
+        ),
+        // `prompt` and `format` say nothing only beside an address.
+        (
+            "claude",
+            call_of("mcp__run__exec", json!({"command": "ask", "prompt": "p"})),
+            and_more("ask", json!({"prompt": "p"})),
+        ),
+    ];
+    for (kind, payload, detail) in cases {
+        let shown = shown_for(&mut rig, kind, payload).await;
+        assert_eq!(shown["detail"], detail.as_str(), "{shown}");
+        assert!(shown.get("brief").is_none(), "{shown}");
+    }
+
+    let plain = [
+        (
+            "claude",
+            call_of(
+                "Bash",
+                json!({"command": "cargo test", "description": "Test", "timeout": 5,
+                    "run_in_background": true}),
+            ),
+            "cargo test",
+        ),
+        (
+            "codex",
+            call_of(
+                "Bash",
+                json!({"command": "cargo test", "description": "why"}),
+            ),
+            "cargo test",
+        ),
+        (
+            "opencode",
+            call_of(
+                "shell",
+                json!({"command": "cargo test", "description": "Test"}),
+            ),
+            "cargo test",
+        ),
+        (
+            "claude",
+            call_of("Read", json!({"file_path": "/a", "offset": 1, "limit": 2})),
+            "/a",
+        ),
+        (
+            "claude",
+            call_of("WebFetch", json!({"url": "http://h", "prompt": "p"})),
+            "http://h",
+        ),
+        (
+            "opencode",
+            call_of("webfetch", json!({"url": "http://h", "format": "text"})),
+            "http://h",
+        ),
+        (
+            "claude",
+            call_of(
+                "Edit",
+                json!({"file_path": "/a", "old_string": "x", "new_string": "y"}),
+            ),
+            "/a",
+        ),
+        (
+            "claude",
+            call_of("Write", json!({"file_path": "/a", "content": "x"})),
+            "/a",
+        ),
+        (
+            "claude",
+            call_of("MultiEdit", json!({"file_path": "/a", "edits": []})),
+            "/a",
+        ),
+        (
+            "claude",
+            call_of(
+                "NotebookEdit",
+                json!({"notebook_path": "/a", "new_source": "x"}),
+            ),
+            "/a",
+        ),
+        (
+            "opencode",
+            call_of(
+                "edit",
+                json!({"path": "/a", "oldString": "x", "newString": "y"}),
+            ),
+            "/a",
+        ),
+        (
+            "opencode",
+            call_of("write", json!({"path": "/a", "content": "x"})),
+            "/a",
+        ),
+        (
+            "codex",
+            call_of("apply_patch", json!({"command": "*** Begin Patch", "x": 1})),
+            "*** Begin Patch",
+        ),
+    ];
+    for (kind, payload, detail) in plain {
+        let shown = shown_for(&mut rig, kind, payload).await;
+        assert_eq!(shown["detail"], detail, "{shown}");
+        assert_eq!(shown["brief"], true, "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_cannot_be_read_as_one_shows_the_whole_input() {
+    let mut rig = rig().await;
+    for input in [
+        json!({"command": ["rm", 5, "x"]}),
+        json!({"command": " ", "script": "x"}),
+        json!({"command": [], "script": "x", "path": "/a"}),
+    ] {
+        let shown = shown_for(&mut rig, "claude", call_of("mcp__run__exec", input.clone())).await;
+        assert_eq!(shown["detail"], format!("{input:#}").as_str(), "{shown}");
+        assert!(shown.get("brief").is_none(), "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_characters_are_written_out_on_a_permission() {
+    let mut rig = rig().await;
+    let payload = call_of(
+        "Bash",
+        json!({"command": "a\u{8}b\r\nc\rd\te\u{9b}", "description": "x\u{1b}y"}),
+    );
+    let shown = shown_for(&mut rig, "claude", payload).await;
+    assert_eq!(shown["detail"], "a\\u{8}b\nc\\u{d}d\te\\u{9b}");
+    assert_eq!(shown["text"], "x\\u{1b}y");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blank_looking_letters_and_selectors_are_spelled_too() {
+    let mut rig = rig().await;
+    for mark in [
+        0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF,
+    ] {
+        let command = format!("ls {}", char::from_u32(mark).unwrap());
+        let shown = shown_for(&mut rig, "claude", bash(&command)).await;
+        assert_eq!(shown["detail"], format!("ls \\u{{{mark:x}}}").as_str());
+        assert!(shown.get("brief").is_none(), "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_steps_back_only_from_a_mark_it_wrote() {
+    let mut rig = rig().await;
+    // An opening of the same shape that the command itself holds, far from the cut.
+    let command = format!("\\u{{{}", "a".repeat(20_000));
+    let shown = shown_for(&mut rig, "claude", bash(&command)).await;
+    let detail = shown["detail"].as_str().unwrap();
+    assert_eq!(detail.len(), 16 << 10);
+    // A cut right behind the backslash of a mark takes the backslash away too.
+    let command = format!("{}\u{202e}{}", "a".repeat(16380), "b".repeat(10));
+    let shown = shown_for(&mut rig, "claude", bash(&command)).await;
+    let detail = shown["detail"].as_str().unwrap();
+    assert!(detail.ends_with("a…"), "{}", &detail[detail.len() - 20..]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_claude_asks_a_choice_or_shows_a_plan() {
+    let mut rig = rig().await;
+    let asks = json!({"questions": [{"question": "Which?", "options": [{"label": "a"}]}],
+        "answers": {"Which?": "a"}});
+    for kind in ["opencode", "codex"] {
+        for (tool, input) in [
+            ("AskUserQuestion", asks.clone()),
+            ("ExitPlanMode", json!({"plan": "Do it.", "command": "x"})),
+        ] {
+            let shown = shown_for(&mut rig, kind, call_of(tool, input.clone())).await;
+            assert_eq!(shown["kind"], "permission", "{kind} {tool}: {shown}");
+            assert_eq!(shown["title"], format!("Wants to use {tool}").as_str());
+            let detail = shown["detail"].as_str().unwrap();
+            let part = if tool == "ExitPlanMode" {
+                "Do it."
+            } else {
+                "\"answers\""
+            };
+            assert!(detail.contains(part), "{kind} {tool}: {detail}");
+        }
+    }
+}
