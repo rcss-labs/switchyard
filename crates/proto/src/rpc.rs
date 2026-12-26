@@ -190,6 +190,11 @@ pub enum Event {
         bundle: Box<crate::bundle::Bundle>,
     },
     /// Something to show as a native notification.
+    // Calendar and held notifications
+    /// Clients call `calendar.accounts` and `calendar.now` again.
+    CalendarChanged {},
+    /// Clients call `hold.get` again.
+    HoldChanged {},
     Notice {
         kind: NoticeKind,
         title: String,
@@ -238,6 +243,11 @@ pub enum NoticeKind {
     AgentOpened,
     /// An agent's own connection to a server needs the owner: the title is the session's name.
     ServerNeedsYou,
+    // Calendar and held notifications
+    /// A meeting begins soon and agents wait for the owner.
+    MeetingSoon,
+    /// The one notification after a hold.
+    HoldSummary,
 }
 
 /// Core watches for circles: `Session.circles`, `sessions.circles`, `sessions.tell`.
@@ -295,6 +305,11 @@ pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
 /// `servers.*`, the event `servers_changed` and the notice `server_needs_you`.
 pub const CAPABILITY_SERVERS: &str = "servers";
+// Calendar and held notifications
+/// `calendar.*`, the setting `calendar` and the event `calendar_changed`.
+pub const CAPABILITY_CALENDAR: &str = "calendar";
+/// `hold.*` and the event `hold_changed`.
+pub const CAPABILITY_HOLD: &str = "hold";
 
 pub mod method {
     pub const SERVERS_LIST: &str = "servers.list";
