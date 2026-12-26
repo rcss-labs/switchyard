@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `launcher`: see "Desktop search") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -75,7 +75,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `templates.delete` | `{id}` | `{}` |
 | `templates.sort` | `{ids: string[]}` | `Template[]` |
 | `templates.from_session` | `{id}` (a session) | `Template`, not saved |
-| `settings.get` | none | `Settings` |
+| `settings.get` | none | `Settings` (`launcher`: see "Desktop search") |
 | `settings.save` | `{settings}`; a key that is missing keeps its stored value | `Settings` |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
@@ -1469,3 +1469,50 @@ Core reads only what was added since the last call, so asking every 2 seconds is
 - The usage history stays complete: every figure of `usage.history` and `usage.summary` is the same before and after. Only `state` of the session in `UsageHistory.sessions` becomes null, as for a discarded one.
 - An inbox item linked to the session is unlinked (`session_id` null), so it can be sent again; `inbox_changed` is sent.
 - Subscribers receive `{"type":"session_removed","data":{"id"}}` for each removed session. The session does not come back after a Core restart or a reconnect (clients re-list). A client that gets -32601 talks to an older Core: it hides the feature.
+
+## Desktop search
+
+A Core with `launcher` in its `capabilities` answers what KRunner, GNOME's overview and Spotlight show. The search only opens places: nothing reachable from it starts, answers, finishes or changes anything. Design: `docs/superpowers/specs/2026-12-26-launcher-design.md`. The Rust types are in `crates/proto/src/launcher.rs`; `crates/proto/tests/fixtures/launcher.json` is the table that every reader of a place is tested with.
+
+**Method.** `launcher.query {words, limit?}` answers `{entries: LauncherEntry[]}`. It reads only what Core already holds; no service is asked. `words` is at most 200 characters; `limit` is 6 unless given, 1 to 20; anything else is -32602. It is for the owner's own programs on Core's socket: a host's link is refused (-32601). An older Core answers -32601.
+
+`LauncherEntry`: `{kind, id?, title, note, waiting}`. `title` is at most 120 characters. `title` and `note` hold no control characters. An entry never carries a question's text, a command, a brief, a ticket's body or a path.
+
+| `kind` | `id` | `title` | `note` |
+|---|---|---|---|
+| `agent` | the session | the name with its ticket key, as the apps show it | the state in one word, ` · `, the project ("asks · infra") |
+| `item` | the Inbox item | its title | the source's name |
+| `new` | none | "New agent", or "New agent: TEXT" | |
+| `questions` | none | "Questions" | "N agents wait" ("1 agent waits"), or empty |
+| `open` | none | "Open Switchyard" | |
+
+A client skips a kind it does not know, or lets it show the window.
+
+**Matching and order.**
+
+- `words` are split at white space and compared without regard to case. Fewer than two characters in all: no entries.
+- The first word `yard` or `agent` is the trigger and is not searched for. The trigger alone answers `questions`, `new`, `open`. The trigger with more answers `new` first, titled "New agent: REST" (REST cleaned as a text, below; the title cut at 120), then what REST finds. Without the trigger there is no `new`.
+- An agent is found when every word occurs in its name, ticket key, project or branch. Removed agents are never found. Agents that wait come first, then the latest; `waiting` is true for those and false in every other entry.
+- `questions` follows the agents when one of those found waits, or after the trigger when any agent waits.
+- With `settings.launcher.inbox`, the Inbox items whose title holds every word follow.
+- At most `limit` entries in all; `new`, when it is there, is always among them.
+
+**Settings.** `Settings.launcher` is `{"agents": true, "inbox": false}`; a Core or a stored setting without it, or without one of its fields, means these. `settings.save` replaces the whole of it, so send both fields. With `agents` off there is never an `agent` entry, and `questions` comes only after the trigger, with an empty `note`. With `inbox` off there is no `item`.
+
+**Places.** What Return opens, as the helper hands it to an app (`SWITCHYARD_OPEN`, KDE's `Open`, GNOME's action):
+
+| Place | Opens |
+|---|---|
+| `agent:ID` | the agent |
+| `ask:ID` | the agent at its question (an `agent` entry with `waiting`) |
+| `item:ID` | the Inbox on that item |
+| `new` | the New agent form; the text comes beside it (`SWITCHYARD_OPEN_TEXT`) and nothing is started |
+| `questions` | the Questions screen |
+| `show` | the window (an `open` entry) |
+
+The id of an agent is 1 to 64 ASCII letters, digits, `-` and `_`. The id of an Inbox item comes from its service (`jira:DO-1`, `github:owner/repo#1`, an alarm's name): 1 to 512 characters without control characters. Anything else is no place: the helper starts nothing, and an app only shows its window.
+
+A text (the typed words for the form), at every reader: line breaks (also U+2028 and U+2029) and tabs become spaces, other control characters are dropped, and it is trimmed and cut at 2,000 characters (Unicode scalar values). Typed words are never put on a command line or in a log.
+
+**The Mac's addresses.** `switchyard://agent/ID`, `switchyard://ask/ID`, `switchyard://item/ID` (ID percent-encoded; an agent's or ask's id as above), `switchyard://new?text=TEXT`, `switchyard://questions`. No port, user or fragment, at most one path part; anything else only shows the window.
+
