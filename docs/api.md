@@ -1446,7 +1446,7 @@ Clients save their own view state: selected agent, filters, sidebar and window s
 
 ## Folder trust
 
-Claude Code and Codex may ask "trust this folder?" in a folder they have not met. The owner answers in the terminal, as in any other terminal, and the program keeps the answer. The session shows `waiting_on_me` / `terminal` meanwhile. A repository's own configuration of Claude Code and Codex loads as it does in a terminal.
+Claude Code and Codex may ask "trust this folder?" in a folder they have not met. The owner answers in the terminal, as in any other terminal, and the program keeps the answer. The session shows `waiting_on_me` / `terminal` meanwhile. A repository's own configuration of Claude Code and Codex loads as it does in a terminal. OpenCode asks no such question, so `yard run` starts it without the repository's own configuration and hands over the `AGENTS.md` files itself (see [the guide](opencode.md#a-repositorys-own-settings)).
 
 ## Agent kinds
 
