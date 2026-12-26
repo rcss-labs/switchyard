@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use switchyard_proto::{AgentKind, CliCheck};
+use switchyard_proto::{kinds, AgentKind, CliCheck};
 
 const MAX_OUTPUT: usize = 64 * 1024;
 /// For reading the rest of the output once the program has ended.
@@ -96,7 +96,7 @@ pub(crate) fn codex_at_least(
 ) -> bool {
     let Some(path) = chosen
         .map(Path::to_path_buf)
-        .or_else(|| programs.find("codex"))
+        .or_else(|| programs.find(kinds::of(AgentKind::Codex).program))
     else {
         return false;
     };
@@ -127,10 +127,7 @@ pub fn check_cli(
     programs: &ProgramFinder,
     limit: Duration,
 ) -> CliCheck {
-    let name = match agent {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-    };
+    let name = kinds::of(agent).program;
     let Some(path) = chosen
         .map(Path::to_path_buf)
         .or_else(|| programs.find(name))
@@ -193,10 +190,7 @@ pub fn help_names_flag(
     flag: &str,
     limit: Duration,
 ) -> Option<bool> {
-    let name = match agent {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-    };
+    let name = kinds::of(agent).program;
     let path = chosen
         .map(Path::to_path_buf)
         .or_else(|| programs.find(name))?;
@@ -216,16 +210,16 @@ pub fn help_names_flag(
     }))
 }
 
-/// Claude Code, then Codex; `chosen` in the same order.
+/// One check per kind given, in the order given; each with the program the owner chose for it.
 pub fn check_clis(
-    chosen: [Option<&Path>; 2],
+    agents: &[(AgentKind, Option<&Path>)],
     programs: &ProgramFinder,
     limit: Duration,
 ) -> Vec<CliCheck> {
-    vec![
-        check_cli(AgentKind::Claude, chosen[0], programs, limit),
-        check_cli(AgentKind::Codex, chosen[1], programs, limit),
-    ]
+    agents
+        .iter()
+        .map(|&(agent, chosen)| check_cli(agent, chosen, programs, limit))
+        .collect()
 }
 
 #[cfg(test)]
@@ -238,6 +232,9 @@ mod tests {
         std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+
+    const BOTH: [(AgentKind, Option<&Path>); 2] =
+        [(AgentKind::Claude, None), (AgentKind::Codex, None)];
 
     fn finder(dir: &Path) -> ProgramFinder {
         ProgramFinder::new(dir, None, format!("{}:/usr/bin:/bin", dir.display()).into())
@@ -299,7 +296,7 @@ mod tests {
             "codex",
             r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "Logged in using ChatGPT"; exit 0;; esac"#,
         );
-        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
+        let out = check_clis(&BOTH, &finder(d.path()), Duration::from_secs(5));
         assert_eq!(out[0].agent, AgentKind::Claude);
         assert_eq!(out[0].version.as_deref(), Some("2.1.355"));
         assert_eq!(out[0].logged_in, Some(true));
@@ -310,10 +307,41 @@ mod tests {
     }
 
     #[test]
+    fn the_check_goes_through_the_kinds_it_is_given() {
+        let d = tempfile::tempdir().unwrap();
+        tool(
+            d.path(),
+            "claude",
+            r#"case "$1" in --version) echo "2.1.355 (Claude Code)";; auth) echo '{"loggedIn": true}';; esac"#,
+        );
+        tool(
+            d.path(),
+            "codex",
+            r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "Logged in using ChatGPT"; exit 0;; esac"#,
+        );
+        let only_codex = check_clis(
+            &[(AgentKind::Codex, None)],
+            &finder(d.path()),
+            Duration::from_secs(5),
+        );
+        assert_eq!(only_codex.len(), 1);
+        assert_eq!(only_codex[0].agent, AgentKind::Codex);
+        assert_eq!(only_codex[0].version.as_deref(), Some("0.163.0"));
+
+        let reversed = check_clis(
+            &[(AgentKind::Codex, None), (AgentKind::Claude, None)],
+            &finder(d.path()),
+            Duration::from_secs(5),
+        );
+        let order: Vec<AgentKind> = reversed.iter().map(|c| c.agent).collect();
+        assert_eq!(order, [AgentKind::Codex, AgentKind::Claude]);
+    }
+
+    #[test]
     fn a_missing_cli_is_reported_with_a_plain_problem() {
         let d = tempfile::tempdir().unwrap();
         tool(d.path(), "claude", r#"echo "2.0.0 (Claude Code)""#);
-        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
+        let out = check_clis(&BOTH, &finder(d.path()), Duration::from_secs(5));
         assert!(!out[1].found);
         assert!(out[1].problem.as_deref().unwrap().contains("codex"));
         assert_eq!(out[1].logged_in, None);
@@ -332,7 +360,7 @@ mod tests {
             "codex",
             r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "something else"; exit 3;; esac"#,
         );
-        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
+        let out = check_clis(&BOTH, &finder(d.path()), Duration::from_secs(5));
         assert_eq!(out[0].logged_in, Some(false));
         assert!(out[0].problem.as_deref().unwrap().contains("not logged in"));
         assert_eq!(out[1].logged_in, None, "not guessed as 'no'");
@@ -344,7 +372,7 @@ mod tests {
             "codex",
             r#"case "$1" in --version) echo "codex-cli 0.163.0";; login) echo "Not logged in" >&2; exit 1;; esac"#,
         );
-        let out = check_clis([None, None], &finder(d.path()), Duration::from_secs(5));
+        let out = check_clis(&BOTH, &finder(d.path()), Duration::from_secs(5));
         assert_eq!(out[1].logged_in, Some(false));
         assert!(out[1].problem.as_deref().unwrap().contains("not logged in"));
     }
@@ -354,7 +382,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         tool(d.path(), "claude", "sleep 30");
         let started = Instant::now();
-        let out = check_clis([None, None], &finder(d.path()), Duration::from_millis(300));
+        let out = check_clis(&BOTH, &finder(d.path()), Duration::from_millis(300));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(out[0].found && out[0].version.is_none());
         assert!(out[0].problem.is_some());
