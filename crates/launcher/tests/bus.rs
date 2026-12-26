@@ -1,6 +1,8 @@
 //! The helper on a private bus with a stand-in Core. Nothing here may reach the caller's
 //! session bus, Core or app: every process starts with an empty environment whose bus
 //! address, runtime folder, socket, PATH and app are all in a temporary folder.
+//! Linux only, as the helper itself: a Mac has no session bus.
+#![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
 use std::fs;
