@@ -430,3 +430,43 @@ async fn a_turn_at_the_hosted_model_is_said_once() {
     let said = common::direct::notices(&mut listener, "agent_in_circles", 0).await;
     assert!(said.is_empty(), "{said:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_could_not_be_posted_leaves_it_to_the_terminal() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let question = ask(&mut rig, &id, bash("ls")).await;
+    let hook = waiting(&rig, &id, &question).await;
+    answer(&mut rig, &id, &question, json!({"yes": {}})).await;
+    told(hook).await;
+    let prompt = json!({"notification_type": "permission_prompt"});
+    rig.event(&id, "Notification", prompt).await;
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "{s}");
+    assert!(s.get("question").is_none(), "{s}");
+}
+
+#[tokio::test]
+async fn usage_of_an_unknown_model_is_counted() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let mut usage = totals("ses_1", 100, None);
+    usage["model"] = json!("unknown");
+    rig.event(&id, "Usage", usage).await;
+    assert_eq!(used(&mut rig, &id).await.0, 100);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_on_the_screen_leaves_an_interruption_to_be_told() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let question = ask(&mut rig, &id, bash("ls")).await;
+    let over = json!({"session_id": id, "question_id": question, "over": true});
+    rig.ok("hook.answer", over).await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    rig.event(&id, "Interrupt", json!({})).await;
+    let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
+    assert_eq!(said, ["Interrupted."]);
+}
