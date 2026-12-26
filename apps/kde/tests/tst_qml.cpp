@@ -10635,9 +10635,13 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         list.remove("rdp_program");
         list.insert("usable", false);
         list.insert("note", "Update Switchyard on debian-box to use servers.");
+        list.insert("update_command", "yard host add debian-box sam@debian-box.lan");
         s.daemon.serverLists.insert("s3", list);
+        s.daemon.setServer("s3", "v1", {{"state", "new"}, {"problem", QJsonObject{{"kind", "reached"}, {"text", "It answers. The password was not tried."}}}});
         openServers(s);
-        QVERIFY(wordsOf(s, "serversUpdateCommand").startsWith("yard host add debian-box "));
+        QCOMPARE(wordsOf(s, "serversUpdateCommand"), QString("yard host add debian-box sam@debian-box.lan"));
+        QVERIFY(wordsOf(s, "serverState-v1").startsWith("Answers"));
+        QCOMPARE(s.itemNamed("serverState-v1")->property("color").value<QColor>(), s.itemNamed("serverTarget-v1")->property("color").value<QColor>());
         QVERIFY(s.itemNamed("serversUpdateCommand")->property("selectByMouse").toBool());
         QCOMPARE(wordsOf(s, "serverInstall-v3"), QString("sudo apt install freerdp3-x11"));
         QVERIFY(s.itemNamed("serverInstall-v3")->property("selectByMouse").toBool());
@@ -10685,6 +10689,16 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
             s.daemon.serversChanged("s3");
             QTRY_COMPARE(s.controller.servers()->rows()->rowCount(), 4);
             pictures(s, "servers-list");
+            {
+                const QJsonObject before = s.daemon.serverLists.value("s3");
+                s.daemon.setServer("s3", "v1", {{"state", "new"}, {"problem", QJsonObject{{"kind", "reached"}, {"text", "It answers. The password was not tried."}}}});
+                s.daemon.serversChanged("s3");
+                QTRY_VERIFY(wordsOf(s, "serverState-v1").startsWith("Answers"));
+                pictures(s, "servers-answers");
+                s.daemon.serverLists.insert("s3", before);
+                s.daemon.serversChanged("s3");
+                QTRY_VERIFY(!wordsOf(s, "serverState-v1").startsWith("Answers"));
+            }
             // The end of a list that does not fit, too.
             auto *flick = s.itemNamed("serverRemove-v4")->parentItem();
             while (flick && flick->metaObject()->indexOfProperty("contentY") < 0) flick = flick->parentItem();
@@ -10776,12 +10790,14 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
             pictures(s, "servers-host");
             l.insert("usable", false);
             l.insert("note", "Update Switchyard on debian-box to use servers.");
+            l.insert("update_command", "yard host add debian-box sam@debian-box.lan");
             s.daemon.serverLists.insert("s3", l);
             s.daemon.serversChanged("s3");
             QTRY_VERIFY(shown(s, "serversUpdateCommand"));
             pictures(s, "servers-host-update");
             l.insert("usable", true);
             l.remove("note");
+            l.remove("update_command");
             s.daemon.serverLists.insert("s3", l);
             s.daemon.serversChanged("s3");
             QTRY_VERIFY(!shown(s, "serversUpdateCommand"));
