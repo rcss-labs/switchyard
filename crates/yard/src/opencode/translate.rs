@@ -595,29 +595,26 @@ impl Conversation {
         let call = call_id(&data["source"]["id"]).unwrap_or_default();
         let note = self.note(sid);
         note.requests.insert(request.clone());
-        let (name, input) = match note.calls.get(&call) {
-            Some((name, input)) if !input.is_null() => (name.clone(), input.clone()),
-            // The call was not seen: what the request itself names is shown.
+        let (name, input, incomplete) = match note.calls.get(&call) {
+            Some((name, input)) if !input.is_null() => {
+                // A string that `capped` cut is this long at the least.
+                let command = input["command"].as_str();
+                let cut_off = command.is_some_and(|c| c.len() > MAX_TEXT - 4);
+                (name.clone(), input.clone(), cut_off)
+            }
+            // The call was not seen: the request names parts of it, which make no command.
             _ => {
                 let action = cut(data["action"].as_str().unwrap_or("tool")).to_string();
-                let resources = capped(&data["resources"]);
-                let listed: Vec<&str> = resources
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                let input = if action == "shell" {
-                    json!({"command": cut(&listed.join("\n"))})
-                } else {
-                    json!({"resources": resources})
-                };
-                (action, input)
+                let input = json!({"resources": capped(&data["resources"])});
+                (action, input, true)
             }
         };
         let mut payload = self.payload(sid);
         payload["tool_name"] = json!(name);
         payload["tool_input"] = input;
+        if incomplete {
+            payload["incomplete"] = json!(true);
+        }
         steps.push(Step::Ask {
             session: sid.to_string(),
             request,
@@ -885,6 +882,54 @@ mod tests {
         };
         assert_eq!(payload["tool_use_id"], "é".repeat(128));
         assert_eq!(sum.conversation.dropped(), 0);
+    }
+
+    #[test]
+    fn a_request_whose_call_was_not_seen_is_told_as_known_in_parts() {
+        let parts = ["test -n x", "echo A", "echo B"];
+        for action in ["shell", "edit"] {
+            let mut sum = Sum::new();
+            sum.of(ROOT, "started");
+            let request = json!({"id": "per_1", "action": action, "resources": parts,
+                "source": {"id": "missed"}});
+            let snapshot = Snapshot {
+                active: BTreeSet::from([ROOT.to_string()]),
+                sessions: vec![SessionNow {
+                    id: ROOT.into(),
+                    permissions: Some(vec![request]),
+                    ..SessionNow::default()
+                }],
+            };
+            let steps = sum.conversation.to_hook(&Seen::Resync(snapshot), sum.now);
+            let [Step::Ask { payload, .. }] = &steps[..] else {
+                panic!("{steps:?}");
+            };
+            assert_eq!(payload["tool_name"], action);
+            assert_eq!(payload["tool_input"], json!({ "resources": parts }));
+            assert_eq!(payload["incomplete"], true);
+        }
+    }
+
+    #[test]
+    fn a_seen_calls_command_is_whole_unless_it_had_to_be_cut() {
+        let long = "x".repeat(MAX_TEXT + 1);
+        for (command, incomplete) in [("test -n x && echo A", false), (long.as_str(), true)] {
+            let mut sum = Sum::new();
+            sum.of(ROOT, "started");
+            let data = json!({"sessionID": ROOT, "id": "c", "input": {"command": command}});
+            sum.see("session.tool.called", data);
+            let data = json!({"sessionID": ROOT, "id": "per_1", "source": {"id": "c"}});
+            let steps = sum.conversation.to_hook(
+                &Seen::Event(json!({"type": "permission.asked", "data": data})),
+                sum.now,
+            );
+            let [Step::Ask { payload, .. }] = &steps[..] else {
+                panic!("{steps:?}");
+            };
+            assert_eq!(payload["tool_input"]["command"], cut(command));
+            let told = payload.get("incomplete");
+            assert_eq!(told, incomplete.then_some(&json!(true)));
+        }
     }
 
     #[test]

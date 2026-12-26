@@ -59,6 +59,21 @@ impl Engine {
         self.sessions_create_resuming(req, None).await
     }
 
+    /// The kind of agent a request starts: the one it names, else the repository's default,
+    /// else the owner's.
+    pub(super) fn kind_to_start(&self, req: &CreateSession) -> Result<AgentKind, RpcError> {
+        if let Some(named) = req.agent {
+            return Ok(named);
+        }
+        let repo_cfg = match &req.workspace {
+            WorkspaceRequest::Worktree { repo_path, .. } => {
+                self.store.get_repo(repo_path).map_err(store_err)?
+            }
+            _ => None,
+        };
+        Ok(repo_cfg.map_or_else(|| self.settings().default_agent, |r| r.default_agent))
+    }
+
     /// A new agent that goes on with `resume`, a conversation the tool has.
     pub(super) async fn sessions_create_resuming(
         &self,
@@ -75,12 +90,6 @@ impl Engine {
                 return Err(invalid(format!("unknown host {host}")));
             }
         }
-        let repo_cfg = match &req.workspace {
-            WorkspaceRequest::Worktree { repo_path, .. } => {
-                self.store.get_repo(repo_path).map_err(store_err)?
-            }
-            _ => None,
-        };
         let source = match &req.source_item_id {
             Some(id) => Some(
                 self.store
@@ -90,10 +99,7 @@ impl Engine {
             ),
             None => None,
         };
-        let agent = req
-            .agent
-            .or(repo_cfg.as_ref().map(|r| r.default_agent))
-            .unwrap_or(settings.default_agent);
+        let agent = self.kind_to_start(&req)?;
         // Before a workspace is made for an agent that could not run in it.
         if self.opencode_too_old(agent, &host) {
             return Err(conflict(UPDATE_FOR_OPENCODE));

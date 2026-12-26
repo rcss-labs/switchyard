@@ -692,6 +692,12 @@ fn answer_one(
         asked.remove(question);
         return Ok(Vec::new());
     }
+    // Before anything is removed, queued or typed.
+    if open.shown.incomplete && matches!(answer, Answer::Yes { .. }) {
+        return Err(invalid(
+            "Switchyard knows only parts of this command. Answer Yes in the terminal.",
+        ));
+    }
     let answers = can(agent).answers;
     let through = match answers {
         Answers::Hook | Answers::Api => kind != QuestionKind::Message,
@@ -836,17 +842,35 @@ fn detail_of(input: &Value) -> Option<String> {
         .map(|d| capped(&d))
 }
 
+/// The known parts of a call that is not known whole, one per line.
+fn parts_of(input: &Value) -> Option<String> {
+    let parts = input["resources"].as_array()?;
+    let lines: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+    (!lines.is_empty()).then(|| capped(&lines.join("\n")))
+}
+
 fn runs_a_command(tool: &str) -> bool {
     matches!(tool, "Bash" | "shell" | "exec_command" | "local_shell")
 }
 
 fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Question {
-    let choices = if call.tool == "AskUserQuestion" {
+    let incomplete = payload["incomplete"].as_bool() == Some(true);
+    let choices = if call.tool == "AskUserQuestion" && !incomplete {
         asked_questions(&call.input)
     } else {
         Vec::new()
     };
-    let mut question = if let Some(first) = choices.first() {
+    let mut question = if incomplete {
+        let title = if runs_a_command(&call.tool) {
+            "Wants to run a command; only its parts are known".into()
+        } else {
+            format!("Wants to use {}; not all of it is known", call.tool)
+        };
+        let mut q = new_question(QuestionKind::Permission, &title, &title, now);
+        q.detail = parts_of(&call.input).or_else(|| detail_of(&call.input));
+        q.incomplete = true;
+        q
+    } else if let Some(first) = choices.first() {
         let asks = first.question.clone();
         let mut q = new_question(QuestionKind::Choice, &asks, &asks, now);
         q.questions = choices;

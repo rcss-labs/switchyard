@@ -3,7 +3,7 @@
 
 use super::*;
 use chrono::TimeDelta;
-use switchyard_proto::{CreateSession, NoticeKind, OpenAgent};
+use switchyard_proto::{kinds, AgentKind, CreateSession, NoticeKind, OpenAgent};
 
 /// The version that brought the relay of these two methods.
 const BROUGHT_IN: (u32, u32, u32) = (0, 1, 20);
@@ -13,6 +13,9 @@ const AGENTS_OF_A_HOST: usize = 20;
 /// The most agents that one host opens in `OPENED_WITHIN`.
 const OPENED_BY_A_HOST: usize = 10;
 const OPENED_WITHIN: TimeDelta = TimeDelta::minutes(10);
+
+const NO_OPENCODE_FOR_AGENTS: &str = "An agent cannot open an OpenCode agent. Name another \
+     one with --agent, or ask the owner to open it in Switchyard.";
 
 /// The times at which one host had agents opened.
 type Opened = Arc<tokio::sync::Mutex<Vec<DateTime<Utc>>>>;
@@ -69,23 +72,36 @@ impl Engine {
             mut session,
         } = asked;
         let opener = self.opener(scope, &opener)?;
-        let answer = match scope {
+        match scope {
             Scope::Host(host) => {
                 kept_to_host(&session, host)?;
                 session.host = Some(host.clone());
-                self.open_for_host(scope, host, &opener.id, session).await?
             }
             Scope::Local => {
                 session.host.get_or_insert_with(|| opener.host.clone());
-                self.sessions_create(session).await?
             }
+        }
+        let kind = self.kind_to_start(&session)?;
+        if kind == AgentKind::Opencode {
+            return Err(conflict(NO_OPENCODE_FOR_AGENTS));
+        }
+        // What was checked is what starts, also if a default changes meanwhile.
+        session.agent = Some(kind);
+        let answer = match scope {
+            Scope::Host(host) => self.open_for_host(scope, host, &opener.id, session).await?,
+            Scope::Local => self.sessions_create(session).await?,
         };
         let opened: Session = serde_json::from_value(answer.clone()).map_err(internal)?;
         self.notice(
             NoticeKind::AgentOpened,
             &opened,
             "Opened by an agent",
-            &format!("{} opened the agent {}", opener.name, opened.name),
+            &format!(
+                "{} opened the {} agent {}",
+                opener.name,
+                kinds::of(opened.agent).name,
+                opened.name
+            ),
         );
         Ok(answer)
     }
