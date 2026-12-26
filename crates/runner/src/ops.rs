@@ -82,6 +82,11 @@ pub enum CodexConversation {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Home,
+    /// Runs `yard connect NAME --check` for that session and answers its exit code.
+    ServerCheck {
+        session_id: String,
+        name: String,
+    },
     /// Where `yard` on that host finds Core (the Runner's agent socket for remote hosts).
     AgentSocket,
     /// Absolute path of the `yard` executable on that host.
@@ -634,6 +639,7 @@ impl LocalBackend {
             | Op::LogClose { .. }) => {
                 crate::logs::run(&self.logs, &self.data_dir.join("log-cache"), op)?
             }
+            Op::ServerCheck { .. } => return Err(OpError("not built".into())),
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
             Op::YardPath => json!(self.yard.to_string_lossy()),
@@ -1047,6 +1053,13 @@ impl Workspace {
     pub(crate) async fn typed<T: serde::de::DeserializeOwned>(&self, op: Op) -> OpResult<T> {
         let value = self.0.run(op).await?;
         serde_json::from_value(value).map_err(|e| OpError(format!("unexpected result: {e}")))
+    }
+    pub async fn server_check(&self, session_id: &str, name: &str) -> OpResult<i32> {
+        self.typed(Op::ServerCheck {
+            session_id: session_id.into(),
+            name: name.into(),
+        })
+        .await
     }
     pub async fn home(&self) -> OpResult<String> {
         self.typed(Op::Home).await

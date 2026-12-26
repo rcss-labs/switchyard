@@ -54,7 +54,8 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "tunnels",
             "logs",
             "yumdrake",
-            "aws_inbox"
+            "aws_inbox",
+            "servers"
         ])
     );
     let s = rig.scratch(json!({"first_prompt": "do it"})).await;
