@@ -299,6 +299,8 @@ pub const CAPABILITY_SERVERS: &str = "servers";
 pub const CAPABILITY_DATABASES: &str = "databases";
 /// The kind `opencode` and `agents.kinds`.
 pub const CAPABILITY_AGENT_OPENCODE: &str = "agent_opencode";
+/// `telemetry.*` and the setting `telemetry`.
+pub const CAPABILITY_TELEMETRY: &str = "telemetry";
 
 pub mod method {
     pub const SERVERS_LIST: &str = "servers.list";
@@ -311,6 +313,10 @@ pub mod method {
     pub const SERVERS_SECRET: &str = "servers.secret";
     pub const SERVERS_HOST_KEY: &str = "servers.host_key";
     pub const SERVERS_RESULT: &str = "servers.result";
+
+    pub const TELEMETRY_STATUS: &str = "telemetry.status";
+    pub const TELEMETRY_PREVIEW: &str = "telemetry.preview";
+    pub const TELEMETRY_TEST: &str = "telemetry.test";
 
     pub const TIMELINE_GET: &str = "timeline.get";
 

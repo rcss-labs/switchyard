@@ -106,8 +106,10 @@ AppController::AppController(QObject *parent)
       m_toolbox([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_account([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); }),
-      m_servers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); })
+      m_servers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_telemetry([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); })
 {
+    connect(&m_telemetry, &TelemetryController::stored, this, &AppController::applySettings);
     // What was typed for a sign that is over stays; only the note that something was sent goes with it.
     connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
         const QString key = "circles:" + id;
@@ -222,6 +224,7 @@ AppController::AppController(QObject *parent)
         m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
         m_servers.setDatabases(m_client.hasCapability(QStringLiteral("databases")));
         m_servers.setSupported(m_client.hasCapability(QStringLiteral("servers")));
+        m_telemetry.setSupported(m_client.hasCapability(QStringLiteral("telemetry")));
         m_attachments.setBundles(m_bundles.supported(), [this](const QString &agent, const QString &path) {
             m_bundles.add(agent, path);
             if (agent == m_selected) setPanel(QStringLiteral("bundles"));

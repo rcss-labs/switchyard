@@ -471,6 +471,9 @@ calls! {
         ToolFilesList = "tool_files.list",
 
         TunnelsList = "tunnels.list",
+        TelemetryStatus = "telemetry.status",
+        TelemetryPreview = "telemetry.preview",
+        TelemetryTest = "telemetry.test",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -1024,6 +1027,9 @@ mod tests {
             ),
             ("sessions.tell", json!({"id": "s", "text": "t"})),
             ("tunnels.list", Value::Null),
+            ("telemetry.status", json!({})),
+            ("telemetry.preview", json!({})),
+            ("telemetry.test", json!({})),
             ("tunnels.open", json!({"host": "h", "target_port": 80})),
             ("tunnels.close", id.clone()),
             ("tunnels.forget", id.clone()),
@@ -1259,6 +1265,9 @@ mod tests {
             SERVERS_SECRET,
             SERVERS_HOST_KEY,
             SERVERS_RESULT,
+            TELEMETRY_STATUS,
+            TELEMETRY_PREVIEW,
+            TELEMETRY_TEST,
         ] {
             let err = Call::parse(m, &json!({})).err();
             // Either parses or fails on params, never "unknown method".
