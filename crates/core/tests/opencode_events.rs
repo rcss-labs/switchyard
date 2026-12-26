@@ -206,6 +206,156 @@ async fn a_permission_without_the_word_of_parts_is_as_before() {
     assert!(shown.get("incomplete").is_none(), "{shown}");
 }
 
+/// A request of `yard run` whose `permission` says what the call asks for.
+fn requested(tool: &str, input: Value, action: &str, resources: Value) -> Value {
+    json!({"tool_name": tool, "tool_input": input, "session_id": "ses_1",
+        "permission": {"action": action, "resources": resources}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_something_else_than_the_call_names_it() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let payload = requested(
+        "shell",
+        json!({"command": "make"}),
+        "external_directory",
+        json!(["/outside/*"]),
+    );
+    let question = ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(
+        shown["title"], "Wants permission: external_directory",
+        "{shown}"
+    );
+    assert_eq!(shown["detail"], "For: /outside/*\n\nmake", "{shown}");
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert_ne!(shown["brief"], true, "{shown}");
+
+    let hook = waiting(&rig, &id, &question).await;
+    answer(&mut rig, &id, &question, json!({"yes": {}})).await;
+    assert_eq!(told(hook).await, json!({"reply": "once"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_requests_of_one_call_give_two_different_cards() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let input = json!({"file_path": "/outside/new.txt", "content": "x"});
+    let first_payload = requested(
+        "write",
+        input.clone(),
+        "external_directory",
+        json!(["/outside/*"]),
+    );
+    let first = ask(&mut rig, &id, first_payload).await;
+    let card_one = rig.session(&id).await["question"].clone();
+    let hook = waiting(&rig, &id, &first).await;
+    answer(&mut rig, &id, &first, json!({"yes": {}})).await;
+    told(hook).await;
+
+    let second_payload = requested("write", input, "edit", json!(["/outside/new.txt"]));
+    let second = ask(&mut rig, &id, second_payload).await;
+    let card_two = rig.session(&id).await["question"].clone();
+    assert_ne!(first, second);
+    assert_eq!(
+        card_one["title"], "Wants permission: external_directory",
+        "{card_one}"
+    );
+    assert_eq!(card_two["id"], second.as_str(), "{card_two}");
+    assert_eq!(card_two["title"], "Wants to use write", "{card_two}");
+    assert_ne!(card_one["detail"], card_two["detail"]);
+
+    // A claude agent ends a call by its PostToolUse: that end must not take the second request.
+    let claude = agent(&mut rig).await;
+    let store = rig.store();
+    let mut session = store.get_session(&claude).unwrap().unwrap();
+    session.agent = AgentKind::Claude;
+    store.upsert_session(&session).unwrap();
+    let command = json!({"command": "make"});
+    let first = ask(
+        &mut rig,
+        &claude,
+        requested(
+            "Bash",
+            command.clone(),
+            "external_directory",
+            json!(["/outside/*"]),
+        ),
+    )
+    .await;
+    let hook = waiting(&rig, &claude, &first).await;
+    answer(&mut rig, &claude, &first, json!({"yes": {}})).await;
+    told(hook).await;
+    let second = ask(
+        &mut rig,
+        &claude,
+        requested("Bash", command.clone(), "Bash", json!(["make"])),
+    )
+    .await;
+    rig.event(
+        &claude,
+        "PostToolUse",
+        json!({"tool_name": "Bash", "tool_input": command, "session_id": "ses_1"}),
+    )
+    .await;
+    let s = rig.session(&claude).await;
+    assert_eq!(s["question"]["id"], second.as_str(), "{s}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_the_calls_own_action_is_as_before() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            "shell",
+            json!(["make"]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["title"], "Wants to run a command", "{shown}");
+    assert_eq!(shown["detail"], "make", "{shown}");
+    assert_eq!(shown["yes_no"], true, "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_resources_that_are_cut_take_no_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let long = "x".repeat(17 << 10);
+    let question = ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            "external_directory",
+            json!([long]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false, "{shown}");
+    assert_eq!(
+        shown["title"], "Wants permission: external_directory; it is too long to show whole",
+        "{shown}"
+    );
+    let (code, _) = rig
+        .err(
+            "sessions.answer",
+            json!({"id": id, "question_id": question, "answer": {"yes": {}}}),
+        )
+        .await;
+    assert_eq!(code, -32602);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_asked_in_a_message_is_pasted() {
     let mut rig = rig().await;
