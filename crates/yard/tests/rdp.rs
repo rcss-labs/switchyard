@@ -677,7 +677,7 @@ fn a_password_that_core_withholds_starts_no_program() {
     assert_eq!(w.outcome(), "refused");
     let (code, err) = w.open();
     assert_eq!(code, 1);
-    assert!(err.contains("password could not be read"), "{err}");
+    assert!(err.contains("did not give the password"), "{err}");
     assert!(beside(&freerdp, "args").is_none());
 }
 
@@ -909,6 +909,26 @@ fn every_open_that_got_the_password_says_how_the_login_went() {
             !outcomes.is_empty() && outcomes.iter().all(|o| o.0 == outcome),
             "{nla_server} {line} {exit}: {outcomes:?}"
         );
+    }
+}
+
+#[test]
+fn without_nla_a_connection_that_breaks_after_the_desktop_is_no_refusal() {
+    for code in [131, 147] {
+        let w = world_of(plain(), |_| {});
+        let freerdp = w.program("xfreerdp");
+        answer_with(
+            &freerdp,
+            "version",
+            "This is FreeRDP version 2.11.7 (2.11.7)\n",
+        );
+        answer_with(&freerdp, "exit", &code.to_string());
+        answer_with(&freerdp, "out", DESKTOP);
+        let (got, err) = w.open();
+        assert_eq!(got, 1, "{err}");
+        assert!(err.contains(&format!("code {code}")), "{err}");
+        let outcomes: Vec<String> = w.outcomes().into_iter().map(|o| o.0).collect();
+        assert_eq!(outcomes, ["reached", "failed"]);
     }
 }
 

@@ -526,11 +526,19 @@ pub(crate) fn login_of(code: i32, old: impl Fn() -> bool) -> Login {
     }
 }
 
-/// What would change where FreeRDP sends the password, or what it writes of it.
+/// What would change where FreeRDP sends the password, what it writes of it, or what code runs
+/// inside it.
 fn unwanted(variable: &OsStr) -> bool {
     let name = variable.to_string_lossy();
-    name == "FREERDP_ASKPASS"
+    [
+        "FREERDP_ASKPASS",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "OPENSSL_CONF",
+    ]
+    .contains(&&*name)
         || name.starts_with("WLOG_")
+        || name.starts_with("DYLD_")
         || ["http_proxy", "https_proxy", "all_proxy"]
             .iter()
             .any(|proxy| name.eq_ignore_ascii_case(proxy))
@@ -776,6 +784,11 @@ mod tests {
             "HTTPS_PROXY",
             "all_proxy",
             "ALL_PROXY",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "OPENSSL_CONF",
         ] {
             assert!(unwanted(OsStr::new(name)), "{name}");
         }

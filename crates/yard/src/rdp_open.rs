@@ -283,7 +283,10 @@ fn opened(ctx: &Ctx, session: &str, id: &str, setup: &Setup) -> Result<(), Strin
             let (mut args, mut stdin) = freerdp_command(&found, &server, &pin);
             if logs_in {
                 let secret = attempt.password().map_err(|e| {
-                    format!("The password could not be read: {}", rdp::core_says(e))
+                    format!(
+                        "Switchyard did not give the password: {}",
+                        rdp::core_says(e)
+                    )
                 })?;
                 stdin.fill(secret);
             }
@@ -430,7 +433,14 @@ impl Desktop<'_> {
             return Ok(());
         }
         match rdp::login_of(code, || self.old()) {
-            Login::Refused if self.attempt.is_some() && !(shown && self.nla) => Err(self.refused()),
+            // Without NLA a desktop says nothing about the login. But 131 and 147 after one are
+            // a connection that broke, which FreeRDP 2 also ends so for a wrong password.
+            Login::Refused
+                if self.attempt.is_some()
+                    && !(shown && (self.nla || matches!(code, 131 | 147))) =>
+            {
+                Err(self.refused())
+            }
             _ => {
                 let sentence = format!("FreeRDP ended with code {code}.");
                 // after an `ok` this changes nothing
