@@ -36,6 +36,19 @@ fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     }
 }
 
+/// The first line a process prints, however long it takes it to say nothing.
+fn first_line(child: &mut Child) -> String {
+    let out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(out).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("the stand-in said nothing")
+}
+
 /// A process of the stand-in that is killed when the test ends.
 struct Running(Child);
 
@@ -79,10 +92,7 @@ impl Server {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        let line = first_line(&mut child);
         let address = line.trim().rsplit('/').next().unwrap().to_owned();
         assert!(address.starts_with("127.0.0.1:"), "it said {line:?}");
         Server {
@@ -298,10 +308,10 @@ fn a_recording_is_sent_in_order_and_waits_for_its_reply() {
     assert_eq!(open, json!([asked]));
 
     let request = asked["id"].as_str().unwrap();
-    assert_eq!(server.reply(OURS, request, r#"{"decision":"reject"}"#), 204);
+    assert_eq!(server.reply(OURS, request, r#"{"decision":"always"}"#), 204);
     // The event says what was posted, not what the trial had posted.
     let replied = events.until("permission.replied");
-    assert_eq!(replied["data"]["reply"], "reject");
+    assert_eq!(replied["data"]["reply"], "always");
     events.until("session.execution.succeeded");
     assert!(events.says_nothing(), "one turn for one prompt");
     assert_eq!(server.get("/api/session/active"), json!({}));
@@ -400,10 +410,7 @@ fn screen(server: &Server, switches: &[(&str, &str)]) -> (Running, ChildStdin) {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let line = first_line(&mut child);
     assert!(line.contains("fake-opencode"), "it said {line:?}");
     let input = child.stdin.take().unwrap();
     (Running(child), input)
@@ -437,11 +444,19 @@ fn the_screen_records_itself_prompts_and_answers() {
 #[test]
 fn the_screen_refuses_a_prompt_argument_and_takes_standalone() {
     let record = tempfile::tempdir().unwrap();
-    let refused = command(&record, &[])
-        .args(["--session", OURS, "--standalone", "--prompt", "hello"])
-        .output()
-        .unwrap();
-    assert!(!refused.status.success());
+    let prompts: [&[&str]; 2] = [&["--prompt", "hello"], &["--prompt=hello"]];
+    for prompt in prompts {
+        let mut refused = Running(
+            command(&record, &[])
+                .args(["--standalone", "--session", OURS])
+                .args(prompt)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert_eq!(refused.exit().code(), Some(1), "{prompt:?}");
+    }
     let mut alone = Running(
         command(&record, &[])
             .args(["--standalone", "--session", OURS])
@@ -450,10 +465,7 @@ fn the_screen_refuses_a_prompt_argument_and_takes_standalone() {
             .spawn()
             .unwrap(),
     );
-    let mut line = String::new();
-    BufReader::new(alone.0.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    first_line(&mut alone.0);
     std::thread::sleep(Duration::from_millis(200));
     assert!(alone.0.try_wait().unwrap().is_none(), "it waits");
 }
@@ -477,6 +489,7 @@ fn each_failure_switch_does_what_it_says() {
     std::thread::sleep(Duration::from_millis(700));
     assert!(never.0.try_wait().unwrap().is_none());
     never.terminate();
+    never.exit();
     let mut said = String::new();
     never
         .0
@@ -599,4 +612,220 @@ fn a_recording_of_a_tests_own_is_sent_as_it_is_and_totals_last() {
     );
     let messages = second.get(&format!("/api/session/{OURS}/message"));
     assert_eq!(messages.as_array().unwrap().len(), 1);
+}
+
+/// One turn of `permission_api`, the permission answered with `body`: the events after the answer.
+fn after_the_answer(body: &str, turns_before: usize) -> Vec<Value> {
+    let server = Server::start(&[("FAKE_OPENCODE_CASE", "permission_api")]);
+    server.session(OURS);
+    let mut events = server.events("");
+    for _ in 0..=turns_before {
+        server.prompt(OURS);
+        let asked = events.until("permission.asked");
+        let request = asked["data"]["id"].as_str().unwrap().to_owned();
+        if allow_first(turns_before, &server) {
+            assert_eq!(server.reply(OURS, &request, r#"{"decision":"once"}"#), 204);
+            events.until("session.execution.succeeded");
+            continue;
+        }
+        assert_eq!(server.reply(OURS, &request, body), 204);
+        let mut after = Vec::new();
+        loop {
+            let event = events.next().unwrap();
+            let kind = event["type"].as_str().unwrap().to_owned();
+            after.push(event);
+            if kind.starts_with("session.execution.") {
+                assert_eq!(after[0]["type"], "permission.replied");
+                assert_eq!(after[0]["data"]["requestID"], request.as_str());
+                assert!(after
+                    .iter()
+                    .all(|e| e["data"]["sessionID"].as_str().is_none_or(|id| id == OURS)));
+                assert_eq!(server.get("/api/session/active"), json!({}));
+                return after;
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// Whether this is a turn to pass by allowing it: every prompt before the one under test.
+fn allow_first(turns_before: usize, server: &Server) -> bool {
+    server
+        .records("requests.jsonl")
+        .iter()
+        .filter(|r| r["path"].as_str().unwrap().ends_with("/prompt"))
+        .count()
+        <= turns_before
+}
+
+fn find<'a>(events: &'a [Value], kind: &str) -> &'a Value {
+    events.iter().find(|e| e["type"] == kind).expect(kind)
+}
+
+#[test]
+fn a_reject_without_a_message_ends_the_turn_and_with_one_it_goes_on() {
+    // The first turn was recorded as allowed: a reject there has the other ending too.
+    for turns_before in [0, 1, 2] {
+        let bare = after_the_answer(r#"{"decision":"reject"}"#, turns_before);
+        assert_eq!(bare[0]["data"]["reply"], "reject");
+        assert_eq!(
+            find(&bare, "session.tool.failed")["data"]["error"]["type"],
+            "aborted"
+        );
+        assert_eq!(
+            bare.last().unwrap()["type"],
+            "session.execution.interrupted"
+        );
+
+        let said = after_the_answer(
+            r#"{"decision":"reject","message":"The owner said no."}"#,
+            turns_before,
+        );
+        let failed = &find(&said, "session.tool.failed")["data"]["error"];
+        assert_eq!(failed["type"], "permission.rejected");
+        assert_eq!(failed["message"], "The owner said no.");
+        assert_eq!(said.last().unwrap()["type"], "session.execution.succeeded");
+    }
+}
+
+#[test]
+fn a_child_refused_without_a_message_ends_interrupted() {
+    let server = Server::start(&[("FAKE_OPENCODE_CASE", "child")]);
+    server.session(OURS);
+    let mut events = server.events("");
+    server.prompt(OURS);
+    let asked = events.until("permission.asked");
+    let child = asked["data"]["sessionID"].as_str().unwrap().to_owned();
+    let request = asked["data"]["id"].as_str().unwrap();
+    assert_eq!(
+        server.reply(&child, request, r#"{"decision":"reject"}"#),
+        204
+    );
+    let ended = events.until("session.execution.interrupted");
+    assert_eq!(ended["data"]["sessionID"], child.as_str());
+    // what the recording holds for the parent still comes
+    let parent = events.until("session.execution.succeeded");
+    assert_eq!(parent["data"]["sessionID"], OURS);
+}
+
+#[test]
+fn an_event_with_a_missing_field_is_sent_and_the_play_goes_on() {
+    let record = tempfile::tempdir().unwrap();
+    let case = record.path().join("own.jsonl");
+    let broken = [
+        r#"{"type":"permission.asked","data":{"sessionID":"ses_a"}}"#,
+        r#"{"type":"form.created","data":{"sessionID":"ses_a"}}"#,
+        r#"{"type":"permission.replied","data":{}}"#,
+        r#"{"type":"form.replied"}"#,
+        r#"{"type":"session.inbox.enqueued","data":{"sessionID":"ses_a"}}"#,
+        r#"{"type":"session.execution.started","data":{}}"#,
+        r#"{"type":"session.created","data":7}"#,
+        "7",
+        r#"{"type":"session.execution.succeeded","data":{"sessionID":"ses_a"}}"#,
+    ];
+    std::fs::write(&case, broken.join("\n")).unwrap();
+    let case = case.to_str().unwrap().to_owned();
+    let server = Server::start_in(record, &[("FAKE_OPENCODE_CASE", &case)]);
+    server.session(OURS);
+    let mut reader = server.open("GET", "/api/event", PASSWORD, "");
+    head(&mut reader);
+    server.prompt(OURS);
+    let mut sent = 0;
+    loop {
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        if line.starts_with("data: ") && !line.contains("server.connected") {
+            sent += 1;
+        }
+        if line.contains("session.execution.succeeded") {
+            break;
+        }
+    }
+    assert_eq!(sent, broken.len());
+    assert_eq!(server.get("/api/session/active"), json!({}));
+}
+
+#[test]
+fn only_the_loopback_address_is_served() {
+    let record = tempfile::tempdir().unwrap();
+    let others: [&[&str]; 3] = [
+        &["--hostname", "0.0.0.0"],
+        &["--hostname=0.0.0.0"],
+        &["--hostname", "localhost"],
+    ];
+    for hostname in others {
+        let mut refused = Running(
+            command(&record, &[])
+                .args(["serve", "--port", "0"])
+                .args(hostname)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert_eq!(refused.exit().code(), Some(1), "{hostname:?}");
+    }
+}
+
+/// The process group of a process, `None` when it is gone or only waits to be collected.
+fn group(pid: i32) -> Option<i32> {
+    let out = Command::new("ps")
+        .args(["-o", "stat=,pgid=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut words = text.split_whitespace();
+    let state = words.next()?;
+    let pgid = words.next()?.parse().unwrap();
+    (!state.starts_with('Z')).then_some(pgid)
+}
+
+#[test]
+fn a_child_of_the_server_is_in_its_group() {
+    for (kind, survives) in [("1", false), ("deaf", true)] {
+        let mut server = Server::start(&[("FAKE_OPENCODE_CHILD", kind)]);
+        let child = server.records("processes.jsonl")[1].clone();
+        assert_eq!(child["face"], "child");
+        let pid = child["pid"].as_i64().unwrap() as i32;
+        // SAFETY: only asks for the group of a process.
+        let ours = unsafe { libc::getpgid(server.process.0.id() as i32) };
+        assert_eq!(group(pid), Some(ours));
+        // SAFETY: the child of the stand-in, which was just seen running.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(group(pid).is_some(), survives, "{kind}");
+        // SAFETY: as above; nothing else ends it.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        server.process.terminate();
+        server.process.exit();
+    }
+}
+
+#[test]
+fn the_stand_in_ends_by_itself_after_a_while() {
+    let mut old = Server::start(&[("FAKE_OPENCODE_MAX_AGE", "1")]);
+    assert_eq!(old.process.exit().signal(), Some(libc::SIGALRM));
+}
+
+#[test]
+fn a_first_start_cannot_fail_without_a_folder_to_remember_it() {
+    let record = tempfile::tempdir().unwrap();
+    let mut refused = Running(
+        command(&record, &[("FAKE_OPENCODE_FIRST_START_FAILS", "1")])
+            .env_remove("FAKE_OPENCODE_RECORD")
+            .args(["serve", "--port", "0"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(refused.exit().code(), Some(1));
+    let mut said = String::new();
+    refused
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert!(said.contains("FAKE_OPENCODE_RECORD"), "{said}");
 }

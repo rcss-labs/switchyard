@@ -10,6 +10,7 @@ import os
 import queue
 import signal
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -50,7 +51,28 @@ def on_sigterm(face):
     signal.signal(signal.SIGTERM, handle)
 
 
+def parsed(line):
+    """The event of a line as (event, its data), empty where it is not an object."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        event = None
+    event = event if isinstance(event, dict) else {}
+    data = event.get("data")
+    return event, data if isinstance(data, dict) else {}
+
+
+def asked_id(event, data):
+    """The id that an answer is awaited for after this event, if any."""
+    if event.get("type") == "permission.asked":
+        return data.get("id")
+    if event.get("type") == "form.created":
+        return (data.get("form") or {}).get("id")
+    return None
+
+
 def started(face):
+    signal.setitimer(signal.ITIMER_REAL, float(switch("MAX_AGE") or 120))  # no test leaves it behind
     record(
         "processes.jsonl",
         {"face": face, "pid": os.getpid(), "at": time.time(), "argv": sys.argv[1:], "env": dict(os.environ)},
@@ -60,7 +82,12 @@ def started(face):
 
 def value_of(flag):
     args = sys.argv[1:]
-    return args[args.index(flag) + 1] if flag in args[:-1] else None
+    for index, arg in enumerate(args):
+        if arg == flag and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith(flag + "="):
+            return arg[len(flag) + 1 :]
+    return None
 
 
 def basic():
@@ -78,36 +105,34 @@ class Recording:
     def __init__(self, case):
         self.turns, self.created, self.root = [], None, None
         self.answered = set()  # ids that the recording later says were answered
+        self.decisions = {}  # id of a permission request -> the reply that was recorded
         if not case:
             return
         path = Path(case) if "/" in case else RECORDINGS / (case + ".jsonl")
         events = []
         for line in path.read_text().splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                events.append((line, {}))  # a test's own broken line, sent as it is
-                continue
-            if event.get("type") not in (None, "server.connected"):
-                events.append((line, event))
-        for line, event in events:
-            data = event.get("data", {})
+            event, data = parsed(line)
+            # the trial's own notes have no type; a test's own broken line is sent as it is
+            if event.get("type") != "server.connected" and not ("trial" in event and "type" not in event):
+                events.append((line, event, data))
+        for line, event, data in events:
             if self.root is None and "sessionID" in data and "parentID" not in data:
                 self.root = data["sessionID"]
             kind = event.get("type")
             if kind == "permission.replied":
-                self.answered.add(data["requestID"])
+                self.answered.add(data.get("requestID"))
+                self.decisions[data.get("requestID")] = data.get("reply")
             if kind in ("form.replied", "form.cancelled"):
-                self.answered.add(data["id"])
+                self.answered.add(data.get("id"))
+        self.answered.discard(None)
         turn, prompted = [], False
-        for line, event in events:
-            data = event.get("data", {})
+        for line, event, data in events:
             kind = event.get("type")
             ours = data.get("sessionID") == self.root
             if kind == "session.created" and ours and self.created is None:
                 self.created = line
                 continue
-            if kind == "session.inbox.enqueued" and ours and data["item"]["type"] == "user":
+            if kind == "session.inbox.enqueued" and ours and (data.get("item") or {}).get("type") == "user":
                 if prompted:
                     self.turns.append(turn)
                     turn = []
@@ -115,6 +140,38 @@ class Recording:
             turn.append(line)
         if turn:
             self.turns.append(turn)
+
+
+class Endings:
+    """How `permission_api` goes on after each kind of answer: allowed, refused without a message
+    (the turn ends interrupted) and refused with one (the turn goes on)."""
+
+    def __init__(self):
+        turns = Recording("permission_api").turns
+        self.by_kind = {}
+        for kind, turn in zip(("allowed", "bare", "said"), turns):
+            events = [parsed(line) for line in turn]
+            at = next(i for i, (e, _) in enumerate(events) if e.get("type") == "permission.replied")
+            asked = next(d for e, d in events if e.get("type") == "permission.asked")
+            self.by_kind[kind] = (asked, turn[at:])
+
+    def after(self, kind, asked, message):
+        """The ending, told of the request `asked` in place of the recorded one."""
+        then, lines = self.by_kind[kind]
+        names = [(then["id"], asked["id"]), (then["sessionID"], asked.get("sessionID"))]
+        for key in ("id", "messageID"):
+            names.append((then["source"][key], (asked.get("source") or {}).get(key)))
+        ending = []
+        for line in lines:
+            for old, new in names:
+                if new:
+                    line = line.replace(old, new)
+            event, data = parsed(line)
+            if message and event.get("type") == "session.tool.failed":
+                data["error"]["message"] = message
+                line = json.dumps(event)
+            ending.append(line)
+        return ending
 
 
 class State:
@@ -132,7 +189,8 @@ class State:
                 pass
         self.active = set()
         self.open = {}  # id of a permission request or form -> (session, "permission"|"form", it)
-        self.replied = {}  # id -> the decision posted, or None when answered on the screen
+        self.replied = {}  # id -> (decision, message) posted, or None when answered on the screen
+        self.endings = Endings()
         self.streams = []  # (queue, types)
         self.ours = None  # the id that stands for the recording's root session
         self.turns = queue.Queue()
@@ -159,9 +217,11 @@ class State:
         self.sessions[sid].update(more)
         return self.sessions[sid]
 
-    def apply(self, event):
-        kind, data = event.get("type"), event.get("data", {})
-        sid = data.get("sessionID")
+    def apply(self, event, data):
+        """Takes what one event says. One that lacks a field changes nothing."""
+        kind, sid = event.get("type"), data.get("sessionID")
+        if str(kind).startswith("session.") and not isinstance(sid, str):
+            return
         if kind == "session.created":
             more = {k: data[k] for k in ("parentID", "title", "agent", "location") if k in data}
             self.session(sid, **more)
@@ -192,16 +252,15 @@ class State:
 
     def send(self, line):
         """Takes one event into the state and gives it to whoever listens. Call with `cond`."""
+        event, data = parsed(line)
+        posted = self.replied.get(data.get("requestID")) if event.get("type") == "permission.replied" else None
+        if posted:
+            data["reply"] = posted[0]
+            line = json.dumps(event)
         try:
-            event = json.loads(line)
-        except ValueError:
-            event = {}
-        if event.get("type") == "permission.replied":
-            decision = self.replied.get(event["data"]["requestID"])
-            if decision:
-                event["data"]["reply"] = decision
-                line = json.dumps(event)
-        self.apply(event)
+            self.apply(event, data)
+        except (KeyError, TypeError, AttributeError):
+            pass  # sent all the same: what a reader does with it is what a test asks
         for stream in list(self.streams):
             events, types = stream
             if types and event.get("type") is not None and event["type"] not in types:
@@ -220,28 +279,39 @@ class State:
                 continue
             turn = self.recording.turns[self.next_turn]
             self.next_turn += 1
-            for line in turn:
+            rest = list(turn)
+            while rest:
                 time.sleep(float(switch("STEP") or 0))
-                line = self.rewritten(line)
+                line = self.rewritten(rest.pop(0))
                 with self.cond:
                     self.send(line)
                     self.sent += 1
                     if switch("EXIT_AFTER") and self.sent >= int(switch("EXIT_AFTER")):
                         break
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    asked = None
-                    if event.get("type") == "permission.asked":
-                        asked = event["data"]["id"]
-                    if event.get("type") == "form.created":
-                        asked = event["data"]["form"]["id"]
+                    event, data = parsed(line)
+                    asked = asked_id(event, data)
                     if asked in self.recording.answered:
                         self.cond.wait_for(lambda: asked in self.replied)
+                        rest = self.goes_on(data, rest)
             if switch("EXIT_AFTER") and self.sent >= int(switch("EXIT_AFTER")):
                 time.sleep(0.3)  # what was sent leaves first
                 os._exit(1)
+
+    def goes_on(self, asked, rest):
+        """What follows an answer: the recorded rest, unless what was posted leads elsewhere."""
+        posted = self.replied.get(asked.get("id"))
+        if not posted:
+            return rest
+        decision, message = posted
+        if decision == "reject":
+            kind = "said" if message else "bare"
+        elif self.recording.decisions.get(asked["id"]) == "reject":
+            kind = "allowed"
+        else:
+            return rest
+        sid = asked.get("sessionID")
+        others = [line for line in rest if parsed(self.rewritten(line))[1].get("sessionID") != sid]
+        return self.endings.after(kind, asked, message) + others
 
     def prompt(self, sid, text):
         with self.cond:
@@ -346,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
             if state.open.get(request, (None, None))[:2] != (sid, "permission"):
                 return 404, error("PermissionNotFoundError", "Permission request not found: " + request)
             del state.open[request]
-            state.replied[request] = body["decision"]
+            state.replied[request] = (body["decision"], body.get("message"))
             return 204, None
         return 404, error("NotFoundError", "not served by the stand-in")
 
@@ -397,18 +467,37 @@ class Server(ThreadingHTTPServer):
         pass
 
 
+def start_child(kind):
+    """A process of the server's group, as a command of the agent's tools is one of OpenCode's."""
+    deaf = (lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN)) if kind == "deaf" else None
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(%f)" % float(switch("MAX_AGE") or 120)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        preexec_fn=deaf,
+    )
+    record("processes.jsonl", {"face": "child", "pid": child.pid, "at": time.time()})
+
+
 def serve():
     started("serve")
+    if (value_of("--hostname") or "127.0.0.1") != "127.0.0.1":
+        sys.exit("fake-opencode: only 127.0.0.1 is served")
     if switch("FIRST_START_FAILS"):
+        if not switch("RECORD"):
+            sys.exit("fake-opencode: FAKE_OPENCODE_FIRST_START_FAILS needs FAKE_OPENCODE_RECORD")
         marker = Path(switch("RECORD")) / "first-start-failed"
         if not marker.exists():
             marker.touch()
             sys.exit("fake-opencode: database migration failed")
     while switch("NEVER_LISTENS"):
         time.sleep(3600)
+    if switch("CHILD"):
+        start_child(switch("CHILD"))
     time.sleep(float(switch("LISTEN_AFTER") or 0))
     Handler.state = State()
-    server = Server((value_of("--hostname") or "127.0.0.1", int(value_of("--port") or 0)), Handler)
+    server = Server(("127.0.0.1", int(value_of("--port") or 0)), Handler)
     threading.Thread(target=Handler.state.play, daemon=True).start()
     print("server listening on http://%s:%d" % server.server_address[:2], flush=True)
     server.serve_forever()
@@ -416,7 +505,7 @@ def serve():
 
 def screen():
     started("screen")
-    if "--prompt" in sys.argv:
+    if any(arg == "--prompt" or arg.startswith("--prompt=") for arg in sys.argv):
         sys.exit("fake-opencode: --prompt is never given: the message may reach another model")
     url, session = value_of("--server"), value_of("--session")
     print("fake-opencode screen", session or "", flush=True)
