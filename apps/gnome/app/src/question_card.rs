@@ -414,8 +414,7 @@ impl Card {
             Answers::Keys | Answers::Unknown => false,
         };
         // A way of answering this app does not know is answered in the terminal only.
-        let unknown_way = agent_kinds::answers(agent_kinds::kind_of(&session)) == Answers::Unknown
-            && !matches!(self.ask.kind, AskKind::Message | AskKind::Finished);
+        let unknown_way = agent_kinds::answers(agent_kinds::kind_of(&session)) == Answers::Unknown;
         let unreachable = self.open_here.is_some()
             && (terminal_only
                 || self.ask.kind == AskKind::Terminal

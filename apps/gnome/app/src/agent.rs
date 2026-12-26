@@ -19,7 +19,7 @@ use crate::util::*;
 use crate::watch::Watch;
 use crate::workers_panel::WorkersPane;
 use adw::prelude::*;
-use app_core::agent_kinds::{self, kind_of, Kind};
+use app_core::agent_kinds::{self, kind_of, Kind, Rows};
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
 use app_core::markdown::{classify_diff_line, diff_summary, DiffLine};
 use app_core::panel::Panel;
@@ -771,14 +771,14 @@ impl AgentView {
                         }
                     })
             }
-            Panel::Rules => self.ctx.call::<Vec<RuleFile>>(
+            Panel::Rules => self.ctx.call::<Rows<RuleFile>>(
                 method::SESSIONS_RULES,
                 json!({"id": id}),
                 move |r| {
                     if let Some(v) = still_current(&this) {
                         let state = v.ctx.controller.snapshot();
                         let agent = v.session(&state).map(|s| kind_of(&s));
-                        v.show_rules(r, agent);
+                        v.show_rules(r.map(|Rows(files)| files), agent);
                     }
                 },
             ),
@@ -795,13 +795,13 @@ impl AgentView {
                 let session = self.session(&self.ctx.controller.snapshot());
                 // Core reads the skills of this computer only, so a remote agent is not asked about.
                 if session.is_none_or(|s| s.host == LOCAL_HOST && has_skills(kind_of(&s))) {
-                    self.ctx.call::<Vec<Extension>>(
+                    self.ctx.call::<Rows<Extension>>(
                         method::EXTENSIONS_LIST,
                         json!({"session_id": id2}),
                         move |r| {
                             if let Some(v) = still_current(&this2) {
                                 *v.seen_extensions.borrow_mut() =
-                                    Some(r.map_err(|e| e.user_message()));
+                                    Some(r.map(|Rows(list)| list).map_err(|e| e.user_message()));
                                 v.info_sig.set(0);
                                 v.refresh(&v.ctx.controller.snapshot());
                             }
