@@ -609,6 +609,41 @@ async fn a_server_on_the_way_is_not_removed_or_turned_into_rdp() {
     w.rig.ok("servers.remove", params).await;
 }
 
+/// Behind another SSH server the same address may be another database.
+#[tokio::test]
+async fn a_changed_server_on_the_way_forgets_what_was_checked_behind_it() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let jump = w.add(&s, ssh("jump"), Some(PASSWORD)).await;
+    let behind = with(postgres("orders"), json!({"through": jump}));
+    let id = w.add(&s, behind, Some(PASSWORD)).await;
+    let direct = w.add(&s, postgres("direct"), Some(PASSWORD)).await;
+    w.checked(&s, &id).await;
+    w.checked(&s, &direct).await;
+    let before = w.server(&s, &id).await;
+    let beside = w.server(&s, &direct).await;
+
+    w.change(&s, &jump, ssh("renamed")).await;
+    assert_eq!(w.server(&s, &id).await["access"], before["access"]);
+
+    let moved = with(ssh("renamed"), json!({"address": "other.internal"}));
+    w.change(&s, &jump, moved.clone()).await;
+    let after = w.server(&s, &id).await;
+    assert!(after.get("access").is_none(), "{after}");
+    assert_eq!(after["state"], "new");
+    // A check that began on the old way can no longer be told.
+    let revision = before["revision"].as_u64().unwrap();
+    assert_eq!(after["revision"].as_u64(), Some(revision + 1));
+    assert_eq!(w.server(&s, &direct).await, beside);
+
+    // A login that could write stays held until the owner tries or changes it.
+    w.check(&s, &id, false).await;
+    let again = with(moved, json!({"port": 2222}));
+    w.change(&s, &jump, again).await;
+    assert_eq!(w.stored(&s, &id)["refused"]["kind"], "can_write");
+    assert_eq!(w.server(&s, &id).await["state"], "needs_you");
+}
+
 /// The key store is waited for between the check and the write of the row.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_goes_while_a_database_is_saved_is_not_gone_through() {

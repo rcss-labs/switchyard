@@ -398,13 +398,20 @@ impl Engine {
                     let changed = written || replaced.is_some();
                     let mut row = changed_server(row, input, ca, entry.is_some(), changed);
                     row.stored.entry = entry;
+                    let revised = row.stored.server.revision != before;
+                    // First, so that no check outlives the way it was made on.
+                    let behind = if revised {
+                        self.forget_checks_behind(rows, &id)?
+                    } else {
+                        Vec::new()
+                    };
                     self.put_server_row(&row)?;
                     if written && row.stored.entry.is_some() {
                         self.store
                             .clear_secret_leftover(&account)
                             .map_err(store_err)?;
                     }
-                    Ok((row.stored.server.revision != before, renamed, replaced))
+                    Ok((revised, renamed, replaced, behind))
                 })
         };
         drop(writing);
@@ -412,9 +419,12 @@ impl Engine {
         if written {
             self.server_entry_delete(&account).await?;
         }
-        let (revised, renamed, replaced) = saved?;
+        let (revised, renamed, replaced, behind) = saved?;
         if let Some(replaced) = replaced {
             self.server_entry_delete(&replaced).await?;
+        }
+        for database in &behind {
+            self.server_memory_forget(session_id, database);
         }
         if revised {
             self.server_memory_forget(session_id, &id);
@@ -423,6 +433,26 @@ impl Engine {
         }
         self.server_changed(session_id);
         Ok(())
+    }
+
+    /// Behind another SSH server the same address may be another database: the databases that go
+    /// through `id` are checked again. A login that was refused stays held for the owner.
+    fn forget_checks_behind(&self, rows: Vec<Row>, id: &str) -> Result<Vec<String>, RpcError> {
+        let mut forgotten = Vec::new();
+        for mut row in rows {
+            let server = &mut row.stored.server;
+            if server.through.as_deref() != Some(id) || server.id == id {
+                continue;
+            }
+            server.revision += 1;
+            server.access = None;
+            forgotten.push(server.id.clone());
+            if !server.problem.as_ref().is_some_and(is_host_key_problem) {
+                settle(&mut row.stored);
+            }
+            self.put_server_row(&row)?;
+        }
+        Ok(forgotten)
     }
 
     /// Upper and lower case do not tell two names apart, and an agent has only so many.

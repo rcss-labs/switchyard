@@ -656,6 +656,8 @@ fn explain_takes_only_a_reading_statement() {
         "EXPLAIN ANALYZE SELECT 1 INTO x",
         "EXPLAIN ANALYZE WITH w AS (SELECT 1) SELECT * InTo x FROM w",
         "EXPLAIN ANALYZE SELECT 1INTO x",
+        "EXPLAIN ANALYZE SELECT 1e1INTO x",
+        "EXPLAIN ANALYZE SELECT 0x1fINTO x",
         "EXPLAIN (ANALYZE, FORMAT $$json$$) SELECT 1",
         "EXPLAIN (ANALYZE, (x)) SELECT 1",
         "EXPLAIN (ANALYZE, FORMAT 'a)' ) SELECT 1",

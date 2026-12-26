@@ -175,7 +175,7 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 -- Give it nothing else. Switchyard refuses a login that may change something: INSERT, UPDATE,
 -- DELETE, TRUNCATE or MAINTAIN on a table or a column, UPDATE or USAGE on a sequence, CREATE,
--- an object of its own, or membership in a role that is not a reading one.
+-- an object of its own, or membership in a built-in role that is not a reading one.
 ```
 
 For MongoDB, the user is made in `admin`:
@@ -203,7 +203,7 @@ Passwords use SCRAM where the database offers it. MD5 or a clear password is sen
 
 ### Through a server
 
-**Reach it** can be **through** an SSH server of the same agent, and no other. That server must allow TCP forwarding. Your SSH configuration applies, so a jump host works as it does for servers. The server is a connection of its own: its key, its password and its refused logins are the server's rules. See [After a refused login](#after-a-refused-login).
+**Reach it** can be **through** an SSH server of the same agent, and no other. When you change that server, the login of the database is checked again at the next query. That server must allow TCP forwarding. Your SSH configuration applies, so a jump host works as it does for servers. The server is a connection of its own: its key, its password and its refused logins are the server's rules. See [After a refused login](#after-a-refused-login).
 
 ### AWS login
 
@@ -229,6 +229,7 @@ yard query NAME '{"find":"orders","filter":{"state":"stuck"}}'
 - The first is for Postgres, the second for MongoDB, which takes one command as JSON.
 - `--rows N` and `--timeout SECONDS` lower the limits of the form; 0 is refused. `--json` prints one object a line.
 - One statement in a call.
+- MongoDB 4.4.2 or newer. An older one works only if it knows the command `hello`.
 - Postgres statements begin with `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`, in any case. After `EXPLAIN` one of `SELECT`, `WITH`, `VALUES` or `TABLE` must follow, and `INTO` may not appear.
 - MongoDB takes one of `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `collStats`, `dbStats`, or `explain` of one of them. `$out`, `$merge`, `$where`, `$function` and `$accumulator` are refused anywhere in it.
 - Anything else is refused before anything is sent: "yard query only reads: …".
@@ -254,6 +255,7 @@ What is read stands in the chat with the AI provider, in the agent's transcript 
 ### Databases: what this does not protect
 
 - The agent runs as you. It can take the password from the key store, or ask Switchyard as `yard` does, and use a program of its own. Only a login on the database that can only read holds against that.
+- **Reads only**, and the certificate under an authority, are what `yard` reports. An agent that goes around `yard` can report them too.
 - The check sees one moment: the login is checked at each try, and before a query when the last check is older than a day. It does not see what a function does.
 - Functions run with their owner's rights. `dblink` and `postgres_fdw` can write elsewhere; the check notes them and does not refuse them. `dblink` with a login of its own can write, and the rollback does not undo it.
 - Any Postgres login can create large objects, and the check does not refuse a login for that. `yard query` itself runs read only.
@@ -268,7 +270,7 @@ The agent's `ssh` runs on the host, with the host's network, SSH configuration a
 
 The password is stored only on your computer. At each login it travels to the host and is in the host's memory for that moment. It is not stored there. Whoever has root on the host could catch it.
 
-The host needs a Switchyard that knows servers. Until then the panel says **Update Switchyard on NAME to use servers.** and shows the command.
+The host needs a Switchyard that knows servers. Until then the panel says **Update Switchyard on NAME to use servers.** and shows the command. A Switchyard that knows servers but not databases gets **Update Switchyard on NAME to use databases.**
 
 ## When passwords are deleted
 
@@ -363,6 +365,7 @@ The agent is not shown the password, and it is in no chat, log, command line or 
 | 500 rows shown; there are more. | Ask for the columns and rows you need, or raise **Limits** in the form (at most 10 000 rows). |
 | Cut at 1 MB. | Ask for less. |
 | The AWS login of NAME has expired. Run `aws sso login --profile NAME` on COMPUTER. | Run that command on COMPUTER, then **Try**. |
+| Update Switchyard on COMPUTER to use databases. | Update the host as [Agents on other computers](#agents-on-other-computers) says. |
 | NAME is not an SSO profile. | Use an SSO profile for the AWS login. |
 | There is no `aws` program on COMPUTER. | Install `aws` on COMPUTER. |
 

@@ -101,7 +101,7 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 -- Give it nothing else. Switchyard refuses a login that may change something: INSERT, UPDATE,
 -- DELETE, TRUNCATE or MAINTAIN on a table or a column, UPDATE or USAGE on a sequence, CREATE,
--- an object of its own, or membership in a role that is not a reading one.
+-- an object of its own, or membership in a built-in role that is not a reading one.
 ";
 
 const MONGODB_HOWTO: &str = "\

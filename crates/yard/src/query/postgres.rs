@@ -241,10 +241,10 @@ pub fn reads(statement: &str) -> Result<(), Refusal> {
 /// make their table even in a read-only transaction.
 fn explains(text: &str, mut at: usize) -> Result<(), Refusal> {
     // Looked for as a word anywhere, strings and comments too: over-refusing is cheaper than
-    // reading them as PostgreSQL does. Digits in front, as PostgreSQL 14 reads `1INTO`.
+    // reading them as PostgreSQL does. With a number in front, as PostgreSQL 14 reads `1e1INTO`.
     let into = |part: &str| {
-        part.trim_start_matches(|c: char| c.is_ascii_digit())
-            .eq_ignore_ascii_case("INTO")
+        let part = part.to_ascii_uppercase();
+        part == "INTO" || (part.starts_with(|c: char| c.is_ascii_digit()) && part.ends_with("INTO"))
     };
     if text[at..]
         .split(|c: char| c.is_ascii() && !is_word(c as u8))
