@@ -81,8 +81,16 @@ fn world(servers: Vec<Value>) -> World {
                     && r["params"]["outcome"] == "ok"
                     && r["params"]["attempt"] == request["params"]["attempt"]
             });
+            // The secret is given once for an attempt.
+            let asked_before = log.lock().unwrap().iter().rev().skip(1).any(|r| {
+                r["method"] == "servers.secret"
+                    && r["params"]["attempt"] == request["params"]["attempt"]
+            });
             let answered = match core.broken {
                 Some(error) => Err(error),
+                None if request["method"] == "servers.secret" && asked_before => {
+                    Err((-32004, "given already"))
+                }
                 None => answer(&request, &core.servers, logged_in),
             };
             let out = match answered {
@@ -454,6 +462,84 @@ fn the_helper_answers_only_through_core() {
     let out = w.yard(&["Password:"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(w.calls("servers.secret").len(), asked);
+}
+
+#[test]
+fn a_second_question_ends_ssh_before_anything_is_sent() {
+    let w = world(vec![server(json!({}))]);
+    w.write("prompt", "u@db1.internal's password: ");
+    w.write("second-prompt", "(u@db1.internal) Password: ");
+    let out = w.connect();
+    assert_eq!(w.read("pipe"), format!("{PASSWORD}\n"));
+    assert!(!w.path("sent").exists(), "ssh went on");
+    assert_eq!(out.status.code(), Some(255));
+    assert_eq!(w.results(), [("refused".to_string(), Value::Null)]);
+    assert_eq!(
+        stderr(&out),
+        "yard connect: db1 needs the user: the server refused the login. Wait for the user.\n"
+    );
+}
+
+#[test]
+fn a_jump_hosts_question_ends_the_jump_hosts_ssh() {
+    let w = world(vec![server(json!({}))]);
+    w.write("jump-prompt", "u@jump's password: ");
+    let out = w.connect();
+    assert!(!w.path("jump-sent").exists(), "the jump ssh went on");
+    assert_eq!(w.read("jump-pipe"), "");
+    // Core is not even asked: the jump host is not the server.
+    assert!(w.calls("servers.secret").is_empty());
+    assert_eq!(out.status.code(), Some(255));
+    assert_eq!(
+        w.results(),
+        [(
+            "failed".to_string(),
+            json!("yard: the jump host asks for a password")
+        )]
+    );
+    assert_eq!(
+        stderr(&out),
+        "Connection closed by UNKNOWN port 65535\n\
+         yard connect: db1: the jump host asks for a password; only keys work on a jump host.\n"
+    );
+}
+
+#[test]
+fn the_helper_ends_no_other_process() {
+    let w = world(vec![server(json!({}))]);
+    w.core().broken = Some((-32004, "no"));
+    let yard = env!("CARGO_BIN_EXE_yard");
+    let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+    // The process that asks is a shell; what it names as `yard` is not above it, is the shell
+    // itself, or is the whole system.
+    for (named, notice) in [
+        (other.id().to_string(), None),
+        ("$$".to_string(), None),
+        ("1".to_string(), None),
+        ("x".to_string(), None),
+        // A notice of `ssh`, such as to touch a security key, is no question for a secret.
+        (std::process::id().to_string(), Some("none")),
+    ] {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            &format!("SWITCHYARD_ASKPASS_YARD={named} \"$0\" 'Password:'; echo alive $?"),
+            yard,
+        ])
+        .env_clear()
+        .env("SWITCHYARD_SOCKET", &w.socket)
+        .env("SWITCHYARD_SESSION_ID", "agent-1")
+        .env("SWITCHYARD_SERVERS_REVISION", "3")
+        .env("SWITCHYARD_ASKPASS", format!("s-1:{ATTEMPT}"));
+        if let Some(kind) = notice {
+            cmd.env("SSH_ASKPASS_PROMPT", kind);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(stdout(&out), "alive 1\n", "{named}");
+    }
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().unwrap();
+    other.wait().unwrap();
 }
 
 #[test]

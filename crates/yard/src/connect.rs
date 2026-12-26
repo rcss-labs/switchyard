@@ -225,6 +225,7 @@ const DETAIL_UNKNOWN: &str = "ssh ended with 255";
 const DETAIL_TIME_LIMIT: &str = "yard: stopped at the time limit";
 const DETAIL_REMOVED: &str = "yard: the server was removed or changed";
 const DETAIL_SIGNAL: &str = "yard: told to end";
+const DETAIL_JUMP: &str = "yard: the jump host asks for a password";
 
 fn last_line(tail: &str) -> Option<&str> {
     tail.lines().map(str::trim).rfind(|l| !l.is_empty())
@@ -544,6 +545,14 @@ impl Said {
         self.tail.extend_from_slice(bytes);
         let over = self.tail.len().saturating_sub(TAIL);
         self.tail.drain(..over);
+        // The helper's word to `yard` is not for the caller.
+        let bytes: Vec<u8> = bytes
+            .split_inclusive(|b| *b == b'\n')
+            .filter(|line| !line.starts_with(askpass::MARK.as_bytes()))
+            .flatten()
+            .copied()
+            .collect();
+        let bytes = bytes.as_slice();
         let mut rest = bytes;
         if !self.holding {
             let mut at = 0;
@@ -775,6 +784,8 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
         // Nothing of an outer connection gets into this one.
         .env_remove(askpass::VARIABLE)
         .envs(ssh.env.iter().map(|(k, v)| (k, v)))
+        // So that the password helper knows which `ssh` asks it.
+        .env(askpass::YARD_VARIABLE, std::process::id().to_string())
         // For the two helpers that `ssh` starts.
         .env("SWITCHYARD_SOCKET", &ctx.socket)
         .env("SWITCHYARD_SESSION_ID", &session)
@@ -845,7 +856,16 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
 
     let code = ended.code.unwrap_or(NOT_RUN);
     let mut said = said.lock().unwrap();
-    let tail = String::from_utf8_lossy(&said.tail).into_owned();
+    let mut tail = String::from_utf8_lossy(&said.tail).into_owned();
+    // Whether the helper ended an `ssh` rather than let it send nothing, and whose.
+    let marked = |whose| tail.contains(&format!("{}{attempt}:{whose}", askpass::MARK));
+    let jump = marked(askpass::OF_A_JUMP_HOST);
+    let unanswered = marked(askpass::OF_THE_SERVER);
+    tail = tail
+        .lines()
+        .filter(|line| !line.starts_with(askpass::MARK))
+        .map(|line| format!("{line}\n"))
+        .collect();
     let refusal = code == NOT_RUN
         && (last_line(&tail).is_some_and(denied)
             || tail.contains("Too many authentication failures"));
@@ -864,6 +884,11 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     let unknown = ended.code.is_none().then_some(DETAIL_UNKNOWN);
     if let Some(why) = by_us.or(unknown).filter(|_| result != OUTCOME_REFUSED) {
         (result, detail) = (OUTCOME_FAILED, Some(why));
+    }
+    if jump {
+        (result, detail) = (OUTCOME_FAILED, Some(DETAIL_JUMP));
+    } else if unanswered {
+        (result, detail) = (OUTCOME_REFUSED, None);
     }
     let logged_in = report(ctx, &session, server, &attempt, result, detail);
     // What looks like `ssh` on a host key is, after a login, the command's own.
@@ -915,6 +940,9 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
             });
         }
         OUTCOME_UNREACHABLE => say(&could_not_reach(server, detail, &tail)),
+        OUTCOME_FAILED if jump => say(&format!(
+            "{name}: the jump host asks for a password; only keys work on a jump host."
+        )),
         OUTCOME_FAILED => say(&format!("{name}: the connection failed.")),
         _ => {}
     }

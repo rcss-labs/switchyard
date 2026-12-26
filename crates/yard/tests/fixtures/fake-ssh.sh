@@ -35,9 +35,29 @@ if [ -n "$known" ]; then
         >"$dir/lines"
 fi
 
+# A jump host asks first, through an `ssh` of its own that this one runs.
+if [ -f "$dir/jump-prompt" ]; then
+    # The shell that waits reports the other's death itself, which `ssh` does not: it is one of
+    # its own, with nowhere to report to. The other keeps our stderr.
+    exec 3>&2
+    sh -c 'sh -c "$1" sh "$2"; true' sh \
+        'exec 2>&3; "$SSH_ASKPASS" "$(cat "$1/jump-prompt")" >"$1/jump-pipe"; echo >"$1/jump-sent"' \
+        "$dir" 2>/dev/null
+    echo 'Connection closed by UNKNOWN port 65535' >&2
+    exit 255
+fi
+
 # The password, on the pipe that `ssh` reads.
 if [ -n "$SSH_ASKPASS" ] && [ -f "$dir/prompt" ]; then
     "$SSH_ASKPASS" "$(cat "$dir/prompt")" >"$dir/pipe"
+fi
+
+# Asked again, as for `keyboard-interactive`. What follows the answer is sent to the server.
+if [ -f "$dir/second-prompt" ]; then
+    "$SSH_ASKPASS" "$(cat "$dir/second-prompt")" >"$dir/second-pipe"
+    echo >"$dir/sent"
+    echo 'u@db1.internal: Permission denied (password,keyboard-interactive).' >&2
+    exit 255
 fi
 
 # The login worked: `ssh` runs the LocalCommand with its shell.
