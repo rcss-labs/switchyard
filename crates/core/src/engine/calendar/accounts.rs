@@ -218,7 +218,9 @@ impl Engine {
             if changed {
                 account.state = ConnectorState::Refused;
                 account.problem = Some(CLIENT_CHANGED.into());
-            } else if account.problem.as_deref() == Some(BAD_CLIENT) {
+            } else if [Some(BAD_CLIENT), Some(rounds::NOT_ENABLED)]
+                .contains(&account.problem.as_deref())
+            {
                 account.state = ConnectorState::Connected;
                 account.problem = None;
             }
