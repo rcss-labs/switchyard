@@ -27,6 +27,7 @@ SettingsPane {
                 required property bool hasPrograms // an older Core cannot choose them
                 required property string claudePath
                 required property string codexPath
+                required property string opencodePath
                 Layout.fillWidth: true
                 spacing: 0
                 Rectangle { visible: host.index > 0; Layout.fillWidth: true; Layout.leftMargin: Look.l; Layout.rightMargin: Look.l; implicitHeight: 1; color: Look.line }
@@ -39,7 +40,7 @@ SettingsPane {
                         tone: host.status === "connected" ? "good" : host.status === "connecting" || host.status === "needs_update" ? "attention" : "bad"
                         text: host.status === "connected" ? "Connected" : host.status === "connecting" ? "Connecting" : host.status === "needs_update" ? "Needs update" : "Disconnected"
                     }
-                    ActionButton { objectName: "hostPrograms-" + host.name; visible: host.name !== "local" && host.hasPrograms; text: "Programs\u2026"; Accessible.name: "Programs on " + host.name; onClicked: programs.show(host.name, host.sshTarget, host.claudePath, host.codexPath) }
+                    ActionButton { objectName: "hostPrograms-" + host.name; visible: host.name !== "local" && host.hasPrograms; text: "Programs\u2026"; Accessible.name: "Programs on " + host.name; onClicked: programs.show(host.name, host.sshTarget, host.claudePath, host.codexPath, host.opencodePath) }
                     ActionButton { objectName: "hostRemove-" + host.name; visible: host.name !== "local"; kind: "danger"; icon.name: "edit-delete"; tip: "Remove " + host.name; onClicked: { pane.removeName = host.name; confirm.open() } }
                 }
                 ColumnLayout {
@@ -125,7 +126,28 @@ SettingsPane {
         property bool busy: false
         title: "Programs on " + host
         preferredWidth: Look.size(520)
-        function show(name, ssh, claude, codex) { host = name; sshTarget = ssh; hostClaude.text = claude; hostCodex.text = codex; error = ""; open() }
+        /// hosts.check's answer for this computer: null while it is asked, or why it could not be.
+        property var check: null
+        property string checkError: ""
+        function show(name, ssh, claude, codex, openCode) {
+            host = name; sshTarget = ssh; hostClaude.text = claude; hostCodex.text = codex; hostOpenCode.text = openCode; error = ""
+            check = null
+            checkError = ""
+            open()
+            if (!app.kindsSupported) return
+            app.call("hosts.check", { name: name }, function(ok, r, m) {
+                if (programs.host !== name) return
+                if (ok) programs.check = r
+                else programs.checkError = m
+            })
+        }
+        function checkLine(kind) {
+            const cli = (check.clis || []).find(c => c.agent === kind.wire)
+            if (!cli) return kind.name + ": " + (check.connected ? "Update Switchyard on this computer" : "not known, the computer is not connected")
+            if (cli.problem) return kind.name + ": " + cli.problem
+            if (!cli.found) return kind.name + ": not found"
+            return kind.name + ": " + [cli.version, cli.path].filter(v => !!v).join(", ")
+        }
         ColumnLayout {
             spacing: Look.m
             Words { text: "Full paths on that computer. Used from the next start of an agent."; wrapMode: Text.Wrap; Layout.fillWidth: true }
@@ -137,6 +159,30 @@ SettingsPane {
                 label: "Codex"
                 EntryField { id: hostCodex; objectName: "hostCodexField"; Layout.fillWidth: true; mono: true; placeholderText: "Found automatically"; Accessible.name: "Codex program" }
             }
+            Labeled {
+                visible: app.kindsSupported
+                label: "OpenCode"
+                EntryField { id: hostOpenCode; objectName: "hostOpencodeField"; Layout.fillWidth: true; mono: true; placeholderText: "Found automatically"; Accessible.name: "OpenCode program" }
+            }
+            ColumnLayout {
+                visible: app.kindsSupported
+                Layout.fillWidth: true
+                spacing: Look.xs
+                Words { text: "What is there now"; font.weight: Font.DemiBold }
+                Words { visible: programs.check === null; text: programs.checkError !== "" ? programs.checkError : "Looking\u2026"; quiet: true; small: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Repeater {
+                    model: programs.check !== null ? app.agentKinds : []
+                    Words {
+                        required property var modelData
+                        objectName: "hostCheck_" + modelData.wire
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        quiet: true
+                        small: true
+                        text: programs.checkLine(modelData)
+                    }
+                }
+            }
             Kirigami.InlineMessage { Layout.fillWidth: true; visible: programs.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(programs.error) }
             DialogButtons {
                 objectName: "hostProgramsButtons"
@@ -145,7 +191,9 @@ SettingsPane {
                 onRejected: programs.close()
                 onAccepted: {
                     programs.busy = true
-                    app.call("hosts.add", { name: programs.host, ssh_target: programs.sshTarget, claude_path: hostClaude.text.trim(), codex_path: hostCodex.text.trim() },
+                    const request = { name: programs.host, ssh_target: programs.sshTarget, claude_path: hostClaude.text.trim(), codex_path: hostCodex.text.trim() }
+                    if (app.kindsSupported) request.opencode_path = hostOpenCode.text.trim()
+                    app.call("hosts.add", request,
                         function(ok, r, m) { programs.busy = false; if (ok) programs.close(); else programs.error = m })
                 }
             }

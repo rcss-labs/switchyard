@@ -1,4 +1,5 @@
 #include "appcontroller.h"
+#include "models/agentkinds.h"
 #include <QStandardPaths>
 #include <QDir>
 
@@ -194,6 +195,7 @@ AppController::AppController(QObject *parent)
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
     connect(&m_client, &CoreClient::ready, this, [this] {
+        loadAgentKinds(); // before the lists: they are told by these names
         m_reader.reset();
         m_templates.reload();
         m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
@@ -275,6 +277,10 @@ AppController::AppController(QObject *parent)
         if (m_selected == id) return openAgent(id, QStringLiteral("pull"));
         if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("pull_url_set"), s->name, QStringLiteral("The pull request is followed now."), id);
     });
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, &AppController::lookForOpenCode);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, this, &AppController::lookForOpenCode);
+    // What C++ words by a kind's name is worded again.
+    connect(this, &AppController::agentKindsChanged, &m_plan, &PlanController::agentsChanged);
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -1409,6 +1415,58 @@ void AppController::setAppVersion(const QString &version)
     m_appVersion = version;
     evaluateVersions();
     Q_EMIT updateChanged();
+}
+
+void AppController::loadAgentKinds(int attempt)
+{
+    if (!kindsSupported()) {
+        // An older Core is not asked: the two built in.
+        agent_kinds::set({});
+        Q_EMIT agentKindsChanged();
+        return;
+    }
+    Q_EMIT agentKindsChanged(); // the capability
+    m_client.call(QLatin1String(method::AgentsKinds), {}, this, [this, attempt](const RpcResult &r) {
+        if (!r.ok) {
+            if (attempt < 3) QTimer::singleShot(5000, this, [this, attempt] { loadAgentKinds(attempt + 1); });
+            return;
+        }
+        agent_kinds::set(agent_kinds::parse(r.result.toObject().value("kinds")));
+        Q_EMIT agentKindsChanged();
+    });
+}
+
+QVariantList AppController::agentKinds() const
+{
+    QVariantList out;
+    for (const KindInfo &info : agent_kinds::all()) out << info.toMap();
+    return out;
+}
+
+QVariantMap AppController::kindByWire() const
+{
+    QVariantMap out;
+    for (const KindInfo &info : agent_kinds::all()) out.insert(info.wire, info.toMap());
+    return out;
+}
+
+void AppController::lookForOpenCode()
+{
+    if (m_openCodeNotice || m_openCodeNoticeDone || (m_view && m_view->openCodeNoticeSeen())) return;
+    for (const Session &session : m_agents.all()) {
+        if (session.agent.word() != QLatin1String("opencode")) continue;
+        m_openCodeNotice = true;
+        Q_EMIT openCodeNoticeChanged();
+        return;
+    }
+}
+
+void AppController::dismissOpenCodeNotice()
+{
+    m_openCodeNotice = false;
+    m_openCodeNoticeDone = true;
+    if (m_view) m_view->setOpenCodeNoticeSeen();
+    Q_EMIT openCodeNoticeChanged();
 }
 
 void AppController::refreshPrograms()

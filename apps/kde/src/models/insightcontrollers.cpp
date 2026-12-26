@@ -1,3 +1,4 @@
+#include "models/agentkinds.h"
 #include "insightcontrollers.h"
 
 #include <QFileInfo>
@@ -141,6 +142,8 @@ void UsageController::rebuild()
         QVariantMap{{"label", "Waited for me"}, {"value", formatHours(r.waitedSeconds)}, {"note", QStringLiteral("questions in the terminal")}}};
 
     m_notes.clear();
+    if (r.moreKinds().contains(QLatin1String("opencode")))
+        m_notes << agent_kinds::name(AgentKind(QStringLiteral("opencode"))) + QStringLiteral("'s cost: As OpenCode counts it.");
     if (r.timesSince.isValid())
         m_notes << QStringLiteral("Worked and waited times count only since %1, when Switchyard Core began to record state changes.").arg(QLocale::c().toString(r.timesSince.toLocalTime().date(), QStringLiteral("d MMM yyyy")));
     if (!r.unpricedModels.isEmpty())
@@ -177,8 +180,10 @@ void UsageController::rebuild()
                 bottom += height;
             }
         } else {
-            const std::pair<const char *, double> stack[] = {{"claude", d.claude}, {"codex", d.codex}, {"other", d.other}};
-            for (const auto &[color, value] : stack) {
+            QList<std::pair<QString, double>> stack{{"claude", d.claude}, {"codex", d.codex}};
+            for (const QString &kind : r.moreKinds()) stack.append({kind, d.more.value(kind)});
+            stack.append({"other", d.other});
+            for (const auto &[color, value] : std::as_const(stack)) {
                 if (value > 0) segments << QVariantMap{{"color", color}, {"bottom", bottom}, {"height", value / max}};
                 bottom += value / max;
             }
@@ -193,6 +198,7 @@ void UsageController::rebuild()
     all.add(r.claudeSum());
     all.add(r.codexSum());
     all.add(r.otherSum());
+    for (const QString &kind : r.moreKinds()) all.add(r.sumOf(kind));
     m_legend.clear();
     if (modelsShown) {
         for (const auto &m : m_models.models)
@@ -204,11 +210,17 @@ void UsageController::rebuild()
     } else {
         m_legend = {QVariantMap{{"key", "claude"}, {"agent", "claude"}, {"color", "claude"}, {"label", "Claude Code"}, {"text", sumText(r.claudeSum(), known)}},
                     QVariantMap{{"key", "codex"}, {"agent", "codex"}, {"color", "codex"}, {"label", "Codex"}, {"text", sumText(r.codexSum(), known)}}};
+        QString parts;
+        for (const QString &kind : r.moreKinds()) {
+            const QString name = agent_kinds::name(AgentKind(kind)), text = sumText(r.sumOf(kind), known);
+            m_legend << QVariantMap{{"key", kind}, {"agent", kind}, {"color", kind}, {"label", name}, {"text", text}};
+            parts += ", " + name + " " + text;
+        }
         const Sum other = r.otherSum();
         if (other.known + other.unknown > 0)
             m_legend << QVariantMap{{"key", "other"}, {"agent", "other"}, {"color", "other"}, {"label", "Deleted agents"}, {"text", sumText(other, known)}};
-        m_summary = QStringLiteral("%1 per day over the last %2 days: %3 in total, Claude Code %4, Codex %5.")
-                        .arg(m_metric == UsageMetric::Cost ? "Cost" : "Tokens").arg(m_days).arg(sumText(all, known), sumText(r.claudeSum(), known), sumText(r.codexSum(), known));
+        m_summary = QStringLiteral("%1 per day over the last %2 days: %3 in total, Claude Code %4, Codex %5%6.")
+                        .arg(m_metric == UsageMetric::Cost ? "Cost" : "Tokens").arg(m_days).arg(sumText(all, known), sumText(r.claudeSum(), known), sumText(r.codexSum(), known), parts);
     }
 
     m_groups.clear();

@@ -1,3 +1,4 @@
+#include "models/agentkinds.h"
 #include "models/noticeplan.h"
 
 #include "models/question.h"
@@ -40,10 +41,17 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
                            : q->kind == QLatin1String("plan") ? q->title + QLatin1Char('\n') + q->text : q->text;
         if (!what.trimmed().isEmpty()) plan.body = what.size() > kBody ? what.left(kBody) + QChar(0x2026) : what;
     }
-    // Without the terminal here, only what Claude's hook takes: a yes, a no, a choice.
-    const bool hook = q && session->agent == AgentKind::Claude
-                      && (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")
-                          || (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi));
+    if (!agent_kinds::answersKnown(session->agent)) {
+        plan.buttons = {openButton()};
+        return plan;
+    }
+    // Without the terminal here, only what Claude's hook takes (a yes, a no, a choice), or what is posted to a server.
+    const QString answers = agent_kinds::answers(session->agent);
+    const bool api = answers == QLatin1String("api");
+    const bool hook = q && ((api && q->kind == QLatin1String("permission"))
+                            || (answers == QLatin1String("hook")
+                                && (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")
+                                    || (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi))));
     if (!canType && !hook) {
         plan.buttons = {openButton()};
         return plan;
@@ -53,8 +61,9 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
         return plan;
     }
     if (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")) {
-        plan.buttons = {{QStringLiteral("Yes"), answer::yes()}, {QStringLiteral("No"), answer::no()}};
-        plan.reply = canType;
+        plan.buttons = {{api ? QStringLiteral("Allow") : QStringLiteral("Yes"), answer::yes()},
+                        {api ? QStringLiteral("Deny") : QStringLiteral("No"), answer::no()}};
+        plan.reply = canType && !api;
     } else if (q->kind == QLatin1String("message")) {
         plan.reply = true;
     } else if (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi) {

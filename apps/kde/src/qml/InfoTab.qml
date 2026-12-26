@@ -128,7 +128,7 @@ QQC2.ScrollView {
                 }
                 Rectangle { Layout.columnSpan: 2; Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
                 Name { text: "Agent" }
-                Value { objectName: "infoAgent"; text: tab.agent.agent === "codex" ? "Codex" : "Claude Code" }
+                Value { objectName: "infoAgent"; text: app.kindByWire[tab.agent.agent] ? app.kindByWire[tab.agent.agent].name : tab.agent.agent || "" }
                 Name { text: "Host" }
                 Value { text: tab.agent.host || "" }
                 Name { text: "Workspace" }
@@ -150,7 +150,7 @@ QQC2.ScrollView {
                 Name { text: "Cache read / write" }
                 Value { text: app.formatTokens(tab.agent.usage ? tab.agent.usage.cacheReadTokens : 0) + " / " + app.formatTokens(tab.agent.usage ? tab.agent.usage.cacheWriteTokens : 0) }
                 Name { text: "Estimated cost" }
-                Value { text: "$" + (tab.agent.usage ? tab.agent.usage.costUsd.toFixed(2) : "0.00") }
+                Value { text: "$" + (tab.agent.usage ? tab.agent.usage.costUsd.toFixed(2) : "0.00") + (tab.agent.agent === "opencode" ? ". As OpenCode counts it." : "") }
             }
 
             Heading { text: "Skills and plugins this agent sees" }

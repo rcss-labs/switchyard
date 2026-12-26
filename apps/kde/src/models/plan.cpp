@@ -1,3 +1,4 @@
+#include "models/agentkinds.h"
 #include "models/plan.h"
 
 #include <QDateTime>
@@ -1158,7 +1159,7 @@ QVariantMap PlanController::headOf(const QString &agent, const QDateTime &now) c
     else if (s->state == SessionState::Review) state = QStringLiteral("in review");
     else if (s->state == SessionState::Failed) state = QStringLiteral("failed");
     else state = QStringLiteral("finished");
-    QStringList facts{s->agent == AgentKind::Codex ? QStringLiteral("Codex") : QStringLiteral("Claude")};
+    QStringList facts{agent_kinds::shortName(s->agent)};
     if (!s->repoPath.isEmpty()) facts << shown(s->repoPath.section('/', -1, -1, QString::SectionSkipEmpty));
     if (!s->host.isEmpty() && s->host != "local") facts << shown(s->host);
     facts << state;

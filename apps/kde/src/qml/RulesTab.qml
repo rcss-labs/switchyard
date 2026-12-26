@@ -8,7 +8,10 @@ Item {
     id: tab
     property var agent: ({})
     property bool active: true
-    readonly property string own: agent.agent === "codex" ? "codex" : "claude"
+    readonly property var agentKind: (app.agentKinds || []).find(k => k.wire === agent.agent) || null
+    /// The rules file this agent reads; the other tool's is shown for comparison.
+    readonly property string own: agentKind && agentKind.rules_file ? agentKind.rules_file : agent.agent === "codex" ? "AGENTS.md" : "CLAUDE.md"
+    readonly property string other: own === "AGENTS.md" ? "CLAUDE.md" : "AGENTS.md"
 
     RemoteText {
         active: tab.active
@@ -30,10 +33,15 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         acceptedButtons: Qt.NoButton // a drag selects
         QQC2.ScrollBar.vertical: ThinBar {}
-        function filesFor(agentKind) {
+        function fileName(path) { return (path || "").split("/").pop() }
+        // A file is this agent's when its tool made it or it is the rules file of this agent's tool.
+        function readByThisAgent(f) { return f.agent === tab.agent.agent || fileName(f.path) === tab.own }
+        function sorted(files) {
             const order = { global: 0, repo: 1, folder: 2 }
-            return (result || []).filter(f => f.agent === agentKind).sort((a, b) => order[a.scope] - order[b.scope])
+            return files.slice().sort((a, b) => order[a.scope] - order[b.scope])
         }
+        readonly property var ownFiles: sorted((result || []).filter(f => readByThisAgent(f)))
+        readonly property var otherFiles: sorted((result || []).filter(f => !readByThisAgent(f)))
         GridLayout {
             id: grid
             x: Look.l
@@ -43,12 +51,12 @@ Item {
             columnSpacing: Look.l
             rowSpacing: Look.xl
             RulesColumn {
-                title: (tab.own === "codex" ? "AGENTS.md" : "CLAUDE.md") + " (read by this agent)"
-                files: view.filesFor(tab.own)
+                title: tab.own + " (read by this agent)"
+                files: view.ownFiles
             }
             RulesColumn {
-                title: (tab.own === "codex" ? "CLAUDE.md" : "AGENTS.md") + " (other tool, for comparison)"
-                files: view.filesFor(tab.own === "codex" ? "claude" : "codex")
+                title: tab.other + " (other tool, for comparison)"
+                files: view.otherFiles
                 dim: true
             }
         }

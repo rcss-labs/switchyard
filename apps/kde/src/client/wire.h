@@ -26,7 +26,21 @@ template<class E> struct WireNames;
     };
 
 enum class SourceKind { Jira, Github, Slack, Yumdrake, Aws };
-enum class AgentKind { Claude, Codex };
+/// Which tool an agent runs: its word on the wire, kept as it came. What Core calls it and what it can do is in
+/// models/agentkinds.h.
+class AgentKind {
+public:
+    AgentKind() : m_word(QStringLiteral("claude")) {}
+    explicit AgentKind(const QString &word) : m_word(word) {}
+    const QString &word() const { return m_word; }
+    bool operator==(const AgentKind &) const = default;
+    static const AgentKind Claude, Codex;
+
+private:
+    QString m_word;
+};
+inline const AgentKind AgentKind::Claude{QStringLiteral("claude")};
+inline const AgentKind AgentKind::Codex{QStringLiteral("codex")};
 enum class SuggestConfidence { High, Medium, Low, None };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
 enum class SessionState { Preparing, WaitingOnMe, Running, Review, Done, Failed };
@@ -40,7 +54,6 @@ enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, Updat
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack", "yumdrake", "aws")
-SY_WIRE_ENUM(AgentKind, "claude", "codex")
 SY_WIRE_ENUM(WorkspaceKind, "worktree", "folder", "scratch")
 SY_WIRE_ENUM(SessionState, "preparing", "waiting_on_me", "running", "review", "done", "failed")
 SY_WIRE_ENUM(WaitingReason, "question", "terminal", "interrupted")
@@ -69,6 +82,18 @@ template<class E> QStringList allWireValues() { return WireNames<E>::names(); }
 template<class E> E enumField(const QJsonObject &o, const char *key, E fallback)
 {
     return fromWire<E>(o.value(QLatin1String(key)).toString()).value_or(fallback);
+}
+
+// A kind is not one of a fixed list: any word is one.
+inline QString toWire(const AgentKind &kind) { return kind.word(); }
+template<> inline std::optional<AgentKind> fromWire<AgentKind>(const QString &word)
+{
+    if (word.isEmpty()) return std::nullopt;
+    return AgentKind(word);
+}
+inline AgentKind enumField(const QJsonObject &o, const char *key, const AgentKind &fallback)
+{
+    return fromWire<AgentKind>(o.value(QLatin1String(key)).toString()).value_or(fallback);
 }
 
 // ---- entities (model.rs) -------------------------------------------------------------------------
@@ -211,6 +236,7 @@ struct Host {
     QString name, sshTarget, daemonVersion;
     QString updateCommand; // only for needs_update: what the owner runs, sent by Core
     std::optional<QString> claudePath, codexPath; // chosen there; empty: found automatically; not set: an older Core
+    std::optional<QString> opencodePath;          // as the two above; Core leaves it out when empty
     HostStatus status = HostStatus::Disconnected;
     static std::optional<Host> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -481,6 +507,7 @@ inline constexpr auto InboxMarkSeen = "inbox.mark_seen";
 inline constexpr auto InboxDismiss = "inbox.dismiss";
 inline constexpr auto InboxDismissMany = "inbox.dismiss_many";
 inline constexpr auto AgentsPrograms = "agents.programs";
+inline constexpr auto AgentsKinds = "agents.kinds";
 inline constexpr auto SettingsGet = "settings.get";
 inline constexpr auto SettingsSave = "settings.save";
 inline constexpr auto CredentialsList = "credentials.list";
