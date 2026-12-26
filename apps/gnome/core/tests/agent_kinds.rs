@@ -7,7 +7,9 @@ use app_core::forms::NewAgentForm;
 use app_core::questions::{AgentAsk, AnswerControls, AskKind};
 use app_core::state::{AppState, Programs};
 use app_core::testing::{enable_kinds, sample_data, FakeCore, FakeData};
-use app_core::viewmodel::{agent_kind_label, banner_for, Banner, ProgramLine};
+use app_core::viewmodel::{
+    agent_kind_label, agent_notes, banner_for, opened_by_line, Banner, ProgramLine,
+};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use switchyard_proto::*;
@@ -518,4 +520,68 @@ fn a_lane_of_an_unknown_kind_does_not_cost_the_timeline() {
             "worked_seconds": 0, "waited_seconds": 0, "your_turn_seconds": 0}]
     }));
     assert!(answer.is_ok(), "{:?}", answer.err());
+}
+
+const OPENCODE_ASKS_LESS: &str = "OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise.";
+
+fn session_of(agent: AgentKind) -> Session {
+    let mut session = sample_data().sessions[0].clone();
+    session.agent = agent;
+    session.opened_by = None;
+    session
+}
+
+#[test]
+fn the_notes_of_an_opencode_agent_say_that_it_does_not_ask() {
+    let open = session_of(AgentKind::Opencode);
+    assert_eq!(agent_notes(&open).as_deref(), Some(OPENCODE_ASKS_LESS));
+    assert_eq!(agent_notes(&session_of(AgentKind::Claude)), None);
+}
+
+#[test]
+fn an_agent_says_who_opened_it() {
+    let mut by_agent = session_of(AgentKind::Opencode);
+    by_agent.opened_by = Some(OpenedBy {
+        agent: Some("planner".into()),
+        host: "local".into(),
+    });
+    assert_eq!(
+        opened_by_line(&by_agent).as_deref(),
+        Some("Opened by the agent planner")
+    );
+    assert_eq!(
+        agent_notes(&by_agent),
+        Some(format!("{OPENCODE_ASKS_LESS}\nOpened by the agent planner"))
+    );
+
+    let mut by_program = session_of(AgentKind::Codex);
+    by_program.opened_by = Some(OpenedBy {
+        agent: None,
+        host: "local".into(),
+    });
+    assert_eq!(
+        opened_by_line(&by_program).as_deref(),
+        Some("Not opened in the app")
+    );
+    assert_eq!(
+        agent_notes(&by_program).as_deref(),
+        Some("Not opened in the app")
+    );
+
+    assert_eq!(opened_by_line(&session_of(AgentKind::Codex)), None);
+}
+
+#[test]
+fn an_older_cores_row_falls_back_to_the_built_in_sentence() {
+    let older: kinds::KindOnWire = serde_json::from_value(json!({
+        "wire": "opencode", "name": "OpenCode", "program": "opencode", "rules_file": "AGENTS.md",
+        "home": "~/.config/opencode", "abilities": {"answers": "telepathy"}
+    }))
+    .unwrap();
+    agent_kinds::learn(&[older]);
+    assert_eq!(
+        agent_kinds::asks_less(Kind::OPENCODE).as_deref(),
+        Some(OPENCODE_ASKS_LESS)
+    );
+    assert_eq!(agent_kinds::asks_less(Kind::CLAUDE), None);
 }

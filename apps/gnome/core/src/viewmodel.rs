@@ -417,6 +417,27 @@ pub fn session_other_agents_line(names: &[String]) -> Option<String> {
     Some(format!("{lead}: {list}"))
 }
 
+/// Who opened an agent that no app opened: its agent by name, or another program.
+pub fn opened_by_line(session: &Session) -> Option<String> {
+    let opened = session.opened_by.as_ref()?;
+    match &opened.agent {
+        Some(name) => {
+            let name = crate::suggest::plain_line(name);
+            (!name.is_empty()).then(|| format!("Opened by the agent {name}"))
+        }
+        None => Some("Not opened in the app".to_string()),
+    }
+}
+
+/// The lines under the page of an agent: what its kind does without asking, then who opened it.
+pub fn agent_notes(session: &Session) -> Option<String> {
+    let lines: Vec<String> = agent_kinds::asks_less(agent_kinds::kind_of(session))
+        .into_iter()
+        .chain(opened_by_line(session))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 pub fn banner_for(session: &Session) -> Option<Banner> {
     let asking = || Banner::AskingInTerminal {
         agent: agent_kind_label(agent_kinds::kind_of(session)),
