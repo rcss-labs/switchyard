@@ -247,6 +247,7 @@ impl Engine {
             secret_store: self.broker.secret_store_name().into(),
             usable,
             note,
+            update_command: self.servers_update_command(&session),
             rdp_program: self.servers_rdp_program(Some(session_id)).await,
         })
     }

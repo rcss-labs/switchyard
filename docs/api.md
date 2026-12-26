@@ -920,7 +920,7 @@ servers.secret     {session_id, id, revision, attempt, prompt} -> {secret}      
 servers.host_key   {session_id, id, revision, attempt, asked, key_type?, key?} -> {lines: string[]}
 servers.result     {session_id, id, attempt, revision, outcome, detail?} -> {logged_in: bool}
 
-Servers     {servers: Server[], protocols: string[], computer, secret_store, usable, note?, rdp_program?: {name, takes_password}}
+Servers     {servers: Server[], protocols: string[], computer, secret_store, usable, note?, update_command?, rdp_program?: {name, takes_password}}
 Server      {id, name, protocol, address, port?, user?, auth, key_file?, has_secret, host_key: HostKey,
              state, problem?: {kind, text}, worked_at?, revision}
 ServerInput {id?, name, protocol, address, port?, user?, auth, key_file?}
@@ -934,6 +934,7 @@ KeyPrint    {key_type, fingerprint, at}
 - `computer`: where the agent runs and a key file's path is read: "this computer" or the host's name.
 - `secret_store`: the key store's name for the form ("KWallet", "your keyring", "Keychain").
 - `usable: false` with `note`: nothing can be tried or used now, and why ("This agent is finished. Its passwords are deleted.", "Update Switchyard on NAME to use servers."). The list is still shown; for a finished agent without buttons.
+- `update_command`: only when nothing can be used because the Switchyard on the agent's host is too old: the command to run on Core's computer (as `Host.update_command`). An app shows exactly this and makes no command of its own.
 - `rdp_program`: the program `servers.open` would start on Core's computer; absent when there is none. `takes_password: false` means that program asks for the password itself.
 - Servers are in the order they were added.
 
