@@ -14,9 +14,9 @@ key() { # NAME KIND
         openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 >>"$1.key"
     fi
 }
-root() { # NAME KIND HASH
+root() { # NAME KIND HASH [COMMON NAME]
     key "$1" "$2"
-    openssl req -x509 -new -key "$1.key" "-$3" -days 36500 -subj "/CN=test root $1" \
+    openssl req -x509 -new -key "$1.key" "-$3" -days 36500 -subj "/CN=test root ${4:-$1}" \
         -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
         -out "$1.pem"
 }
@@ -35,6 +35,8 @@ names=DNS:db.test,IP:127.0.0.1,IP:::1
 root rsa-root rsa sha256
 root ec-root ec sha384
 root other-root rsa sha256
+# rsa-root renewed with a new key: the same name, another certificate.
+root renewed-root rsa sha256 rsa-root
 leaf rsa-leaf rsa-root rsa sha256 "$names" -days 36500
 leaf ec-leaf ec-root ec sha384 "$names" -days 36500
 leaf expired-leaf rsa-root ec sha256 "$names" -not_before 20200101000000Z -not_after 20200102000000Z
