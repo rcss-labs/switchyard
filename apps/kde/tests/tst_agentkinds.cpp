@@ -337,6 +337,9 @@ private slots:
         QTRY_COMPARE(h.text("agentNotes"), kAsksLess + "\nNot opened in the app");
         h.openAgent("c1");
         QTRY_COMPARE(h.text("agentNotes"), QString("Opened by the agent Rotate certificates"));
+        h.window->resize(QSize(960, 640));
+        h.openAgent("o1");
+        h.shot("opencode-agent-both-lines-small");
     }
 
     // The terminal is a widget over its place in the scene: a bar that comes or goes above must not leave it behind.
