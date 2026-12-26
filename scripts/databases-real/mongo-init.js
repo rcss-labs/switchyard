@@ -18,5 +18,6 @@ const shop = admin.getSiblingDB('shop');
 shop.orders.insertMany(Array.from({ length: 10000 }, (_, n) =>
   ({ _id: n + 1, state: n % 10 === 0 ? 'stuck' : 'done', email: `person${n + 1}@example.invalid` })));
 shop.orders.createIndex({ state: 1 });
-shop.createUser({ user: 'reader', pwd: passwords.reader, roles: ['read'] });
-shop.createUser({ user: 'writer', pwd: passwords.writer, roles: ['readWrite'] });
+// In `admin`, where `yard` logs in, with the role on `shop` alone.
+admin.createUser({ user: 'reader', pwd: passwords.reader, roles: [{ role: 'read', db: 'shop' }] });
+admin.createUser({ user: 'writer', pwd: passwords.writer, roles: [{ role: 'readWrite', db: 'shop' }] });

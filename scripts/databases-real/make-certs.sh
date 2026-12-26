@@ -11,6 +11,7 @@ Makes in FOLDER, which has to be empty:
   postgres      signed by ca-rsa    for the name postgres
   postgres14    signed by ca-p384   for the name postgres14
   mongo         signed by ca-rsa    for the name mongo
+  mongo-open    signed by ca-rsa    for the name mongo-open
   wrong-name    signed by ca-rsa    for another name
   other         signed by ca-other  for the name postgres
   changed       signed by ca-rsa    for the name postgres, another key than postgres'
@@ -63,6 +64,7 @@ authority ca-other rsa:2048
 leaf postgres ca-rsa postgres rsa:2048
 leaf postgres14 ca-p384 postgres14 "${p384[@]}"
 leaf mongo ca-rsa mongo rsa:2048
+leaf mongo-open ca-rsa mongo-open rsa:2048
 leaf wrong-name ca-rsa elsewhere rsa:2048
 leaf other ca-other postgres rsa:2048
 leaf changed ca-rsa postgres rsa:2048

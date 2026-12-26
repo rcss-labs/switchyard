@@ -47,6 +47,7 @@ fetched and built before the test; the test itself reaches nothing outside.
 
 Needs Linux with a glibc no newer than the image of scripts/servers-real (Ubuntu 26.04), Docker,
 openssl and, unless --databases-only, jq and cargo.
+SY_BUILD_WRAPPER, when set, is a command in front of each build (not of the scenarios).
 
 Exit codes: 0 all passed, 1 a check failed, 2 usage, 3 cannot run here, 130 interrupted.
 U
@@ -70,6 +71,10 @@ passes=0
 secrets=""
 # Logins of the part through Core, beside reader, writer and sleeper.
 extra_logins=(columns sequencer maintainer keeper signaller maker md5user clearuser slow tokenuser)
+
+# Every build goes through $SY_BUILD_WRAPPER when it is set: a command that runs its arguments, such
+# as one that waits for a free place on a shared computer. It holds nothing while the scenarios run.
+build() { ${SY_BUILD_WRAPPER:+"$SY_BUILD_WRAPPER"} "$@"; }
 
 # A reader that went away (`| tee` and Ctrl-C) must not stop the cleanup at its first line.
 say() { echo "databases-real: $1" || true; }
@@ -179,7 +184,7 @@ give_certs() { # container name, certificate, authority
   local folder="$work/give-$1"
   mkdir "$folder"
   cp "$work/certs/$3.crt" "$folder/ca.pem"
-  if [[ $1 == mongo ]]; then
+  if [[ $1 == mongo* ]]; then
     cat "$work/certs/$2.crt" "$work/certs/$2.key" >"$folder/server.pem"
     cp "$work/certs/keyfile" "$folder/"
   else
@@ -196,12 +201,12 @@ start_containers() {
   say "making certificates and building the images"
   mkdir "$work/certs"
   "$root/scripts/databases-real/make-certs.sh" "$work/certs" || abort "no certificates"
-  docker build -q "${label[@]}" -t "$run_id-postgres" -f "$root/scripts/databases-real/Dockerfile.postgres" \
+  build docker build -q "${label[@]}" -t "$run_id-postgres" -f "$root/scripts/databases-real/Dockerfile.postgres" \
     "$root/scripts/databases-real" >/dev/null || abort "the image of PostgreSQL did not build"
-  docker build -q "${label[@]}" -t "$run_id-postgres14" --build-arg "IMAGE=$postgres14_image" \
+  build docker build -q "${label[@]}" -t "$run_id-postgres14" --build-arg "IMAGE=$postgres14_image" \
     -f "$root/scripts/databases-real/Dockerfile.postgres" "$root/scripts/databases-real" >/dev/null ||
     abort "the image of PostgreSQL 14 did not build"
-  docker build -q "${label[@]}" -t "$run_id-mongo" -f "$root/scripts/databases-real/Dockerfile.mongo" \
+  build docker build -q "${label[@]}" -t "$run_id-mongo" -f "$root/scripts/databases-real/Dockerfile.mongo" \
     "$root/scripts/databases-real" >/dev/null || abort "the image of MongoDB did not build"
   # --internal: no container can reach anything outside Docker.
   docker network create --internal "${label[@]}" "$run_id" >/dev/null || abort "no network"
@@ -606,7 +611,7 @@ mongo_js() { # the script on stdin; its standard output is the answer
 scenario_mongo() {
   local line lines
   lines="$(mongo_js <<'J'
-const reader = as("reader", "shop"), writer = as("writer", "shop"), admin = as("admin", "admin");
+const reader = as("reader", "admin").getSiblingDB("shop"), writer = as("writer", "admin").getSiblingDB("shop"), admin = as("admin", "admin");
 const count = () => admin.getSiblingDB("shop").orders.countDocuments();
 const all = () => admin.getSiblingDB("shop").getCollectionNames().sort().join(",");
 
@@ -674,10 +679,10 @@ J
 build_programs() {
   say "building Switchyard's Core, yard and Runner"
   local keep=(HOME="$HOME" PATH="$PATH" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}") name target
-  for name in CARGO_HOME RUSTUP_HOME CARGO_TARGET_DIR; do
+  for name in CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN CARGO_TARGET_DIR; do
     [[ -z ${!name:-} ]] || keep+=("$name=${!name}")
   done
-  (cd "$root" && env -i "${keep[@]}" cargo build -q -p switchyard-core -p yard -p switchyard-runner) ||
+  (cd "$root" && build env -i "${keep[@]}" cargo build -q -p switchyard-core -p yard -p switchyard-runner) ||
     abort "Core, yard and the Runner did not build"
   target="${CARGO_TARGET_DIR:-$root/target}/debug"
   mkdir "$work/bin"
@@ -716,7 +721,7 @@ await() { # seconds, what, command...
 start_computers() {
   local name label=(--label "sy-database-run=$run_id")
   local common=("${label[@]}" --network "$run_id")
-  docker build -q "${label[@]}" -t "$run_id-servers" "$root/scripts/servers-real" >/dev/null ||
+  build docker build -q "${label[@]}" -t "$run_id-servers" "$root/scripts/servers-real" >/dev/null ||
     abort "the image of scripts/servers-real did not build"
   docker volume create "${label[@]}" "$run_id" >/dev/null || abort "no volume"
   for name in server closed box; do
@@ -734,7 +739,7 @@ start_computers() {
   done
 
   docker create --init --name "$run_id-agent" "${common[@]}" -v "$run_id:/run/sy" -e SWITCHYARD_SOCKET=/run/sy/core.sock \
-    -e SWITCHYARD_AWS=/opt/sy/fake-aws.sh "$run_id-servers" >/dev/null || abort "the agent's computer was not made"
+    -e SWITCHYARD_AWS=/opt/sy/fake-aws.sh -e AWS_CONFIG_FILE=/opt/sy/aws-config "$run_id-servers" >/dev/null || abort "the agent's computer was not made"
   docker create --name "$run_id-core" "${common[@]}" -v "$run_id:/run/sy" \
     --tmpfs /run/sy-secrets:mode=0700,uid=1000,gid=1000 \
     -e HOME=/home/tester -e PATH=/home/tester/bin:/usr/bin:/bin -e TERM=xterm-256color \
@@ -742,7 +747,7 @@ start_computers() {
     -e SWITCHYARD_SOCKET=/run/sy/core.sock -e SWITCHYARD_DATA_DIR=/home/tester/data \
     -e SWITCHYARD_AGENT_SOCKET_DIR=/home/tester/agents -e SWITCHYARD_SECRET_STORE=secret-service \
     -e SWITCHYARD_CLAUDE=/home/tester/bin/fake-agent -e SWITCHYARD_CODEX=/bin/false \
-    -e SWITCHYARD_AWS=/opt/sy/fake-aws.sh -e SY_SECRETS=/run/sy-secrets \
+    -e SWITCHYARD_AWS=/opt/sy/fake-aws.sh -e AWS_CONFIG_FILE=/opt/sy/aws-config -e SY_SECRETS=/run/sy-secrets \
     "$run_id-servers" /opt/sy/core-start.sh >/dev/null || abort "Core's computer was not made"
   # Copied, not mounted: ssh runs `yard` only when it belongs to root or its own user.
   docker cp "$work/bin/switchyard-core" "$run_id-core:/opt/sy/" >/dev/null
@@ -751,6 +756,7 @@ start_computers() {
   for name in core agent; do
     docker cp "$work/bin/yard" "$run_id-$name:/opt/sy/" >/dev/null
     docker cp "$work/bin/fake-aws.sh" "$run_id-$name:/opt/sy/" >/dev/null
+    docker cp "$root/scripts/databases-real/aws-config" "$run_id-$name:/opt/sy/" >/dev/null
   done
   docker start "$run_id-agent" >/dev/null || abort "the agent's computer did not start"
   if in_agent awk 'NR > 1 && $2 == "00000000" { found = 1 } END { exit !found }' /proc/net/route; then
@@ -813,6 +819,7 @@ S
   made="$(mongo_js <<'J'
 const shop = as("admin", "admin").getSiblingDB("shop");
 shop.people.insertOne({ _id: 1, contact: { email: "nested@example.invalid" }, name: "n" });
+shop.people.insertOne({ _id: 2, extra: "x" });
 check(shop.runCommand({ profile: 2 }).ok === 1, "profiler");
 J
 )"
@@ -1021,8 +1028,7 @@ scenario_reads_only() {
   had=$failures
   local sqlstate=$'(^|\n)[0-9A-Z]{5}: '
   for name in "WITH x AS (DELETE FROM orders RETURNING *) SELECT * FROM x" "SELECT nextval('order_numbers')" \
-    "SELECT * FROM orders WHERE id = 1 FOR UPDATE" "EXPLAIN ANALYZE INSERT INTO orders VALUES (0, 'x', NULL)" \
-    "SELECT add_order()" \
+    "SELECT * FROM orders WHERE id = 1 FOR UPDATE" "SELECT 1 AS n INTO made_by_agent" "SELECT add_order()" \
     "SELECT set_config('transaction_read_only', 'off', true)" "SELECT 1; DROP TABLE orders"; do
     local state
     state="$(state_of_shop postgres)"
@@ -1031,13 +1037,18 @@ scenario_reads_only() {
       fail "'$name' is not refused by the database: exit $code: $err"
   done
   ((failures > had)) || pass "what passes the first word and writes is refused by the database: exit 1, its code and message"
-  # This one the database runs read only; the ROLLBACK is what takes the table back.
-  local state_before
+  # These the database would run inside a read-only transaction: `yard` sends none of them.
+  local state_before row
   state_before="$(state_of_shop postgres)"
-  query pg "EXPLAIN ANALYZE CREATE TABLE made_by_agent AS SELECT 1"
-  [[ $code -eq 0 && $(state_of_shop postgres) == "$state_before" ]] &&
-    pass "EXPLAIN ANALYZE CREATE TABLE AS through yard query leaves no table" ||
-    fail "EXPLAIN ANALYZE CREATE TABLE AS: exit $code: $err"
+  for row in "EXPLAIN ANALYZE CREATE TABLE made_by_agent AS SELECT 1|CREATE is not one of" \
+    "EXPLAIN ANALYZE SELECT 1 INTO made_by_agent|EXPLAIN with INTO would make a table." \
+    "EXPLAIN ANALYZE INSERT INTO orders VALUES (0, 'x', NULL)|EXPLAIN with INTO would make a table." \
+    "EXPLAIN ANALYZE DELETE FROM orders|DELETE is not one of"; do
+    not_run pg "${row%|*}" "${row##*|}" "'${row%|*}' is refused before it is sent"
+  done
+  [[ $(state_of_shop postgres) == "$state_before" && $(statements postgres made_by_agent) -eq 1 ]] ||
+    fail "EXPLAIN that writes: the shop changed, or the statement was sent: $(statements postgres made_by_agent) lines"
+  gives pg "EXPLAIN (COSTS OFF) SELECT 1" Result "EXPLAIN of a SELECT runs"
   query pg "SELECT 1/0"
   [[ $code -eq 1 && $err == *22012:* ]] && pass "a wrong statement is exit 1 with the database's code" ||
     fail "SELECT 1/0: exit $code: $err"
@@ -1135,8 +1146,28 @@ scenario_refused_statements() {
   [[ $code -eq 0 && $out == *pg*Postgres* && $out == *mg*MongoDB* ]] && pass "yard servers lists the databases" ||
     fail "yard servers: exit $code: $out"
   save_server_ssh gate server
-  not_run gate "SELECT 1" "gate is a server. Use \`yard connect gate\`." "yard query of a server says to use yard connect"
+  query gate "SELECT 1"
+  [[ $code -eq 255 && -z $out && $err == *"yard query: gate is a server. Use \`yard connect gate\`."* ]] &&
+    pass "yard query of a server says to use yard connect" || fail "yard query gate: exit $code: $err"
   remove_server pg mg gate
+}
+
+# A mongod that was started without access control: whoever connects may write.
+scenario_no_access_control() {
+  local name=mongo-open
+  docker create --name "$run_id-$name" --label "sy-database-run=$run_id" --network "$run_id" --network-alias "$name" \
+    --tmpfs /data/db --tmpfs /data/configdb "$run_id-mongo" mongod --bind_ip_all --tlsMode requireTLS \
+    --tlsCertificateKeyFile /certs/server.pem --tlsCAFile /certs/ca.pem --tlsAllowConnectionsWithoutCertificates \
+    >/dev/null || abort "$name was not made"
+  give_certs "$name" "$name" ca-rsa
+  docker start "$run_id-$name" >/dev/null || abort "$name did not start"
+  # Its healthcheck asks for localhost, which the certificate names too.
+  wait_healthy "$name"
+  save_database open mongodb "$name" reader ca-rsa <<<"$secret_reader"
+  not_run open '{"count":"orders"}' "This login can write:" "a mongod without access control runs no command"
+  held_back open "access control" reader "a mongod without access control"
+  remove_server open
+  docker rm -f -v "$run_id-$name" >/dev/null || fail "$name could not be removed"
 }
 
 # ---- limits and output ----------------------------------------------------------
@@ -1173,7 +1204,7 @@ J
 scenario_query_time_limit() {
   reading pg reader '.limits = {seconds: 2, rows: 500}'
   query pg "SELECT pg_sleep(60)"
-  [[ $code -ne 0 && $err == *"Stopped after 2 seconds."* && $took -le 15 ]] &&
+  [[ $code -eq 1 && $err == *"Stopped after 2 seconds."* && $took -le 15 ]] &&
     pass "a statement is stopped at the owner's limit ($took s of 2 s, exit $code)" ||
     fail "the time limit: exit $code after $took s: $err"
   sleep 2
@@ -1182,7 +1213,7 @@ scenario_query_time_limit() {
   [[ $err == *"Stopped after 2 seconds."* ]] || fail "--timeout raised the owner's limit: $err"
   mongo_database mg reader '.limits = {seconds: 30, rows: 500}'
   query mg '{"aggregate":"orders","pipeline":[{"$lookup":{"from":"orders","pipeline":[],"as":"all"}},{"$unwind":"$all"},{"$group":{"_id":null,"n":{"$sum":1}}}],"cursor":{},"allowDiskUse":true}' --timeout 1
-  [[ $code -ne 0 && $err == *"Stopped after 1 second"* && $took -le 15 ]] &&
+  [[ $code -eq 1 && $err == *"Stopped after 1 second."* && $took -le 15 ]] &&
     pass "a slow aggregate is stopped at the limit ($took s of 1 s)" || fail "the time limit of MongoDB: exit $code after $took s: $err"
   sleep 2
   [[ $(mongo_active) == 0 ]] && pass "it is gone from currentOp" || fail "the stopped aggregate still runs"
@@ -1221,8 +1252,20 @@ scenario_json() {
   gives pg "SELECT E'a\\tb\\nc\\\\', NULL" 'a\tb\nc\\'$'\t''\N' 'a tab, a line end, \ and no value are written as the design says'
   query pg "SELECT id, state FROM orders ORDER BY id LIMIT 3" --json
   [[ $code -eq 0 && $(printf '%s\n' "$out" | jq -c . | wc -l) -eq 3 &&
-    $(printf '%s\n' "$out" | head -n 1 | jq -r '"\(.id) \(.state)"') == "1 done" ]] &&
+    $(printf '%s\n' "$out" | head -n 1 | jq -c .) == '{"id":"1","state":"done"}' ]] &&
     pass "--json is one object a line" || fail "--json: exit $code: $out $err"
+  query pg "SELECT 1 AS n, NULL AS v" --json
+  [[ $code -eq 0 ]] && jq -e '.n == "1" and .v == null' <<<"$out" >/dev/null &&
+    pass "--json of Postgres gives strings and null" || fail "--json values: exit $code: $out $err"
+  mongo_database mg reader
+  query mg '{"find":"orders","filter":{"_id":1}}' --json
+  [[ $code -eq 0 ]] && jq -e '._id == 1 and .state == "stuck"' <<<"$out" >/dev/null &&
+    pass "--json of MongoDB is relaxed extended JSON" || fail "--json of MongoDB: exit $code: $out $err"
+  query mg '{"find":"people","projection":{"contact":0}}'
+  [[ $code -eq 0 && $out == $'_id\tname\textra\n1\tn\t\\N\n2\t\\N\tx' ]] &&
+    pass "the columns of MongoDB are the keys of all rows, and a key that a row lacks is \\N" ||
+    fail "the columns of MongoDB: exit $code: $out $err"
+  remove_server mg
   code=0
   out="$(printf 'SELECT 7' | agent_yard query pg 2>"$work/err")" || code=$?
   [[ $code -eq 0 && $(printf '%s\n' "$out" | tail -n 1) == 7 ]] && pass "the statement comes from stdin when left out" ||
@@ -1278,12 +1321,14 @@ while True:
 '
 
 scenario_wrong_certificate() {
-  bad_certificate wrong-name ca-rsa "certificate" "a certificate for another name gets no login"
+  bad_certificate wrong-name ca-rsa "The certificate of postgres is for another name." "a certificate for another name gets no login"
   bad_certificate other ca-rsa "The certificate of postgres is not signed by the chosen authority." \
     "a certificate of another authority gets no login"
+  bad_certificate selfsigned-ca ca-rsa "The certificate of postgres is not signed by the chosen authority." \
+    "a stranger's self-signed authority gets no login, and the sentence is of the authority"
   bad_certificate selfsigned-ca selfsigned-ca "This certificate only" \
     "a self-signed certificate marked as an authority passes no CA file, and says what to use"
-  bad_certificate postgres '' "certificate" "with the usual roots, a certificate of the owner's authority gets no login"
+  bad_certificate postgres '' "The certificate of postgres is not signed by a known authority." "with the usual roots, a certificate of the owner's authority gets no login"
   server_cert postgres
   docker exec -d "$run_id-server" python3 -I -c "$no_tls_py"
   sleep 1
@@ -1316,6 +1361,11 @@ scenario_pinned() {
     pinned_database pg
     no_login pg "" "before its certificate is accepted, $certificate gets no login"
     accept_pinned pg "$certificate"
+    try_server pg
+    [[ $(field_of pg .state) == ready && $(field_of pg .host_key.state) == accepted &&
+      $(field_of pg .access.reads_only) == true ]] &&
+      pass "$certificate: offered, accepted, and ready at the next Try" ||
+      fail "$certificate after it was accepted: $(server_of pg | jq -c '{state, problem, host_key, access}')"
     gives pg "SELECT 1" 1 "an accepted certificate, $certificate, gives rows"
     remove_server pg
   done
@@ -1328,7 +1378,7 @@ scenario_changed_certificate() {
   accept_pinned pg selfsigned
   gives pg "SELECT 1" 1 "the pinned certificate works before it changes"
   server_cert changed
-  no_login pg "The certificate has changed." "a changed certificate gets no login"
+  no_login pg "has changed." "a changed certificate gets no login"
   [[ $(field_of pg .host_key.state) == changed ]] || fail "host_key.state is $(field_of pg .host_key.state), not changed"
   server_cert postgres
   remove_server pg
@@ -1383,6 +1433,12 @@ scenario_through_sshd() {
   mongo_database mg reader "$(through_of gate)"
   query mg '{"count":"orders"}'
   [[ $code -eq 0 && $out == *10000* ]] && pass "MongoDB through an sshd" || fail "MongoDB through an sshd: $code: $err"
+  [[ $(field_of gate .state) == ready && $(field_of gate .problem) == null ]] &&
+    pass "ssh ran its LocalCommand beside the stream, and the server on the way stays ready" ||
+    fail "the server on the way: $(server_of gate | jq -c '{state, problem}')"
+  save_database wrong postgres postgres reader ca-rsa "$(through_of gate)" <<<"$secret_wrong"
+  not_run wrong "SELECT 1" "The database refused the login." "behind an sshd, a refused login is the database's"
+  remove_server wrong
   local answer
   answer="$(with_id gate | rpc_code servers.remove)"
   [[ $answer == -32005 ]] && pass "a server that a database goes through cannot be removed" ||
@@ -1398,7 +1454,10 @@ scenario_jump_unaccepted() {
   save_server_ssh unknown server
   reading pg reader "$(through_of unknown)"
   before="$(logins postgres reader)"
-  not_run pg "SELECT 1" "pg goes through unknown: " "a server whose key is not accepted stops the query with its own sentence"
+  query pg "SELECT 1"
+  [[ $code -eq 255 && -z $out && $err == *"yard query: pg goes through unknown: "* ]] &&
+    pass "a server whose key is not accepted stops the query with its own sentence" ||
+    fail "through a server that was not accepted: exit $code: $err"
   [[ $(logins postgres reader) -eq $before ]] || fail "a login was sent through a server that was not accepted"
   remove_server pg unknown
 }
@@ -1409,6 +1468,116 @@ scenario_no_forwarding() {
   not_run pg "SELECT 1" "shut did not forward to postgres:5432. It does not allow forwarding, or cannot reach it." \
     "an sshd with AllowTcpForwarding no gives the sentence"
   remove_server pg shut
+}
+
+# ---- what ends a query ----------------------------------------------------------
+
+# The process ids of the agent's computer, without the one that looks.
+agent_processes() {
+  in_agent python3 -I -c '
+import glob, os
+for path in glob.glob("/proc/[0-9]*"):
+    pid = int(path[6:])
+    try:
+        words = open(path + "/cmdline", "rb").read().split(b"\0")
+    except OSError:
+        continue
+    if pid != os.getpid() and words[0]:
+        print(pid, b" ".join(words).decode("latin1")[:80])
+' | sort
+}
+# What runs now and did not run in the list given.
+left_since() { comm -13 <(printf '%s\n' "$1") <(agent_processes); }
+nothing_left() { [[ -z $(left_since "$1") ]]; }
+runs_of() { agent_processes | grep -cE -- "$1" || true; } # pattern
+interrupt_query() {
+  in_agent python3 -I -c '
+import glob, os, signal
+for path in glob.glob("/proc/[0-9]*"):
+    try:
+        words = open(path + "/cmdline", "rb").read().split(b"\0")
+    except OSError:
+        continue
+    if words[0].endswith(b"/yard") and b"query" in words:
+        os.kill(int(path[6:]), signal.SIGINT)
+'
+}
+# Seconds until nothing of `reader` runs on postgres; at most the number given.
+lives() {
+  local started=$SECONDS
+  while some_active; do
+    ((SECONDS - started < $1)) || break
+    sleep 0.5
+  done
+  echo $((SECONDS - started))
+}
+
+# name, what. The query is running; SIGINT ends it.
+interrupted() {
+  local running code=0 before
+  before="$(agent_processes)"
+  agent_yard query "$1" "SELECT pg_sleep(97)" </dev/null >"$work/out" 2>"$work/err" &
+  running=$!
+  await 30 "the query to interrupt did not start" some_active
+  interrupt_query
+  wait "$running" || code=$?
+  [[ $code -eq 255 && $(<"$work/err") == *"yard query: $1: Told to end."* ]] &&
+    pass "SIGINT ends a query $2" || fail "SIGINT $2: exit $code: $(redacted <"$work/err")"
+  sleep 1
+  nothing_left "$before" && pass "nothing of yard or ssh is left after it, $2" ||
+    fail "left after SIGINT $2: $(left_since "$before")"
+}
+
+scenario_interrupted() {
+  local seconds running code=0 before logged
+  reading pg reader '.limits = {seconds: 60, rows: 5}'
+  interrupted pg "without a server on the way"
+  seconds="$(lives 10)"
+  ((seconds <= 5)) && pass "and the statement is cancelled on the database (${seconds} s)" ||
+    fail "after SIGINT the statement still ran after $seconds s"
+  remove_server pg
+
+  accepted_server gate server
+  reading pg reader "$(through_of gate) | .limits = {seconds: 20, rows: 5}"
+  interrupted pg "through an sshd"
+  # No CancelRequest is sent there: statement_timeout is what ends the statement.
+  seconds="$(lives 40)"
+  say "after SIGINT through an sshd the statement lived $seconds s more (limit 20 s)"
+  ((seconds <= 21)) && none_active && pass "through an sshd statement_timeout ends what SIGINT left running" ||
+    fail "through an sshd the statement lived $seconds s after SIGINT"
+  remove_server pg gate
+
+  aws_database rds sy-slow
+  before="$(agent_processes)"
+  logged="$(logins postgres tokenuser)"
+  agent_yard query rds "SELECT 1" </dev/null >"$work/out" 2>"$work/err" &
+  running=$!
+  await 30 "the slow aws did not start" slow_aws
+  interrupt_query
+  wait "$running" || code=$?
+  sleep 1
+  [[ $code -eq 255 && $(<"$work/err") == *"Told to end."* && $(logins postgres tokenuser) -eq $logged ]] &&
+    nothing_left "$before" && pass "SIGINT while aws runs ends yard, and aws with what it started" ||
+    fail "SIGINT while aws runs: exit $code: $(redacted <"$work/err"); left: $(left_since "$before")"
+  remove_server rds
+}
+slow_aws() { (($(runs_of 'sleep 97') > 0)); }
+
+scenario_stopped_through_sshd() {
+  local seconds before
+  accepted_server gate server
+  reading pg reader "$(through_of gate) | .limits = {seconds: 5, rows: 5}"
+  before="$(agent_processes)"
+  query pg "SELECT pg_sleep(60)"
+  [[ $code -eq 1 && $err == *"Stopped after 5 seconds."* && $took -le 20 ]] &&
+    pass "through an sshd a statement is stopped at the limit ($took s of 5 s)" ||
+    fail "the time limit through an sshd: exit $code after $took s: $err"
+  seconds="$(lives 30)"
+  say "stopped at the limit through an sshd, the statement lived $seconds s after yard answered"
+  ((seconds <= 2)) && pass "statement_timeout has ended it, though no cancel is sent there" ||
+    fail "the stopped statement lived $seconds s after yard answered"
+  nothing_left "$before" && pass "no ssh of it is left" || fail "left after the limit: $(left_since "$before")"
+  remove_server pg gate
 }
 
 # ---- who gets the password ------------------------------------------------------
@@ -1630,7 +1799,8 @@ scenario_aws_expired() {
   local before row profile sentence
   before="$(logins postgres tokenuser)"
   for row in "sy-expired|has expired. Run \`aws sso login --profile sy-expired\`" "sy-role|sy-role is not an SSO profile" \
-    "sy-keys|sy-keys is not an SSO profile"; do
+    "sy-keys|sy-keys is not an SSO profile" \
+    "sy-norole|sy-norole is not an SSO profile"; do
     profile="${row%%|*}" sentence="${row#*|}"
     aws_database rds "$profile"
     not_run rds "SELECT 1" "$sentence" "the profile $profile gives its sentence"
@@ -1680,6 +1850,8 @@ scenario_host() {
   code=0
   box_yard "$session" query far "SELECT 1" >/dev/null 2>&1 || code=$?
   ((code == 255)) || fail "over the link of a host, a session of this computer was answered: exit $code"
+  # Its password would else still be in the key store when the last scenario looks there.
+  session="$far" remove_server far
 }
 
 part_two() {
@@ -1690,6 +1862,7 @@ part_two() {
   scenario_reads_only
   scenario_can_write
   scenario_findings
+  scenario_no_access_control
   scenario_public_schema
   scenario_refused_statements
   scenario_row_limit
@@ -1705,6 +1878,8 @@ part_two() {
   scenario_through_sshd
   scenario_jump_unaccepted
   scenario_no_forwarding
+  scenario_stopped_through_sshd
+  scenario_interrupted
   scenario_no_secret_anywhere
   scenario_attempt
   scenario_changed_tls_ends_query
