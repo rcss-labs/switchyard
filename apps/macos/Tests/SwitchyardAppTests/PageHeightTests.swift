@@ -58,6 +58,21 @@ import FakeCoreKit
         }
     }
 
+    @Test(arguments: ["Switchyard cannot see what this agent does. It runs; answer it in its terminal.",
+                      "Switchyard cannot see what this agent does. Your first message was not sent: type it in its terminal."])
+    func anAgentThatCannotBeSeenFitsTheSmallestWindow(reason: String) async throws {
+        try await withModel { model in
+            let store = model.store
+            var session = try #require(store.session("d1"))
+            session.agent = .openCode
+            session.state = .running; session.waitingReason = nil; session.terminal = .elsewhere
+            session.failureReason = reason
+            #expect(session.bannerReason == reason)
+            store.apply(.sessionChanged(session)); store.open(agent: "d1")
+            #expect(try await height(of: model) == Self.smallest.height)
+        }
+    }
+
     /// The bar, the card and the line of a limit stand above the terminal area together.
     @Test func anAgentWithEveryNoticeFitsTheSmallestWindow() async throws {
         try await withModel(prepare: { $0.enableWatch() }) { model in
