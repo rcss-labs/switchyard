@@ -628,6 +628,13 @@ impl Conversation {
         let mut payload = self.payload(sid);
         payload["tool_name"] = json!(name);
         payload["tool_input"] = input;
+        if let Some(action) = data["action"].as_str() {
+            let resources = match &data["resources"] {
+                resources @ Value::Array(_) => capped(resources),
+                _ => json!([]),
+            };
+            payload["permission"] = json!({"action": cut(action), "resources": resources});
+        }
         if incomplete {
             payload["incomplete"] = json!(true);
         }
@@ -1147,6 +1154,123 @@ mod tests {
             sum.see("form.created", form),
             none(),
             "answered, so not asked twice"
+        );
+    }
+
+    /// The requests of a session's `permission.asked` event, each with its payload.
+    fn asked_payloads(sum: &mut Sum, data: Value) -> Vec<(String, Value)> {
+        let event = Seen::Event(json!({"type": "permission.asked", "data": data}));
+        sum.conversation
+            .to_hook(&event, sum.now)
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::Ask {
+                    request, payload, ..
+                } => Some((request, payload)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_permission_says_what_it_is_for() {
+        let mut sum = Sum::new();
+        sum.of(ROOT, "started");
+        let call = json!({"sessionID": ROOT, "id": "c", "input": {"path": "/outside/there.txt"}});
+        sum.see("session.tool.called", call);
+        let outside = json!({"sessionID": ROOT, "id": "per_1", "action": "external_directory",
+            "resources": ["/outside/*"], "source": {"id": "c"}});
+        let read = json!({"sessionID": ROOT, "id": "per_2", "action": "read",
+            "resources": ["/outside/there.txt"], "source": {"id": "c"}});
+        let first = asked_payloads(&mut sum, outside);
+        let second = asked_payloads(&mut sum, read);
+        let [(first_id, first)] = &first[..] else {
+            panic!("{first:?}");
+        };
+        let [(second_id, second)] = &second[..] else {
+            panic!("{second:?}");
+        };
+        assert_eq!((first_id.as_str(), second_id.as_str()), ("per_1", "per_2"));
+        assert_eq!(
+            first["permission"],
+            json!({"action": "external_directory", "resources": ["/outside/*"]})
+        );
+        assert_eq!(
+            second["permission"],
+            json!({"action": "read", "resources": ["/outside/there.txt"]})
+        );
+        assert_eq!(first["tool_input"], second["tool_input"]);
+        assert_eq!(first["tool_name"], second["tool_name"]);
+    }
+
+    #[test]
+    fn a_request_without_an_action_has_no_permission_field() {
+        for action in [None, Some(json!(null)), Some(json!(5))] {
+            let mut sum = Sum::new();
+            sum.of(ROOT, "started");
+            let call = json!({"sessionID": ROOT, "id": "c", "input": {"command": "ls"}});
+            sum.see("session.tool.called", call);
+            let mut data = json!({"sessionID": ROOT, "id": "per_1", "source": {"id": "c"}});
+            if let Some(action) = action {
+                data["action"] = action;
+            }
+            let asks = asked_payloads(&mut sum, data);
+            let [(_, payload)] = &asks[..] else {
+                panic!("{asks:?}");
+            };
+            assert_eq!(payload["tool_input"]["command"], "ls");
+            assert!(payload.get("permission").is_none(), "{payload}");
+        }
+    }
+
+    #[test]
+    fn the_recorded_permissions_say_what_they_are_for() {
+        let recorded = include_str!("../../tests/fixtures/opencode/permission_other.jsonl");
+        let mut conversation = Conversation::new("ses_d4b8c5e4effexkxP24CRmJnvAB".into());
+        let mut asks = Vec::new();
+        for line in recorded.lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            for step in conversation.to_hook(&Seen::Event(event), Instant::now()) {
+                if let Step::Ask { payload, .. } = step {
+                    asks.push(payload);
+                }
+            }
+        }
+        let asks_of = |tool: &str| -> Vec<Value> {
+            asks.iter()
+                .filter(|payload| payload["tool_name"] == tool)
+                .cloned()
+                .collect()
+        };
+        let outside =
+            json!({"action": "external_directory", "resources": ["/home/tester/outside/*"]});
+
+        // table A, `read`: first no, second yes
+        let reads = asks_of("read");
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert_eq!(reads[0]["permission"], outside);
+        assert_eq!(
+            reads[1]["permission"],
+            json!({"action": "read", "resources": ["/home/tester/outside/there.txt"]})
+        );
+        assert_eq!(reads[0]["tool_input"], reads[1]["tool_input"]);
+
+        // table A, `write`: the request for `edit` is what `write` asks
+        let writes = asks_of("write");
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert_eq!(writes[0]["permission"], outside);
+        assert_eq!(
+            writes[1]["permission"],
+            json!({"action": "edit", "resources": ["/home/tester/outside/new.txt"]})
+        );
+
+        // table A, `shell`
+        let shells = asks_of("shell");
+        assert_eq!(shells.len(), 2, "{shells:?}");
+        assert_eq!(shells[0]["permission"], outside);
+        assert_eq!(
+            shells[1]["permission"],
+            json!({"action": "shell", "resources": ["echo trial-outside-ran"]})
         );
     }
 }
