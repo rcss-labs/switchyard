@@ -136,6 +136,10 @@ struct AgentKindTableTests {
         host.opencodePath = "/opt/bin/opencode"
         #expect(await store.saveHostPrograms(host))
         #expect(store.hosts.first { $0.name == localHostName }?.opencodePath == "/opt/bin/opencode")
+        // An emptied path is told to Core: left out, it would stay.
+        host.opencodePath = ""
+        _ = try await store.client.saveHostPrograms(host)
+        #expect(try await store.client.listHosts().first { $0.name == localHostName }?.opencodePath ?? "" == "")
     }
 
     @Test func aHostKeepsTheOpenCodePathCoreSends() throws {

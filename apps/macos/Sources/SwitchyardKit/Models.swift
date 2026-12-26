@@ -616,7 +616,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// Full path of `claude` / `codex` on this computer (`~/` allowed). Empty: found automatically.
     public var claudePath = ""
     public var codexPath = ""
-    /// Full path of `opencode` on this computer. Nil when empty: it is then left out of what is saved.
+    /// Full path of `opencode` on this computer. Nil when Core did not send one, and then left out of what is saved;
+    /// empty when the owner cleared it, which Core has to be told.
     public var opencodePath: String?
     /// Ask Claude Code or Codex which repository a new agent needs. Sends the ticket's text and the repositories' names, origins and short descriptions.
     public var suggestWorkspace = true

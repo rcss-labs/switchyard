@@ -229,7 +229,7 @@ private struct AgentsPane: View {
                     ProgramRow(agent: .codex, path: draft.codexPath)
                     if store.agentKinds.info(.openCode) != nil {
                         ProgramRow(agent: .openCode, path: Binding(get: { draft.wrappedValue.opencodePath ?? "" },
-                                                                   set: { draft.wrappedValue.opencodePath = $0.isEmpty ? nil : $0 }))
+                                                                   set: { draft.wrappedValue.opencodePath = $0 }))
                     }
                     if let note = OtherComputers.pageNote(store.hosts) { Text(note).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -657,7 +657,7 @@ private struct HostProgramsSheet: View {
                 TextField(AgentKind.claude.label, text: Binding(get: { host.claudePath ?? "" }, set: { host.claudePath = $0 }), prompt: Text("Found automatically"))
                 TextField(AgentKind.codex.label, text: Binding(get: { host.codexPath ?? "" }, set: { host.codexPath = $0 }), prompt: Text("Found automatically"))
                 if store.agentKinds.info(.openCode) != nil {
-                    TextField(store.agentKinds.name(of: .openCode), text: Binding(get: { host.opencodePath ?? "" }, set: { host.opencodePath = $0.isEmpty ? nil : $0 }), prompt: Text("Found automatically"))
+                    TextField(store.agentKinds.name(of: .openCode), text: Binding(get: { host.opencodePath ?? "" }, set: { host.opencodePath = $0 }), prompt: Text("Found automatically"))
                 }
             }.formStyle(.grouped).font(.system(.body, design: .monospaced))
             Text("Full paths on that computer. Used from the next start of an agent.").font(.caption).foregroundStyle(.secondary)

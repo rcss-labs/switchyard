@@ -141,14 +141,14 @@ struct InboxView: View {
     }
 }
 
-/// A click into the list or the item says that the owner looks at what is selected, also when it changes
-/// no selection. It takes nothing away from what is clicked.
 /// The caption under the attachments of a start form: OpenCode gets no pictures from Switchyard.
 func startFormAttachmentsCaption(_ kinds: AgentKinds, _ agent: AgentKind) -> String {
     kinds.offersPictures(agent) ? "Drop files here, paste a picture, or use the paper clip."
         : "Drop files here or use the paper clip. Pictures are not passed to \(kinds.name(of: agent))."
 }
 
+/// A click into the list or the item says that the owner looks at what is selected, also when it changes
+/// no selection. It takes nothing away from what is clicked.
 private struct ClickWatcher: NSViewRepresentable {
     let store: AppStore
 
