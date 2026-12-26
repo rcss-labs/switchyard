@@ -26,6 +26,7 @@ pub(super) const INTERRUPTED: &str = "Interrupted.";
 impl Engine {
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
         let mut session = self.session(&event.session_id)?;
+        self.telemetry.recorder.hook(&session, &event, self.now());
         // These only confirm a step of the task list: they say nothing about the session.
         if matches!(event.event.as_str(), "TaskCreated" | "TaskCompleted") {
             self.progress_event(&session, &event);

@@ -24,10 +24,12 @@ mod agent_usage;
 mod history;
 mod schema;
 mod servers;
+mod telemetry;
 mod timeline;
 
 pub use agent_usage::Totals;
 pub use servers::StoredServer;
+pub use telemetry::UsageOfModel;
 pub use timeline::{Recorded, RecordedLane, StateSpan};
 
 #[derive(Debug, thiserror::Error)]
