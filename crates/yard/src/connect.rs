@@ -108,6 +108,12 @@ pub fn ssh_command(
         .filter(|p| !p.contains(['"', '\\', '\n', '\r']) && !p.contains("${"))
         .ok_or_else(|| Failure::new("the path of `yard` cannot be given to `ssh`"))?;
 
+    // `ssh` gives this one to the shell, which `ssh_command` makes `/bin/sh`.
+    let logged_in = format!(
+        "LocalCommand='{}' servers logged-in {id} {attempt}",
+        yard.replace('\'', "'\\''").replace('%', "%%")
+    );
+
     let mut args: Vec<String> = Vec::new();
     let option = |args: &mut Vec<String>, value: &str| {
         args.push("-o".into());
@@ -118,6 +124,9 @@ pub fn ssh_command(
         yard.replace('%', "%%")
     );
     for value in [
+        // Before the three that OpenSSH 8.5 and 8.6 do not know. It takes the place of the
+        // configuration's own, so it names what portable configurations list too.
+        "IgnoreUnknown=ForkAfterAuthentication,SessionType,StdinNull,UseKeychain",
         "StrictHostKeyChecking=yes",
         "UserKnownHostsFile=/dev/null",
         "GlobalKnownHostsFile=/dev/null",
@@ -135,14 +144,26 @@ pub fn ssh_command(
         "Tunnel=no",
         "ControlMaster=no",
         "ControlPath=none",
-        "PermitLocalCommand=no",
+        "PermitLocalCommand=yes",
+        &logged_in,
         "RemoteCommand=none",
         "LogLevel=ERROR",
+        "AddKeysToAgent=no",
+        #[cfg(target_os = "macos")]
+        "UseKeychain=no",
+        "ForkAfterAuthentication=no",
+        "SessionType=default",
+        "StdinNull=no",
+        // A host certificate would be trusted through an authority, never accepted as a key.
+        "HostKeyAlgorithms=-*-cert-v01@openssh.com",
     ] {
         option(&mut args, value);
     }
     match (server.auth.as_str(), server.key_file.as_deref()) {
         (AUTH_PASSWORD, _) => {
+            option(&mut args, "BatchMode=no");
+            option(&mut args, "PasswordAuthentication=yes");
+            option(&mut args, "KbdInteractiveAuthentication=yes");
             option(&mut args, "PubkeyAuthentication=no");
             option(
                 &mut args,
@@ -152,6 +173,8 @@ pub fn ssh_command(
         (AUTH_KEY_FILE, Some(path)) if key_file_ok(path) => {
             args.extend(["-i".into(), path.into()]);
             option(&mut args, "IdentitiesOnly=yes");
+            option(&mut args, "BatchMode=no");
+            option(&mut args, "PubkeyAuthentication=yes");
             option(&mut args, "PreferredAuthentications=publickey");
         }
         (AUTH_OWN, _) => option(&mut args, "BatchMode=yes"),
@@ -167,17 +190,18 @@ pub fn ssh_command(
     args.extend(["--".into(), server.address.clone()]);
     args.extend(command.iter().cloned());
 
-    let env = if server.auth == AUTH_OWN {
-        Vec::new()
-    } else {
-        [
+    let mut env = vec![
+        ("SHELL", "/bin/sh".to_string()),
+        (servers::REVISION_VARIABLE, server.revision.to_string()),
+    ];
+    if server.auth != AUTH_OWN {
+        env.extend([
             ("SSH_ASKPASS", yard.to_string()),
             ("SSH_ASKPASS_REQUIRE", "force".to_string()),
             (askpass::VARIABLE, format!("{id}:{attempt}")),
-        ]
-        .map(|(k, v)| (k.to_string(), v))
-        .to_vec()
-    };
+        ]);
+    }
+    let env = env.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
     Ok(SshCommand { args, env })
 }
 
@@ -191,33 +215,53 @@ pub fn time_limit(asked: Option<u64>, terminal: bool) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
-/// `(outcome, detail)` of `servers.result`, from how `ssh` ended.
+/// The `detail` of `failed`: words of `yard` only. A line of stderr may be the remote
+/// command's, and what a server prints is shown to nobody.
+const DETAIL_CLOSED: &str = "ssh: the connection was closed";
+const DETAIL_UNKNOWN: &str = "ssh ended with 255";
+const DETAIL_TIME_LIMIT: &str = "yard: stopped at the time limit";
+const DETAIL_REMOVED: &str = "yard: the server was removed or changed";
+const DETAIL_SIGNAL: &str = "yard: told to end";
+
+fn last_line(tail: &str) -> Option<&str> {
+    tail.lines().map(str::trim).rfind(|l| !l.is_empty())
+}
+
+/// `user@host: Permission denied (methods).`, as `ssh` says it. A file of the server that may not
+/// be read is said without the methods.
+fn denied(line: &str) -> bool {
+    line.contains(": Permission denied (") && line.ends_with(").")
+}
+
+/// `(outcome, detail)` of `servers.result`, from how an `ssh` that did not log in ended.
+/// `server` is the `user@host` that `ssh` would name; a refusal of another one is not the
+/// server's. `None`: not known, and then any refusal counts.
 ///
 /// The last line decides: a jump host has an `ssh` of its own, whose refusal or unknown key is
 /// followed by the line with which the connection to the server itself closed.
-pub fn outcome(exit: i32, stderr_tail: &str) -> (&'static str, Option<String>) {
+pub fn outcome(
+    exit: i32,
+    stderr_tail: &str,
+    server: Option<&str>,
+) -> (&'static str, Option<&'static str>) {
     if exit != NOT_RUN {
         return (OUTCOME_OK, None);
     }
-    let lines: Vec<&str> = stderr_tail
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
     // Nothing from `ssh` itself: the command ended with 255.
-    let Some(last) = lines.last() else {
+    let Some(last) = last_line(stderr_tail) else {
         return (OUTCOME_OK, None);
     };
-    let unreachable = |detail: Option<&str>| (OUTCOME_UNREACHABLE, detail.map(String::from));
-    if *last == "Host key verification failed." {
+    let unreachable = |detail| (OUTCOME_UNREACHABLE, detail);
+    if last == "Host key verification failed." {
         return (OUTCOME_HOST_KEY, None);
     }
-    // A file of the server that may not be read says "Permission denied" without the methods.
-    let denied = last.contains(": Permission denied (") && last.ends_with(").");
-    if denied
-        || lines
-            .iter()
-            .any(|l| l.contains("Too many authentication failures"))
+    let by_the_server = || {
+        server.is_none_or(|server| {
+            last.split_once(": ")
+                .is_some_and(|(who, _)| who.eq_ignore_ascii_case(server))
+        })
+    };
+    if (denied(last) && by_the_server()) || stderr_tail.contains("Too many authentication failures")
     {
         return (OUTCOME_REFUSED, None);
     }
@@ -236,13 +280,34 @@ pub fn outcome(exit: i32, stderr_tail: &str) -> (&'static str, Option<String>) {
             None
         });
     }
-    let mut detail = plain(last);
-    let mut end = detail.len().min(200);
-    while !detail.is_char_boundary(end) {
-        end -= 1;
-    }
-    detail.truncate(end);
+    let closed = ["Connection closed", "Connection reset"]
+        .iter()
+        .any(|said| last.contains(said));
+    let detail = if closed {
+        DETAIL_CLOSED
+    } else {
+        DETAIL_UNKNOWN
+    };
     (OUTCOME_FAILED, Some(detail))
+}
+
+/// The `user@host` that `ssh` names in its messages, with the owner's configuration applied.
+/// Asked of `ssh` itself, which connects to nothing for it.
+fn names_itself(program: &Path, args: &[String]) -> Option<String> {
+    let said = Command::new(program)
+        .arg("-G")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let said = String::from_utf8_lossy(&said.stdout);
+    let value = |key: &str| {
+        said.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
+    };
+    Some(format!("{}@{}", value("user")?, value("hostname")?))
 }
 
 fn say(message: &str) {
@@ -355,20 +420,56 @@ fn could_not_reach(server: &Server, detail: Option<&str>, tail: &str) -> String 
     format!("{}: Could not reach {}{why}.", server.name, server.address)
 }
 
-fn report(ctx: &Ctx, session: &str, server: &Server, outcome: &str, detail: Option<&str>) {
-    let mut params = json!({"session_id": session, "id": server.id,
+/// Tells Core how it ended, and answers whether Core knows of a login in this attempt: then
+/// what `ssh` ended with is the command's own.
+fn report(
+    ctx: &Ctx,
+    session: &str,
+    server: &Server,
+    attempt: &str,
+    outcome: &str,
+    detail: Option<&str>,
+) -> bool {
+    let mut params = json!({"session_id": session, "id": server.id, "attempt": attempt,
         "revision": server.revision, "outcome": outcome});
     if let Some(detail) = detail {
         params["detail"] = Value::from(detail);
     }
     // How it ended is told either way; a Core that is not there misses only the report.
-    let _ = client::call(
+    client::call(
         &ctx.socket,
         method::SERVERS_RESULT,
         params,
         CALL_TIMEOUT,
         64 << 10,
-    );
+    )
+    .is_ok_and(|answer| answer["logged_in"] == Value::Bool(true))
+}
+
+/// `ssh` runs on only as long as `yard` does, also when `yard` is killed: a shell that reads from
+/// a pipe of ours ends it when the pipe closes without a word. It is in a group of its own, so
+/// that what ends `yard`'s group leaves it.
+fn supervise(target: libc::pid_t) -> std::io::Result<Child> {
+    const SCRIPT: &str = "read -r word || \
+        { kill -s TERM -- \"$1\"; sleep 5; kill -s KILL -- \"$1\"; }";
+    Command::new("/bin/sh")
+        .args(["-c", SCRIPT, "yard-supervisor", &target.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+}
+
+/// `ssh` has ended: nothing is left to end.
+fn dismiss(supervisor: Option<Child>) {
+    let Some(mut supervisor) = supervisor else {
+        return;
+    };
+    if let Some(mut pipe) = supervisor.stdin.take() {
+        let _ = pipe.write_all(b"done\n");
+    }
+    let _ = supervisor.wait();
 }
 
 /// Signals this process was sent, to be passed on to `ssh`.
@@ -600,7 +701,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     let ssh = ssh_command(server, &attempt, &yard, words, terminal)?;
 
     let failed = |outcome, detail, sentence: String| {
-        report(ctx, &session, server, outcome, detail);
+        report(ctx, &session, server, &attempt, outcome, detail);
         Err(Failure::new(sentence))
     };
     if let (AUTH_KEY_FILE, Some(path)) = (server.auth.as_str(), server.key_file.as_deref()) {
@@ -636,7 +737,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
         _ => return failed(OUTCOME_NO_PROGRAM, None, no_ssh),
     };
 
-    let mut command = Command::new(program);
+    let mut command = Command::new(&program);
     command
         .args(&ssh.args)
         // Nothing of an outer connection gets into this one.
@@ -657,9 +758,11 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
         command.process_group(0);
     }
     #[cfg(target_os = "linux")]
-    // SAFETY: prctl is async-signal-safe.
+    let parent = std::process::id() as libc::pid_t;
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl and getppid are async-signal-safe.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             libc::prctl(
                 libc::PR_SET_PDEATHSIG,
                 libc::SIGTERM as libc::c_ulong,
@@ -667,6 +770,10 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
                 0,
                 0,
             );
+            // A `yard` that ended before this took effect sends no signal any more.
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
             Ok(())
         });
     }
@@ -674,6 +781,10 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     let Ok(mut child) = command.spawn() else {
         return failed(OUTCOME_NO_PROGRAM, None, no_ssh);
     };
+    let pid = child.id() as libc::pid_t;
+    let supervisor = supervise(if group { -pid } else { pid })
+        .inspect_err(|e| say(&format!("nothing watches over `ssh`: {e}")))
+        .ok();
 
     let said = Arc::new(Mutex::new(Said::default()));
     let (done, all_read) = mpsc::channel();
@@ -696,16 +807,31 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     watch(ctx, &session, server, gone.clone());
     let ended = wait(&mut child, group, time_limit(args.timeout, terminal), &gone)
         .map_err(|e| Failure::new(format!("cannot wait for `ssh`: {e}")))?;
+    dismiss(supervisor);
     // Something `ssh` left behind may hold the pipe open.
     let _ = all_read.recv_timeout(Duration::from_secs(2));
 
     let code = ended.code.unwrap_or(NOT_RUN);
     let mut said = said.lock().unwrap();
     let tail = String::from_utf8_lossy(&said.tail).into_owned();
-    let (result, detail) = outcome(code, &tail);
+    let server_itself = (code == NOT_RUN && last_line(&tail).is_some_and(denied))
+        .then(|| names_itself(&program, &ssh.args))
+        .flatten();
+    let (mut result, mut detail) = outcome(code, &tail, server_itself.as_deref());
     if result != OUTCOME_HOST_KEY {
         said.release();
     }
+    // A refusal is reported however `ssh` was ended: it keeps the password back.
+    let by_us = ended.stopped.map(|why| match why {
+        Stopped::Time => DETAIL_TIME_LIMIT,
+        Stopped::Removed => DETAIL_REMOVED,
+        Stopped::Signal => DETAIL_SIGNAL,
+    });
+    let unknown = ended.code.is_none().then_some(DETAIL_UNKNOWN);
+    if let Some(why) = by_us.or(unknown).filter(|_| result != OUTCOME_REFUSED) {
+        (result, detail) = (OUTCOME_FAILED, Some(why));
+    }
+    let logged_in = report(ctx, &session, server, &attempt, result, detail);
     match ended.stopped {
         Some(Stopped::Time) => {
             say(&format!(
@@ -720,15 +846,17 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
             ));
             return Ok(NOT_RUN);
         }
-        // A refusal is reported however `ssh` was ended: it keeps the password back.
-        Some(Stopped::Signal) if result != OUTCOME_REFUSED => return Ok(NOT_RUN),
-        _ => {}
+        Some(Stopped::Signal) => return Ok(NOT_RUN),
+        None => {}
     }
-    // `ssh` ended by a signal of someone else: how the login went is not known.
-    if ended.code.is_none() {
-        return Ok(NOT_RUN);
+    if logged_in {
+        if code == NOT_RUN {
+            say(&format!(
+                "{name}: the command ended with 255, or the connection broke."
+            ));
+        }
+        return Ok(code);
     }
-    report(ctx, &session, server, result, detail.as_deref());
     match result {
         OUTCOME_HOST_KEY | OUTCOME_REFUSED => {
             // Core's word on it, now that it has the report.
@@ -748,7 +876,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
                 }
             });
         }
-        OUTCOME_UNREACHABLE => say(&could_not_reach(server, detail.as_deref(), &tail)),
+        OUTCOME_UNREACHABLE => say(&could_not_reach(server, detail, &tail)),
         OUTCOME_FAILED => say(&format!("{name}: the connection failed.")),
         _ => {}
     }

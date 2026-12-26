@@ -111,7 +111,7 @@ The form:
 - **Address.** A host name, an IPv4 or IPv6 address, or, for SSH, a `Host` of the SSH configuration on the agent's computer. Letters, digits, `.`, `-`, `_`, `:` and `%`, at most 253, not beginning with `-`. `user@host`, `host:22` and `ssh://…` are refused with "Put the user name and the port into their own fields." It is always passed after `--`, as one argument.
 - **Port.** Optional, 1 to 65535. Empty means 22, or what the SSH configuration says for that address; for RDP 3389.
 - **User name.** Optional for SSH. Letters, digits, `.`, `_`, `-`; for RDP also one `\` or `@` for the domain. At most 64, not beginning with `-`.
-- **The owner's SSH configuration applies**, on the computer the agent runs on: `Host`, `HostName`, `Port`, `User`, `ProxyJump` and the rest. What `yard` sets on the command line wins over it: the host key check and where known keys come from (also `VerifyHostKeyDNS=no` and `NoHostAuthenticationForLocalhost=no`, with which `ssh` would otherwise trust a key nobody accepted), no forwarding of any kind, no shared connection (`ControlPath=none`), no local or remote command of the configuration, and the way of logging in when "Password" or "Key file" was chosen. A jump host is checked by the owner's own `ssh` and known_hosts, as in their terminal.
+- **The owner's SSH configuration applies**, on the computer the agent runs on: `Host`, `HostName`, `Port`, `User`, `ProxyJump` and the rest. What `yard` sets on the command line wins over it: the host key check and where known keys come from (also `VerifyHostKeyDNS=no` and `NoHostAuthenticationForLocalhost=no`, with which `ssh` would otherwise trust a key nobody accepted), no forwarding of any kind, no shared connection (`ControlPath=none`), no local or remote command of the configuration, no key added to the ssh-agent or keychain, no going into the background and no closed input, no host certificate (it could never be accepted as a key), and the way of logging in when "Password" or "Key file" was chosen. A jump host is checked by the owner's own `ssh` and known_hosts, as in their terminal.
 - At most 20 servers for one agent.
 
 ## How an agent connects
@@ -143,6 +143,8 @@ Core answers only when all of this holds:
 - the question is the one expected: a password prompt for "Password", `Enter passphrase for key` for "Key file". A yes/no question, a code of a second factor or anything else is not answered.
 
 `ssh` asks once (`NumberOfPasswordPrompts=1`).
+
+**The login is reported when it happens.** `ssh` runs a second helper of `yard` (`LocalCommand`) once it is logged in. From then on an exit code of 255 and what stands on stderr belong to the command, so `yard connect a -- ssh b`, refused by `b`, does not block `a`.
 
 **After a refused login nothing is tried again.** `yard connect` reports how a login ended, with the attempt. A login in which Core withheld the password also reads as refused to `ssh`; it does not count as one. After "refused" the server is `needs_you`, the owner gets one notice, and Core gives the password to nobody until the owner presses "Try" or saves the login again. An agent that tries again and again therefore cannot lock the account on the server.
 
@@ -299,6 +301,7 @@ Tried on 2026-12-26 with OpenSSH 10.3 as client and server, inside one throwaway
 - A wrong password, a wrong passphrase and a missing passphrase all read `Permission denied (publickey,password,keyboard-interactive).`
 - The exit code of the command comes through (7). A key readable by others: "UNPROTECTED PRIVATE KEY FILE", exit 255. Nothing listening: `connect to host 127.0.0.1 port 2299: Connection refused`. An unknown name: `Could not resolve hostname`.
 - `LogLevel=ERROR` hides the server's banner, but not a jump host's.
+- With OpenSSH 10.0 and a `~/.ssh/config` that sets the opposite, the fixed options win; a server with several host keys and a host certificate is asked for the accepted plain key; `LocalCommand` runs for a command, not only for a session.
 - `ProxyJump` works with `KnownHostsCommand`, which is asked for the destination only, `%H` being its `HostName`.
 
 **Not verified**, and the first thing the virtual machines are for: password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; everything about FreeRDP (`/from-stdin` or `/args-from:stdin` for the password, `/cert:fingerprint`, `/auth-only` and its exit codes, in versions 2 and 3); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
