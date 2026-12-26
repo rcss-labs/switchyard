@@ -111,6 +111,7 @@ impl Alone {
     pub fn tell(&self, core: &Core) {
         let mut payload = json!({
             "session_id": self.conversation, "notification_type": "blind",
+            "until_seeing": true,
         });
         if self.unsent {
             payload["unsent"] = json!(true);
