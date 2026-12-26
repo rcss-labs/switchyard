@@ -404,7 +404,10 @@ async fn a_yes_in_the_terminal_of_codex_ends_its_question() {
     asks["tool_input"]["description"] = json!("Do you approve make?");
     rig.event(&id, "PermissionRequest", asks).await;
     let s = rig.session(&id).await;
-    assert_eq!(s["question"]["text"], "The agent says: Do you approve make?");
+    assert_eq!(
+        s["question"]["text"],
+        "The agent says: Do you approve make?"
+    );
     // Codex shows its dialog only after every hook has ended, so the app looks for it first.
     assert_eq!(s["question"]["dialog"], "esc to cancel");
     assert_eq!(s["question"]["dialog_command"], "make");
@@ -1562,7 +1565,10 @@ async fn a_notice_of_a_call_with_more_fields_is_one_line_within_500_characters()
     rig.event(&id, "PermissionRequest", payload).await;
     let said = notices(&mut listener, 1).await;
     let body = &said[0];
-    assert!(body.starts_with("Wants to run a command: echo aaa"), "{body}");
+    assert!(
+        body.starts_with("Wants to run a command: echo aaa"),
+        "{body}"
+    );
     assert!(!body.contains('\n'), "{body}");
     assert!(body.chars().count() <= 500 + "...".len(), "{body}");
 }
