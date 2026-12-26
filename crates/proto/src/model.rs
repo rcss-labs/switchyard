@@ -650,9 +650,14 @@ pub struct Question {
     /// The first line of the command that this dialog must show, when it is about a command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog_command: Option<String>,
-    /// Only parts of what is asked are known. Core takes no Yes for it; that is given in the terminal.
+    /// Not all of what is asked is shown: only parts are known, or it was too long. Core takes no
+    /// Yes for it; that is given in the terminal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
+    /// A permission whose `detail` is one short line, shown whole. Only then a client may offer
+    /// Yes away from the full card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brief: bool,
     pub position: u32,
     pub count: u32,
     pub asked_at: DateTime<Utc>,
@@ -1462,4 +1467,24 @@ pub struct WorkspaceSuggestion {
     pub method: SuggestMethod,
     #[serde(default)]
     pub problem: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_without_brief_reads_as_false_and_false_is_left_out() {
+        let sent = r#"{"id":"q1","kind":"permission","title":"Wants to run a command",
+            "text":"Wants to run a command","detail":"cargo test","yes_no":true,
+            "position":1,"count":1,"asked_at":"2026-12-26T10:00:00Z"}"#;
+        let mut question: Question = serde_json::from_str(sent).unwrap();
+        assert!(!question.brief);
+        assert!(serde_json::to_value(&question)
+            .unwrap()
+            .get("brief")
+            .is_none());
+        question.brief = true;
+        assert_eq!(serde_json::to_value(&question).unwrap()["brief"], true);
+    }
 }

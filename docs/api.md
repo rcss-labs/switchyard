@@ -51,7 +51,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `teach.add` | `{project, id, line?}` | `TeachView` |
 | `teach.refuse` | `{project, id, undo?}` | `TeachView` |
 | `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
-| `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions"); `{reply}` in place of `output` for a kind answered by API (see "OpenCode") |
+| `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions"); `{reply}` in place of `output` for a kind answered by API (see "OpenCode"); -32014 for a process that is not of that session's run (see "Who may answer") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
 | `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |
 | `runs.exited` | `{session_id, run_id, exit_code?, signal?, cause}` | `{}` |
@@ -1256,7 +1256,7 @@ Not tested: a real plan limit of either service, and a Team plan.
 
 ## Questions
 
-`Session.question`: `{id, kind, title, text, detail?, yes_no, incomplete?, questions?: [{question, header, multi, options: [{label, description}]}], from?, dialog?, dialog_command?, position, count, asked_at}`. Every text is plain text without control characters but tab and newline, at most 16 KB, marked with "…" when cut. `id` is new for every question; `from` is the kind of subagent that asks. `incomplete: true` (left out when false) says that only parts of a permission are known: `yes_no` is false, `detail` has the parts one per line (of a command that was only too long, over 64 KB, its beginning), and a `yes` is refused with -32602 while No and `in_terminal` work. `dialog` (Codex only): answer it only once this text is in the last lines of the terminal's screen; a key typed before that is lost. `dialog_command` is the first line of the command that must stand there after `$ `; Codex may show the dialog of another question first.
+`Session.question`: `{id, kind, title, text, detail?, yes_no, incomplete?, brief?, questions?: [{question, header, multi, options: [{label, description}]}], from?, dialog?, dialog_command?, position, count, asked_at}`. Every text is plain text without control characters but tab and newline, at most 16 KB, marked with "…" when cut. `id` is new for every question; `from` is the kind of subagent that asks. `incomplete: true` (left out when false) says that only parts of a permission are known: `yes_no` is false, `detail` has the parts one per line (of a command that was only too long, over 64 KB, its beginning), and a `yes` is refused with -32602 while No and `in_terminal` work. `incomplete: true` also marks a permission whose `detail` was cut at 16 KB. `brief: true` (left out when false): a permission that is not incomplete and whose `detail` is one line of at most 80 characters. A client offers Yes outside the question's full card (a jump field, a notification) only for a brief permission, and shows its `detail` whole there. `dialog` (Codex only): answer it only once this text is in the last lines of the terminal's screen; a key typed before that is lost. `dialog_command` is the first line of the command that must stand there after `$ `; Codex may show the dialog of another question first.
 
 | `kind` | When | `title`, `text`, `detail`, `yes_no` |
 |---|---|---|
@@ -1267,7 +1267,7 @@ Not tested: a real plan limit of either service, and a Team plan.
 
 A question in a message is the last sentence ending with "?" of the last paragraph that is not code or a list of options, when it ends within the last 600 characters. `position` and `count` say "2 of 3": `count` is the open ones plus those that ended since none was open. `waiting_reason` is `terminal` while a `permission`, `choice` or `plan` is open, else `question`.
 
-`sessions.answer`: `answer` is one of `{"yes":{}}`, `{"yes":{"mode":"auto"}}` (a plan), `{"no":{}}`, `{"choices":{"<questions[].question>":"<text>"}}` (all of them; several labels joined with ", "), `{"text":"…"}`, `{"in_terminal":{}}` (the owner answered there; Core only forgets the question). `question_id: null` answers a turn that ended without a question, with `text` only. Errors, after which nothing is delivered: -32009 that question is not open any more; -32010 no hook of Claude waits for it (an older Runner, a hook that ran out of time), so only the terminal can answer; -32602 the answer does not fit.
+`sessions.answer`: `answer` is one of `{"yes":{}}`, `{"yes":{"mode":"auto"}}` (a plan), `{"no":{}}`, `{"choices":{"<questions[].question>":"<text>"}}` (all of them; several labels joined with ", "), `{"text":"…"}`, `{"in_terminal":{}}` (the owner answered there; Core only forgets the question). `question_id: null` answers a turn that ended without a question, with `text` only. Errors, after which nothing is delivered: -32009 that question is not open any more; -32010 no hook of Claude waits for it (an older Runner, a hook that ran out of time), so only the terminal can answer; -32602 the answer does not fit. `sessions.answer` and `hook.answer` answer -32014 to a process of an agent that is not the asker (see "Who may answer").
 
 A `Step` is `{"key":"y"|"escape"|"enter"}`, `{"paste":"…"}` (a bracketed paste) or `{"wait":"prompt"}`: wait until the session has `waiting_reason: question` and no `permission`, `choice` or `plan` is open, at most 5 s; else stop and say that the text was not sent.
 
@@ -1281,6 +1281,15 @@ A `Step` is `{"key":"y"|"escape"|"enter"}`, `{"paste":"…"}` (a bracketed paste
 **The waiting hook** (Claude Code only; its dialog is shown and can be answered while it runs). `yard hook event` gets the `question_id` and calls `hook.answer` (held at most 20 s) until it gets `output`, which it prints, or `gone` or any error, after which it prints nothing; it always ends with 0. On SIGTERM (the owner said no in the terminal) it sends `over: true`. A held `hook.answer` ends when its connection, or the link of its host, closes: no hook then waits (-32010), and an answer that was accepted but not yet handed out brings the question back. Core cannot tell whether an answer arrived when the hook died just as it was written, or between two of its calls (a hook counts as waiting for 3 s after a call ran its time). Codex shows no dialog while its hook runs, so that hook returns at once.
 
 A question is over when it was answered; its hook got SIGTERM; a `PostToolUse` or `PostToolUseFailure` of the same agent with the same `tool_name` and `tool_input` came (not for a kind with `answers: api`, where `yard run` says `over`); `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt` or `SessionEnd` (without an `agent_id`: all; with one: that agent's); the run ended; or `in_terminal`. The session runs again when none is open.
+
+### Who may answer
+
+- Core knows the process at the other end of a local connection (from the kernel) and, for every run, the process of its `yard run`.
+- `sessions.answer` is refused when the caller is below the `yard run` of any live run, or carries a live session's `SWITCHYARD_SESSION_ID` and this Core's `SWITCHYARD_SOCKET` in its environment. Refused too when the caller's parents cannot be read.
+- `hook.answer` (waiting, and `over`) is taken only from the `yard run` of that session or a process below it. On a host the Runner makes the same check before it relays.
+- A call made inside Core, and one for a session whose run has no known `yard run`, is taken without this check. The kernel names the caller of every local connection on Linux and macOS; were it ever missing, the call is refused.
+
+The check is not a wall: an agent runs as you. Only these two methods are checked.
 
 ## Credentials
 

@@ -786,6 +786,7 @@ fn new_question(kind: QuestionKind, title: &str, text: &str, asked_at: DateTime<
         dialog: None,
         dialog_command: None,
         incomplete: false,
+        brief: false,
         position: 1,
         count: 1,
         asked_at,
