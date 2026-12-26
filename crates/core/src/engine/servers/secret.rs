@@ -18,6 +18,7 @@ use switchyard_proto::{
     PROBLEM_REACHED, PROBLEM_REFUSED, PROBLEM_UNREACHABLE, PROTOCOL_RDP, PROTOCOL_SSH,
     STATE_NEEDS_YOU, STATE_NEW, STATE_READY, STATE_UNREACHABLE,
 };
+use switchyard_runner::caller;
 use switchyard_secrets::Secret;
 
 /// How long after the accepted key the secret of an attempt can be asked for, and how long a
@@ -25,7 +26,8 @@ use switchyard_secrets::Secret;
 const YOUNG: TimeDelta = TimeDelta::seconds(60);
 /// The attempts remembered for one server.
 const ATTEMPTS: usize = 64;
-/// A try takes at most 30 seconds; what it reports within this time is not told to the owner.
+/// A check is ended after 45 seconds; what a try reports within this time is not told to the
+/// owner.
 const TRY_TIME: TimeDelta = TimeDelta::seconds(60);
 /// So many logins with the secret and without `ok` hold it back.
 const UNFINISHED: usize = 3;
@@ -254,7 +256,11 @@ impl Engine {
         };
         match secret {
             Ok(secret) => {
-                // The key store may have taken its time.
+                // The key store may have taken its time. A helper that left gets nothing, and
+                // its login is not counted as one that had the password.
+                if caller::is_gone() {
+                    return Err(kept_back("Nobody waits for the password any more."));
+                }
                 self.unchanged(&p.session_id, &p.id, &stored)?;
                 let now = self.now();
                 let mut memory = self.memory();
