@@ -14,6 +14,9 @@ use crate::http::{percent_encode, HttpRequest};
 const SERVICE: &str = "Google Calendar";
 const LONGEST_TITLE: usize = 80;
 const LONGEST_SENTENCE: usize = 200;
+const LONGEST_UID: usize = 1024;
+const LONGEST_LINK: usize = 2000;
+const NO_TITLE: &str = "(No title)";
 const LONGEST_MEETING: Duration = Duration::hours(4);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +52,7 @@ pub enum OwnAnswer {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct CalendarEvent {
-    /// `iCalUID`, else the event's id; empty when it has neither.
+    /// `iCalUID`, else the event's id, cut to 1,024 characters; empty when it has neither.
     pub uid: String,
     pub title: String,
     pub start: DateTime<Utc>,
@@ -83,7 +86,8 @@ pub struct MeetingRules {
     pub focus_time: bool,
 }
 
-/// The chain of meetings that holds a moment.
+/// The chain of meetings that holds a moment: `starts` is the latest start among those that
+/// run at it, so that meetings that have ended change nothing; `until` is the chain's end.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Running {
     pub title: String,
@@ -104,13 +108,27 @@ impl fmt::Debug for Running {
 pub enum GoogleError {
     Expired,
     Limited,
+    /// The Calendar API is not switched on in the owner's project.
+    NotEnabled,
     /// An administrator's policy, with Google's sentence.
     Blocked(String),
     Other(u16),
 }
 
+/// What `calendar_list` reads and no more, so that no more of the owner's data comes here.
+const LIST_FIELDS: &str = "nextPageToken,items(id,summary,summaryOverride,primary,deleted,hidden)";
+/// The same for `events`.
+const EVENT_FIELDS: &str = "nextPageToken,items(id,iCalUID,status,summary,start/dateTime,\
+    end/dateTime,eventType,transparency,attendeesOmitted,\
+    attendees(self,responseStatus,resource),organizer(self,email),hangoutLink,htmlLink,\
+    conferenceData/entryPoints(entryPointType,uri))";
+
 pub fn calendar_list_request(api: &str, page: Option<&str>) -> HttpRequest {
-    paged(format!("{api}/users/me/calendarList?maxResults=100"), page)
+    let url = format!(
+        "{api}/users/me/calendarList?maxResults=100&fields={}",
+        percent_encode(LIST_FIELDS)
+    );
+    paged(url, page)
 }
 
 /// The events that end after `from` and start before `to`, each occurrence of a repeated one
@@ -125,10 +143,11 @@ pub fn events_request(
     let time = |at: DateTime<Utc>| percent_encode(&at.to_rfc3339_opts(SecondsFormat::Secs, true));
     let url = format!(
         "{api}/calendars/{}/events?singleEvents=true&orderBy=startTime&maxResults=250\
-         &timeMin={}&timeMax={}",
+         &timeMin={}&timeMax={}&fields={}",
         percent_encode(calendar_id),
         time(from),
-        time(to)
+        time(to),
+        percent_encode(EVENT_FIELDS)
     );
     paged(url, page)
 }
@@ -219,8 +238,14 @@ fn event(event: &Value) -> Option<CalendarEvent> {
             _ => OwnAnswer::NeedsAction,
         }
     });
-    // A booked room is nobody. A list that Google left out names guests all the same.
-    let guests = event["attendeesOmitted"] == true
+    // A booked room is nobody. A list that Google left out names guests all the same, and so
+    // does an invitation from somebody else who is not in the list.
+    let organizer = &event["organizer"];
+    let invited = own.is_some()
+        && organizer["self"] != true
+        && organizer["email"].as_str().is_some_and(|e| !e.is_empty());
+    let guests = invited
+        || event["attendeesOmitted"] == true
         || attendees
             .iter()
             .any(|g| g.is_object() && g["self"] != true && g["resource"] != true);
@@ -229,9 +254,11 @@ fn event(event: &Value) -> Option<CalendarEvent> {
             .as_str()
             .or_else(|| event["id"].as_str())
             .unwrap_or("")
-            .to_string(),
+            .chars()
+            .take(LONGEST_UID)
+            .collect(),
         title: if title.is_empty() {
-            "(No title)".into()
+            NO_TITLE.into()
         } else {
             title
         },
@@ -251,7 +278,7 @@ fn event(event: &Value) -> Option<CalendarEvent> {
         join_url: join_url(event),
         url: event["htmlLink"]
             .as_str()
-            .and_then(https)
+            .and_then(link)
             .filter(|url| url.host_str().is_some_and(is_google))
             .map(String::from),
     })
@@ -269,15 +296,19 @@ fn join_url(event: &Value) -> Option<String> {
         .as_str()
         .into_iter()
         .chain(video)
-        .find_map(https)
+        .find_map(link)
         .map(String::from)
 }
 
 /// The address as parsed, so that what is opened is what was checked.
-fn https(text: &str) -> Option<Url> {
-    Url::parse(text)
-        .ok()
-        .filter(|url| url.scheme() == "https" && url.host_str().is_some())
+fn link(text: &str) -> Option<Url> {
+    Url::parse(text).ok().filter(|url| {
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.as_str().len() <= LONGEST_LINK
+    })
 }
 
 fn is_google(host: &str) -> bool {
@@ -296,6 +327,13 @@ fn plain(text: &str, longest: usize) -> String {
         .collect();
     let line = seen.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut: String = line.chars().take(longest).collect();
+    // Joiners alone show nothing.
+    if cut
+        .chars()
+        .all(|c| matches!(c, ' ' | '\u{200c}' | '\u{200d}'))
+    {
+        return String::new();
+    }
     cut.trim_end().to_string()
 }
 
@@ -310,7 +348,10 @@ fn unseen(c: char) -> bool {
             | '\u{17b4}'
             | '\u{17b5}'
             | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
+            // Not U+200C and U+200D: scripts and emoji are written with them.
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
             | '\u{3164}'
@@ -337,18 +378,49 @@ pub fn is_meeting(event: &CalendarEvent, rules: &MeetingRules) -> bool {
         && length <= LONGEST_MEETING
 }
 
-/// The events that count, by start; the same meeting of two accounts once.
+/// The events that count, by start. The copies of one meeting (`uid` and start), as two
+/// accounts or calendars have it, are one.
 pub fn meetings(
     events: impl IntoIterator<Item = CalendarEvent>,
     rules: &MeetingRules,
 ) -> Vec<CalendarEvent> {
-    let mut found: Vec<_> = events
-        .into_iter()
-        .filter(|event| is_meeting(event, rules))
-        .collect();
-    found.sort_by(|a, b| (a.start, &a.uid).cmp(&(b.start, &b.uid)));
-    found.dedup_by(|a, b| !a.uid.is_empty() && a.uid == b.uid && a.start == b.start);
-    found
+    let mut events: Vec<_> = events.into_iter().collect();
+    events.sort_by(|a, b| (a.start, &a.uid).cmp(&(b.start, &b.uid)));
+    events
+        // Events without a uid cannot be told to be the same.
+        .chunk_by(|a, b| !a.uid.is_empty() && a.uid == b.uid && a.start == b.start)
+        .filter_map(|copies| meeting(copies, rules))
+        .collect()
+}
+
+/// The accepted copies decide when there is one, else all: a deciding copy that is declined
+/// or shown as free makes it no meeting.
+fn meeting(copies: &[CalendarEvent], rules: &MeetingRules) -> Option<CalendarEvent> {
+    let accepted = copies.iter().any(|c| c.answer == OwnAnswer::Accepted);
+    let deciding = || {
+        copies
+            .iter()
+            .filter(move |c| !accepted || c.answer == OwnAnswer::Accepted)
+    };
+    if deciding().any(|c| c.answer == OwnAnswer::Declined || !c.busy) {
+        return None;
+    }
+    let mut shown = deciding()
+        .filter(|c| is_meeting(c, rules))
+        .max_by_key(|c| c.end)?
+        .clone();
+    if shown.title == NO_TITLE {
+        if let Some(titled) = copies.iter().find(|c| c.title != NO_TITLE) {
+            shown.title.clone_from(&titled.title);
+        }
+    }
+    shown.join_url = shown
+        .join_url
+        .or_else(|| copies.iter().find_map(|c| c.join_url.clone()));
+    shown.url = shown
+        .url
+        .or_else(|| copies.iter().find_map(|c| c.url.clone()));
+    Some(shown)
 }
 
 /// Meetings that touch or overlap are one; the title is that of the one that runs at `now`
@@ -363,13 +435,12 @@ pub fn running(meetings: &[CalendarEvent], now: DateTime<Utc>) -> Option<Running
             _ => chains.push((meeting.start, meeting.end)),
         }
     }
-    let (starts, until) = chains
+    let (_, until) = chains
         .into_iter()
         .find(|(starts, until)| *starts <= now && now < *until)?;
-    let current = by_start
-        .into_iter()
-        .filter(|m| m.start <= now && now < m.end)
-        .max_by_key(|m| m.end)?;
+    let runs = || by_start.iter().filter(|m| m.start <= now && now < m.end);
+    let current = runs().max_by_key(|m| m.end)?;
+    let starts = runs().map(|m| m.start).max()?;
     Some(Running {
         title: current.title.clone(),
         starts,
@@ -390,7 +461,10 @@ pub fn google_error(status: u16, body: &str) -> GoogleError {
     if status == 401 {
         return GoogleError::Expired;
     }
-    if !matches!(status, 403 | 429) {
+    if status == 429 {
+        return GoogleError::Limited;
+    }
+    if status != 403 {
         return GoogleError::Other(status);
     }
     let body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -405,10 +479,14 @@ pub fn google_error(status: u16, body: &str) -> GoogleError {
         }
     }
     let says = |any: &[&str]| words.iter().any(|word| any.contains(&word.as_str()));
+    // Before the limits: Google files it under `usageLimits` too.
+    if says(&["accessnotconfigured", "servicedisabled"]) {
+        return GoogleError::NotEnabled;
+    }
     if says(&["usagelimits", "ratelimitexceeded", "userratelimitexceeded"]) {
         return GoogleError::Limited;
     }
-    if status == 403 && says(&["domainpolicy", "adminpolicyenforced"]) {
+    if says(&["domainpolicy", "adminpolicyenforced"]) {
         let sentence = error["message"]
             .as_str()
             .or_else(|| body["error_description"].as_str())

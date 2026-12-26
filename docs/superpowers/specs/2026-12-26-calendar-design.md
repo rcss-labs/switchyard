@@ -129,7 +129,7 @@ An event of a calendar that is on, which:
 - has a start and end time (no all-day event),
 - is busy (`transparency` is not `transparent`) and not cancelled,
 - the owner did not decline (`attendees[].self` with `declined`),
-- has a guest besides the owner or a call link, unless "Also events without guests" is on,
+- has a guest besides the owner or a call link, unless "Also events without guests" is on (focus time counts with its switch even without either),
 - is of type `default`; `focusTime` only with its switch; `outOfOffice`, `workingLocation`, `birthday`, `fromGmail` and any type Core does not know never,
 - lasts at most 4 hours. A longer one is a block, not a meeting.
 
@@ -151,7 +151,7 @@ A call link is `hangoutLink`, or the `uri` of a `conferenceData` entry point of 
 
 **Time zones.** Google answers timed events with an offset; Core keeps instants. The apps show local time. A journey changes only what the apps show.
 
-**The same meeting twice** (invited on two accounts) is one, by `iCalUID` and start.
+**The same meeting twice** (invited on two accounts) is one, by `iCalUID` and start: its accepted copies decide when there is one, else all, and it is no meeting when a deciding copy is declined or not busy.
 
 **Kept.**
 - `calendar.json` in the data folder: the client ID and the names of the accounts. Not in `Settings`, so that `settings.save` cannot change the client without its secret (our call).

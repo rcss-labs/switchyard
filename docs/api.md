@@ -1563,11 +1563,11 @@ An event of a calendar that is on, which:
 - has a start and end time (no all-day event),
 - is busy (not `transparent`) and not cancelled,
 - the owner did not decline (an unanswered invitation counts),
-- has a guest besides the owner or a call link, unless `without_guests` is on,
+- has a guest besides the owner or a call link, unless `without_guests` is on (focus time counts with its switch even without either),
 - is of type `default`; `focusTime` only with `focus_time`; `outOfOffice`, `workingLocation`, `birthday`, `fromGmail` and any type Core does not know never,
 - lasts at most 4 hours.
 
-Meetings that touch or overlap are one hold with one summary. The same meeting on two accounts is one. A call link is Google's `hangoutLink` or its `video` entry point, only `https`; Core looks for no link in a place or a text.
+Meetings that touch or overlap are one hold with one summary. The same meeting on two accounts is one: its accepted copies decide when there is one, else all, and it is no meeting when a deciding copy is declined or not busy. A call link is Google's `hangoutLink` or its `video` entry point, only `https`; Core looks for no link in a place or a text.
 
 **A title is a stranger's text**: anyone can send an invitation. Core cuts it to 80 characters and removes control characters; an app shows it as plain text and escapes it where a notification server reads markup. "Join" opens only `join_url`.
 
