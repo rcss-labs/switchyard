@@ -1300,6 +1300,14 @@ async fn fields_beside_the_named_one_are_shown_too() {
             "cargo test",
         ),
         (
+            "claude",
+            call_of(
+                "Bash",
+                json!({"command": "cargo test", "dangerouslyDisableSandbox": false, "cwd": null}),
+            ),
+            "cargo test",
+        ),
+        (
             "codex",
             call_of(
                 "Bash",

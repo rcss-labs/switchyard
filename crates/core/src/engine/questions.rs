@@ -821,8 +821,8 @@ fn capped(text: &str) -> String {
 const LONGEST_SPELLED: usize = 9;
 
 /// What a permission or a plan shows: nothing left out, its control characters and marks written
-/// out, then cut at 16 KB. A cut never
-/// splits a written-out mark, and a text that grows past 16 KB by being spelled counts as cut.
+/// out, then cut at 16 KB. A cut never splits a written-out mark, and a text that grows past 16 KB
+/// by being spelled counts as cut.
 fn shown_cut(text: &str) -> (String, bool) {
     let mut text = spelled(&text.replace("\r\n", "\n"));
     if text.len() <= LONGEST_TEXT {
@@ -937,6 +937,9 @@ fn edits_a_file(tool: &str) -> bool {
 /// A field beside the named one that does not change what runs.
 fn is_harmless(field: &str, input: &Value) -> bool {
     match field {
+        _ if input[field].is_null() => true,
+        // Said although it is so anyway.
+        "dangerouslyDisableSandbox" => input[field] == false,
         "description" | "timeout" | "run_in_background" | "offset" | "limit" => true,
         "prompt" | "format" => input.get("url").is_some(),
         _ => false,
