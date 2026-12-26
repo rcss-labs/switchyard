@@ -1155,6 +1155,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.servers.is_some() {
                 can.push(CAPABILITY_SERVERS);
             }
+            if data.servers.as_ref().is_some_and(|s| s.databases) {
+                can.push(switchyard_proto::CAPABILITY_DATABASES);
+            }
             if data.pulls.is_some() {
                 can.push(CAPABILITY_PULLS);
             }

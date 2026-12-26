@@ -4,6 +4,7 @@
 
 use crate::aws_card::wraps_like_a_column;
 use crate::ctx::{on_main, Ctx};
+use crate::database_form;
 use crate::insight_ui::{column, text, while_shown, Rows};
 use crate::server_form;
 use crate::util::{chip, clamped, scrolled};
@@ -36,7 +37,10 @@ pub struct ServersTab {
     pub root: gtk::Box,
     pub ctx: Rc<Ctx>,
     intro: gtk::Label,
+    /// The intro and the buttons: below one another where there are two buttons.
+    top: gtk::Box,
     add: gtk::Button,
+    add_database: gtk::Button,
     note: gtk::Label,
     /// The command that updates Switchyard on a host.
     update: gtk::Box,
@@ -70,6 +74,9 @@ struct Card {
     usable: bool,
     finished: bool,
     rdp_program: bool,
+    /// A database of a kind that is offered: it has a row of its own.
+    /// Its second line, "through db1 · 30 s, 500 rows".
+    database: Option<String>,
 }
 
 /// One of the buttons of a row.
@@ -98,10 +105,16 @@ impl ServersTab {
         top.append(&intro);
         let add = gtk::Button::with_label(servers::ADD);
         add.set_widget_name("sy-servers-add");
-        add.set_halign(gtk::Align::End);
-        add.set_valign(gtk::Align::Start);
-        add.set_hexpand(true);
-        top.append(&add);
+        let add_database = gtk::Button::with_label(servers::ADD_DATABASE);
+        add_database.set_widget_name("sy-servers-add-database");
+        add_database.set_visible(false);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk::Align::End);
+        buttons.set_valign(gtk::Align::Start);
+        buttons.set_hexpand(true);
+        buttons.append(&add);
+        buttons.append(&add_database);
+        top.append(&buttons);
         content.append(&top);
         let note = text("", "sy-banner sy-servers-note");
         note.set_widget_name("sy-servers-note");
@@ -152,7 +165,9 @@ impl ServersTab {
             root,
             ctx: ctx.clone(),
             intro,
+            top,
             add,
+            add_database,
             note,
             update,
             command,
@@ -177,6 +192,16 @@ impl ServersTab {
             }
         });
         let weak = Rc::downgrade(&tab);
+        tab.add_database.connect_clicked(move |_| {
+            if let Some(tab) = weak.upgrade() {
+                let drawn = tab.drawn.borrow().clone();
+                if let Some((session, list)) = drawn {
+                    let protocols = tab.databases(&list);
+                    database_form::present(&tab, &session, &list, protocols, None);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&tab);
         while_shown(
             &tab.root,
             &ctx,
@@ -193,6 +218,12 @@ impl ServersTab {
             None,
         );
         tab
+    }
+
+    /// The kinds of database that are offered for `list`.
+    fn databases(&self, list: &Servers) -> Vec<String> {
+        let state = self.ctx.controller.snapshot();
+        servers::database_protocols(list, state.has(CAPABILITY_DATABASES))
     }
 
     /// Remembers how to take the dialog of this panel away with its agent. One is open at a
@@ -246,6 +277,15 @@ impl ServersTab {
         self.command.set_text(&visible(command.unwrap_or_default()));
         self.intro.set_visible(!finished);
         self.add.set_visible(list.is_some() && !finished);
+        let databases = list.as_ref().map(|l| self.databases(l)).unwrap_or_default();
+        let two = !databases.is_empty() && !finished;
+        self.add_database.set_visible(two);
+        self.intro
+            .set_text(servers::intro_words(list.as_deref(), two));
+        self.top.set_orientation(match two {
+            true => gtk::Orientation::Vertical,
+            false => gtk::Orientation::Horizontal,
+        });
         self.none
             .set_visible(list.as_ref().is_some_and(|l| l.servers.is_empty()));
 
@@ -260,8 +300,15 @@ impl ServersTab {
             .flat_map(|list| {
                 list.servers.iter().map(|server| {
                     let trying = part.is_trying(&id, &server.id);
+                    let database = databases
+                        .contains(&server.protocol)
+                        .then(|| servers::route_words(server, list));
+                    let state = match database {
+                        Some(_) => servers::database_state_words(server, trying, now),
+                        None => servers::state_words(server, trying, now),
+                    };
                     let card = Card {
-                        state: servers::state_words(server, trying, now),
+                        state,
                         busy: part.is_busy(&id, &server.id),
                         opening: self
                             .opening
@@ -269,7 +316,10 @@ impl ServersTab {
                             .contains(&format!("{id}/{}", server.id)),
                         accept_waits: self.accept_waits(&format!("{id}/{}", server.id), server),
                         server: server.clone(),
-                        usable: list.usable && servers::usable_protocol(list, &server.protocol),
+                        usable: list.usable
+                            && (database.is_some()
+                                || servers::usable_protocol(list, &server.protocol)),
+                        database,
                         finished,
                         rdp_program: list.rdp_program.is_some(),
                     };
@@ -321,7 +371,11 @@ impl ServersTab {
         name.set_tooltip_text(Some(&visible(&server.name)));
         name.set_widget_name("sy-server-name");
         head.append(&name);
-        let protocol = chip(&servers::protocol_word(&server.protocol), "");
+        let word = match card.database {
+            Some(_) => servers::database_word(&server.protocol),
+            None => servers::protocol_word(&server.protocol),
+        };
+        let protocol = chip(&word, "");
         protocol.set_widget_name("sy-server-protocol");
         protocol.set_valign(gtk::Align::Start);
         head.append(&protocol);
@@ -335,11 +389,20 @@ impl ServersTab {
             head.append(&state);
         }
         root.append(&head);
-        let target = text(&servers::target(server), "sy-conn-quiet");
+        let words = match card.database {
+            Some(_) => servers::database_target(server),
+            None => servers::target(server),
+        };
+        let target = text(&words, "sy-conn-quiet");
         target.set_widget_name("sy-server-target");
         root.append(&target);
         if card.finished {
             return root;
+        }
+        if let Some(route) = &card.database {
+            let route = text(route, "sy-conn-quiet caption");
+            route.set_widget_name("sy-server-route");
+            root.append(&route);
         }
         if let Some((words, tone)) = servers::problem_words(server) {
             let problem = text(&words, tone_class(tone));
@@ -376,7 +439,7 @@ impl ServersTab {
         let actions = crate::util::wrap_box(6, 4);
         actions.set_margin_top(4);
         actions.set_halign(gtk::Align::End);
-        let known = servers::known_protocol(&server.protocol);
+        let known = card.database.is_some() || servers::known_protocol(&server.protocol);
         let usable = card.usable;
         let mut offered = vec![];
         if let Some(key) = &key {
@@ -425,7 +488,13 @@ impl ServersTab {
             Act::Accept => tab.accept(&session, server),
             Act::Open => tab.open(&session, id),
             Act::Try => tab.try_server(&session, id),
-            Act::Edit => server_form::present(&tab, &session, &list, Some(server)),
+            Act::Edit => {
+                let databases = tab.databases(&list);
+                match databases.contains(&server.protocol) {
+                    true => database_form::present(&tab, &session, &list, databases, Some(server)),
+                    false => server_form::present(&tab, &session, &list, Some(server)),
+                }
+            }
             Act::Remove => tab.remove(&session, server),
         }
     }
@@ -570,15 +639,13 @@ impl ServersTab {
         let params = json!({"session_id": session, "id": server.id});
         let (session, id) = (session.to_string(), server.id.clone());
         let question = servers::remove_question(server);
-        self.ask(
-            "Remove server",
-            Some(&question),
-            None,
-            "Remove",
-            move |tab| {
-                tab.call(method::SERVERS_REMOVE, &session, &id, params.clone());
-            },
-        );
+        let heading = match is_database(&server.protocol) {
+            true => "Remove database",
+            false => "Remove server",
+        };
+        self.ask(heading, Some(&question), None, "Remove", move |tab| {
+            tab.call(method::SERVERS_REMOVE, &session, &id, params.clone());
+        });
     }
 
     /// Whether the agent's computer is another one, where a key file cannot be chosen from here.
