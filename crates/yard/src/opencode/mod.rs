@@ -291,6 +291,7 @@ impl Opencode {
             return Err(failed());
         }
         let empty = before.empty;
+        let mut active = false;
         let mut conversation = Conversation::new(id.to_string());
         let mut first = vec![Step::Tell {
             event: "SessionStart",
@@ -303,6 +304,7 @@ impl Opencode {
             let snapshot = unless_stopped(stop, move || events::snapshot(&asking, &mut known))
                 .ok_or(Unjoined::Stopped)?
                 .ok_or_else(failed)?;
+            active = snapshot.active.contains(id);
             first.extend(conversation.to_hook(&Seen::Resync(snapshot), Instant::now()));
         }
         // Never both: the first message only into an empty conversation.
@@ -310,6 +312,14 @@ impl Opencode {
             Some(first) if empty => Some(first),
             _ => helper.next_message.as_ref(),
         };
+        // The first message is left out: without a word from here Core would take the agent for
+        // working until a turn that does not come.
+        if message.is_none() && helper.first_message.is_some() && !active {
+            first.push(Step::Tell {
+                event: "Notification",
+                payload: json!({"session_id": id, "notification_type": "idle_prompt"}),
+            });
+        }
         if let Some(message) = message {
             let path = format!("/api/session/{id}/prompt");
             let body = json!({"text": message});
@@ -436,8 +446,8 @@ struct Pending {
     session: String,
     payload: Value,
     wait: Option<Wait>,
-    /// When it was last asked, and how often Core has lost it.
-    asked: Instant,
+    /// Since when Core has had it no more, and how often that has happened.
+    lost_since: Option<Instant>,
     lost: u32,
 }
 
@@ -454,6 +464,10 @@ struct Reporter {
     open: HashMap<String, Pending>,
     /// Waits of requests that are over.
     ended: Vec<Wait>,
+    /// Those that have not yet said all of it.
+    closing: Vec<Wait>,
+    /// A request is over: the open forms are to be told again.
+    forms_due: bool,
     owed: Option<Owed>,
     /// The end of a turn did not reach Core.
     end_missed: bool,
@@ -466,6 +480,8 @@ impl Reporter {
             api,
             open: HashMap::new(),
             ended: Vec::new(),
+            closing: Vec::new(),
+            forms_due: false,
             owed: None,
             end_missed: false,
         }
@@ -506,11 +522,12 @@ impl Reporter {
             for step in steps {
                 self.take(step);
             }
+            self.tell_forms(&conversation);
             self.catch_up(&conversation);
             self.ask_the_lost();
         };
         let open = self.open.into_values().filter_map(|p| p.wait);
-        let waits: Vec<Wait> = open.chain(self.ended).collect();
+        let waits: Vec<Wait> = open.chain(self.ended).chain(self.closing).collect();
         for wait in &waits {
             if over {
                 wait.over();
@@ -557,17 +574,34 @@ impl Reporter {
                     session,
                     payload,
                     wait: None,
-                    asked: Instant::now(),
+                    lost_since: None,
                     lost: 0,
                 };
                 self.open.insert(request.clone(), pending);
                 self.ask(&request);
             }
-            Step::Over { request } => {
-                if let Some(wait) = self.open.remove(&request).and_then(|p| p.wait) {
+            Step::Over { request } => match self.open.remove(&request).and_then(|p| p.wait) {
+                Some(wait) => {
                     wait.over();
-                    self.ended.push(wait);
+                    self.closing.push(wait);
                 }
+                None => self.forms_due = true,
+            },
+        }
+    }
+
+    /// Core is to have closed the question first: the word of a form says nothing while one is
+    /// open. So each wait is let to end.
+    fn tell_forms(&mut self, conversation: &Conversation) {
+        let (done, closing) = std::mem::take(&mut self.closing)
+            .into_iter()
+            .partition::<Vec<_>, _>(Wait::done);
+        self.closing = closing;
+        self.forms_due |= !done.is_empty();
+        self.ended.extend(done);
+        if std::mem::take(&mut self.forms_due) {
+            for step in conversation.open_forms() {
+                self.take(step);
             }
         }
     }
@@ -578,7 +612,7 @@ impl Reporter {
         let Some(pending) = self.open.get_mut(request) else {
             return true;
         };
-        pending.asked = Instant::now();
+        pending.lost_since = None;
         let Some(heard) = self
             .core
             .event("PermissionRequest", pending.payload.clone())
@@ -600,13 +634,16 @@ impl Reporter {
 
     /// Asks again what Core has lost, more slowly each time.
     fn ask_the_lost(&mut self) {
-        let due: Vec<String> = self
-            .open
-            .iter()
-            .filter(|(_, p)| p.wait.as_ref().is_some_and(Wait::lost))
-            .filter(|(_, p)| p.asked.elapsed() >= OWED_PAUSE * (1 << p.lost.min(5)))
-            .map(|(request, _)| request.clone())
-            .collect();
+        let mut due = Vec::new();
+        for (request, pending) in &mut self.open {
+            if !pending.wait.as_ref().is_some_and(Wait::lost) {
+                continue;
+            }
+            let since = *pending.lost_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= OWED_PAUSE * (1 << pending.lost.min(5)) {
+                due.push(request.clone());
+            }
+        }
         for request in due {
             if let Some(pending) = self.open.get_mut(&request) {
                 pending.lost += 1;

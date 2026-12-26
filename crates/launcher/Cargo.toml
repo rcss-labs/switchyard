@@ -1,0 +1,17 @@
+[package]
+name = "switchyard-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+switchyard-proto.workspace = true
+# for Core's socket path and its wire format only
+yard = { path = "../yard" }
+serde_json.workspace = true
+tokio.workspace = true
+# pure Rust: no C compiler
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tempfile.workspace = true

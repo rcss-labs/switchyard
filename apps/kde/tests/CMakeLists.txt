@@ -18,6 +18,8 @@ sy_test(tst_connectors switchyard_client switchyard_testing)
 target_compile_definitions(tst_connectors PRIVATE SY_AWS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/proto/tests/fixtures/aws_profiles.json")
 sy_test(tst_terminal switchyard_kde)
 sy_test(tst_instance switchyard_kde)
+sy_test(tst_place switchyard_kde)
+target_compile_definitions(tst_place PRIVATE SY_LAUNCHER_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/proto/tests/fixtures/launcher.json")
 sy_test(tst_scheme switchyard_kde Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
 sy_test(tst_controller switchyard_kde switchyard_testing)
 sy_test(tst_progress switchyard_kde switchyard_testing)
@@ -44,6 +46,12 @@ add_executable(tst_restore tst_restore.cpp)
 target_link_libraries(tst_restore PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
 add_test(NAME tst_restore COMMAND tst_restore)
 set_tests_properties(tst_restore PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 200)
+
+# The kinds of agent Core knows, in the models and on screen.
+add_executable(tst_agentkinds tst_agentkinds.cpp)
+target_link_libraries(tst_agentkinds PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
+add_test(NAME tst_agentkinds COMMAND tst_agentkinds)
+set_tests_properties(tst_agentkinds PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 200)
 
 # The real `yard run` in a real Konsole part against the fake Core. Skips without the yard binary (SY_YARD).
 add_executable(tst_direct tst_direct.cpp)

@@ -73,8 +73,10 @@ struct AgentView: View {
 private struct HeaderRow: View {
     @Environment(AppStore.self) private var store
     let session: Session
-    @State private var showGraduate = false
-    @State private var showFinish = false
+    /// The agent a sheet was opened for. This view stays when another agent is shown (a notification, Spotlight,
+    /// an address); its open dialog must not come to act on that one.
+    @State private var graduating: Session?
+    @State private var finishing: Session?
     @State private var confirmDiscard = false
     @State private var width: CGFloat = 1000
 
@@ -97,11 +99,11 @@ private struct HeaderRow: View {
             }
             .disabled(!folder.isEnabled).help(folder.disabledReason ?? "Open this agent's folder")
             if session.workspaceKind == .scratch {
-                Button("Graduate to repo…") { showGraduate = true }
+                Button("Graduate to repo…") { graduating = session }
                     .help("Moves the scratch folder to a new repository")
                 Button("Finish & discard", role: .destructive) { confirmDiscard = true }
             } else if session.state != .done {
-                Button("Finish…") { showFinish = true }
+                Button("Finish…") { finishing = session }
             }
             if store.canRemove(session) {
                 Button("Remove from list", systemImage: "minus.circle") { store.requestRemoval(of: [session.id]) }
@@ -111,12 +113,12 @@ private struct HeaderRow: View {
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 6)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .sheet(isPresented: $showGraduate) { GraduateSheet(session: session) }
-        .sheet(isPresented: $showFinish) { FinishSheet(session: session) }
+        .sheet(item: $graduating) { GraduateSheet(session: $0) }
+        .sheet(item: $finishing) { FinishSheet(session: $0) }
         .onChange(of: store.finishRequested, initial: true) { _, id in
             guard id == session.id else { return }
             store.finishRequested = nil
-            showFinish = true
+            finishing = session
         }
         .confirmation(isPresented: $confirmDiscard, title: "Discard \"\(session.name)\"?", message: "The agent ends and its scratch folder is deleted. This cannot be undone.") {
             let id = session.id
@@ -134,6 +136,18 @@ struct BannerRow: View {
     private var pane: DirectPaneState { .of(session, in: store, model: model) }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // A reason Core gives for an agent that has not failed (Switchyard cannot see what OpenCode does) is shown as written.
+            if let reason = session.bannerReason {
+                row(tint: .orange, icon: "exclamationmark.triangle.fill") {
+                    Text(verbatim: reason).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                } actions: {}
+            }
+            current
+        }
+    }
+
+    @ViewBuilder private var current: some View {
         if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
             // The terminal area says it itself, with the same button.
             EmptyView()

@@ -157,7 +157,7 @@ extension Plan {
         return list
     }
 
-    func agentHead(_ agent: String, showHidden: Bool, session: Session?, title: (Session) -> String, now: Date) -> PlanAgentHead {
+    func agentHead(_ agent: String, showHidden: Bool, session: Session?, title: (Session) -> String, kindName: (AgentKind) -> String, now: Date) -> PlanAgentHead {
         let mine = goals(of: agent, showHidden: showHidden)
         var head = PlanAgentHead(name: "No agent", line: "Goals that no agent works on", canOpen: false, canAsk: false)
         // One goal is named here; more are headings on the page.
@@ -178,7 +178,7 @@ extension Plan {
         case .failed: state = "failed"
         case .done: state = "finished"
         }
-        var facts = [session.agent == .codex ? "Codex" : "Claude"]
+        var facts = [kindName(session.agent)]
         if let project = session.repoPath?.split(separator: "/").last { facts.append(String(project)) }
         if !session.host.isEmpty, session.host != localHostName { facts.append(session.host) }
         facts.append(state)
@@ -299,6 +299,7 @@ extension PlanModel {
 
     public func agentHead(now: Date) -> PlanAgentHead? {
         guard let plan, let store, let choice, choice != PlanChoice.all else { return nil }
-        return plan.agentHead(choice, showHidden: showHidden, session: store.session(choice), title: { store.title(for: $0) }, now: now)
+        return plan.agentHead(choice, showHidden: showHidden, session: store.session(choice), title: { store.title(for: $0) },
+                              kindName: { store.agentKinds.shortName(of: $0) }, now: now)
     }
 }

@@ -158,7 +158,7 @@ Rectangle {
                     ActionButton {
                         objectName: "failureOpenSettings"
                         // Core words these as "claude was not found..." or "The path of claude in Settings: ..."
-                        visible: /^(claude|codex) was not found/.test(page.agent.failureReason || "") || (page.agent.failureReason || "").indexOf("in Settings") >= 0
+                        visible: /^(claude|codex|opencode) was not found/.test(page.agent.failureReason || "") || (page.agent.failureReason || "").indexOf("in Settings") >= 0
                         text: "Open Settings"
                         icon.name: "configure"
                         onClicked: page.openSettings("general")
@@ -217,5 +217,6 @@ Rectangle {
             AgentPanelStrip { Layout.fillHeight: true; panels: page.panels }
         }
     }
-    DiscardDialog { id: failedDiscard; agent: page.agent }
+    DiscardDialog { id: failedDiscard }
+    Binding { target: failedDiscard; property: "agent"; value: page.agent; when: !failedDiscard.visible; restoreMode: Binding.RestoreNone }
 }

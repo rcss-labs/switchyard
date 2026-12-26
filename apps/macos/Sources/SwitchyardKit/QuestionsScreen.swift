@@ -104,7 +104,8 @@ extension AppStore {
         if key == .skip { skipQuestion(); return nil }
         let id = active.session.id, ask = active.ask
         var draft = questions.draft(id, ask.key)
-        let controls = AnswerControls.of(ask, agent: active.session.agent, canType: true, terminalOnly: false,
+        let controls = AnswerControls.of(ask, agent: active.session.agent, answers: agentKinds.answerWay(of: active.session.agent),
+                                         canType: true, terminalOnly: false,
                                          busy: questions.isBusy(id) || questions.phase(id, ask.key) == .sent, draft: draft)
         let answerable = canAnswerHere(active) && takesAnswer(active.id, began: began)
         var answer: QuestionAnswer?

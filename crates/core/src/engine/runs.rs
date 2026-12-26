@@ -498,12 +498,14 @@ impl Engine {
             });
             slot.next_try = None;
             // Only the message for a resumed conversation can get lost: the first prompt of a new
-            // one is in the stored request.
-            slot.prompt = options
-                .resume
-                .is_some()
-                .then(|| options.first_prompt.clone())
-                .flatten();
+            // one is in the stored request. The one of graduating (`keep_prompt`) is in neither.
+            slot.prompt = match options.resume {
+                Some(_) => options.first_prompt.clone(),
+                None => slot
+                    .prompt
+                    .take()
+                    .filter(|kept| options.first_prompt.as_ref() == Some(kept)),
+            };
             slot.run.as_mut().and_then(|run| {
                 run.restarting = true;
                 Some((run.conn.clone()?, run.record.generation))
@@ -516,6 +518,30 @@ impl Engine {
             conn.notify(method::RUN_RESTART, json!({"generation": generation}));
         }
         Ok(())
+    }
+
+    /// A message for a conversation that does not exist yet and is in no stored request: the
+    /// next start finds it here, also after a restart of Core.
+    pub(crate) fn keep_prompt(&self, id: &str, prompt: &str) {
+        let record = {
+            let mut inner = self.runs();
+            let slot = inner.slot(id);
+            slot.prompt = Some(prompt.to_string());
+            slot.record()
+        };
+        self.save_record(id, &record);
+    }
+
+    /// The message of the last launch is not to be given again.
+    pub(crate) fn forget_prompt(&self, id: &str) {
+        let record = {
+            let mut inner = self.runs();
+            let slot = inner.slot(id);
+            slot.prompt.take().map(|_| slot.record())
+        };
+        if let Some(record) = record {
+            self.save_record(id, &record);
+        }
     }
 
     /// A prompt that was offered to the session's conversation and never reached it.
@@ -947,6 +973,7 @@ impl Engine {
     /// The CLI of a run is gone. `run` was taken out of its slot by the caller.
     fn run_over(&self, id: &str, run_id: &str, run: Option<Run>, exit: RunExit) {
         self.end_questions(id);
+        self.forget_blind(id);
         let offered = {
             let mut inner = self.runs();
             let closed_by = match (&run, exit.cause) {
@@ -1088,6 +1115,8 @@ impl Engine {
         if !is_live(session.state) {
             return;
         }
+        // A run that Core lost with no word of its end comes here only.
+        self.forget_blind(id);
         let was_working = {
             let turn = self.runs().slots.get(id).and_then(|s| s.turn_open);
             Self::is_working(&session, turn)

@@ -6,11 +6,19 @@ SettingsPane {
     id: pane
     title: "General"
     saveName: "generalSave"
-    readonly property var agents: ["claude", "codex"]
+    /// What hosts.check says about OpenCode here: its version and providers, which agents.programs does not tell.
+    property var openCodeCheck: null
+    function checkOpenCode() {
+        if (!app.kindsSupported) { openCodeCheck = null; return }
+        app.call("hosts.check", { name: "local" }, function(ok, r, m) {
+            pane.openCodeCheck = ok ? (r.clis || []).find(c => c.agent === "opencode") || null : null
+        })
+    }
+    function lookAtPrograms() { app.refreshPrograms(); checkOpenCode() }
     function path(value) { return value.trim() }
     draftFrom: (settings) => Object.assign({
         poll_interval_seconds: Math.max(30, Math.min(3600, settings.poll_interval_seconds || 120)),
-        default_agent: settings.default_agent === "codex" ? "codex" : "claude",
+        default_agent: settings.default_agent || "claude",
         remote_control: settings.remote_control !== false,
         scratch_root: settings.scratch_root || "",
         graduate_root: settings.graduate_root || "",
@@ -25,12 +33,13 @@ SettingsPane {
         plan_reports: settings.plan_reports !== false,
         teach_open_agents: settings.teach_open_agents !== false,
         claude_path: settings.claude_path || "",
-        codex_path: settings.codex_path || ""
+        codex_path: settings.codex_path || "",
+        opencode_path: settings.opencode_path || ""
     }, insight.draftFrom(settings))
     // A field that already says so is left alone: writing it again would move the cursor.
     fill: (draft) => {
         if (poll.value !== draft.poll_interval_seconds) poll.value = draft.poll_interval_seconds
-        agent.currentIndex = Math.max(0, agents.indexOf(draft.default_agent))
+        agent.select(draft.default_agent)
         remoteControl.checked = draft.remote_control
         if (scratch.text !== draft.scratch_root) scratch.text = draft.scratch_root
         if (graduate.text !== draft.graduate_root) graduate.text = draft.graduate_root
@@ -46,26 +55,29 @@ SettingsPane {
         teachOpenAgents.checked = draft.teach_open_agents
         if (claudeProgram.text !== draft.claude_path) claudeProgram.text = draft.claude_path
         if (codexProgram.text !== draft.codex_path) codexProgram.text = draft.codex_path
+        if (openCodeProgram.text !== draft.opencode_path) openCodeProgram.text = draft.opencode_path
         insight.fill(draft)
     }
     // Only what differs from the stored values is sent: a Core without a setting is never given it.
     collect: () => Object.assign({
-        poll_interval_seconds: poll.value, default_agent: agents[agent.currentIndex] || "claude",
+        poll_interval_seconds: poll.value, default_agent: agent.wire,
         remote_control: remoteControl.checked, scratch_root: scratch.text, graduate_root: graduate.text,
         check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked, ticket_check: ticketCheck.checked,
         teach_suggestions: teachSuggestions.checked, notice_circles: noticeCircles.checked, limit_notices: limitNotices.checked,
         continue_after_limit: continueAfterLimit.checked, suggest_agent_by_limits: suggestByLimits.checked,
-        plan_reports: planReports.checked, teach_open_agents: teachOpenAgents.checked, claude_path: claudeProgram.text, codex_path: codexProgram.text
+        plan_reports: planReports.checked, teach_open_agents: teachOpenAgents.checked, claude_path: claudeProgram.text, codex_path: codexProgram.text,
+        opencode_path: openCodeProgram.text
     }, insight.collect())
     clean: (patch) => {
-        for (const key of ["claude_path", "codex_path"]) if (patch[key] !== undefined) patch[key] = path(patch[key])
+        for (const key of ["claude_path", "codex_path", "opencode_path"]) if (patch[key] !== undefined) patch[key] = path(patch[key])
         return patch
     }
     problem: (draft) => draft.account_marks.some(m => !insight.complete(m))
         ? "An account is incomplete. Give it its number, context or login and a name, or remove it." : ""
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
-    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus() }
-    Component.onCompleted: { load(); if (visible) app.refreshPrograms() }
+    onVisibleChanged: if (visible) { lookAtPrograms(); app.search.loadStatus() }
+    Component.onCompleted: { load(); if (visible) lookAtPrograms() }
+    Connections { target: app; function onAgentKindsChanged() { if (pane.visible) pane.checkOpenCode() } }
     Connections { target: app; function onSettingsChanged() { pane.load() } }
 
     Card {
@@ -97,7 +109,7 @@ SettingsPane {
         title: "New agents"
         SettingRow {
             label: "Default agent"
-            Dropdown { id: agent; objectName: "defaultAgentBox"; model: ["Claude Code", "Codex"]; Accessible.name: "Default agent" }
+            KindDropdown { id: agent; objectName: "defaultAgentBox"; Accessible.name: "Default agent" }
         }
         SwitchRow {
             id: suggestWorkspace
@@ -203,6 +215,7 @@ SettingsPane {
             hint: "Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first. A terminal you typed in since the agent's last message gets nothing."
         }
     }
+    DesktopSearchSection {}
     Card {
         title: "Folders"
         SettingRow {
@@ -220,9 +233,17 @@ SettingsPane {
     }
     InsightSettings { id: insight }
     Card {
+        objectName: "programsCard"
         title: "Programs"
         SettingRow { label: "Claude Code"; below: true; ProgramRow { id: claudeProgram; agent: "claude"; Layout.fillWidth: true } }
         SettingRow { label: "Codex"; below: true; ProgramRow { id: codexProgram; agent: "codex"; Layout.fillWidth: true } }
+        SettingRow {
+            objectName: "opencodeProgramRow"
+            visible: app.kindsSupported // an older Core does not know it
+            label: app.kindByWire.opencode ? app.kindByWire.opencode.name : "OpenCode"
+            below: true
+            ProgramRow { id: openCodeProgram; agent: "opencode"; check: pane.openCodeCheck; Layout.fillWidth: true }
+        }
         Words {
             objectName: "programsThisComputer"
             visible: text !== ""

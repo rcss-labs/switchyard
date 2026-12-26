@@ -121,7 +121,8 @@ struct QuestionCard: View {
     private var controls: AnswerControls {
         var terminalOnly = false
         if case .terminalOnly = phase { terminalOnly = true }
-        return AnswerControls.of(ask, agent: session.agent, canType: model.terminals.existing(session.id)?.canType ?? false,
+        return AnswerControls.of(ask, agent: session.agent, answers: store.agentKinds.answerWay(of: session.agent),
+                                 canType: model.terminals.existing(session.id)?.canType ?? false,
                                  terminalOnly: terminalOnly, busy: store.questions.isBusy(session.id) || phase == .sent, draft: draft)
     }
 
@@ -301,6 +302,8 @@ struct QuestionCard: View {
                 }
                 HStack { Spacer(minLength: 0); showButton }
             } else {
+                // An answer with no field (a permission of an API) is only its buttons.
+                if !controls.buttons.isEmpty { HStack(spacing: 8) { answers(controls) } }
                 HStack(spacing: 8) {
                     if let button = controls.send { sendButton(button) }
                     Spacer(minLength: 0)

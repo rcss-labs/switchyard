@@ -37,6 +37,10 @@ pub struct FilesView {
     /// Counts reads, so a late answer for a file that is no longer open is dropped.
     generation: Cell<u64>,
     asked: Cell<bool>,
+    /// The question about unsaved changes is on screen.
+    asking: Cell<bool>,
+    /// What waits for its answer. Only the newest: the owner asked for that one last.
+    leaving_for: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl FilesView {
@@ -130,6 +134,8 @@ impl FilesView {
             loading_text: Cell::new(false),
             generation: Cell::new(0),
             asked: Cell::new(false),
+            asking: Cell::new(false),
+            leaving_for: RefCell::new(None),
         });
 
         // The back button only matters while the two panes are stacked.
@@ -235,6 +241,10 @@ impl FilesView {
             dialog.present(Some(&self.root));
             return;
         }
+        *self.leaving_for.borrow_mut() = Some(Box::new(then));
+        if self.asking.replace(true) {
+            return;
+        }
         let dialog = adw::AlertDialog::new(
             Some(&format!("Save changes to {name}?")),
             Some("Your edits are not saved yet. If you discard them they are gone."),
@@ -248,15 +258,17 @@ impl FilesView {
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("save"));
         dialog.set_close_response("keep");
-        let then = Rc::new(RefCell::new(Some(then)));
         let view = self.clone();
+        dialog.connect_closed({
+            let view = self.clone();
+            move |_| view.asking.set(false)
+        });
         dialog.connect_response(None, move |_, response| {
-            let go_on = {
-                let then = then.clone();
-                move || {
-                    if let Some(f) = then.borrow_mut().take() {
-                        f();
-                    }
+            view.asking.set(false);
+            let then = view.leaving_for.borrow_mut().take();
+            let go_on = move || {
+                if let Some(f) = then {
+                    f();
                 }
             };
             match response {

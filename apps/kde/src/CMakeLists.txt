@@ -13,6 +13,7 @@ add_library(switchyard_client STATIC
     models/question.cpp models/question.h models/questionscontroller.cpp models/questionscontroller.h
     models/questionspage.cpp models/questionspage.h
     models/jump.cpp models/jump.h
+    models/agentkinds.cpp models/agentkinds.h
     models/noticeplan.cpp models/noticeplan.h
     models/itemactions.cpp models/itemactions.h
     models/templates.cpp models/templates.h
@@ -44,9 +45,10 @@ set_target_properties(switchyard_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(BUILD_TESTING)
     # In-process fake of Switchyard Core for tests, screenshots and the `switchyard-fake-core` tool.
-    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp testing/fakeplan.cpp testing/fake015.cpp testing/fake019.cpp testing/fakeservers.cpp)
+    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp testing/fakeplan.cpp testing/fake015.cpp testing/fake019.cpp testing/fakeservers.cpp testing/fakekinds.cpp)
     target_compile_definitions(switchyard_testing PRIVATE SY_PLAN_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/core/tests/fixtures")
     target_link_libraries(switchyard_testing PUBLIC switchyard_client)
+    target_compile_definitions(switchyard_testing PRIVATE SY_PROTO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/proto/tests/fixtures")
     target_compile_definitions(switchyard_testing PRIVATE SY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/core/tests/fixtures")
     add_executable(switchyard-fake-core testing/fakecore_main.cpp)
     target_link_libraries(switchyard-fake-core PRIVATE switchyard_testing Qt6::Core)
@@ -64,6 +66,7 @@ add_library(switchyard_kde STATIC
     app/graphs.cpp app/graphs.h
     app/themeapplier.cpp app/themeapplier.h
     app/singleinstance.cpp app/singleinstance.h
+    app/place.cpp app/place.h
 )
 target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme KF6::WindowSystem)
 set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -119,7 +122,7 @@ qt_add_qml_module(switchyard_ui
         qml/ConnectorCard.qml
         qml/ConnectorForm.qml
         qml/FormField.qml
-        qml/ProgramRow.qml
+        qml/ProgramRow.qml qml/KindDropdown.qml qml/KindNotes.qml
         qml/CredentialsPane.qml
         qml/DialogButtons.qml
         qml/DiffTab.qml
@@ -129,6 +132,7 @@ qt_add_qml_module(switchyard_ui
         qml/FinishDialog.qml
         qml/FinishPane.qml
         qml/GeneralPane.qml
+        qml/DesktopSearchSection.qml
         qml/GraduateDialog.qml
         qml/HostsPane.qml
         qml/InboxRow.qml

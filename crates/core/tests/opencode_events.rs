@@ -200,6 +200,21 @@ async fn a_childs_events_do_not_end_or_start_the_agents_turn() {
     assert!(waits(&s, "question"), "{s}");
 }
 
+/// Only the server's word ends a request: the same command may run beside one that asks.
+#[tokio::test]
+async fn a_tool_call_that_ended_leaves_the_question_to_yard() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let question = ask(&mut rig, &id, bash("ls")).await;
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        rig.event(&id, event, bash("ls")).await;
+        let s = rig.session(&id).await;
+        assert_eq!(s["question"]["id"], question.as_str(), "{event}: {s}");
+        assert!(waits(&s, "terminal"), "{event}: {s}");
+    }
+}
+
 #[tokio::test]
 async fn a_form_shows_asks_in_its_terminal() {
     let mut rig = rig().await;
@@ -221,7 +236,10 @@ async fn the_row_follows_the_events() {
     rig.event(&id, "UserPromptSubmit", json!({})).await;
     assert_eq!(rig.session(&id).await["state"], "running");
     ask(&mut rig, &id, bash("ls")).await;
-    assert!(waits(&rig.session(&id).await, "terminal"));
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"));
+    let over = json!({"session_id": id, "question_id": s["question"]["id"], "over": true});
+    rig.ok("hook.answer", over).await;
     rig.event(&id, "PostToolUse", bash("ls")).await;
     assert_eq!(rig.session(&id).await["state"], "running");
 
@@ -388,6 +406,22 @@ async fn cost_is_opencodes_figure_and_zero_without_one() {
 }
 
 #[tokio::test]
+async fn figures_beyond_belief_are_capped() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "Usage", totals("ses_1", 100, Some(-5.0)))
+        .await;
+    assert_eq!(used(&mut rig, &id).await, (100, 10, 200, 0.0));
+    let mut huge = totals("ses_2", 1, Some(1e300));
+    huge["input_tokens"] = json!(u64::MAX);
+    huge["cache_read_tokens"] = json!(u64::MAX);
+    rig.event(&id, "Usage", huge).await;
+    let most = 1_000_000_000_000_000;
+    let (input, _, read, cost) = used(&mut rig, &id).await;
+    assert_eq!((input, read, cost), (most + 100, most + 200, 1e9));
+}
+
+#[tokio::test]
 async fn usage_history_lists_an_opencode_agent_like_any_other() {
     let mut rig = rig().await;
     let id = agent(&mut rig).await;
@@ -403,10 +437,47 @@ async fn usage_history_lists_an_opencode_agent_like_any_other() {
     assert_eq!(summary["total"]["estimated_cost_usd"], 0.5, "{summary}");
 }
 
+/// The programs of the check are stand-ins of the test's own; OpenCode's names `list` as the
+/// connected providers.
+async fn providers(rig: &mut Rig, list: &str) {
+    let program = rig.root.join("check.sh");
+    let script =
+        format!("#!/bin/sh\ncase \"$1\" in --version) echo 2.6.7 ;; *) echo '{list}' ;; esac\n");
+    std::fs::write(&program, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut settings = rig.ok("settings.get", Value::Null).await;
+    for key in ["claude_path", "codex_path", "opencode_path"] {
+        settings[key] = json!(program);
+    }
+    rig.ok("settings.save", json!({"settings": settings})).await;
+}
+
+#[tokio::test]
+async fn a_connected_hosted_provider_is_not_warned_of_and_the_notice_is_kept() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    providers(&mut rig, r#"[{"id":"opencode"}]"#).await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let hosted = json!({"model": "opencode/big-pickle"});
+    // no check is known yet: Core asks for one by itself
+    rig.event(&id, "PostToolUse", hosted.clone()).await;
+    let said = common::direct::notices(&mut listener, "agent_in_circles", 0).await;
+    assert!(said.is_empty(), "{said:?}");
+
+    providers(&mut rig, "[]").await;
+    rig.ok("hosts.check", json!({"name": "local"})).await;
+    rig.event(&id, "PostToolUse", hosted).await;
+    let said = common::direct::notices(&mut listener, "agent_in_circles", 1).await;
+    assert_eq!(said, [HOSTED]);
+}
+
 #[tokio::test]
 async fn a_turn_at_the_hosted_model_is_said_once() {
     let mut rig = rig().await;
     let id = agent(&mut rig).await;
+    providers(&mut rig, "[]").await;
     let mut listener = Client::connect(&rig.cfg.socket_path).await;
     listener.call(1, "events.subscribe", Value::Null).await;
     rig.event(&id, "UserPromptSubmit", json!({"model": "acme/large"}))
@@ -418,9 +489,9 @@ async fn a_turn_at_the_hosted_model_is_said_once() {
     let mut usage = totals("ses_1", 1, None);
     usage["model"] = json!("opencode/big-pickle");
     rig.event(&id, "Usage", usage.clone()).await;
-    rig.stop_core().await;
     let said = common::direct::notices(&mut listener, "agent_in_circles", 1).await;
     assert_eq!(said, [HOSTED]);
+    rig.stop_core().await;
 
     // also not after a restart of Core
     rig.start_core().await;

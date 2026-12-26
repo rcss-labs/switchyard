@@ -46,6 +46,12 @@ void TerminalSlot::geometryChange(const QRectF &newGeometry, const QRectF &oldGe
 void TerminalSlot::itemChange(ItemChange change, const ItemChangeData &value)
 {
     QQuickItem::itemChange(change, value);
+    // A bar that comes or goes above moves an ancestor, which changes nothing here: the chain is whole once in a window.
+    if (change == ItemSceneChange && value.window)
+        for (QQuickItem *above = parentItem(); above; above = above->parentItem()) {
+            connect(above, &QQuickItem::xChanged, this, &TerminalSlot::report, Qt::UniqueConnection);
+            connect(above, &QQuickItem::yChanged, this, &TerminalSlot::report, Qt::UniqueConnection);
+        }
     if (change == ItemVisibleHasChanged || change == ItemSceneChange) report();
 }
 

@@ -141,6 +141,12 @@ struct InboxView: View {
     }
 }
 
+/// The caption under the attachments of a start form: OpenCode gets no pictures from Switchyard.
+func startFormAttachmentsCaption(_ kinds: AgentKinds, _ agent: AgentKind) -> String {
+    kinds.offersPictures(agent) ? "Drop files here, paste a picture, or use the paper clip."
+        : "Drop files here or use the paper clip. Pictures are not passed to \(kinds.name(of: agent))."
+}
+
 /// A click into the list or the item says that the owner looks at what is selected, also when it changes
 /// no selection. It takes nothing away from what is clicked.
 private struct ClickWatcher: NSViewRepresentable {
@@ -321,7 +327,8 @@ struct SendToAgentSheet: View {
                         Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
                     }
                 }
-                Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Agent", selection: $agent) { ForEach(store.agentKinds.offered(keeping: agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
+                ForEach(store.agentKinds.startNotes(for: agent), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                 Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
@@ -346,7 +353,7 @@ struct SendToAgentSheet: View {
             }
             }
             if store.attachmentsSupported {
-                AttachmentsField(files: files)
+                AttachmentsField(files: files, caption: startFormAttachmentsCaption(store.agentKinds, agent))
                 if let message = files.askWithoutFiles { WithoutFilesNote(message: message) { Task { await create(withoutFiles: true) } } }
             }
             AccountPreviewLine(repo: needsRepo ? (repoPath.isEmpty ? nil : repoPath) : (folder.isEmpty ? nil : folder), host: host)
@@ -447,8 +454,20 @@ struct NewAgentSheet: View {
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
     @State private var prompt = ""
-    /// A task typed into the Cmd-K field.
-    private func takeTask() { if !store.newAgentTask.isEmpty { prompt = store.newAgentTask; store.newAgentTask = "" } }
+    /// A task typed into the Cmd-K field, or the text a link brought.
+    private func takeTask() {
+        if !store.newAgentTask.isEmpty { prompt = store.newAgentTask; store.newAgentTask = "" }
+        takeLinkText()
+    }
+    @State private var linked = LinkedPrompt()
+    private func linkNote(_ text: String) -> some View {
+        Label(text, systemImage: "link").font(.callout).foregroundStyle(Brand.orangeText).fixedSize(horizontal: false, vertical: true)
+    }
+    private func takeLinkText() {
+        guard let text = store.newAgentLinkText else { return }
+        store.newAgentLinkText = nil
+        linked.take(text, into: &prompt, hidden: fill != nil)
+    }
     @State private var remoteControl: Bool?
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
@@ -489,17 +508,19 @@ struct NewAgentSheet: View {
             if offersTemplates {
                 TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
             }
+            if linked.refused { linkNote("The text here was kept.") }
             if fill != nil {
                 TemplateFillView(fill: Binding(get: { fill ?? TemplateFill(AgentTemplate(name: "", firstPrompt: ""), item: nil) }, set: { fill = $0 }))
             } else {
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should it do?").font(.headline)
+                if linked.fromLink && !prompt.isEmpty { linkNote("Filled in from a link. Read it before you start.") }
                 TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 66)
                     .background(RoundedRectangle(cornerRadius: 8).fill(.background)).overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
                 Text("Leave it empty to start at a blank terminal.").font(.caption).foregroundStyle(.secondary)
             }
             }
-            if store.attachmentsSupported { AttachmentsField(files: files) }
+            if store.attachmentsSupported { AttachmentsField(files: files, caption: startFormAttachmentsCaption(store.agentKinds, agent)) }
             Form {
                 TextField("Name", text: $name, prompt: Text("Untitled agent"))
                 Picker("Workspace", selection: Binding(get: { kind }, set: { chose(kind: $0) })) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
@@ -525,7 +546,8 @@ struct NewAgentSheet: View {
                 case .scratch:
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
-                Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Agent", selection: $agent) { ForEach(store.agentKinds.offered(keeping: agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
+                ForEach(store.agentKinds.startNotes(for: agent), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                 if agent == suggestedByLimits { Text("\(agent.label) has more left").font(.caption).foregroundStyle(.secondary) }
                 Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
@@ -545,7 +567,9 @@ struct NewAgentSheet: View {
                 Button {
                     Task { await create() }
                 } label: { HStack { if working { ProgressView().controlSize(.small) }; Text("Start agent") } }
-                .buttonStyle(SignalButtonStyle()).disabled(working || !valid).keyboardShortcut(.defaultAction)
+                .buttonStyle(SignalButtonStyle()).disabled(working || !valid)
+                // A link can open this sheet under a hand on the Return key: its unread text is not sent by that.
+                .keyboardShortcut(linked.isAsGiven && fill == nil ? nil : KeyboardShortcut.defaultAction)
             }
         }
         .padding(16).frame(width: offersTemplates ? 620 : 540)
@@ -569,7 +593,9 @@ struct NewAgentSheet: View {
                 use(store.templates.list.first { $0.id == id })
             }
         }
-        .onChange(of: prompt) { _, new in suggester?.textChanged(new, agent: agent) }
+        // No suggestion for a link's text until the owner edits it: asking sends it to Claude Code or Codex.
+        .onChange(of: prompt) { _, new in if linked.mayAsk(new) { suggester?.textChanged(new, agent: agent) } }
+        .onChange(of: store.newAgentLinkText) { _, _ in takeLinkText() }
         .onDisappear { suggester?.close() }
     }
 

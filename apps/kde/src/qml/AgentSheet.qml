@@ -9,6 +9,16 @@ SyDialog {
     id: sheet
     /// The task, as the jump field fills it in.
     property alias task: prompt.text
+    /// Words that came with a place from the desktop's search, as the field holds them; empty once the owner changed
+    /// them. Until then they reach no program and no AI: no repository is suggested for them.
+    property string given: ""
+    property bool giving: false
+    function give(text) {
+        giving = true
+        task = text
+        given = prompt.text // as the field has it: it turns a no-break space into a plain one
+        giving = false
+    }
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false
@@ -46,7 +56,7 @@ SyDialog {
         }
         applyRepoDefaults()
         if (t.base_branch) base.text = t.base_branch
-        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(t.agent || app.settings.default_agent || "claude"))
+        agentBox.select(t.agent || app.settings.default_agent || "claude")
         hostBox.currentIndex = Math.max(0, hostChoices.indexOf(t.host || "local"))
         remoteOn = t.remote_control !== undefined ? t.remote_control : app.settings.remote_control !== false
     }
@@ -56,7 +66,7 @@ SyDialog {
         const request = {
             name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
             workspace: kind,
-            agent: agentBox.currentIndex === 1 ? "codex" : "claude",
+            agent: sheet.agentName,
             host: chosenHost
         }
         if (kind === "worktree") {
@@ -65,7 +75,7 @@ SyDialog {
             request.baseBranch = base.text.trim()
         }
         if (kind === "folder") request.folderPath = folder.text.trim()
-        if (sheet.remoteAvailable && sheet.agentName === "claude") request.remoteControl = remoteSwitch.checked
+        if (sheet.remoteAvailable && sheet.canRemote) request.remoteControl = remoteSwitch.checked
         if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
         if (sheet.templateKey !== "") request.firstPrompt = sheet.use.message
         else if (!sheet.sourced) request.firstPrompt = prompt.text
@@ -137,9 +147,11 @@ SyDialog {
         const r = repoByPath(repo.editText)
         if (!r) return
         if (base.text === "") base.text = r.default_base_branch
-        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(r.default_agent))
+        agentBox.select(r.default_agent)
     }
-    readonly property string agentName: agentBox.currentIndex === 1 ? "codex" : "claude"
+    readonly property string agentName: agentBox.wire
+    readonly property var agentKind: app.kindByWire[agentName] || ({ name: agentName, abilities: {} })
+    readonly property bool canRemote: agentKind.abilities.remote_control === true
     /// The suggestion for the repository arrived and the owner has chosen nothing since: put it in the field.
     function fillRepository(path) {
         if (!sheet.visible || sheet.busy || workspace.current !== "worktree") return
@@ -151,10 +163,15 @@ SyDialog {
         applyRepoDefaults()
     }
     Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
-    Connections { target: prompt.area; function onTextChanged() { if (sheet.visible && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName) } }
+    Connections { target: prompt.area; function onTextChanged() {
+        // White space alone is no edit: a stray Return must not send words the owner has not read.
+        if (sheet.giving || (sheet.given !== "" && prompt.text.replace(/\s/g, "") === sheet.given.replace(/\s/g, ""))) return
+        sheet.given = ""
+        if (sheet.visible && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName)
+    } }
     Connections { target: repo.contentItem; function onTextEdited() { repo.kept = repo.editText; app.suggest.ownerChose() } }
     onClosed: app.suggest.reset()
-    onOpened: if (!sourced && templateKey === "" && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
+    onOpened: if (given === "" && !sourced && templateKey === "" && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
     // Before the sheet slides in: what is put into it from then on (the task of the jump field, typing) stays.
     onAboutToShow: {
         app.suggest.reset()
@@ -164,6 +181,7 @@ SyDialog {
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
         base.text = ""
+        given = ""
         prompt.text = ""
         folder.text = ""
         workspace.current = "worktree"
@@ -172,7 +190,7 @@ SyDialog {
         repo.kept = repo.editText
         // Decided when the form opens: a figure that arrives later does not change the choice.
         limitSuggestion = app.limits.suggested()
-        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(limitSuggestion || app.settings.default_agent || "claude"))
+        agentBox.select(limitSuggestion || app.settings.default_agent || "claude")
         hostBox.currentIndex = 0
         app.suggest.setHost("local")
         remoteOn = app.settings.remote_control !== false
@@ -181,6 +199,13 @@ SyDialog {
     }
 
     QtObject { id: workspace; property string current: "worktree" }
+    // Pictures of a first message are not passed to OpenCode: their chips say so and they are not sent.
+    Binding {
+        target: chips.files
+        when: chips.files !== null
+        property: "noPicturesFor"
+        value: sheet.agentName === "opencode" ? sheet.agentKind.name : ""
+    }
 
     /// Name, branch, base branch and account are closed at first, unless one of them has something to say.
     property bool moreOpen: false
@@ -371,7 +396,7 @@ SyDialog {
                 Layout.preferredWidth: 1
                 Layout.alignment: Qt.AlignTop
                 label: "Agent"
-                Dropdown { id: agentBox; objectName: "agentBox"; Layout.fillWidth: true; model: ["Claude Code", "Codex"]; Accessible.name: "Agent" }
+                KindDropdown { id: agentBox; objectName: "agentBox"; Layout.fillWidth: true; Accessible.name: "Agent" }
                 Words {
                     objectName: "agentLimitHint"
                     visible: sheet.limitSuggestion !== "" && sheet.agentName === sheet.limitSuggestion
@@ -390,19 +415,22 @@ SyDialog {
             }
         }
 
+        KindNotes { objectName: "agentKindNote"; Layout.fillWidth: true; wire: sheet.agentName }
+
         // The note on privacy is in view whenever remote control is on.
         RowLayout {
             objectName: "remoteControl"
-            visible: sheet.remoteAvailable
+            // Codex is told why it cannot; for another kind that cannot it is not offered.
+            visible: sheet.remoteAvailable && (sheet.canRemote || sheet.agentName === "codex")
             Layout.fillWidth: true
             spacing: Look.m
             Toggle {
                 id: remoteSwitch
                 objectName: "remoteControlSwitch"
                 Layout.alignment: Qt.AlignTop
-                enabled: sheet.agentName === "claude"
+                enabled: sheet.canRemote
                 opacity: enabled ? 1 : 0.45
-                checked: sheet.agentName === "claude" && sheet.remoteOn // Codex cannot do it for one agent: off, and not asked
+                checked: sheet.canRemote && sheet.remoteOn // Codex cannot do it for one agent: off, and not asked
                 onToggled: sheet.remoteOn = checked
                 Accessible.name: "Remote control"
                 Accessible.description: remoteHelp.text
@@ -418,8 +446,8 @@ SyDialog {
                     wrapMode: Text.Wrap
                     quiet: true
                     small: true
-                    text: sheet.agentName === "claude" ? "Follow and steer this agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation."
-                                                       : "Codex cannot do this for a single agent yet."
+                    text: sheet.canRemote ? "Follow and steer this agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation."
+                                                       : sheet.agentKind.name + " cannot do this for a single agent yet."
                 }
             }
         }

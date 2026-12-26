@@ -4,7 +4,9 @@
 #include <KNotificationReplyAction>
 #include <QHash>
 #include <QPointer>
+#include <QSet>
 #include <KStatusNotifierItem>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QQuickWidget>
@@ -12,6 +14,7 @@
 #include <functional>
 
 #include "appcontroller.h"
+#include "place.h"
 #include "singleinstance.h"
 #include "terminalbridge.h"
 #include "terminalhost.h"
@@ -49,6 +52,12 @@ public:
     void showAgent(const QString &id, const QString &tab);
     /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.
     void showMainWindow();
+    /// Where the desktop's search leads: the window comes to the front on that place, once Core has said what there is.
+    /// Nothing is started, answered or saved. `text` is the first prompt of the New agent form.
+    void openPlace(const Place &place, const QString &text);
+    /// A place that could not be opened for this long is given up: a late Core must not turn the page under the owner.
+    int placeLifetimeMs() const { return m_placeTimer.interval(); }
+    void setPlaceLifetimeMs(int ms) { m_placeTimer.setInterval(ms); }
     /// Starts `exe` as a separate process; false when that failed. Replaced in tests.
     using Launcher = std::function<bool(const QString &exe, const QStringList &arguments)>;
     void setLauncher(Launcher launcher) { m_launcher = std::move(launcher); }
@@ -76,6 +85,8 @@ protected:
     void changeEvent(QEvent *event) override;
     /// A click on the terminal area closes the open panel.
     bool eventFilter(QObject *watched, QEvent *event) override;
+    /// Whether a key event after a place is not the owner's to act with.
+    bool dropAfterPlace(const QKeyEvent *event);
     QPointer<QWidget> m_beforeJump; // had the keyboard when the jump field opened
     QTimer m_restoreJump; ///< gives it back, unless the jump field opens again first
     /// The pull request notifications that are up, by agent and kind: they stay until opened or out of date.
@@ -84,6 +95,10 @@ protected:
 
 private:
     void toggleFromTray();
+    /// Opens the place that waits, when what it needs has been read.
+    void openPendingPlace();
+    void openNewAgent(QObject *view, const QString &text);
+    void hideToTray();
     void quitNow();
     void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
@@ -150,6 +165,14 @@ private:
     std::function<bool()> m_trayAvailable;
     std::function<bool()> m_sessionEnding;
     SingleInstance *m_instance = nullptr;
+    std::optional<std::pair<Place, QString>> m_place; ///< asked for and not opened yet
+    QString m_draftSaid; ///< the last "your draft was kept", which the next one replaces
+    bool m_agentsRead = false, m_inboxRead = false, m_settingsRead = false; ///< see openPendingPlace
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
+    QTimer m_placeTimer;
+    /// Set by the first place: the keys pressed anew since the last one. A key that repeats without being here was
+    /// already down, maybe the Return that chose the place in the desktop's search.
+    std::optional<QSet<int>> m_pressedSincePlace;
+    QDeadlineTimer m_arming; ///< until then the question a place opened takes no answering key
 };

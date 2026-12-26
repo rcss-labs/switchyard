@@ -2,8 +2,14 @@ import SwiftUI
 import SwitchyardKit
 
 let codexBlue = Color(nsColor: .systemBlue)
-func agentColor(_ a: AgentKind) -> Color { a == .claude ? Brand.signalOrange : codexBlue }
-/// Deleted agents are neutral grey, stacked last.
+func agentColor(_ a: AgentKind) -> Color {
+    switch a {
+    case .claude: Brand.signalOrange
+    case .codex: codexBlue
+    default: .teal
+    }
+}
+/// Deleted and other agents are neutral grey, stacked last.
 func bucketColor(_ b: UsageBucket) -> Color { b.tool.map(agentColor) ?? .gray }
 
 /// A titled box in the same look as a grouped form section.

@@ -146,10 +146,18 @@ public struct AnswerControls: Equatable, Sendable {
     /// A click on an option answers at once.
     public var sendsOnPick = false
     public var reason: String?
+    /// The reason is the sentence to answer in the terminal, and the button that opens it goes with it.
+    public var opensTerminal = false
 
-    public static func of(_ ask: AgentAsk, agent: AgentKind, canType: Bool, terminalOnly: Bool, busy: Bool, draft: AnswerDraft) -> AnswerControls {
+    public static func of(_ ask: AgentAsk, agent: AgentKind, answers: AnswerWay, canType: Bool, terminalOnly: Bool, busy: Bool, draft: AnswerDraft) -> AnswerControls {
         var controls = AnswerControls()
         guard !terminalOnly else { return controls }
+        // An agent whose answer way this app does not know gets no controls: its terminal is the only place.
+        guard answers != .unknown else {
+            controls.reason = AgentKinds.answerInTerminal
+            controls.opensTerminal = true
+            return controls
+        }
         var held = false
         /// Whether it can be used now. What needs typing waits for the terminal to be here.
         func usable(_ answer: QuestionAnswer) -> Bool {
@@ -163,7 +171,8 @@ public struct AnswerControls: Equatable, Sendable {
         switch ask.kind {
         case .permission:
             controls.buttons = [button("Yes", .yes(auto: false), primary: true), button("No", .no)]
-            placeholder = "No, do this instead…"
+            // An API takes yes and no only: nothing is typed into it.
+            placeholder = answers == .api ? nil : "No, do this instead…"
         case .plan:
             controls.buttons = [button("Yes, auto mode", .yes(auto: true), primary: true), button("Yes, ask me about edits", .yes(auto: false))]
             placeholder = "What should change?"

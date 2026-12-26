@@ -967,13 +967,17 @@ impl Engine {
             s.graduated_to = Some(new_path.clone());
             s.workspace_kind = WorkspaceKind::Folder;
             s.base_branch = Some("main".into());
+            // Core cannot see into OpenCode's database: its new conversation has not begun.
+            s.agent_started &= s.agent != AgentKind::Opencode;
             true
         })?;
         self.start_new_conversation(id);
         let moved = self.session(&moved.id)?;
-        let prompt = Some(format!(
-            "This folder moved to {new_path}. Continue the previous task."
-        ));
+        let prompt = format!("This folder moved to {new_path}. Continue the previous task.");
+        if moved.agent == AgentKind::Opencode {
+            self.keep_prompt(id, &prompt);
+        }
+        let prompt = Some(prompt);
         self.launch_agent(
             &moved,
             &ws,
@@ -1335,11 +1339,22 @@ impl Engine {
             (Some(conv), AgentKind::Opencode) => session.agent_started.then(|| conv.clone()),
             (None, _) => None,
         };
+        // What graduating had to say to a conversation that has not begun.
+        let moved = (!start_over && !session.agent_started && session.agent == AgentKind::Opencode)
+            .then(|| self.undelivered_prompt(id))
+            .flatten();
+        let as_moved = moved.is_some();
         let mut options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
                 first_prompt: prompt,
                 codex_home,
+                images: Vec::new(),
+            },
+            _ if as_moved => LaunchOptions {
+                resume: None,
+                first_prompt: moved,
+                codex_home: None,
                 images: Vec::new(),
             },
             _ => {
@@ -1382,7 +1397,7 @@ impl Engine {
             });
         }
         let session = self.session(id).map_err(|e| Keep(e.message))?;
-        if options.resume.is_none() {
+        if options.resume.is_none() && !as_moved {
             let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
             files.add_to(&mut options);
             let paths = self.load_request(id).map(|r| r.bundles).unwrap_or_default();

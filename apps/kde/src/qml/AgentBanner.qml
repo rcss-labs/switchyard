@@ -11,6 +11,9 @@ Rectangle {
     readonly property string kind: {
         const a = agent
         if (!a || a.state === undefined) return ""
+        // Core keeps a reason at an agent that has not failed when it cannot see it; the next event takes it back.
+        // It is shown while the agent waits too: the open question, if any, is on the same row.
+        if (a.state !== "failed" && a.waitingReason !== "interrupted" && a.failureReason) return "blind"
         if (app.directTerminal && a.waitingReason === "interrupted") return "interrupted"
         if (app.directTerminal && a.waitingReason === "terminal") return "terminal"
         if (a.waitingReason === "question") return "question"
@@ -30,7 +33,8 @@ Rectangle {
     readonly property color mark: Brand.askMark(finished)
     readonly property var askColors: Brand.ask(Look.dark, finished)
     visible: kind !== "" || asking || notice !== ""
-    readonly property real rowHeight: Look.size(52)
+    // A message row is its text with 10 px above and below, however many lines it takes; an asking row keeps its height.
+    readonly property real rowHeight: asking ? Look.size(52) : message.implicitHeight + Look.size(20)
     Layout.preferredHeight: visible ? rowHeight : 0
     implicitHeight: visible ? rowHeight : 0
     property string errorMessage: ""
@@ -77,6 +81,17 @@ Rectangle {
                 color: banner.mark
                 Words { objectName: "askQuestionMark"; anchors.centerIn: parent; visible: !banner.finished; text: "?"; textFormat: Text.PlainText; color: Brand.carbon; font.weight: Font.Bold; Accessible.ignored: true }
                 Kirigami.Icon { objectName: "askCheck"; anchors.fill: parent; anchors.margins: 3; visible: banner.finished; source: "checkmark"; isMask: true; color: Brand.carbon }
+            }
+            // A reason Core keeps for an agent that asks: it stays on the row, before the question.
+            Words {
+                objectName: "askReason"
+                visible: banner.kind === "blind"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: banner.agent.failureReason || ""
+                color: banner.ink
+                elide: Text.ElideRight
+                maximumLineCount: 1
             }
             Words {
                 id: askTitle
@@ -137,14 +152,14 @@ Rectangle {
             Layout.fillWidth: true
             elide: Text.ElideRight
             wrapMode: Text.Wrap // long texts wrap in a narrow window, never cut off
-            maximumLineCount: 2
             color: banner.ink
             font.weight: Font.DemiBold
             text: {
                 if (banner.notice !== "") return banner.notice
                 switch (banner.kind) {
                 case "interrupted": return "This agent was stopped while it was working. A step may be half done."
-                case "terminal": return (banner.agent.agent === "codex" ? "Codex" : "Claude Code") + " is asking something. Answer it in the terminal."
+                case "terminal": return (app.kindByWire[banner.agent.agent] ? app.kindByWire[banner.agent.agent].name : banner.agent.agent) + " is asking something. Answer it in the terminal."
+                case "blind": return banner.agent.failureReason
                 case "question": return "The agent has a question. Answer it in the terminal."
                 case "failed": return "This agent failed. Retry it or check the terminal output."
                 case "waiting": return "This agent is waiting for you. Answer it in the terminal."

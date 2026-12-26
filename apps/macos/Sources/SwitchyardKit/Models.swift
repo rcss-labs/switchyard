@@ -3,10 +3,6 @@ import Foundation
 // Mirrors crates/proto/src/model.rs. Wire names are snake_case.
 
 public enum SourceKind: String, Codable, Sendable, CaseIterable, Hashable { case jira, github, slack, yumdrake, aws }
-public enum AgentKind: String, Codable, Sendable, CaseIterable, Hashable { case claude, codex }
-extension AgentKind {
-    public var label: String { self == .claude ? "Claude Code" : "Codex" }
-}
 public enum WorkspaceKind: String, Codable, Sendable, CaseIterable, Hashable { case worktree, folder, scratch }
 public enum SessionState: String, Codable, Sendable, CaseIterable, Hashable {
     case preparing, waitingOnMe = "waiting_on_me", running, review, done, failed
@@ -73,6 +69,7 @@ public enum Capabilities {
     public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let servers = "servers"
+    public static let launcher = "launcher"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
@@ -501,15 +498,17 @@ public struct AgentHost: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// The `claude` and `codex` the owner chose there; empty: found automatically. Nil: this Core cannot choose them.
     public var claudePath: String?
     public var codexPath: String?
+    /// The `opencode` the owner chose there, as the two above. Nil from a Core that does not send it.
+    public var opencodePath: String?
     public var id: String { name }
     public init(name: String, sshTarget: String, daemonVersion: String? = nil, status: HostStatus, updateCommand: String? = nil,
-                claudePath: String? = nil, codexPath: String? = nil) {
+                claudePath: String? = nil, codexPath: String? = nil, opencodePath: String? = nil) {
         self.name = name; self.sshTarget = sshTarget; self.daemonVersion = daemonVersion; self.status = status; self.updateCommand = updateCommand
-        self.claudePath = claudePath; self.codexPath = codexPath
+        self.claudePath = claudePath; self.codexPath = codexPath; self.opencodePath = opencodePath
     }
     enum CodingKeys: String, CodingKey {
         case name, sshTarget = "ssh_target", daemonVersion = "daemon_version", status, updateCommand = "update_command"
-        case claudePath = "claude_path", codexPath = "codex_path"
+        case claudePath = "claude_path", codexPath = "codex_path", opencodePath = "opencode_path"
     }
 }
 
@@ -594,6 +593,19 @@ public struct FinishSteps: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// `Settings.launcher`: what of Switchyard the desktop's search may show. A missing field means its default.
+public struct LauncherSettings: Codable, Sendable, Equatable, Hashable {
+    public var agents = true
+    public var inbox = false
+    public init(agents: Bool = true, inbox: Bool = false) { self.agents = agents; self.inbox = inbox }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        agents = try c.decodeIfPresent(Bool.self, forKey: .agents) ?? true
+        inbox = try c.decodeIfPresent(Bool.self, forKey: .inbox) ?? false
+    }
+    enum CodingKeys: String, CodingKey { case agents, inbox }
+}
+
 public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var pollIntervalSeconds: UInt64 = 120
     public var jiraBaseUrl = ""
@@ -618,6 +630,9 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// Full path of `claude` / `codex` on this computer (`~/` allowed). Empty: found automatically.
     public var claudePath = ""
     public var codexPath = ""
+    /// Full path of `opencode` on this computer. Nil when Core did not send one, and then left out of what is saved;
+    /// empty when the owner cleared it, which Core has to be told.
+    public var opencodePath: String?
     /// Ask Claude Code or Codex which repository a new agent needs. Sends the ticket's text and the repositories' names, origins and short descriptions.
     public var suggestWorkspace = true
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. nil from an older Core,
@@ -645,6 +660,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var toolboxNames: [String]?
     /// The AWS source. nil from an older Core.
     public var aws: AwsSettings?
+    public var launcher = LauncherSettings()
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -652,13 +668,13 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case defaultAgent = "default_agent"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
-        case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
+        case claudePath = "claude_path", codexPath = "codex_path", opencodePath = "opencode_path", suggestWorkspace = "suggest_workspace"
         case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
         case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
-        case aws
+        case aws, launcher
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -678,6 +694,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? def.checkForUpdates
         claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? def.claudePath
         codexPath = try c.decodeIfPresent(String.self, forKey: .codexPath) ?? def.codexPath
+        opencodePath = (try? c.decodeIfPresent(String.self, forKey: .opencodePath)) ?? nil
         suggestWorkspace = (try? c.decodeIfPresent(Bool.self, forKey: .suggestWorkspace)) ?? def.suggestWorkspace
         remoteControl = (try? c.decodeIfPresent(Bool.self, forKey: .remoteControl)) ?? nil
         stepLists = (try? c.decodeIfPresent(Bool.self, forKey: .stepLists)) ?? nil
@@ -693,6 +710,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
         aws = (try? c.decodeIfPresent(AwsSettings.self, forKey: .aws)) ?? nil
+        launcher = try c.decodeIfPresent(LauncherSettings.self, forKey: .launcher) ?? def.launcher
     }
 }
 

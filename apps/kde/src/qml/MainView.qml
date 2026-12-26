@@ -53,8 +53,20 @@ Item {
         z: 3
     }
 
+    // Said once: OpenCode's own rules allow nearly every tool.
+    ClosableMessage {
+        id: openCodeNotice
+        objectName: "openCodeNotice"
+        anchors { top: errorBar.bottom; left: parent.left; right: parent.right }
+        z: 3
+        visible: app.openCodeNotice
+        type: Kirigami.MessageType.Information
+        text: "OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise."
+        onDismissed: app.dismissOpenCodeNotice()
+    }
+
     RowLayout {
-        anchors { top: errorBar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
+        anchors { top: openCodeNotice.visible ? openCodeNotice.bottom : errorBar.bottom; left: parent.left; right: parent.right; bottom: parent.bottom }
         spacing: 0
 
         Sidebar {
@@ -219,7 +231,8 @@ Item {
         onSaveAsTemplate: (values) => templateDialog.propose(values)
         onCreated: (id) => app.section = "inbox"
     }
-    LinkTicketDialog { id: linkDialog; agent: app.selectedAgent }
+    LinkTicketDialog { id: linkDialog }
+    Binding { target: linkDialog; property: "agent"; value: app.selectedAgent; when: !linkDialog.visible; restoreMode: Binding.RestoreNone }
     UnsavedGuard { id: unsaved }
     QuitDialog { id: quitDialog }
     Connections { target: app; function onQuitAsked(names, reason) { quitDialog.ask(names, reason) } }

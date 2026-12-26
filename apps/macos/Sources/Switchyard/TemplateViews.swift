@@ -150,7 +150,7 @@ struct TemplateEditor: View {
             row("Agent") {
                 Picker("Agent", selection: $template.agent) {
                     Text("Default").tag(AgentKind?.none)
-                    ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag(AgentKind?.some($0)) }
+                    ForEach(store.agentKinds.offered(keeping: template.agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag(AgentKind?.some($0)) }
                 }.labelsHidden().fixedSize()
             }
             row("Computer") {

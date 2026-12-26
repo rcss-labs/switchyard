@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `agent_opencode`: see "Agent kinds") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `agent_opencode`: see "Agent kinds"; `launcher`: see "Desktop search") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -75,7 +75,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `templates.delete` | `{id}` | `{}` |
 | `templates.sort` | `{ids: string[]}` | `Template[]` |
 | `templates.from_session` | `{id}` (a session) | `Template`, not saved |
-| `settings.get` | none | `Settings` |
+| `settings.get` | none | `Settings` (`launcher`: see "Desktop search") |
 | `settings.save` | `{settings}`; a key that is missing keeps its stored value | `Settings` |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.kinds` | none | `AgentKinds` (see "Agent kinds") |
@@ -198,7 +198,7 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 - **Polls.** Every poll of the inbox updates the state of its source. A refused login counts at once; a `connected` entry becomes `unreachable` at the third failure in a row; `connectors.check` and every other state at the first. An answer about a login that was replaced meanwhile is dropped. A successful poll of a token that was never checked asks once who it belongs to.
 - **`connectors.disconnect`** deletes the token and turns the source off; site, email, JQL and inbox items stay. A KWallet entry is emptied, not removed.
 - **`settings.save`** with another `jira_base_url` or `jira_email` makes the `jira` entry `unchecked`. It cannot tell an old value from a changed one: a client takes the settings over again after `connectors.connect` and `connectors.disconnect`, and sends the fields of a card only when the owner changed them.
-- **`connectors_changed`** follows a change of anything but the two times.
+- **`connectors_changed`** follows a change of anything but the two times. It also follows a change of `Settings.launcher`.
 - **`inbox.refresh`** `errors` are sentences that name the service and the reason.
 
 ### Yumdrake
@@ -1213,7 +1213,7 @@ A `Step` is `{"key":"y"|"escape"|"enter"}`, `{"paste":"…"}` (a bracketed paste
 
 **The waiting hook** (Claude Code only; its dialog is shown and can be answered while it runs). `yard hook event` gets the `question_id` and calls `hook.answer` (held at most 20 s) until it gets `output`, which it prints, or `gone` or any error, after which it prints nothing; it always ends with 0. On SIGTERM (the owner said no in the terminal) it sends `over: true`. A held `hook.answer` ends when its connection, or the link of its host, closes: no hook then waits (-32010), and an answer that was accepted but not yet handed out brings the question back. Core cannot tell whether an answer arrived when the hook died just as it was written, or between two of its calls (a hook counts as waiting for 3 s after a call ran its time). Codex shows no dialog while its hook runs, so that hook returns at once.
 
-A question is over when it was answered; its hook got SIGTERM; a `PostToolUse` or `PostToolUseFailure` of the same agent with the same `tool_name` and `tool_input` came; `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt` or `SessionEnd` (without an `agent_id`: all; with one: that agent's); the run ended; or `in_terminal`. The session runs again when none is open.
+A question is over when it was answered; its hook got SIGTERM; a `PostToolUse` or `PostToolUseFailure` of the same agent with the same `tool_name` and `tool_input` came (not for a kind with `answers: api`, where `yard run` says `over`); `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt` or `SessionEnd` (without an `agent_id`: all; with one: that agent's); the run ended; or `in_terminal`. The session runs again when none is open.
 
 ## Credentials
 
@@ -1409,9 +1409,9 @@ OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`.
 
 **`Launch.helper`** is `{kind: "opencode_server", argv, first_message?, next_message?}`: the server's command without the port; `argv` of the launch is the screen's command. `yard run` adds `--port 0` to the one, so that the server chooses its port, and `--server URL` to the other. The port is read from the line the server prints on its stdout, `server listening on http://127.0.0.1:N`: nothing, and so no password, is sent before it, and no other line or address counts. `yard run` refuses a kind it does not know, a helper that names a port, and a `--hostname` other than `127.0.0.1`. The server's program is always the program of the screen: whoever finds the full path of the one, Core or the Runner of a host, writes it into both. A `Launch` without it is written as before. On a host Core offers an OpenCode launch only when the Runner there is new enough: -32005 "Update Switchyard on this computer to use OpenCode."
 
-**The first message** is `helper.first_message`: Switchyard's words for the agent, then the owner's message. It is in no `argv`, log or `Debug` output. With no message from the owner nothing is sent, so that an agent that starts at a blank prompt stays blank: such an agent is not told Switchyard's words. Attached pictures are not passed; the message names their files and says so. `yard run` reads the events, makes the session (`POST /api/session` with the id), tells `SessionStart`, sends the message (`POST /api/session/ID/prompt`), and then starts the screen. It sends only when the session has no message yet, neither one whose turn began (`GET .../message`) nor one that waits for it (`GET .../inbox`), so a restart does not send it twice. The POST has 30 s. Without an answer that it was taken, the message may be there all the same: `yard run` asks both lists before it stops the server, goes on as sent when the message is in one, and says `unsent` only when both could be asked and it is in neither. `helper.next_message` is what a conversation that exists goes on with ("continue", a comment of a pull request): `yard run` sends it once for the launch, the same way.
+**The first message** is `helper.first_message`: Switchyard's words for the agent, then the owner's message. It is in no `argv`, log or `Debug` output. With no message from the owner nothing is sent, so that an agent that starts at a blank prompt stays blank: such an agent is not told Switchyard's words. Attached pictures are not passed; the message names their files and says so. `yard run` reads the events, makes the session (`POST /api/session` with the id), tells `SessionStart`, sends the message (`POST /api/session/ID/prompt`), and then starts the screen. It sends only when the session has no message yet, neither one whose turn began (`GET .../message`) nor one that waits for it (`GET .../inbox`), so a restart does not send it twice. When it leaves the first message out and the session does not run, it says `Notification` with `notification_type` `idle_prompt`: the agent waits for the owner. The POST has 30 s. Without an answer that it was taken, the message may be there all the same: `yard run` asks both lists before it stops the server, goes on as sent when the message is in one, and says `unsent` only when both could be asked and it is in neither. `helper.next_message` is what a conversation that exists goes on with ("continue", a comment of a pull request): `yard run` sends it once for the launch, the same way.
 
-**The conversation.** `Session.conversation_id` is OpenCode's session id. Core makes it at the first launch: `ses_` and 32 hexadecimal digits (OpenCode refuses an id that does not begin with `ses`). A later start continues it with `--session ID`; an agent that never worked is given its first message again with the same id. Starting over and graduating make a new id. A session the owner makes on the screen with `/new` is told as the same agent; a later start opens the first one.
+**The conversation.** `Session.conversation_id` is OpenCode's session id. Core makes it at the first launch: `ses_` and 32 hexadecimal digits (OpenCode refuses an id that does not begin with `ses`). A later start continues it with `--session ID`; an agent that never worked is given its first message again with the same id. Starting over and graduating make a new id. After graduating the agent counts as not having worked, and until it has, a start gives it the message about the move again. A session the owner makes on the screen with `/new` is told as the same agent; a later start opens the first one.
 
 **Events.** `yard run` reads `GET /api/event` (`types` once for each kind) and sends each event as `hook.event`, with the payload fields Core already reads (`session_id`, `tool_name`, `tool_input`, `last_assistant_message`, `error`, `notification_type`, `agent_id`, `agent_type`). The session of an event is `data.sessionID`.
 
@@ -1422,7 +1422,7 @@ OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`.
 | `session.tool.called` (`data.id`, `data.input`; the name is in `session.tool.input.started`) | `PreToolUse` |
 | `session.tool.success`; `session.tool.failed` | `PostToolUse`; `PostToolUseFailure` |
 | `permission.asked` (`data.id`) | `PermissionRequest` |
-| `form.created` (`data.form.sessionID`) | `Notification`, `notification_type` `elicitation_dialog`: it asks in its terminal |
+| `form.created` (`data.form.sessionID`) | `Notification`, `notification_type` `elicitation_dialog`: it asks in its terminal; told again after each permission request that is over, while the form is open |
 | `permission.replied` (`data.requestID`), `form.replied`, `form.cancelled` (`data.id`) | the question is over |
 | `session.execution.succeeded` | `Stop`, with the text of the last `session.text.ended` |
 | `session.execution.failed` (`data.error`); `session.execution.interrupted` | `StopFailure`; `Interrupt` |
@@ -1437,11 +1437,11 @@ The stream does not send again what was missed. After each new connection `yard 
 
 **Answers.** `hook.event` answers `PermissionRequest` with `{question_id}`, and `yard run` waits with `hook.answer`, as Claude's hook does (see "Questions"). For a kind with `answers: api` the answer is `{reply: "once" | "reject"}` in place of `output` `yard run` posts it to that request as OpenCode takes it: `{decision: "once"}`, or `{decision: "reject", message: "The owner said no."}` (without a message a refusal would end the whole turn). A 404 means that the question is over. An answer given on the screen ends the wait with `over: true`. A form is answered in the terminal. No answer to a permission or a form is ever typed into the terminal. A question the agent asked in a message is answered as a message, as for Claude Code: pasted into the prompt.
 
-**`Usage`** is an event of `hook.event` with the payload `{conversation_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?}`. `conversation_id` is the OpenCode session the totals belong to, the agent's or a child's (a parent's totals leave its children out). The numbers are the totals of that session, not the growth, so one that is lost or sent twice does no harm. `model` is `provider/id`, the model used last, or `unknown`: Core gives the growth to it. Totals that went down are a new base and add nothing. Reasoning tokens count as output. `cost_usd` is OpenCode's own figure, 0 for a model without prices.
+**`Usage`** is an event of `hook.event` with the payload `{conversation_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?}`. `conversation_id` is the OpenCode session the totals belong to, the agent's or a child's (a parent's totals leave its children out). The numbers are the totals of that session, not the growth, so one that is lost or sent twice does no harm. `model` is `provider/id`, the model used last, or `unknown`: Core gives the growth to it. Totals that went down are a new base and add nothing. Reasoning tokens count as output. `cost_usd` is OpenCode's own figure, 0 for a model without prices. Core counts no token figure above 1e15 and no cost above 1e9; a cost that is negative or not finite counts as 0.
 
 **The check.** `CliCheck.providers` names the providers that are connected (names only, never a key); `too_old` is true for OpenCode 1. `Settings.opencode_path` and `Host.opencode_path` name the program like the other two; they are left out when empty.
 
-**The model of each step** reaches Core with the events (`model`, `provider/id`). When the provider is `opencode`, OpenCode's own hosted models, and the check did not name it as connected, Core says once for a session: "This turn went to OpenCode's hosted model, not your configured one."
+**The model of each step** reaches Core with the events (`model`, `provider/id`). When the provider is `opencode`, OpenCode's own hosted models, and the check did not name it as connected (without a check yet, Core runs `hosts.check` for that computer first and says it only when the answer does not name it), Core says once for a session: "This turn went to OpenCode's hosted model, not your configured one."
 
 **Failures**
 
@@ -1449,14 +1449,14 @@ The stream does not send again what was missed. After each new connection `yard 
 |---|---|
 | `opencode` is missing | "opencode was not found on this host. Install it, then retry." |
 | Version 1 | "This is OpenCode 1. Switchyard needs OpenCode 2." |
-| The server does not answer within 15 s | The screen starts alone with `--standalone`; `yard run` sends `Notification` with `notification_type` `blind`: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." With `unsent: true`, when there was a first message: "Switchyard cannot see what this agent does. Your first message was not sent: type it in its terminal." |
+| The server does not answer within 15 s | The screen starts alone with `--standalone`; `yard run` sends `Notification` with `notification_type` `blind`: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." With `unsent: true`, when there was a first message: "Switchyard cannot see what this agent does. Your first message was not sent: type it in its terminal." Either way Core keeps no `next_message` to send again |
 | The events stop: the stream ends, or has no line for 45 s (the server sends a `: heartbeat` line every 15 s) | Tried again every 5 s; after 30 s the same `blind`. Any later event takes it back |
 | The Runner of a host is older | "Update Switchyard on this computer to use OpenCode." Nothing is started |
 | No stored login | The check: "No stored login. Providers in your OpenCode configuration are not listed." Start is allowed; it is no failure |
 | The server dies | `yard run` ends the open questions and stops the screen, which does not end by itself; the agent is interrupted and comes back |
 | A newer major version | The check: "Tried with OpenCode 2. This is 3; some of its state may be missing." |
 
-**`blind` in the app.** Core sets `Session.failure_reason` to the whole sentence of the table and leaves `state` as it is; the next event of the agent takes it away. A client shows `failure_reason` of a session that has not failed and is not `interrupted` as a banner, as it is written. Core leaves no other reason on such a session.
+**`blind` in the app.** Core sets `Session.failure_reason` to the whole sentence of the table and leaves `state` as it is; the next event of the agent takes it away, and so does the end of the run. A client shows `failure_reason` of a session that has not failed and is not `interrupted` as a banner, as it is written. Core leaves no other reason on such a session.
 
 **Missing at first:** limits of plans, search, steps, the workers diagram, remote control, the skills and plugins page, Core's short questions, and the pictures of a first message. A form is answered in the terminal.
 
@@ -1549,3 +1549,50 @@ Core reads only what was added since the last call, so asking every 2 seconds is
 - The usage history stays complete: every figure of `usage.history` and `usage.summary` is the same before and after. Only `state` of the session in `UsageHistory.sessions` becomes null, as for a discarded one.
 - An inbox item linked to the session is unlinked (`session_id` null), so it can be sent again; `inbox_changed` is sent.
 - Subscribers receive `{"type":"session_removed","data":{"id"}}` for each removed session. The session does not come back after a Core restart or a reconnect (clients re-list). A client that gets -32601 talks to an older Core: it hides the feature.
+
+## Desktop search
+
+A Core with `launcher` in its `capabilities` answers what KRunner, GNOME's overview and Spotlight show. The search only opens places: nothing reachable from it starts, answers or finishes an agent or changes a setting. The one thing with an effect is an `item:` place on Linux ("Places"). Design: `docs/superpowers/specs/2026-12-26-launcher-design.md`. The Rust types are in `crates/proto/src/launcher.rs`; `crates/proto/tests/fixtures/launcher.json` is the table that every reader of a place is tested with.
+
+**Method.** `launcher.query {words, limit?}` answers `{entries: LauncherEntry[]}`. It reads only what Core already holds; no service is asked. `words` is at most 200 characters; `limit` is 6 unless given, 1 to 20; anything else is -32602. It is for the owner's own programs on Core's socket: a host's link is refused (-32601). An older Core answers -32601.
+
+`LauncherEntry`: `{kind, id?, title, note, waiting}`. `title` is at most 120 characters. `title` and `note` hold no control characters. An entry never carries a question's text, a command, a brief, a ticket's body or a path.
+
+| `kind` | `id` | `title` | `note` |
+|---|---|---|---|
+| `agent` | the session | the name with its ticket key, as the apps show it | the state in one word, ` · `, the project ("asks · infra") |
+| `item` | the Inbox item | its title | the source's name |
+| `new` | none | "New agent", or "New agent: TEXT" | |
+| `questions` | none | "Questions" | "N agents wait" ("1 agent waits"), or empty |
+| `open` | none | "Open Switchyard" | |
+
+A client skips a kind it does not know, or lets it show the window.
+
+**Matching and order.**
+
+- `words` are split at white space and compared without regard to case. Fewer than two characters in all: no entries.
+- The first word `yard` or `agent` is the trigger and is not searched for. The trigger alone answers `questions`, `new`, `open`. The trigger with more answers `new` first, titled "New agent: REST" (REST cleaned as a text, below; the title cut at 120), then what REST finds. Without the trigger there is no `new`.
+- An agent is found when every word occurs in its name, ticket key, project or branch. Removed agents are never found. Agents that wait come first, then the latest; `waiting` is true for those and false in every other entry.
+- `questions` follows the agents when one of those found waits, or after the trigger when any agent waits.
+- With both switches of `settings.launcher` on, the Inbox items whose title holds every word follow.
+- At most `limit` entries in all; `new`, when it is there, is always among them.
+
+**Settings.** `Settings.launcher` is `{"agents": true, "inbox": false}`; a Core or a stored setting without it, or without one of its fields, means these. `settings.save` replaces the whole of it, so send both fields. When it changed, Core sends `connectors_changed`, at which an app reads the settings again. With `agents` off there is never an `agent` entry, and `questions` comes only after the trigger, with an empty `note`. With `inbox` or `agents` off there is no `item`: names off means that nothing but the app's own lines is shown.
+
+**Places.** What Return opens, as the helper hands it to an app (`SWITCHYARD_OPEN`, KDE's `Open`, GNOME's action):
+
+| Place | Opens |
+|---|---|
+| `agent:ID` | the agent; one that waits at that moment opens as `ask:ID` |
+| `ask:ID` | the agent at its question (an `agent` entry with `waiting`). For half a second no key answers, so that a Return held over from the search cannot |
+| `item:ID` | the Inbox on that item. From KRunner or GNOME's search it is a click on the item: it is marked as seen, read from its service and, with the ticket check on, checked. From a Mac address or from Spotlight only the Inbox is shown, with the item selected if that does not open it: no `inbox.open`, no seen mark, no check |
+| `new` | the New agent form; the text comes beside it (`SWITCHYARD_OPEN_TEXT`) nothing is started, and the text goes to no program (no repository suggestion either) until the owner edits it or presses a button |
+| `questions` | the Questions screen |
+| `show` | the window (an `open` entry) |
+
+The id of an agent is 1 to 64 ASCII letters, digits, `-` and `_`. The id of an Inbox item comes from its service (`jira:DO-1`, `github:owner/repo#1`, an alarm's name): 1 to 512 characters without control characters. Anything else is no place: the helper starts nothing, and an app only shows its window.
+
+A text (the typed words for the form), at every reader: line breaks (also U+2028 and U+2029) and tabs become spaces, other control characters are dropped, and it is trimmed and cut at 2,000 characters (Unicode scalar values). Typed words are never put on a command line or in a log.
+
+**The Mac's addresses.** `switchyard://agent/ID`, `switchyard://ask/ID`, `switchyard://item/ID` (ID percent-encoded; an agent's or ask's id as above), `switchyard://new?text=TEXT`, `switchyard://questions`. No port, user or fragment, at most one path part; anything else only shows the window.
+

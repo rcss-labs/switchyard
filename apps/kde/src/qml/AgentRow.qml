@@ -34,7 +34,8 @@ T.ItemDelegate {
     signal removeRequested()
 
     readonly property bool local: host === "" || host === "local"
-    readonly property string tool: agent === "codex" ? "Codex" : "Claude"
+    readonly property string toolName: app.kindByWire[agent] ? app.kindByWire[agent].name : agent
+    readonly property string tool: agent === "claude" ? "Claude" : toolName
     readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))
     readonly property bool stepShown: reports && state === "running" && progressLine !== ""
     /// Another computer is said first, so that a long line cannot cut it off.
@@ -48,7 +49,7 @@ T.ItemDelegate {
     function ink(tone) { const c = Look.toneInk(tone); return row.highlighted && !Look.dark ? Qt.darker(c, 1.15) : c }
     /// What the row leaves out: the tool, the computer, the branch, the whole account line and the counts of files.
     readonly property string facts: [
-        (agent === "codex" ? "Codex" : "Claude Code") + " on " + (local ? "this computer" : host),
+        toolName + " on " + (local ? "this computer" : host),
         branch,
         state === "failed" ? failureReason : "",
         app.account.supported && app.account.revision >= 0 && account.computer !== undefined

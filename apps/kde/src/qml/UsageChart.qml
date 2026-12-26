@@ -11,8 +11,17 @@ Item {
     readonly property color claudeColor: Brand.signalOrange
     readonly property color codexColor: Brand.infoBlue
     readonly property color otherColor: Look.edge
-    /// A segment's colour: "#RRGGBB" for a model, claude, codex or other for a tool.
-    function colorOf(key) { return key.charAt(0) === "#" ? key : key === "codex" ? codexColor : key === "other" ? otherColor : claudeColor }
+    /// The colours of the kinds beyond those two, in Core's order.
+    readonly property var moreColors: ["#A869D6", "#C2477F", "#6B7A1F"]
+    /// A segment's colour: "#RRGGBB" for a model; the word of a kind, or other.
+    function colorOf(key) {
+        if (key.charAt(0) === "#") return key
+        if (key === "claude") return claudeColor
+        if (key === "codex") return codexColor
+        if (key === "other" || key === "") return otherColor
+        const at = app.agentKinds.map(k => k.wire).filter(w => w !== "claude" && w !== "codex").indexOf(key)
+        return moreColors[Math.max(0, at) % moreColors.length]
+    }
     readonly property real axisWidth: Look.size(64)
     readonly property real labelHeight: Look.size(24)
     implicitHeight: Look.size(252)

@@ -127,6 +127,44 @@ async fn a_resume_with_a_prompt_carries_next_message_and_no_first_message() {
 }
 
 #[tokio::test]
+async fn a_message_the_owner_was_told_about_is_not_sent_again() {
+    for unsent in [false, true] {
+        let mut rig = rig().await;
+        let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+        rig.event(&id, "SessionStart", json!({})).await;
+        rig.event(&id, "UserPromptSubmit", json!({"prompt": "hello"}))
+            .await;
+        closed(&mut rig, &id, yard).await;
+        rig.ok("sessions.continue", json!({"id": id})).await;
+        let yard = rig.yard(&id).await;
+        assert!(yard.launch().helper.unwrap().next_message.is_some());
+
+        let blind = json!({"notification_type": "blind", "unsent": unsent});
+        rig.event(&id, "Notification", blind).await;
+        closed(&mut rig, &id, yard).await;
+        // also not after a restart of Core
+        rig.stop_core().await;
+        rig.start_core().await;
+        let again = rig.yard(&id).await.launch();
+        assert_eq!(again.helper.unwrap().next_message, None, "{unsent}");
+    }
+}
+
+#[tokio::test]
+async fn blind_is_gone_when_the_run_is_over() {
+    for unsent in [false, true] {
+        let mut rig = rig().await;
+        let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+        let blind = json!({"notification_type": "blind", "unsent": unsent});
+        rig.event(&id, "Notification", blind).await;
+        assert!(rig.session(&id).await["failure_reason"].is_string());
+        closed(&mut rig, &id, yard).await;
+        let s = rig.session(&id).await;
+        assert!(s["failure_reason"].is_null(), "{s}");
+    }
+}
+
+#[tokio::test]
 async fn an_agent_that_never_began_is_given_its_message_again() {
     let mut rig = rig().await;
     let (id, yard, first) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
@@ -181,6 +219,35 @@ async fn graduating_makes_a_new_id() {
     let helper = launch.helper.unwrap();
     let message = helper.first_message.expect("no message");
     assert!(message.contains("This folder moved to"), "{message}");
+}
+
+#[tokio::test]
+async fn the_message_of_graduating_outlives_a_restart_of_core() {
+    let mut rig = rig().await;
+    let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+    has_worked(&mut rig, &id).await;
+    let destination = rig.root.join("projects/idea");
+    let asked = json!({"id": id, "destination": destination});
+    rig.ok("sessions.graduate", asked).await;
+    let new = conversation(&mut rig, &id).await;
+    yard.ended().await;
+    // Nobody has claimed the launch: it goes with this Core.
+    rig.stop_core().await;
+    rig.start_core().await;
+
+    let yard = rig.yard(&id).await;
+    let launch = yard.launch();
+    assert_eq!(launch.argv[1..], ["--session", &new]);
+    let helper = launch.helper.unwrap();
+    assert_eq!(helper.next_message, None);
+    let message = helper.first_message.expect("no message");
+    assert!(message.contains("This folder moved to"), "{message}");
+    assert!(!message.contains("hello"), "{message}");
+
+    has_worked(&mut rig, &id).await;
+    closed(&mut rig, &id, yard).await;
+    let again = rig.yard(&id).await.launch().helper.unwrap();
+    assert_eq!((again.first_message, again.next_message), (None, None));
 }
 
 #[tokio::test]

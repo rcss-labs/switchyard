@@ -23,6 +23,7 @@ mod files_seen;
 mod hooks;
 mod inbox;
 mod kinds;
+mod launcher;
 mod limits;
 mod logs;
 mod machine;
@@ -161,6 +162,8 @@ pub struct Engine {
     told_credentials: Mutex<std::collections::HashSet<(String, String)>>,
     /// What `hosts.check` last found on each host.
     host_clis: Mutex<HashMap<String, Vec<switchyard_proto::CliCheck>>>,
+    /// Sessions whose computer is being checked for the notice of the hosted model.
+    hosted_checks: Mutex<std::collections::HashSet<String>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     /// What the agents ask and the owner has not answered.
@@ -286,6 +289,7 @@ impl Engine {
             told_credentials: Mutex::default(),
             recovered: tokio::sync::watch::channel(false).0,
             host_clis: Mutex::new(HashMap::new()),
+            hosted_checks: Default::default(),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             questions: Default::default(),
@@ -544,6 +548,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_AWS_INBOX,
             switchyard_proto::CAPABILITY_SERVERS,
             switchyard_proto::CAPABILITY_AGENT_OPENCODE,
+            switchyard_proto::CAPABILITY_LAUNCHER,
         ]
         .map(str::to_string)
         .to_vec()
@@ -762,6 +767,7 @@ impl Api for Engine {
             Call::SearchQuery(p) => self.search_query(p).await,
             Call::SearchConversation(p) => self.search_conversation(p).await,
             Call::SearchContinue(p) => self.search_continue(p).await,
+            Call::LauncherQuery(p) => self.launcher_query(p).await,
             Call::SearchStatus => self.search_status().await,
             Call::SearchRebuild => self.search_rebuild().await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),

@@ -60,6 +60,7 @@ build() {
         SWITCHYARD_APP="$app" SWITCHYARD_BIN_SOURCE="$repo_root/target/debug" \
             packaging/macos/build-pkg.sh --version "$1" --output "$2"
     else
+        cargo build --locked -p switchyard-launcher
         install -D -m 0755 target/debug/yard "$work/app/usr/bin/switchyard"
         packaging/linux/build-deb.sh --desktop gnome --bin-dir target/debug --runner-dir "$work/runner" \
             --app-root "$work/app" --out-dir "$2" --version "$1"

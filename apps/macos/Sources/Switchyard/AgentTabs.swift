@@ -139,15 +139,16 @@ struct RulesTab: View {
             } else {
                 TabScroll {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text("Global, then repo, then folder. \(session.agent.label) reads \(session.agent == .claude ? "CLAUDE.md" : "AGENTS.md"); the other tool's file is alongside so drift is easy to see.")
+                        Text(store.agentKinds.rulesIntro(for: session.agent))
                             .font(.callout).foregroundStyle(.secondary)
                         ForEach(RuleScope.allCases, id: \.self) { scope in
                             let inScope = files.filter { $0.scope == scope }
                             if !inScope.isEmpty {
                                 Text(scope.rawValue.capitalized).font(.title3.bold())
+                                let split = store.agentKinds.rulesColumns(inScope, for: session.agent)
                                 HStack(alignment: .top, spacing: 12) {
-                                    column(inScope.filter { $0.agent == session.agent }, title: session.agent.label + " (this agent)")
-                                    column(inScope.filter { $0.agent != session.agent }, title: (session.agent == .claude ? AgentKind.codex : .claude).label)
+                                    column(split.own, title: session.agent.label + " (this agent)")
+                                    column(split.other, title: split.otherTitle)
                                 }
                             }
                         }

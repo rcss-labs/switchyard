@@ -982,6 +982,61 @@ fn an_answer_on_the_screen_ends_the_wait_and_posts_nothing() {
     rig.all_gone();
 }
 
+fn form_notices(rig: &Rig) -> usize {
+    let events = rig.events();
+    let asks = |p: &Value| p["notification_type"] == "elicitation_dialog";
+    events
+        .iter()
+        .filter(|(name, payload)| name == "Notification" && asks(payload))
+        .count()
+}
+
+/// A form that stays open while a permission is asked and ends.
+#[test]
+fn an_open_form_is_told_again_when_a_request_is_over() {
+    let of_form = event(
+        "form.created",
+        json!({"form": {"id": "frm_1", "sessionID": "ses_root"}}),
+    );
+    let replied = event(
+        "permission.replied",
+        json!({"requestID": "per_1", "sessionID": "ses_root", "reply": "once"}),
+    );
+    for on_screen in [false, true] {
+        let rig = Rig::new();
+        let lines = [
+            of_root("session.execution.started"),
+            of_form.clone(),
+            asked("per_1", "ses_root"),
+            replied.clone(),
+        ];
+        let case = rig.case(&lines);
+        let mut yard = rig.play(&case, &[]);
+        rig.wait_event("PermissionRequest", 1);
+        wait_until("the form", 10, || form_notices(&rig) == 1);
+        wait_until("the wait", 10, || !rig.all("hook.answer").is_empty());
+        match on_screen {
+            true => yard.type_line("answer"),
+            false => rig.answer("q1", "once"),
+        }
+        if on_screen {
+            // The recording's own reply follows the screen's.
+            wait_until("over", 15, || rig.over() == ["q1"]);
+        }
+        wait_until("the form again", 15, || form_notices(&rig) >= 2);
+        if on_screen {
+            let requests = rig.core.requests.lock().unwrap();
+            let over = requests.iter().position(|(_, p, _)| p["over"] == true);
+            let told = requests
+                .iter()
+                .rposition(|(_, p, _)| p["payload"]["notification_type"] == "elicitation_dialog");
+            assert!(over < told, "Core drops a form while a question is open");
+        }
+        yard.end();
+        rig.all_gone();
+    }
+}
+
 #[test]
 fn a_cut_stream_is_joined_again_and_the_state_is_asked() {
     // A turn that ended while the stream was cut is told as ended.
@@ -1261,6 +1316,24 @@ fn a_message_is_unsent_only_when_it_is_known_not_to_be_there() {
 }
 
 #[test]
+fn a_start_whose_first_message_is_left_out_says_that_the_agent_waits() {
+    let rig = Rig::new();
+    let mut yard = rig.play("turn", &[]);
+    rig.wait_event("Stop", 1);
+    assert_eq!(rig.count("Notification"), 0);
+    yard.type_line("exit");
+    yard.wait(20);
+    rig.queue(rig.launch("r2", Some(MESSAGE), &[("CASE", "turn")]));
+    let mut again = rig.start();
+    let notice = rig.wait_event("Notification", 1);
+    assert_eq!(notice["notification_type"], "idle_prompt");
+    let names = rig.names();
+    assert_eq!(names[names.len() - 2..], ["SessionStart", "Notification"]);
+    again.end();
+    rig.all_gone();
+}
+
+#[test]
 fn a_message_that_waits_to_be_run_is_not_sent_again() {
     let rig = Rig::new();
     let mut yard = rig.play("turn", &[("PROMPT", "not_begun")]);
@@ -1357,6 +1430,22 @@ fn a_request_that_core_forgot_is_asked_again() {
     wait_until("the reply", 15, || rig.replies().len() == 1);
     rig.wait_event("Stop", 1);
     assert_eq!(rig.count("PermissionRequest"), 2);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn the_pause_before_asking_again_is_counted_from_the_loss() {
+    let rig = Rig::new();
+    let mut yard = rig.play("permission_api", &[]);
+    rig.wait_event("PermissionRequest", 1);
+    wait_until("the wait", 10, || !rig.all("hook.answer").is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    let lost = Instant::now();
+    rig.forget("q1");
+    rig.wait_event("PermissionRequest", 2);
+    let paused = lost.elapsed();
+    assert!(paused >= Duration::from_millis(900), "{paused:?}");
     yard.end();
     rig.all_gone();
 }

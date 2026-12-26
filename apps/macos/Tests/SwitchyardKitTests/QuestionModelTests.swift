@@ -29,9 +29,35 @@ import Testing
     ])
     private let message = Question(id: "q5", kind: .message, title: "Should I apply it?", text: "Should I apply it?", yesNo: true)
 
-    private func controls(_ ask: AgentAsk, agent: AgentKind = .claude, canType: Bool = true, terminalOnly: Bool = false, busy: Bool = false,
-                          draft: AnswerDraft = .init()) -> AnswerControls {
-        AnswerControls.of(ask, agent: agent, canType: canType, terminalOnly: terminalOnly, busy: busy, draft: draft)
+    private let openCode = AgentKind(rawValue: "opencode")!
+
+    private func controls(_ ask: AgentAsk, agent: AgentKind = .claude, answers: AnswerWay = .hook, canType: Bool = true, terminalOnly: Bool = false,
+                          busy: Bool = false, draft: AnswerDraft = .init()) -> AnswerControls {
+        AnswerControls.of(ask, agent: agent, answers: answers, canType: canType, terminalOnly: terminalOnly, busy: busy, draft: draft)
+    }
+
+    @Test func anApiPermissionHasYesAndNoAndNoTypingField() throws {
+        let c = controls(try ask(permission), agent: openCode, answers: .api)
+        #expect(c.buttons.map(\.title) == ["Yes", "No"])
+        #expect(c.field == nil && c.send == nil && c.reason == nil)
+    }
+
+    @Test func aMessageQuestionOfAnApiKindHasTheAnswerBox() throws {
+        let c = controls(try ask(message), agent: openCode, answers: .api)
+        #expect(c.field != nil && c.send?.title == "Send")
+    }
+
+    @Test func anUnknownAnswerWayOffersNoControlsAndSaysWhereToAnswer() throws {
+        for question in [permission, message] {
+            let c = controls(try ask(question), agent: openCode, answers: .unknown)
+            #expect(c.buttons.isEmpty && c.field == nil && c.send == nil)
+            #expect(c.reason == AgentKinds.answerInTerminal && c.opensTerminal)
+        }
+    }
+
+    @Test func aClaudePermissionStillHasTheTypingField() throws {
+        let c = controls(try ask(permission))
+        #expect(c.field?.placeholder == "No, do this instead…" && !c.opensTerminal)
     }
 
     private func draft(_ text: String) -> AnswerDraft { var d = AnswerDraft(); d.text = text; return d }
@@ -171,5 +197,29 @@ import Testing
         #expect(controls(try ask(permission), terminalOnly: true).buttons.isEmpty, "only Show in terminal is offered")
         let unknown = controls(try ask(Question(id: "u", kind: .unknown, title: "t", text: "x")))
         #expect(unknown.buttons.isEmpty && unknown.field == nil)
+    }
+}
+
+/// The desktop notice of a question takes the same answers as the question's controls.
+@Suite struct QuestionNoticeAnswerTests {
+    private let openCode = AgentKind(rawValue: "opencode")!
+
+    private func notice(_ question: Question, answers: AnswerWay) throws -> AskNotice {
+        var session = Session(id: "s", name: "Fix", agent: openCode, workspaceKind: .scratch, path: "/p", state: .waitingOnMe, waitingReason: .terminal, createdAt: Date())
+        session.question = question
+        let ask = try #require(AgentAsk.of(session, lastMessage: nil))
+        return AskNotice.of(session, ask: ask, id: "n", name: "Fix", canType: false, answers: answers)
+    }
+
+    @Test func anApiPermissionNoticeHasYesAndNoAndNoReplyBox() throws {
+        let question = Question(id: "q1", kind: .permission, title: "Wants to run a command", text: "ls", yesNo: true)
+        let n = try notice(question, answers: .api)
+        #expect(n.choices.map(\.title) == ["Yes", "No"] && !n.reply && !n.open)
+    }
+
+    @Test func anUnknownAnswerWayNoticeHasNoChoicesAndOpensTheQuestion() throws {
+        let question = Question(id: "q1", kind: .permission, title: "Wants to run a command", text: "ls", yesNo: true)
+        let n = try notice(question, answers: .unknown)
+        #expect(n.choices.isEmpty && !n.reply && n.open)
     }
 }

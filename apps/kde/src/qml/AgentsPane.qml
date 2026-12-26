@@ -49,7 +49,7 @@ SettingsPane {
                 Rectangle { visible: repo.index > 0; Layout.fillWidth: true; Layout.leftMargin: Look.l; Layout.rightMargin: Look.l; implicitHeight: 1; color: Look.line }
                 SettingRow {
                     label: repo.modelData.path
-                    hint: "Base " + repo.modelData.default_base_branch + ", " + (repo.modelData.default_agent === "codex" ? "Codex" : "Claude Code") + ", worktrees in " + repo.modelData.worktree_root
+                    hint: "Base " + repo.modelData.default_base_branch + ", " + (app.kindByWire[repo.modelData.default_agent] ? app.kindByWire[repo.modelData.default_agent].name : repo.modelData.default_agent) + ", worktrees in " + repo.modelData.worktree_root
                     iconName: "folder"
                     ActionButton { objectName: "repoEdit_" + repo.index; text: "Edit"; Accessible.name: "Edit " + repo.modelData.path; onClicked: { pane.editing = repo.modelData; repoDialog.open() } }
                 }
@@ -71,14 +71,14 @@ SettingsPane {
         property string error: ""
         property string openedAs: ""
         property bool busy: false
-        readonly property string typed: [path.text, base.text, agent.currentIndex, root.text].join("\n")
+        readonly property string typed: [path.text, base.text, agent.wire, root.text].join("\n")
         readonly property bool dirty: opened && typed !== openedAs
         onDirtyChanged: app.setUnsavedSettings("The repository you are editing", dirty)
         onOpened: {
             error = ""
             busy = false
             const r = pane.editing || { path: "", default_base_branch: "main", default_agent: app.settings.default_agent || "claude", worktree_root: "" }
-            path.text = r.path; base.text = r.default_base_branch; agent.currentIndex = r.default_agent === "codex" ? 1 : 0
+            path.text = r.path; base.text = r.default_base_branch; agent.select(r.default_agent || "claude")
             root.text = r.worktree_root
             openedAs = typed
         }
@@ -95,7 +95,7 @@ SettingsPane {
             }
             Labeled {
                 label: "Default agent"
-                Dropdown { id: agent; objectName: "repoAgent"; model: ["Claude Code", "Codex"]; Accessible.name: "Default agent" }
+                KindDropdown { id: agent; objectName: "repoAgent"; Accessible.name: "Default agent" }
             }
             Labeled {
                 label: "Worktree root"
@@ -111,7 +111,7 @@ SettingsPane {
                 onRejected: repoDialog.close()
                 onAccepted: {
                     repoDialog.busy = true
-                    app.call("repos.save", { repo: { path: path.text.trim(), default_base_branch: base.text.trim(), default_agent: agent.currentIndex === 1 ? "codex" : "claude", worktree_root: root.text.trim() } },
+                    app.call("repos.save", { repo: { path: path.text.trim(), default_base_branch: base.text.trim(), default_agent: agent.wire, worktree_root: root.text.trim() } },
                         function(ok, r, m) { repoDialog.busy = false; if (ok) repoDialog.close(); else repoDialog.error = m })
                 }
             }
