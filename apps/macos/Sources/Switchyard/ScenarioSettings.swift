@@ -13,7 +13,7 @@ enum SettingsTour {
         func wait(_ seconds: Double = 1.2) async { try? await Task.sleep(for: .seconds(seconds)) }
         for _ in 0..<100 where !store.hasLoaded { await wait(0.1) }
 
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let window = AnySizeWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "Switchyard"
         let root = NSHostingController(rootView: RootView().environment(store).environment(model))
@@ -100,4 +100,9 @@ enum SettingsTour {
         await shot("sources-dots")
         AppQuit.request()
     }
+}
+
+/// The screen of the machine that takes the pictures is lower than the usual window.
+private final class AnySizeWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }

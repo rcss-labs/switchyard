@@ -13,12 +13,13 @@ struct TemplatesPane: View {
         if templates.supported == false {
             EmptyState(title: "No templates", symbol: "square.grid.2x2", message: "This needs a newer Switchyard Core.")
         } else {
-            VStack(spacing: 0) {
-                SettingsHeading(title: "Templates", sub: "Starting points for agents you run often") {}
-                    .padding(.horizontal, 18).padding(.vertical, 14)
-                Divider()
-                // Side by side where there is room for both, else the list above the editor.
-                GeometryReader { space in
+            // All of it inside, so that nothing here asks the window to be taller.
+            GeometryReader { space in
+                VStack(spacing: 0) {
+                    SettingsHeading(title: "Templates", sub: "Starting points for agents you run often") {}
+                        .padding(.horizontal, 18).padding(.vertical, 14)
+                    Divider()
+                    // Side by side where there is room for both, else the list above the editor.
                     if space.size.width >= 740 {
                         HStack(spacing: 0) {
                             list.frame(width: 270)
@@ -26,14 +27,13 @@ struct TemplatesPane: View {
                             editor.frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     } else {
-                        VStack(spacing: 0) {
-                            list.frame(height: max(170, space.size.height * 0.4))
-                            Divider()
-                            editor.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
+                        list.frame(height: max(170, space.size.height * 0.36))
+                        Divider()
+                        editor.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    saveBar
                 }
-                saveBar
+                .frame(width: space.size.width, height: space.size.height)
             }
         }
     }
