@@ -476,6 +476,13 @@ impl Draft {
             user: given(&self.user),
             auth: self.auth.clone(),
             key_file: given(&self.key_file).filter(|_| self.auth == AUTH_KEY_FILE),
+            database: None,
+            tls: None,
+            ca_name: None,
+            through: None,
+            aws: None,
+            limits: None,
+            hide: Vec::new(),
         })
     }
 
