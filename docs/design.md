@@ -374,7 +374,7 @@ Notifications auto-dismiss after a few seconds so they never sit on top of the c
 2. Send-to-agent sheet (from the inbox) — repo, branch, agent, host, brief preview.
 2a. New agent sheet (blank) — name, workspace (repo / folder / scratch), branch, agent, host, first prompt, remote control.
 3. Agent — header row, banner when needed; terminal fills the rest, with the views of 12.1 over it.
-4. Settings — General, Sources, Agents, Credentials, Hosts, Finish defaults, Obsidian export.
+4. Settings — a side menu with General, Sources, Agents, Repositories, Credentials, Hosts, Finishing work, Templates, Obsidian export, Disk.
 
 ### 12.6 Skills & Plugins
 
