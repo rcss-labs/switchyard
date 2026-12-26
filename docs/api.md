@@ -151,7 +151,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 |---|---|---|
 | `waiting_on_you` | A session starts to wait for the owner, for any reason; and a session that waits comes to show another question (the first one after "Finished, your turn", or the next in the queue). Never two notices for one `question_id`, and none when only the reason, the count or the position changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
 | `agent_finished` | The agent's program ended by itself | |
-| `agent_opened` | An agent opened another one with `agents.open`; `session_id` is the new one | "Opened by an agent"; "NAME opened the agent NAME" |
+| `agent_opened` | An agent opened another one with `agents.open`; `session_id` is the new one | "Opened by an agent"; "NAME opened the KIND agent NAME", KIND as the owner reads it ("Claude Code", "Codex") |
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
@@ -836,7 +836,7 @@ Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary ho
 
 ## Agents that open agents
 
-`agents.open` is `sessions.create` asked by an agent: `opener` is its session, and the other fields are those of `CreateSession`. It answers the new `Session`; without `host` the new agent runs where its opener runs, and as every agent it starts when an app is open. `agents.list` answers the sessions. `yard new` and `yard list` use these two inside an agent (`SWITCHYARD_SESSION_ID` is set), and `sessions.create` and `sessions.list` otherwise or with a Core that does not know them. On Core's own socket they also fall back when the id is of no session (a terminal left from a removed one); over a host's link that is an error. The owner gets an `agent_opened` notice for each agent opened.
+`agents.open` is `sessions.create` asked by an agent: `opener` is its session, and the other fields are those of `CreateSession`. It answers the new `Session`; without `host` the new agent runs where its opener runs, and as every agent it starts when an app is open. `agents.list` answers the sessions. An agent cannot open an OpenCode agent: when the kind that would start (`agent`, else the repository's default, else the owner's) is OpenCode, the call is refused with -32005 and nothing is made, from any computer and whatever the opener is; the owner's `sessions.create` is not held to it. `yard new` and `yard list` use these two inside an agent (`SWITCHYARD_SESSION_ID` is set), and `sessions.create` and `sessions.list` otherwise or with a Core that does not know them. On Core's own socket they also fall back when the id is of no session (a terminal left from a removed one); over a host's link that is an error. The owner gets an `agent_opened` notice, which names the kind, for each agent opened.
 
 On Core's computer any host may be named and all sessions are listed. Over a host's link an agent opens and lists agents of its own host only, within limits: docs/remote.md, "Who may call what".
 
