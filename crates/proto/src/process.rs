@@ -105,7 +105,6 @@ mod tests {
         assert!(close_inherited_fds(&mut cmd).spawn().is_err());
     }
 
-    /// Without the helper the child sees the descriptor; with it, it does not.
     #[test]
     fn a_child_is_below_its_parent_and_the_parent_is_not_below_the_child() {
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
@@ -118,6 +117,7 @@ mod tests {
         let _ = child.wait();
     }
 
+    /// Without the helper the child sees the descriptor; with it, it does not.
     #[test]
     fn a_child_does_not_inherit_descriptors() {
         let file = std::fs::File::open("/dev/null").unwrap();

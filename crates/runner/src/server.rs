@@ -241,16 +241,19 @@ impl AgentHandler {
     /// here: a waiting or closing `hook.answer` comes only from that run or a process below it.
     /// A session with no known run is not checked, as before.
     fn may_answer(&self, params: &Value) -> bool {
-        let Some(run) = params
+        let run = params
             .get("session_id")
             .and_then(Value::as_str)
-            .and_then(|session| self.hub.run_pid(session))
-        else {
-            return true;
-        };
-        self.asker
-            .is_some_and(|pid| switchyard_proto::process::at_or_below(pid, run))
+            .and_then(|session| self.hub.run_pid(session));
+        run_may_answer(run, self.asker)
     }
+}
+
+/// Whether the caller `asker` may answer for a session whose run is `run`. A caller with no pid
+/// is not the run and is refused; a session with no known run is not checked.
+fn run_may_answer(run: Option<u32>, asker: Option<u32>) -> bool {
+    let Some(run) = run else { return true };
+    asker.is_some_and(|pid| switchyard_proto::process::at_or_below(pid, run))
 }
 
 #[async_trait]
@@ -263,6 +266,15 @@ impl Handler for AgentHandler {
             ));
         }
         if method == "hook.answer" && !self.may_answer(&params) {
+            let session = params
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            tracing::warn!(
+                session,
+                pid = ?self.asker,
+                "answer refused: caller is not the session's run"
+            );
             return Err(rpc_error(
                 error_code::CALLER_REFUSED,
                 "Only the agent's own run can wait for this answer.",
@@ -432,5 +444,26 @@ async fn authenticate(
     } else {
         tracing::warn!("control connection refused: wrong link key");
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_may_answer;
+
+    #[test]
+    fn a_caller_without_a_pid_is_refused_for_a_session_with_a_known_run() {
+        assert!(!run_may_answer(Some(100), None));
+    }
+
+    #[test]
+    fn the_run_itself_may_answer() {
+        let own = std::process::id();
+        assert!(run_may_answer(Some(own), Some(own)));
+    }
+
+    #[test]
+    fn a_session_without_a_known_run_is_not_checked() {
+        assert!(run_may_answer(None, None));
     }
 }
