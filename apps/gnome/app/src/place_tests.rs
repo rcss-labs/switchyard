@@ -325,6 +325,11 @@ fn the_group_saves_only_its_key() {
         let agents = switch(&group, "sy-setting-search-agents");
         let inbox = switch(&group, "sy-setting-search-inbox");
         assert_eq!(group.title(), "Desktop search");
+        assert_eq!(
+            agents.subtitle().unwrap(),
+            "Their names, ticket keys, projects and branches show as you type. \
+             A name can be a ticket's title that somebody else wrote."
+        );
         assert!(agents.is_active() && !inbox.is_active() && inbox.is_sensitive());
         let saved = || {
             let data = core.data();
@@ -823,5 +828,67 @@ fn an_older_running_app_is_only_brought_up() {
     }
     alone_on_a_bus(name, || {
         assert_eq!(two_starts(name, false), ["activate"]);
+    });
+}
+
+#[test]
+fn a_waiting_agent_is_opened_at_its_question() {
+    alone("a_waiting_agent_is_opened_at_its_question", &[], || {
+        let app = App::new(app_core::testing::enable_questions);
+        pump_until("the answers to be offered", || {
+            app.controller.snapshot().answers_supported
+        });
+        app.open("agent:q-message", "", true);
+        pump_for(Duration::from_secs(1));
+        let fields = app.widgets(|w| w.widget_name() == "sy-ask-field" && w.is_mapped());
+        let field = fields.first().expect("the question is open");
+        let field = field.clone().downcast::<gtk::TextView>().unwrap();
+        app.open("agent:q-message", "", false);
+        pump_until_idle();
+        field.buffer().set_text("a saved draft");
+        press_return(&field);
+        pump_for(Duration::from_millis(200));
+        assert!(app.core.data().answers.is_empty());
+        app.controller.stop();
+    });
+}
+
+#[test]
+fn keys_held_over_from_the_search_are_dropped() {
+    alone("keys_held_over_from_the_search_are_dropped", &[], || {
+        let ids: Vec<String> = sample_data()
+            .sessions
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let app = App::new(|_| {});
+        pump_until("Core", || app.controller.snapshot().loaded_once);
+        app.open(&format!("agent:{}", ids[0]), "", true);
+        let guard = || {
+            let controllers = app.win.window.observe_controllers();
+            (0..controllers.n_items())
+                .filter_map(|i| controllers.item(i))
+                .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+                .filter(|c| c.name().as_deref() == Some("sy-place-guard"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(guard().len(), 1);
+        let keys = guard().remove(0);
+        // Ahead of the terminal and of every button.
+        assert_eq!(keys.propagation_phase(), gtk::PropagationPhase::Capture);
+        let code = |key: gtk::gdk::Key| gtk::glib::translate::IntoGlib::into_glib(key);
+        let none = gtk::gdk::ModifierType::empty();
+        let press = |key| keys.emit_by_name::<bool>("key-pressed", &[&code(key), &0u32, &none]);
+        let release = |key| keys.emit_by_name::<()>("key-released", &[&code(key), &0u32, &none]);
+        let held = gtk::gdk::Key::Return;
+        assert!(press(held));
+        pump_for(Duration::from_millis(600));
+        assert!(press(held), "still the same press, held");
+        assert!(!press(gtk::gdk::Key::a), "a fresh key works");
+        release(held);
+        assert!(!press(held), "a fresh Return works");
+        app.open(&format!("agent:{}", ids[1]), "", false);
+        assert_eq!(guard().len(), 1);
+        app.controller.stop();
     });
 }

@@ -6,9 +6,10 @@ use crate::ctx::UiCommand;
 use crate::window::MainWindow;
 use adw::prelude::*;
 use app_core::controller::Controller;
+use app_core::questions::AgentAsk;
 use app_core::state::AppState;
 use gtk::{gio, glib};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -21,6 +22,10 @@ const GONE: &str = "That agent is not there any more.";
 
 /// Between two looks at what has arrived from Core.
 const TICK: Duration = Duration::from_millis(150);
+/// How long after a place no key press goes on.
+const HELD_FOR: Duration = Duration::from_millis(500);
+/// Longer than the pause before a held key starts to repeat.
+const REPEAT_GAP: Duration = Duration::from_secs(1);
 /// Looks for an item or the settings after the agents are there, before opening without them.
 const PATIENCE: u32 = 40;
 /// A place that could not be opened by then is dropped: the page does not turn much later.
@@ -220,8 +225,19 @@ pub fn open_within(
         if gone {
             say(&win, GONE);
         } else {
-            for command in command(&place, &text) {
-                win.command(command);
+            if matches!(place, Place::Agent(_) | Place::Ask(_)) {
+                drop_held_keys(&win);
+            }
+            match &place {
+                // Its terminal shows the same question, so it gets the guarded one.
+                Place::Agent(id) if waits(&state, id) => {
+                    win.command(UiCommand::AskFromSearch(id.clone()))
+                }
+                _ => {
+                    for command in command(&place, &text) {
+                        win.command(command);
+                    }
+                }
             }
         }
         glib::ControlFlow::Break
@@ -229,6 +245,51 @@ pub fn open_within(
     if look() == glib::ControlFlow::Continue {
         glib::timeout_add_local(TICK, look);
     }
+}
+
+/// Whether the agent asks something that the app can answer.
+fn waits(state: &AppState, id: &str) -> bool {
+    state.answers_supported && state.agents.get(id).and_then(AgentAsk::of).is_some()
+}
+
+/// The name of the controller that [`drop_held_keys`] puts on the window.
+const GUARD: &str = "sy-place-guard";
+
+/// The Return that chose the place may still be held, and would reach the terminal of the agent.
+/// For [`HELD_FOR`] no press goes on, and a key dropped then stays dropped while its repeats come.
+fn drop_held_keys(win: &MainWindow) {
+    let controllers = win.window.observe_controllers();
+    let old: Vec<gtk::EventController> = (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i).and_downcast())
+        .filter(|c: &gtk::EventController| c.name().as_deref() == Some(GUARD))
+        .collect();
+    for guard in old {
+        win.window.remove_controller(&guard);
+    }
+    let keys = gtk::EventControllerKey::new();
+    keys.set_name(Some(GUARD));
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let held: Rc<RefCell<HashMap<gtk::gdk::Key, Instant>>> = Rc::default();
+    let until = Instant::now() + HELD_FOR;
+    let dropped = held.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let now = Instant::now();
+        let mut held = dropped.borrow_mut();
+        // A release that went elsewhere must not eat the next press for ever.
+        let repeated = held
+            .get(&key)
+            .is_some_and(|last| now.duration_since(*last) < REPEAT_GAP);
+        if now < until || repeated {
+            held.insert(key, now);
+            return glib::Propagation::Stop;
+        }
+        held.remove(&key);
+        glib::Propagation::Proceed
+    });
+    keys.connect_key_released(move |_, key, _, _| {
+        held.borrow_mut().remove(&key);
+    });
+    win.window.add_controller(keys);
 }
 
 /// A toast in the main window, whose content is the toast overlay.
