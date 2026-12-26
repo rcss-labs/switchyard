@@ -379,7 +379,7 @@ impl Engine {
                     return to_value(&ServerResult { logged_in: false });
                 }
                 let text = "It let this user in without asking for the password.";
-                self.server_answered(&p, now, text)?;
+                self.server_answered(&p, now, text, found)?;
                 return to_value(&ServerResult { logged_in: false });
             }
         }
@@ -470,8 +470,9 @@ impl Engine {
             {
                 return false;
             }
-            // Only the owner lifts this: no later `ok` of any connection.
-            if outcome == OUTCOME_OK && can_write(&stored.server) {
+            // Only the owner lifts this: no later `ok` of any connection, and no refusal of
+            // one takes its place.
+            if [OUTCOME_OK, OUTCOME_REFUSED].contains(&outcome) && can_write(&stored.server) {
                 return false;
             }
             applied = true;
@@ -623,7 +624,7 @@ impl Engine {
             (seen, attempt.ok)
         };
         if seen && !logged_in {
-            self.server_answered(p, now, "It answers. The password was not tried.")?;
+            self.server_answered(p, now, "It answers. The password was not tried.", None)?;
         }
         to_value(&ServerResult { logged_in })
     }
@@ -634,6 +635,7 @@ impl Engine {
         p: &ServersResultParams,
         now: DateTime<Utc>,
         text: &str,
+        found: Option<&AccessReport>,
     ) -> Result<(), RpcError> {
         let mut applied = false;
         self.change_server(&p.session_id, &p.id, |stored| {
@@ -650,6 +652,10 @@ impl Engine {
                 text: text.into(),
             });
             stored.server.worked_at = Some(now);
+            // What the check found of a login that only reads; of one that can write stays.
+            if let Some(found) = found.filter(|_| !can_write(&stored.server)) {
+                stored.server.access = Some(access(found, now));
+            }
             applied = true;
             true
         })?;

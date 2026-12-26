@@ -545,6 +545,62 @@ async fn a_login_that_can_write_is_said_in_every_order() {
 }
 
 #[tokio::test]
+async fn an_ok_of_a_new_connection_does_not_lift_can_write() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.database(&s, "orders", "postgres", "public").await;
+    w.sso(&s, &id);
+    let a = attempt();
+    w.connected(&s, &id, &a).await;
+    w.checked(&s, &id, &a, report(false, &[])).await;
+    let held = w.server(&s, &id).await;
+    assert_eq!(held["problem"]["kind"], "can_write", "{held}");
+    let next = attempt();
+    w.connected(&s, &id, &next).await;
+    w.checked(&s, &id, &next, report(true, &[])).await;
+    let after = w.server(&s, &id).await;
+    for field in ["state", "problem", "access", "worked_at"] {
+        assert_eq!(after[field], held[field], "{field}: {after}");
+    }
+}
+
+#[tokio::test]
+async fn a_login_that_was_not_asked_for_a_password_still_says_what_it_may() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.database(&s, "orders", "postgres", "public").await;
+    let a = attempt();
+    w.connected(&s, &id, &a).await;
+    w.checked(&s, &id, &a, report(true, &["dblink is installed."]))
+        .await;
+    let server = w.server(&s, &id).await;
+    assert_eq!(server["access"]["reads_only"], true, "{server}");
+    assert_eq!(
+        server["access"]["findings"],
+        json!(["dblink is installed."])
+    );
+    assert_eq!(server["problem"]["kind"], "reached", "{server}");
+}
+
+#[tokio::test]
+async fn a_late_refusal_does_not_replace_can_write() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.database(&s, "orders", "postgres", "public").await;
+    // Core is asked for no secret of an AWS login: every refusal of a seen server counts.
+    w.sso(&s, &id);
+    let first = attempt();
+    w.connected(&s, &id, &first).await;
+    w.checked(&s, &id, &first, report(false, &[])).await;
+    let held = w.server(&s, &id).await;
+    let parallel = attempt();
+    w.connected(&s, &id, &parallel).await;
+    w.ended(&s, &id, &parallel, "refused", json!({})).await;
+    let server = w.server(&s, &id).await;
+    assert_eq!(server["problem"], held["problem"], "{server}");
+}
+
+#[tokio::test]
 async fn access_is_believed_only_from_an_attempt_that_logged_in() {
     let mut w = world().await;
     let s = w.agent().await;
