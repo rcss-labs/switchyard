@@ -86,7 +86,7 @@ struct InboxView: View {
                 } description: {
                     Text(store.noSourcesWords)
                 } actions: {
-                    Button("Open Settings") { store.route = .settings }.buttonStyle(SignalButtonStyle())
+                    Button("Open Settings") { store.openSettings(.sources) }.buttonStyle(SignalButtonStyle())
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty && selected == nil {

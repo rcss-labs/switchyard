@@ -23,6 +23,8 @@ enum Scenario {
         switch name {
         case "connectors":
             await ConnectorTour.run(model: model, dir: dir)
+        case "settings":
+            await SettingsTour.run(model: model, dir: dir)
         case "tickets":
             await TicketsTour.run(model: model, dir: dir)
         case "next":
@@ -31,6 +33,8 @@ enum Scenario {
             await CopiesTour.run(model: model, dir: dir)
         case "insight":
             await InsightTour.run(model: model, dir: dir)
+        case "servers":
+            await ServersTour.run(model: model, dir: dir)
         case "watch":
             await WatchTour.run(model: model, dir: dir)
         case "inbox":

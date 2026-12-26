@@ -6,6 +6,8 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 pub const PROTOCOL_SSH: &str = "ssh";
 pub const PROTOCOL_RDP: &str = "rdp";
@@ -39,6 +41,8 @@ pub const PROBLEM_UNREACHABLE: &str = "unreachable";
 pub const PROBLEM_NO_PROGRAM: &str = "no_program";
 pub const PROBLEM_OLD_PROGRAM: &str = "old_program";
 pub const PROBLEM_FAILED: &str = "failed";
+/// The server answered and no login was tried. The only problem of a `new` server.
+pub const PROBLEM_REACHED: &str = "reached";
 
 pub const OUTCOME_OK: &str = "ok";
 pub const OUTCOME_REFUSED: &str = "refused";
@@ -48,6 +52,8 @@ pub const OUTCOME_KEY_FILE: &str = "key_file";
 pub const OUTCOME_NO_PROGRAM: &str = "no_program";
 pub const OUTCOME_OLD_PROGRAM: &str = "old_program";
 pub const OUTCOME_FAILED: &str = "failed";
+/// The accepted key was shown, and the login was not tried.
+pub const OUTCOME_REACHED: &str = "reached";
 
 /// `servers.result.detail` with `unreachable`.
 pub const DETAIL_REFUSED: &str = "refused";
@@ -76,6 +82,10 @@ pub struct Servers {
     /// Why nothing can be tried or used now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Only when the agent's host is too old for servers: the exact command that updates it,
+    /// for the owner to run. Apps show this text and make none of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdp_program: Option<RdpProgram>,
 }
@@ -154,8 +164,29 @@ pub struct RdpProgram {
     pub takes_password: bool,
 }
 
+/// The answer of `servers.result`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerResult {
+    /// The attempt of this result already had an `ok`: the login itself worked.
+    pub logged_in: bool,
+}
+
 /// The sentence for an address that holds a user name, a port or a scheme.
 pub const ADDRESS_IN_PARTS: &str = "Put the user name and the port into their own fields.";
+
+/// Why `servers.save` refuses a server: the field an app shows the sentence beside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldProblem {
+    pub field: &'static str,
+    pub message: String,
+}
+
+fn refused(field: &'static str, message: impl Into<String>) -> Result<(), FieldProblem> {
+    Err(FieldProblem {
+        field,
+        message: message.into(),
+    })
+}
 
 fn plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
@@ -191,41 +222,44 @@ pub fn user_ok(protocol: &str, user: &str) -> bool {
         && user.chars().all(|c| plain(c) || matches!(c, '\\' | '@'))
 }
 
-/// A full path or one below the home folder.
+/// A full path or one below the home folder, without `%` and `${`: `ssh` expands those in `-i`
+/// and would open another file than the one that was checked.
 pub fn key_file_ok(path: &str) -> bool {
     path.len() <= 1024
         && (path.starts_with('/') || path.starts_with("~/"))
         && !path.chars().any(char::is_control)
+        && !path.contains('%')
+        && !path.contains("${")
 }
 
 impl ServerInput {
-    /// Every rule of `servers.save` that needs no stored state. The error names the field.
-    pub fn validate(&self) -> Result<(), String> {
+    /// Every rule of `servers.save` that needs no stored state.
+    pub fn validate(&self) -> Result<(), FieldProblem> {
         if !name_ok(&self.name) {
-            return Err(
-                "The name is 1 to 40 letters, digits, \"-\", \"_\" or \".\", and begins \
-                        with a letter or digit."
-                    .into(),
+            return refused(
+                "name",
+                "The name is 1 to 40 letters, digits, \"-\", \"_\" or \".\", and begins with \
+                 a letter or digit.",
             );
         }
         if !PROTOCOLS.contains(&self.protocol.as_str()) {
-            return Err("The protocol is ssh or rdp.".into());
+            return refused("protocol", "The protocol is ssh or rdp.");
         }
         if let Some(problem) = address_problem(&self.address) {
-            return Err(problem.into());
+            return refused("address", problem);
         }
         if self.port == Some(0) {
-            return Err("The port is 1 to 65535.".into());
+            return refused("port", "The port is 1 to 65535.");
         }
         if self
             .user
             .as_deref()
             .is_some_and(|user| !user_ok(&self.protocol, user))
         {
-            return Err(
-                "The user name is at most 64 letters, digits, \".\", \"_\" or \"-\", \
-                        and does not begin with \"-\"."
-                    .into(),
+            return refused(
+                "user",
+                "The user name is at most 64 letters, digits, \".\", \"_\" or \"-\", and does \
+                 not begin with \"-\".",
             );
         }
         let auth = self.auth.as_str();
@@ -235,20 +269,60 @@ impl ServerInput {
             _ => false,
         };
         if !auth_fits {
-            return Err(format!(
-                "This way of signing in (auth) is not one of {}.",
-                self.protocol
-            ));
+            return refused(
+                "auth",
+                format!(
+                    "This way of signing in (auth) is not one of {}.",
+                    self.protocol
+                ),
+            );
         }
         match &self.key_file {
             Some(path) if auth == AUTH_KEY_FILE && key_file_ok(path) => Ok(()),
             None if auth != AUTH_KEY_FILE => Ok(()),
             Some(_) if auth != AUTH_KEY_FILE => {
-                Err("A key file goes with \"Key file\" only.".into())
+                refused("key_file", "A key file goes with \"Key file\" only.")
             }
-            _ => Err("The key file is a full path or one that begins with ~/.".into()),
+            _ => refused(
+                "key_file",
+                "The key file is a full path or one that begins with ~/, without % and ${.",
+            ),
         }
     }
+}
+
+/// Where FreeRDP is looked for. It is given the password, so a folder that any program can put
+/// on the `PATH` does not count. `yard` starts it, and Core says whether there is one.
+pub fn freerdp_folders(macos: bool) -> Vec<PathBuf> {
+    let folders: [&str; 3] = match macos {
+        true => ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+        false => ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"],
+    };
+    folders.map(PathBuf::from).into()
+}
+
+/// Owned by root or by the user, and writable by nobody else: not by others, and by a group only
+/// by root's, or the administrators' of a Mac (Homebrew).
+fn owners_only(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    let administrators = |gid| gid == 0 || (cfg!(target_os = "macos") && gid == 80);
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    (meta.uid() == 0 || meta.uid() == user)
+        && meta.mode() & 0o002 == 0
+        && (meta.mode() & 0o020 == 0 || administrators(meta.gid()))
+}
+
+/// Whether no other user can have put this program there: the file, its folder, and where a
+/// link leads to.
+pub fn unchangeable_program(program: &Path) -> bool {
+    let Ok(real) = program.canonicalize() else {
+        return false;
+    };
+    let folders = [program.parent(), real.parent()];
+    owners_only(&real) && folders.into_iter().all(|f| f.is_some_and(owners_only))
 }
 
 #[cfg(test)]
@@ -444,7 +518,12 @@ mod tests {
             )
             .validate()
         };
-        for path in ["/k", "~/.ssh/id deploy", &format!("/{}", "k".repeat(1023))] {
+        for path in [
+            "/k",
+            "~/.ssh/id deploy",
+            "/k$HOME",
+            &format!("/{}", "k".repeat(1023)),
+        ] {
             assert_eq!(key(path), Ok(()), "{path}");
         }
         for path in [
@@ -455,6 +534,9 @@ mod tests {
             "~other/k",
             "",
             "/a\nb",
+            "~/%d/k",
+            "/k%",
+            "/${HOME}/k",
             &format!("/{}", "k".repeat(1024)),
         ] {
             assert!(key(path).is_err(), "{path:?}");

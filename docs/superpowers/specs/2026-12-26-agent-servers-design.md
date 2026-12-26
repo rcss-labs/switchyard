@@ -111,7 +111,7 @@ The form:
 - **Address.** A host name, an IPv4 or IPv6 address, or, for SSH, a `Host` of the SSH configuration on the agent's computer. Letters, digits, `.`, `-`, `_`, `:` and `%`, at most 253, not beginning with `-`. `user@host`, `host:22` and `ssh://…` are refused with "Put the user name and the port into their own fields." It is always passed after `--`, as one argument.
 - **Port.** Optional, 1 to 65535. Empty means 22, or what the SSH configuration says for that address; for RDP 3389.
 - **User name.** Optional for SSH. Letters, digits, `.`, `_`, `-`; for RDP also one `\` or `@` for the domain. At most 64, not beginning with `-`.
-- **The owner's SSH configuration applies**, on the computer the agent runs on: `Host`, `HostName`, `Port`, `User`, `ProxyJump` and the rest. What `yard` sets on the command line wins over it: the host key check and where known keys come from, no forwarding of any kind, no shared connection (`ControlPath=none`), no local or remote command of the configuration, and the way of logging in when "Password" or "Key file" was chosen. A jump host is checked by the owner's own `ssh` and known_hosts, as in their terminal.
+- **The owner's SSH configuration applies**, on the computer the agent runs on: `Host`, `HostName`, `Port`, `User`, `ProxyJump` and the rest. What `yard` sets on the command line wins over it: the host key check and where known keys come from (also `VerifyHostKeyDNS=no` and `NoHostAuthenticationForLocalhost=no`, with which `ssh` would otherwise trust a key nobody accepted), no forwarding of any kind, no shared connection (`ControlPath=none`), no local or remote command of the configuration, no key added to the ssh-agent or keychain, no going into the background and no closed input, no host certificate (it could never be accepted as a key), and the way of logging in when "Password" or "Key file" was chosen. A jump host is checked by the owner's own `ssh` and known_hosts, as in their terminal.
 - At most 20 servers for one agent.
 
 ## How an agent connects
@@ -134,6 +134,8 @@ yard connect NAME                  with a terminal: a session; without: a shell 
 
 `ssh` is started with `SSH_ASKPASS` set to `yard` and `SSH_ASKPASS_REQUIRE=force`. When the server asks, `ssh` starts that helper; it asks Core (`servers.secret`), writes the answer to the pipe that `ssh` reads, and ends. The password is never an argument, a variable or a file.
 
+Each `yard connect`, check or open makes one random `attempt`, and Core gives the secret only when the accepted key was offered for that server in the same attempt, once, and within 60 seconds of it: a jump host, whose `ssh` inherits the helper, asks before that and gets nothing, and a second question after a wrong password gets nothing. To a yes/no question the helper answers `no`, because `ssh` asks about an unknown jump host key again and again until the time is over.
+
 Core answers only when all of this holds:
 - the server belongs to the session that asks, and that agent is running (`running` or `waiting_on_me`);
 - over a host's link, the session is one of that host (as for `creds.aws`);
@@ -142,7 +144,17 @@ Core answers only when all of this holds:
 
 `ssh` asks once (`NumberOfPasswordPrompts=1`).
 
-**After a refused login nothing is tried again.** `yard connect` reports how a login ended. After "refused" the server is `needs_you`, the owner gets one notice, and Core gives the password to nobody until the owner presses "Try" or saves the login again. An agent that tries again and again therefore cannot lock the account on the server.
+**Nothing empty is sent.** A helper that only says no leaves `ssh` to send an empty password, and to try `keyboard-interactive` after `password`: two failed logins for one wrong password, and two on a jump host at every connect. So when the helper has no secret to give, it ends the `ssh` that asks it. A server sees one failed login at most, a jump host none: a jump host takes keys only.
+
+**The login is reported when it happens.** `ssh` runs a second helper of `yard` (`LocalCommand`) once it is logged in. From then on an exit code of 255 and what stands on stderr belong to the command, so `yard connect a -- ssh b`, refused by `b`, does not block `a`.
+
+**After a refused login nothing is tried again.** `yard connect` reports how a login ended, with the attempt. A login in which Core withheld the password also reads as refused to `ssh`; it does not count as one. After "refused" the server is `needs_you`, the owner gets one notice, and Core gives the password to nobody until the owner presses "Try" or saves the login again. An agent that tries again and again therefore cannot lock the account on the server.
+
+**A connection is of one revision.** The helpers of a connection say which revision of the server they were started for, over SSH and over RDP. When the owner has changed the server since, Core answers nothing and stores nothing: an old connection cannot use the new password or show a key for the new address.
+
+**An answer is not a login.** Where the check reaches an RDP server and cannot try the password (no NLA, no FreeRDP), it says `reached`: the row stays "new", with "It answers. The password was not tried."
+
+**The login reports itself.** `yard` says `ok` at the moment the login works (`LocalCommand`), so what happens to the connection afterwards is never taken for a refused login. A login that got the password and never reports is counted: three of them since the last one that worked, or since the owner acted, hold the password back with "Three logins in a row did not finish." Connections that still run are not counted.
 
 **What an agent could still do. Said openly, because none of this is a lock:**
 - It runs as the owner. It can read the key store with the system's own tool, as any program of the owner can.
@@ -166,6 +178,8 @@ What the design does give: the password is in no chat, log, shell history, proce
 
 `ssh` always runs with `StrictHostKeyChecking=yes`, and with the owner's known_hosts files switched off for this connection. The only keys it knows are those Core hands it: `KnownHostsCommand` is a helper of `yard` that tells Core which key the server offered and prints the key the owner accepted, if there is one.
 
+The key helper gets the attempt as an argument and reports it with the key; for RDP the certificate counts the same way. The password of the attempt depends on that report (see "The password").
+
 - **A new server.** The first try fails with "Host key verification failed", before anything is sent. Core now knows the offered key. The panel shows its type and SHA256 fingerprint; the owner compares and presses "Accept key". The app sends back the fingerprint it showed, and Core accepts only that one.
 - **The agent cannot accept.** It gets: "yard connect: build needs the user: its key has to be accepted in Switchyard. Wait for the user." The owner gets a notice.
 - **A changed key.** The login stops before the password. The server is `needs_you`: "The server's key has changed. Nothing is sent to it until you accept the new key." The panel shows the old and the new fingerprint and "Accept the new key". Nothing is accepted by itself, ever.
@@ -179,7 +193,7 @@ What the design does give: the password is in no chat, log, shell history, proce
 
 | Program | Password | Certificate |
 |---|---|---|
-| FreeRDP (`xfreerdp3`, `sdl-freerdp3`, `xfreerdp`, `sdl-freerdp`), on all three systems | Given on its standard input, from Core | Only the accepted one (`/cert:fingerprint:…`) |
+| FreeRDP (`xfreerdp3`, `sdl-freerdp3`, `xfreerdp`, `sdl-freerdp`), on all three systems | Given on its standard input, from Core | Only the accepted one (`/cert:name:switchyard.invalid,deny,fingerprint:…`, see "Facts") |
 | Else the desktop's own: Windows App or Microsoft Remote Desktop through a temporary `.rdp` file (macOS), KRDC (KDE), Connections or Remmina (GNOME) | **Not given.** That program asks for it and can keep it itself. The file holds address and user name only and is deleted after a minute. | That program asks about it again, by itself |
 | None | "No RDP program was found. Install FreeRDP." with the command for the system. The row says so before the owner clicks. | |
 
@@ -209,11 +223,13 @@ What the design does give: the password is in no chat, log, shell history, proce
 |---|---|---|
 | continued, retried, started over | stay | stay |
 | finished or discarded (`done`) | stay on the list, without buttons | deleted at once |
+| pull request in review | stay | stay: `pulls.send` takes it up again |
+| `done`, taken up again with `pulls.send` | get their buttons back; a server that had one says that it has to be typed again | were deleted |
 | failed | stay | stay: it can be retried |
 | removed, or forgotten with its host | deleted | deleted |
 | opened by another agent | none: an agent gets no servers from its opener | |
 
-A key store entry is `SESSION.SERVER` under the service `switchyard-server`. One that could not be deleted is written down and deleted at the next start of Core. At every start Core also deletes the entries and rows of sessions that are gone, which covers a crash and a return from an older version.
+A key store entry is `SESSION.SERVER.PART` under the service `switchyard-server`. Every saved secret gets a new one, named in the row of the server once it is written, so that a late or cut-off write is never read. An entry that no row names is written down until it is deleted. One that could not be deleted is written down and deleted at the next start of Core. At every start Core also deletes the entries and rows of sessions that are gone, which covers a crash and a return from an older version.
 
 ## "Try the connection"
 
@@ -261,7 +277,7 @@ One notice (`server_needs_you`) for each server and reason, when an agent's own 
 
 - **Without a server:** a stand-in `ssh` that records its arguments and environment and calls the two helpers as the real one does. Everything in "Must not happen" is asserted on what it records.
 - **A real sshd in a container**, every day in CI (`scripts/servers-real.sh`): server, Core and `yard` each in a container, with a home, socket, data folder and key store stand-in of their own. Password, key, key with passphrase, new and changed host key, wrong password and no second try, removal that ends a connection.
-- **Virtual machines on the owner's computer** (`scripts/servers-vms.sh`), by hand, never in AWS: a Linux server with SSH by password and by key and with xrdp, and Windows Server with OpenSSH and RDP. One command makes them in one folder, one removes every trace, and a check proves that nothing is left.
+- **Virtual machines on the owner's computer** (`scripts/server-vms/vms.sh`), by hand, never in AWS: a Linux server with SSH by password and by key and with xrdp, and Windows 11 Pro, from the owner's own ISO, with OpenSSH and RDP (one desktop session at a time; Windows Server itself is not tried). One command makes them in one folder, one removes every trace, and a check proves that nothing is left.
 - Never the owner's `~/.ssh`, key store, or their Core at `/run/user/1000/switchyard.sock`.
 
 **Done when** those pass, the three apps show the panel with invented servers in pictures, and the owner has added a server of their own, accepted its key, and seen an agent run a command on it.
@@ -276,7 +292,7 @@ One notice (`server_needs_you`) for each server and reason, when an agent's own 
 | Only keys accepted in the app count; the owner's known_hosts does not. | One more click for each server of each agent. Easy to relax later, hard to tighten. |
 | Servers belong to one agent. Nothing is shared, copied or passed to agents it opens. | Typing a server again for the next agent. "Copy from another agent" could follow. |
 | After one refused login nobody gets the password until the owner acts. | An agent stops after a refusal that would have passed by itself. |
-| Passwords are deleted when the agent is finished, not only when it is removed. | Nothing: a finished agent cannot run again. |
+| Passwords are deleted when the agent is finished, not only when it is removed. | A finished agent with a pull request can be taken up with `pulls.send`; its passwords have to be typed again. |
 | Every agent is told a short text about servers, also one without any. | A few hundred tokens for each agent. A switch in Settings could follow. |
 | WinRM is left out; Windows is worked on over its OpenSSH server. | A Windows machine where OpenSSH may not be switched on cannot be worked on by an agent. |
 | RDP for an agent is a check only. "Open" hands the password over only to FreeRDP; other programs ask for it themselves. | The owner types the password once into Windows App, KRDC or Remmina, or installs FreeRDP. |
@@ -292,8 +308,30 @@ Tried on 2026-12-26 with OpenSSH 10.3 as client and server, inside one throwaway
 - `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force` is asked without a terminal. The prompts are `tester@127.0.0.1's password: ` and `Enter passphrase for key '/w/enc': `. A helper that ends with 1 gives "Permission denied", exit 255, and no second question.
 - A wrong password, a wrong passphrase and a missing passphrase all read `Permission denied (publickey,password,keyboard-interactive).`
 - The exit code of the command comes through (7). A key readable by others: "UNPROTECTED PRIVATE KEY FILE", exit 255. Nothing listening: `connect to host 127.0.0.1 port 2299: Connection refused`. An unknown name: `Could not resolve hostname`.
+- `LogLevel=ERROR` hides the server's banner, but not a jump host's.
+- With OpenSSH 10.0 and a `~/.ssh/config` that sets the opposite, the fixed options win; a server with several host keys and a host certificate is asked for the accepted plain key; `LocalCommand` runs for a command, not only for a session.
+- With `IgnoreUnknown=*` and a configuration that sets the opposite of each fixed option (also `IgnoreUnknown UseKeychain,Foo` with both used), OpenSSH 8.6, 8.7, 9.9 and 10.0 log in; 8.4 is told it is too old; 8.5 was not tried. Without a `KnownHostsCommand` that `ssh` knows, no key is known, the check fails and no password is asked for.
+- `ProxyJump` works with `KnownHostsCommand`, which is asked for the destination only, `%H` being its `HostName`.
 
-**Not verified**, and the first thing the virtual machines are for: that a banner is hidden at `LogLevel=ERROR`; password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; `ProxyJump` together with `KnownHostsCommand`; everything about FreeRDP (`/from-stdin` or `/args-from:stdin` for the password, `/cert:fingerprint`, `/auth-only` and its exit codes, in versions 2 and 3); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
+FreeRDP, tried on 2026-12-26 with 2.11.7 (Debian bookworm) and 3.15.0 (trixie) against its own shadow server with NLA, and xrdp:
+- The password goes in with `/from-stdin:force`; without `force`, `+auth-only` ends with 136 before it asks. With `/u:` given only the password is asked.
+- `/cert:fingerprint` alone, also with `deny`, still accepts a certificate that a system CA signed or that `known_hosts2` holds. `/cert:name:switchyard.invalid,deny,fingerprint:sha256:HEX` accepts that one certificate and no other.
+- `+auth-only`: 0 when the login works. A wrong password: 132 with version 3, 147 with version 2 (the code of a broken connection too). A certificate that is not the pinned one: 143. An unknown name: 140.
+- Version 2 needs a display even for `+auth-only`, and prints no version without one; version 3 needs none.
+- A desktop that is logged in writes `[com.freerdp.gdi] … framebuffer format`; through a pipe the line may arrive only when the program ends. Without NLA it is written before any login.
+- FreeRDP 2 sends a wrong password twice when it opens a desktop and once with `+auth-only`, so it tries the login alone first. Through a pseudo-terminal the framebuffer line comes at once, and the desktop outlives a killed `yard`.
+- FreeRDP is looked for in fixed folders only, never on the `PATH`, and must be changeable by root or the user alone.
+
+Since then, against a real `sshd` (Ubuntu 26.04, OpenSSH 10.2) and in containers (OpenSSH 10.0): password login
+through `keyboard-interactive` (PAM) works; one wrong password is one failed login and a jump host that asks for a
+password sees none (trixie, password and `keyboard-interactive`); `ProxyJump` works with a key on the jump host. xrdp
+without NLA is read, and the check and "Open" say `reached`.
+
+**Not verified.** Open until the run on the virtual machines ends: a Windows OpenSSH server; FreeRDP against a Windows
+server (a login that works, the exit codes of a wrong password and a locked account, `/dynamic-resolution`, the code
+when its window is closed, logged off or disconnected, `DOMAIN\name` and `name@domain`, reading Windows' certificate).
+Not tried by anyone: how Windows App, KRDC, Connections and Remmina take an address; Homebrew FreeRDP and the
+password window of `sdl-freerdp`; the SSH login helpers on macOS; OpenSSH 8.5 itself.
 TypeSafe was not asked to score the approaches: its live calls need the owner's leave and a budget.
 
 ## Left to the builder

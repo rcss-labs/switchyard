@@ -109,10 +109,14 @@ pub enum Command {
 pub enum ServersCommand {
     /// Open the desktop of an RDP server (the app runs this)
     Open { id: String },
+    /// Called by `ssh` once the login worked
+    #[command(hide = true)]
+    LoggedIn { id: String, attempt: String },
     /// Called by `ssh`: report the offered host key, print the accepted one
     #[command(hide = true)]
     HostKey {
         id: String,
+        attempt: String,
         asked: String,
         key_type: String,
         key: String,
@@ -456,12 +460,20 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
                 let _ = out.flush();
                 std::process::exit(code)
             }
+            Some(ServersCommand::LoggedIn { id, attempt }) => {
+                crate::servers::logged_in(&ctx, &id, &attempt);
+                Ok(())
+            }
             Some(ServersCommand::HostKey {
                 id,
+                attempt,
                 asked,
                 key_type,
                 key,
-            }) => crate::servers::host_key(&id, &asked, &key_type, &key),
+            }) => {
+                crate::servers::host_key(&ctx, &id, &attempt, &asked, &key_type, &key, out);
+                Ok(())
+            }
         },
         Command::Connect(args) => {
             let _ = out.flush();

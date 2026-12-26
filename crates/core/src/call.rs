@@ -13,10 +13,10 @@ use switchyard_proto::{
     AdoptRun, AnswerQuestion, CirclesQuiet, ClaimRun, CollisionQuiet, HookAnswer, RegisterTerminal,
     RunExited, RunStarted, StatusLineReport, StopAll, TellSession,
 };
+use switchyard_proto::{FieldProblem, ServerInput, AUTH_KEY_FILE, AUTH_PASSWORD, MAX_SECRET};
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
 use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsReady, PullsSend, PullsSetUrl};
 use switchyard_proto::{SearchContinue, SearchConversation, SearchQuery};
-use switchyard_proto::{ServerInput, AUTH_KEY_FILE, AUTH_PASSWORD, MAX_SECRET};
 use switchyard_secrets::Secret;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -218,6 +218,10 @@ pub struct ServersAcceptParams {
 pub struct ServersSecretParams {
     pub session_id: String,
     pub id: String,
+    /// The server as `servers.list` showed it to this connection.
+    pub revision: u64,
+    /// One `yard connect`, check or open.
+    pub attempt: String,
     pub prompt: String,
 }
 impl std::fmt::Debug for ServersSecretParams {
@@ -232,6 +236,10 @@ impl std::fmt::Debug for ServersSecretParams {
 pub struct ServersHostKeyParams {
     pub session_id: String,
     pub id: String,
+    /// The server as `servers.list` showed it to this connection.
+    pub revision: u64,
+    /// The same as of the `servers.secret` that follows.
+    pub attempt: String,
     /// The name the login program looks up.
     pub asked: String,
     #[serde(default)]
@@ -244,26 +252,44 @@ pub struct ServersHostKeyParams {
 pub struct ServersResultParams {
     pub session_id: String,
     pub id: String,
+    /// The connection whose login ended: the same as of its `servers.host_key`.
+    pub attempt: String,
     pub revision: u64,
     pub outcome: String,
     #[serde(default)]
     pub detail: Option<String>,
 }
 
-/// What `yard` sends goes into known_hosts lines and sentences: none of it may hold more than
-/// it says.
-fn servers_save_problem(p: &ServersSaveParams) -> Option<String> {
+fn servers_save_problem(p: &ServersSaveParams) -> Option<FieldProblem> {
     if let Err(problem) = p.server.validate() {
         return Some(problem);
     }
     let secret = p.secret.as_ref()?.expose();
+    let refused = |message: String| {
+        Some(FieldProblem {
+            field: "secret",
+            message,
+        })
+    };
     if !matches!(p.server.auth.as_str(), AUTH_PASSWORD | AUTH_KEY_FILE) {
-        return Some("Only a password or a key file takes a secret.".into());
+        return refused("Only a password or a key file takes a secret.".into());
     }
     let fits = secret.len() <= MAX_SECRET && !secret.contains(['\n', '\r', '\0']);
-    (!fits).then(|| format!("The secret is one line of at most {MAX_SECRET} bytes."))
+    (!fits)
+        .then(|| format!("The secret is one line of at most {MAX_SECRET} bytes."))
+        .and_then(refused)
 }
 
+/// 32 lower-case hex digits.
+fn attempt_ok(attempt: &str) -> bool {
+    attempt.len() == 32
+        && attempt
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What `yard` sends goes into known_hosts lines and sentences: none of it may hold more than
+/// it says.
 fn servers_host_key_ok(p: &ServersHostKeyParams) -> bool {
     let only = |text: &str, most: usize, extra: &str| {
         (1..=most).contains(&text.len())
@@ -666,11 +692,23 @@ impl Call {
                 bad("id must be 1 to 256 characters")
             }
             Call::ServersSave(p) => match servers_save_problem(p) {
-                Some(problem) => bad(&problem),
+                Some(problem) => Err(RpcError {
+                    data: Some(serde_json::json!({ "field": problem.field })),
+                    ..err(error_code::INVALID_PARAMS, problem.message)
+                }),
                 None => Ok(()),
             },
             Call::ServersAccept(p) if !id_ok(&p.id) || !id_ok(&p.fingerprint) => {
                 bad("id and fingerprint must be 1 to 256 characters")
+            }
+            Call::ServersSecret(p) if !attempt_ok(&p.attempt) => {
+                bad("attempt must be 32 lower-case hex digits")
+            }
+            Call::ServersHostKey(p) if !attempt_ok(&p.attempt) => {
+                bad("attempt must be 32 lower-case hex digits")
+            }
+            Call::ServersResult(p) if !attempt_ok(&p.attempt) => {
+                bad("attempt must be 32 lower-case hex digits")
             }
             Call::ServersSecret(p) if !id_ok(&p.id) || p.prompt.chars().count() > 300 => {
                 bad("id must be 1 to 256 characters and the prompt at most 300")
@@ -1213,6 +1251,8 @@ mod tests {
         }
     }
 
+    const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
+
     /// Every method of the servers with params that fit; `server` is what is saved.
     fn servers_cases(server: Value) -> Vec<(&'static str, Value)> {
         let of = json!({"session_id": "s", "id": "v"});
@@ -1234,15 +1274,17 @@ mod tests {
             ("servers.open", of.clone()),
             (
                 "servers.secret",
-                with(json!({"prompt": "u@h's password: "})),
+                with(json!({"attempt": ATTEMPT, "revision": 1, "prompt": "u@h's password: "})),
             ),
             (
                 "servers.host_key",
-                with(json!({"asked": "[h]:2222", "key_type": "ssh-ed25519", "key": "AAAA"})),
+                with(
+                    json!({"attempt": ATTEMPT, "revision": 1, "asked": "[h]:2222", "key_type": "ssh-ed25519", "key": "AAAA"}),
+                ),
             ),
             (
                 "servers.result",
-                with(json!({"revision": 1, "outcome": "ok"})),
+                with(json!({"attempt": ATTEMPT, "revision": 1, "outcome": "ok"})),
             ),
         ]
     }
@@ -1262,7 +1304,7 @@ mod tests {
             refused.message
         );
         // Nor is the question of a login program shown.
-        let params = json!({"session_id": "s", "id": "v", "prompt": "hunter2-value"});
+        let params = json!({"session_id": "s", "id": "v", "attempt": ATTEMPT, "revision": 1, "prompt": "hunter2-value"});
         let call = Call::parse("servers.secret", &params).unwrap();
         assert!(!format!("{call:?}").contains("hunter2-value"));
     }
@@ -1300,8 +1342,8 @@ mod tests {
         let server =
             |auth: &str| json!({"name": "db1", "protocol": "ssh", "address": "h", "auth": auth});
         let save = |auth: &str, secret: String| json!({"session_id": "s", "server": server(auth), "secret": secret});
-        let host_key = |asked: &str, key_type: &str, key: &str| json!({"session_id": "s", "id": "v", "asked": asked, "key_type": key_type, "key": key});
-        let prompt = |text: String| json!({"session_id": "s", "id": "v", "prompt": text});
+        let host_key = |asked: &str, key_type: &str, key: &str| json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "asked": asked, "key_type": key_type, "key": key});
+        let prompt = |text: String| json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "prompt": text});
         let good = [
             ("servers.save", save("password", "x".repeat(8192))),
             ("servers.save", save("key_file", String::new())),
@@ -1312,7 +1354,7 @@ mod tests {
             ),
             (
                 "servers.host_key",
-                json!({"session_id": "s", "id": "v", "asked": "h"}),
+                json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "asked": "h"}),
             ),
             ("servers.secret", prompt("ä".repeat(300))),
         ];
@@ -1346,7 +1388,7 @@ mod tests {
             ),
             (
                 "servers.host_key",
-                json!({"session_id": "s", "id": "v", "asked": "h", "key": "AAAA"}),
+                json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "asked": "h", "key": "AAAA"}),
             ),
             ("servers.secret", prompt("p".repeat(301))),
             ("servers.list", json!({"session_id": ""})),
@@ -1359,6 +1401,70 @@ mod tests {
                 error_code::INVALID_PARAMS,
                 "{method} {params}"
             );
+        }
+    }
+
+    #[test]
+    fn an_attempt_is_32_lower_case_hex_digits() {
+        let calls = [
+            (
+                "servers.secret",
+                json!({"session_id": "s", "id": "v", "revision": 1, "prompt": "Password:"}),
+            ),
+            (
+                "servers.host_key",
+                json!({"session_id": "s", "id": "v", "revision": 1, "asked": "h"}),
+            ),
+            (
+                "servers.result",
+                json!({"session_id": "s", "id": "v", "revision": 1, "outcome": "ok"}),
+            ),
+        ];
+        for (method, params) in calls {
+            let missing = Call::parse(method, &params).unwrap_err();
+            assert_eq!(missing.code, error_code::INVALID_PARAMS, "{method}");
+            let longer = format!("{ATTEMPT}0");
+            let upper = ATTEMPT.to_uppercase();
+            for attempt in ["", &ATTEMPT[1..], &longer, &upper, &"g".repeat(32)] {
+                let mut params = params.clone();
+                params["attempt"] = json!(attempt);
+                let call = Call::parse(method, &params).unwrap();
+                assert!(call.validate().is_err(), "{method} {attempt:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_save_names_its_field() {
+        let cases = [
+            ("name", json!({"name": "-x"})),
+            ("protocol", json!({"protocol": "winrm"})),
+            ("address", json!({"address": "u@h"})),
+            ("address", json!({"address": "-x"})),
+            ("port", json!({"port": 0})),
+            ("user", json!({"user": "-l root"})),
+            ("auth", json!({"auth": "token"})),
+            ("key_file", json!({"auth": "key_file"})),
+            ("key_file", json!({"key_file": "/k"})),
+        ];
+        let save = |changed: &Value, secret: &str| {
+            let mut server =
+                json!({"name": "db1", "protocol": "ssh", "address": "h", "auth": "own"});
+            let all = server.as_object_mut().unwrap();
+            all.extend(changed.as_object().unwrap().clone());
+            let params = json!({"session_id": "s", "server": server, "secret": secret});
+            Call::parse("servers.save", &params)
+                .unwrap()
+                .validate()
+                .unwrap_err()
+        };
+        for (field, changed) in cases {
+            let refused = save(&changed, "");
+            assert_eq!(refused.data, Some(json!({"field": field})), "{changed}");
+        }
+        let password = json!({"auth": "password"});
+        for (changed, secret) in [(&json!({}), "x"), (&password, "a\nb")] {
+            assert_eq!(save(changed, secret).data, Some(json!({"field": "secret"})));
         }
     }
 

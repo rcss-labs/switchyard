@@ -1,35 +1,866 @@
-//! The list of an agent's servers: read, add, change, remove, and the event.
+//! The list of an agent's servers: read, add, change, remove, and the event. Only this file
+//! knows the form of `session_servers.data`.
 
 use super::super::*;
-use super::not_built;
+use super::life::finished;
 use crate::call::{ServersRefParams, ServersSaveParams};
-use switchyard_proto::{Servers, PROTOCOLS};
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::time::Duration;
+use switchyard_proto::{
+    HostKey, Server, ServerInput, ServerProblem, Servers, AUTH_KEY_FILE, AUTH_PASSWORD,
+    HOST_KEY_CHANGED, HOST_KEY_NONE, HOST_KEY_OFFERED, LOCAL_HOST, MAX_SERVERS, PROBLEM_FAILED,
+    PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW, PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS,
+    PROTOCOL_RDP, STATE_NEEDS_YOU, STATE_NEW,
+};
+use switchyard_secrets::{server_account, Secret};
+use switchyard_store::StoredServer;
+
+const EVENT_GAP: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
-pub(crate) struct Kept {}
+pub(crate) struct Kept {
+    /// One for each server, held while it is saved, also while the key store is waited for.
+    saves: Mutex<HashMap<Of, Arc<tokio::sync::Mutex<()>>>>,
+    /// The key store entries whose write is not over: none of them is deleted or struck off.
+    writing: Arc<Mutex<HashSet<String>>>,
+    /// Held for every read and write back of a row: a change is not lost beside another.
+    rows: Mutex<()>,
+    events: Arc<Mutex<HashMap<String, EventSlot>>>,
+}
 
-impl Engine {
-    pub(crate) async fn servers_list(&self, _session_id: &str) -> Result<Servers, RpcError> {
-        Ok(Servers {
-            servers: Vec::new(),
-            protocols: PROTOCOLS.iter().map(|p| p.to_string()).collect(),
-            computer: String::new(),
-            secret_store: String::new(),
-            usable: false,
-            note: None,
-            rdp_program: None,
+/// A session and a server of it.
+type Of = (String, String);
+
+/// Held while the write of a key store entry is not over.
+struct Writing(Arc<Mutex<HashSet<String>>>, String);
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
+
+#[derive(Default)]
+struct EventSlot {
+    sent: Option<tokio::time::Instant>,
+    waiting: bool,
+}
+
+/// A key or certificate in full, `key` in base64.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct FullKey {
+    pub(super) key_type: String,
+    pub(super) key: String,
+}
+
+/// What is stored of a server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Stored {
+    pub(super) server: Server,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) accepted: Option<FullKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) offered: Option<FullKey>,
+    /// The login was refused and the owner has not acted: no secret goes out. It stands also
+    /// while another problem is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) refused: Option<ServerProblem>,
+    /// The key store entry of the secret; `has_secret` says whether there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) entry: Option<String>,
+}
+
+/// The fields this version knows. Every other one is a newer version's and stays.
+const TOP_FIELDS: &[&str] = &["server", "accepted", "offered", "refused", "entry"];
+const SERVER_FIELDS: &[&str] = &[
+    "id",
+    "name",
+    "protocol",
+    "address",
+    "port",
+    "user",
+    "auth",
+    "key_file",
+    "has_secret",
+    "host_key",
+    "state",
+    "problem",
+    "worked_at",
+    "revision",
+];
+
+pub(super) struct Row {
+    pub(super) session_id: String,
+    pub(super) position: i64,
+    /// The data as read.
+    raw: Value,
+    pub(super) stored: Stored,
+}
+
+fn keep_unknown(old: &Value, new: &mut Value, known: &[&str]) {
+    let (Some(old), Some(new)) = (old.as_object(), new.as_object_mut()) else {
+        return;
+    };
+    for (field, value) in old {
+        if !known.contains(&field.as_str()) {
+            new.insert(field.clone(), value.clone());
+        }
+    }
+}
+
+impl Row {
+    fn new(session_id: &str, position: i64, stored: Stored) -> Row {
+        Row {
+            session_id: session_id.to_string(),
+            position,
+            raw: Value::Null,
+            stored,
+        }
+    }
+
+    fn read(row: StoredServer) -> Option<Row> {
+        let raw: Value = serde_json::from_str(&row.data).ok()?;
+        let stored = Stored::deserialize(&raw).ok()?;
+        Some(Row {
+            session_id: row.session_id,
+            position: row.position,
+            raw,
+            stored,
         })
     }
 
-    pub(crate) async fn servers_save(&self, _p: ServersSaveParams) -> Result<Servers, RpcError> {
-        Err(not_built())
+    fn data(&self) -> Result<String, RpcError> {
+        let mut data = serde_json::to_value(&self.stored).map_err(internal)?;
+        keep_unknown(&self.raw, &mut data, TOP_FIELDS);
+        keep_unknown(&self.raw["server"], &mut data["server"], SERVER_FIELDS);
+        Ok(data.to_string())
+    }
+}
+
+/// What a server is shown with when nothing but its key and a refusal is known of it: a key
+/// that waits for the owner comes first, then the refusal, else it is as never tried.
+pub(super) fn settle(stored: &mut Stored) {
+    let waiting = match stored.server.host_key.state.as_str() {
+        HOST_KEY_OFFERED => Some(host_key_problem(PROBLEM_HOST_KEY_NEW, &stored.server)),
+        HOST_KEY_CHANGED => Some(host_key_problem(PROBLEM_HOST_KEY_CHANGED, &stored.server)),
+        _ => None,
+    };
+    let problem = waiting.or_else(|| stored.refused.clone());
+    stored.server.state = if problem.is_some() {
+        STATE_NEEDS_YOU
+    } else {
+        STATE_NEW
+    }
+    .into();
+    stored.server.problem = problem;
+}
+
+pub(super) fn host_key_problem(kind: &str, server: &Server) -> ServerProblem {
+    let certificate = server.protocol == PROTOCOL_RDP;
+    let text = match (kind, certificate) {
+        (PROBLEM_HOST_KEY_CHANGED, _) => {
+            "The server's key has changed. Nothing is sent to it until you accept the new key."
+        }
+        (_, true) => "Check the server's certificate.",
+        _ => "Check the server's key.",
+    };
+    ServerProblem {
+        kind: kind.into(),
+        text: text.into(),
+    }
+}
+
+fn is_host_key_problem(problem: &ServerProblem) -> bool {
+    [PROBLEM_HOST_KEY_NEW, PROBLEM_HOST_KEY_CHANGED].contains(&problem.kind.as_str())
+}
+
+fn is_refusal(problem: &ServerProblem) -> bool {
+    [PROBLEM_REFUSED, PROBLEM_PASSPHRASE].contains(&problem.kind.as_str())
+}
+
+impl Engine {
+    pub(super) fn server_rows(&self, session_id: &str) -> Result<Vec<Row>, RpcError> {
+        let rows = self.store.servers_of(session_id).map_err(store_err)?;
+        Ok(rows.into_iter().filter_map(Row::read).collect())
     }
 
-    pub(crate) async fn servers_remove(&self, _p: ServersRefParams) -> Result<Servers, RpcError> {
-        Err(not_built())
+    /// Whether the session has rows that this version cannot read.
+    pub(super) fn server_rows_unread(&self, session_id: &str) -> bool {
+        let all = self.store.servers_of(session_id);
+        all.map_or(true, |all| {
+            all.into_iter().any(|row| Row::read(row).is_none())
+        })
     }
 
-    /// Sends `servers_changed`, at most once a second for a session.
-    #[allow(dead_code)]
-    pub(crate) fn server_changed(&self, _session_id: &str) {}
+    pub(super) fn server_row(&self, session_id: &str, id: &str) -> Result<Row, RpcError> {
+        self.server_rows(session_id)?
+            .into_iter()
+            .find(|row| row.stored.server.id == id)
+            .ok_or_else(|| not_found("server"))
+    }
+
+    fn put_server_row(&self, row: &Row) -> Result<(), RpcError> {
+        self.store
+            .put_server(&StoredServer {
+                session_id: row.session_id.clone(),
+                id: row.stored.server.id.clone(),
+                position: row.position,
+                data: row.data()?,
+            })
+            .map_err(store_err)
+    }
+
+    /// Read, change, write and tell. `change` answers false when it changed nothing.
+    pub(super) fn change_server(
+        &self,
+        session_id: &str,
+        id: &str,
+        change: impl FnOnce(&mut Stored) -> bool,
+    ) -> Result<Stored, RpcError> {
+        let _rows = self.servers.book.rows.lock().unwrap();
+        let mut row = self.server_row(session_id, id)?;
+        if change(&mut row.stored) {
+            self.put_server_row(&row)?;
+            self.server_changed(session_id);
+        }
+        Ok(row.stored)
+    }
+
+    pub(crate) async fn servers_list(&self, session_id: &str) -> Result<Servers, RpcError> {
+        let session = self.session(session_id)?;
+        let done = finished(session.state);
+        let servers = self
+            .server_rows(session_id)?
+            .into_iter()
+            .map(|row| {
+                let mut server = row.stored.server;
+                server.has_secret &= !done;
+                server
+            })
+            .collect();
+        let (usable, note) = self.servers_usable(&session);
+        Ok(Servers {
+            servers,
+            protocols: PROTOCOLS.iter().map(|p| p.to_string()).collect(),
+            computer: computer_of(&session),
+            secret_store: self.broker.secret_store_name().into(),
+            usable,
+            note,
+            update_command: self.servers_update_command(&session),
+            rdp_program: self.servers_rdp_program(Some(session_id)).await,
+        })
+    }
+
+    pub(crate) async fn servers_save(&self, p: ServersSaveParams) -> Result<Servers, RpcError> {
+        let session_id = p.session_id.clone();
+        self.save_server(p).await?;
+        self.servers_list(&session_id).await
+    }
+
+    async fn save_server(&self, p: ServersSaveParams) -> Result<(), RpcError> {
+        let session_id = p.session_id.as_str();
+        let done = |session: Session| finished(session.state);
+        if done(self.session(session_id)?) {
+            return Err(conflict("This agent is finished."));
+        }
+        let input = p.server;
+        let id = match &input.id {
+            Some(id) => id.clone(),
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        // Only another save of this server waits for this one. A new one has no other.
+        let lock = input
+            .id
+            .as_ref()
+            .map(|_| self.server_save_lock(session_id, &id));
+        let _save = match &lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        let old = match &input.id {
+            Some(_) => match self.server_row(session_id, &id) {
+                Ok(row) => Some(row.stored),
+                Err(e) => {
+                    self.server_save_lock_forget(session_id, &id);
+                    return Err(e);
+                }
+            },
+            None => None,
+        };
+        self.name_and_room(
+            &self.server_rows(session_id)?,
+            &id,
+            &input.name,
+            old.is_none(),
+        )?;
+        // Every secret gets an entry of its own, and the row is pointed at it once it is
+        // written. So a write that is late, or that a stop of Core cuts off, is never read.
+        let part = uuid::Uuid::new_v4().simple().to_string();
+        let account = server_account(session_id, &id, &part)
+            .ok_or_else(|| invalid("this session cannot have servers"))?;
+
+        let old = old.as_ref();
+        let had = old.is_some_and(|old| old.entry.is_some());
+        let takes_one = [AUTH_PASSWORD, AUTH_KEY_FILE].contains(&input.auth.as_str());
+        let auth_changed = old.is_some_and(|old| old.server.auth != input.auth);
+        let writing = match p.secret {
+            Some(secret) => Some(self.server_entry_write(&account, secret).await?),
+            None => None,
+        };
+        let written = writing.is_some();
+        let dropped = !written && had && (p.forget_secret || auth_changed || !takes_one);
+
+        let saved = {
+            let _rows = self.servers.book.rows.lock().unwrap();
+            let rows = self.server_rows(session_id)?;
+            self.name_and_room(&rows, &id, &input.name, old.is_none())
+                .and_then(|()| {
+                    // As it is now: the key may have been offered while the key store answered.
+                    let mut row = match old {
+                        Some(_) => self.server_row(session_id, &id)?,
+                        None => Row::new(
+                            session_id,
+                            rows.iter().map(|r| r.position).max().unwrap_or(0) + 1,
+                            new_server(&id, &input),
+                        ),
+                    };
+                    let renamed = row.stored.server.name != input.name;
+                    let before = row.stored.server.revision;
+                    let replaced = row.stored.entry.take();
+                    // The agent may have finished meanwhile: nothing of it is kept.
+                    // Removed meanwhile: its row would stay until the next start.
+                    let entry = if done(self.session(session_id)?) {
+                        None
+                    } else if written {
+                        Some(account.clone())
+                    } else {
+                        replaced.clone().filter(|_| !dropped)
+                    };
+                    let replaced = replaced.filter(|old| entry.as_ref() != Some(old));
+                    if let Some(replaced) = &replaced {
+                        self.store
+                            .note_secret_leftover(replaced)
+                            .map_err(store_err)?;
+                    }
+                    let changed = written || replaced.is_some();
+                    let mut row = changed_server(row, input, entry.is_some(), changed);
+                    row.stored.entry = entry;
+                    self.put_server_row(&row)?;
+                    if written && row.stored.entry.is_some() {
+                        self.store
+                            .clear_secret_leftover(&account)
+                            .map_err(store_err)?;
+                    }
+                    Ok((row.stored.server.revision != before, renamed, replaced))
+                })
+        };
+        drop(writing);
+        // What no row names goes: the new one of a save that did not happen, or the old one.
+        if written {
+            self.server_entry_delete(&account).await?;
+        }
+        let (revised, renamed, replaced) = saved?;
+        if let Some(replaced) = replaced {
+            self.server_entry_delete(&replaced).await?;
+        }
+        if revised {
+            self.server_memory_forget(session_id, &id);
+        } else if renamed {
+            self.server_told_forget(session_id, &id);
+        }
+        self.server_changed(session_id);
+        Ok(())
+    }
+
+    /// Upper and lower case do not tell two names apart, and an agent has only so many.
+    fn name_and_room(&self, rows: &[Row], id: &str, name: &str, new: bool) -> Result<(), RpcError> {
+        let others = rows.iter().map(|row| &row.stored.server);
+        if let Some(other) = others
+            .filter(|other| other.id != id)
+            .find(|other| other.name.eq_ignore_ascii_case(name))
+        {
+            return Err(RpcError {
+                data: Some(json!({"field": "name"})),
+                ..conflict(format!(
+                    "This agent already has a server named {}.",
+                    other.name
+                ))
+            });
+        }
+        if new && rows.len() >= MAX_SERVERS {
+            return Err(conflict(format!(
+                "An agent has at most {MAX_SERVERS} servers."
+            )));
+        }
+        Ok(())
+    }
+
+    fn server_save_lock(&self, session_id: &str, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let of = (session_id.to_string(), id.to_string());
+        let mut saves = self.servers.book.saves.lock().unwrap();
+        saves.entry(of).or_default().clone()
+    }
+
+    fn server_save_lock_forget(&self, session_id: &str, id: &str) {
+        let of = (session_id.to_string(), id.to_string());
+        self.servers.book.saves.lock().unwrap().remove(&of);
+    }
+
+    /// Writes a new entry, noted as left over until a row names it.
+    async fn server_entry_write(&self, account: &str, secret: Secret) -> Result<Writing, RpcError> {
+        let writing = self.servers.book.writing.clone();
+        writing.lock().unwrap().insert(account.to_string());
+        let writing = Writing(writing, account.to_string());
+        self.store
+            .note_secret_leftover(account)
+            .map_err(store_err)?;
+        let (broker, name) = (self.broker.clone(), account.to_string());
+        let mut running =
+            tokio::task::spawn_blocking(move || broker.set_server_secret(&name, secret));
+        let why = match tokio::time::timeout(self.cfg.secret_timeout, &mut running).await {
+            Ok(Ok(Ok(()))) => return Ok(writing),
+            Ok(done) => {
+                let why = match done {
+                    Ok(Err(e)) => e.to_string(),
+                    Err(e) => e.to_string(),
+                    Ok(Ok(())) => String::new(),
+                };
+                // A write that failed may have left something.
+                drop(writing);
+                self.server_entry_delete(account).await?;
+                why
+            }
+            Err(_) => {
+                let (engine, account) = (self.arc(), account.to_string());
+                tokio::spawn(async move {
+                    let _ = running.await;
+                    drop(writing);
+                    if let Err(e) = engine.server_entry_delete(&account).await {
+                        tracing::warn!("a password written late stays noted: {}", e.message);
+                    }
+                });
+                "the secret store did not answer in time".into()
+            }
+        };
+        Err(RpcError {
+            data: Some(json!({"field": "secret"})),
+            ..rpc(
+                error_code::CREDENTIALS_UNAVAILABLE,
+                format!(
+                    "{} did not take the password, so nothing was saved. {why}",
+                    self.broker.secret_store_name()
+                ),
+            )
+        })
+    }
+
+    /// Deletes a key store entry that no row names. Every deletion of an entry goes through
+    /// here: one whose write is not over stays noted, one a row names is only struck off the
+    /// notes, and one that cannot be deleted now is deleted at Core's next start. False when
+    /// the key store did not answer.
+    pub(crate) async fn server_entry_delete(&self, account: &str) -> Result<bool, RpcError> {
+        self.store
+            .note_secret_leftover(account)
+            .map_err(store_err)?;
+        if self.servers.book.writing.lock().unwrap().contains(account) {
+            return Ok(true);
+        }
+        let session_id = account.split('.').next().unwrap_or_default();
+        let named = self
+            .server_entries(session_id)?
+            .iter()
+            .any(|entry| entry == account);
+        if !named {
+            let (broker, name) = (self.broker.clone(), account.to_string());
+            let deleted = super::super::blocking(self.cfg.secret_timeout, move || {
+                broker.delete_server_secret(&name)
+            })
+            .await;
+            match deleted {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!("a server's secret stays until the next start: {e}");
+                    return Ok(true);
+                }
+                Err(_) => return Ok(false),
+            }
+        }
+        self.store
+            .clear_secret_leftover(account)
+            .map_err(store_err)?;
+        Ok(true)
+    }
+
+    /// The key store entries the rows of a session name.
+    pub(crate) fn server_entries(&self, session_id: &str) -> Result<Vec<String>, RpcError> {
+        let rows = self.server_rows(session_id)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.stored.entry)
+            .collect())
+    }
+
+    /// The row goes at once, whatever a save or the key store is doing.
+    pub(crate) async fn servers_remove(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
+        self.session(&p.session_id)?;
+        let entry = {
+            let _rows = self.servers.book.rows.lock().unwrap();
+            let entry = self.server_row(&p.session_id, &p.id)?.stored.entry;
+            if let Some(entry) = &entry {
+                self.store.note_secret_leftover(entry).map_err(store_err)?;
+            }
+            self.store
+                .delete_server(&p.session_id, &p.id)
+                .map_err(store_err)?;
+            entry
+        };
+        self.server_save_lock_forget(&p.session_id, &p.id);
+        self.server_memory_forget(&p.session_id, &p.id);
+        self.server_changed(&p.session_id);
+        // An entry that is being written is noted already and goes when the write is over.
+        if let Some(entry) = entry {
+            self.server_entry_delete(&entry).await?;
+        }
+        self.servers_list(&p.session_id).await
+    }
+
+    /// The session is removed: nothing of its servers is remembered any more. Its rows and key
+    /// store entries are the caller's to delete.
+    pub(crate) fn servers_forget_session(&self, session_id: &str) {
+        self.server_memory_forget_session(session_id);
+        let book = &self.servers.book;
+        book.saves
+            .lock()
+            .unwrap()
+            .retain(|of, _| of.0 != session_id);
+        book.events.lock().unwrap().remove(session_id);
+    }
+
+    /// The owner acts on a server: a refused login, or a passphrase that was missing, keeps the
+    /// secret back no longer.
+    pub(crate) fn servers_clear_refusal(&self, session_id: &str, id: &str) -> Result<(), RpcError> {
+        self.server_refusal_forgotten(session_id, id);
+        self.change_server(session_id, id, |stored| {
+            let shown = stored.server.problem.as_ref().is_some_and(is_refusal);
+            let kept = stored.refused.take().is_some();
+            if shown {
+                settle(stored);
+            }
+            kept || shown
+        })?;
+        Ok(())
+    }
+
+    /// Deletes every secret of a session, those its rows name and those noted: no server says
+    /// it has one, and no attempt that is open gets one. The session row may be gone already.
+    pub(crate) async fn servers_secrets_gone(&self, session_id: &str) -> Result<(), RpcError> {
+        self.server_attempts_end(session_id);
+        let of_session = format!("{session_id}.");
+        let mut entries = self.store.secret_leftovers().map_err(store_err)?;
+        entries.retain(|entry| entry.starts_with(&of_session));
+        {
+            let _rows = self.servers.book.rows.lock().unwrap();
+            let mut changed = false;
+            for mut row in self.server_rows(session_id)? {
+                let entry = row.stored.entry.take();
+                if let Some(entry) = &entry {
+                    // Noted before the row lets go of it.
+                    self.store.note_secret_leftover(entry).map_err(store_err)?;
+                }
+                if entry.is_some() || row.stored.server.has_secret {
+                    row.stored.server.has_secret = false;
+                    row.stored.server.revision += 1;
+                    password_gone(&mut row.stored);
+                    self.put_server_row(&row)?;
+                    changed = true;
+                }
+                entries.extend(entry);
+            }
+            if changed {
+                self.server_changed(session_id);
+            }
+        }
+        entries.sort();
+        entries.dedup();
+        for entry in entries {
+            // A key store that does not answer would be waited for once for each entry.
+            if !self.server_entry_delete(&entry).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends `servers_changed`, at most once a second for a session. A change within that
+    /// second is told at its end.
+    pub(crate) fn server_changed(&self, session_id: &str) {
+        let events = self.servers.book.events.clone();
+        let mut slots = events.lock().unwrap();
+        let slot = slots.entry(session_id.to_string()).or_default();
+        if slot.waiting {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let event = Event::ServersChanged {
+            session_id: session_id.to_string(),
+        };
+        match slot.sent.map(|at| at + EVENT_GAP).filter(|due| *due > now) {
+            None => {
+                slot.sent = Some(now);
+                self.bus.publish(&event);
+            }
+            Some(due) => {
+                slot.waiting = true;
+                let (bus, events, id) = (self.bus.clone(), events.clone(), session_id.to_string());
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(due).await;
+                    if let Some(slot) = events.lock().unwrap().get_mut(&id) {
+                        *slot = EventSlot {
+                            sent: Some(due),
+                            waiting: false,
+                        };
+                    }
+                    bus.publish(&event);
+                });
+            }
+        }
+    }
+}
+
+/// What a server says that lost its password with the end of its agent, for when the agent is
+/// taken up again. A key that waits for the owner comes first.
+fn password_gone(stored: &mut Stored) {
+    if stored
+        .server
+        .problem
+        .as_ref()
+        .is_some_and(is_host_key_problem)
+    {
+        return;
+    }
+    stored.server.state = STATE_NEEDS_YOU.into();
+    stored.server.problem = Some(ServerProblem {
+        kind: PROBLEM_FAILED.into(),
+        text: "Its password was deleted when the agent finished. Type it again.".into(),
+    });
+}
+
+/// "this computer" or the host's name: where the agent runs.
+pub(super) fn computer_of(session: &Session) -> String {
+    if session.host == LOCAL_HOST {
+        "this computer".into()
+    } else {
+        session.host.clone()
+    }
+}
+
+fn new_server(id: &str, input: &ServerInput) -> Stored {
+    Stored {
+        server: Server {
+            id: id.into(),
+            name: input.name.clone(),
+            protocol: input.protocol.clone(),
+            address: input.address.clone(),
+            port: input.port,
+            user: input.user.clone(),
+            auth: input.auth.clone(),
+            key_file: input.key_file.clone(),
+            has_secret: false,
+            host_key: HostKey {
+                state: HOST_KEY_NONE.into(),
+                accepted: None,
+                offered: None,
+            },
+            state: STATE_NEW.into(),
+            problem: None,
+            worked_at: None,
+            revision: 0,
+        },
+        accepted: None,
+        offered: None,
+        refused: None,
+        entry: None,
+    }
+}
+
+/// The row with what the owner saved. The revision grows when it is another server now; then
+/// what was refused or tried of the old one no longer counts.
+fn changed_server(mut row: Row, input: ServerInput, has_secret: bool, secret_changed: bool) -> Row {
+    let stored = &mut row.stored;
+    let server = &mut stored.server;
+    let moved = server.address != input.address
+        || server.port != input.port
+        || server.protocol != input.protocol;
+    let revised = server.revision == 0
+        || moved
+        || server.user != input.user
+        || server.auth != input.auth
+        || server.key_file != input.key_file
+        || secret_changed;
+    server.name = input.name;
+    server.protocol = input.protocol;
+    server.address = input.address;
+    server.port = input.port;
+    server.user = input.user;
+    server.auth = input.auth;
+    server.key_file = input.key_file;
+    server.has_secret = has_secret;
+    if revised {
+        server.revision += 1;
+        stored.refused = None;
+    }
+    if moved {
+        server.host_key = HostKey {
+            state: HOST_KEY_NONE.into(),
+            accepted: None,
+            offered: None,
+        };
+        server.worked_at = None;
+        server.problem = None;
+        server.state = STATE_NEW.into();
+        stored.accepted = None;
+        stored.offered = None;
+    } else if revised && !server.problem.as_ref().is_some_and(is_host_key_problem) {
+        settle(stored);
+    }
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+    impl switchyard_secrets::CommandRunner for Nothing {
+        fn run(
+            &self,
+            _: &switchyard_secrets::CommandSpec,
+        ) -> std::io::Result<switchyard_secrets::CommandOutput> {
+            Err(std::io::Error::other("no commands"))
+        }
+    }
+
+    fn engine(dir: &std::path::Path) -> Arc<Engine> {
+        let mut cfg = CoreConfig::from_env().unwrap();
+        cfg.home = dir.into();
+        cfg.data_dir = dir.into();
+        let http = switchyard_intake::FakeHttp::new(|_| {
+            switchyard_intake::HttpResponse::json(200, &json!({}))
+        });
+        Engine::new(
+            cfg,
+            Arc::new(Store::open(dir.join("db")).unwrap()),
+            Arc::new(Broker::new(Arc::new(Nothing))),
+            Arc::new(http),
+            EventBus::new(),
+        )
+    }
+
+    fn put(engine: &Engine, id: &str, data: Value) {
+        engine
+            .store
+            .put_server(&StoredServer {
+                session_id: "s".into(),
+                id: id.into(),
+                position: 1,
+                data: data.to_string(),
+            })
+            .unwrap();
+    }
+
+    fn data(engine: &Engine, id: &str) -> Value {
+        let rows = engine.store.servers_of("s").unwrap();
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        serde_json::from_str(&row.data).unwrap()
+    }
+
+    fn refused_server(id: &str, host_key: &str) -> Value {
+        let problem = json!({"kind": "refused", "text": "The server refused the password."});
+        json!({"later": 1, "refused": problem.clone(), "server": {
+            "id": id, "name": id, "protocol": "ssh", "address": "h", "auth": "password",
+            "has_secret": true, "host_key": {"state": host_key}, "state": "needs_you",
+            "problem": problem, "revision": 3, "colour": "red"}})
+    }
+
+    #[tokio::test]
+    async fn clearing_a_refusal_works_the_state_out_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        put(&engine, "a", refused_server("a", "accepted"));
+        put(&engine, "b", refused_server("b", "changed"));
+        engine.servers_clear_refusal("s", "a").unwrap();
+        engine.servers_clear_refusal("s", "b").unwrap();
+        let a = data(&engine, "a");
+        assert_eq!(a.get("refused"), None, "{a}");
+        assert_eq!(a["server"]["state"], "new");
+        assert_eq!(a["server"].get("problem"), None, "{a}");
+        assert_eq!(
+            (&a["later"], &a["server"]["colour"]),
+            (&json!(1), &json!("red"))
+        );
+        let b = data(&engine, "b");
+        assert_eq!(b.get("refused"), None, "{b}");
+        assert_eq!(b["server"]["problem"]["kind"], "host_key_changed");
+        assert_eq!(b["server"]["state"], "needs_you");
+        let unknown = engine.servers_clear_refusal("s", "c").unwrap_err();
+        assert_eq!(unknown.code, error_code::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn every_gone_secret_stays_noted_until_the_key_store_takes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let mut named = refused_server("a", "accepted");
+        named["entry"] = json!("s.a.1");
+        put(&engine, "a", named);
+        for account in ["s.b.2", "other.c.3"] {
+            engine.store.note_secret_leftover(account).unwrap();
+        }
+        // No session row, and a key store that takes nothing.
+        engine.servers_secrets_gone("s").await.unwrap();
+        let a = data(&engine, "a");
+        assert_eq!(a.get("entry"), None, "{a}");
+        assert_eq!(a["server"]["has_secret"], false);
+        assert_eq!(
+            engine.store.secret_leftovers().unwrap(),
+            ["other.c.3", "s.a.1", "s.b.2"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_note_of_an_entry_that_a_row_names_is_only_struck_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let mut named = refused_server("a", "accepted");
+        named["entry"] = json!("s.a.1");
+        put(&engine, "a", named);
+        engine.store.note_secret_leftover("s.a.1").unwrap();
+        // The key store of this engine takes nothing: a deletion would leave the note.
+        engine.server_entry_delete("s.a.1").await.unwrap();
+        assert!(engine.store.secret_leftovers().unwrap().is_empty());
+        assert_eq!(data(&engine, "a")["entry"], "s.a.1");
+    }
+
+    #[tokio::test]
+    async fn gone_secrets_are_said_by_every_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        put(&engine, "a", refused_server("a", "accepted"));
+        engine.servers_secrets_gone("s").await.unwrap();
+        let a = data(&engine, "a");
+        assert_eq!(a["server"]["has_secret"], false);
+        assert_eq!(
+            (&a["later"], &a["server"]["colour"]),
+            (&json!(1), &json!("red"))
+        );
+        assert_eq!(a["refused"]["kind"], "refused");
+        // An agent that is taken up again is told what to do.
+        assert_eq!(a["server"]["state"], "needs_you");
+        assert_eq!(
+            a["server"]["problem"],
+            json!({"kind": "failed",
+                "text": "Its password was deleted when the agent finished. Type it again."})
+        );
+    }
 }

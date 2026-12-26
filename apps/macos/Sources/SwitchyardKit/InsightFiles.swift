@@ -119,6 +119,7 @@ extension AppStore {
         case .pull: hasPull(session)
         case .files: seen.supported
         case .environment: toolbox.supported || accounts.supported
+        case .servers: servers.supported
         case .bundles: bundles.supported && !bundles.list(session.id).isEmpty
         default: true
         }

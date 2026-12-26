@@ -13,7 +13,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::ErrorKind;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile, WorkerDetail, Workers};
 use switchyard_usage::DayTable;
@@ -523,6 +525,33 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
     }
 }
 
+/// What `yard` gets to end its check in, once it is asked to.
+const CHECK_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the child ended within `limit`. It is not reaped, so that its number, which is its
+/// group's too, stays its own until `wait`.
+fn exited_within(child: &std::process::Child, limit: std::time::Duration) -> std::io::Result<bool> {
+    let started = std::time::Instant::now();
+    loop {
+        // SAFETY: all zeroes is a siginfo_t, and `waitid` writes only into it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let failed = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) } != 0;
+        if failed {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
+                return Err(error);
+            }
+        } else if info.si_signo != 0 {
+            return Ok(true);
+        }
+        if started.elapsed() >= limit {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Held while a copy is removed.
 static REMOVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -531,6 +560,7 @@ pub struct LocalBackend {
     home: PathBuf,
     agent_socket: PathBuf,
     yard: PathBuf,
+    check_limit: std::time::Duration,
     programs: Arc<ProgramFinder>,
     data_dir: PathBuf,
     workers: Arc<WorkerCache>,
@@ -553,6 +583,7 @@ impl LocalBackend {
             home,
             agent_socket: PathBuf::new(),
             yard: PathBuf::from("yard"),
+            check_limit: std::time::Duration::from_secs(30),
         }
     }
 
@@ -584,6 +615,12 @@ impl LocalBackend {
         self
     }
 
+    /// How long `server_check` waits for `yard`.
+    pub fn with_check_limit(mut self, limit: std::time::Duration) -> Self {
+        self.check_limit = limit;
+        self
+    }
+
     /// Git with the environment of the owner's terminal.
     fn git(&self) -> Git {
         Git::new(self.programs.environment())
@@ -602,6 +639,48 @@ impl LocalBackend {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
             read => read,
         }
+    }
+
+    /// Runs `yard connect NAME --check` as the session's agent would, and answers its exit code.
+    /// `yard` reports to Core by itself; what it prints is thrown away.
+    fn server_check(&self, session_id: &str, name: &str) -> OpResult<i32> {
+        if session_dir(&self.data_dir, session_id).is_none() {
+            return Err(OpError("that is not the id of a session".into()));
+        }
+        if !switchyard_proto::name_ok(name) {
+            return Err(OpError("that is not the name of a server".into()));
+        }
+        // The whole of it, as a launch gets: a login with the owner's own SSH setup needs more
+        // than `PATH`.
+        let mut command = Command::new(&self.yard);
+        command
+            .args(["connect", name, "--check"])
+            .env_clear()
+            .envs(self.programs.environment())
+            .env("SWITCHYARD_SOCKET", &self.agent_socket)
+            .env("SWITCHYARD_SESSION_ID", session_id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        switchyard_proto::process::close_inherited_fds(&mut command);
+        let mut child = command
+            .spawn()
+            .map_err(|e| OpError(format!("cannot start {}: {e}", self.yard.display())))?;
+        if exited_within(&child, self.check_limit)? {
+            return Ok(child.wait()?.code().unwrap_or(255));
+        }
+        // Asked first, so that `yard` can pass it on to its `ssh`, which has a group of its own.
+        // SAFETY: the group of a child that is not reaped yet.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) };
+        exited_within(&child, CHECK_GRACE)?;
+        // SAFETY: as above: it is still not reaped.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+        child.wait()?;
+        Err(OpError(format!(
+            "the check did not end within {} seconds",
+            self.check_limit.as_secs()
+        )))
     }
 
     /// Where the conversation is, looked for in the session's old `CODEX_HOME` first. That one had
@@ -639,7 +718,7 @@ impl LocalBackend {
             | Op::LogClose { .. }) => {
                 crate::logs::run(&self.logs, &self.data_dir.join("log-cache"), op)?
             }
-            Op::ServerCheck { .. } => return Err(OpError("not built".into())),
+            Op::ServerCheck { session_id, name } => json!(self.server_check(&session_id, &name)?),
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
             Op::YardPath => json!(self.yard.to_string_lossy()),
@@ -1533,5 +1612,38 @@ impl Workspace {
             cwd: cwd.into(),
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn sh(script: &str) -> std::process::Child {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    // A group keeps its number only while somebody, a zombie too, holds it: a leader that was
+    // reaped could leave the number to another group before the signal is sent.
+    #[test]
+    fn a_child_that_was_waited_for_is_not_reaped_yet() {
+        let mut child = sh("exit 3");
+        assert!(exited_within(&child, Duration::from_secs(5)).unwrap());
+        // SAFETY: signal 0 only asks whether the group is there.
+        assert_eq!(unsafe { libc::killpg(child.id() as i32, 0) }, 0);
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
+
+    #[test]
+    fn a_child_that_still_runs_is_said_to() {
+        let mut child = sh("sleep 30");
+        assert!(!exited_within(&child, Duration::from_millis(100)).unwrap());
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }
