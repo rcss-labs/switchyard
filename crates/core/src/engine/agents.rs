@@ -206,7 +206,9 @@ impl Engine {
                 OPENED_WITHIN.num_minutes()
             )));
         }
-        let answer = self.sessions_create_resuming(session, resume, opened_by).await?;
+        let answer = self
+            .sessions_create_resuming(session, resume, opened_by)
+            .await?;
         opened.push(now);
         Ok(answer)
     }

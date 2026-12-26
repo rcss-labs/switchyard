@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::direct::{id_of, rig, Rig};
+use common::direct::{id_of, rig};
 use common::Client;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -11,7 +11,8 @@ use switchyard_proto::{error_code, OpenedBy, Session, SessionState};
 
 const TWENTY_OPEN: &str = "Agents on this computer already have 20 open agents that they opened. \
      Go on with those, or ask the owner to open one in Switchyard.";
-const TEN_IN_TEN_MINUTES: &str = "Agents on this computer opened 10 agents in the last 10 minutes. \
+const TEN_IN_TEN_MINUTES: &str =
+    "Agents on this computer opened 10 agents in the last 10 minutes. \
      Go on without a new one, or ask the owner to open it in Switchyard.";
 
 fn opening(opener: &str) -> Value {
@@ -108,6 +109,9 @@ async fn the_owner_is_never_limited_by_the_agents_limit() {
                 json!({"workspace": {"kind": "scratch"}, "name": "t"}),
             )
             .await;
-        assert!(answer.get("error").is_none(), "the owner was refused: {answer}");
+        assert!(
+            answer.get("error").is_none(),
+            "the owner was refused: {answer}"
+        );
     }
 }
