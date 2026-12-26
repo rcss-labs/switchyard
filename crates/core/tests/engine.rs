@@ -2265,15 +2265,84 @@ async fn an_agent_opened_in_an_app_has_no_mark() {
     assert!(opened.get("opened_by").is_none(), "{opened}");
 }
 
+/// A `perl` of its own that connects, runs `between` and then sends `sessions.create` for a
+/// scratch agent. It is another program than the test, which may be taken for an app.
+fn another_program(socket: &Path, between: &str) -> std::process::Child {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "sessions.create",
+        "params": {"name": "t", "workspace": {"kind": "scratch"}}});
+    let script = format!(
+        r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; {between}
+           print $s "$ARGV[1]\n"; alarm 20; print scalar <$s>"#
+    );
+    std::process::Command::new("perl")
+        .args(["-MIO::Socket::UNIX", "-e", &script])
+        .arg(socket)
+        .arg(request.to_string())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// What Core answered to the program, also to a process that it left behind.
+async fn answer_of(mut program: std::process::Child) -> Value {
+    let said = tokio::task::spawn_blocking(move || {
+        // First, so that a process that ended is not still there to be seen.
+        program.wait().unwrap();
+        std::io::read_to_string(program.stdout.take().unwrap()).unwrap()
+    });
+    serde_json::from_str(&said.await.unwrap()).unwrap()
+}
+
 #[tokio::test]
 async fn an_agent_opened_by_another_program_is_marked_and_not_told() {
+    let rig = common::direct::rig().await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let answer = answer_of(another_program(&rig.cfg.socket_path, "")).await;
+    let by_another = json!({"host": "local"});
+    assert_eq!(answer["result"]["opened_by"], by_another, "{answer}");
+    let said = common::direct::notices(&mut listener, "agent_opened", 0).await;
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// An app of an older version does not register, but every app subscribes, and may ask on
+/// another connection.
+#[tokio::test]
+async fn a_process_that_subscribed_to_events_is_an_app() {
     let mut rig = common::direct::rig().await;
     let mut listener = Client::connect(&rig.cfg.socket_path).await;
     listener.call(1, "events.subscribe", Value::Null).await;
     let opened = rig.scratch(json!({})).await;
-    assert_eq!(opened["opened_by"], json!({"host": "local"}), "{opened}");
-    let said = common::direct::notices(&mut listener, "agent_opened", 0).await;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(opened.get("opened_by").is_none(), "{opened}");
+}
+
+#[tokio::test]
+async fn nothing_is_opened_for_a_program_that_has_ended() {
+    let mut rig = common::direct::rig().await;
+    // The one that connected ends; what it left behind asks on its connection.
+    let program = another_program(&rig.cfg.socket_path, "exit 0 if fork; sleep 1;");
+    let answer = answer_of(program).await;
+    assert_eq!(answer["error"]["code"], error_code::CONFLICT, "{answer}");
+    assert_eq!(
+        answer["error"]["message"],
+        "The program that asked for this agent has ended."
+    );
+    let all = rig.ok("sessions.list", Value::Null).await;
+    assert_eq!(all, json!([]));
+}
+
+#[tokio::test]
+async fn the_mark_outlives_a_retry() {
+    let mut rig = common::direct::rig().await;
+    let id = common::direct::id_of(&rig.scratch(json!({})).await);
+    let store = rig.store();
+    let mut session = store.get_session(&id).unwrap().unwrap();
+    session.state = switchyard_proto::SessionState::Failed;
+    store.upsert_session(&session).unwrap();
+    rig.ok("sessions.retry", json!({"id": id})).await;
+    let session = rig.session(&id).await;
+    assert_ne!(session["state"], "failed", "{session}");
+    assert_eq!(session["opened_by"], json!({"host": "local"}), "{session}");
 }
 
 #[tokio::test]

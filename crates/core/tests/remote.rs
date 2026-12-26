@@ -286,6 +286,8 @@ async fn an_agent_on_a_host_opens_and_lists_agents_of_that_host_only() {
     let opened = &answer["result"];
     assert_eq!(opened["host"], "box", "{answer}");
     assert_eq!(opened["name"], "fix");
+    let by_opener = json!({"agent": "t", "host": "box"});
+    assert_eq!(opened["opened_by"], by_opener, "{answer}");
     let named = opening(&opener, json!({"host": "box"}));
     let answer = on_host(&host, "agents.open", named).await;
     assert_eq!(answer["result"]["host"], "box", "{answer}");

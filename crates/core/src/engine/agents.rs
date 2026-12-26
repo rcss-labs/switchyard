@@ -6,6 +6,7 @@ use super::askers::Asker;
 use super::*;
 use crate::peer::{self, Peer};
 use chrono::TimeDelta;
+use switchyard_proto::process::parent;
 use switchyard_proto::{
     kinds, AgentKind, CreateSession, NoticeKind, OpenAgent, OpenedBy, LOCAL_HOST,
 };
@@ -94,7 +95,14 @@ impl Engine {
         session: CreateSession,
         resume: Option<String>,
     ) -> ApiResult {
-        let of_an_app = matches!(peer::current(), Peer::Process(pid) if self.is_an_app(pid));
+        // No number stands for a process that the kernel cannot name, as one in a container.
+        let pid = match peer::current() {
+            Peer::Process(pid) if pid != 0 => Some(pid),
+            _ => None,
+        };
+        // Every app subscribes to events; an app of an older version does not register.
+        let of_an_app =
+            pid.is_some_and(|pid| self.is_an_app(pid) || self.bus.has_subscriber_of(pid));
         let opened_by = match self.asker() {
             // Also when it registered as an app: any process can do that.
             Asker::Below(id) => {
@@ -102,6 +110,10 @@ impl Engine {
                 return self.open_for_agent(scope, &opener, session, resume).await;
             }
             Asker::Inside => None,
+            // Its parents are gone with it, so nothing says any more whose process it was.
+            Asker::Unreadable if pid.is_some_and(|pid| parent(pid).is_none()) => {
+                return Err(conflict("The program that asked for this agent has ended."));
+            }
             _ if of_an_app => None,
             Asker::Outside | Asker::Run(_) | Asker::Unreadable => Some(OpenedBy {
                 agent: None,
