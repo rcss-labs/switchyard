@@ -827,15 +827,27 @@ async fn only_a_short_command_of_one_line_is_brief() {
     incomplete["incomplete"] = json!(true);
     let cases = [
         ("claude", bash("cargo test"), true),
-        ("codex", call_of("shell", json!({"command": "cargo test"})), true),
+        (
+            "codex",
+            call_of("shell", json!({"command": "cargo test"})),
+            true,
+        ),
         ("opencode", bash("cargo test"), true),
-        ("claude", call_of("Read", json!({"file_path": "/src/main.rs"})), true),
+        (
+            "claude",
+            call_of("Read", json!({"file_path": "/src/main.rs"})),
+            true,
+        ),
         ("claude", bash(&long), false),
         ("claude", bash("ls\nrm x"), false),
         ("claude", bash("a\rb"), false),
         ("claude", call_of("Bash", json!({})), false),
         ("claude", incomplete, false),
-        ("claude", call_of("ExitPlanMode", json!({"plan": "Do it."})), false),
+        (
+            "claude",
+            call_of("ExitPlanMode", json!({"plan": "Do it."})),
+            false,
+        ),
         (
             "claude",
             call_of(
@@ -849,7 +861,11 @@ async fn only_a_short_command_of_one_line_is_brief() {
         let id = agent(&mut rig, kind).await;
         rig.event(&id, "PermissionRequest", payload.clone()).await;
         let shown = rig.session(&id).await["question"].clone();
-        assert_eq!(shown["brief"] == true, expected, "{kind} {payload}: {shown}");
+        assert_eq!(
+            shown["brief"] == true,
+            expected,
+            "{kind} {payload}: {shown}"
+        );
     }
 }
 
