@@ -115,6 +115,21 @@ fn two() -> Home {
 }
 
 #[test]
+fn search_reads_the_kinds_that_can_be_searched() {
+    let home = two();
+    let found = home
+        .index
+        .search(&SearchQuery {
+            words: "export".into(),
+            ..SearchQuery::default()
+        })
+        .unwrap();
+    let agents: Vec<AgentKind> = found.hits.iter().map(|h| h.agent).collect();
+    assert!(agents.contains(&AgentKind::Claude));
+    assert!(agents.contains(&AgentKind::Codex));
+}
+
+#[test]
 fn all_words_must_occur_and_the_newest_of_equal_matches_is_first() {
     let home = two();
     let claude = format!("claude:{A}");

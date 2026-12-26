@@ -1,6 +1,7 @@
 //! Which files an agent read and changed (`sessions.files`), from the tool calls that its hooks
 //! report. Paths only: nothing of what a file holds or of what was written is kept.
 
+use super::kinds::can;
 use super::own_file;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -9,8 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
-    Against, AgentKind, HookEvent, SeenCounts, SeenFile, SeenFiles, SeenMore, SessionFiles,
-    LOCAL_HOST,
+    Against, HookEvent, SeenCounts, SeenFile, SeenFiles, SeenMore, SessionFiles, LOCAL_HOST,
 };
 
 /// How long the computer of an agent is waited for.
@@ -500,7 +500,7 @@ impl Engine {
             .collect();
         let never_total = never.len() as u32;
 
-        let reads_known = session.agent == AgentKind::Claude;
+        let reads_known = can(session.agent).reads_known;
         let (read, more_read) = sent(record.read, &query, record.dropped.read);
         let (changed, more_changed) = sent(record.changed, &query, record.dropped.changed);
         let (created, more_created) = sent(record.created, &query, record.dropped.created);

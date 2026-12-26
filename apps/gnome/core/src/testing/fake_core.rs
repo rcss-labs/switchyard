@@ -266,6 +266,7 @@ impl Default for FakeData {
                 update_command: None,
                 claude_path: None,
                 codex_path: None,
+                opencode_path: None,
             }],
             settings: Settings::default(),
             repos: vec![],
@@ -1770,6 +1771,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     update_command: None,
                     claude_path: Some(String::new()),
                     codex_path: Some(String::new()),
+                    opencode_path: None,
                 },
             };
             if let Ok(path) = str_param(params, "claude_path") {

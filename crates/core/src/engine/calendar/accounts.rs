@@ -133,20 +133,28 @@ impl Engine {
         !CalendarFile::load(&self.cfg.data_dir).accounts.is_empty()
     }
 
-    /// Runs one change of the file and the key store by itself, off the async threads. One that
-    /// takes too long is reported and still ends whole.
-    async fn calendar_change<T: Send + 'static>(
+    /// One change of the file and the key store by itself, for a blocking thread.
+    fn calendar_alone<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Engine) -> T + Send + 'static,
-    ) -> Result<T, String> {
+    ) -> impl FnOnce() -> T + Send + 'static {
         let engine = self.arc();
-        super::super::blocking(self.cfg.secret_timeout, move || {
+        move || {
             let kept = &engine.calendar.accounts.change;
             let _one = kept.lock().unwrap_or_else(|e| e.into_inner());
             work(&engine)
-        })
-        .await
-        .map_err(|e| e.to_string())
+        }
+    }
+
+    /// Runs one change off the async threads. One that takes too long is reported and still
+    /// ends whole.
+    pub(super) async fn calendar_change<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Engine) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        super::super::blocking(self.cfg.secret_timeout, self.calendar_alone(work))
+            .await
+            .map_err(|e| e.to_string())
     }
 
     pub(super) fn calendar_forget_token(&self, account: &str) {
@@ -210,7 +218,9 @@ impl Engine {
             if changed {
                 account.state = ConnectorState::Refused;
                 account.problem = Some(CLIENT_CHANGED.into());
-            } else if account.problem.as_deref() == Some(BAD_CLIENT) {
+            } else if [Some(BAD_CLIENT), Some(rounds::NOT_ENABLED)]
+                .contains(&account.problem.as_deref())
+            {
                 account.state = ConnectorState::Connected;
                 account.problem = None;
             }
@@ -520,7 +530,9 @@ impl Engine {
         refresh: Secret,
     ) -> Result<(), CalendarError> {
         let (account, client_id) = (account.to_string(), client_id.to_string());
-        self.calendar_change(move |engine| {
+        // Waited for to its end: a key store may ask the owner first, and a login is only
+        // "not saved" when the write failed.
+        let save = self.calendar_alone(move |engine| {
             let mut file = CalendarFile::load(&engine.cfg.data_dir);
             if file.client_id.is_empty() {
                 return Err(CalendarError::NoClient);
@@ -566,9 +578,10 @@ impl Engine {
             engine.calendar_changed();
             engine.calendar.wanted.notify_one();
             Ok(())
-        })
-        .await
-        .map_err(CalendarError::KeyStore)?
+        });
+        tokio::task::spawn_blocking(save)
+            .await
+            .map_err(|e| CalendarError::KeyStore(e.to_string()))?
     }
 
     /// Which login an account has now: what [`Engine::calendar_login_ended`] is given, taken
