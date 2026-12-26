@@ -19,6 +19,8 @@ pub const QUIET: Duration = Duration::from_secs(1);
 pub const LOST: Duration = Duration::from_secs(30);
 /// Longest text of an event that is passed on. Core shows far less.
 const MAX_TEXT: usize = 64 * 1024;
+/// Longest id of a tool call that is kept.
+const MAX_CALL_ID: usize = 256;
 
 /// What has arrived from the server.
 #[derive(Debug)]
@@ -123,11 +125,22 @@ fn id_of(value: &Value) -> Option<String> {
 }
 
 fn cut(text: &str) -> &str {
-    let mut end = text.len().min(MAX_TEXT);
+    cut_to(text, MAX_TEXT)
+}
+
+fn cut_to(text: &str, longest: usize) -> &str {
+    let mut end = text.len().min(longest);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     &text[..end]
+}
+
+/// The id of a tool call is the model provider's and may hold any character. It goes into no
+/// path, so it is only capped.
+fn call_id(value: &Value) -> Option<String> {
+    let id = value.as_str().filter(|id| !id.is_empty())?;
+    Some(cut_to(id, MAX_CALL_ID).to_string())
 }
 
 fn capped(value: &Value) -> Value {
@@ -361,12 +374,12 @@ impl Conversation {
             }
             "session.execution.interrupted" => self.ended(&session()?, End::Interrupted, steps),
             "session.tool.input.started" => {
-                let (sid, call) = (session()?, id_of(&data["id"])?);
+                let (sid, call) = (session()?, call_id(&data["id"])?);
                 let name = cut(data["name"].as_str()?).to_string();
                 self.note(&sid).calls.insert(call, (name, Value::Null));
             }
             "session.tool.called" => {
-                let (sid, call) = (session()?, id_of(&data["id"])?);
+                let (sid, call) = (session()?, call_id(&data["id"])?);
                 let (name, input) = self
                     .note(&sid)
                     .calls
@@ -377,7 +390,7 @@ impl Conversation {
                 steps.push(self.tell(&sid, "PreToolUse", more));
             }
             "session.tool.success" | "session.tool.failed" => {
-                let (sid, call) = (session()?, id_of(&data["id"])?);
+                let (sid, call) = (session()?, call_id(&data["id"])?);
                 let (name, input) = self
                     .note(&sid)
                     .calls
@@ -419,7 +432,8 @@ impl Conversation {
             "form.replied" | "form.cancelled" => {
                 let id = id_of(&data["id"])?;
                 for note in self.sessions.values_mut() {
-                    note.forms.remove(&id);
+                    // Core is to hear that the wait is over, as after a resync.
+                    self.prompt_due |= note.forms.remove(&id);
                 }
             }
             "session.text.ended" => {
@@ -565,10 +579,10 @@ impl Conversation {
         if !self.seen.insert(request.clone()) {
             return;
         }
-        let call = data["source"]["id"].as_str().unwrap_or_default();
+        let call = call_id(&data["source"]["id"]).unwrap_or_default();
         let note = self.note(sid);
         note.requests.insert(request.clone());
-        let (name, input) = match note.calls.get(call) {
+        let (name, input) = match note.calls.get(&call) {
             Some((name, input)) if !input.is_null() => (name.clone(), input.clone()),
             // The call was not seen: what the request itself names is shown.
             _ => {
@@ -810,6 +824,60 @@ mod tests {
             json!({"sessionID": ROOT, "id": "c"}),
         );
         assert_eq!(done, ["PostToolUse", "Notification"]);
+    }
+
+    #[test]
+    fn a_tool_calls_id_is_the_providers_and_is_only_capped() {
+        let mut sum = Sum::new();
+        sum.of(ROOT, "started");
+        let id = "call:1/ü.{x} y";
+        let data = json!({"sessionID": ROOT, "id": id, "name": "shell"});
+        sum.see("session.tool.input.started", data);
+        let data = json!({"sessionID": ROOT, "id": id, "input": {"command": "ls"}});
+        assert_eq!(sum.see("session.tool.called", data), ["PreToolUse"]);
+        // the request finds its call by the same id
+        let data = json!({"sessionID": ROOT, "id": "per_1", "source": {"id": id}});
+        let steps = sum.conversation.to_hook(
+            &Seen::Event(json!({"type": "permission.asked", "data": data})),
+            sum.now,
+        );
+        let [Step::Ask { payload, .. }] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(payload["tool_input"]["command"], "ls");
+        let done = json!({"type": "session.tool.success", "data": {"sessionID": ROOT, "id": id}});
+        let steps = sum.conversation.to_hook(&Seen::Event(done), sum.now);
+        let [Step::Tell { payload, .. }] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(payload["tool_use_id"], id);
+        assert_eq!(payload["tool_name"], "shell");
+
+        let long = json!({"type": "session.tool.called",
+            "data": {"sessionID": ROOT, "id": "é".repeat(300), "input": {}}});
+        let steps = sum.conversation.to_hook(&Seen::Event(long), sum.now);
+        let [Step::Tell { payload, .. }] = &steps[..] else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(payload["tool_use_id"], "é".repeat(128));
+        assert_eq!(sum.conversation.dropped(), 0);
+    }
+
+    #[test]
+    fn a_form_that_is_answered_or_cancelled_is_no_longer_waited_for() {
+        for kind in ["form.replied", "form.cancelled"] {
+            let mut sum = Sum::new();
+            sum.of(ROOT, "started");
+            for id in ["frm_1", "frm_2"] {
+                let form = json!({"form": {"id": id, "sessionID": ROOT}});
+                sum.see("form.created", form);
+            }
+            let first = sum.see(kind, json!({"id": "frm_1"}));
+            assert_eq!(first, none(), "one still asks");
+            let last = sum.see(kind, json!({"id": "frm_2"}));
+            assert_eq!(last, ["UserPromptSubmit"]);
+            assert_eq!(sum.see(kind, json!({"id": "frm_2"})), none());
+        }
     }
 
     #[test]

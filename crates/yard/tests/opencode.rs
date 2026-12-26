@@ -758,11 +758,13 @@ fn every_row_of_the_table_reaches_core_under_its_name() {
                 "UserPromptSubmit",
                 "PreToolUse",
                 "Notification",
+                "UserPromptSubmit",
                 "PostToolUse",
                 "Stop",
                 "UserPromptSubmit",
                 "PreToolUse",
                 "Notification",
+                "UserPromptSubmit",
                 "PostToolUseFailure",
                 "Interrupt",
             ],
@@ -1292,7 +1294,10 @@ fn what_core_missed_is_told_when_it_is_back() {
     // where the agent stands, the end of its turn too
     rig.wait_event("SessionStart", 1);
     let stop = rig.wait_event("Stop", 1);
-    assert_eq!(stop["last_assistant_message"], "Hello from the stand-in provider.");
+    assert_eq!(
+        stop["last_assistant_message"],
+        "Hello from the stand-in provider."
+    );
     assert_eq!(rig.wait_event("Usage", 1)["input_tokens"], 1200);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(rig.count("Stop"), 1, "once");
