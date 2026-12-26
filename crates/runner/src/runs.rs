@@ -304,11 +304,14 @@ impl Hub {
     }
 
     /// The `yard run` of this session, when the connection that holds its run is open and its
-    /// pid is known. `None` otherwise.
+    /// pid is known; the newest where a run makes way for the next. `None` otherwise.
     pub fn run_pid(&self, session_id: &str) -> Option<u32> {
         let st = self.state.lock().unwrap();
-        let run = st.runs.values().find(|r| r.session_id == session_id)?;
-        st.conn_pids.get(&run.conn?).copied()
+        let of_session = st.runs.values().filter(|r| r.session_id == session_id);
+        of_session
+            .filter_map(|r| Some((r.generation, *st.conn_pids.get(&r.conn?)?)))
+            .max()
+            .map(|(_, pid)| pid)
     }
 
     // ----- the link -------------------------------------------------------------------------

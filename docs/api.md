@@ -1285,7 +1285,7 @@ A question is over when it was answered; its hook got SIGTERM; a `PostToolUse` o
 ### Who may answer
 
 - Core knows the process at the other end of a local connection (from the kernel) and, for every run, the process of its `yard run`.
-- `sessions.answer` is refused when the caller is below the `yard run` of any live run, or carries a live session's `SWITCHYARD_SESSION_ID` and this Core's `SWITCHYARD_SOCKET` in its environment. Refused too when the caller's parents cannot be read.
+- `sessions.answer` is refused when the caller belongs to a live run of any agent, by its parents or by what it was started with, and when that cannot be read.
 - `hook.answer` (waiting, and `over`) is taken only from the `yard run` of that session or a process below it. On a host the Runner makes the same check before it relays.
 - A call made inside Core, and one for a session whose run has no known `yard run`, is taken without this check. The kernel names the caller of every local connection on Linux and macOS; were it ever missing, the call is refused.
 
