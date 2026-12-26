@@ -826,8 +826,8 @@ fn asked_questions(input: &Value) -> Vec<AskedQuestion> {
         .collect()
 }
 
-/// The command, the path or else the whole input of a call, and whether it was cut.
-fn detail_of(input: &Value) -> Option<(String, bool)> {
+/// The command, the path or else the whole input of a call, as the agent sent it.
+fn raw_detail(input: &Value) -> Option<String> {
     let command = match &input["command"] {
         Value::Array(words) => Some(
             words
@@ -844,9 +844,12 @@ fn detail_of(input: &Value) -> Option<(String, bool)> {
             .find_map(|key| text_of(input, key).map(str::to_string))
     });
     let empty = input.is_null() || input.as_object().is_some_and(|o| o.is_empty());
-    named
-        .or_else(|| (!empty).then(|| format!("{input:#}")))
-        .map(|d| capped_cut(&d))
+    named.or_else(|| (!empty).then(|| format!("{input:#}")))
+}
+
+/// The command, the path or else the whole input of a call, and whether it was cut.
+fn detail_of(input: &Value) -> Option<(String, bool)> {
+    raw_detail(input).map(|d| capped_cut(&d))
 }
 
 /// The known parts of a call that is not known whole, one per line, and whether they were cut.
@@ -854,6 +857,17 @@ fn parts_of(input: &Value) -> Option<(String, bool)> {
     let parts = input["resources"].as_array()?;
     let lines: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
     (!lines.is_empty()).then(|| capped_cut(&lines.join("\n")))
+}
+
+/// A permission's text is brief when Core shows it whole: one line of at most this many characters.
+const BRIEF_CHARS: usize = 80;
+
+/// Whether `original`, as the agent sent it, is short enough to stand whole in a jump field.
+fn is_brief(original: &str) -> bool {
+    !original.trim().is_empty()
+        && plain(original) == original
+        && !original.contains(['\n', '\t'])
+        && original.chars().count() <= BRIEF_CHARS
 }
 
 fn runs_a_command(tool: &str) -> bool {
@@ -911,6 +925,7 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
         q.detail = detail;
         q.yes_no = !cut;
         q.incomplete = cut;
+        q.brief = !cut && raw_detail(&call.input).is_some_and(|d| is_brief(&d));
         q
     };
     if call.agent_id.is_some() {

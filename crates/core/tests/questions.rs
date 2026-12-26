@@ -818,6 +818,57 @@ async fn tell_is_refused_while_a_dialog_is_open() {
     assert_eq!(rig.err("sessions.tell", words).await.0, -32005);
 }
 
+/// A permission is brief when Core has its whole text: one line of at most 80 characters.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_short_command_of_one_line_is_brief() {
+    let mut rig = rig().await;
+    let long = format!("echo {}", "a".repeat(76));
+    let mut incomplete = bash("ls");
+    incomplete["incomplete"] = json!(true);
+    let cases = [
+        ("claude", bash("cargo test"), true),
+        (
+            "codex",
+            call_of("shell", json!({"command": "cargo test"})),
+            true,
+        ),
+        ("opencode", bash("cargo test"), true),
+        (
+            "claude",
+            call_of("Read", json!({"file_path": "/src/main.rs"})),
+            true,
+        ),
+        ("claude", bash(&long), false),
+        ("claude", bash("ls\nrm x"), false),
+        ("claude", bash("a\rb"), false),
+        ("claude", call_of("Bash", json!({})), false),
+        ("claude", incomplete, false),
+        (
+            "claude",
+            call_of("ExitPlanMode", json!({"plan": "Do it."})),
+            false,
+        ),
+        (
+            "claude",
+            call_of(
+                "AskUserQuestion",
+                json!({"questions": [{"question": "Which?", "options": [{"label": "a"}]}]}),
+            ),
+            false,
+        ),
+    ];
+    for (kind, payload, expected) in cases {
+        let id = agent(&mut rig, kind).await;
+        rig.event(&id, "PermissionRequest", payload.clone()).await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(
+            shown["brief"] == true,
+            expected,
+            "{kind} {payload}: {shown}"
+        );
+    }
+}
+
 /// A permission that Core shows cut: `incomplete`, no `yes_no`, and the given title.
 async fn cut_permission(
     rig: &mut Rig,
