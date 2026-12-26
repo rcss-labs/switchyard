@@ -277,7 +277,7 @@ One notice (`server_needs_you`) for each server and reason, when an agent's own 
 
 - **Without a server:** a stand-in `ssh` that records its arguments and environment and calls the two helpers as the real one does. Everything in "Must not happen" is asserted on what it records.
 - **A real sshd in a container**, every day in CI (`scripts/servers-real.sh`): server, Core and `yard` each in a container, with a home, socket, data folder and key store stand-in of their own. Password, key, key with passphrase, new and changed host key, wrong password and no second try, removal that ends a connection.
-- **Virtual machines on the owner's computer** (`scripts/servers-vms.sh`), by hand, never in AWS: a Linux server with SSH by password and by key and with xrdp, and Windows Server with OpenSSH and RDP. One command makes them in one folder, one removes every trace, and a check proves that nothing is left.
+- **Virtual machines on the owner's computer** (`scripts/server-vms/vms.sh`), by hand, never in AWS: a Linux server with SSH by password and by key and with xrdp, and Windows 11 Pro, from the owner's own ISO, with OpenSSH and RDP (one desktop session at a time; Windows Server itself is not tried). One command makes them in one folder, one removes every trace, and a check proves that nothing is left.
 - Never the owner's `~/.ssh`, key store, or their Core at `/run/user/1000/switchyard.sock`.
 
 **Done when** those pass, the three apps show the panel with invented servers in pictures, and the owner has added a server of their own, accepted its key, and seen an agent run a command on it.
@@ -322,7 +322,16 @@ FreeRDP, tried on 2026-12-26 with 2.11.7 (Debian bookworm) and 3.15.0 (trixie) a
 - FreeRDP 2 sends a wrong password twice when it opens a desktop and once with `+auth-only`, so it tries the login alone first. Through a pseudo-terminal the framebuffer line comes at once, and the desktop outlives a killed `yard`.
 - FreeRDP is looked for in fixed folders only, never on the `PATH`, and must be changeable by root or the user alone.
 
-**Not verified**, and the first thing the virtual machines are for: password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; FreeRDP against a Windows server (the exit codes of a wrong password and a locked account, `/dynamic-resolution`, the code when its window is closed); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
+Since then, against a real `sshd` (Ubuntu 26.04, OpenSSH 10.2) and in containers (OpenSSH 10.0): password login
+through `keyboard-interactive` (PAM) works; one wrong password is one failed login and a jump host that asks for a
+password sees none (trixie, password and `keyboard-interactive`); `ProxyJump` works with a key on the jump host. xrdp
+without NLA is read, and the check and "Open" say `reached`.
+
+**Not verified.** Open until the run on the virtual machines ends: a Windows OpenSSH server; FreeRDP against a Windows
+server (a login that works, the exit codes of a wrong password and a locked account, `/dynamic-resolution`, the code
+when its window is closed, logged off or disconnected, `DOMAIN\name` and `name@domain`, reading Windows' certificate).
+Not tried by anyone: how Windows App, KRDC, Connections and Remmina take an address; Homebrew FreeRDP and the
+password window of `sdl-freerdp`; the SSH login helpers on macOS; OpenSSH 8.5 itself.
 TypeSafe was not asked to score the approaches: its live calls need the owner's leave and a budget.
 
 ## Left to the builder

@@ -97,7 +97,7 @@ Only FreeRDP is given the password. It gets it from Switchyard and accepts only 
 
 FreeRDP 2 and 3 work; take 3. Switchyard looks for it only in `/usr/bin`, `/usr/local/bin` and `/run/current-system/sw/bin` on Linux, and in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin` on macOS. It must be a file that only you or root can change. A copy elsewhere on your `PATH` is not used.
 
-Without FreeRDP, or when no password is saved, Switchyard starts your desktop's program where there is one: KRDC on KDE, Connections or Remmina on GNOME, Windows App or Microsoft Remote Desktop on macOS. That program asks for the password itself, and asks about the certificate by its own rules.
+Without FreeRDP, or when there is nothing to log in with (no user name, no saved password, or **The RDP program asks**), Switchyard starts your desktop's program where there is one: KRDC on KDE, Connections or Remmina on GNOME, Windows App or Microsoft Remote Desktop on macOS. That program asks for the password itself, and asks about the certificate by its own rules.
 
 ## What the agent can do
 
@@ -113,9 +113,10 @@ yard connect NAME < script.sh     # several commands
 - A command without a terminal is stopped after 10 minutes. `--timeout SECONDS` changes that (0 means never, at most a day). What it started on the server may go on there.
 - Exit code 255 means that the command did not run or the connection broke. A line that begins with `yard connect:` says why.
 - There is no copy command. Files go through input and output: `yard connect NAME -- 'cat > /tmp/f' < f`.
-- For RDP, `yard connect NAME` says whether the server answers and, where it can try, whether the login works. The login is tried when the way to sign in is Password, a user name and password are set, the server has Network Level Authentication, and FreeRDP is installed where the agent runs.
+- For RDP, `yard connect NAME` says whether the server answers and, where it can try, whether the login works. The login is tried when the way to sign in is Password, a user name and password are set, the server has Network Level Authentication, and FreeRDP is installed where the agent runs. FreeRDP 2 also needs a display there.
+- A server that lets the user in without asking for the password is not marked **Ready**. You read **It let this user in without asking for the password.**
 
-The agent cannot add or change a server, or accept a key. When a server needs you, the agent is told to wait, and you get a notice.
+`yard` has no command to add or change a server or to accept a key, and the agent is told of none. That is [not a barrier](#what-this-does-not-protect). When a server needs you, the agent is told to wait, and you get a notice.
 
 ## Agents on other computers
 
@@ -130,10 +131,12 @@ The host needs a Switchyard that knows servers. Until then the panel says **Upda
 A saved password or passphrase is deleted when you:
 
 - remove the server, press **Forget**, or change the way to sign in;
-- finish or discard the agent (also while its pull request is in review). The list stays, without buttons;
+- finish or discard the agent. The list stays, without buttons;
 - remove the agent, or forget its host together with its agents.
 
-An agent that failed, was retried or continued keeps its servers and passwords. If the key store does not answer, the deletion is done at the next start of Switchyard.
+An agent whose pull request is in review keeps its passwords until it is done or removed. An agent that you take up again after it was done keeps the list, and you type its passwords again. An agent that failed, was retried or continued keeps its servers and passwords. If the key store does not answer, the deletion is done at the next start of Switchyard.
+
+On KDE a deleted password leaves an empty entry in KWallet. It holds nothing.
 
 ## After a refused login
 
@@ -149,6 +152,7 @@ The password is also held back after three logins in a row that got it and never
 - The agent's computer needs OpenSSH 8.5 or newer. Debian 11 and older have 8.4.
 - A jump host needs a key that asks nothing: no passphrase, or one that your ssh-agent holds. Its own key must already be in your `known_hosts`. Switchyard gives a jump host no password and no passphrase.
 - A second factor or another extra question is not answered.
+- If `ssh` on the agent's computer is a wrapper script, it must end with `exec` of the real `ssh`. Otherwise password and passphrase logins fail, and the agent reads that a jump host asks for a password.
 - An RDP server that speaks only TLS 1.3 cannot be read. Switch TLS 1.2 on there. An RDP server with only the old RDP security has no certificate and cannot be used.
 - There are no port forwards, `scp` or `sftp`, RDP gateways or smart cards.
 
@@ -156,7 +160,9 @@ The password is also held back after three logins in a row that got it and never
 
 The agent is not shown the password, and it is in no chat, log, command line or file. This is not a lock. The agent is a program that runs as you:
 
-- it can read your key store with your system's own tools, or ask Switchyard the way the login helper does;
+- on the computer where Switchyard runs, it can ask Switchyard directly, as the app does: add or change servers, accept a key, end the hold after a refused login, and get a password;
+- from a host it cannot add a server or accept a key, but it can ask the way the login helper does and get the password of its servers;
+- it can read your key store with your system's own tools;
 - it can run plain `ssh` to any machine that your own keys open, listed or not;
 - the rule that only you open a desktop is a rule for the agent, not a barrier.
 
@@ -184,6 +190,7 @@ The agent is not shown the password, and it is in no chat, log, command line or 
 | KWallet did not take the password, so nothing was saved. … | Unlock the key store and save again. |
 | Switchyard did not give the password in this connection, so the login failed. | **Try** again. |
 | The connection failed. | Ask the agent to run `yard connect NAME` and tell you what it prints. |
+| It let this user in without asking for the password. | The server did not ask, so the saved password was never checked. See how the server lets this user in. |
 | It answers. The password was not tried. | No fault. The RDP check could not try the login; see [What the agent can do](#what-the-agent-can-do). |
 | Start the agent to try the connection. / Start the agent to open the desktop. | Start the agent. |
 | COMPUTER is not connected. | Connect the host. |
@@ -205,7 +212,7 @@ When **Open** or the agent's check fails:
 | The server speaks only TLS 1.3. … | Switch TLS 1.2 on at the server. |
 | FreeRDP ended with code N. / FreeRDP could not log in (code N). | Try the same server with FreeRDP by hand. |
 
-A jump host that asks for a password shows **The connection failed.** in the app. The agent reads: `the jump host asks for a password; only keys work on a jump host.`
+A jump host that asks for a password shows **The connection failed.** in the app. The agent reads: `yard connect: NAME: the jump host asks for a password; only keys work on a jump host.`
 
 ## Before you go back to an older version
 
