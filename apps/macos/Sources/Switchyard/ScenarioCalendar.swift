@@ -32,14 +32,27 @@ enum CalendarTour {
             Snapshotter.shootWithPopovers(window.attachedSheet ?? window, to: "\(dir)/\(name).png")
         }
 
-        if settingsScenes.contains(scene) {
+        // The calendar card is the last one of its page.
+        func toEnd() {
+            func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+            let pages = window.contentView.map(scrolls)?.filter { $0.frame.width > 400 } ?? []
+            guard let document = pages.max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) })?.documentView else { return }
+            document.scroll(NSPoint(x: 0, y: document.isFlipped ? document.frame.height : 0))
+        }
+        let inSettings = settingsScenes.contains(scene)
+
+        if inSettings {
             UserDefaults.standard.set(SettingsPage.sources.rawValue, forKey: "settings.pane")
             store.route = .settings
         } else {
             store.route = .inbox
         }
+        await wait()
+        if inSettings { toEnd() }
         await shot("calendar-\(scene)")
         window.setContentSize(NSSize(width: 960, height: 600))
+        await wait(0.5)
+        if inSettings { toEnd() }
         await shot("calendar-\(scene)-small")
         await model.terminals.endAll()
         exit(0)
