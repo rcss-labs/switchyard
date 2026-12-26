@@ -314,7 +314,11 @@ impl ServersTab {
         root.add_css_class("sy-insight-card");
 
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let name = text(&visible(&server.name), "heading");
+        // Only as wide as its words, so that the tag follows it; cut where there is no room.
+        let name = gtk::Label::new(Some(&visible(&server.name)));
+        name.add_css_class("heading");
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        name.set_tooltip_text(Some(&visible(&server.name)));
         name.set_widget_name("sy-server-name");
         head.append(&name);
         let protocol = chip(&servers::protocol_word(&server.protocol), "");
@@ -322,12 +326,12 @@ impl ServersTab {
         protocol.set_valign(gtk::Align::Start);
         head.append(&protocol);
         if !card.finished {
-            let state = text(&card.state.0, tone_class(card.state.1));
+            let state = gtk::Label::new(Some(&card.state.0));
+            state.add_css_class(tone_class(card.state.1));
             state.set_widget_name("sy-server-state");
             state.add_css_class("heading");
             state.set_hexpand(true);
-            state.set_xalign(1.0);
-            state.set_justify(gtk::Justification::Right);
+            state.set_halign(gtk::Align::End);
             head.append(&state);
         }
         root.append(&head);
