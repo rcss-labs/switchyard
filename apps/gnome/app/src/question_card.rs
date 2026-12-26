@@ -75,6 +75,11 @@ impl Card {
                 let detail = plain(detail);
                 detail.add_css_class("monospace");
                 detail.add_css_class("sy-ask-box");
+                // A command that begins with a right-to-left letter still reads left to right. The
+                // layout is made again when the label is shown, so the setting goes on at that point.
+                detail.set_direction(gtk::TextDirection::Ltr);
+                detail.set_xalign(0.0);
+                detail.connect_map(|label| label.layout().set_auto_dir(false));
                 content.append(&detail);
             }
             let (mut options, mut own) = (vec![], vec![]);
