@@ -422,6 +422,15 @@ impl QuestionView {
         }
     }
 
+    /// Asked for from outside the window: the Return that asked may still be held, so the question
+    /// takes none for a moment, as one that has just come up.
+    pub fn open_from_search(self: &Rc<Self>) {
+        self.open();
+        if self.open.get() {
+            self.armed_at.set(Some(Instant::now() + ARMING));
+        }
+    }
+
     pub fn open(self: &Rc<Self>) {
         self.answering.sync(&self.answering.state());
         let supported = self.answering.answers_supported();
