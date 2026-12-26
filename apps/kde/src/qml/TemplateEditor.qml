@@ -21,7 +21,7 @@ ColumnLayout {
         filling = true
         values = app.templates.get(key)
         show(name, values.name || "")
-        agent.currentIndex = Math.max(0, ["", "claude", "codex"].indexOf(values.agent || ""))
+        agent.select(values.agent || "")
         host.currentIndex = Math.max(0, host.paths.indexOf(values.host || ""))
         workspace.currentIndex = Math.max(0, ["worktree", "folder", "scratch"].indexOf(values.workspace || "worktree"))
         if (repo.editText !== (values.repo_path || "")) repo.editText = values.repo_path || ""
@@ -75,12 +75,14 @@ ColumnLayout {
     }
     Labeled {
         label: "Agent"
-        Dropdown {
+        KindDropdown {
             id: agent
+            objectName: "templateAgent"
             Layout.fillWidth: true
-            model: ["Default agent", "Claude Code", "Codex"]
+            lead: [{ wire: "", name: "Default agent" }]
+            kept: ""
             Accessible.name: "Agent"
-            onActivated: editor.set("agent", ["", "claude", "codex"][currentIndex])
+            onActivated: editor.set("agent", wire)
         }
     }
     Labeled {

@@ -99,6 +99,13 @@ SyDialog {
                 onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
             }
         }
+        // Once for all the lines, under the fields they share.
+        KindNotes {
+            objectName: "startKindNote"
+            Layout.fillWidth: true
+            readonly property bool openCode: sheet.plan.lines.some(l => l.included && l.agent === "opencode")
+            wire: openCode ? "opencode" : ""
+        }
         Repeater {
             id: cards
             // By count, so that a line keeps its fields while it changes.
@@ -120,7 +127,7 @@ SyDialog {
                     if (!line.id) return
                     if (repo.editText !== line.repo) repo.editText = line.repo
                     if (!branch.activeFocus) { show(branch, line.branch); branch.cursorPosition = 0 } // the start of a long name, not its end
-                    agent.currentIndex = line.agent === "codex" ? 1 : 0
+                    if (line.agent) agent.select(line.agent)
                     host.currentIndex = Math.max(0, host.names.indexOf(line.host))
                 }
                 onLineChanged: fill()
@@ -190,7 +197,7 @@ SyDialog {
                             Accessible.name: "Branch"
                             onTextEdited: sheet.plan.setBranch(card.line.id, text)
                         }
-                        Dropdown { id: agent; implicitWidth: Look.size(140); model: ["Claude Code", "Codex"]; Accessible.name: "Agent"; onActivated: sheet.plan.setAgent(card.line.id, currentIndex === 1 ? "codex" : "claude") }
+                        KindDropdown { id: agent; objectName: "startAgent_" + card.line.id; implicitWidth: Look.size(140); Accessible.name: "Agent"; onActivated: sheet.plan.setAgent(card.line.id, wire) }
                         Dropdown {
                             id: host
                             implicitWidth: Look.size(140)

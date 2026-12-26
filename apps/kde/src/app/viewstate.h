@@ -38,6 +38,10 @@ public:
     QString relaunchedFor() const;
     void setRelaunchedFor(const QString &version);
 
+    /// The owner has read that OpenCode asks less than the others.
+    bool openCodeNoticeSeen() const { return m_settings.value("notices/openCodeAsksLess", false).toBool(); }
+    void setOpenCodeNoticeSeen() { m_settings.setValue("notices/openCodeAsksLess", true); }
+
     QString theme() const;                   // "system", "light" or "dark"
     void setTheme(const QString &theme);
 

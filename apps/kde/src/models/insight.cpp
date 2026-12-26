@@ -1,3 +1,4 @@
+#include "models/agentkinds.h"
 #include "insight.h"
 
 #include "listmodels.h"
@@ -94,7 +95,7 @@ QString comparisonText(std::optional<double> now, std::optional<double> before, 
     return QStringLiteral("%1% %2 than before").arg(qAbs(change)).arg(change > 0 ? "more" : "less");
 }
 
-QString agentLabel(AgentKind agent) { return agent == AgentKind::Codex ? QStringLiteral("Codex") : QStringLiteral("Claude Code"); }
+QString agentLabel(AgentKind agent) { return agent_kinds::name(agent); }
 
 // ---- usage --------------------------------------------------------------------------------------------
 
@@ -108,6 +109,20 @@ std::optional<double> UsageReport::codexTotal() const { const auto sum = codexSu
 Sum UsageReport::claudeSum() const { Sum s; for (const auto &d : days) s.add(d.claudeSum); return s; }
 Sum UsageReport::codexSum() const { Sum s; for (const auto &d : days) s.add(d.codexSum); return s; }
 Sum UsageReport::otherSum() const { Sum s; for (const auto &d : days) s.add(d.otherSum); return s; }
+Sum UsageReport::sumOf(const QString &kind) const { Sum s; for (const auto &d : days) s.add(d.moreSums.value(kind)); return s; }
+QStringList UsageReport::moreKinds() const
+{
+    QSet<QString> seen;
+    for (const auto &d : days)
+        for (auto it = d.moreSums.cbegin(); it != d.moreSums.cend(); ++it) seen.insert(it.key());
+    // In the order of Core's table; one it does not name comes last.
+    QStringList out;
+    for (const KindInfo &info : agent_kinds::all())
+        if (seen.remove(info.wire)) out << info.wire;
+    QStringList rest(seen.cbegin(), seen.cend());
+    rest.sort();
+    return out + rest;
+}
 
 namespace {
 QMap<QString, const UsageSession *> sessionsById(const UsageHistory &h)
@@ -181,8 +196,8 @@ UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
         day.day = e.day;
         const Sum figure = entrySum(e, metric);
         const auto agent = session ? session->agent : std::nullopt; // a session that is not listed has no known tool
-        double &value = agent == AgentKind::Codex ? day.codex : agent == AgentKind::Claude ? day.claude : day.other;
-        Sum &sum = agent == AgentKind::Codex ? day.codexSum : agent == AgentKind::Claude ? day.claudeSum : day.otherSum;
+        double &value = !agent ? day.other : *agent == AgentKind::Codex ? day.codex : *agent == AgentKind::Claude ? day.claude : day.more[agent->word()];
+        Sum &sum = !agent ? day.otherSum : *agent == AgentKind::Codex ? day.codexSum : *agent == AgentKind::Claude ? day.claudeSum : day.moreSums[agent->word()];
         value += figure.known ? figure.value : 0;
         sum.add(figure);
         if (rows.contains(e.sessionId)) {
@@ -205,7 +220,7 @@ QList<UsageGroup> groupUsage(const UsageHistory &history, UsageDimension dimensi
 {
     const auto sessions = sessionsById(history);
     QMap<QString, UsageGroup> groups; // by key; two sessions with one name are two groups
-    QMap<QString, QSet<int>> agents;
+    QMap<QString, QSet<QString>> agents;
     double total = 0;
     for (const auto &e : history.entries) {
         const auto *s = sessions.value(e.sessionId, nullptr);
@@ -234,13 +249,13 @@ QList<UsageGroup> groupUsage(const UsageHistory &history, UsageDimension dimensi
         const double v = entryValue(e.usage, metric);
         g.value += v;
         total += v;
-        if (s && s->agent) agents[key].insert(int(*s->agent)); else agents[key].insert(-1);
+        agents[key].insert(s && s->agent ? s->agent->word() : QString()); // empty: not known
     }
     QList<UsageGroup> out;
     for (auto it = groups.begin(); it != groups.end(); ++it) {
         auto g = it.value();
         g.share = total > 0 ? g.value / total : 0;
-        if (agents[it.key()].size() == 1 && *agents[it.key()].cbegin() >= 0) g.agent = AgentKind(*agents[it.key()].cbegin());
+        if (agents[it.key()].size() == 1) g.agent = fromWire<AgentKind>(*agents[it.key()].cbegin());
         out << g;
     }
     std::stable_sort(out.begin(), out.end(), [](const UsageGroup &a, const UsageGroup &b) { return a.value > b.value; });
@@ -320,14 +335,14 @@ ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry
         m.name = it.key();
         QMap<QDate, QList<const UsageEntry *>> byDay;
         QMap<QString, QList<const UsageEntry *>> byAgent;
-        QSet<int> tools;
+        QSet<QString> tools;
         for (const UsageEntry *e : it.value()) {
             const auto &u = e->usage;
             m.input += u.inputTokens; m.output += u.outputTokens; m.cacheRead += u.cacheReadTokens; m.cacheWrite += u.cacheWriteTokens;
             byDay[e->day] << e;
             byAgent[e->sessionId] << e;
             const auto *session = sessions.value(e->sessionId, nullptr);
-            if (session && session->agent) tools.insert(int(*session->agent));
+            if (session && session->agent) tools.insert(session->agent->word());
         }
         m.cost = costOf(it.value());
         int known = 0;

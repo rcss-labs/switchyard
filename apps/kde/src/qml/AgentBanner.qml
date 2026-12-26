@@ -14,6 +14,8 @@ Rectangle {
         if (app.directTerminal && a.waitingReason === "interrupted") return "interrupted"
         if (app.directTerminal && a.waitingReason === "terminal") return "terminal"
         if (a.waitingReason === "question") return "question"
+        // Core keeps a reason at an agent that has not failed when it cannot see it; the next event takes it back.
+        if (a.state !== "failed" && a.waitingReason !== "interrupted" && a.failureReason) return "blind"
         if (a.state === "failed" && !a.failureReason) return "failed" // with a reason, AgentPage shows it in full, with Retry
         if (a.state === "waiting_on_me") return "waiting" // no reason this app knows, such as one stored by an older version
         if (a.state === "preparing") return "preparing"
@@ -144,7 +146,8 @@ Rectangle {
                 if (banner.notice !== "") return banner.notice
                 switch (banner.kind) {
                 case "interrupted": return "This agent was stopped while it was working. A step may be half done."
-                case "terminal": return (banner.agent.agent === "codex" ? "Codex" : "Claude Code") + " is asking something. Answer it in the terminal."
+                case "terminal": return (app.kindByWire[banner.agent.agent] ? app.kindByWire[banner.agent.agent].name : banner.agent.agent) + " is asking something. Answer it in the terminal."
+                case "blind": return banner.agent.failureReason
                 case "question": return "The agent has a question. Answer it in the terminal."
                 case "failed": return "This agent failed. Retry it or check the terminal output."
                 case "waiting": return "This agent is waiting for you. Answer it in the terminal."

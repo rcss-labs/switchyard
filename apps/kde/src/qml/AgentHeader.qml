@@ -120,7 +120,7 @@ Item {
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                 }
                 Dot { visible: tool.visible }
-                Fact { id: tool; objectName: "headerTool"; visible: !lines.brief; Layout.minimumWidth: implicitWidth; text: header.agent.agent === "codex" ? "Codex" : "Claude Code" }
+                Fact { id: tool; objectName: "headerTool"; visible: !lines.brief; Layout.minimumWidth: implicitWidth; text: app.kindByWire[header.agent.agent] ? app.kindByWire[header.agent.agent].name : header.agent.agent || "" }
                 Dot { visible: computer.visible }
                 Fact {
                     id: computer

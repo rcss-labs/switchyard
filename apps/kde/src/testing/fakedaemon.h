@@ -249,6 +249,15 @@ public:
     void moveJob(const QString &id, const QString &state, const QString &reason = {});
     void endJob(qint64 freed);
 
+    // Kinds of agent (fakekinds.cpp, docs/api.md "Agent kinds"). `seedOpenCode` adds the capability; agents.kinds then
+    // answers `kinds`, at first Core's fixture, and agents.programs names OpenCode too.
+    void installKinds();
+    void seedOpenCode();
+    QJsonArray kinds;
+    int kindsAsked = 0;
+    QMap<QString, QJsonArray> hostClis; // host name -> the `clis` of hosts.check
+    QStringList hostChecks;             // the names hosts.check was asked about
+
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),
     // which also answers -32601 to the methods below. `stopAllDefer` holds the answer of runs.stop_all until the test

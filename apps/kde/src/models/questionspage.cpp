@@ -1,3 +1,4 @@
+#include "models/agentkinds.h"
 #include "models/questionspage.h"
 
 #include <QRegularExpression>
@@ -131,8 +132,10 @@ bool QuestionsPage::openOnlyFor(const Session &s) const
     const auto a = askOf(s);
     if (!a || a->kind == AgentAsk::Kind::Terminal || a->kind == AgentAsk::Kind::Unknown) return true;
     // Claude's hook takes a yes, a no and choices; what is typed, and all of Codex, needs the terminal here.
-    const bool hook = s.agent == AgentKind::Claude
-                      && (a->kind == AgentAsk::Kind::Permission || a->kind == AgentAsk::Kind::Plan || a->kind == AgentAsk::Kind::Choice);
+    const QString answers = agent_kinds::answers(s.agent);
+    const bool hook = (answers == QLatin1String("api") && a->kind == AgentAsk::Kind::Permission)
+                      || (answers == QLatin1String("hook")
+                          && (a->kind == AgentAsk::Kind::Permission || a->kind == AgentAsk::Kind::Plan || a->kind == AgentAsk::Kind::Choice));
     return (!hook && !m_answers.canType(s.id)) || m_answers.phase(s.id, a->key) == QLatin1String("terminalOnly");
 }
 

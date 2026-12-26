@@ -52,8 +52,10 @@ struct UsageDayFigures {
     double claude = 0, codex = 0; // of the chosen metric; zero here means nothing was recorded that day
     double other = 0;             // sessions that are not in the list: whose tool is not known
     Sum claudeSum, codexSum, otherSum;
-    double total() const { return claude + codex + other; }
-    Sum totalSum() const { Sum s; s.add(claudeSum); s.add(codexSum); s.add(otherSum); return s; }
+    QMap<QString, double> more;  // the kinds beyond those two, by their word
+    QMap<QString, Sum> moreSums;
+    double total() const { double sum = claude + codex + other; for (const double v : more) sum += v; return sum; }
+    Sum totalSum() const { Sum s; s.add(claudeSum); s.add(codexSum); s.add(otherSum); for (const Sum &m : moreSums) s.add(m); return s; }
 };
 
 struct UsageRowFigures {
@@ -86,6 +88,8 @@ struct UsageReport {
     Sum claudeSum() const; // the same with what is known of it
     Sum codexSum() const;
     Sum otherSum() const;
+    QStringList moreKinds() const; // the kinds beyond Claude and Codex that have entries
+    Sum sumOf(const QString &kind) const;
     // kept so groups can be recomputed for another metric or dimension
     UsageHistory source;
 };
