@@ -81,7 +81,10 @@ async fn the_first_message_rides_in_the_helper_not_in_argv() {
     let told = message.strip_suffix("\n\nhello there").expect(&message);
     assert!(told.contains("/usr/bin/true plan set"), "{message}");
     let argv = launch.argv.join("\n");
-    assert!(!argv.contains("hello there") && !argv.contains("plan set"), "{argv}");
+    assert!(
+        !argv.contains("hello there") && !argv.contains("plan set"),
+        "{argv}"
+    );
 }
 
 #[tokio::test]
@@ -172,9 +175,12 @@ async fn graduating_makes_a_new_id() {
     assert_is_an_id(&new);
     assert_ne!(new, old);
     assert_eq!(graduated["conversation_id"], new.as_str());
-    closed(&mut rig, &id, yard).await;
+    yard.ended().await;
     let launch = rig.yard(&id).await.launch();
     assert_eq!(launch.argv[1..], ["--session", &new]);
+    let helper = launch.helper.unwrap();
+    let message = helper.first_message.expect("no message");
+    assert!(message.contains("This folder moved to"), "{message}");
 }
 
 #[tokio::test]
@@ -206,8 +212,14 @@ async fn pictures_are_not_passed_and_the_agent_is_told_so() {
     let (_, _yard, launch) = launched(&mut rig, extra).await;
     assert_eq!(launch.argv.len(), 3, "{:?}", launch.argv);
     let message = launch.helper.unwrap().first_message.unwrap();
-    assert!(message.contains(".switchyard/attachments/shot.png"), "{message}");
-    assert!(message.contains("Pictures are not passed to you"), "{message}");
+    assert!(
+        message.contains(".switchyard/attachments/shot.png"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Pictures are not passed to you"),
+        "{message}"
+    );
 }
 
 // ---- on a host ----
@@ -252,20 +264,22 @@ async fn make_older(rig: &mut Rig, host: &mut RemoteHost) {
     panic!("the older Runner never connected");
 }
 
-fn folders_in(root: &Path) -> usize {
-    std::fs::read_dir(root).map_or(0, |entries| entries.count())
+fn names_in(folder: &Path) -> std::collections::BTreeSet<std::ffi::OsString> {
+    let entries = std::fs::read_dir(folder).unwrap();
+    entries.map(|e| e.unwrap().file_name()).collect()
 }
 
 #[tokio::test]
 async fn an_older_runner_gets_no_opencode_launch() {
     let (mut rig, mut host) = remote().await;
     make_older(&mut rig, &mut host).await;
+    let before = names_in(&host.home);
     let asked = json!({"name": "o", "agent": "opencode", "host": "box",
         "first_prompt": "x", "workspace": {"kind": "scratch"}});
     let (code, why) = rig.err("sessions.create", asked).await;
     assert_eq!((code, why.as_str()), (error_code::CONFLICT, UPDATE));
     assert_eq!(rig.ok("sessions.list", Value::Null).await, json!([]));
-    assert_eq!(folders_in(&host.home), folders_in(&host.home.join(".local")) + 1);
+    assert_eq!(names_in(&host.home), before);
 }
 
 #[tokio::test]
@@ -310,14 +324,24 @@ async fn the_path_of_the_setting_wins_here_and_on_a_host() {
     assert_eq!(launch.helper.unwrap().argv[0], own);
 
     host.install("own-opencode", "exit 0");
-    let theirs = host.home.join(".local/bin/own-opencode").display().to_string();
+    let theirs = host
+        .home
+        .join(".local/bin/own-opencode")
+        .display()
+        .to_string();
     let add = json!({"name": "box", "ssh_target": "u@box", "opencode_path": theirs});
-    assert_eq!(rig.ok("hosts.add", add).await["opencode_path"], theirs.as_str());
+    assert_eq!(
+        rig.ok("hosts.add", add).await["opencode_path"],
+        theirs.as_str()
+    );
     let listed = rig.ok("hosts.list", Value::Null).await;
     assert_eq!(listed[0]["opencode_path"], theirs.as_str(), "{listed}");
     // Left out by another app, and by a restart of Core, it stays.
     let add = json!({"name": "box", "ssh_target": "u@box"});
-    assert_eq!(rig.ok("hosts.add", add).await["opencode_path"], theirs.as_str());
+    assert_eq!(
+        rig.ok("hosts.add", add).await["opencode_path"],
+        theirs.as_str()
+    );
     rig.stop_core().await;
     rig.start_core().await;
     rig.wait_host("box", "connected").await;

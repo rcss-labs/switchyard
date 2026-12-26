@@ -10,8 +10,7 @@ use switchyard_workspace::launch::opencode_server;
 const OPENCODE_BROUGHT_IN: (u32, u32, u32) = (0, 1, 24);
 
 /// Why a computer gets no OpenCode launch.
-pub(super) const UPDATE_FOR_OPENCODE: &str =
-    "Update Switchyard on this computer to use OpenCode.";
+pub(super) const UPDATE_FOR_OPENCODE: &str = "Update Switchyard on this computer to use OpenCode.";
 
 /// The id of a new conversation, which Core makes: OpenCode refuses one that does not begin with
 /// `ses`.

@@ -14,10 +14,10 @@ use crate::dispatch::Conn;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use switchyard_proto::{LaunchHelper, 
-    method, AdoptRun, ClaimRun, ExitCause, Interruption, InterruptionCause, Launch, LaunchKind,
-    NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll, StopAllResult, StopPlan,
-    StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
+use switchyard_proto::{
+    method, AdoptRun, ClaimRun, ExitCause, Interruption, InterruptionCause, Launch, LaunchHelper,
+    LaunchKind, NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll,
+    StopAllResult, StopPlan, StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
 };
 
 /// How long Core waits for a run to end after asking `yard run` to stop it. Its own sequence
@@ -455,7 +455,7 @@ impl Engine {
             argv[0] = program.to_string_lossy().into_owned();
             env = whole;
         } // else the Runner there adds the owner's environment and finds the program
-        // The server is the same program as the screen.
+          // The server is the same program as the screen.
         if let (Some(helper), Some(program)) = (&mut helper, argv.first()) {
             if let Some(own) = helper.argv.first_mut() {
                 own.clone_from(program);

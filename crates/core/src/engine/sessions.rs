@@ -506,11 +506,6 @@ impl Engine {
             AgentKind::Codex | AgentKind::Opencode => {}
         }
         spec.env = self.credentials_env(session, ws, &yard, &private).await;
-        // Told in the message, as no argument of OpenCode takes a picture.
-        if session.agent == AgentKind::Opencode && !options.images.is_empty() {
-            let note = "Pictures are not passed to you with this message: open the files.";
-            spec.first_prompt = spec.first_prompt.map(|m| format!("{m}\n\n{note}"));
-        }
         // An older Runner does not know some of the commands: its agents are not told of those.
         let login =
             spec.env.contains_key(YUMDRAKE_PAIR) && self.cli_takes_yumdrake(&session.host).await;
@@ -519,29 +514,28 @@ impl Engine {
         // What an OpenCode conversation that is new is told ahead of its first message.
         let mut ahead = None;
         if let Some(text) = super::taught::taught_text(&parts, &yard) {
-            let takes = match can(session.agent).instructions {
-                Instructions::SystemPrompt => true,
+            match can(session.agent).instructions {
+                Instructions::SystemPrompt => spec.instructions = Some(text),
                 // Not when the owner's configuration has instructions of its own.
                 Instructions::Config => {
-                    ws.codex_takes_instructions(
-                        &session.path,
-                        options.codex_home.clone(),
-                        spec.executable.clone(),
-                    )
-                    .await
+                    let takes = ws
+                        .codex_takes_instructions(
+                            &session.path,
+                            options.codex_home.clone(),
+                            spec.executable.clone(),
+                        )
+                        .await;
+                    if takes {
+                        spec.instructions = Some(text);
+                    } else if spec.resume.is_none() {
+                        // Else it ends the first message of a new agent.
+                        let message = spec.first_prompt.take();
+                        spec.first_prompt = message
+                            .filter(|m| !m.trim().is_empty())
+                            .map(|m| format!("{m}\n\n{text}"));
+                    }
                 }
-                Instructions::FirstMessage => false,
-            };
-            if can(session.agent).instructions == Instructions::FirstMessage {
-                ahead = Some(text);
-            } else if takes {
-                spec.instructions = Some(text);
-            } else if spec.resume.is_none() {
-                // Else it ends the first message of a new agent.
-                let message = spec.first_prompt.take();
-                spec.first_prompt = message
-                    .filter(|m| !m.trim().is_empty())
-                    .map(|m| format!("{m}\n\n{text}"));
+                Instructions::FirstMessage => ahead = Some(text),
             }
         }
         spec.env.insert("SWITCHYARD_SOCKET".into(), socket);
