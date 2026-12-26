@@ -1504,7 +1504,10 @@ async fn the_text_of_an_edit_is_named_with_its_size() {
     let shown = shown_for(
         &mut rig,
         "opencode",
-        call_of("write", json!({"path": "/a", "content": "x".repeat(65_536)})),
+        call_of(
+            "write",
+            json!({"path": "/a", "content": "x".repeat(65_536)}),
+        ),
     )
     .await;
     assert_eq!(
@@ -1556,7 +1559,10 @@ async fn the_text_of_an_edit_is_named_with_its_size() {
     let shown = shown_for(
         &mut rig,
         "claude",
-        call_of("NotebookEdit", json!({"notebook_path": "/n", "new_source": "x"})),
+        call_of(
+            "NotebookEdit",
+            json!({"notebook_path": "/n", "new_source": "x"}),
+        ),
     )
     .await;
     assert_eq!(
@@ -1621,14 +1627,14 @@ async fn the_other_fields_of_an_edit_are_shown() {
     let shown = shown_for(
         &mut rig,
         "claude",
-        call_of("Bash", json!({"command": "cargo test", "content": "x".repeat(300)})),
+        call_of(
+            "Bash",
+            json!({"command": "cargo test", "content": "x".repeat(300)}),
+        ),
     )
     .await;
     let other = format!("{:#}", json!({"content": "x".repeat(300)}));
-    assert_eq!(
-        shown["detail"],
-        format!("cargo test\n\n{other}").as_str()
-    );
+    assert_eq!(shown["detail"], format!("cargo test\n\n{other}").as_str());
 }
 
 #[tokio::test(flavor = "multi_thread")]
