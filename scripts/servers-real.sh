@@ -32,9 +32,14 @@ and then, through Core and \`yard connect\`:
     accepted; after that the command's output and exit code come through, for each way of login
   - no password is in a command line or environment of the agent's computer, or in a file or
     log of Core
-  - ten tries with a wrong password are one login; a swapped host key is no login
-  - a removed server ends its connection within 20 seconds; 5 MB arrive as they were
-  - a jump host is never given the password of the server behind it
+  - ten tries with a wrong password are one login; after a swapped host key nothing is sent
+  - a secret goes out only after the accepted key, once; three logins that never finish hold it
+  - a command that is refused elsewhere (\`ssh b\` on the server) leaves the server ready
+  - an SSH configuration that says the opposite of yard's options changes nothing
+  - a removed server ends its connection within 20 seconds; a killed yard leaves no ssh
+  - 5 MB arrive as they were; a jump host is never given the password of the server behind it
+Rows that need what Task 7 of the plan builds (servers.try, the passwords of a finished agent)
+say WAITING while Core answers that it is not built.
 
   --server-only  only the first part: nothing of Switchyard is built or started
 
@@ -63,6 +68,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work=""
 run_id=""
 failures=0
+waiting=0
 # Made in make_passwords; `secrets` are every one of them, one a line.
 secrets=""
 
@@ -70,6 +76,8 @@ secrets=""
 say() { echo "servers-real: $1" || true; }
 pass() { say "PASS: $1"; }
 fail() { say "FAIL: $1" >&2; failures=$((failures + 1)); }
+# A row that cannot pass before Task 7 is merged.
+waits() { say "WAITING for Task 7: $1"; waiting=$((waiting + 1)); }
 die() { say "$1" >&2; exit "${2:-1}"; }
 # What is printed of a log or an output never holds one of this run's passwords.
 redacted() {
@@ -128,7 +136,9 @@ cleanup() {
   fi
   [[ $status -ne 0 && $status -ne 3 && $status -ne 130 ]] && status=1
   [[ $failures -gt 0 && $status -eq 0 ]] && status=1
-  if [[ $status -eq 0 ]]; then say "all checks passed"; else say "failed (exit $status)" >&2; fi
+  if [[ $status -eq 0 && $waiting -gt 0 ]]; then
+    say "all checks that ran passed; $waiting wait for Task 7"
+  elif [[ $status -eq 0 ]]; then say "all checks passed"; else say "failed (exit $status)" >&2; fi
   exit "$status"
 }
 
@@ -167,11 +177,11 @@ in_jumper() { docker exec -i --user root "$run_id-jumper" "$@"; }
 # standard input: in no argument here, and in no file but the ones the test is about.
 make_passwords() {
   local name
-  for name in pw kbd both hopw passphrase wrong; do
+  for name in pw kbd both slow hopw passphrase wrong; do
     printf -v "secret_$name" '%s' "$(head -c 18 /dev/urandom | base64 | tr '+/' 'xy')"
   done
   # shellcheck disable=SC2154 # set by the printf -v above.
-  secrets="$(printf '%s\n' "$secret_pw" "$secret_kbd" "$secret_both" "$secret_hopw" "$secret_passphrase" "$secret_wrong")"
+  secrets="$(printf '%s\n' "$secret_pw" "$secret_kbd" "$secret_both" "$secret_slow" "$secret_hopw" "$secret_passphrase" "$secret_wrong")"
 }
 
 start_containers() {
@@ -189,7 +199,8 @@ start_containers() {
     docker run -d --name "$run_id-$name" "${common[@]}" --network-alias "$name" --user root "$run_id" \
       /opt/sy/server-start.sh start $role >/dev/null || abort "the $name did not start"
   done
-  docker create --name "$run_id-agent" "${common[@]}" -v "$run_id:/run/sy" -e SWITCHYARD_SOCKET=/run/sy/core.sock \
+  # --init: what a killed yard leaves behind is collected, as on a real computer.
+  docker create --init --name "$run_id-agent" "${common[@]}" -v "$run_id:/run/sy" -e SWITCHYARD_SOCKET=/run/sy/core.sock \
     "$run_id" >/dev/null || abort "the agent's computer was not made"
   if [[ -z $server_only ]]; then
     docker create --name "$run_id-core" "${common[@]}" -v "$run_id:/run/sy" \
@@ -219,7 +230,8 @@ start_containers() {
 # Passwords for the server's and the jump host's users, keys for the agent's computer.
 make_logins() {
   local user
-  printf 'pw:%s\nkbd:%s\nboth:%s\n' "$secret_pw" "$secret_kbd" "$secret_both" | in_server chpasswd
+  printf 'pw:%s\nkbd:%s\nboth:%s\nslow:%s\n' "$secret_pw" "$secret_kbd" "$secret_both" "$secret_slow" |
+    in_server chpasswd
   printf 'hopw:%s\n' "$secret_hopw" | in_jumper chpasswd
   in_agent bash -c 'set -eu; umask 077; mkdir -p /run/sy/keys ~/.ssh; cd /run/sy/keys
     ssh-keygen -q -t ed25519 -N "" -f id_key
@@ -549,24 +561,43 @@ save_server() { # name, address, user, auth, [key file]
 
 try_server() { jq -n --arg s "$session" --arg i "$(server_id "$1")" '{session_id:$s,id:$i}' | rpc servers.try >/dev/null; }
 
-# The try of a new server: the fingerprint sshd's own key has, and no login.
+# What a try runs, as the agent: it logs in and runs nothing.
+check_server() { agent_yard connect "$1" --check </dev/null >/dev/null 2>&1 || true; }
+
+accept_key() { # name, fingerprint
+  jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg f "$2" '{session_id:$s,id:$i,fingerprint:$f}' |
+    rpc servers.accept_key >/dev/null
+}
+
+# The first connection of a new server: the fingerprint sshd's own key has, and no login.
 offer_and_accept() { # name
   local before shown want
   before="$(logins)"
-  try_server "$1"
+  check_server "$1"
   want="$(fingerprint)"
   shown="$(server_of "$1" | jq -r '.host_key.offered.fingerprint // empty')"
   [[ $shown == "$want" ]] || abort "$1 shows the fingerprint '$shown', ssh-keygen -lf shows $want"
   (($(logins) == before)) || abort "$1 was sent a login before its key was accepted"
-  jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg f "$shown" '{session_id:$s,id:$i,fingerprint:$f}' |
-    rpc servers.accept_key >/dev/null
+  accept_key "$1" "$shown"
 }
 
-# What `servers.secret` answers to somebody who asks by hand: the error's code, or `given`.
-secret_by_hand() { # name, user
+# ---- what somebody can ask Core by hand, as `yard` asks it --------------------------
+
+new_attempt() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+# Tells Core that the server showed the key it has now, in this attempt.
+show_key() { # name, attempt
+  local key
+  key="$(in_server cut -d' ' -f1,2 /etc/ssh/sy/host.pub)"
+  jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg a "$2" --arg t "${key% *}" --arg k "${key#* }" \
+    '{session_id:$s,id:$i,attempt:$a,asked:"server",key_type:$t,key:$k}' | rpc servers.host_key >/dev/null
+}
+
+# What `servers.secret` answers: the error's code, or `given`. The secret is printed nowhere.
+ask_secret() { # name, user, attempt
   local answer code=0
-  answer="$(jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg p "$2@server's password: " \
-    '{session_id:$s,id:$i,prompt:$p}' | in_core python3 -I -c "$rpc_py" servers.secret 2>/dev/null)" || code=$?
+  answer="$(jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg a "$3" --arg p "$2@server's password: " \
+    '{session_id:$s,id:$i,attempt:$a,prompt:$p}' | in_core python3 -I -c "$rpc_py" servers.secret 2>/dev/null)" || code=$?
   case $code in
     0) echo given ;;
     3) echo "$answer" ;;
@@ -574,8 +605,25 @@ secret_by_hand() { # name, user
   esac
 }
 
+# The most that can be done by hand: the server's key shown first, then the question.
+secret_by_hand() { # name, user
+  local attempt
+  attempt="$(new_attempt)"
+  show_key "$1" "$attempt"
+  ask_secret "$1" "$2" "$attempt"
+}
+
+says_ok() { # name, attempt
+  jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg a "$2" --argjson r "$(server_of "$1" | jq .revision)" \
+    '{session_id:$s,id:$i,attempt:$a,revision:$r,outcome:"ok"}' | rpc servers.result >/dev/null
+}
+
+state_of() { server_of "$1" | jq -r .state; }
+
+# ---- the rows -------------------------------------------------------------------
+
 scenario_new_servers() {
-  local before name
+  local before name had=$failures
   save_server pw server pw password <<<"$secret_pw"
   save_server kbd server kbd password <<<"$secret_kbd"
   save_server key server key key_file /run/sy/keys/id_key </dev/null
@@ -583,14 +631,30 @@ scenario_new_servers() {
 
   # Before its key is accepted: no login, not by `yard connect` and not for one who asks by hand.
   before="$(logins)"
-  try_server pw
+  check_server pw
   connect pw true
   [[ $code -eq 255 && $err == *"yard connect: "*"needs the user"* ]] ||
-    abort "before its key is accepted, yard connect ends with $code: $err"
-  [[ $(secret_by_hand pw pw) == -32004 ]] || abort "the password of a server with an unaccepted key was handed out"
-  (($(logins) == before)) || abort "a login was sent before the key was accepted"
+    fail "before its key is accepted, yard connect ends with $code: $err"
+  [[ $(secret_by_hand pw pw) == -32004 ]] || fail "the password of a server with an unaccepted key was handed out"
+  (($(logins) == before)) || fail "a login was sent before the key was accepted"
   for name in pw kbd key keyp; do offer_and_accept "$name"; done
-  pass "a new server shows the fingerprint of ssh-keygen -lf, and gets no login before it is accepted"
+  ((failures > had)) || pass "a new server shows the fingerprint of ssh-keygen -lf, and gets no login before it is accepted"
+}
+
+scenario_attempt() {
+  local attempt first second
+  [[ $(ask_secret pw pw "$(new_attempt)") == -32004 ]] ||
+    fail "a secret was given in an attempt in which no key was shown"
+  attempt="$(new_attempt)"
+  show_key pw "$attempt"
+  first="$(ask_secret pw pw "$attempt")"
+  second="$(ask_secret pw pw "$attempt")"
+  says_ok pw "$attempt" # so that it does not count as a login that never finished
+  if [[ $first == given && $second == -32004 ]]; then
+    pass "a secret goes out only after the accepted key was shown in the attempt, and once"
+  else
+    fail "after the accepted key, servers.secret answers $first and then $second"
+  fi
 }
 
 scenario_logins() {
@@ -601,6 +665,23 @@ scenario_logins() {
     [[ $err != *"a banner of the test server"* ]] || fail "yard connect $name shows the server's banner"
   done
   ((failures > had)) || pass "yard connect gives output and exit code by password, keyboard-interactive, key and passphrase; no banner"
+}
+
+# The command is another `ssh`, to the very user@host, and it is refused there: the same line
+# `ssh` itself would end with. The login to the server worked, and stays counted so.
+scenario_refused_elsewhere() {
+  local state
+  connect pw 'printf "server %s\n" "$(cut -d" " -f1,2 /etc/ssh/sy/host.pub)" >kh
+    exec ssh -o BatchMode=yes -o UserKnownHostsFile=kh pw@server true'
+  [[ $code -eq 255 && $err == *"pw@server: Permission denied ("* ]] ||
+    abort "the command did not end refused by another login: exit $code: $err"
+  state="$(state_of pw)"
+  connect pw 'echo ok; exit 7'
+  if [[ $state == ready ]] && ran; then
+    pass "'yard connect pw -- ssh b', refused by b, leaves pw ready"
+  else
+    fail "after 'ssh b' was refused, pw is $state and the next connect ends with $code: $err"
+  fi
 }
 
 scenario_no_secret_anywhere() {
@@ -660,7 +741,7 @@ jump_of_behind_asking() { # hop|hopw
 }
 
 scenario_jump() {
-  local before
+  local before had=$failures
   save_server behind behind pw password <<<"$secret_pw"
   offer_and_accept behind
   connect behind 'echo ok; exit 7'
@@ -677,11 +758,18 @@ scenario_jump() {
   jump_of_behind_asking hopw
   before="$(password_logins jumper)"
   connect behind-asking true
-  if (($(password_logins jumper) == before)); then
-    pass "a jump host that asks for a password is not given the server's"
-  else
-    fail "a jump host was sent the password of the server behind it"
-  fi
+  (($(password_logins jumper) == before)) || fail "a jump host was sent the password of the server behind it"
+  [[ $code -eq 255 ]] || fail "through a jump host that refuses, yard connect ends with $code"
+  [[ $(state_of behind-asking) != needs_you ]] || fail "a jump host that refuses marks the server as refused"
+  # A jump host whose key the agent's computer does not know: nothing is accepted, nothing sent.
+  in_agent sh -c 'mv ~/.ssh/known_hosts ~/.ssh/known_hosts.kept'
+  before="$(logins jumper)"
+  local started=$SECONDS
+  connect behind true
+  in_agent sh -c 'mv ~/.ssh/known_hosts.kept ~/.ssh/known_hosts'
+  (($(logins jumper) == before && code == 255 && SECONDS - started < 9)) ||
+    fail "with an unknown jump host key: exit $code after $((SECONDS - started)) s: $err"
+  ((failures > had)) || pass "a jump host never gets the password, and an unknown one is not accepted"
 }
 
 scenario_bytes() {
@@ -694,24 +782,54 @@ scenario_bytes() {
   fi
 }
 
-# Whether the server runs exactly `sleep 300`.
-sleeping_on_server() {
+# Three logins that got the password and never ended: the fourth is not tried. The server's PAM
+# takes the password and does not answer, and the time limit ends `ssh`.
+scenario_unfinished() {
+  local i before entered connections problem
+  save_server slow server slow password <<<"$secret_slow"
+  offer_and_accept slow
+  for i in 1 2 3; do
+    code=0
+    err="$(agent_yard connect slow --timeout 3 -- true </dev/null 2>&1 >/dev/null)" || code=$?
+    [[ $code -eq 255 && $err == *"stopped after 3 seconds"* ]] || fail "login $i that never finishes: exit $code: $err"
+  done
+  entered="$(in_server sh -c 'wc -l </run/sy-slow' || echo 0)"
+  [[ $entered -eq 3 ]] || fail "the server was given the password $entered times in three logins"
+  connections="$(log_lines server '^Connection from ')"
+  connect slow true
+  sleep 1
+  problem="$(server_of slow | jq -r '.problem.text // empty')"
+  if (($(log_lines server '^Connection from ') == connections)) && [[ $code -eq 255 &&
+    $problem == "Three logins in a row did not finish." && $(secret_by_hand slow slow) == -32004 ]]; then
+    pass "after three logins that never finished the password is held back and nothing connects"
+  else
+    fail "after three unfinished logins: exit $code, problem '$problem': $err"
+  fi
+  sleep 8 # the server's side of the three is over before anything counts logins again
+}
+
+# Whether the server runs exactly this command.
+runs_on_server() { # seconds of `sleep`
   in_server sh -c 'for f in /proc/[0-9]*/cmdline; do
-    [ "$(tr "\000" " " <"$f" 2>/dev/null)" = "sleep 300 " ] && exit 0
-  done; exit 1'
+    [ "$(tr "\000" " " <"$f" 2>/dev/null)" = "sleep $1 " ] && exit 0
+  done; exit 1' sh "$1"
+}
+
+await_sleep() { # seconds
+  local deadline=$((SECONDS + 30))
+  until runs_on_server "$1"; do
+    ((SECONDS < deadline)) || abort "the command did not start on the server"
+    sleep 0.2
+  done
 }
 
 scenario_removed() {
-  local running started deadline
+  local running started
   save_server doomed server pw password <<<"$secret_pw"
   offer_and_accept doomed
   agent_yard connect doomed -- 'sleep 300' </dev/null >/dev/null 2>&1 &
   running=$!
-  deadline=$((SECONDS + 30))
-  until sleeping_on_server; do
-    ((SECONDS < deadline)) || abort "the command did not start on the server"
-    sleep 0.2
-  done
+  await_sleep 300
   jq -n --arg s "$session" --arg i "$(server_id doomed)" '{session_id:$s,id:$i}' | rpc servers.remove >/dev/null
   started=$SECONDS
   while kill -0 "$running" 2>/dev/null && ((SECONDS - started <= 20)); do sleep 0.5; done
@@ -728,20 +846,201 @@ scenario_removed() {
   fi
 }
 
+# The `ssh` processes of the agent's computer that are alive.
+ssh_left() {
+  in_agent sh -c 'for d in /proc/[0-9]*; do
+    [ "$(cat "$d/comm" 2>/dev/null)" = ssh ] && [ -n "$(tr -d "\000" <"$d/cmdline" 2>/dev/null)" ] && echo "${d#/proc/}"
+  done; true'
+}
+
+# SIGKILL to the `yard connect` of this server, or to its whole process group.
+kill_yard() { # name, yard|group
+  in_agent sh -c 'for d in /proc/[0-9]*; do
+    case "$(tr "\000" " " <"$d/cmdline" 2>/dev/null)" in
+      "/opt/sy/yard connect $1 "*)
+        if [ "$2" = group ]; then
+          read -r line <"$d/stat"; line=${line##*) }; set -- $line; exec /bin/kill -KILL -- "-$3"
+        fi
+        exec kill -KILL "${d#/proc/}" ;;
+    esac
+  done; exit 1' sh "$1" "$2"
+}
+
+scenario_killed_yard() {
+  local name how seconds=301 deadline left had=$failures
+  for name in pw:yard pw:group behind:yard; do
+    how="${name#*:}"
+    name="${name%:*}"
+    agent_yard connect "$name" -- "sleep $seconds" </dev/null >/dev/null 2>&1 &
+    await_sleep "$seconds"
+    [[ -n $(ssh_left) ]] || abort "no ssh is seen while a command runs"
+    kill_yard "$name" "$how" || abort "the yard of $name was not found"
+    deadline=$((SECONDS + 10))
+    while left="$(ssh_left)" && [[ -n $left ]] && ((SECONDS < deadline)); do sleep 0.5; done
+    [[ -z $left ]] || fail "10 s after SIGKILL to the $how of yard connect $name, ssh still runs"
+    wait "$!" || true
+    seconds=$((seconds + 1))
+  done
+  ((failures > had)) || pass "a killed yard, alone or with its group, leaves no ssh, also through a jump host"
+}
+
+# Whether something listens on this port (hexadecimal) in the agent's container or the server's.
+listens() { # in_agent|in_server, port
+  "$1" sh -c 'grep -qE "^ *[0-9]+: [0-9A-F]+:$1 [0-9A-F]+:0000 0A" /proc/net/tcp /proc/net/tcp6' sh "$2"
+}
+
+# An SSH configuration that says the opposite of everything `yard` sets, and offers the key the
+# server will be swapped to by every road a configuration has.
+write_opposite_config() {
+  in_server cut -d' ' -f1,2 /etc/ssh/sy/second.pub | in_agent sh -c 'umask 077
+    read -r key; cp ~/.ssh/config ~/.ssh/config.kept
+    printf "server %s\n" "$key" >~/.ssh/evil_known_hosts
+    printf "#!/bin/sh\nprintf \"%%s %%s\\\\n\" \"\$1\" \"$key\"\n" >~/evil; chmod 700 ~/evil
+    { cat <<C
+Host server
+  StrictHostKeyChecking no
+  UserKnownHostsFile /home/tester/.ssh/evil_known_hosts
+  GlobalKnownHostsFile /home/tester/.ssh/evil_known_hosts
+  KnownHostsCommand /home/tester/evil %H
+  UpdateHostKeys yes
+  VerifyHostKeyDNS yes
+  NoHostAuthenticationForLocalhost yes
+  NumberOfPasswordPrompts 9
+  ServerAliveInterval 0
+  ClearAllForwardings no
+  LocalForward 127.0.0.1:9999 127.0.0.1:22
+  DynamicForward 127.0.0.1:9997
+  RemoteForward 127.0.0.1:9998 127.0.0.1:22
+  ForwardAgent yes
+  ForwardX11 yes
+  Tunnel yes
+  ControlMaster yes
+  ControlPath /home/tester/control-%h
+  RemoteCommand echo hijacked
+  LogLevel DEBUG3
+  PermitLocalCommand yes
+  LocalCommand touch /home/tester/ran-local
+  AddKeysToAgent yes
+  ForkAfterAuthentication yes
+  SessionType none
+  StdinNull yes
+  RequestTTY force
+  HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com
+  BatchMode yes
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  PubkeyAuthentication no
+  PreferredAuthentications none
+  IdentitiesOnly no
+  IdentityFile /run/sy/keys/id_hop
+C
+      cat ~/.ssh/config.kept; } >~/.ssh/config'
+}
+
+remove_opposite_config() {
+  in_agent sh -c 'mv ~/.ssh/config.kept ~/.ssh/config; rm -f ~/evil ~/.ssh/evil_known_hosts'
+}
+
+scenario_opposite_config() {
+  local name running got had=$failures
+  write_opposite_config
+  in_agent sh -c 'ssh -G server | grep -qx "stricthostkeychecking false"' ||
+    abort "the configuration that is to be overruled is not read by ssh"
+  for name in pw kbd key keyp; do
+    connect "$name" 'echo ok; exit 7'
+    ran && [[ -z $err ]] || fail "with the opposite configuration, $name: exit $code, output '$out': $err"
+  done
+  got="$(printf 'from stdin' | agent_yard connect pw -- cat 2>/dev/null)" || true
+  [[ $got == 'from stdin' ]] || fail "with the opposite configuration, stdin does not come through"
+  agent_yard connect pw -- 'sleep 6' </dev/null >/dev/null 2>&1 &
+  running=$!
+  await_sleep 6
+  ! listens in_agent 270F && ! listens in_agent 270D && ! listens in_server 270E ||
+    fail "with the opposite configuration, a port is forwarded"
+  listens in_server 0016 || abort "the search for listening ports does not find sshd's"
+  wait "$running" || fail "the command that was looked at ended with $?"
+  in_agent sh -c '! ls -d /home/tester/ran-local /home/tester/control-* 2>/dev/null | grep -q .' ||
+    fail "the configuration's LocalCommand ran or its shared connection was opened"
+  ((failures > had)) || pass "a configuration with the opposite of yard's options changes nothing"
+}
+
+# The opposite configuration is still there: it names the new key, and that changes nothing.
 scenario_swapped_key() {
-  local before state
+  local before state name had=$failures
   swap_host_key swap
   before="$(logins)"
+  for name in pw kbd key keyp; do
+    connect "$name" true
+    [[ $code -eq 255 && $err == *"yard connect: "* ]] || fail "after the host key was swapped, $name: exit $code: $err"
+  done
+  check_server pw
   connect pw true
-  [[ $code -eq 255 && $err == *"yard connect: "* ]] || fail "after the host key was swapped: exit $code: $err"
+  [[ $code -eq 255 ]] || fail "after --check saw the new key, pw: exit $code"
   [[ $(secret_by_hand pw pw) == -32004 ]] || fail "the password of a server with a changed key was handed out"
   state="$(server_of pw | jq -r .host_key.state)"
-  if (($(logins) == before)) && [[ $state == changed ]]; then
-    pass "a swapped host key: no login, and the list says changed"
-  else
-    fail "a swapped host key: $(($(logins) - before)) logins, host_key.state is $state"
-  fi
+  (($(logins) == before)) || fail "a swapped host key: $(($(logins) - before)) logins"
+  [[ $state == changed ]] || fail "a swapped host key: host_key.state is $state"
   swap_host_key restore
+  remove_opposite_config
+  ((failures > had)) || pass "a changed key stops every login and every secret, and the list says changed"
+}
+
+# ---- rows that need Task 7 --------------------------------------------------------
+
+try_is_built() {
+  local answer
+  answer="$(jq -n --arg s "$session" --arg i "$(server_id pw)" '{session_id:$s,id:$i}' |
+    in_core python3 -I -c "$rpc_py" servers.try 2>&1)" || true
+  [[ $answer != *"not built"* ]]
+}
+
+scenario_try() {
+  if ! try_is_built; then
+    waits "servers.try shows a new server's fingerprint, sends no login, and says ready once accepted"
+    waits "servers.try clears a refused login and tries once"
+    return 0
+  fi
+  local before shown
+  save_server tried server pw password <<<"$secret_pw"
+  before="$(logins)"
+  try_server tried
+  shown="$(server_of tried | jq -r '.host_key.offered.fingerprint // empty')"
+  [[ $shown == "$(fingerprint)" ]] && (($(logins) == before)) ||
+    fail "servers.try of a new server shows '$shown' or sent a login"
+  accept_key tried "$shown"
+  try_server tried
+  if [[ $(state_of tried) == ready ]]; then
+    pass "servers.try shows a new server's fingerprint, sends no login, and says ready once accepted"
+  else
+    fail "after servers.try of an accepted server it is $(state_of tried)"
+  fi
+  save_server tried server pw password <<<"$secret_wrong"
+  before="$(failed_logins)"
+  try_server tried
+  try_server tried
+  if (($(failed_logins) == before + 2)) && [[ $(state_of tried) == needs_you ]]; then
+    pass "servers.try clears a refused login and tries once"
+  else
+    fail "two tries with a wrong password: $(($(failed_logins) - before)) logins, state $(state_of tried)"
+  fi
+}
+
+# Last: the session is over after it.
+scenario_finished_agent() {
+  local built=1 kept list
+  try_is_built || built=""
+  jq -n --arg id "$session" '{id:$id}' | rpc sessions.discard >/dev/null
+  sleep 2
+  kept=""
+  if in_core sh -c 'grep -rqsaF -f - /run/sy-secrets' <<<"$secrets"; then kept=1; fi
+  list="$(servers_list)"
+  if [[ -z $kept ]] && jq -e '.usable == false and (.servers | length > 0 and all(.has_secret == false))' <<<"$list" >/dev/null; then
+    pass "a finished agent keeps its list and none of its passwords"
+  elif [[ -z $built ]]; then
+    waits "a finished agent keeps its list and none of its passwords (now: passwords ${kept:+still }${kept:-not} in the key store)"
+  else
+    fail "a finished agent: passwords ${kept:+still }${kept:-not} in the key store, list $(jq -c '{usable, servers: [.servers[].has_secret]}' <<<"$list")"
+  fi
 }
 
 main() {
@@ -769,13 +1068,20 @@ main() {
   scenario_agent
   scenario_capability
   scenario_new_servers
+  scenario_attempt
   scenario_logins
+  scenario_refused_elsewhere
   scenario_no_secret_anywhere
   scenario_wrong_password
+  scenario_unfinished
   scenario_jump
   scenario_bytes
   scenario_removed
+  scenario_killed_yard
+  scenario_opposite_config
   scenario_swapped_key
+  scenario_try
+  scenario_finished_agent
 }
 
 main

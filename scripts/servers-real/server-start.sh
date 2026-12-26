@@ -24,7 +24,7 @@ esac
 [[ -f /.dockerenv || -f /run/.containerenv ]] || { echo "server-start.sh: only inside a container" >&2; exit 3; }
 
 # Their passwords and keys are given from outside, for this run.
-for user in pw kbd both key keyp hop hopw; do
+for user in pw kbd both slow key keyp hop hopw; do
   useradd -m -s /bin/bash "$user"
 done
 
@@ -32,6 +32,14 @@ mkdir -p "$dir"
 ssh-keygen -q -t ed25519 -N '' -C first -f "$dir/first"
 ssh-keygen -q -t ed25519 -N '' -C second -f "$dir/second"
 host_key first
+# `slow` stands for a login that never finishes: PAM has its password and does not answer for a
+# while. Each time is a line in /run/sy-slow.
+cat >"$dir/slow.sh" <<'S'
+#!/bin/sh
+[ "$PAM_USER" != slow ] || { echo asked >>/run/sy-slow; sleep 8; }
+S
+chmod 755 "$dir/slow.sh"
+sed -i "1i auth optional pam_exec.so quiet $dir/slow.sh" /etc/pam.d/sshd
 # The jump host has no banner, so that a banner seen through it can only be the server's.
 banner="$dir/banner"
 echo "a banner of the test server" >"$banner"
