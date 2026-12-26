@@ -1,0 +1,84 @@
+# Throwaway: what macOS lets an ad hoc signed app put into Spotlight. The branch is deleted afterwards.
+name: mac-trial
+
+on:
+  push:
+    branches: [launcher/mac-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-trial
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    name: Spotlight trial
+    runs-on: switchyard-mac
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the trial
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd trial
+          ./run.sh --no-look 2>&1 | sed -e "s|$HOME|~|g" -e "s|$(id -un)|USER|g"
+
+      # run.sh does this itself; here for a run that was killed.
+      - name: Remove the trial's app and index
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          app=/Applications/SwitchyardTrial.app
+          if [ -d "$app" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.rcsslabs.switchyard.trial ]; then
+            pkill -f "^$app/Contents/MacOS/SwitchyardTrial" || true
+            open -n "$app" --args delete-all || true
+            sleep 20
+            pkill -f "^$app/Contents/MacOS/SwitchyardTrial" || true
+            /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" || true
+            rm -rf "$app"
+          fi
+          rm -rf trial/work.noindex
+          if [ -e "$app" ]; then echo "$app is still there"; exit 1; fi
+
+      # The repository is public: text files only, without the names of the Mac's owner and of the Mac,
+      # and of the system's log only the lines of the trial.
+      - name: Take private names out of the results
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p upload
+          user="$(id -un)"; full="$(id -F)"; host="$(scutil --get LocalHostName || hostname -s)"; name="$(scutil --get ComputerName || hostname -s)"
+          for folder in trial/results-*/; do
+            find "$folder" -type f \( -name '*.txt' -o -name '*.log' -o -name '*.json' -o -name '*.actionsdata' \) -size -5M -print0 |
+              while IFS= read -r -d '' file; do
+                out="upload/${file#trial/}"
+                mkdir -p "$(dirname "$out")"
+                if [ "$(basename "$file")" = system-log.txt ]; then
+                  grep -E 'com\.rcsslabs\.switchyard\.trial|TrialAgent' "$file" || true
+                else
+                  cat "$file"
+                fi | U="$user" F="$full" H="$host" N="$name" H2="$HOME" perl -pe '
+                  s/\Q$ENV{H2}\E/~/g;
+                  for my $k (qw(F N H U)) { s/\Q$ENV{$k}\E/PRIVATE/gi if length($ENV{$k}) > 2 }' >"$out"
+              done
+          done
+          rm -rf trial/results-*
+
+      - name: Keep the results for a day
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-trial
+          path: upload
+          if-no-files-found: error
+          retention-days: 1
