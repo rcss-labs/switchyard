@@ -47,6 +47,51 @@ public struct ServerProblem: Codable, Sendable, Equatable {
     public init(kind: String, text: String) { self.kind = kind; self.text = text }
 }
 
+// "Databases": a database is a server with the protocol `postgres` or `mongodb` and these fields beside.
+
+/// What is shown of a stored CA file; its text is in no answer.
+public struct ServerCaPrint: Codable, Sendable, Equatable {
+    public var name: String
+    public var certificates: Int
+    public var sha256: String
+    public init(name: String, certificates: Int, sha256: String) { self.name = name; self.certificates = certificates; self.sha256 = sha256 }
+
+    public var words: String {
+        let count = "\(certificates) certificate\(certificates == 1 ? "" : "s")"
+        return name.isEmpty ? count : "\(CopyText.visible(name)) · \(count)"
+    }
+}
+
+public struct ServerTls: Codable, Sendable, Equatable {
+    /// `public`, `ca`, `pinned` or `none`.
+    public var mode: String
+    public var ca: ServerCaPrint?
+    public init(mode: String, ca: ServerCaPrint? = nil) { self.mode = mode; self.ca = ca }
+}
+
+public struct ServerAwsLogin: Codable, Sendable, Equatable {
+    public var profile: String
+    public var region: String
+    public init(profile: String, region: String) { self.profile = profile; self.region = region }
+}
+
+public struct ServerLimits: Codable, Sendable, Equatable {
+    public var seconds: Int
+    public var rows: Int
+    public init(seconds: Int = 30, rows: Int = 500) { self.seconds = seconds; self.rows = rows }
+}
+
+/// What the last check of a database's login found.
+public struct ServerAccess: Codable, Sendable, Equatable {
+    public var checkedAt: Date?
+    public var readsOnly: Bool
+    public var findings: [String]?
+    public init(checkedAt: Date? = nil, readsOnly: Bool, findings: [String]? = nil) {
+        self.checkedAt = checkedAt; self.readsOnly = readsOnly; self.findings = findings
+    }
+    enum CodingKeys: String, CodingKey { case checkedAt = "checked_at", readsOnly = "reads_only", findings }
+}
+
 public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
@@ -61,32 +106,55 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     public var state: String
     public var problem: ServerProblem?
     public var workedAt: Date?
+    public var database: String?
+    public var tls: ServerTls?
+    /// The id of the SSH server a database is reached through.
+    public var through: String?
+    public var aws: ServerAwsLogin?
+    public var limits: ServerLimits?
+    public var hide: [String]?
+    public var access: ServerAccess?
 
     public init(id: String, name: String, proto: String, address: String, port: Int? = nil, user: String? = nil, auth: String,
                 keyFile: String? = nil, hasSecret: Bool = false, hostKey: ServerHostKey = ServerHostKey(), state: String = "new",
-                problem: ServerProblem? = nil, workedAt: Date? = nil) {
+                problem: ServerProblem? = nil, workedAt: Date? = nil, database: String? = nil, tls: ServerTls? = nil, through: String? = nil,
+                aws: ServerAwsLogin? = nil, limits: ServerLimits? = nil, hide: [String]? = nil, access: ServerAccess? = nil) {
         self.id = id; self.name = name; self.proto = proto; self.address = address; self.port = port; self.user = user
         self.auth = auth; self.keyFile = keyFile; self.hasSecret = hasSecret; self.hostKey = hostKey; self.state = state
         self.problem = problem; self.workedAt = workedAt
+        self.database = database; self.tls = tls; self.through = through; self.aws = aws; self.limits = limits
+        self.hide = hide; self.access = access
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, proto = "protocol", address, port, user, auth, keyFile = "key_file", hasSecret = "has_secret"
         case hostKey = "host_key", state, problem, workedAt = "worked_at"
+        case database, tls, through, aws, limits, hide, access
     }
 
     public var protocolWord: String {
         switch proto {
         case "ssh": "SSH"
         case "rdp": "RDP"
+        case "postgres": "Postgres"
+        case "mongodb": "MongoDB"
         default: CopyText.visible(proto)
         }
     }
 
-    /// `user@address`, and the port when one is set.
+    /// `user@address`, the port when one is set, and a database's `/ name`.
     public var destination: String {
         let who = user.map { "\(CopyText.visible($0))@" } ?? ""
-        return who + CopyText.visible(address) + (port.map { ", port \($0)" } ?? "")
+        let name = database.map { " / \(CopyText.visible($0))" } ?? ""
+        return who + CopyText.visible(address) + (port.map { ", port \($0)" } ?? "") + name
+    }
+
+    /// A database's second line, "through NAME · N s, N rows"; nil for anything else.
+    public func route(in view: AgentServers) -> String? {
+        guard view.offeredDatabaseProtocols.contains(proto) else { return nil }
+        let limits = limits ?? ServerLimits()
+        let way = through.flatMap { id in view.servers.first { $0.id == id } }.map { "through \(CopyText.visible($0.name)) · " } ?? ""
+        return way + "\(limits.seconds) s, \(limits.rows) rows"
     }
 
     /// The state in a few words, as all three apps write it.
@@ -95,7 +163,9 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
         switch state {
         // It answered, and the password was not tried: `workedAt` is when.
         case "new": return problem?.kind == "reached" ? Self.since("Answers", workedAt) : "Not tried yet"
-        case "ready": return Self.since("Ready", workedAt)
+        case "ready":
+            if let access, access.readsOnly { return Self.since("Reads only", workedAt ?? access.checkedAt) }
+            return Self.since("Ready", workedAt)
         case "needs_you": return "Needs you"
         case "unreachable": return "Not reachable"
         default: return CopyText.visible(state)
@@ -132,7 +202,7 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     /// A finished agent's list has no buttons. A protocol this app or this Core does not know is not tried or opened.
     public func actions(in view: AgentServers, finished: Bool) -> ServerActions {
         guard !finished else { return ServerActions() }
-        let known = (proto == "ssh" || proto == "rdp") && view.protocols.contains(proto)
+        let known = view.offeredProtocols.contains(proto) || view.offeredDatabaseProtocols.contains(proto)
         return ServerActions(edit: true, remove: true, test: known && view.usable, open: known && proto == "rdp" && view.usable)
     }
 
@@ -171,6 +241,11 @@ public struct AgentServers: Codable, Sendable, Equatable {
     /// What the owner runs to update the host the agent is on, when that is what keeps the servers from use.
     public var updateCommand: String?
 
+    /// `postgres` and `mongodb`, where a database can be used; left out by a Core or a Runner that knows none.
+    public var databaseProtocols: [String]?
+    /// Core's text, by protocol, of how to make a login that can only read.
+    public var databaseHowto: [String: String]?
+
     public init(servers: [AgentServer] = [], protocols: [String] = ["ssh", "rdp"], computer: String = "this computer",
                 secretStore: String = "Keychain", usable: Bool = true, note: String? = nil, rdpProgram: RdpProgram? = nil) {
         self.servers = servers; self.protocols = protocols; self.computer = computer; self.secretStore = secretStore
@@ -179,13 +254,26 @@ public struct AgentServers: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case servers, protocols, computer, secretStore = "secret_store", usable, note, rdpProgram = "rdp_program"
-        case updateCommand = "update_command"
+        case updateCommand = "update_command", databaseProtocols = "database_protocols", databaseHowto = "database_howto"
     }
 
     /// What Core can do and this app knows.
     public var offeredProtocols: [String] { protocols.filter { $0 == "ssh" || $0 == "rdp" } }
 
+    public var offeredDatabaseProtocols: [String] { (databaseProtocols ?? []).filter { $0 == "postgres" || $0 == "mongodb" } }
+
     public static let installFreeRDP = "brew install freerdp"
+}
+
+/// `server.tls` of a save. The text of a CA file is in no description or dump: a private key may be in it by mistake.
+public struct ServerTlsInput: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var mode: String
+    /// The PEM text; nil keeps the stored one.
+    public var ca: String?
+    public init(mode: String, ca: String? = nil) { self.mode = mode; self.ca = ca }
+    public var description: String { "ServerTlsInput(\(mode), ca \(ca.map { "\($0.utf8.count) bytes" } ?? "none"))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["mode": mode, "caBytes": ca?.utf8.count ?? 0]) }
 }
 
 /// What `servers.save` takes of a server. The secret goes beside it, never in it.
@@ -198,8 +286,19 @@ public struct ServerInput: Equatable, Sendable {
     public var user: String?
     public var auth: String
     public var keyFile: String?
+    public var database: String?
+    public var tls: ServerTlsInput?
+    public var caName: String?
+    public var through: String?
+    public var aws: ServerAwsLogin?
+    public var limits: ServerLimits?
+    public var hide: [String]
 
-    public init(id: String? = nil, name: String, proto: String, address: String, port: Int? = nil, user: String? = nil, auth: String, keyFile: String? = nil) {
+    public init(id: String? = nil, name: String, proto: String, address: String, port: Int? = nil, user: String? = nil, auth: String, keyFile: String? = nil,
+                database: String? = nil, tls: ServerTlsInput? = nil, caName: String? = nil, through: String? = nil,
+                aws: ServerAwsLogin? = nil, limits: ServerLimits? = nil, hide: [String] = []) {
+        self.database = database; self.tls = tls; self.caName = caName; self.through = through; self.aws = aws
+        self.limits = limits; self.hide = hide
         self.id = id; self.name = name; self.proto = proto; self.address = address; self.port = port; self.user = user
         self.auth = auth; self.keyFile = keyFile
     }
@@ -210,6 +309,17 @@ public struct ServerInput: Equatable, Sendable {
         if let port { p["port"] = .number(Double(port)) }
         if let user { p["user"] = .string(user) }
         if let keyFile { p["key_file"] = .string(keyFile) }
+        if let database { p["database"] = .string(database) }
+        if let tls {
+            var t: [String: JSONValue] = ["mode": .string(tls.mode)]
+            if let ca = tls.ca { t["ca"] = .string(ca) }
+            p["tls"] = .object(t)
+        }
+        if let caName { p["ca_name"] = .string(caName) }
+        if let through { p["through"] = .string(through) }
+        if let aws { p["aws"] = .object(["profile": .string(aws.profile), "region": .string(aws.region)]) }
+        if let limits { p["limits"] = .object(["seconds": .number(Double(limits.seconds)), "rows": .number(Double(limits.rows))]) }
+        if !hide.isEmpty { p["hide"] = .array(hide.map(JSONValue.string)) }
         return .object(p)
     }
 }
@@ -217,6 +327,15 @@ public struct ServerInput: Equatable, Sendable {
 /// The field of the form a refusal of Core's is about, as its `data.field` names it.
 public enum ServerField: String, Hashable, Sendable {
     case name, protocolField = "protocol", address, port, user, auth, keyFile = "key_file", secret
+    case database, tls, through, aws, limits, hide
+
+    /// A field that only the form of a database has.
+    public var isOfDatabase: Bool {
+        switch self {
+        case .database, .tls, .through, .aws, .limits, .hide: true
+        default: false
+        }
+    }
 }
 
 /// What is typed into "Add server" and "Edit".
@@ -224,6 +343,7 @@ public struct ServerDraft: Equatable, Sendable {
     public struct Choice: Equatable, Sendable, Identifiable {
         public var id: String
         public var label: String
+        public init(id: String, label: String) { self.id = id; self.label = label }
     }
 
     public var id: String?
@@ -308,5 +428,192 @@ extension ServerDraft: CustomStringConvertible, CustomDebugStringConvertible, Cu
     public var debugDescription: String { description }
     public var customMirror: Mirror {
         Mirror(self, children: ["name": name, "protocol": proto, "address": address, "auth": auth, "secret": secret.isEmpty ? "" : "<hidden>"])
+    }
+}
+
+/// What is typed into "Add database" and "Edit database". What is offered, and what is sent, is decided here.
+public struct DatabaseDraft: Equatable, Sendable {
+    public typealias Choice = ServerDraft.Choice
+
+    public var id: String?
+    public var name = ""
+    /// `postgres` or `mongodb`.
+    public var kind = "postgres" {
+        didSet { if !Self.signInWays(kind: kind).contains(where: { $0.id == auth }) { auth = "password" } }
+    }
+    public var address = ""
+    public var port = ""
+    public var database = ""
+    public var user = ""
+    public var auth = "password" {
+        didSet {
+            guard auth != oldValue else { return }
+            secret = ""; replacing = false; forgets = false
+            keepCertificateOffered()
+        }
+    }
+    public var profile = ""
+    public var region = ""
+    /// The id of an SSH server of this agent; empty is directly.
+    public var through = "" { didSet { keepCertificateOffered() } }
+    /// `tls.mode`.
+    public var certificate = "public"
+    public var seconds = "30"
+    public var rows = "500"
+    /// Column names, separated by commas.
+    public var hide = ""
+    /// Only what is typed here now: Core never gives a stored one back.
+    public var secret = ""
+    /// What Core holds one for: it deletes the password with the protocol as with the way of signing in.
+    private var savedFor: String?
+    private var savedKind: String?
+    private var replacing = false
+    public private(set) var forgets = false
+    /// The CA file Core holds.
+    private var savedCa: ServerCaPrint?
+    /// The one chosen now: sent, never shown.
+    private var caName: String?
+    private var caText: String?
+    public private(set) var caProblem: String?
+
+    public static let maxCaBytes = 512 * 1024
+
+    public init() {}
+
+    public init(_ server: AgentServer) {
+        id = server.id; name = server.name; kind = server.proto; address = server.address
+        port = server.port.map(String.init) ?? ""; database = server.database ?? ""; user = server.user ?? ""; auth = server.auth
+        profile = server.aws?.profile ?? ""; region = server.aws?.region ?? ""; through = server.through ?? ""
+        certificate = server.tls?.mode ?? "public"; savedCa = server.tls?.ca
+        let limits = server.limits ?? ServerLimits()
+        seconds = String(limits.seconds); rows = String(limits.rows)
+        hide = (server.hide ?? []).joined(separator: ", ")
+        savedFor = server.hasSecret ? server.auth : nil
+        savedKind = server.proto
+    }
+
+    // MARK: What is offered
+
+    public static func kindWord(_ kind: String) -> String {
+        AgentServer(id: "", name: "", proto: kind, address: "", auth: "").protocolWord
+    }
+
+    public static func signInWays(kind: String) -> [Choice] {
+        let password = Choice(id: "password", label: "Password")
+        return kind == "postgres" ? [password, Choice(id: "aws_sso", label: "AWS login (SSO profile)")] : [password]
+    }
+
+    /// "None" only through a server, and never with an AWS login, whose token needs a certificate.
+    public static func certificateWays(through: String, signIn: String = "password") -> [Choice] {
+        var ways = [Choice(id: "public", label: "Public authority"), Choice(id: "ca", label: "A CA file"),
+                    Choice(id: "pinned", label: "This certificate only")]
+        if !through.isEmpty && signIn != "aws_sso" { ways.append(Choice(id: "none", label: "None (only through a server)")) }
+        return ways
+    }
+
+    private mutating func keepCertificateOffered() {
+        if certificate == "none" && (through.isEmpty || auth == "aws_sso") { certificate = "public" }
+    }
+
+    /// "Directly", then every SSH server of this agent.
+    public func throughChoices(in servers: [AgentServer]) -> [Choice] {
+        [Choice(id: "", label: "Directly")] + servers.filter { $0.proto == "ssh" && $0.id != id }
+            .map { Choice(id: $0.id, label: "through \(CopyText.visible($0.name))") }
+    }
+
+    public var portHint: String { kind == "mongodb" ? "27017" : "5432" }
+    public var usesAws: Bool { auth == "aws_sso" }
+
+    // MARK: The password
+
+    private var takesSecret: Bool { auth == "password" }
+    private var isSaved: Bool { savedFor == auth && savedKind == kind }
+    public var showsSaved: Bool { takesSecret && isSaved && !replacing && !forgets }
+    public var showsSecretField: Bool { takesSecret && !showsSaved && !(forgets && isSaved) }
+    public var isReplacing: Bool { replacing && isSaved }
+    public mutating func replaceSecret() { replacing = true; forgets = false }
+    public mutating func forgetSecret() { forgets = true; replacing = false; secret = "" }
+    public mutating func keepSecret() { forgets = false; replacing = false; secret = "" }
+    public var secretToSend: String? { takesSecret && !secret.isEmpty ? secret : nil }
+
+    // MARK: The CA file
+
+    /// The file's name, and for a saved one how many certificates it holds.
+    public var caWords: String? { caName.map(CopyText.visible) ?? savedCa?.words }
+
+    /// Reads no more than it takes to know that a file is too big.
+    public mutating func chooseCa(at url: URL) {
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            var data = Data()
+            while data.count <= Self.maxCaBytes, let more = try file.read(upToCount: Self.maxCaBytes + 1 - data.count), !more.isEmpty {
+                data.append(more)
+            }
+            chooseCa(name: url.lastPathComponent, data: data)
+        } catch {
+            caName = nil; caText = nil
+            caProblem = error.localizedDescription
+        }
+    }
+
+    /// Core reads what is in it, and refuses what is no certificate.
+    public mutating func chooseCa(name: String, data: Data) {
+        guard data.count <= Self.maxCaBytes else {
+            caName = nil; caText = nil
+            caProblem = "This file is too big for a CA file."
+            return
+        }
+        let plain = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        caName = String(String(String.UnicodeScalarView(plain)).prefix(255))
+        caText = String(decoding: data, as: UTF8.self)
+        caProblem = nil
+    }
+
+    // MARK: What is sent
+
+    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private static func filled(_ text: String) -> String? { let t = trimmed(text); return t.isEmpty ? nil : t }
+
+    private var portNumber: Int? { Int(Self.trimmed(port)).flatMap { (1...65535).contains($0) ? $0 : nil } }
+    public var portProblem: String? {
+        Self.trimmed(port).isEmpty || portNumber != nil ? nil : "A port is a number from 1 to 65535."
+    }
+
+    private static func limit(_ text: String, default value: Int, most: Int) -> Int? {
+        let t = trimmed(text)
+        return t.isEmpty ? value : Int(t).flatMap { (1...most).contains($0) ? $0 : nil }
+    }
+    private var limits: ServerLimits? {
+        guard let s = Self.limit(seconds, default: 30, most: 600), let r = Self.limit(rows, default: 500, most: 10_000) else { return nil }
+        return ServerLimits(seconds: s, rows: r)
+    }
+    public var limitsProblem: String? { limits == nil ? "The limits are 1 to 600 seconds and 1 to 10000 rows." : nil }
+
+    /// Enough to send: Core has the rules for the rest.
+    public var complete: Bool {
+        Self.filled(name) != nil && Self.filled(address) != nil && portProblem == nil && limits != nil
+            // The file the owner chose is not in it: saving would keep another one, or none.
+            && !(certificate == "ca" && caProblem != nil)
+    }
+
+    public func input() -> ServerInput {
+        let file = certificate == "ca" ? caText : nil
+        return ServerInput(id: id, name: Self.trimmed(name), proto: kind, address: Self.trimmed(address), port: portNumber,
+                           user: Self.filled(user), auth: auth, database: Self.filled(database),
+                           tls: ServerTlsInput(mode: certificate, ca: file), caName: file == nil ? nil : caName,
+                           through: through.isEmpty ? nil : through,
+                           aws: usesAws ? ServerAwsLogin(profile: Self.trimmed(profile), region: Self.trimmed(region)) : nil,
+                           limits: limits, hide: hide.split(separator: ",").compactMap { Self.filled(String($0)) })
+    }
+}
+
+/// Neither the typed password nor the text of a CA file is in a description, debug text or dump.
+extension DatabaseDraft: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "DatabaseDraft(\(name), \(kind) \(address), \(auth), secret \(secret.isEmpty ? "empty" : "typed"))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror {
+        Mirror(self, children: ["name": name, "kind": kind, "address": address, "auth": auth, "certificate": certificate,
+                                "secret": secret.isEmpty ? "" : "<hidden>"])
     }
 }

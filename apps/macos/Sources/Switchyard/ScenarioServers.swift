@@ -41,6 +41,28 @@ enum ServersTour {
             store.servers.closeEditor()
             await wait(0.6)
         }
+        /// The form "Add database" over the agent with databases, or of the one called `editing`.
+        func databaseForm(_ name: String, editing: String? = nil, _ fill: @MainActor (DatabaseEditor) -> Void = { _ in }) async {
+            store.open(agent: "pg1", panel: .servers)
+            await wait()
+            if let server = store.servers.of("pg1")?.servers.first(where: { $0.name == editing }) { store.servers.edit(server, of: "pg1") }
+            else { store.servers.addDatabase(to: "pg1") }
+            if let editor = store.servers.databaseEditor { fill(editor) }
+            await shot(name)
+            store.servers.closeEditor()
+            await wait(0.6)
+        }
+        func orders(_ editor: DatabaseEditor) {
+            editor.draft.name = "stock"; editor.draft.address = "stock.internal"; editor.draft.database = "shop"
+            editor.draft.user = "agent_ro"; editor.draft.secret = "invented"; editor.draft.hide = "email, phone, *name*"
+            editor.draft.through = "sv-jump"; editor.draft.certificate = "ca"
+            editor.draft.chooseCa(name: "global-bundle.pem", data: Data("invented".utf8))
+        }
+        func rds(_ editor: DatabaseEditor) {
+            editor.draft.name = "billing2"; editor.draft.address = "billing.cluster.eu-west-1.rds.amazonaws.com"
+            editor.draft.database = "billing"; editor.draft.user = "agent_ro"
+            editor.draft.auth = "aws_sso"; editor.draft.profile = "admin"; editor.draft.region = "eu-west-1"
+        }
         func filled(_ draft: inout ServerDraft) {
             draft.name = "db1"; draft.address = "db1.example"; draft.user = "deploy"; draft.secret = "invented"
         }
@@ -59,6 +81,16 @@ enum ServersTour {
         await form("form-saved-password", "s1", editing: "db1")
         await form("form-on-a-host", "h1", editing: "ci-runner")
         await form("form-replace-left-empty", "s1", editing: "db1") { $0.replaceSecret() }
+        await panel("pg1", "databases-list")
+        await databaseForm("form-database-password", orders)
+        await databaseForm("form-database-aws", rds)
+        await databaseForm("form-database-saved", editing: "orders")
+        // The sheet is as tall as the window lets it be: the lower fields and the text to copy need a tall one.
+        window.setContentSize(NSSize(width: 1440, height: 1500))
+        await databaseForm("form-database-password-tall", orders)
+        await databaseForm("form-database-aws-tall", rds)
+        await databaseForm("form-database-howto") { orders($0); $0.showsHowto = true }
+        window.setContentSize(NSSize(width: 1440, height: 900))
         // The question before a changed key is accepted.
         store.open(agent: "s3", panel: .servers)
         await wait(1.6)
@@ -93,6 +125,9 @@ enum ServersTour {
         await panel("s1", "small-servers-list")
         await panel("s3", "small-servers-changed-key")
         await form("small-form-key-file", "s1") { filled(&$0); $0.auth = "key_file"; $0.keyFile = "~/.ssh/id_deploy" }
+        await panel("pg1", "small-databases-list")
+        await databaseForm("small-form-database-password", orders)
+        await databaseForm("small-form-database-aws", rds)
         await model.terminals.endAll()
         exit(0)
     }

@@ -622,6 +622,251 @@ import FakeCoreKit
     }
 }
 
+// MARK: Databases
+
+extension ServersTests {
+    /// The agent "pg1" of the stand-in, which has a database of each kind.
+    private func databases() async throws -> (FakeCoreServer, AppStore) { try await shown("pg1") }
+
+    private func form(_ store: AppStore, editing name: String? = nil) throws -> DatabaseEditor {
+        if let name { store.servers.edit(try row(store, name, of: "pg1"), of: "pg1") } else { store.servers.addDatabase(to: "pg1") }
+        return try #require(store.servers.databaseEditor)
+    }
+
+    private func typed(_ draft: inout DatabaseDraft) {
+        draft.name = " stock "; draft.address = "stock.internal"; draft.database = "shop"; draft.user = "agent_ro"; draft.secret = "invented"
+    }
+
+    /// Saves the open form and gives what `servers.save` got.
+    private func sent(_ server: FakeCoreServer, _ store: AppStore, _ editor: DatabaseEditor) async throws -> JSONValue {
+        await store.servers.save(editor)
+        #expect(editor.refusal == nil)
+        return try #require(server.state.servers.called("servers.save").last)
+    }
+
+    @Test func aDatabaseRowShowsReadsOnly() throws {
+        // The answer all three apps draw.
+        let fixture = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../crates/proto/tests/fixtures/databases.json").standardized
+        let view = try CoreJSON.decoder.decode(AgentServers.self, from: Data(contentsOf: fixture))
+        let orders = view.servers[1], billing = view.servers[3]
+        #expect(orders.protocolWord == "Postgres" && view.servers[2].protocolWord == "MongoDB")
+        #expect(orders.destination == "agent_ro@orders.internal / shop")
+        #expect(view.servers[2].destination == "reader@10.0.4.9, port 27018 / events")
+        #expect(billing.destination == "agent_ro@billing.cluster.eu-west-1.rds.amazonaws.com")
+        #expect(orders.stateWords.hasPrefix("Reads only · ") && orders.stateTone == .good && orders.detail == nil)
+        #expect(orders.route(in: view) == "through db1 · 30 s, 500 rows")
+        #expect(billing.route(in: view) == "600 s, 10000 rows")
+        #expect(view.servers[0].route(in: view) == nil)
+        #expect(orders.actions(in: view, finished: false) == ServerActions(edit: true, remove: true, test: true))
+        #expect(orders.tls?.ca?.words == "global-bundle.pem · 108 certificates")
+        #expect(view.offeredDatabaseProtocols == ["postgres", "mongodb"] && view.databaseHowto?["postgres"]?.contains("pg_read_all_data") == true)
+    }
+
+    @Test func aLoginThatCanWriteShowsItsFindings() async throws {
+        let (server, store) = try await databases()
+        defer { store.stop(); server.stop() }
+        var events = try row(store, "events", of: "pg1")
+        #expect(events.stateWords == "Needs you" && events.stateTone == .attention)
+        #expect(events.detail == "This login can write: It may insert and remove in \"events\". Use a login that can only read.")
+        // Notes of a login that only reads are no warning.
+        events.state = "ready"; events.problem = nil; events.workedAt = Date()
+        events.access = ServerAccess(readsOnly: true, findings: ["It may call a function of its owner."])
+        #expect(events.detail == nil && events.stateTone == .good)
+    }
+
+    @Test func theFormSendsWhatTheContractNames() async throws {
+        let (server, store) = try await databases()
+        defer { store.stop(); server.stop() }
+        var editor = try form(store)
+        #expect(editor.draft.kind == "postgres" && editor.draft.portHint == "5432")
+        #expect(editor.draft.seconds == "30" && editor.draft.rows == "500")
+        typed(&editor.draft)
+        editor.draft.hide = "email, phone,, *name* "
+        var params = try await sent(server, store, editor)
+        #expect(params["server"] == .object([
+            "name": "stock", "protocol": "postgres", "address": "stock.internal", "user": "agent_ro", "auth": "password",
+            "database": "shop", "tls": ["mode": "public"], "limits": ["seconds": 30, "rows": 500], "hide": ["email", "phone", "*name*"],
+        ]))
+        #expect(params["secret"]?.stringValue == "invented")
+
+        // A CA file, through a server, with a port and limits of the owner's.
+        editor = try form(store)
+        typed(&editor.draft)
+        editor.draft.name = "with-ca"; editor.draft.port = "6432"; editor.draft.through = "sv-jump"; editor.draft.certificate = "ca"
+        editor.draft.seconds = "60"; editor.draft.rows = "1000"
+        editor.draft.chooseCa(name: "root.pem", data: Data("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n".utf8))
+        params = try await sent(server, store, editor)
+        #expect(params["server"]?["tls"] == ["mode": "ca", "ca": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"])
+        #expect(params["server"]?["ca_name"] == "root.pem" && params["server"]?["through"] == "sv-jump")
+        #expect(params["server"]?["port"] == 6432 && params["server"]?["limits"] == ["seconds": 60, "rows": 1000])
+
+        for way in ["pinned", "none"] {
+            editor = try form(store)
+            typed(&editor.draft)
+            editor.draft.name = way; editor.draft.through = "sv-jump"; editor.draft.certificate = way
+            params = try await sent(server, store, editor)
+            #expect(params["server"]?["tls"] == ["mode": .string(way)])
+        }
+
+        // An AWS login: a profile and a region, and no password.
+        editor = try form(store)
+        typed(&editor.draft)
+        editor.draft.name = "rds"
+        editor.draft.auth = "aws_sso"
+        editor.draft.secret = "typed for nothing"
+        editor.draft.profile = " admin "; editor.draft.region = "eu-west-1"
+        params = try await sent(server, store, editor)
+        #expect(params["server"]?["auth"] == "aws_sso" && params["server"]?["aws"] == ["profile": "admin", "region": "eu-west-1"])
+        #expect(params["secret"] == nil && params["forget_secret"] == nil)
+
+        // A saved one opens as it is and is sent back whole.
+        editor = try form(store, editing: "orders")
+        #expect(editor.draft.showsSaved && editor.draft.certificate == "ca")
+        params = try await sent(server, store, editor)
+        #expect(params["server"] == .object([
+            "id": "sv-orders", "name": "orders", "protocol": "postgres", "address": "orders.internal", "user": "agent_ro", "auth": "password",
+            "database": "shop", "tls": ["mode": "ca"], "through": "sv-jump", "limits": ["seconds": 30, "rows": 500], "hide": ["email", "phone", "*name*"],
+        ]))
+        #expect(params["secret"] == nil && params["forget_secret"] == nil)
+        // It was tried after saving.
+        #expect(server.state.servers.called("servers.try").last?["id"] == "sv-orders")
+
+        editor = try form(store, editing: "billing")
+        params = try await sent(server, store, editor)
+        #expect(params["server"] == .object([
+            "id": "sv-billing", "name": "billing", "protocol": "postgres", "address": "billing.cluster.eu-west-1.rds.amazonaws.com",
+            "user": "agent_ro", "auth": "aws_sso", "tls": ["mode": "public"], "aws": ["profile": "admin", "region": "eu-west-1"],
+            "limits": ["seconds": 600, "rows": 10000],
+        ]))
+        #expect(params["secret"] == nil && params["forget_secret"] == nil)
+    }
+
+    @Test func noneIsOfferedOnlyThroughAServer() async throws {
+        #expect(DatabaseDraft.certificateWays(through: "").map(\.id) == ["public", "ca", "pinned"])
+        let ways = DatabaseDraft.certificateWays(through: "sv-jump")
+        #expect(ways.map(\.label) == ["Public authority", "A CA file", "This certificate only", "None (only through a server)"])
+        #expect(ways.map(\.id) == ["public", "ca", "pinned", "none"])
+        // An AWS login's token needs a certificate.
+        #expect(!DatabaseDraft.certificateWays(through: "sv-jump", signIn: "aws_sso").contains { $0.id == "none" })
+        var draft = DatabaseDraft()
+        draft.through = "sv-jump"; draft.certificate = "none"
+        draft.through = ""
+        #expect(draft.certificate == "public")
+        draft.through = "sv-jump"; draft.certificate = "none"; draft.auth = "aws_sso"
+        #expect(draft.certificate == "public")
+
+        // Only an SSH server of this agent is a way there.
+        let (server, store) = try await databases()
+        defer { store.stop(); server.stop() }
+        let view = try #require(store.servers.of("pg1"))
+        #expect(DatabaseDraft().throughChoices(in: view.servers).map(\.label) == ["Directly", "through db1"])
+        #expect(DatabaseDraft().throughChoices(in: view.servers).map(\.id) == ["", "sv-jump"])
+    }
+
+    @Test func awsLoginIsPostgresOnly() throws {
+        #expect(DatabaseDraft.signInWays(kind: "postgres").map(\.label) == ["Password", "AWS login (SSO profile)"])
+        #expect(DatabaseDraft.signInWays(kind: "mongodb").map(\.id) == ["password"])
+        var draft = DatabaseDraft()
+        draft.auth = "aws_sso"; draft.profile = "admin"; draft.region = "eu-west-1"
+        #expect(!draft.showsSecretField)
+        draft.kind = "mongodb"
+        #expect(draft.auth == "password" && draft.showsSecretField && draft.portHint == "27017")
+        #expect(draft.input().aws == nil)
+    }
+
+    /// Core deletes the password with the protocol.
+    @Test func aSavedPasswordIsOfOneKindOfDatabase() {
+        var draft = DatabaseDraft(AgentServer(id: "a", name: "orders", proto: "postgres", address: "a", auth: "password", hasSecret: true))
+        draft.replaceSecret()
+        draft.kind = "mongodb"
+        #expect(!draft.showsSaved && draft.showsSecretField && !draft.isReplacing)
+        draft.kind = "postgres"
+        draft.keepSecret()
+        draft.kind = "mongodb"
+        #expect(!draft.showsSaved && draft.showsSecretField)
+        draft.kind = "postgres"
+        #expect(draft.showsSaved)
+    }
+
+    @Test func aFieldRefusalStandsBesideItsField() async throws {
+        let (server, store) = try await databases()
+        defer { store.stop(); server.stop() }
+        let cases: [(ServerField, String)] = [(.database, "Name the database."), (.tls, "Choose how the certificate is checked."),
+                                             (.through, "Choose an SSH server of this agent."), (.aws, "An AWS login needs a profile and a region."),
+                                             (.limits, "The limits are 1 to 600 seconds and 1 to 10000 rows."), (.hide, "Hide at most 50 column names.")]
+        for (field, words) in cases {
+            server.state.servers.refuse(field.rawValue, words)
+            let editor = try form(store)
+            typed(&editor.draft)
+            await store.servers.save(editor)
+            #expect(editor.refusedField == field && editor.refusal == words && !editor.saving)
+            #expect(store.servers.databaseEditor === editor && editor.draft.secret == "invented")
+            store.servers.closeEditor()
+            #expect(store.servers.databaseEditor == nil && editor.draft.secret.isEmpty)
+        }
+    }
+
+    @Test func withoutTheCapabilityNothingIsOffered() async throws {
+        let (server, store) = try await shown("pg1") { state in
+            state.enableServers()
+            state.servers.withoutDatabases()
+        }
+        defer { store.stop(); server.stop() }
+        let view = try #require(store.servers.of("pg1"))
+        #expect(view.offeredDatabaseProtocols.isEmpty)
+        store.servers.addDatabase(to: "pg1")
+        #expect(store.servers.databaseEditor == nil)
+        // A database that comes anyway is a server of a protocol the app does not know.
+        let orders = try row(store, "orders", of: "pg1")
+        #expect(orders.actions(in: view, finished: false) == ServerActions(edit: true, remove: true))
+        store.servers.edit(orders, of: "pg1")
+        #expect(store.servers.databaseEditor == nil && store.servers.editor != nil)
+    }
+
+    @Test func theCaTextIsSentAndNeverShown() async throws {
+        let (server, store) = try await databases()
+        defer { store.stop(); server.stop() }
+        let pem = "-----BEGIN CERTIFICATE-----\nU0VDUkVU\n-----END CERTIFICATE-----\n"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("switchyard-ca-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("two.pem"), big = folder.appendingPathComponent("big.pem")
+        try Data((pem + pem).utf8).write(to: file)
+        try Data(count: 512 * 1024 + 1).write(to: big)
+
+        let editor = try form(store)
+        typed(&editor.draft)
+        editor.draft.certificate = "ca"
+        #expect(editor.draft.caWords == nil)
+        editor.draft.chooseCa(at: big)
+        #expect(editor.draft.caProblem == "This file is too big for a CA file." && editor.draft.caWords == nil)
+        #expect(editor.draft.input().tls?.ca == nil)
+        // Nothing is saved while the file the owner chose is not in it.
+        #expect(!editor.draft.complete)
+        editor.draft.certificate = "public"
+        #expect(editor.draft.complete)
+        editor.draft.certificate = "ca"
+        editor.draft.chooseCa(at: folder.appendingPathComponent("missing.pem"))
+        #expect(editor.draft.caProblem != nil && !editor.draft.complete)
+        editor.draft.chooseCa(at: file)
+        #expect(editor.draft.caProblem == nil && editor.draft.caWords == "two.pem" && editor.draft.complete)
+        #expect(!String(describing: editor.draft).contains("U0VDUkVU") && !String(reflecting: editor.draft.input()).contains("U0VDUkVU"))
+        var text = ""
+        dump(editor.draft, to: &text); dump(editor.draft.input(), to: &text)
+        #expect(!text.contains("U0VDUkVU") && !text.contains("invented"))
+
+        let params = try await sent(server, store, editor)
+        #expect(params["server"]?["tls"]?["ca"]?.stringValue == pem + pem && params["server"]?["ca_name"] == "two.pem")
+        let saved = try row(store, "stock", of: "pg1")
+        #expect(saved.tls?.ca?.words == "two.pem · 2 certificates")
+        let again = try form(store, editing: "stock")
+        #expect(again.draft.caWords == "two.pem · 2 certificates" && again.draft.input().tls == ServerTlsInput(mode: "ca"))
+        // Another way of checking leaves the file behind.
+        again.draft.certificate = "public"
+        #expect(again.draft.input().tls == ServerTlsInput(mode: "public"))
+    }
+}
+
 private actor Ran {
     private(set) var all: [[String]] = []
     func take(_ argv: [String], answer: String?) -> String? { all.append(argv); return answer }
