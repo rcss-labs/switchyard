@@ -189,6 +189,12 @@ impl World {
     /// A query as `yard` makes it under a public authority or a CA file: the certificate, the
     /// password when there is one, and an `ok` with what the check found.
     async fn checked(&mut self, session: &str, id: &str) {
+        self.check(session, id, true).await;
+        let server = self.server(session, id).await;
+        assert_eq!(server["access"]["reads_only"], true, "{server}");
+    }
+
+    async fn check(&mut self, session: &str, id: &str, reads_only: bool) {
         let attempt = attempt();
         let trust = json!({"key_type": "x509", "key": CERT, "trust": "authority"});
         self.host_key(session, id, &attempt, trust).await;
@@ -199,10 +205,9 @@ impl World {
             let ask = with(of.clone(), json!({"prompt": server["protocol"]}));
             assert_eq!(self.rig.ok("servers.secret", ask).await["secret"], PASSWORD);
         }
-        let ok = json!({"outcome": "ok", "access": {"reads_only": true, "findings": []}});
+        let ok = json!({"outcome": "ok",
+            "access": {"reads_only": reads_only, "findings": []}});
         self.rig.ok("servers.result", with(of, ok)).await;
-        let server = self.server(session, id).await;
-        assert_eq!(server["access"]["reads_only"], true, "{server}");
     }
 
     /// The row as it is stored.
@@ -246,7 +251,10 @@ async fn the_whole_life_of_a_saved_database() {
             "The server has changed since this connection was made.",
         ),
         // The same attempt under the new rule has shown nothing.
-        (&after["revision"], "The server's key is not accepted."),
+        (
+            &after["revision"],
+            "The server's certificate is not accepted.",
+        ),
     ] {
         let params = json!({"session_id": s, "id": id, "revision": revision,
             "attempt": late, "prompt": "postgres"});
@@ -371,6 +379,8 @@ async fn what_changes_the_login_grows_the_revision_and_forgets_access() {
         base.clone(),
         with(base.clone(), json!({"through": jump})),
         with(base.clone(), json!({"user": "other_ro"})),
+        with(base.clone(), json!({"address": "replica.internal"})),
+        with(base.clone(), json!({"port": 6432})),
         aws.clone(),
         with(aws.clone(), json!({"aws": eu})),
         base.clone(),
@@ -424,6 +434,84 @@ async fn what_changes_the_login_grows_the_revision_and_forgets_access() {
         before["revision"].as_u64().map(|r| r + 1)
     );
     assert!(after.get("access").is_none(), "{after}");
+}
+
+#[tokio::test]
+async fn a_certificate_believed_under_an_authority_is_not_one_the_owner_pinned() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, postgres("orders"), Some(PASSWORD)).await;
+    w.checked(&s, &id).await;
+    assert_eq!(w.stored(&s, &id)["accepted"]["key"], CERT);
+    let pinned = with(postgres("orders"), json!({"tls": {"mode": "pinned"}}));
+    let server = w.change(&s, &id, pinned).await;
+    assert_eq!(server["host_key"], json!({"state": "none"}));
+    assert_eq!(w.stored(&s, &id).get("accepted"), None);
+}
+
+#[tokio::test]
+async fn a_change_of_the_login_ends_the_hold_of_one_that_could_write() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, postgres("orders"), Some(PASSWORD)).await;
+    w.check(&s, &id, false).await;
+    assert_eq!(w.stored(&s, &id)["refused"]["kind"], "can_write");
+    let other = with(postgres("orders"), json!({"user": "other_ro"}));
+    let server = w.change(&s, &id, other).await;
+    assert!(server.get("access").is_none(), "{server}");
+    assert!(server.get("problem").is_none(), "{server}");
+    assert_eq!(w.stored(&s, &id).get("refused"), None);
+    // The password goes out again.
+    w.checked(&s, &id).await;
+}
+
+/// A password is for the server or database it was typed for.
+#[tokio::test]
+async fn a_password_does_not_move_between_a_server_and_a_database() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, ssh("orders"), Some(PASSWORD)).await;
+    let mongo = with(
+        postgres("orders"),
+        json!({"protocol": "mongodb", "database": "events"}),
+    );
+    for server in [postgres("orders"), mongo, ssh("orders")] {
+        let params = json!({"session_id": s, "secret": PASSWORD,
+            "server": with(ssh("orders"), json!({"id": id}))});
+        // From what it was: a password is saved again for it.
+        let before = w.server(&s, &id).await;
+        if before["has_secret"] == false {
+            let now = match before["protocol"].as_str().unwrap() {
+                "ssh" => ssh("orders"),
+                "mongodb" => with(
+                    postgres("orders"),
+                    json!({"protocol": "mongodb", "database": "events"}),
+                ),
+                _ => postgres("orders"),
+            };
+            let again = with(params, json!({"server": with(now, json!({"id": id}))}));
+            w.rig.ok("servers.save", again).await;
+        }
+        let before = w.server(&s, &id).await;
+        assert_eq!(before["has_secret"], true);
+        if before["protocol"] == server["protocol"] {
+            continue;
+        }
+        let after = w.change(&s, &id, server.clone()).await;
+        assert_eq!(after["protocol"], server["protocol"]);
+        assert_eq!(
+            after["revision"].as_u64(),
+            before["revision"].as_u64().map(|r| r + 1)
+        );
+        assert_eq!(after["has_secret"], false, "{server}");
+        assert!(w.keychain.entries.lock().unwrap().is_empty(), "{server}");
+    }
+    // One that comes with the change is the new one.
+    let params = json!({"session_id": s, "secret": PASSWORD,
+        "server": with(postgres("orders"), json!({"id": id}))});
+    w.rig.ok("servers.save", params).await;
+    assert_eq!(w.server(&s, &id).await["has_secret"], true);
+    w.checked(&s, &id).await;
 }
 
 #[tokio::test]
@@ -607,6 +695,7 @@ async fn an_older_runner_gets_no_database() {
             continue;
         }
         assert!(list.get("database_protocols").is_none(), "{list}");
+        assert!(list.get("database_howto").is_none(), "{list}");
         let params = json!({"server": postgres("orders"), "secret": PASSWORD});
         let (code, message, _) = w.refused(&id, params).await;
         assert_eq!(code, CONFLICT);

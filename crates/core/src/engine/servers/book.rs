@@ -275,7 +275,7 @@ impl Engine {
                 .filter(|_| databases)
                 .map(|p| p.to_string())
                 .collect(),
-            database_howto: database::howto(),
+            database_howto: databases.then(database::howto).unwrap_or_default(),
         })
     }
 
@@ -346,12 +346,17 @@ impl Engine {
         let had = old.is_some_and(|old| old.entry.is_some());
         let takes_one = [AUTH_PASSWORD, AUTH_KEY_FILE].contains(&input.auth.as_str());
         let auth_changed = old.is_some_and(|old| old.server.auth != input.auth);
+        // A password typed for a server is not offered to a database, nor the other way.
+        let other_kind = old.is_some_and(|old| {
+            let was = old.server.protocol.as_str();
+            was != input.protocol && (is_database(was) || is_database(&input.protocol))
+        });
         let writing = match p.secret {
             Some(secret) => Some(self.server_entry_write(&account, secret).await?),
             None => None,
         };
         let written = writing.is_some();
-        let dropped = !written && had && (p.forget_secret || auth_changed || !takes_one);
+        let dropped = !written && had && (p.forget_secret || auth_changed || other_kind || !takes_one);
 
         let saved = {
             let _rows = self.servers.book.rows.lock().unwrap();

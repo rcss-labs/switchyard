@@ -1054,7 +1054,7 @@ ServerInput {…, database?, tls?: {mode, ca?}, ca_name?, through?, aws?: {profi
 
 `data.field` of a refusal is also one of `database`, `tls`, `through`, `aws`, `limits`, `hide`. A change from an app that does not know databases has no `tls` and is refused, so it cannot strip a database of its fields. -32005: a session whose host's Runner is older ("Update Switchyard on NAME to use databases."); removing a server that a database goes through, or making it `rdp` ("NAME goes through this server. Change or remove NAME first.").
 
-**The revision** also grows when `database`, `tls.mode`, the CA's `sha256`, `through` or `aws` change, and `access` is then forgotten. Another `tls.mode` or CA also forgets the accepted certificate, as another address does. `limits`, `hide` and the name revise nothing.
+**The revision** also grows when `database`, `tls.mode`, the CA's `sha256`, `through` or `aws` change, and `access` is then forgotten. Another `tls.mode` or CA also forgets the accepted certificate, as another address does. `limits`, `hide` and the name revise nothing. A change of `protocol` from or to a database deletes the stored password, unless the save brings a new one.
 
 **Certificates.** `yard` verifies; Core believes it, as it believes the SSH login program.
 

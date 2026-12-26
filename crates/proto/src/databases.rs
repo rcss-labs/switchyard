@@ -48,12 +48,33 @@ pub const DEFAULT_ROWS: u32 = 500;
 pub const MAX_HIDE: usize = 50;
 
 /// `ServerInput.tls`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct TlsInput {
     pub mode: String,
     /// The PEM text of the CA file. Left out on a change, the stored one stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca: Option<String>,
+}
+
+/// serde's own type errors quote the input, and a key pasted into the wrong place would come
+/// back in the answer: these say only what was expected.
+impl<'de> Deserialize<'de> for TlsInput {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        use serde_json::Value;
+        let Value::Object(mut fields) = Value::deserialize(input)? else {
+            return Err(D::Error::custom("tls must be an object"));
+        };
+        let Some(Value::String(mode)) = fields.remove("mode") else {
+            return Err(D::Error::custom("tls.mode must be text"));
+        };
+        let ca = match fields.remove("ca") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text),
+            Some(_) => return Err(D::Error::custom("tls.ca must be text")),
+        };
+        Ok(TlsInput { mode, ca })
+    }
 }
 
 /// The text is not printed: a private key pasted by mistake must not reach a log.
@@ -535,6 +556,25 @@ mod tests {
         assert_eq!(default_port(PROTOCOL_POSTGRES), Some(5432));
         assert_eq!(default_port(PROTOCOL_MONGODB), Some(27017));
         assert_eq!(default_port("ssh"), None);
+    }
+
+    #[test]
+    fn a_pasted_key_is_not_quoted_by_a_wrong_shape() {
+        for tls in [
+            json!("PRIVATE-BYTES"),
+            json!({"mode": "ca", "ca": {"PRIVATE-BYTES": 1}}),
+            json!({"mode": {"PRIVATE-BYTES": 1}}),
+            json!({"ca": "PRIVATE-BYTES"}),
+        ] {
+            let error = serde_json::from_value::<TlsInput>(tls.clone()).unwrap_err();
+            assert!(!error.to_string().contains("PRIVATE-BYTES"), "{error}");
+        }
+        let read = |tls| serde_json::from_value::<Option<TlsInput>>(tls).unwrap();
+        assert_eq!(read(json!(null)), None);
+        assert_eq!(
+            read(json!({"mode": "ca", "ca": null})).map(|tls| (tls.mode, tls.ca)),
+            Some(("ca".to_string(), None))
+        );
     }
 
     #[test]

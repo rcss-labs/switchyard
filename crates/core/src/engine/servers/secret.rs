@@ -182,7 +182,10 @@ fn closed(stored: &Stored) -> Option<&'static str> {
     if can_write(&stored.server) {
         Some("This login can write.")
     } else if stored.server.host_key.state != HOST_KEY_ACCEPTED {
-        Some("The server's key is not accepted.")
+        Some(match is_database(&stored.server.protocol) {
+            true => "The server's certificate is not accepted.",
+            false => "The server's key is not accepted.",
+        })
     } else if stored.refused.is_some() {
         Some("The server refused the last login.")
     } else {
@@ -782,12 +785,14 @@ pub(crate) fn expected(server: &Server, prompt: &str) -> bool {
     }
 }
 
-/// Whether the last check of the login found that it can write.
+/// Whether the last check of the login found that it can write. Only of a database: an older
+/// Core keeps `access` on a row it turns into another server.
 fn can_write(server: &Server) -> bool {
-    server
-        .access
-        .as_ref()
-        .is_some_and(|access| !access.reads_only)
+    is_database(&server.protocol)
+        && server
+            .access
+            .as_ref()
+            .is_some_and(|access| !access.reads_only)
 }
 
 /// A finding in one line: no control character and none that turns or hides text, cut.

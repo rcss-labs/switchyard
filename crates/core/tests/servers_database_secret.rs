@@ -600,6 +600,28 @@ async fn a_late_refusal_does_not_replace_can_write() {
     assert_eq!(server["problem"], held["problem"], "{server}");
 }
 
+/// A Core from before databases keeps `access`, which it does not know, on a row it turns
+/// into SSH.
+#[tokio::test]
+async fn what_was_found_of_a_database_does_not_hold_an_ssh_server() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.plain(&s, "box", "ssh").await;
+    w.rewrite(&s, &id, |data| {
+        data["server"]["access"] = json!({"checked_at": "2026-12-26T10:00:00Z",
+            "reads_only": false, "findings": []});
+    });
+    let offer = json!({"key_type": "ssh-ed25519", "key": CERT});
+    w.shows(&s, &id, &attempt(), offer.clone()).await;
+    let print = w.server(&s, &id).await["host_key"]["offered"]["fingerprint"].clone();
+    let params = json!({"session_id": s, "id": id, "fingerprint": print});
+    w.rig.ok("servers.accept_key", params).await;
+    let a = attempt();
+    w.shows(&s, &id, &a, offer).await;
+    let got = w.ask(&s, &id, &a, "password:").await;
+    assert_eq!(got, Ok(PASSWORD.into()));
+}
+
 #[tokio::test]
 async fn access_is_believed_only_from_an_attempt_that_logged_in() {
     let mut w = world().await;
