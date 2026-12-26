@@ -6141,6 +6141,7 @@ private slots:
     {
         Question q;
         q.id = id; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.detail = detail; q.yesNo = true;
+        q.brief = true;
         return q;
     }
     static Question messageQuestion()
