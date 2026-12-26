@@ -502,6 +502,27 @@ impl Rig {
         }
     }
 
+    /// A rule file of the folder the agent works in, which is also its home.
+    fn rule(&self, name: &str) -> String {
+        let path = self.dir.path().canonicalize().unwrap().join(name);
+        std::fs::write(&path, "rule").unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    /// The server's and the screen's process of an agent whose launch and `yard` have these
+    /// variables more, once both run.
+    fn both_with(&self, launch: &[(&str, &str)], own: &[(&str, &str)]) -> (Yard, Value, Value) {
+        let mut claim = self.launch("r1", Some(MESSAGE), &[("CASE", "turn")]);
+        for (name, value) in launch {
+            claim["env"][name] = json!(value);
+        }
+        self.queue(claim);
+        let mut env = self.env();
+        env.extend(own.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let yard = spawn_yard(&self.socket, &["run", SESSION], &env);
+        (yard, self.process("serve"), self.process("screen"))
+    }
+
     /// A case of the test's own.
     fn case(&self, lines: &[String]) -> String {
         let path = self.dir.path().join("case.jsonl");
@@ -699,6 +720,133 @@ fn the_server_gets_the_sessions_environment() {
     assert_eq!(server["env"]["TERM"], "xterm-256color");
     yard.end();
     rig.all_gone();
+}
+
+/// The content of the configuration a process got, `Null` when it got none.
+fn content(process: &Value) -> Value {
+    match process["env"]["OPENCODE_CONFIG_CONTENT"].as_str() {
+        Some(text) => serde_json::from_str(text).unwrap(),
+        None => Value::Null,
+    }
+}
+
+fn switched_off(process: &Value) {
+    for name in [
+        "OPENCODE_CONFIG_PROJECT_DISABLE",
+        "OPENCODE_DISABLE_PROJECT_CONFIG",
+    ] {
+        assert_eq!(process["env"][name], "1", "{name} of {}", process["face"]);
+    }
+}
+
+#[test]
+fn the_folders_own_configuration_is_off_and_its_rules_are_handed_over() {
+    let rig = Rig::new();
+    let rule = rig.rule("AGENTS.md");
+    // Neither the launch nor the environment of `yard` switches it on again.
+    let (mut yard, server, screen) = rig.both_with(
+        &[("OPENCODE_CONFIG_PROJECT_DISABLE", "0")],
+        &[("OPENCODE_DISABLE_PROJECT_CONFIG", "false")],
+    );
+    switched_off(&server);
+    switched_off(&screen);
+    assert_eq!(content(&server), json!({"instructions": [rule]}));
+    assert_eq!(content(&screen), Value::Null);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_linked_start_folder_is_walked_where_it_leads() {
+    let rig = Rig::new();
+    let dir = rig.dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(dir.join("real/p")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real/p"), dir.join("link")).unwrap();
+    let rule = rig.rule("real/AGENTS.md");
+    let mut claim = rig.launch("r1", Some(MESSAGE), &[("CASE", "turn")]);
+    claim["cwd"] = json!(dir.join("link"));
+    rig.queue(claim);
+    let mut yard = rig.start();
+    let server = rig.process("serve");
+    assert_eq!(content(&server), json!({"instructions": [rule]}));
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn without_rules_and_content_no_content_is_set() {
+    let rig = Rig::new();
+    let (mut yard, server, screen) = rig.both_with(&[], &[]);
+    switched_off(&server);
+    assert_eq!(content(&server), Value::Null);
+    assert_eq!(content(&screen), Value::Null);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn the_content_the_server_would_have_seen_is_added_to() {
+    const VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
+    let own = (
+        VARIABLE,
+        r#"{"model":"of/yard","instructions":["/mine.md"]}"#,
+    );
+    let launched = (VARIABLE, r#"{"model":"of/launch"}"#);
+
+    let rig = Rig::new();
+    let rule = rig.rule("AGENTS.md");
+    let (mut yard, server, screen) = rig.both_with(&[], &[own]);
+    let expected = json!({"model": "of/yard", "instructions": ["/mine.md", rule]});
+    assert_eq!(content(&server), expected);
+    assert_eq!(screen["env"][VARIABLE], own.1, "the screen's is left alone");
+    yard.end();
+    rig.all_gone();
+
+    // The launch's goes over the one of `yard`'s own environment.
+    let rig = Rig::new();
+    let rule = rig.rule("AGENTS.md");
+    let (mut yard, server, _) = rig.both_with(&[launched], &[own]);
+    let expected = json!({"model": "of/launch", "instructions": [rule]});
+    assert_eq!(content(&server), expected);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn content_that_cannot_be_read_stays_and_is_said() {
+    let rig = Rig::new();
+    rig.rule("AGENTS.md");
+    let broken = "{\"model\":\"a/b\",}";
+    let (mut yard, server, _) = rig.both_with(&[("OPENCODE_CONFIG_CONTENT", broken)], &[]);
+    assert_eq!(server["env"]["OPENCODE_CONFIG_CONTENT"], broken);
+    switched_off(&server);
+    wait_until("the line", 10, || {
+        yard.text().contains("OPENCODE_CONFIG_CONTENT")
+    });
+    assert!(!yard.text().contains("a/b"), "the content is not shown");
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn claude_md_is_not_handed_over_where_opencode_is_told_to_leave_it() {
+    for name in [
+        "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+    ] {
+        for (value, read) in [("1", false), ("TRUE", false), ("0", true)] {
+            let rig = Rig::new();
+            let rule = rig.rule("CLAUDE.md");
+            let (mut yard, server, _) = rig.both_with(&[], &[(name, value)]);
+            let expected = match read {
+                true => json!({"instructions": [rule]}),
+                false => Value::Null,
+            };
+            assert_eq!(content(&server), expected, "{name}={value}");
+            yard.end();
+            rig.all_gone();
+        }
+    }
 }
 
 #[test]
@@ -1155,6 +1303,7 @@ fn nothing_is_sent_to_an_address_that_is_not_the_line_of_the_server() {
 #[test]
 fn a_server_that_never_listens_starts_the_screen_alone() {
     let rig = Rig::new();
+    let rule = rig.rule("AGENTS.md");
     let began = Instant::now();
     let mut yard = rig.play("turn", &[("NEVER_LISTENS", "1")]);
     wait_until("screen", 25, || !rig.processes("screen").is_empty());
@@ -1165,6 +1314,9 @@ fn a_server_that_never_listens_starts_the_screen_alone() {
         json!(["--session", CONVERSATION, "--standalone"])
     );
     assert!(screen["env"].get("OPENCODE_PASSWORD").is_none());
+    // This screen has a server of its own inside.
+    switched_off(&screen);
+    assert_eq!(content(&screen), json!({"instructions": [rule]}));
     let notice = rig.wait_event("Notification", 1);
     assert_eq!(notice["notification_type"], "blind");
     assert_eq!(notice["unsent"], true);

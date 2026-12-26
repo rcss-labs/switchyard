@@ -24,7 +24,8 @@ account and no key.
   test               builds the image and the Core and yard of this checkout (debug); starts a
                      container with --network none and no mount; copies in the binaries, the
                      provider and opencode-real/session.py; runs the scenario there: OpenCode
-                     from the first message to the stop, through Core and yard run. Prints
+                     from the first message to the stop, through Core and yard run, then in a
+                     repository and a worktree of it with a configuration of their own. Prints
                      "ok" or "FAILED" per check; exit 1 when one failed. Then does down.
   down               removes the container, the image (unless --keep-image) and the folder
                      $folder.

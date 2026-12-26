@@ -6,6 +6,7 @@
 
 mod answers;
 pub mod events;
+mod rules;
 pub mod server;
 pub mod translate;
 
@@ -86,13 +87,21 @@ pub struct Alone {
     conversation: String,
     /// A message of the launch is known not to have reached the conversation.
     unsent: bool,
+    /// The addition to the configuration that hands over the folder's rule files.
+    content: Option<String>,
 }
 
 impl Alone {
-    /// The screen's command with a server of its own inside.
+    /// The screen's command with a server of its own inside, which needs what a server gets.
     pub fn screen(&self, launch: &Launch) -> Launch {
         let mut screen = launch.clone();
         screen.argv.push("--standalone".into());
+        let switches = server::NO_PROJECT_CONFIG.map(|(k, v)| (k.to_string(), v.to_string()));
+        screen.env.extend(switches);
+        if let Some(content) = &self.content {
+            let name = rules::CONTENT_VARIABLE.to_string();
+            screen.env.insert(name, content.clone());
+        }
         screen
     }
 
@@ -144,13 +153,16 @@ pub fn start(
         return Start::Refused("the launch of OpenCode names no conversation".into());
     };
     let message = helper.first_message.is_some() || helper.next_message.is_some();
+    let content = rules::content_for(launch, terminal_env, say);
     let alone = |unsent| {
         Start::Alone(Alone {
             conversation: conversation.clone(),
             unsent,
+            content: content.clone(),
         })
     };
-    let server = match Server::start(helper, launch, terminal_env, stop, say) {
+    let started = Server::start(helper, launch, terminal_env, content.as_deref(), stop, say);
+    let server = match started {
         Ok(server) => server,
         Err(ServerFailure::Stopped) => return Start::Stopped,
         Err(ServerFailure::Failed(words)) => {
