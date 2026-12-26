@@ -36,7 +36,9 @@ fn stand_in_server() {
             .spawn()
             .unwrap()
     });
-    let part = report.with_extension("part");
+    // Not `with_extension`: a server and its child would write the same file.
+    let mut part = report.clone().into_os_string();
+    part.push(".part");
     write!(
         std::fs::File::create(&part).unwrap(),
         "{port} {}",
