@@ -228,8 +228,8 @@ for scheme in ${SCHEMES:-light dark}; do
 
     # OpenCode, the third kind: the start form that says what it cannot do, and its row in Settings.
     # The Programs group is low on the page: run with SIZE=1440x1600 to see it.
-    WAIT=7 shot kinds-new-agent "$scheme" "new-agent" --kinds --default-agent opencode
-    WAIT=7 WINDOW=360x400 shot kinds-new-agent-small "$scheme" "new-agent" --kinds --default-agent opencode
+    WAIT=7 shot kinds-new-agent "$scheme" "new-agent:bottom" --kinds --default-agent opencode
+    WAIT=7 WINDOW=360x400 shot kinds-new-agent-small "$scheme" "new-agent:bottom" --kinds --default-agent opencode
     WAIT=7 shot kinds-agents "$scheme" "settings:agents" --kinds
     WAIT=7 WINDOW=360x1600 shot kinds-agents-narrow "$scheme" "settings:agents" --kinds
 
