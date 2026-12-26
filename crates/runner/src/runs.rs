@@ -199,6 +199,19 @@ fn bad_params(message: &str) -> RpcError {
     rpc_error(error_code::INVALID_PARAMS, message)
 }
 
+/// The helper of a launch (OpenCode's server) starts the same program as the launch: its first
+/// word becomes the path found for the launch's program, the rest passes unchanged.
+fn with_helper_program(mut launch: Launch, program: &str) -> Result<Launch, RpcError> {
+    if let Some(helper) = launch.helper.as_mut() {
+        let first = helper
+            .argv
+            .first_mut()
+            .ok_or_else(|| bad_params("the helper has no program"))?;
+        *first = program.to_owned();
+    }
+    Ok(launch)
+}
+
 fn valid_session_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256
 }
@@ -617,7 +630,7 @@ impl Hub {
         let name = launch.argv[0].clone();
         let Some(programs) = &self.programs else {
             if name.starts_with('/') {
-                return Ok(launch);
+                return with_helper_program(launch, &name);
             }
             return Err(bad_params("the program must be an absolute path"));
         };
@@ -634,8 +647,9 @@ impl Hub {
             return Err(bad_params("the program must be an absolute path"));
         }
         launch.env = programs.environment_for(&program, launch.env);
-        launch.argv[0] = program.to_string_lossy().into_owned();
-        Ok(launch)
+        let path = program.to_string_lossy().into_owned();
+        launch.argv[0] = path.clone();
+        with_helper_program(launch, &path)
     }
 
     // ----- claim ----------------------------------------------------------------------------
@@ -1143,5 +1157,99 @@ mod sweep_tests {
         assert!(gone(&mut ours));
         assert!(other_socket.0.try_wait().unwrap().is_none());
         assert!(none.0.try_wait().unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use switchyard_proto::{LaunchHelper, HELPER_OPENCODE_SERVER};
+
+    struct NoSweep;
+    impl Sweeper for NoSweep {
+        fn sweep_session(&self, _: &str, _: &HashSet<String>) -> usize {
+            0
+        }
+        fn sweep_all(&self, _: &HashSet<String>) -> usize {
+            0
+        }
+    }
+
+    fn hub_with_programs_in(dir: &std::path::Path) -> Arc<Hub> {
+        let base = format!("{}:/usr/bin:/bin", dir.display());
+        let finder = ProgramFinder::new(dir, None, base.into());
+        let timings = RunTimings {
+            offer_ttl: Duration::from_secs(30),
+            link_loss_stop: Duration::from_secs(1),
+            stale_controller: Duration::from_secs(1),
+            adoption_window: Duration::from_secs(1),
+            stop_margin: Duration::from_secs(1),
+        };
+        Hub::new(
+            Controller::default(),
+            Arc::new(NoSweep),
+            Some(Arc::new(finder)),
+            timings,
+        )
+    }
+
+    fn launch_with(helper: Option<LaunchHelper>) -> Launch {
+        Launch {
+            run_id: "r1".into(),
+            generation: 1,
+            kind: LaunchKind::Local,
+            argv: vec!["opencode".into(), "run".into()],
+            env: BTreeMap::new(),
+            cwd: String::new(),
+            stop: StopPlan::default(),
+            helper,
+        }
+    }
+
+    fn opencode_helper() -> LaunchHelper {
+        LaunchHelper {
+            kind: HELPER_OPENCODE_SERVER.into(),
+            argv: vec!["opencode".into(), "serve".into(), "--print-logs".into()],
+            first_message: Some("hello".into()),
+            next_message: Some("continue".into()),
+        }
+    }
+
+    #[test]
+    fn the_helper_starts_the_program_that_was_found() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("opencode");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hub = hub_with_programs_in(d.path());
+
+        let got = hub
+            .resolve_program(launch_with(Some(opencode_helper())))
+            .unwrap();
+
+        let found = program.to_string_lossy().into_owned();
+        assert_eq!(got.argv[0], found);
+        assert_eq!(got.helper.unwrap().argv[0], found);
+    }
+
+    #[test]
+    fn a_helper_passes_through_an_offer() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("opencode");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hub = hub_with_programs_in(d.path());
+
+        let got = hub
+            .resolve_program(launch_with(Some(opencode_helper())))
+            .unwrap();
+
+        let helper = got.helper.unwrap();
+        assert_eq!(helper.kind, HELPER_OPENCODE_SERVER);
+        assert_eq!(helper.argv[1..], ["serve", "--print-logs"]);
+        assert_eq!(helper.first_message.as_deref(), Some("hello"));
+        assert_eq!(helper.next_message.as_deref(), Some("continue"));
     }
 }
