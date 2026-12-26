@@ -2,7 +2,7 @@
 
 You can find an agent from the search of your desktop: KRunner on KDE and the overview on GNOME. On the Mac, an address opens an agent, and Switchyard also hands its agents to Spotlight (see below). Type an agent's name, its ticket key, its project or its branch. Press Return and Switchyard opens on that agent.
 
-The search only opens things. It never answers a question, never starts an agent and never sends anything. Switchyard does that, once you are in the app.
+The search only opens things. It never answers a question, never starts an agent and never sends what you typed. Switchyard does that, once you are in the app.
 
 **On the Mac, count on the addresses only.** Switchyard writes the names of your agents into the Mac's search index, and the Mac accepts them. Whether Spotlight's window then shows them has not been checked yet, and there is a report that macOS 27 does not.
 
@@ -88,7 +88,7 @@ Addresses exist only on the Mac. On Linux the search does that job, so there is 
 
 - It never answers a question, for example "Yes" to an agent that asks. "Answer Yes to NAME" from the search is not built.
 - It never finishes, stops or starts an agent.
-- It never sends anything, and it never changes a setting.
+- It never sends what you typed, and it never changes a setting. One thing to know: Return on an Inbox item in KRunner or GNOME opens it as a click does. Switchyard marks it as seen and reads it from its service, and if the ticket check is on, an AI checks it.
 - It never shows the text of a question, a command, a brief, or the body of a ticket.
 - It never searches old conversations. For those, use the search inside the app.
 - It never puts the words you typed on a command line where other users of the computer can read them.

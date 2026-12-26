@@ -1550,7 +1550,7 @@ Core reads only what was added since the last call, so asking every 2 seconds is
 
 ## Desktop search
 
-A Core with `launcher` in its `capabilities` answers what KRunner, GNOME's overview and Spotlight show. The search only opens places: nothing reachable from it starts, answers, finishes or changes anything. Design: `docs/superpowers/specs/2026-12-26-launcher-design.md`. The Rust types are in `crates/proto/src/launcher.rs`; `crates/proto/tests/fixtures/launcher.json` is the table that every reader of a place is tested with.
+A Core with `launcher` in its `capabilities` answers what KRunner, GNOME's overview and Spotlight show. The search only opens places: nothing reachable from it starts, answers or finishes an agent or changes a setting. The one thing with an effect is an `item:` place on Linux ("Places"). Design: `docs/superpowers/specs/2026-12-26-launcher-design.md`. The Rust types are in `crates/proto/src/launcher.rs`; `crates/proto/tests/fixtures/launcher.json` is the table that every reader of a place is tested with.
 
 **Method.** `launcher.query {words, limit?}` answers `{entries: LauncherEntry[]}`. It reads only what Core already holds; no service is asked. `words` is at most 200 characters; `limit` is 6 unless given, 1 to 20; anything else is -32602. It is for the owner's own programs on Core's socket: a host's link is refused (-32601). An older Core answers -32601.
 
