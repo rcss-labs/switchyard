@@ -111,7 +111,7 @@ The form:
 - **Address.** A host name, an IPv4 or IPv6 address, or, for SSH, a `Host` of the SSH configuration on the agent's computer. Letters, digits, `.`, `-`, `_`, `:` and `%`, at most 253, not beginning with `-`. `user@host`, `host:22` and `ssh://…` are refused with "Put the user name and the port into their own fields." It is always passed after `--`, as one argument.
 - **Port.** Optional, 1 to 65535. Empty means 22, or what the SSH configuration says for that address; for RDP 3389.
 - **User name.** Optional for SSH. Letters, digits, `.`, `_`, `-`; for RDP also one `\` or `@` for the domain. At most 64, not beginning with `-`.
-- **The owner's SSH configuration applies**, on the computer the agent runs on: `Host`, `HostName`, `Port`, `User`, `ProxyJump` and the rest. What `yard` sets on the command line wins over it: the host key check and where known keys come from, no forwarding of any kind, no shared connection (`ControlPath=none`), no local or remote command of the configuration, and the way of logging in when "Password" or "Key file" was chosen. A jump host is checked by the owner's own `ssh` and known_hosts, as in their terminal.
+- **The owner's SSH configuration applies**, on the computer the agent runs on: `Host`, `HostName`, `Port`, `User`, `ProxyJump` and the rest. What `yard` sets on the command line wins over it: the host key check and where known keys come from (also `VerifyHostKeyDNS=no` and `NoHostAuthenticationForLocalhost=no`, with which `ssh` would otherwise trust a key nobody accepted), no forwarding of any kind, no shared connection (`ControlPath=none`), no local or remote command of the configuration, and the way of logging in when "Password" or "Key file" was chosen. A jump host is checked by the owner's own `ssh` and known_hosts, as in their terminal.
 - At most 20 servers for one agent.
 
 ## How an agent connects
@@ -133,6 +133,8 @@ yard connect NAME                  with a terminal: a session; without: a shell 
 ## The password
 
 `ssh` is started with `SSH_ASKPASS` set to `yard` and `SSH_ASKPASS_REQUIRE=force`. When the server asks, `ssh` starts that helper; it asks Core (`servers.secret`), writes the answer to the pipe that `ssh` reads, and ends. The password is never an argument, a variable or a file.
+
+Each `yard connect`, check or open makes one random `attempt`, and Core gives the secret only when the accepted key was offered for that server in the same attempt, once, and within 60 seconds of it: a jump host, whose `ssh` inherits the helper, asks before that and gets nothing, and a second question after a wrong password gets nothing. To a yes/no question the helper answers `no`, because `ssh` asks about an unknown jump host key again and again until the time is over.
 
 Core answers only when all of this holds:
 - the server belongs to the session that asks, and that agent is running (`running` or `waiting_on_me`);
@@ -165,6 +167,8 @@ What the design does give: the password is in no chat, log, shell history, proce
 ## Host keys and certificates
 
 `ssh` always runs with `StrictHostKeyChecking=yes`, and with the owner's known_hosts files switched off for this connection. The only keys it knows are those Core hands it: `KnownHostsCommand` is a helper of `yard` that tells Core which key the server offered and prints the key the owner accepted, if there is one.
+
+The key helper gets the attempt as an argument and reports it with the key; for RDP the certificate counts the same way. The password of the attempt depends on that report (see "The password").
 
 - **A new server.** The first try fails with "Host key verification failed", before anything is sent. Core now knows the offered key. The panel shows its type and SHA256 fingerprint; the owner compares and presses "Accept key". The app sends back the fingerprint it showed, and Core accepts only that one.
 - **The agent cannot accept.** It gets: "yard connect: build needs the user: its key has to be accepted in Switchyard. Wait for the user." The owner gets a notice.
@@ -292,8 +296,10 @@ Tried on 2026-12-26 with OpenSSH 10.3 as client and server, inside one throwaway
 - `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force` is asked without a terminal. The prompts are `tester@127.0.0.1's password: ` and `Enter passphrase for key '/w/enc': `. A helper that ends with 1 gives "Permission denied", exit 255, and no second question.
 - A wrong password, a wrong passphrase and a missing passphrase all read `Permission denied (publickey,password,keyboard-interactive).`
 - The exit code of the command comes through (7). A key readable by others: "UNPROTECTED PRIVATE KEY FILE", exit 255. Nothing listening: `connect to host 127.0.0.1 port 2299: Connection refused`. An unknown name: `Could not resolve hostname`.
+- `LogLevel=ERROR` hides the server's banner, but not a jump host's.
+- `ProxyJump` works with `KnownHostsCommand`, which is asked for the destination only, `%H` being its `HostName`.
 
-**Not verified**, and the first thing the virtual machines are for: that a banner is hidden at `LogLevel=ERROR`; password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; `ProxyJump` together with `KnownHostsCommand`; everything about FreeRDP (`/from-stdin` or `/args-from:stdin` for the password, `/cert:fingerprint`, `/auth-only` and its exit codes, in versions 2 and 3); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
+**Not verified**, and the first thing the virtual machines are for: password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; everything about FreeRDP (`/from-stdin` or `/args-from:stdin` for the password, `/cert:fingerprint`, `/auth-only` and its exit codes, in versions 2 and 3); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
 TypeSafe was not asked to score the approaches: its live calls need the owner's leave and a budget.
 
 ## Left to the builder
