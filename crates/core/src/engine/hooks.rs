@@ -69,6 +69,9 @@ impl Engine {
         // Otherwise the silent start would be taken for a question in the terminal.
         self.note_has_spoken(id);
         let why = if unsent { BLIND_UNSENT } else { BLIND };
+        // No turn may ever be heard of now. A message still kept would go again with the next
+        // start; it was posted, or the owner is told to type it.
+        self.forget_prompt(id);
         let _ = self.update_session(id, |s| {
             let tells = super::runs::is_live(s.state)
                 && s.waiting_reason != Some(WaitingReason::Interrupted);

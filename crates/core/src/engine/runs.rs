@@ -518,6 +518,18 @@ impl Engine {
         Ok(())
     }
 
+    /// The message of the last launch is not to be given again.
+    pub(crate) fn forget_prompt(&self, id: &str) {
+        let record = {
+            let mut inner = self.runs();
+            let slot = inner.slot(id);
+            slot.prompt.take().map(|_| slot.record())
+        };
+        if let Some(record) = record {
+            self.save_record(id, &record);
+        }
+    }
+
     /// A prompt that was offered to the session's conversation and never reached it.
     pub(crate) fn undelivered_prompt(&self, id: &str) -> Option<String> {
         self.runs().slots.get(id).and_then(|s| s.prompt.clone())

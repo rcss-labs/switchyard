@@ -1449,7 +1449,7 @@ The stream does not send again what was missed. After each new connection `yard 
 |---|---|
 | `opencode` is missing | "opencode was not found on this host. Install it, then retry." |
 | Version 1 | "This is OpenCode 1. Switchyard needs OpenCode 2." |
-| The server does not answer within 15 s | The screen starts alone with `--standalone`; `yard run` sends `Notification` with `notification_type` `blind`: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." With `unsent: true`, when there was a first message: "Switchyard cannot see what this agent does. Your first message was not sent: type it in its terminal." |
+| The server does not answer within 15 s | The screen starts alone with `--standalone`; `yard run` sends `Notification` with `notification_type` `blind`: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." With `unsent: true`, when there was a first message: "Switchyard cannot see what this agent does. Your first message was not sent: type it in its terminal." Either way Core keeps no `next_message` to send again |
 | The events stop: the stream ends, or has no line for 45 s (the server sends a `: heartbeat` line every 15 s) | Tried again every 5 s; after 30 s the same `blind`. Any later event takes it back |
 | The Runner of a host is older | "Update Switchyard on this computer to use OpenCode." Nothing is started |
 | No stored login | The check: "No stored login. Providers in your OpenCode configuration are not listed." Start is allowed; it is no failure |

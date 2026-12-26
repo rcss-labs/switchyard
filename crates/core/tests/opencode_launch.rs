@@ -127,6 +127,30 @@ async fn a_resume_with_a_prompt_carries_next_message_and_no_first_message() {
 }
 
 #[tokio::test]
+async fn a_message_the_owner_was_told_about_is_not_sent_again() {
+    for unsent in [false, true] {
+        let mut rig = rig().await;
+        let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+        rig.event(&id, "SessionStart", json!({})).await;
+        rig.event(&id, "UserPromptSubmit", json!({"prompt": "hello"}))
+            .await;
+        closed(&mut rig, &id, yard).await;
+        rig.ok("sessions.continue", json!({"id": id})).await;
+        let yard = rig.yard(&id).await;
+        assert!(yard.launch().helper.unwrap().next_message.is_some());
+
+        let blind = json!({"notification_type": "blind", "unsent": unsent});
+        rig.event(&id, "Notification", blind).await;
+        closed(&mut rig, &id, yard).await;
+        // also not after a restart of Core
+        rig.stop_core().await;
+        rig.start_core().await;
+        let again = rig.yard(&id).await.launch();
+        assert_eq!(again.helper.unwrap().next_message, None, "{unsent}");
+    }
+}
+
+#[tokio::test]
 async fn an_agent_that_never_began_is_given_its_message_again() {
     let mut rig = rig().await;
     let (id, yard, first) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
