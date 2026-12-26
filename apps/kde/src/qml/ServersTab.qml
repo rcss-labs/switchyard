@@ -57,7 +57,7 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Look.m
-                    Line { objectName: "serversReach"; visible: !tab.finished; quiet: true; text: "This agent reaches them by name: yard connect NAME" }
+                    Line { objectName: "serversReach"; visible: !tab.finished; quiet: true; text: "This agent reaches them by name: yard connect NAME" + (tab.view.hasDatabase ? ", or yard query NAME for a database" : "") }
                     ActionButton {
                         objectName: "serverAdd"
                         visible: !tab.finished && tab.view.loaded === true
@@ -213,7 +213,7 @@ Item {
         property var server: ({})
         function ask(row) { server = row; open() }
         preferredWidth: Look.size(440)
-        title: "Remove server"
+        title: server.protocol === "postgres" || server.protocol === "mongodb" ? "Remove database" : "Remove server"
         Words {
             objectName: "serverRemoveText"
             Layout.fillWidth: true

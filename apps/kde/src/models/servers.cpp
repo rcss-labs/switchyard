@@ -112,14 +112,20 @@ QVariantMap ServersController::view() const
     for (const auto &value : m_answer.value("protocols").toArray()) // what Core can do and this app can fill in
         if (const QString word = value.toString(); word == QLatin1String("ssh") || word == QLatin1String("rdp")) protocols << word;
     QVariantList sshServers;
-    for (const auto &value : m_answer.value("servers").toArray())
-        if (const QJsonObject s = value.toObject(); s.value("protocol").toString() == QLatin1String("ssh"))
+    bool hasDatabase = !databaseProtocols().isEmpty(); // offered, or one in the list
+    for (const auto &value : m_answer.value("servers").toArray()) {
+        const QJsonObject s = value.toObject();
+        const QString protocol = s.value("protocol").toString();
+        hasDatabase = hasDatabase || protocol == QLatin1String("postgres") || protocol == QLatin1String("mongodb");
+        if (protocol == QLatin1String("ssh"))
             sshServers << QVariantMap{{"id", s.value("id").toString()}, {"name", shown(s.value("name"))}};
+    }
     QVariantMap howto;
     for (const QString &word : databaseProtocols())
         howto.insert(word, shownLines(m_answer.value("database_howto").toObject().value(word).toString()));
     return {{"loaded", m_loaded},
             {"databaseProtocols", databaseProtocols()},
+            {"hasDatabase", hasDatabase},
             {"databaseHowto", howto},
             {"sshServers", sshServers},
             {"error", m_error},
@@ -161,20 +167,27 @@ QVariantList ServersController::signInWays(const QString &kind) const
     return ways;
 }
 
-QVariantList ServersController::certificateWays(const QString &through) const
+QVariantList ServersController::certificateWays(const QString &through, const QString &auth) const
 {
     QVariantList ways{way("public", "Public authority"), way("ca", "A CA file"), way("pinned", "This certificate only")};
-    if (!through.isEmpty()) ways << way("none", "None (only through a server)");
+    if (!through.isEmpty() && auth != QLatin1String("aws_sso")) ways << way("none", "None (only through a server)");
     return ways;
 }
 
 QVariantMap ServersController::readCa(const QString &path) const
 {
+    const QFileInfo info(path);
+    const QString name = info.fileName();
+    const auto unreadable = [&name](const QString &why) {
+        return QVariantMap{{"error", shownText(QStringLiteral("Could not read %1: %2").arg(name, why))}};
+    };
+    // A pipe or a device is not opened at all: opening or reading one may never end.
+    if (info.exists() && !info.isFile()) return unreadable(QStringLiteral("it is not a plain file"));
     QFile file(path);
-    const QString name = QFileInfo(path).fileName();
-    if (!file.open(QIODevice::ReadOnly))
-        return {{"error", shownText(QStringLiteral("Could not read %1: %2").arg(name, file.errorString()))}};
+    if (!file.open(QIODevice::ReadOnly)) return unreadable(file.errorString());
     const QByteArray bytes = file.read(kMostCa + 1);
+    if (file.error() != QFileDevice::NoError) return unreadable(file.errorString());
+    if (bytes.isEmpty()) return unreadable(QStringLiteral("the file is empty"));
     if (bytes.size() > kMostCa) return {{"error", QStringLiteral("This file is too big for a CA file.")}};
     return {{"name", name}, {"text", QString::fromUtf8(bytes)}};
 }
@@ -246,11 +259,8 @@ void ServersController::rebuild()
 
         QString target = shown(s.value("address"));
         if (const QString user = shown(s.value("user")); !user.isEmpty()) target.prepend(user + '@');
-        if (database) {
-            if (const QString named = shown(s.value("database")); !named.isEmpty()) target += QStringLiteral(" / ") + named;
-        } else if (const int port = s.value("port").toInt()) {
-            target += QStringLiteral(", port %1").arg(port);
-        }
+        if (const int port = s.value("port").toInt()) target += QStringLiteral(", port %1").arg(port);
+        if (const QString named = database ? shown(s.value("database")) : QString(); !named.isEmpty()) target += QStringLiteral(" / ") + named;
 
         QString words = shownText(state), tone;
         if (state == QLatin1String("ready")) {

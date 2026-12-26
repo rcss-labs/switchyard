@@ -37,7 +37,7 @@ public:
     Q_INVOKABLE void saveDatabase(int number, const QVariantMap &form, const QString &secret, bool forgetSecret, bool andTry);
     /// What the form of a database offers, as [{id, label}].
     Q_INVOKABLE QVariantList signInWays(const QString &kind) const;
-    Q_INVOKABLE QVariantList certificateWays(const QString &through) const;
+    Q_INVOKABLE QVariantList certificateWays(const QString &through, const QString &auth) const;
     /// A CA file as chosen: {name, text}, or {error}. The text goes into the save and is never shown.
     Q_INVOKABLE QVariantMap readCa(const QString &path) const;
     /// Core has the capability `databases`; without it none is offered.

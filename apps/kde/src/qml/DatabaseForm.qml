@@ -37,7 +37,7 @@ SyDialog {
     readonly property string store: view.secretStore || "the key store"
     readonly property var kinds: (view.databaseProtocols || []).map((word) => ({ id: word, label: word === "mongodb" ? "MongoDB" : "Postgres" }))
     readonly property var ways: [{ id: "", label: "Directly" }].concat((view.sshServers || []).map((s) => ({ id: s.id, label: "through " + s.name })))
-    readonly property var certificates: app.servers.certificateWays(through)
+    readonly property var certificates: app.servers.certificateWays(through, auth)
     readonly property string howto: (view.databaseHowto || {})[kind] || ""
 
     preferredWidth: Look.size(560)
@@ -86,6 +86,7 @@ SyDialog {
     function pickAuth(next) {
         if (next === auth) return
         auth = next
+        if (aws && mode === "none") mode = "public"
         secret.clear()
         forgetting = false
         errors = ({})
@@ -430,6 +431,7 @@ SyDialog {
         onAccepted: form.takeCa(app.localPath(selectedFile))
     }
     function takeCa(path) {
+        if (!opened) return // the chooser was answered after the form was closed
         const file = app.servers.readCa(path)
         errors = ({})
         caError = file.error || ""

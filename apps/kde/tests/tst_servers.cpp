@@ -537,6 +537,7 @@ private slots:
         QCOMPARE(e.text("d3", "second"), QString("600 s, 10000 rows"));
         QCOMPARE(e.text("d3", "target"), QString("agent_ro@billing.cluster.eu-west-1.rds.amazonaws.com"));
         QCOMPARE(e.text("d2", "protocolLabel"), QString("MongoDB"));
+        QCOMPARE(e.text("d2", "target"), QString("reader@10.0.4.9, port 27018 / events"));
         QCOMPARE(e.text("v1", "second"), QString());
         // Notes beside reads_only are no warning.
         e.env.daemon.setServer("s3", "d1", {{"access", QJsonObject{{"reads_only", true}, {"findings", QJsonArray{"dblink is installed."}}}}});
@@ -624,8 +625,10 @@ private slots:
     {
         Env e(withDatabases);
         e.show(7);
-        QCOMPARE(ids(e.servers->certificateWays("")), (QStringList{"public", "ca", "pinned"}));
-        QCOMPARE(ids(e.servers->certificateWays("v1")), (QStringList{"public", "ca", "pinned", "none"}));
+        QCOMPARE(ids(e.servers->certificateWays("", "password")), (QStringList{"public", "ca", "pinned"}));
+        QCOMPARE(ids(e.servers->certificateWays("v1", "password")), (QStringList{"public", "ca", "pinned", "none"}));
+        // A token of AWS goes to a verified certificate only.
+        QCOMPARE(ids(e.servers->certificateWays("v1", "aws_sso")), (QStringList{"public", "ca", "pinned"}));
         // "Reach it" lists the SSH servers only.
         QStringList ssh;
         for (const QVariant &server : e.servers->view().value("sshServers").toList()) ssh << server.toMap().value("id").toString();
@@ -714,7 +717,12 @@ private slots:
         QCOMPARE(big.value("error").toString(), QString("This file is too big for a CA file."));
         QVERIFY(!big.contains("text"));
         QVERIFY(e.servers->readCa(file("limit.pem", QByteArray(512 * 1024, 'a'))).contains("text"));
-        QVERIFY(e.servers->readCa(dir.filePath("gone.pem")).contains("error"));
+        // Nothing that would leave the old CA file in place without a word: empty, no plain file, a read that fails.
+        for (const QString &path : {dir.filePath("gone.pem"), file("empty.pem", {}), dir.path(), QString("/dev/null"), QString("/proc/self/mem")}) {
+            const QVariantMap refused = e.servers->readCa(path);
+            QVERIFY2(refused.value("error").toString().startsWith("Could not read "), qPrintable(path));
+            QVERIFY2(!refused.contains("text") && !refused.contains("name"), qPrintable(path));
+        }
 
         QSignalSpy saved(e.servers, &ServersController::saved);
         QVariantMap form = databaseForm("db");

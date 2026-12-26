@@ -10657,6 +10657,99 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void theDatabaseFormSendsAChangeAndKeepsSecretsNowhere()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.capabilities << "databases";
+        s.daemon.seedServers();
+        openServers(s, 7);
+        QCOMPARE(wordsOf(s, "serversReach"), QString("This agent reaches them by name: yard connect NAME, or yard query NAME for a database"));
+        const auto form = [&s]() { return serverDialog(s, "databaseForm"); };
+        const auto call = [&form](const char *method, const QString &with) { QMetaObject::invokeMethod(form(), method, Q_ARG(QVariant, with)); };
+        const auto accept = [&s]() { return s.itemNamed("databaseFormButtonsAccept"); };
+        const auto typed = [&s]() { return s.itemNamed("databaseFormSecret")->property("text").toString(); };
+        QTemporaryDir dir;
+        QFile ca(dir.filePath("ca.pem"));
+        QVERIFY(ca.open(QIODevice::WriteOnly));
+        ca.write("-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n");
+        ca.close();
+
+        // What is typed and chosen is gone with the form, and a file chooser answered after it gives nothing.
+        QVERIFY(press(s, "databaseAdd"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        write(s, "databaseFormSecret", "typed");
+        form()->setProperty("mode", "ca");
+        call("takeCa", ca.fileName());
+        QVERIFY(!form()->property("caText").toString().isEmpty());
+        closed(s, "databaseForm");
+        QTRY_COMPARE(typed(), QString());
+        QCOMPARE(form()->property("caText").toString(), QString());
+        call("takeCa", ca.fileName());
+        QCOMPARE(form()->property("caText").toString(), QString());
+
+        // The AWS login takes "None" away, also when it was chosen.
+        QVERIFY(press(s, "databaseAdd"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        call("pickThrough", "v1");
+        form()->setProperty("mode", "none");
+        QVERIFY(press(s, "databaseAuth-aws_sso"));
+        QCOMPARE(form()->property("mode").toString(), QString("public"));
+        closed(s, "databaseForm");
+
+        QVERIFY(press(s, "serverEdit-d1"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        QVERIFY(shown(s, "databaseSecretSaved") && !shown(s, "databaseFormSecret"));
+        // Core drops the saved password with the kind.
+        call("pickKind", "mongodb");
+        QTRY_VERIFY(shown(s, "databaseFormSecret") && !shown(s, "databaseSecretSaved"));
+        QCOMPARE(typed(), QString());
+        call("pickKind", "postgres");
+        QTRY_VERIFY(shown(s, "databaseSecretSaved"));
+        // Nothing is saved with a CA file that cannot be used.
+        call("takeCa", dir.filePath("gone.pem"));
+        QVERIFY(!accept()->isEnabled());
+        QTRY_VERIFY(wordsOf(s, "serverError-database-tls").contains("Could not read gone.pem"));
+        call("takeCa", ca.fileName());
+        QVERIFY(accept()->isEnabled());
+        closed(s, "databaseForm");
+
+        // A refusal stands beside its field; the change that goes through is the database as it was.
+        QVERIFY(press(s, "serverEdit-d1"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        s.daemon.serverSaveFailure = {-32602, "Core's words."};
+        s.daemon.serverSaveField = "hide";
+        QVERIFY(press(s, "databaseFormButtonsAccept"));
+        QTRY_VERIFY(wordsOf(s, "serverError-database-hide").contains("Core's words."));
+        s.daemon.serverSaveFailure.reset();
+        const int before = s.daemon.serverSaves.size();
+        QVERIFY(press(s, "databaseFormButtonsAccept"));
+        QTRY_COMPARE(s.daemon.serverSaves.size(), before + 1);
+        QCOMPARE(s.daemon.serverSaves.last(),
+                 (QJsonObject{{"session_id", "s3"}, {"server", QJsonObject{
+                     {"id", "d1"}, {"name", "orders"}, {"protocol", "postgres"}, {"address", "orders.internal"}, {"database", "shop"}, {"user", "agent_ro"},
+                     {"auth", "password"}, {"through", "v1"}, {"tls", QJsonObject{{"mode", "ca"}}}, {"limits", QJsonObject{{"seconds", 30}, {"rows", 500}}},
+                     {"hide", QJsonArray{"email", "phone", "*name*"}}}}}));
+        QTRY_VERIFY(!isOpen(s, "databaseForm"));
+
+        const auto removes = [&s](const QString &id) {
+            if (!press(s, "serverRemove-" + id) || !QTest::qWaitFor([&] { return isOpen(s, "serverRemove"); })) return QString();
+            const QString title = serverDialog(s, "serverRemove")->property("title").toString();
+            QMetaObject::invokeMethod(serverDialog(s, "serverRemove"), "close");
+            return QTest::qWaitFor([&] { return !isOpen(s, "serverRemove"); }) ? title : QString();
+        };
+        QCOMPARE(removes("d1"), QString("Remove database"));
+        QCOMPARE(removes("v1"), QString("Remove server"));
+        // Without a database, offered or listed, the line is as before.
+        QJsonObject list = s.daemon.serverLists.value("s3");
+        list.insert("servers", QJsonArray{list.value("servers").toArray().first()});
+        list.remove("database_protocols");
+        s.daemon.serverLists.insert("s3", list);
+        s.daemon.serversChanged("s3");
+        QTRY_COMPARE(wordsOf(s, "serversReach"), QString("This agent reaches them by name: yard connect NAME"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     /// Pictures of the panel and the form, in SY_SCREENSHOT_DIR.
     void picturesOfTheServers()
     {
