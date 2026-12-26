@@ -293,6 +293,7 @@ echo THE-LAST-LINE
         crate::question_tests::the_orange_bar_and_its_dropdown();
         crate::connectors_tests::the_connector_screens();
         crate::aws_tests::the_aws_screens();
+        crate::calendar_tests::the_calendar_screens();
 
         // 12. The inbox and the page of an item.
         crate::item_view_tests::the_inbox_page();

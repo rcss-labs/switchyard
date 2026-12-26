@@ -272,6 +272,17 @@ for scheme in ${SCHEMES:-light dark}; do
         shot "$EXTRA_NAME" "$scheme" "$EXTRA_SCREEN" --aws "$EXTRA_STATE"
     fi
 
+    # The calendar card and the row above the Inbox. Run with ONLY=calendar; a tall SIZE shows the
+    # whole card.
+    for state in none accounts failed long; do
+        WAIT=7 shot "calendar-card-$state" "$scheme" calendar --calendar "$state"
+    done
+    WAIT=7 shot calendar-card-waiting "$scheme" calendar:add --calendar accounts --direct
+    WAIT=7 shot calendar-card-disconnect "$scheme" calendar:disconnect --calendar accounts --direct
+    for row in meeting meeting-none manual problem running next soon long; do
+        shot "calendar-row-$row" "$scheme" inbox --calendar "$row"
+    done
+
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed

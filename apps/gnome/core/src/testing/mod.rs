@@ -3,6 +3,7 @@
 
 mod aws_sample;
 mod fake_012;
+mod fake_calendar;
 mod fake_copies;
 mod fake_core;
 mod fake_insight;
@@ -21,6 +22,7 @@ mod workers_sample;
 
 pub use aws_sample::{aws_items, aws_profiles, enable_aws};
 pub use fake_012::{sample_later, FakeLater};
+pub use fake_calendar::{enable_calendar, FakeCalendar};
 pub use fake_copies::{enable_copies, FakeCopies};
 pub use fake_core::{
     FakeCore, FakeData, FakeDocker, FakeSuggest, FakeUpdate, Insight, InstallOutcome,
