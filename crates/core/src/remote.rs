@@ -343,6 +343,13 @@ mod limit_tests {
     use super::*;
 
     #[test]
+    fn a_check_is_waited_for_longer_than_it_runs() {
+        // 45 seconds, and what the Runner waits until the program is gone.
+        let waited = op_limit("server_check", &json!({}), Duration::from_secs(1));
+        assert!(waited >= Duration::from_secs(55), "{waited:?}");
+    }
+
+    #[test]
     fn a_size_is_waited_for_longer_than_it_is_measured() {
         for millis in [60_000u64, 600_000] {
             let args = json!({"path": "/x", "limit_millis": millis});

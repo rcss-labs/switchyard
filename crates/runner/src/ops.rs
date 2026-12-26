@@ -583,7 +583,7 @@ impl LocalBackend {
             home,
             agent_socket: PathBuf::new(),
             yard: PathBuf::from("yard"),
-            check_limit: std::time::Duration::from_secs(30),
+            check_limit: std::time::Duration::from_secs(45),
         }
     }
 
@@ -1619,6 +1619,13 @@ impl Workspace {
 mod check_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_check_outlasts_a_slow_key_store() {
+        // The password helper of `ssh` waits 30 seconds, after up to 10 to connect.
+        let backend = LocalBackend::new(PathBuf::from("/nowhere"));
+        assert_eq!(backend.check_limit, Duration::from_secs(45));
+    }
 
     fn sh(script: &str) -> std::process::Child {
         Command::new("/bin/sh")

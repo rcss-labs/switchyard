@@ -711,8 +711,9 @@ async fn a_check_that_does_not_end_reads_as_no_answer_in_time() {
     let (id, _yard) = running(&mut rig).await;
     let server_id = save(&mut rig, &id, "db1", "ssh").await;
     let mut client = trying(&rig, &dir, &id, &server_id).await;
-    // Longer than the 30 seconds a check has.
-    let answer = client.recv().await.unwrap();
+    // The 45 seconds a check has are longer than what `recv` waits.
+    let line = tokio::time::timeout(Duration::from_secs(90), client.recv_forever()).await;
+    let answer = line.unwrap().unwrap();
     let tried = server(&answer["result"], &server_id);
     assert_eq!(tried["state"], "unreachable", "{answer}");
     let said = tried["problem"]["text"].as_str().unwrap();
