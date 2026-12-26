@@ -1,7 +1,9 @@
 [Desktop Entry]
 Type=Service
+Icon=com.rcsslabs.switchyard
 Name=Switchyard
 Comment=Find agents and open them
+X-KDE-PluginInfo-Name=com.rcsslabs.switchyard
 X-Plasma-API=DBus
 X-Plasma-DBusRunner-Service=com.rcsslabs.switchyard.Launcher
 X-Plasma-DBusRunner-Path=/krunner
