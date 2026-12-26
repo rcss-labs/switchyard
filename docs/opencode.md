@@ -96,6 +96,8 @@ It does not stop the turn. To use your own model, set `model` in your OpenCode c
 
 An OpenCode agent can read the provider keys OpenCode stored for you and can approve its own permission requests. This is so without Switchyard too: the agent runs as you. A permission is a question, not a wall. Do not store a key on a computer where you run an agent you do not trust.
 
+Switchyard refuses an answer that comes from a process of an agent. It cannot refuse every program that runs as you.
+
 ## When Switchyard cannot see the agent
 
 Sometimes Switchyard cannot see what an OpenCode agent does. It then shows:
