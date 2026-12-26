@@ -96,8 +96,6 @@ extension Session {
 }
 
 extension AppStore {
-    static let settingsPanes = ["General", "Sources", "Agents", "Credentials", "Hosts", "Finish defaults", "Templates", "Disk", "Obsidian export"]
-
     /// What the field shows for what is typed in it.
     public func jumpResults(_ query: String) -> [JumpEntry] {
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,7 +154,7 @@ extension AppStore {
         for path in teachProjects {
             act("teach-\(path)", "What agents should know: \(projectTitle(path))", .teach(path))
         }
-        let settingsEntries = Self.settingsPanes.filter { ($0 != "Templates" || templates.supported == true) && ($0 != "Disk" || copies.supported) }.map {
+        let settingsEntries = SettingsPage.shown(templates: templates.supported == true, disk: copies.supported).map(\.rawValue).map {
             JumpEntry(id: "settings-\($0)", group: .settings, title: $0, detail: "Settings", action: .settings(pane: $0), words: "settings \($0.lowercased())")
         }
         return JumpSearch.matches(agents + inboxEntries + acts + settingsEntries, typed)

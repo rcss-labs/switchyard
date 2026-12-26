@@ -13,10 +13,38 @@ struct TemplatesPane: View {
         if templates.supported == false {
             EmptyState(title: "No templates", symbol: "square.grid.2x2", message: "This needs a newer Switchyard Core.")
         } else {
-            HStack(spacing: 0) {
-                list.frame(width: 270)
-                Divider()
-                editor.frame(maxWidth: .infinity, maxHeight: .infinity)
+            // All of it inside, so that nothing here asks the window to be taller.
+            GeometryReader { space in
+                VStack(spacing: 0) {
+                    SettingsHeading(title: "Templates", sub: "Starting points for agents you run often") {}
+                        .padding(.horizontal, 18).padding(.vertical, 14)
+                    Divider()
+                    // Side by side where there is room for both, else the list above the editor.
+                    if space.size.width >= 740 {
+                        HStack(spacing: 0) {
+                            list.frame(width: 270)
+                            Divider()
+                            editor.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    } else {
+                        list.frame(height: max(170, space.size.height * 0.36))
+                        Divider()
+                        editor.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    saveBar
+                }
+                .frame(width: space.size.width, height: space.size.height)
+            }
+        }
+    }
+
+    @ViewBuilder private var saveBar: some View {
+        if let key = templates.selection, let state = templates.bar(key) {
+            SaveBar(state: state, saving: templates.saving.contains(key),
+                    canSave: templates.canSave(key) && store.connection == .connected) {
+                Task { await templates.save(key) }
+            } discard: {
+                templates.revert(key)
             }
         }
     }
@@ -81,17 +109,6 @@ struct TemplatesPane: View {
                         .padding(18).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .id(key)
-                Divider()
-                HStack {
-                    if let problem = templates.problem { Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
-                    Spacer()
-                    Button("Revert") { templates.revert(key) }.disabled(!templates.isUnsaved(key))
-                    Button("Save") { Task { await templates.save(key) } }
-                        .buttonStyle(SignalButtonStyle())
-                        .disabled(!templates.isUnsaved(key) || templates.saving.contains(key) || template.name.trimmingCharacters(in: .whitespaces).isEmpty || store.connection != .connected)
-                        .keyboardShortcut("s")
-                }
-                .padding(10)
             }
         } else {
             EmptyState(title: "No template chosen", symbol: "square.grid.2x2", message: "Choose one, or add one with +.")

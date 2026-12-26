@@ -537,6 +537,10 @@ public struct RepoConfig: Codable, Sendable, Equatable, Hashable, Identifiable {
         self.path = path; self.defaultBaseBranch = defaultBaseBranch; self.defaultAgent = defaultAgent
         self.worktreeRoot = worktreeRoot
     }
+    /// What "Add repository…" offers for a folder that was just chosen.
+    public static func added(path: String, agent: AgentKind) -> RepoConfig {
+        RepoConfig(path: path, defaultBaseBranch: "main", defaultAgent: agent, worktreeRoot: path + "-worktrees")
+    }
     enum CodingKeys: String, CodingKey {
         case path, defaultBaseBranch = "default_base_branch", defaultAgent = "default_agent"
         case worktreeRoot = "worktree_root"

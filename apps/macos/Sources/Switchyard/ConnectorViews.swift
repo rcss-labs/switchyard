@@ -232,8 +232,11 @@ struct JqlField: View {
     var body: some View {
         let test = store.jqlTest
         VStack(alignment: .leading, spacing: 6) {
+            // Under its name, as in the KDE app: beside it a narrow page leaves the query too little room.
+            Text("JQL").accessibilityHidden(true)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 TextField("JQL", text: $jql, axis: .vertical).font(.system(.body, design: .monospaced)).lineLimit(2...4).focused($focused)
+                    .labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading)
                 if testable {
                     Button { Task { await test.run(jql) } } label: {
                         HStack(spacing: 5) { if test.running { ProgressView().controlSize(.small) }; Text("Test") }

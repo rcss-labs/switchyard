@@ -135,8 +135,8 @@ import FakeCoreKit
         }
     }
 
-    @Test(arguments: ["Sources", "Credentials"])
-    func thePanesWithConnectorCardsFitTheSmallestWindow(pane: String) async throws {
+    @Test(arguments: ["General", "Sources", "Repositories", "Credentials", "Hosts", "Templates"])
+    func theSettingsPagesFitTheSmallestWindow(pane: String) async throws {
         // Connected cards are the widest: two buttons beside the words.
         try await withModel(prepare: { state in for name in ["jira", "github", "slack", "onepassword"] { state.setConnector(name, .connected) } }) { model in
             let before = UserDefaults.standard.string(forKey: "settings.pane")
