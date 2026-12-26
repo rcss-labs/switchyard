@@ -10,6 +10,7 @@ pub mod install;
 pub mod paths;
 pub mod plan;
 pub mod proc;
+pub mod query;
 pub mod rdp;
 pub mod rdp_open;
 pub mod run;

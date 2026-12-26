@@ -2,10 +2,11 @@
 //! knows the form of `session_servers.data`.
 
 use super::super::*;
+use super::database;
 use super::life::finished;
 use crate::call::{ServersRefParams, ServersSaveParams};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 use switchyard_proto::{
     HostKey, Server, ServerInput, ServerProblem, Servers, AUTH_KEY_FILE, AUTH_PASSWORD,
@@ -62,6 +63,9 @@ pub(super) struct Stored {
     pub(super) accepted: Option<FullKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) offered: Option<FullKey>,
+    /// The certificates of a database's CA file, in base64. No list shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) ca: Vec<String>,
     /// The login was refused and the owner has not acted: no secret goes out. It stands also
     /// while another problem is shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,7 +76,7 @@ pub(super) struct Stored {
 }
 
 /// The fields this version knows. Every other one is a newer version's and stays.
-const TOP_FIELDS: &[&str] = &["server", "accepted", "offered", "refused", "entry"];
+const TOP_FIELDS: &[&str] = &["server", "accepted", "offered", "refused", "entry", "ca"];
 const SERVER_FIELDS: &[&str] = &[
     "id",
     "name",
@@ -88,6 +92,13 @@ const SERVER_FIELDS: &[&str] = &[
     "problem",
     "worked_at",
     "revision",
+    "database",
+    "tls",
+    "through",
+    "aws",
+    "limits",
+    "hide",
+    "access",
 ];
 
 pub(super) struct Row {
@@ -251,6 +262,9 @@ impl Engine {
             note,
             update_command,
             rdp_program: self.servers_rdp_program(Some(session_id)).await,
+            // Empty until databases can be saved: no app offers one.
+            database_protocols: Vec::new(),
+            database_howto: BTreeMap::new(),
         })
     }
 
@@ -296,6 +310,10 @@ impl Engine {
             &input.name,
             old.is_none(),
         )?;
+        let rows = self.server_rows(session_id)?;
+        if let Some(problem) = database::save_problem(&input, &rows, old.as_ref()) {
+            return Err(problem);
+        }
         // Every secret gets an entry of its own, and the row is pointed at it once it is
         // written. So a write that is late, or that a stop of Core cuts off, is never read.
         let part = uuid::Uuid::new_v4().simple().to_string();
@@ -678,9 +696,17 @@ fn new_server(id: &str, input: &ServerInput) -> Stored {
             problem: None,
             worked_at: None,
             revision: 0,
+            database: None,
+            tls: None,
+            through: None,
+            aws: None,
+            limits: None,
+            hide: Vec::new(),
+            access: None,
         },
         accepted: None,
         offered: None,
+        ca: Vec::new(),
         refused: None,
         entry: None,
     }

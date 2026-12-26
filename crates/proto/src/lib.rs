@@ -10,6 +10,7 @@ pub mod branches;
 pub mod bundle;
 pub mod clock;
 pub mod copies;
+pub mod databases;
 pub mod files_seen;
 pub mod insight;
 pub mod linkkey;
@@ -37,6 +38,14 @@ pub use attach::*;
 pub use branches::*;
 pub use bundle::*;
 pub use copies::*;
+// Not `Limits`, which `watch` has too, and not `validate`: both are read as `databases::…`.
+pub use databases::{
+    default_port, hides, is_database, pem_certificates, Access, AccessReport, AwsLogin, CaPrint,
+    Tls, TlsInput, AUTH_AWS_SSO, DATABASE_PROTOCOLS, DEFAULT_ROWS, DEFAULT_SECONDS, DETAIL_BUILD,
+    DETAIL_CPU, KEY_TYPE_X509_CA, MAX_CA, MAX_HIDE, MAX_ROWS, MAX_SECONDS, OUTCOME_AWS_LOGIN,
+    OUTCOME_NO_TLS, PROBLEM_AWS_LOGIN, PROBLEM_CAN_WRITE, PROBLEM_NO_TLS, PROTOCOL_MONGODB,
+    PROTOCOL_POSTGRES, TLS_CA, TLS_NONE, TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY, TRUST_NONE,
+};
 pub use files_seen::*;
 pub use insight::*;
 pub use logs::*;

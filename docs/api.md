@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -1023,6 +1023,65 @@ KeyPrint    {key_type, fingerprint, at}
 - For `rdp`, `yard connect` reads the certificate and reports it with `servers.host_key`, then, when a FreeRDP is there and the key is accepted, tries the login with it (`/auth-only`, the password on its standard input). It writes one sentence to stdout and ends with 0 when the server answers with the accepted certificate and the login was not refused. A command after `--` is refused with 255. When the login is not tried it reports `reached`, not `ok`.
 
 **Compatibility.** All of it is additive. A client that does not find the capability hides "Servers". A Runner without these methods answers -32601 to `yard`, which then says "Update Switchyard on this computer to use servers."; Core does not tell agents there of servers. The link protocol is unchanged. The table `session_servers` is made outside the migrations, so an older Core opens the database.
+
+### Databases
+
+Capability `databases`. A database is a server of the list above with the `protocol` `postgres` or `mongodb`: the same methods, names, limit of 20, key store entries, attempt and revision rules. An agent reads it with `yard query`. Design and reasons: `docs/superpowers/specs/2026-12-26-database-login-design.md`. There is no new method, and every change below is additive.
+
+```
+servers.host_key   {session_id, id, revision, attempt, asked, key_type?, key?, trust?} -> {lines: string[]}
+servers.result     {session_id, id, attempt, revision, outcome, detail?, access?: {reads_only, findings: string[]}} -> {logged_in: bool}
+
+Servers     {…, database_protocols?: string[], database_howto?: {PROTOCOL: text}}
+Server      {…, database?, tls?: {mode, ca?: {name, certificates, sha256}}, through?, aws?: {profile, region},
+             limits?: {seconds, rows}, hide?: string[], access?: {checked_at, reads_only, findings: string[]}}
+ServerInput {…, database?, tls?: {mode, ca?}, ca_name?, through?, aws?: {profile, region}, limits?: {seconds, rows}, hide?: string[]}
+```
+
+**The lists.** `protocols` stays `["ssh", "rdp"]`. `database_protocols` is `["postgres", "mongodb"]`, or left out where no database can be used (the agent's Runner is too old); an app offers a database only when it is there. `database_howto` holds for each of them the text that makes a login that can only read, with `LOGIN` and `DATABASE` as the words to replace; apps show it as it is, and Switchyard never runs it.
+
+**Fields.** `ssh` and `rdp` servers refuse every field below (-32602 with that field; `ca_name` answers with `tls`). Absent and empty fields are left out of every answer.
+
+- `user`: required; the rules of an `ssh` user.
+- `auth`: `password`, or for `postgres` also `aws_sso`, which takes no `secret`. `key_file` never.
+- `database`: 1 to 63 of letters, digits, `_`, `-`, `.`, `$`, not beginning with `-`. Left out for `postgres`: the user's name. Required for `mongodb`.
+- `port`: left out means 5432 or 27017.
+- `tls`: required. `mode` is `public` (the usual roots), `ca` (the owner's CA file), `pinned` (this certificate only) or `none`. `none` only with `through`, never with `aws_sso`. `ca` only with mode `ca`: the PEM text, at most 524 288 bytes, at least one `CERTIFICATE` block and no other block; left out on a change, the stored one stays. `ca_name`: the file's name, at most 255 characters without control characters. The answer holds the name, the number of certificates and the SHA-256 (hex) over their DER in order, never the text.
+- `through`: the `id` of an `ssh` server of the same session, not the database itself.
+- `aws`: required with `aws_sso`, refused otherwise. `profile`: 1 to 64 of letters, digits, `_`, `-`, `.`; `region`: at most 32 of lower-case letters, digits and `-`. Neither begins with `-`.
+- `limits`: `seconds` 1 to 600, `rows` 1 to 10 000. Left out: 30 and 500.
+- `hide`: at most 50 patterns of 1 to 64 letters, digits, `_`, `-`, `.`, `*`. A column or field whose name matches (case ignored, `*` any run) is printed as `[hidden]`. It is no barrier.
+
+`data.field` of a refusal is also one of `database`, `tls`, `through`, `aws`, `limits`, `hide`. A change from an app that does not know databases has no `tls` and is refused, so it cannot strip a database of its fields. -32005: a session whose host's Runner is older ("Update Switchyard on NAME to use databases."); removing a server that a database goes through, or making it `rdp` ("NAME goes through this server. Change or remove NAME first.").
+
+**The revision** also grows when `database`, `tls.mode`, the CA's `sha256`, `through` or `aws` change, and `access` is then forgotten. Another `tls.mode` or CA also forgets the accepted certificate, as another address does. `limits`, `hide` and the name revise nothing.
+
+**Certificates.** `yard` verifies; Core believes it, as it believes the SSH login program.
+
+- `servers.host_key` without `key`: for `ca`, `lines` are `ASKED x509-ca BASE64`, one for each stored certificate; for `pinned` the accepted certificate, as for `rdp`; for `public` and `none` none.
+- With `key_type: "x509"`, `key` and `trust: "authority"`, only for `public` and `ca`: `yard` has verified chain and name. The certificate becomes the accepted one of this attempt without the owner: `host_key.state` is `accepted`, `host_key.accepted` its print, never `offered` or `changed`; it may change without the owner.
+- With `trust: "none"` and no key, only for `none`: the attempt counts as having shown the key; `host_key.accepted` stays absent.
+- `pinned`: as for `rdp` (`servers.accept_key`); `trust` is refused. Any other use of `trust` is -32602.
+
+**The secret.** `servers.secret` takes as `prompt` exactly `postgres` or `mongodb`, the server's protocol. `yard` asks only when the database asks, and only after the certificate. -32004 also while `access.reads_only` is false.
+
+**The check of the login and `can_write`.** `servers.result` with `ok` may carry `access`, what `yard` found on the same connection; Core adds `checked_at`. It is believed only as an `ok` is. `reads_only: false` makes the server `needs_you` with the problem `can_write`, "This login can write: FINDINGS. Use a login that can only read.", and holds the secret back as a refused login does, until `servers.try` (which clears `access`) or a change of the login. `findings` are sentences of `yard`, never the database's words; Core keeps at most 20, each at most 120 plain characters. A finished agent loses `access` with its password.
+
+**Outcomes.** `refused` of a database: "The database refused the login." Two new ones: `aws_login` (the AWS login has expired; `detail` `profile`: the profile is not an SSO profile) and `no_tls` (this `yard` cannot speak TLS here; `detail` `cpu` or `build`). Both make the server `unreachable` with the problem of the same kind and hold nothing back. An older Core counts them as `failed`.
+
+**`yard query NAME [STATEMENT] [--rows N] [--timeout SECONDS] [--json] [--session ID]`**
+
+- One statement, from the argument or, left out, from stdin (at most 1 MB). For `postgres` SQL; for `mongodb` one command as JSON, of `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `collStats`, `dbStats`, or `explain` of one; `$out`, `$merge`, `$where`, `$function`, `$accumulator` are refused anywhere in it.
+- It is run so that it cannot write: Postgres inside `BEGIN READ ONLY` through the extended protocol, which takes one statement, then `ROLLBACK`. The login is checked at every try and when the last check is older than a day; a login that can write runs nothing.
+- `--rows` and `--timeout` only lower the owner's limits. An answer is also cut at 1 MB, a value at 2 000 characters.
+- Output: a header line and rows separated by tabs; in a value a tab, a line end and `\` are written `\t`, `\n`, `\\`; no value is `\N`; other control characters are dropped. `--json`: one object a line. stderr says how it ended ("500 rows shown; there are more.").
+- Exit code 0; 1 when the database refused the statement, with "CODE: MESSAGE" of the database on stderr; 255 with `yard query: NAME: SENTENCE` when nothing ran.
+- A removed or revised database, SIGINT, SIGTERM and the time limit end it.
+- **The try** is `yard connect NAME --check`, as `servers.try` starts it: it logs in and checks the login. Without `--check`, `yard connect` of a database answers "NAME is a database. Use `yard query NAME`."; `yard query` of a server answers "NAME is a server. Use `yard connect NAME`."
+
+**What a database prints** reaches only the stdout and stderr of `yard query`: never `servers.result.detail`, a problem, a notice, an event or a log. Core and the apps keep no statement and no result.
+
+**Compatibility.** A client that does not find the capability `databases` offers none and shows a database row as a server of an unknown protocol. An app of the servers release does the same. A host with an older Runner gets `database_protocols` left out and refuses with "Update Switchyard on NAME to use databases."; its `yard` says of a database "uses postgres, which this `yard` cannot connect to". The link protocol and the store are unchanged: the new fields stand in the same rows, and an older Core that reads a database row shows it as an unknown protocol and keeps the fields it does not know.
 
 ## Logs
 

@@ -211,6 +211,17 @@ pub fn ssh_command(
     Ok(SshCommand { args, env })
 }
 
+/// The `ssh` of a database that is reached through `server`: `ssh_command` with `-W` to the
+/// target and no command.
+pub fn forward_command(
+    _server: &Server,
+    _attempt: &str,
+    _yard: &Path,
+    _target: (&str, u16),
+) -> Result<SshCommand, Failure> {
+    Err(Failure::new("A database behind a server is not built yet."))
+}
+
 /// How long `ssh` may run.
 pub fn time_limit(asked: Option<u64>, terminal: bool) -> Option<Duration> {
     let seconds = match asked {
