@@ -33,6 +33,10 @@ fn typed(extra: Value) -> Server {
 #[derive(Default)]
 struct Behaviour {
     servers: Vec<Value>,
+    /// How long the key store takes.
+    slow_secret: Duration,
+    /// `servers.host_key` with a key gets no answer.
+    no_key_answer: bool,
     /// When set, what every call answers.
     broken: Option<(i64, &'static str)>,
     /// Calls are read and the connection is closed without an answer.
@@ -72,8 +76,13 @@ fn world(servers: Vec<Value>) -> World {
             let request: Value = serde_json::from_str(&line).unwrap();
             log.lock().unwrap().push(request.clone());
             let core = held.lock().unwrap();
-            if core.silent {
+            let asked = request["method"].as_str().unwrap();
+            let with_key = request["params"].get("key").is_some();
+            if core.silent || (core.no_key_answer && asked == "servers.host_key" && with_key) {
                 continue;
+            }
+            if asked == "servers.secret" {
+                std::thread::sleep(core.slow_secret);
             }
             let id = &request["id"];
             let logged_in = log.lock().unwrap().iter().rev().skip(1).any(|r| {
@@ -984,6 +993,67 @@ fn a_server_that_needs_the_owner_is_not_tried() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(w.read("args").ends_with("db1.internal\0exit\0"));
     assert_eq!(w.calls("servers.result")[0]["outcome"], "ok");
+}
+
+#[test]
+fn a_check_does_not_try_a_server_that_refused() {
+    let waiting = |kind: &str| {
+        server(json!({"state": "needs_you", "problem": {"kind": kind, "text": "Why."}}))
+    };
+    for kind in ["refused", "passphrase", "a_word_of_tomorrow"] {
+        let w = world(vec![waiting(kind)]);
+        let out = w.yard(&["connect", "db1", "--check"]);
+        assert_eq!(out.status.code(), Some(255), "{kind}");
+        assert!(!w.ssh_started(), "{kind}");
+        assert!(w.results().is_empty(), "{kind}");
+    }
+    // The owner's try has to get through: nothing was refused, and only a try ends these.
+    for kind in [
+        "host_key_new",
+        "host_key_changed",
+        "key_file",
+        "no_program",
+        "old_program",
+    ] {
+        let w = world(vec![waiting(kind)]);
+        let out = w.yard(&["connect", "db1", "--check"]);
+        assert_eq!(out.status.code(), Some(0), "{kind}: {}", stderr(&out));
+        assert!(w.ssh_started(), "{kind}");
+    }
+}
+
+#[test]
+fn a_slow_key_store_is_waited_for() {
+    let w = world(vec![server(json!({}))]);
+    // Longer than Core itself gives its key store.
+    w.core().slow_secret = Duration::from_secs(22);
+    let out = helper(&w, &["Password:"]);
+    assert_eq!(stdout(&out), format!("{PASSWORD}\n"), "{}", stderr(&out));
+}
+
+#[test]
+fn a_core_that_cannot_be_asked_about_the_key_is_not_a_wrong_key() {
+    let w = world(vec![server(json!({}))]);
+    w.core().no_key_answer = true;
+    // What `ssh` says when it is given no key.
+    w.write(
+        "behave",
+        "echo 'Host key verification failed.' >&2; exit 255\n",
+    );
+    let out = w.connect();
+    assert_eq!(out.status.code(), Some(255));
+    assert_eq!(
+        stderr(&out),
+        "yard connect: db1: Switchyard could not be asked about the server's key, so nothing \
+         was sent. Try again.\n"
+    );
+    assert_eq!(
+        w.results(),
+        [(
+            "failed".to_string(),
+            json!("yard: Switchyard could not be asked about the key")
+        )]
+    );
 }
 
 #[test]

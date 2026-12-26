@@ -2,7 +2,7 @@
 
 use crate::client::{self, CallError};
 use crate::commands::{Ctx, Failure};
-use crate::paths;
+use crate::{askpass, paths};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::time::Duration;
@@ -129,6 +129,7 @@ pub fn host_key(
         params["key_type"] = json!(key_type);
         params["key"] = json!(key);
     }
+    let offered = params.get("key").is_some();
     let Ok(answer) = client::call(
         &ctx.socket,
         method::SERVERS_HOST_KEY,
@@ -136,6 +137,12 @@ pub fn host_key(
         TIMEOUT,
         MAX_RESPONSE,
     ) else {
+        // `ssh` passes this to `yard connect`, which would otherwise take the server's key for a
+        // wrong one. The call that only asks which keys are known decides nothing.
+        if offered {
+            let line = format!("{}{attempt}:{}\n", askpass::MARK, askpass::NO_KEY_ANSWER);
+            let _ = std::io::stderr().write_all(line.as_bytes());
+        }
         return;
     };
     for line in answer["lines"].as_array().into_iter().flatten() {

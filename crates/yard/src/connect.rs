@@ -22,7 +22,8 @@ use switchyard_proto::{
     DETAIL_MISSING, DETAIL_NAME, DETAIL_OPEN, DETAIL_REFUSED, DETAIL_TIMEOUT, OUTCOME_FAILED,
     OUTCOME_HOST_KEY, OUTCOME_KEY_FILE, OUTCOME_NO_PROGRAM, OUTCOME_OK, OUTCOME_OLD_PROGRAM,
     OUTCOME_REFUSED, OUTCOME_UNREACHABLE, PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW,
-    PROBLEM_REFUSED, PROTOCOL_RDP, PROTOCOL_SSH, STATE_NEEDS_YOU,
+    PROBLEM_KEY_FILE, PROBLEM_NO_PROGRAM, PROBLEM_OLD_PROGRAM, PROBLEM_REFUSED, PROTOCOL_RDP,
+    PROTOCOL_SSH, STATE_NEEDS_YOU,
 };
 
 /// The exit code when the command did not run or the connection broke.
@@ -225,6 +226,7 @@ const DETAIL_UNKNOWN: &str = "ssh ended with 255";
 const DETAIL_TIME_LIMIT: &str = "yard: stopped at the time limit";
 const DETAIL_REMOVED: &str = "yard: the server was removed or changed";
 const DETAIL_SIGNAL: &str = "yard: told to end";
+const DETAIL_NO_KEY_ANSWER: &str = "yard: Switchyard could not be asked about the key";
 const DETAIL_JUMP: &str = "yard: the jump host asks for a password";
 
 fn last_line(tail: &str) -> Option<&str> {
@@ -715,7 +717,20 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     if server.protocol == PROTOCOL_RDP && !args.command.is_empty() {
         return Err(Failure::new(rdp::takes_no_command(server)));
     }
-    if server.state == STATE_NEEDS_YOU && !args.check {
+    // A check logs in too, and an agent can run one. It passes where no login was refused: the
+    // owner's own try has Core clear a refusal first, and nothing else ends these problems.
+    let checks_through = args.check
+        && server.problem.as_ref().is_some_and(|p| {
+            [
+                PROBLEM_HOST_KEY_NEW,
+                PROBLEM_HOST_KEY_CHANGED,
+                PROBLEM_KEY_FILE,
+                PROBLEM_NO_PROGRAM,
+                PROBLEM_OLD_PROGRAM,
+            ]
+            .contains(&p.kind.as_str())
+        });
+    if server.state == STATE_NEEDS_YOU && !checks_through {
         return Err(Failure::new(needs_the_user(server)));
     }
     if server.protocol == PROTOCOL_RDP {
@@ -861,6 +876,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     let marked = |whose| tail.contains(&format!("{}{attempt}:{whose}", askpass::MARK));
     let jump = marked(askpass::OF_A_JUMP_HOST);
     let unanswered = marked(askpass::OF_THE_SERVER);
+    let no_key_answer = marked(askpass::NO_KEY_ANSWER);
     tail = tail
         .lines()
         .filter(|line| !line.starts_with(askpass::MARK))
@@ -885,6 +901,11 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     if let Some(why) = by_us.or(unknown).filter(|_| result != OUTCOME_REFUSED) {
         (result, detail) = (OUTCOME_FAILED, Some(why));
     }
+    // Without a key from Core `ssh` stops at the host key, whatever the server showed.
+    let unasked = no_key_answer && result == OUTCOME_HOST_KEY;
+    if unasked {
+        (result, detail) = (OUTCOME_FAILED, Some(DETAIL_NO_KEY_ANSWER));
+    }
     if jump {
         (result, detail) = (OUTCOME_FAILED, Some(DETAIL_JUMP));
     } else if unanswered {
@@ -892,7 +913,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     }
     let logged_in = report(ctx, &session, server, &attempt, result, detail);
     // What looks like `ssh` on a host key is, after a login, the command's own.
-    if logged_in || result != OUTCOME_HOST_KEY {
+    if logged_in || (result != OUTCOME_HOST_KEY && !unasked) {
         said.release();
     }
     match ended.stopped {
@@ -942,6 +963,10 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
         OUTCOME_UNREACHABLE => say(&could_not_reach(server, detail, &tail)),
         OUTCOME_FAILED if jump => say(&format!(
             "{name}: the jump host asks for a password; only keys work on a jump host."
+        )),
+        OUTCOME_FAILED if unasked => say(&format!(
+            "{name}: Switchyard could not be asked about the server's key, so nothing was sent. \
+             Try again."
         )),
         OUTCOME_FAILED => say(&format!("{name}: the connection failed.")),
         _ => {}
