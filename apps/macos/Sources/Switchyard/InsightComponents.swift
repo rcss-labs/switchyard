@@ -9,7 +9,7 @@ func agentColor(_ a: AgentKind) -> Color {
     default: .teal
     }
 }
-/// Deleted agents are neutral grey, stacked last.
+/// Deleted and other agents are neutral grey, stacked last.
 func bucketColor(_ b: UsageBucket) -> Color { b.tool.map(agentColor) ?? .gray }
 
 /// A titled box in the same look as a grouped form section.

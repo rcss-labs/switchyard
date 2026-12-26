@@ -235,7 +235,7 @@ private struct AgentsPane: View {
                 }
             }
         }
-        .task { await store.loadPrograms(); await store.loadAgentKinds(); await store.checkHost(localHostName) }
+        .task { await store.loadPrograms(); await store.checkHost(localHostName) }
         // What agents are told is read at once only while it can be seen.
         .onAppear { store.plan.taughtShown(true) }
         .onDisappear { store.plan.taughtShown(false) }
@@ -622,7 +622,10 @@ private struct HostCheckSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Check of \(host.name)").font(.headline)
-            if let check = store.hostChecks[host.name] {
+            if let words = store.hostCheckErrors[host.name] {
+                Label(words, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
+                HStack { Button("Try again") { Task { await store.checkHost(host.name) } } ; Spacer() }
+            } else if let check = store.hostChecks[host.name] {
                 ForEach(HostCheckRow.rows(for: check, kinds: store.agentKinds), id: \.agent) { row in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.name).fontWeight(.medium)
@@ -653,6 +656,9 @@ private struct HostProgramsSheet: View {
             Form {
                 TextField(AgentKind.claude.label, text: Binding(get: { host.claudePath ?? "" }, set: { host.claudePath = $0 }), prompt: Text("Found automatically"))
                 TextField(AgentKind.codex.label, text: Binding(get: { host.codexPath ?? "" }, set: { host.codexPath = $0 }), prompt: Text("Found automatically"))
+                if store.agentKinds.info(.openCode) != nil {
+                    TextField(store.agentKinds.name(of: .openCode), text: Binding(get: { host.opencodePath ?? "" }, set: { host.opencodePath = $0.isEmpty ? nil : $0 }), prompt: Text("Found automatically"))
+                }
             }.formStyle(.grouped).font(.system(.body, design: .monospaced))
             Text("Full paths on that computer. Used from the next start of an agent.").font(.caption).foregroundStyle(.secondary)
             HStack {

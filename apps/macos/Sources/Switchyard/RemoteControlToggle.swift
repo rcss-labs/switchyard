@@ -12,11 +12,11 @@ struct RemoteControlToggle: View {
     var body: some View {
         let setting = store.settings.remoteControl
         if RemoteControlChoice.isShown(setting: setting) {
-            let available = agent == .claude
+            let available = store.agentKinds.offersRemoteControl(agent)
             Toggle(isOn: Binding(get: { RemoteControlChoice.isOn(agent: agent, setting: setting, choice: choice) }, set: { choice = $0 })) {
                 Text("Remote control")
                 Text(available ? "Follow and steer this agent from claude.ai or the Claude app. While it is on, Anthropic also stores the conversation."
-                               : "Codex cannot do this for a single agent yet.")
+                               : "\(store.agentKinds.name(of: agent)) cannot do this for a single agent yet.")
             }
             .disabled(!available)
         }

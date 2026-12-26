@@ -192,6 +192,35 @@ public struct AgentKinds: Decodable, Sendable, Equatable {
         return "Global, then repo, then folder. \(name) reads \(file); the other tool's file is alongside so drift is easy to see."
     }
 
+    /// The name a sentence uses for a kind: "Claude" and "Codex" as they always were, else the table's name.
+    public func shortName(of kind: AgentKind) -> String {
+        switch kind {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        default: name(of: kind)
+        }
+    }
+
+    /// The tool a draft is written by: the default agent when it asks short questions, else Claude (what Core falls back to).
+    public func drafterName(defaultAgent: AgentKind?) -> String {
+        let kind = defaultAgent ?? .claude
+        guard info(kind)?.abilities.shortQuestions == true else { return shortName(of: .claude) }
+        return shortName(of: kind)
+    }
+
+    /// The two columns of the Rules tab: the kind's own files (its agent is the kind, or the file is the kind's rules_file)
+    /// and the others, which are named by their file names.
+    public func rulesColumns(_ files: [RuleFile], for kind: AgentKind) -> (own: [RuleFile], other: [RuleFile], otherTitle: String) {
+        let rulesFile = info(kind)?.rulesFile ?? ""
+        func isOwn(_ file: RuleFile) -> Bool { file.agent == kind || (!rulesFile.isEmpty && Self.fileName(file.path) == rulesFile) }
+        let own = files.filter(isOwn)
+        let other = files.filter { !isOwn($0) }
+        let names = Set(other.map { Self.fileName($0.path) }).sorted()
+        return (own, other, names.isEmpty ? "Other rules file" : names.joined(separator: ", "))
+    }
+
+    private static func fileName(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
+
     public func offersRemoteControl(_ kind: AgentKind) -> Bool { info(kind)?.abilities.remoteControl == true }
 
     /// OpenCode gets its first message from Switchyard, and no pictures come with it.

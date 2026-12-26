@@ -108,10 +108,9 @@ struct AgentKindTableTests {
         return (server, store)
     }
 
-    @Test func theStoreOffersEveryKindTheCoreKnows() async throws {
+    @Test func connectingLoadsEveryKindTheCoreKnowsWithoutOpeningSettings() async throws {
         let (server, store) = try started(); defer { store.stop(); server.stop() }
-        #expect(await waitUntil { store.hasLoaded })
-        await store.loadAgentKinds()
+        #expect(await waitUntil { store.agentKinds.rows.count == 3 })
         #expect(store.agentKinds.offered(keeping: nil) == [.claude, .codex, openCode])
     }
 
@@ -120,6 +119,29 @@ struct AgentKindTableTests {
         #expect(await waitUntil { store.hasLoaded })
         await store.loadAgentKinds()
         #expect(store.agentKinds.offered(keeping: nil) == [.claude, .codex])
+    }
+
+    @Test func aFailedHostCheckKeepsItsWordsForTheSheet() async throws {
+        let (server, store) = try started { $0.state.hostCheckFailure = "buildbox is not connected" }; defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        let words = await store.checkHost(localHostName)
+        #expect(words?.contains("buildbox is not connected") == true)
+        #expect(store.hostCheckErrors[localHostName] == words && store.hostChecks[localHostName] == nil)
+    }
+
+    @Test func theOpenCodePathOfAHostIsSaved() async throws {
+        let (server, store) = try started(); defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        var host = try #require(store.hosts.first { $0.name == localHostName })
+        host.opencodePath = "/opt/bin/opencode"
+        #expect(await store.saveHostPrograms(host))
+        #expect(store.hosts.first { $0.name == localHostName }?.opencodePath == "/opt/bin/opencode")
+    }
+
+    @Test func aHostKeepsTheOpenCodePathCoreSends() throws {
+        let json = #"{"name": "buildbox", "ssh_target": "ci@buildbox", "status": "connected", "opencode_path": "/o/opencode"}"#
+        let host = try CoreJSON.decoder.decode(AgentHost.self, from: Data(json.utf8))
+        #expect(host.opencodePath == "/o/opencode")
     }
 }
 
@@ -165,5 +187,48 @@ struct RulesFileTests {
         let json = #"{"kinds": [{"wire": "kiro", "name": "Kiro", "rules_file": "KIRO.md"}]}"#
         let other = try CoreJSON.decoder.decode(AgentKinds.self, from: Data(json.utf8))
         #expect(other.rulesIntro(for: kiro).contains("Kiro reads KIRO.md; "))
+    }
+}
+
+struct RulesColumnsTests {
+    @Test func theOtherColumnNamesTheFileItHolds() throws {
+        let table = try FakeKinds.threeKinds
+        let files = [RuleFile(scope: .global, path: "/h/.claude/CLAUDE.md", agent: .claude, content: "a"),
+                     RuleFile(scope: .repo, path: "/r/CLAUDE.md", agent: .claude, content: "b"),
+                     RuleFile(scope: .repo, path: "/r/AGENTS.md", agent: .codex, content: "c")]
+        let codex = table.rulesColumns(files, for: .codex)
+        #expect(codex.own.map(\.path) == ["/r/AGENTS.md"] && codex.other.count == 2 && codex.otherTitle == "CLAUDE.md")
+        let kiro = AgentKind(rawValue: "kiro")!
+        let kiroColumns = table.rulesColumns(files, for: kiro)
+        #expect(kiroColumns.own.isEmpty && kiroColumns.otherTitle == "AGENTS.md, CLAUDE.md")
+    }
+
+    @Test func aFileNamedAsTheKindsRulesFileIsOwnEvenOfAnotherKind() throws {
+        let table = try FakeKinds.threeKinds
+        let files = [RuleFile(scope: .repo, path: "/r/AGENTS.md", agent: .codex, content: "c")]
+        #expect(table.rulesColumns(files, for: openCode).own.map(\.path) == ["/r/AGENTS.md"])
+    }
+}
+
+struct AgentKindNamesTests {
+    @Test func aKindIsNamedInASentenceByItsShortNameOrItsTableName() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.shortName(of: .claude) == "Claude" && table.shortName(of: .codex) == "Codex")
+        #expect(table.shortName(of: openCode) == "OpenCode")
+    }
+
+    @Test func theDrafterIsClaudeUnlessTheDefaultAgentAsksShortQuestions() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.drafterName(defaultAgent: .codex) == "Codex")
+        #expect(table.drafterName(defaultAgent: openCode) == "Claude")
+        #expect(table.drafterName(defaultAgent: nil) == "Claude")
+    }
+}
+
+struct UsageBucketTests {
+    @Test func aKindTheAppDoesNotKnowIsOtherAgentsAndAMissingAgentIsDeleted() {
+        let kiro = AgentKind(rawValue: "kiro")!
+        #expect(UsageBucket(kiro) == .other && UsageBucket(kiro).label == "Other agents")
+        #expect(UsageBucket(nil) == .deleted && UsageBucket(nil).label == "Deleted agents")
     }
 }

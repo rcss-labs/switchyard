@@ -278,10 +278,13 @@ extension CoreClient {
         try await call("credentials.delete", params: ["name": .string(name)])
     }
 
-    /// `host` holds the chosen programs. Core asks that computer whether they can run there.
+    /// `host` holds the chosen programs. Core asks that computer whether they can run there. The OpenCode path is sent
+    /// only when the host has one: an older Core does not know it.
     public func saveHostPrograms(_ host: AgentHost) async throws -> AgentHost {
-        try await call("hosts.add", params: ["name": .string(host.name), "ssh_target": .string(host.sshTarget),
-                                             "claude_path": .string(host.claudePath ?? ""), "codex_path": .string(host.codexPath ?? "")])
+        var params: [String: JSONValue] = ["name": .string(host.name), "ssh_target": .string(host.sshTarget),
+                                           "claude_path": .string(host.claudePath ?? ""), "codex_path": .string(host.codexPath ?? "")]
+        if let opencodePath = host.opencodePath { params["opencode_path"] = .string(opencodePath) }
+        return try await call("hosts.add", params: .object(params))
     }
     public func listHosts() async throws -> [AgentHost] { try await lossyList("hosts.list") }
     public func addHost(name: String, sshTarget: String) async throws -> AgentHost {

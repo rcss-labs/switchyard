@@ -145,9 +145,10 @@ struct RulesTab: View {
                             let inScope = files.filter { $0.scope == scope }
                             if !inScope.isEmpty {
                                 Text(scope.rawValue.capitalized).font(.title3.bold())
+                                let split = store.agentKinds.rulesColumns(inScope, for: session.agent)
                                 HStack(alignment: .top, spacing: 12) {
-                                    column(inScope.filter { $0.agent == session.agent }, title: session.agent.label + " (this agent)")
-                                    column(inScope.filter { $0.agent != session.agent }, title: (session.agent == .claude ? AgentKind.codex : .claude).label)
+                                    column(split.own, title: session.agent.label + " (this agent)")
+                                    column(split.other, title: split.otherTitle)
                                 }
                             }
                         }

@@ -134,6 +134,7 @@ public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
+    private var kindsLoad: Task<Void, Never>?
     public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); noteCircleChanges(since: oldValue); withdrawAnswered() } }
     public internal(set) var inbox: [SourceItem] = [] {
         didSet {
@@ -196,6 +197,8 @@ public final class AppStore {
     public private(set) var agentKinds = AgentKinds.builtIn
     /// The last `hosts.check` of each host, by name; `local` is this computer.
     public private(set) var hostChecks: [String: HostCheck] = [:]
+    /// Why a host's check failed, as Core's words; kept until the next check of that host succeeds.
+    public private(set) var hostCheckErrors: [String: String] = [:]
     /// Nil until asked; false when Core does not know `agents.programs`.
     public private(set) var programsSupported: Bool?
     public private(set) var programsLoading = false
@@ -835,6 +838,8 @@ public final class AppStore {
         await probeRemoveSupport()
         await probeAnswerSupport()
         await detectDirectTerminal()
+        kindsLoad?.cancel()
+        kindsLoad = Task { [weak self] in await self?.loadAgentKinds() }
         hasLoaded = true
         reconcileRoute()
         // On its own: Core starts the claude and codex programs for these lists, which can take long.
@@ -1597,14 +1602,33 @@ public final class AppStore {
         return saved != nil
     }
 
-    /// Keeps the table it has when Core cannot say (an older Core): Claude Code and Codex.
-    public func loadAgentKinds() async {
-        if let table = try? await client.agentKinds(), !table.rows.isEmpty { agentKinds = table }
+    /// Keeps the table it has when Core cannot say (an older Core): Claude Code and Codex. Another failure is tried
+    /// again after 5 s, at most three times, while the connection lasts.
+    public func loadAgentKinds(retriesLeft: Int = 3) async {
+        do {
+            let table = try await client.agentKinds()
+            if !table.rows.isEmpty { agentKinds = table }
+        } catch let e as CoreError where e.isMethodNotFound {
+        } catch {
+            guard retriesLeft > 0 else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard connection == .connected else { return }
+            await loadAgentKinds(retriesLeft: retriesLeft - 1)
+        }
     }
 
-    /// Asks the host's programs again; a host that does not answer keeps what it had.
-    public func checkHost(_ name: String) async {
-        if let check = try? await client.hostCheck(name) { hostChecks[name] = check }
+    /// Asks the host's programs again. Returns Core's words when the check failed (they are kept for the sheet), else nil.
+    @discardableResult
+    public func checkHost(_ name: String) async -> String? {
+        do {
+            hostChecks[name] = try await client.hostCheck(name)
+            hostCheckErrors[name] = nil
+            return nil
+        } catch {
+            let words = error.localizedDescription
+            hostCheckErrors[name] = words
+            return words
+        }
     }
 
     public func loadPrograms() async {

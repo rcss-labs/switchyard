@@ -197,10 +197,10 @@ extension AppStore {
         return files
     }
 
-    /// "Start agent" with files. True when the agent was made.
     /// Kept per computer: the OpenCode notice of the first start is said once.
     static let openCodeNoticeKey = "switchyard.openCodeNoticeShown"
 
+    /// "Start agent" with files. True when the agent was made.
     public func startAgent(_ request: CreateSession, with files: AttachedFiles, withoutThem: Bool = false) async -> Bool {
         var request = request
         // The form may have been made before Core said what it can.

@@ -135,7 +135,7 @@ struct BannerRow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // A reason Core gives for an agent that has not failed (OpenCode waits for its server) is shown as written.
+            // A reason Core gives for an agent that has not failed (Switchyard cannot see what OpenCode does) is shown as written.
             if let reason = session.bannerReason {
                 row(tint: .orange, icon: "exclamationmark.triangle.fill") {
                     Text(verbatim: reason).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
