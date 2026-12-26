@@ -2335,7 +2335,6 @@ dependencies = [
  "chrono",
  "clap",
  "libc",
- "rustls",
  "serde",
  "serde_json",
  "sha2",

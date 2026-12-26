@@ -189,7 +189,7 @@ The key helper gets the attempt as an argument and reports it with the key; for 
 
 | Program | Password | Certificate |
 |---|---|---|
-| FreeRDP (`xfreerdp3`, `sdl-freerdp3`, `xfreerdp`, `sdl-freerdp`), on all three systems | Given on its standard input, from Core | Only the accepted one (`/cert:fingerprint:…`) |
+| FreeRDP (`xfreerdp3`, `sdl-freerdp3`, `xfreerdp`, `sdl-freerdp`), on all three systems | Given on its standard input, from Core | Only the accepted one (`/cert:name:switchyard.invalid,deny,fingerprint:…`, see "Facts") |
 | Else the desktop's own: Windows App or Microsoft Remote Desktop through a temporary `.rdp` file (macOS), KRDC (KDE), Connections or Remmina (GNOME) | **Not given.** That program asks for it and can keep it itself. The file holds address and user name only and is deleted after a minute. | That program asks about it again, by itself |
 | None | "No RDP program was found. Install FreeRDP." with the command for the system. The row says so before the owner clicks. | |
 
@@ -306,7 +306,14 @@ Tried on 2026-12-26 with OpenSSH 10.3 as client and server, inside one throwaway
 - With OpenSSH 10.0 and a `~/.ssh/config` that sets the opposite, the fixed options win; a server with several host keys and a host certificate is asked for the accepted plain key; `LocalCommand` runs for a command, not only for a session.
 - `ProxyJump` works with `KnownHostsCommand`, which is asked for the destination only, `%H` being its `HostName`.
 
-**Not verified**, and the first thing the virtual machines are for: password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; everything about FreeRDP (`/from-stdin` or `/args-from:stdin` for the password, `/cert:fingerprint`, `/auth-only` and its exit codes, in versions 2 and 3); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
+FreeRDP, tried on 2026-12-26 with 2.11.7 (Debian bookworm) and 3.15.0 (trixie) against its own shadow server with NLA, and xrdp:
+- The password goes in with `/from-stdin:force`; without `force`, `+auth-only` ends with 136 before it asks. With `/u:` given only the password is asked.
+- `/cert:fingerprint` alone, also with `deny`, still accepts a certificate that a system CA signed or that `known_hosts2` holds. `/cert:name:switchyard.invalid,deny,fingerprint:sha256:HEX` accepts that one certificate and no other.
+- `+auth-only`: 0 when the login works. A wrong password: 132 with version 3, 147 with version 2 (the code of a broken connection too). A certificate that is not the pinned one: 143. An unknown name: 140.
+- Version 2 needs a display even for `+auth-only`, and prints no version without one; version 3 needs none.
+- A desktop that is logged in writes `[com.freerdp.gdi] … framebuffer format`; through a pipe the line may arrive only when the program ends.
+
+**Not verified**, and the first thing the virtual machines are for: password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; FreeRDP against a Windows server (the exit codes of a wrong password and a locked account, `/dynamic-resolution`, the code when its window is closed); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
 TypeSafe was not asked to score the approaches: its live calls need the owner's leave and a budget.
 
 ## Left to the builder
