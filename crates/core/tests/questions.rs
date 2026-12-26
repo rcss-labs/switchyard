@@ -1307,7 +1307,15 @@ async fn fields_beside_the_named_one_are_shown_too() {
             call_of("Bash", off),
             and_more("cargo test", json!({"dangerouslyDisableSandbox": true})),
         ),
-        // `prompt` and `format` say nothing only beside an address.
+        (
+            "claude",
+            call_of(
+                "mcp__browser__task",
+                json!({"url": "http://h", "prompt": "p"}),
+            ),
+            and_more("http://h", json!({"prompt": "p"})),
+        ),
+        // `prompt` and `format` say nothing only when a page is fetched.
         (
             "claude",
             call_of("mcp__run__exec", json!({"command": "ask", "prompt": "p"})),

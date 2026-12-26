@@ -658,6 +658,27 @@ impl Engine {
 
     pub(super) fn sessions_answer(&self, call: AnswerQuestion) -> ApiResult {
         self.not_an_agent(&call.id)?;
+        let answered = self.take_answer(&call);
+        // The kind of the answer only, never what it says.
+        let kind = match call.answer {
+            Answer::Yes { .. } => "yes",
+            Answer::No {} => "no",
+            Answer::Text(_) => "text",
+            Answer::Choices(_) => "choices",
+            Answer::InTerminal {} => "in_terminal",
+        };
+        let (session, question) = (&call.id, call.question_id.as_deref());
+        let peer = crate::peer::current();
+        match &answered {
+            Ok(_) => tracing::info!(%session, question, kind, ?peer, "question answered"),
+            Err(e) => {
+                tracing::warn!(%session, question, kind, ?peer, code = e.code, "answer refused");
+            }
+        }
+        answered
+    }
+
+    fn take_answer(&self, call: &AnswerQuestion) -> ApiResult {
         let session = self.session(&call.id)?;
         let steps = match &call.question_id {
             None => {
@@ -679,21 +700,6 @@ impl Engine {
                 steps
             }
         };
-        // The kind of the answer only, never what it says.
-        let kind = match call.answer {
-            Answer::Yes { .. } => "yes",
-            Answer::No {} => "no",
-            Answer::Text(_) => "text",
-            Answer::Choices(_) => "choices",
-            Answer::InTerminal {} => "in_terminal",
-        };
-        tracing::info!(
-            session = %call.id,
-            question = call.question_id.as_deref(),
-            kind,
-            peer = ?crate::peer::current(),
-            "question answered"
-        );
         Ok(json!({ "type": steps }))
     }
 }
@@ -935,13 +941,14 @@ fn edits_a_file(tool: &str) -> bool {
 }
 
 /// A field beside the named one that does not change what runs.
-fn is_harmless(field: &str, input: &Value) -> bool {
+fn is_harmless(tool: &str, field: &str, input: &Value) -> bool {
     match field {
         _ if input[field].is_null() => true,
         // Said although it is so anyway.
         "dangerouslyDisableSandbox" => input[field] == false,
         "description" | "timeout" | "run_in_background" | "offset" | "limit" => true,
-        "prompt" | "format" => input.get("url").is_some(),
+        // What the agent wants to know of the page, and how it is given to it.
+        "prompt" | "format" => matches!(tool, "WebFetch" | "webfetch"),
         _ => false,
     }
 }
@@ -966,7 +973,7 @@ fn raw_detail(tool: &str, input: &Value) -> Option<String> {
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(field, _)| *field != key && !is_harmless(field, input))
+        .filter(|(field, _)| *field != key && !is_harmless(tool, field, input))
         .map(|(field, value)| (field.clone(), value.clone()))
         .collect();
     Some(match more.is_empty() {
