@@ -158,7 +158,7 @@ async fn a_permission_known_in_parts_gets_no_yes() {
         assert_eq!(code, -32602, "{why}");
         assert_eq!(
             why,
-            "Switchyard knows only parts of this command. Answer Yes in the terminal."
+            "Switchyard does not show all of what is asked. Answer Yes in the terminal."
         );
     }
     let s = rig.session(&id).await;

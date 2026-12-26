@@ -151,6 +151,30 @@ async fn a_message_the_owner_was_told_about_is_not_sent_again() {
 }
 
 #[tokio::test]
+#[ignore = "F-18, fixed by task 20"]
+async fn a_message_is_not_offered_again_after_a_run_that_ended_without_a_turn() {
+    let mut rig = rig().await;
+    let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+    rig.event(&id, "SessionStart", json!({})).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "hello"}))
+        .await;
+    closed(&mut rig, &id, yard).await;
+
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let yard = rig.yard(&id).await;
+    let first = yard.launch().helper.unwrap().next_message;
+    assert!(first.is_some(), "the follow-up was not offered at all");
+
+    closed(&mut rig, &id, yard).await;
+    let again = rig.yard(&id).await.launch();
+    let second = again.helper.unwrap().next_message;
+    assert_eq!(
+        second, None,
+        "the second launch offers the same message again: {first:?}"
+    );
+}
+
+#[tokio::test]
 async fn blind_is_gone_when_the_run_is_over() {
     for unsent in [false, true] {
         let mut rig = rig().await;

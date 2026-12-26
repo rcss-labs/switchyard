@@ -695,7 +695,7 @@ fn answer_one(
     // Before anything is removed, queued or typed.
     if open.shown.incomplete && matches!(answer, Answer::Yes { .. }) {
         return Err(invalid(
-            "Switchyard knows only parts of this command. Answer Yes in the terminal.",
+            "Switchyard does not show all of what is asked. Answer Yes in the terminal.",
         ));
     }
     let answers = can(agent).answers;
@@ -761,16 +761,22 @@ fn plain(text: &str) -> String {
 
 /// Plain text of at most 16 KB, marked where it was cut.
 fn capped(text: &str) -> String {
+    capped_cut(text).0
+}
+
+/// What `capped` gives, and whether the text was cut.
+fn capped_cut(text: &str) -> (String, bool) {
     let mut text = plain(text);
-    if text.len() > LONGEST_TEXT {
-        let mut end = LONGEST_TEXT - '…'.len_utf8();
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push('…');
+    if text.len() <= LONGEST_TEXT {
+        return (text, false);
     }
-    text
+    let mut end = LONGEST_TEXT - '…'.len_utf8();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push('…');
+    (text, true)
 }
 
 fn new_question(kind: QuestionKind, title: &str, text: &str, asked_at: DateTime<Utc>) -> Question {
@@ -820,8 +826,8 @@ fn asked_questions(input: &Value) -> Vec<AskedQuestion> {
         .collect()
 }
 
-/// The command, the path or else the whole input of a call.
-fn detail_of(input: &Value) -> Option<String> {
+/// The command, the path or else the whole input of a call, as the agent sent it.
+fn raw_detail(input: &Value) -> Option<String> {
     let command = match &input["command"] {
         Value::Array(words) => Some(
             words
@@ -838,16 +844,30 @@ fn detail_of(input: &Value) -> Option<String> {
             .find_map(|key| text_of(input, key).map(str::to_string))
     });
     let empty = input.is_null() || input.as_object().is_some_and(|o| o.is_empty());
-    named
-        .or_else(|| (!empty).then(|| format!("{input:#}")))
-        .map(|d| capped(&d))
+    named.or_else(|| (!empty).then(|| format!("{input:#}")))
 }
 
-/// The known parts of a call that is not known whole, one per line.
-fn parts_of(input: &Value) -> Option<String> {
+/// The command, the path or else the whole input of a call, and whether it was cut.
+fn detail_of(input: &Value) -> Option<(String, bool)> {
+    raw_detail(input).map(|d| capped_cut(&d))
+}
+
+/// The known parts of a call that is not known whole, one per line, and whether they were cut.
+fn parts_of(input: &Value) -> Option<(String, bool)> {
     let parts = input["resources"].as_array()?;
     let lines: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
-    (!lines.is_empty()).then(|| capped(&lines.join("\n")))
+    (!lines.is_empty()).then(|| capped_cut(&lines.join("\n")))
+}
+
+/// A permission's text is brief when Core shows it whole: one line of at most this many characters.
+const BRIEF_CHARS: usize = 80;
+
+/// Whether `original`, as the agent sent it, is short enough to stand whole in a jump field.
+fn is_brief(original: &str) -> bool {
+    !original.trim().is_empty()
+        && plain(original) == original
+        && !original.contains(['\n', '\t'])
+        && original.chars().count() <= BRIEF_CHARS
 }
 
 fn runs_a_command(tool: &str) -> bool {
@@ -868,7 +888,9 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
             format!("Wants to use {}; not all of it is known", call.tool)
         };
         let mut q = new_question(QuestionKind::Permission, &title, &title, now);
-        q.detail = parts_of(&call.input).or_else(|| detail_of(&call.input));
+        q.detail = parts_of(&call.input)
+            .or_else(|| detail_of(&call.input))
+            .map(|(detail, _)| detail);
         q.incomplete = true;
         q
     } else if let Some(first) = choices.first() {
@@ -881,17 +903,29 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
         let plan = text_of(&call.input, "plan").unwrap_or(title);
         new_question(QuestionKind::Plan, title, plan, now)
     } else {
-        let title = match call.tool.as_str() {
+        let base = match call.tool.as_str() {
             tool if runs_a_command(tool) => "Wants to run a command".into(),
             "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => {
                 "Wants to edit a file".into()
             }
             other => format!("Wants to use {other}"),
         };
-        let what_for = text_of(&call.input, "description").unwrap_or(&title);
+        // A cut detail or description is not shown whole: no Yes, in any form.
+        let description = text_of(&call.input, "description");
+        let (detail, detail_cut) =
+            detail_of(&call.input).map_or((None, false), |(d, cut)| (Some(d), cut));
+        let cut = detail_cut || description.is_some_and(|d| capped_cut(d).1);
+        let title = if cut {
+            format!("{base}; it is too long to show whole")
+        } else {
+            base
+        };
+        let what_for = description.unwrap_or(&title);
         let mut q = new_question(QuestionKind::Permission, &title, what_for, now);
-        q.detail = detail_of(&call.input);
-        q.yes_no = true;
+        q.detail = detail;
+        q.yes_no = !cut;
+        q.incomplete = cut;
+        q.brief = !cut && raw_detail(&call.input).is_some_and(|d| is_brief(&d));
         q
     };
     if call.agent_id.is_some() {
