@@ -483,12 +483,7 @@ impl UsageReport {
     /// Whose figure of cost is its own, when such a tool did something in the period.
     pub fn counted_note(&self) -> Option<String> {
         let open = self.tool_totals.iter().find(|(k, _)| *k == Kind::OPENCODE);
-        open.map(|(k, _)| {
-            format!(
-                "{}'s cost: As OpenCode counts it.",
-                crate::agent_kinds::name(*k)
-            )
-        })
+        open.map(|(k, _)| format!("As {} counts it.", crate::agent_kinds::name(*k)))
     }
 
     /// Some usage belongs to agents whose tool is not known (deleted ones).

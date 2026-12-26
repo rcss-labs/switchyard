@@ -45,7 +45,8 @@ impl AskNotice {
             (_, None) => ask.title.clone(),
         };
         // What needs no typing: a waiting hook takes these, a server only a permission.
-        let hook_takes = match agent_kinds::answers(agent_kinds::kind_of(session)) {
+        let answers = agent_kinds::answers(agent_kinds::kind_of(session));
+        let hook_takes = match answers {
             Answers::Hook => matches!(
                 ask.kind,
                 AskKind::Permission | AskKind::Plan | AskKind::Choice
@@ -53,7 +54,8 @@ impl AskNotice {
             Answers::Api => ask.kind == AskKind::Permission,
             Answers::Keys | Answers::Unknown => false,
         };
-        let answerable = can_type || hook_takes;
+        // A way of answering this app does not know offers nothing, not even where it could type.
+        let answerable = answers != Answers::Unknown && (can_type || hook_takes);
         let yes_no = || {
             vec![
                 ("Yes".to_string(), Answer::Yes { mode: None }),

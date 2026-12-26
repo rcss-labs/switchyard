@@ -204,6 +204,16 @@ pub fn tolerate(value: &mut Value) {
                 }
                 map.insert("agent".into(), json!(AgentKind::Claude));
             }
+            // The limit of a session is of its own kind: the same placeholder, as for the session.
+            if let Some(Value::Object(stop)) = map.get_mut("limit_stop") {
+                let unknown = stop
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .is_some_and(|word| shared(word).is_none());
+                if unknown {
+                    stop.insert("agent".into(), json!(AgentKind::Claude));
+                }
+            }
             map.values_mut().for_each(tolerate);
         }
         Value::Array(list) => list.iter_mut().for_each(tolerate),
@@ -322,8 +332,15 @@ pub struct HostRows {
     pub host: String,
     #[serde(default)]
     pub connected: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "rows")]
     pub clis: Vec<CliRow>,
+}
+
+/// The answer of `agents.kinds`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Table {
+    #[serde(deserialize_with = "rows")]
+    pub kinds: Vec<KindOnWire>,
 }
 
 pub fn check_row(rows: Option<&[CliRow]>, kind: Kind) -> Option<&CliRow> {
@@ -378,7 +395,21 @@ pub fn check_local() -> Value {
     json!({"name": LOCAL_HOST})
 }
 
-/// A list of Core's, read row by row.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(transparent)]
+fn rows<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Vec<T>, D::Error> {
+    Ok(Rows::deserialize(from)?.0)
+}
+
+/// A list of Core's, read row by row: a row that cannot be read is left out, the others stay.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Rows<T>(pub Vec<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Rows<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let rows = Vec::<Value>::deserialize(deserializer)?;
+        Ok(Rows(
+            rows.into_iter()
+                .filter_map(|row| T::deserialize(row).ok())
+                .collect(),
+        ))
+    }
+}
