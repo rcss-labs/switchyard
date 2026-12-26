@@ -81,6 +81,17 @@ impl Engine {
         });
     }
 
+    /// What could not be seen was the run that is over now.
+    pub(super) fn forget_blind(&self, id: &str) {
+        let _ = self.update_session(id, |s| {
+            let blind = matches!(s.failure_reason.as_deref(), Some(BLIND | BLIND_UNSENT));
+            if blind {
+                s.failure_reason = None;
+            }
+            blind
+        });
+    }
+
     /// Whatever a live session says of its failing is over once its agent is heard.
     fn sees_again(&self, id: &str) {
         let _ = self.update_session(id, |s| {

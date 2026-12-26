@@ -151,6 +151,20 @@ async fn a_message_the_owner_was_told_about_is_not_sent_again() {
 }
 
 #[tokio::test]
+async fn blind_is_gone_when_the_run_is_over() {
+    for unsent in [false, true] {
+        let mut rig = rig().await;
+        let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+        let blind = json!({"notification_type": "blind", "unsent": unsent});
+        rig.event(&id, "Notification", blind).await;
+        assert!(rig.session(&id).await["failure_reason"].is_string());
+        closed(&mut rig, &id, yard).await;
+        let s = rig.session(&id).await;
+        assert!(s["failure_reason"].is_null(), "{s}");
+    }
+}
+
+#[tokio::test]
 async fn an_agent_that_never_began_is_given_its_message_again() {
     let mut rig = rig().await;
     let (id, yard, first) = launched(&mut rig, json!({"first_prompt": "hello"})).await;

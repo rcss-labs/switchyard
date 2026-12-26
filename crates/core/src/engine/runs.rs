@@ -973,6 +973,7 @@ impl Engine {
     /// The CLI of a run is gone. `run` was taken out of its slot by the caller.
     fn run_over(&self, id: &str, run_id: &str, run: Option<Run>, exit: RunExit) {
         self.end_questions(id);
+        self.forget_blind(id);
         let offered = {
             let mut inner = self.runs();
             let closed_by = match (&run, exit.cause) {
@@ -1114,6 +1115,8 @@ impl Engine {
         if !is_live(session.state) {
             return;
         }
+        // A run that Core lost with no word of its end comes here only.
+        self.forget_blind(id);
         let was_working = {
             let turn = self.runs().slots.get(id).and_then(|s| s.turn_open);
             Self::is_working(&session, turn)

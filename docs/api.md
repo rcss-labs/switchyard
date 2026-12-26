@@ -1456,7 +1456,7 @@ The stream does not send again what was missed. After each new connection `yard 
 | The server dies | `yard run` ends the open questions and stops the screen, which does not end by itself; the agent is interrupted and comes back |
 | A newer major version | The check: "Tried with OpenCode 2. This is 3; some of its state may be missing." |
 
-**`blind` in the app.** Core sets `Session.failure_reason` to the whole sentence of the table and leaves `state` as it is; the next event of the agent takes it away. A client shows `failure_reason` of a session that has not failed and is not `interrupted` as a banner, as it is written. Core leaves no other reason on such a session.
+**`blind` in the app.** Core sets `Session.failure_reason` to the whole sentence of the table and leaves `state` as it is; the next event of the agent takes it away, and so does the end of the run. A client shows `failure_reason` of a session that has not failed and is not `interrupted` as a banner, as it is written. Core leaves no other reason on such a session.
 
 **Missing at first:** limits of plans, search, steps, the workers diagram, remote control, the skills and plugins page, Core's short questions, and the pictures of a first message. A form is answered in the terminal.
 
