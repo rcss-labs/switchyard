@@ -22,7 +22,7 @@ SettingsPane {
     property string refused: ""
     /// The same, while the switch is being saved off without that address.
     property string keptOff: ""
-    readonly property string savedOnly: "Test and the preview use what is saved"
+    readonly property string savedOnly: "Test and the preview use what is saved."
 
     draftFrom: (settings) => {
         const t = settings.telemetry || {}, names = t.names || {}, own = t.own || {}
