@@ -1,4 +1,4 @@
-//! Argv and environment for starting `claude` and `codex` in a terminal.
+//! Argv and environment for starting `claude`, `codex` and `opencode` in a terminal.
 //!
 //! Flags were checked against `claude --help` (2.1.357) and `codex --help`
 //! (0.163.0). Nothing here runs a process or builds a shell string.
@@ -35,7 +35,9 @@ pub struct LaunchSpec {
     pub env: BTreeMap<String, String>,
     /// Resume this conversation instead of starting one (`claude --resume`, `codex resume`).
     pub resume: Option<String>,
-    /// Override the executable (defaults to `claude` / `codex` on PATH).
+    /// OpenCode only: the id of the conversation that a new agent gets.
+    pub conversation: Option<String>,
+    /// Override the executable (defaults to the agent's own name on PATH).
     pub executable: Option<String>,
 }
 
@@ -55,6 +57,7 @@ impl LaunchSpec {
             claude_settings_path: None,
             env: BTreeMap::new(),
             resume: None,
+            conversation: None,
             executable: None,
         }
     }
@@ -78,14 +81,18 @@ impl std::fmt::Debug for Launch {
     }
 }
 
-/// Said wherever an OpenCode agent would be started.
-pub const OPENCODE_CANNOT_START: &str = "OpenCode cannot be started yet";
+/// The server of an OpenCode agent, which `yard run` starts beside the screen. It adds the port.
+pub fn opencode_server(program: &str) -> Vec<String> {
+    [program, "serve", "--hostname", "127.0.0.1"]
+        .map(str::to_string)
+        .to_vec()
+}
 
 pub fn build(spec: &LaunchSpec) -> Result<Launch> {
     let mut env = spec.env.clone();
     env.insert("SWITCHYARD_SESSION_ID".into(), spec.session_id.clone());
 
-    let prompt = spec
+    let mut prompt = spec
         .first_prompt
         .as_deref()
         .filter(|p| !p.trim().is_empty());
@@ -137,7 +144,18 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
                 argv.extend(["resume".into(), id.clone()]);
             }
         }
-        AgentKind::Opencode => return Err(WorkspaceError::NotYet(OPENCODE_CANNOT_START)),
+        // The screen alone. A message goes to the server, never on a command line.
+        AgentKind::Opencode => {
+            prompt = None;
+            let conversation = spec.resume.as_ref().or(spec.conversation.as_ref());
+            let id = conversation.filter(|id| id.starts_with("ses"));
+            let id = id.ok_or_else(|| WorkspaceError::Invalid {
+                what: "conversation id",
+                reason: "OpenCode's begins with ses".into(),
+            })?;
+            argv.push(spec.executable.clone().unwrap_or_else(|| "opencode".into()));
+            argv.extend(["--session".into(), id.clone()]);
+        }
     }
     if let Some(prompt) = prompt {
         // `--` so a prompt starting with '-' is never parsed as a flag.
@@ -158,10 +176,17 @@ mod tests {
     const UUID: &str = "6f1c0a52-5d9e-4c1b-9a53-0d4f7e2b8c11";
 
     #[test]
-    fn an_opencode_agent_cannot_be_started_yet() {
-        let spec = LaunchSpec::new(AgentKind::Opencode, "/w", UUID);
-        let refused = build(&spec).unwrap_err();
-        assert_eq!(refused.to_string(), "OpenCode cannot be started yet");
+    fn an_opencode_launch_is_the_screen_of_its_conversation() {
+        let mut spec = LaunchSpec::new(AgentKind::Opencode, "/w", UUID);
+        assert!(build(&spec).is_err(), "no conversation");
+        spec.conversation = Some("ses_1".into());
+        spec.first_prompt = Some("hello".into());
+        spec.images = vec!["/w/shot.png".into()];
+        spec.instructions = Some("told".into());
+        let argv = build(&spec).unwrap().argv;
+        assert_eq!(argv, ["opencode", "--session", "ses_1"]);
+        spec.resume = Some("ses_2".into());
+        assert_eq!(build(&spec).unwrap().argv[2], "ses_2");
     }
 
     #[test]

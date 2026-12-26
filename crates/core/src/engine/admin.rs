@@ -166,13 +166,15 @@ impl Engine {
         name: &str,
         known: Option<&Host>,
         p: &HostsAddParams,
-    ) -> Result<[String; 2], RpcError> {
+    ) -> Result<[String; 3], RpcError> {
         let now = |stored: Option<&String>| stored.cloned().unwrap_or_default();
         let mut paths = [
             now(known.and_then(|h| h.claude_path.as_ref())),
             now(known.and_then(|h| h.codex_path.as_ref())),
+            now(known.and_then(|h| h.opencode_path.as_ref())),
         ];
-        for (path, typed) in paths.iter_mut().zip([&p.claude_path, &p.codex_path]) {
+        let typed = [&p.claude_path, &p.codex_path, &p.opencode_path];
+        for (path, typed) in paths.iter_mut().zip(typed) {
             let Some(typed) = typed.as_deref().map(str::trim).filter(|t| t != path) else {
                 continue;
             };
@@ -211,10 +213,12 @@ impl Engine {
                     known.ssh_target
                 )));
             }
-            let [claude_path, codex_path] = self.host_programs(name, Some(&known), &p).await?;
+            let paths = self.host_programs(name, Some(&known), &p).await?;
+            let [claude_path, codex_path, opencode_path] = paths;
             let host = Host {
                 claude_path: Some(claude_path),
                 codex_path: Some(codex_path),
+                opencode_path: Some(opencode_path).filter(|p| !p.is_empty()),
                 ..known
             };
             self.store.upsert_host(&host).map_err(store_err)?;
@@ -234,7 +238,7 @@ impl Engine {
             self.bus.publish(&Event::HostChanged(current.clone()));
             return to_value(&current);
         }
-        let [claude_path, codex_path] = self.host_programs(name, None, &p).await?;
+        let [claude_path, codex_path, opencode_path] = self.host_programs(name, None, &p).await?;
         if let Some(key) = link_key {
             links.store_key(name, key).map_err(internal)?;
         }
@@ -249,7 +253,7 @@ impl Engine {
             update_command: None,
             claude_path: Some(claude_path),
             codex_path: Some(codex_path),
-            opencode_path: None,
+            opencode_path: Some(opencode_path).filter(|p| !p.is_empty()),
         };
         self.store.upsert_host(&host).map_err(store_err)?;
         to_value(&host)

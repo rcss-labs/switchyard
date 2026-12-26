@@ -388,6 +388,10 @@ pub enum Op {
         claude: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         codex: Option<String>,
+        /// OpenCode, asked only when present (an older Core does not send it): the owner's path,
+        /// or "" to look it up. Its answer comes last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opencode: Option<String>,
     },
     /// The full path of a program the owner typed for this host, or why it cannot be used.
     CheckProgram {
@@ -1031,12 +1035,21 @@ impl LocalBackend {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
             Op::CheckProgram { path } => json!(crate::programs::check_typed(&path, &self.home)),
-            Op::CheckClis { claude, codex } => {
+            Op::CheckClis {
+                claude,
+                codex,
+                opencode,
+            } => {
+                let mut agents = vec![
+                    (AgentKind::Claude, claude.as_deref().map(Path::new)),
+                    (AgentKind::Codex, codex.as_deref().map(Path::new)),
+                ];
+                if let Some(opencode) = opencode.as_deref() {
+                    let chosen = Some(opencode).filter(|p| !p.is_empty()).map(Path::new);
+                    agents.push((AgentKind::Opencode, chosen));
+                }
                 json!(crate::check::check_clis(
-                    &[
-                        (AgentKind::Claude, claude.as_deref().map(Path::new)),
-                        (AgentKind::Codex, codex.as_deref().map(Path::new)),
-                    ],
+                    &agents,
                     &self.programs,
                     std::time::Duration::from_secs(8)
                 ))
@@ -1578,12 +1591,18 @@ impl Workspace {
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await
     }
-    /// The owner's choices for Claude Code and Codex, when there are any.
+    /// The owner's choices for Claude Code, Codex and OpenCode, when there are any. An OpenCode
+    /// of "" is looked up; `None` does not ask about it.
     pub async fn check_clis(
         &self,
-        [claude, codex]: [Option<String>; 2],
+        [claude, codex, opencode]: [Option<String>; 3],
     ) -> OpResult<Vec<switchyard_proto::CliCheck>> {
-        self.typed(Op::CheckClis { claude, codex }).await
+        self.typed(Op::CheckClis {
+            claude,
+            codex,
+            opencode,
+        })
+        .await
     }
     /// The inner error is a refusal, in words for the owner.
     pub async fn check_program(&self, path: &str) -> OpResult<Result<String, String>> {

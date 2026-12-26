@@ -1,12 +1,12 @@
-//! OpenCode as a kind that Core knows and cannot start yet: real Core behind its socket. An
-//! OpenCode agent cannot be made through a call, so the stored kind of a Claude agent is changed.
+//! What OpenCode as a kind has not: real Core behind its socket. The agent is made as a Claude one
+//! and its stored kind is changed, so that no program of it is started.
 
 mod common;
 
 use common::direct::{id_of, rig, rig_with, Rig};
 use common::insight::script;
 use serde_json::{json, Value};
-use switchyard_proto::{error_code, AgentKind};
+use switchyard_proto::AgentKind;
 
 async fn turned_opencode(rig: &mut Rig) -> String {
     let id = id_of(&rig.scratch(json!({"agent": "claude"})).await);
@@ -15,25 +15,6 @@ async fn turned_opencode(rig: &mut Rig) -> String {
     session.agent = AgentKind::Opencode;
     store.upsert_session(&session).unwrap();
     id
-}
-
-#[tokio::test]
-async fn an_opencode_agent_cannot_be_started_yet() {
-    let mut rig = rig().await;
-    let asked = json!({"name": "o", "agent": "opencode", "workspace": {"kind": "scratch"}});
-    let (code, why) = rig.err("sessions.create", asked).await;
-    assert_eq!(code, error_code::CONFLICT, "{why}");
-    assert_eq!(why, "OpenCode cannot be started yet");
-
-    let mut settings = rig.ok("settings.get", Value::Null).await;
-    settings["default_agent"] = json!("opencode");
-    rig.ok("settings.save", json!({"settings": settings})).await;
-    let asked = json!({"name": "o", "workspace": {"kind": "scratch"}});
-    let (_, why) = rig.err("sessions.create", asked).await;
-    assert_eq!(why, "OpenCode cannot be started yet");
-
-    let sessions = rig.ok("sessions.list", Value::Null).await;
-    assert_eq!(sessions, json!([]), "nothing was made");
 }
 
 #[tokio::test]
@@ -103,30 +84,4 @@ async fn usage_search_and_limits_skip_a_kind_that_has_none() {
         .await;
     let session = rig.session(&id).await;
     assert!(session.get("limit_stop").is_none(), "{session}");
-}
-
-#[tokio::test]
-async fn an_answer_to_opencode_is_neither_waited_for_nor_typed() {
-    let mut rig = rig().await;
-    let id = turned_opencode(&mut rig).await;
-    let asked = json!({"tool_name": "Bash", "tool_input": {"command": "ls"},
-        "session_id": "ses_1"});
-    let reply = rig.event(&id, "PermissionRequest", asked).await;
-    assert!(reply.get("question_id").is_none(), "{reply}");
-    let session = rig.session(&id).await;
-    let question = session["question"]["id"].clone();
-    assert!(question.is_string(), "{session}");
-    assert!(session["question"].get("dialog").is_none(), "{session}");
-    for answer in [
-        json!({"yes": {}}),
-        json!({"no": {}}),
-        json!({"text": "do not"}),
-    ] {
-        let params = json!({"id": id, "question_id": question, "answer": answer});
-        let (code, why) = rig.err("sessions.answer", params).await;
-        assert_eq!(code, error_code::NO_WAITING_HOOK, "{answer}: {why}");
-    }
-    assert_eq!(rig.session(&id).await["question"]["id"], question);
-    let elsewhere = json!({"id": id, "question_id": question, "answer": {"in_terminal": {}}});
-    rig.ok("sessions.answer", elsewhere).await;
 }
