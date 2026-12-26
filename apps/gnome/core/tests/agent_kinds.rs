@@ -266,6 +266,18 @@ fn the_blind_banner_shows_while_core_gives_the_reason() {
 }
 
 #[test]
+fn a_finished_agent_does_not_show_why_it_once_failed() {
+    let mut session = sample_data().sessions[0].clone();
+    session.waiting_reason = None;
+    session.failure_reason = Some("claude was not found on this host.".into());
+    session.state = SessionState::Done;
+    assert_eq!(banner_for(&session), None);
+    session.state = SessionState::Review;
+    session.pr_url = Some("https://example.org/pr/1".into());
+    assert!(matches!(banner_for(&session), Some(Banner::Review { .. })));
+}
+
+#[test]
 fn the_agents_page_has_a_third_row_with_path_version_and_providers() {
     let rig = rig(enable_kinds);
     rig.app.load_programs();

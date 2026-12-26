@@ -424,12 +424,13 @@ pub fn banner_for(session: &Session) -> Option<Banner> {
     if session.waiting_reason == Some(WaitingReason::Interrupted) {
         return Some(Banner::Interrupted);
     }
-    // Core's reason for a session that has not failed, as written: it goes on in whatever state it was.
-    if let Some(reason) = session
-        .failure_reason
-        .as_deref()
-        .filter(|_| session.state != SessionState::Failed)
-    {
+    // Core's reason for a session that goes on, as written. A finished one keeps the reason of an old failure.
+    if let Some(reason) = session.failure_reason.as_deref().filter(|_| {
+        matches!(
+            session.state,
+            SessionState::Running | SessionState::WaitingOnMe
+        )
+    }) {
         return Some(Banner::Blind(reason.into()));
     }
     match session.waiting_reason {
