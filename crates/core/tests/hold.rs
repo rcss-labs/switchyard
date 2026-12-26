@@ -176,11 +176,14 @@ async fn restart(rig: &mut Rig) -> Ears {
 async fn without_a_hold_every_notice_goes_out_as_today() {
     let rig = rig().await;
     let mut ears = listen(&rig);
+    // Nothing was ever held: nothing is written.
+    assert!(!file(&rig).exists());
     say(&rig, NoticeKind::AgentFailed, Some("a"), "api-retry");
     update(&rig, "Update available");
     assert_eq!(ears.notices().len(), 2);
     assert_eq!(engine(&rig).hold_get(), Hold::default());
     ears.silent(&engine(&rig)).await;
+    assert!(!file(&rig).exists());
 }
 
 #[tokio::test]
@@ -401,8 +404,18 @@ async fn a_meeting_title_in_a_held_notice_stays_in_memory() {
         None,
         "Sprint review in 9 minutes",
     );
+    say(
+        &rig,
+        NoticeKind::MeetingSoon,
+        None,
+        "Sprint review in 8 minutes",
+    );
+    let shown = format!("{:?}", meeting(&rig, "Sprint review", -1, HOUR));
+    assert!(!shown.contains("Sprint"), "{shown}");
     let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
-    assert!(log.contains("a notice is not held"), "{log}");
+    // Said once, however often it fails.
+    let ours = format!("{} is not written", file(&rig).display());
+    assert_eq!(log.matches(&ours).count(), 1, "{log}");
     assert!(!log.contains("Sprint"), "{log}");
 }
 
@@ -571,6 +584,116 @@ async fn the_summary_itself_is_never_held() {
     assert_eq!(ears.summary().await.1, "Also: one.");
     assert!(e.hold_get().on);
     assert_eq!(e.hold_get().held, 0);
+}
+
+/// The next `hold_changed`; Core's own loop may be the one that sends it.
+async fn changed(ears: &mut Ears) {
+    loop {
+        let line = tokio::time::timeout(Duration::from_secs(20), ears.0.recv())
+            .await
+            .expect("no hold_changed")
+            .unwrap();
+        if params(line)["type"] == "hold_changed" {
+            return;
+        }
+    }
+}
+
+async fn no_change(ears: &mut Ears) {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let changes: Vec<_> = ears.all();
+    assert!(
+        changes.iter().all(|e| e["type"] != "hold_changed"),
+        "{changes:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_growing_count_is_told_at_most_every_two_seconds() {
+    let rig = rig().await;
+    let e = engine(&rig);
+    e.hold_start(60).unwrap();
+    later(&rig, 3);
+    let mut ears = listen(&rig);
+    update(&rig, "n0");
+    e.hold_tick();
+    changed(&mut ears).await;
+    for n in 1..20 {
+        update(&rig, &format!("n{n}"));
+    }
+    e.hold_tick();
+    no_change(&mut ears).await;
+    later(&rig, 2);
+    e.hold_tick();
+    changed(&mut ears).await;
+    assert_eq!(e.hold_get().held, 20);
+    no_change(&mut ears).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_finished_and_waits_counts_once() {
+    let mut rig = rig().await;
+    sessions(&mut rig, &[("a", SessionState::WaitingOnMe)]).await;
+    let mut ears = listen(&rig);
+    let e = engine(&rig);
+    e.hold_start(60).unwrap();
+    say(&rig, NoticeKind::WaitingOnYou, Some("a"), "a");
+    say(&rig, NoticeKind::AgentFinished, Some("a"), "a");
+    e.hold_release().unwrap();
+    assert_eq!(ears.summary().await.1, "1 agent waits for you.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_meeting_that_is_prolonged_as_it_ends_goes_on() {
+    let rig = rig().await;
+    let mut ears = listen(&rig);
+    let e = engine(&rig);
+    let first = meeting(&rig, "Sprint review", -MINUTE, MINUTE);
+    e.hold_set_meeting(Some(first.clone()));
+    update(&rig, "one");
+    later(&rig, 61);
+    // The same chain with a later end, told after the end it had.
+    e.hold_set_meeting(Some(MeetingHold {
+        until: now(&rig) + TimeDelta::seconds(30 * MINUTE),
+        ..first
+    }));
+    ears.silent(&e).await;
+    assert_eq!(e.hold_get().held, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_that_had_its_four_hours_waits_for_no_calendar() {
+    let mut rig = rig().await;
+    engine(&rig).hold_set_meeting(Some(meeting(&rig, "Sprint review", -1, 9 * HOUR)));
+    update(&rig, "one");
+    // The time passes while Core is down.
+    stop(&mut rig).await;
+    later(&rig, 4 * HOUR + 1);
+    with_account(&rig);
+    rig.start_core().await;
+    let mut ears = listen(&rig);
+    let e = engine(&rig);
+    e.hold_tick();
+    assert_eq!(ears.summary().await.1, "Also: one.");
+    assert!(!e.hold_get().on);
+    e.hold_start(10).unwrap();
+    later(&rig, 61);
+    e.hold_tick();
+    assert!(e.hold_get().on);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_from_a_later_clock_counts_as_now() {
+    let mut rig = rig().await;
+    later(&rig, 2 * HOUR);
+    engine(&rig).hold_release().unwrap();
+    stop(&mut rig).await;
+    later(&rig, -2 * HOUR);
+    rig.start_core().await;
+    let e = engine(&rig);
+    later(&rig, 5);
+    e.hold_set_meeting(Some(meeting(&rig, "Sprint review", -1, HOUR)));
+    assert!(e.hold_get().on);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -10,7 +10,8 @@ use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicBool, AtomicI64};
+use std::sync::{MutexGuard, PoisonError};
 use switchyard_proto::{Event, Hold, HoldReason, NoticeKind, SessionState};
 
 const FILE: &str = "held_notices.json";
@@ -29,12 +30,22 @@ const STEP_BACK: TimeDelta = TimeDelta::seconds(60);
 const COUNT_EVERY: TimeDelta = TimeDelta::seconds(2);
 
 /// The meeting that holds, as the calendar loop sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MeetingHold {
     pub title: String,
     pub until: DateTime<Utc>,
     /// The start of the chain: one that began before "Show them now" holds no more.
     pub starts: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for MeetingHold {
+    /// Without the title, which is in no log.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeetingHold")
+            .field("starts", &self.starts)
+            .field("until", &self.until)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,18 +124,21 @@ struct State {
     /// Some while a hold is on.
     began: Option<DateTime<Utc>>,
     released_at: Option<DateTime<Utc>>,
-    /// After a start: until when the calendar's first answer is waited for.
-    waiting: Option<DateTime<Utc>>,
+    /// After a start, while the calendar's first answer is waited for: until when, or `None`
+    /// until the loop runs, which counts the time.
+    waiting: Option<Option<DateTime<Utc>>>,
     /// What the hold that is on keeps.
     held: Pile,
     /// Of holds that ended, and whose summary has not reached anybody yet.
     due: Pile,
-    sending: bool,
     last_now: Option<DateTime<Utc>>,
     /// What the apps were last told, and when.
     told: Hold,
     told_at: Option<DateTime<Utc>>,
+    /// What the file holds, as far as is known.
     written: Vec<u8>,
+    /// The last write failed, and that has been said.
+    failing: bool,
 }
 
 impl State {
@@ -151,22 +165,21 @@ impl State {
             // Every end lies further away than it did: better a summary too soon than too late.
             self.manual_until = None;
             self.released_at = self.released_at.map(|at| at.min(now));
-            self.waiting = self.waiting.map(|at| at.min(now + FIRST_ANSWER));
+            self.waiting = self
+                .waiting
+                .map(|at| at.map(|at| at.min(now + FIRST_ANSWER)));
             if self.began.is_some() {
                 self.end();
             }
         }
         self.last_now = Some(now);
         if let Some(deadline) = self.waiting {
-            if now < deadline {
+            if deadline.is_none_or(|deadline| now < deadline) {
                 return;
             }
             self.waiting = None;
         }
-        if self.began.is_some_and(|began| now >= began + LONGEST_HOLD) {
-            self.manual_until = None;
-            self.end();
-        }
+        self.end_if_too_long(now);
         self.manual_until = self.manual_until.filter(|until| *until > now);
         let meeting = self.meeting_runs(now);
         if meeting || self.manual_until.is_some() {
@@ -175,6 +188,13 @@ impl State {
                 self.held.meeting = self.meeting.as_ref().map(|m| m.title.clone());
             }
         } else if self.began.is_some() || !self.held.is_empty() {
+            self.end();
+        }
+    }
+
+    fn end_if_too_long(&mut self, now: DateTime<Utc>) {
+        if self.began.is_some_and(|began| now >= began + LONGEST_HOLD) {
+            self.manual_until = None;
             self.end();
         }
     }
@@ -189,7 +209,8 @@ impl State {
             (None, Some(_)) => HoldReason::Manual,
             _ => HoldReason::Meeting,
         };
-        let until = meeting.map(|m| m.until).max(manual).or(self.waiting);
+        let waited_for = self.waiting.map(|at| at.unwrap_or(now + FIRST_ANSWER));
+        let until = meeting.map(|m| m.until).max(manual).or(waited_for);
         let cap = self.began.map(|began| began + LONGEST_HOLD);
         Hold {
             on: true,
@@ -220,18 +241,29 @@ impl State {
             }
         }
         let text = serde_json::to_vec(&saved)?;
-        if text != self.written {
-            super::own_file::write(file, &text)?;
-            self.written = text;
+        if text == self.written {
+            return Ok(());
         }
+        if let Err(e) = super::own_file::write(file, &text) {
+            // Once, until it works again.
+            if !self.failing {
+                tracing::warn!(
+                    "{} is not written, so notices are not held: {e}",
+                    file.display()
+                );
+            }
+            self.failing = true;
+            return Err(e);
+        }
+        self.failing = false;
+        self.written = text;
         Ok(())
     }
 
     /// For what is not a new notice: a file that is behind makes a summary come twice at worst.
     fn keep_file(&mut self, file: &Path) {
-        if let Err(e) = self.save(file) {
-            tracing::warn!("{} is not written: {e}", file.display());
-        }
+        // `save` has said what is wrong.
+        let _ = self.save(file);
     }
 }
 
@@ -242,6 +274,17 @@ struct Gate {
     clock: OnceLock<Arc<AtomicI64>>,
     /// Asks the loop for a tick.
     wake: tokio::sync::Notify,
+    /// A summary is on its way.
+    sending: AtomicBool,
+}
+
+/// Says that the summary is on its way no more, however the sending ends.
+struct Sending<'a>(&'a AtomicBool);
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Gate {
@@ -250,9 +293,14 @@ impl Gate {
         Utc::now() + TimeDelta::seconds(ahead)
     }
 
+    /// Also after a panic elsewhere: what is held must still come out.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The state, with what is over by now ended and written down.
-    fn settled(&self) -> (std::sync::MutexGuard<'_, State>, DateTime<Utc>) {
-        let mut state = self.state.lock().unwrap();
+    fn settled(&self) -> (MutexGuard<'_, State>, DateTime<Utc>) {
+        let mut state = self.lock();
         let now = self.now();
         state.settle(now);
         state.keep_file(&self.file);
@@ -287,11 +335,10 @@ impl NoticeGate for Gate {
                 at: now,
             });
         }
-        let Err(e) = state.save(&self.file) else {
+        if state.save(&self.file).is_ok() {
             return true;
-        };
+        }
         // Noise, never silence: what cannot be written down is sent.
-        tracing::warn!("a notice is not held, {}: {e}", self.file.display());
         if !counted {
             state.held.kept.pop();
         } else if let Some(n) = state.held.more.get_mut(kind) {
@@ -311,7 +358,13 @@ impl Holder {
     pub(crate) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join(FILE);
         let (saved, problem) = super::own_file::read_or_say::<Saved>(&file);
+        // Without a file there is nothing to write until something is held.
+        let written = match problem.is_none() && !file.exists() {
+            true => serde_json::to_vec(&Saved::default()).unwrap_or_default(),
+            false => Vec::new(),
+        };
         let state = State {
+            written,
             manual_until: saved.manual_until,
             began: saved.began,
             released_at: saved.released_at,
@@ -329,19 +382,31 @@ impl Holder {
                 file,
                 clock: OnceLock::new(),
                 wake: Default::default(),
+                sending: AtomicBool::new(false),
             }),
         }
     }
 }
 
 /// Ends the holds that are over, and sends the summaries that wait for somebody to hear them.
-pub(crate) async fn hold_loop(engine: Arc<Engine>) {
+/// The time the calendar has for its first answer counts from this call.
+pub(crate) fn hold_loop(engine: Arc<Engine>) -> impl std::future::Future<Output = ()> {
     let gate = engine.hold.gate.clone();
-    let mut stop = engine.stop.subscribe();
+    {
+        let mut state = gate.lock();
+        if state.waiting == Some(None) {
+            state.waiting = Some(Some(gate.now() + FIRST_ANSWER));
+        }
+    }
+    let stop = engine.stop.subscribe();
+    run(engine, gate, stop)
+}
+
+async fn run(engine: Arc<Engine>, gate: Arc<Gate>, mut stop: watch::Receiver<bool>) {
     loop {
         engine.hold_tick();
         let soon = {
-            let state = gate.state.lock().unwrap();
+            let state = gate.lock();
             let held = if state.on() {
                 state.held.count() + state.due.count()
             } else {
@@ -490,7 +555,7 @@ impl Engine {
     pub fn hold_set_meeting(&self, meeting: Option<MeetingHold>) {
         {
             let gate = &self.hold.gate;
-            let mut state = gate.state.lock().unwrap();
+            let mut state = gate.lock();
             let now = gate.now();
             // A meeting that goes on keeps its hold, also when the end it had has just passed.
             let goes_on = matches!(
@@ -522,13 +587,12 @@ impl Engine {
             if self.bus.subscriber_count() == 0 {
                 return;
             }
-            let pile = {
-                let mut state = gate.state.lock().unwrap();
-                if state.sending || state.due.is_empty() {
+            let (pile, _sending) = {
+                let state = gate.lock();
+                if state.due.is_empty() || gate.sending.swap(true, Ordering::SeqCst) {
                     return;
                 }
-                state.sending = true;
-                state.due.clone()
+                (state.due.clone(), Sending(&gate.sending))
             };
             // Without the lock: a notice may be published meanwhile.
             let body = summary_body(&pile, |id| match self.store.get_session(id) {
@@ -547,8 +611,7 @@ impl Engine {
                 connector: None,
                 question_id: None,
             });
-            let mut state = gate.state.lock().unwrap();
-            state.sending = false;
+            let mut state = gate.lock();
             if !sent {
                 return;
             }
@@ -559,7 +622,7 @@ impl Engine {
 
     fn hold_announce(&self) {
         let changed = {
-            let mut state = self.hold.gate.state.lock().unwrap();
+            let mut state = self.hold.gate.lock();
             let now = self.hold.gate.now();
             let hold = state.answer(now);
             let told = &state.told;
@@ -586,17 +649,20 @@ impl Engine {
         let _ = gate.clock.set(self.cfg.clock_ahead.clone());
         let calendar = self.calendar_has_accounts();
         {
-            let mut state = gate.state.lock().unwrap();
+            let mut state = gate.lock();
             let now = gate.now();
             state.began = state.began.map(|began| began.min(now));
+            state.released_at = state.released_at.map(|at| at.min(now));
             // Longer than a hold by hand can be: the clock was set back.
             state.manual_until = state
                 .manual_until
                 .filter(|until| *until <= now + LONGEST_HOLD);
+            // One that has had its time waits for no calendar.
+            state.end_if_too_long(now);
             let was_holding =
                 !state.held.is_empty() || state.began.is_some() || state.manual_until.is_some();
             if calendar && was_holding {
-                state.waiting = Some(now + FIRST_ANSWER);
+                state.waiting = Some(None);
             }
             state.settle(now);
             state.keep_file(&gate.file);
