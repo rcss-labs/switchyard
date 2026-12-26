@@ -31,6 +31,8 @@ Switches (environment):
                                    messages, read by the next server of the same folder)
   FAKE_OPENCODE_STEP=SECS          a pause before each event
   FAKE_OPENCODE_NEVER_LISTENS=1
+  FAKE_OPENCODE_SAY=TEXT           printed on stdout in place of the "server listening on" line
+  FAKE_OPENCODE_SAY_ERR=TEXT       printed on stderr
   FAKE_OPENCODE_LISTEN_AFTER=SECS
   FAKE_OPENCODE_CUT_AFTER=K        cuts, once, the stream that has carried K events
   FAKE_OPENCODE_STREAM_DOWN=SECS   after the cut, /api/event answers 503 for this long

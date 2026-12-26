@@ -538,20 +538,22 @@ fn the_server_starts_before_the_screen_and_the_screen_joins_it() {
     let mut yard = rig.play("turn", &[]);
     let screen = rig.process("screen");
     let server = rig.process("serve");
-    let port = server["argv"][4].as_str().unwrap().to_string();
+    // the server chooses its port: none is picked for it that somebody else could take first
     assert_eq!(
         server["argv"],
-        json!(["serve", "--hostname", "127.0.0.1", "--port", port])
+        json!(["serve", "--hostname", "127.0.0.1", "--port", "0"])
     );
     assert_eq!(
-        screen["argv"],
-        json!([
-            "--session",
-            CONVERSATION,
-            "--server",
-            format!("http://127.0.0.1:{port}")
-        ])
+        screen["argv"].as_array().unwrap()[..3],
+        [json!("--session"), json!(CONVERSATION), json!("--server")]
     );
+    let url = screen["argv"][3].as_str().unwrap();
+    let port: u16 = url
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(port, 0);
     assert!(server["at"].as_f64() < screen["at"].as_f64());
     let made = &rig.posts("/api/session")[0];
     let body: Value = serde_json::from_str(made["body"].as_str().unwrap()).unwrap();
@@ -1032,6 +1034,37 @@ fn thirty_seconds_without_a_stream_say_blind() {
 }
 
 #[test]
+fn nothing_is_sent_to_an_address_that_is_not_the_line_of_the_server() {
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let port = trap.local_addr().unwrap().port();
+    let lines = [
+        format!("server listening on http://localhost:{port}"),
+        format!("server listening on http://0.0.0.0:{port}"),
+        format!("server listening on http://127.0.0.1:{port}/x"),
+        format!("server listening on http://127.0.0.1:{port}@192.0.2.1"),
+        format!("see http://127.0.0.1:{port}"),
+        format!(" server listening on http://127.0.0.1:{port}"),
+    ]
+    .join("\n");
+    // the right words, but not on its stdout
+    let elsewhere = format!("server listening on http://127.0.0.1:{port}");
+    let rig = Rig::new();
+    let mut yard = rig.play("turn", &[("SAY", &lines), ("SAY_ERR", &elsewhere)]);
+    assert_eq!(rig.wait_event("Notification", 1)["unsent"], true);
+    assert!(rig.process("screen")["argv"]
+        .to_string()
+        .contains("--standalone"));
+    assert_eq!(
+        trap.accept().err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::WouldBlock),
+        "something was sent there"
+    );
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
 fn a_server_that_never_listens_starts_the_screen_alone() {
     let rig = Rig::new();
     let began = Instant::now();
@@ -1286,6 +1319,8 @@ fn a_helper_for_another_address_is_refused() {
         serve(&["--hostname=::"]),
         serve(&["--hostname", "127.0.0.1", "--hostname", "0.0.0.0"]),
         serve(&["--hostname", "127.0.0.1", "--mdns"]),
+        serve(&["--hostname", "127.0.0.1", "--port", "4096"]),
+        serve(&["--hostname", "127.0.0.1", "--port=4096"]),
         serve(&[]),
         json!({"kind": "something_else", "argv": [FAKE, "serve", "--hostname", "127.0.0.1"]}),
     ] {

@@ -522,7 +522,10 @@ def serve():
     Handler.state = State()
     server = Server(("127.0.0.1", int(value_of("--port") or 0)), Handler)
     threading.Thread(target=Handler.state.play, daemon=True).start()
-    print("server listening on http://%s:%d" % server.server_address[:2], flush=True)
+    if switch("SAY_ERR"):
+        print(switch("SAY_ERR"), file=sys.stderr, flush=True)
+    said = "server listening on http://%s:%d" % server.server_address[:2]
+    print(switch("SAY") or said, flush=True)
     server.serve_forever()
 
 

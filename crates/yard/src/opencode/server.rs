@@ -9,17 +9,19 @@ use base64::Engine;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::Read;
-use std::net::TcpListener;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use switchyard_proto::{Launch, LaunchHelper, HELPER_OPENCODE_SERVER};
 
 pub const PASSWORD_VARIABLE: &str = "OPENCODE_PASSWORD";
 const LOOPBACK: &str = "127.0.0.1";
+/// What the server prints on its stdout, before its port, once it listens.
+const LISTENING: &str = "server listening on http://127.0.0.1:";
 /// The server has this long to answer `/api/info`.
 const START_LIMIT: Duration = Duration::from_secs(15);
 /// After SIGTERM, before SIGKILL.
@@ -153,6 +155,8 @@ pub fn check(helper: &LaunchHelper) -> Result<(), String> {
             Some("") => args.next().map(String::as_str),
             Some(rest) => rest.strip_prefix('='),
             None if arg.starts_with("--mdns") => return refused(),
+            // The server chooses it, and says which it took.
+            None if arg == "--port" || arg.starts_with("--port=") => return refused(),
             None => continue,
         };
         if host != Some(LOOPBACK) {
@@ -177,6 +181,8 @@ pub struct Server {
     child: Child,
     api: Api,
     password: Secret,
+    /// The port the server says it listens on. Until then `api` asks nobody.
+    heard: Receiver<u16>,
     output: Arc<Mutex<VecDeque<u8>>>,
     ended: bool,
 }
@@ -231,14 +237,48 @@ impl Lock {
     }
 }
 
-fn free_port() -> std::io::Result<u16> {
-    Ok(TcpListener::bind((LOOPBACK, 0))?.local_addr()?.port())
+/// The port of a line that says exactly that the server listens on loopback.
+fn port_of(line: &[u8]) -> Option<u16> {
+    let line = std::str::from_utf8(line).ok()?;
+    let digits = line.trim_end_matches('\r').strip_prefix(LISTENING)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|port| *port != 0)
 }
 
-fn keep(mut from: impl Read + Send + 'static, ring: Arc<Mutex<VecDeque<u8>>>) {
+/// Longer than this, a line is not the one that names the port.
+const LONGEST_LINE: usize = 200;
+
+/// Keeps the last of a stream. With `port`, its first line that names a port is told there.
+fn keep(
+    mut from: impl Read + Send + 'static,
+    ring: Arc<Mutex<VecDeque<u8>>>,
+    mut port: Option<Sender<u16>>,
+) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 1024];
+        let mut line = Vec::new();
         while let Ok(n @ 1..) = from.read(&mut buf) {
+            if port.is_some() {
+                for byte in &buf[..n] {
+                    if *byte != b'\n' {
+                        // One more than the longest says that it was too long.
+                        if line.len() <= LONGEST_LINE {
+                            line.push(*byte);
+                        }
+                        continue;
+                    }
+                    let found = (line.len() <= LONGEST_LINE).then(|| port_of(&line));
+                    line.clear();
+                    if let Some(found) = found.flatten() {
+                        if let Some(port) = port.take() {
+                            let _ = port.send(found);
+                        }
+                        break;
+                    }
+                }
+            }
             let mut ring = ring.lock().unwrap();
             ring.extend(&buf[..n]);
             let over = ring.len().saturating_sub(KEPT_OUTPUT);
@@ -255,7 +295,7 @@ enum Wait {
 }
 
 impl Server {
-    /// Starts the server on a free port and waits until it answers. It is tried once more when it
+    /// Starts the server, waits until it says where it listens and until it answers there. It is tried once more when it
     /// ended by itself.
     pub fn start(
         helper: &LaunchHelper,
@@ -287,12 +327,11 @@ impl Server {
         terminal_env: &[(String, String)],
     ) -> std::io::Result<Server> {
         let password = Secret::random()?;
-        let port = free_port()?;
         let Some((program, args)) = helper.argv.split_first() else {
             return Err(std::io::Error::other("the launch has no program"));
         };
         let mut cmd = Command::new(program);
-        cmd.args(args).arg("--port").arg(port.to_string());
+        cmd.args(args).args(["--port", "0"]);
         cmd.envs(&launch.env);
         cmd.envs(terminal_env.iter().map(|(k, v)| (k, v)));
         cmd.env(PASSWORD_VARIABLE, password.reveal());
@@ -335,16 +374,18 @@ impl Server {
         }
         let mut child = cmd.spawn()?;
         let output = Arc::new(Mutex::new(VecDeque::new()));
+        let (tell, heard) = mpsc::channel();
         if let Some(out) = child.stdout.take() {
-            keep(out, output.clone());
+            keep(out, output.clone(), Some(tell));
         }
         if let Some(err) = child.stderr.take() {
-            keep(err, output.clone());
+            keep(err, output.clone(), None);
         }
         Ok(Server {
             child,
-            api: Api::new(port, &password),
+            api: Api::new(0, &password),
             password,
+            heard,
             output,
             ended: false,
         })
@@ -357,7 +398,11 @@ impl Server {
             if self.gone() {
                 return Wait::Exited;
             }
-            if matches!(self.api.get("/api/info"), Some((200, _))) {
+            if self.api.port == 0 {
+                self.api.port = self.heard.try_recv().unwrap_or(0);
+            }
+            // Nothing is sent, and the password above all, before our own server said where.
+            if self.api.port != 0 && matches!(self.api.get("/api/info"), Some((200, _))) {
                 return Wait::Up;
             }
             if stop() {
@@ -504,9 +549,28 @@ mod tests {
             first_message: None,
             next_message: None,
         };
+        assert!(check(&helper(&["oc", "--hostname", "127.0.0.1", "--port", "1"])).is_err());
         assert!(check(&helper(&["oc", "serve", "--hostname", "127.0.0.1"])).is_ok());
         assert!(check(&helper(&["oc", "serve", "--hostname=127.0.0.1"])).is_ok());
         assert!(check(&helper(&["oc", "serve", "--hostname", "localhost"])).is_err());
         assert!(check(&helper(&["oc", "serve", "--hostname"])).is_err());
+    }
+
+    #[test]
+    fn only_the_exact_line_names_a_port() {
+        assert_eq!(
+            port_of(b"server listening on http://127.0.0.1:36109"),
+            Some(36109)
+        );
+        for line in [
+            "server listening on http://127.0.0.1:0",
+            "server listening on http://127.0.0.1:65536",
+            "server listening on http://127.0.0.1:+80",
+            "server listening on http://127.0.0.1:80 ",
+            "server listening on http://127.0.0.1:",
+            "server listening on http://127.0.0.10:80",
+        ] {
+            assert_eq!(port_of(line.as_bytes()), None, "{line}");
+        }
     }
 }
