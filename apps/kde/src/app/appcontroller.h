@@ -559,7 +559,8 @@ private:
     bool m_extensionsLoaded = false;
     QVariantList m_programs;
     QString m_programsState = QStringLiteral("idle");
-    void loadAgentKinds();
+    /// An answer that fails is asked for again after 5 s, at most three times (`attempt` counts them).
+    void loadAgentKinds(int attempt = 0);
     void lookForOpenCode();
     bool m_openCodeNotice = false, m_openCodeNoticeDone = false;
     QStringList m_coreStartCommand{QStringLiteral("systemctl"), QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("switchyard-core.service")};

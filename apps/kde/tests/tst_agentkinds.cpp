@@ -14,6 +14,10 @@
 #include "app/terminalslot.h"
 #include "app/terminalhost.h"
 #include "app/themeapplier.h"
+#include "models/agentkinds.h"
+#include "models/noticeplan.h"
+#include "models/question.h"
+#include "models/templates.h"
 #include "testing/fakedaemon.h"
 #include "testing/fakeserver.h"
 
@@ -94,6 +98,14 @@ struct Harness {
         QVERIFY2(window->grab().save(folder + "/" + name + ".png"), qPrintable(name));
     }
 };
+
+/// Whether a visible item shows this text (a label, a title).
+static bool showsText(Harness &h, const QString &text)
+{
+    for (auto *i : visualItems(h.window->quickWidget()->quickWindow()->contentItem()))
+        if (i->isVisible() && i->property("text").toString() == text) return true;
+    return false;
+}
 
 /// A session as Core sends it, of any kind.
 static Session sessionOf(const QString &id, const QString &agent, const QJsonObject &more = {})
@@ -387,6 +399,163 @@ private slots:
         QVERIFY2(labels.contains("OpenCode"), qPrintable(labels.join(", ")));
         QVERIFY(!labels.contains("Deleted agents"));
         QVERIFY(usage->property("notes").toStringList().contains("OpenCode's cost: As OpenCode counts it."));
+    }
+
+    // An answer word this app does not know, or a kind not in the table: nothing is answered here but "Open".
+    void aNoticeOffersOnlyOpenForAKindWhoseAnswersAreNotKnown()
+    {
+        agent_kinds::set({KindInfo{"gadget", "Gadget CLI", "gadget", QJsonObject{{"answers", "smoke"}}}});
+        Session s = sessionOf("g1", "gadget");
+        s.state = SessionState::WaitingOnMe;
+        s.waitingReason = WaitingReason::Terminal;
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.yesNo = true;
+        s.question = q;
+        const auto labels = [](const NoticePlan &p) { QStringList out; for (const auto &b : p.buttons) out << b.label; return out; };
+        for (const AgentKind &kind : {AgentKind(QStringLiteral("gadget")), AgentKind(QStringLiteral("ghost"))}) {
+            s.agent = kind;
+            const NoticePlan plan = noticePlan(s, "p1", "body", true);
+            QCOMPARE(labels(plan), QStringList{"Open"});
+            QVERIFY(!plan.reply);
+            const auto ask = askOf(s);
+            QVERIFY(ask.has_value());
+            const AnswerControls controls = AnswerControls::of(*ask, kind, true, false, false, AnswerDraft{});
+            QVERIFY(controls.buttons.isEmpty());
+            QVERIFY(!controls.hasField);
+        }
+        agent_kinds::set({});
+    }
+
+    void theRulesTabNamesTheFileThatAnOpenCodeAgentReads()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        add(h, sessionOf("o1", "opencode"));
+        h.openAgent("o1");
+        h.controller.togglePanel("rules");
+        QTRY_VERIFY(showsText(h, "AGENTS.md (read by this agent)"));
+        QVERIFY(showsText(h, "CLAUDE.md (other tool, for comparison)"));
+        QVERIFY(!showsText(h, "CLAUDE.md (read by this agent)"));
+    }
+
+    // A reason the agent has, while it waits for the owner: both the reason and the question are on the row.
+    void aReasonIsShownWhileTheAgentAsksAndTheQuestionToo()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.detail = "ls"; q.yesNo = true;
+        for (const WaitingReason reason : {WaitingReason::Question, WaitingReason::Terminal}) {
+            Session s = sessionOf("o1", "opencode", {{"failure_reason", kBlind}});
+            s.state = SessionState::WaitingOnMe;
+            s.waitingReason = reason;
+            s.question = q;
+            add(h, s);
+            h.openAgent("o1");
+            QTRY_COMPARE(h.text("askReason"), kBlind);
+            QTRY_VERIFY(h.shown("askBar"));
+            QCOMPARE(h.item("askBar")->property("title").toString(), QString("Wants to run a command"));
+        }
+    }
+
+    void aKindWhoseAnswerWordIsUnknownIsOpenOnlyHere()
+    {
+        Harness h(true, [](FakeDaemon &d) {
+            d.kinds.append(QJsonObject{{"wire", "gadget"}, {"name", "Gadget CLI"}, {"program", "gadget"}, {"abilities", QJsonObject{{"answers", "smoke"}}}});
+        });
+        QVERIFY(h.connected());
+        add(h, sessionOf("g1", "gadget"));
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.yesNo = true;
+        h.daemon.ask("g1", q);
+        h.openAgent("g1");
+        QTRY_VERIFY(h.shown("askBar"));
+        QTRY_VERIFY(h.controller.question()->canType("g1")); // the terminal is here: only the answer word keeps it open
+        QTRY_VERIFY(h.controller.questions()->openOnly());
+    }
+
+    void aMessageOfAnOpenCodeAgentHasTheAnswerBox()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        add(h, sessionOf("o1", "opencode"));
+        Question q;
+        q.id = "m1"; q.kind = "message"; q.text = "Which branch should I push to?";
+        h.daemon.ask("o1", q);
+        h.openAgent("o1");
+        QTRY_VERIFY(h.shown("askBar"));
+        h.controller.question()->toggle();
+        h.settle(400);
+        QVERIFY(h.controller.question()->controls().value("field").toBool());
+    }
+
+    void aFailedKindsListKeepsTheDefaultAgentWhenAnotherSettingIsSaved()
+    {
+        Harness h(true, [](FakeDaemon &d) {
+            d.kindsFailures = 99;
+            d.settings.defaultAgent = AgentKind(QStringLiteral("opencode"));
+        });
+        QVERIFY(h.connected());
+        h.openSettings("general");
+        QTRY_VERIFY(h.shown("opencodePathField"));
+        h.item("opencodePathField")->setProperty("text", "~/bin/opencode");
+        h.settle(300);
+        QMetaObject::invokeMethod(h.item("generalSave"), "clicked");
+        QTRY_COMPARE(h.daemon.settings.toJson().value("opencode_path").toString(), QString("~/bin/opencode"));
+        QCOMPARE(h.daemon.settings.toJson().value("default_agent").toString(), QString("opencode"));
+    }
+
+    void aRepositoryAndATemplateOfAKindTheAppDoesNotKnowKeepItsWord()
+    {
+        const auto repo = RepoConfig::fromJson(QJsonObject{{"path", "/home/sam/repo"}, {"default_agent", "smoke"}});
+        QVERIFY(repo.has_value());
+        QCOMPARE(repo->toJson().value("default_agent").toString(), QString("smoke"));
+        Harness h(true, [](FakeDaemon &d) {
+            d.seedTemplates();
+            d.templates[0].insert("agent", "smoke");
+        });
+        QVERIFY(h.connected());
+        TemplatesController *t = h.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        QCOMPARE(t->get("t1").value("agent").toString(), QString("smoke"));
+        t->edit("t1", "name", "Fix a ticket, again");
+        t->save("t1");
+        QTRY_COMPARE(h.daemon.templates.first().value("agent").toString(), QString("smoke"));
+    }
+
+    // The row of the banner is as high as its text, with 10 px above and below, however many lines that is.
+    void theBannerRowFollowsItsTextInAnyNumberOfLines()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        const QString reason = QString(kBlind + QLatin1Char(' ')).repeated(6).trimmed();
+        add(h, sessionOf("o1", "opencode", {{"failure_reason", reason}}));
+        h.openAgent("o1");
+        QTRY_COMPARE(h.text("bannerMessage"), reason);
+        QQuickItem *message = h.item("bannerMessage");
+        QQuickItem *banner = message;
+        while (banner && !banner->property("rowHeight").isValid()) banner = banner->parentItem();
+        QVERIFY(banner);
+        QVERIFY(!message->property("truncated").toBool());
+        QCOMPARE(qRound(banner->height()), qRound(message->implicitHeight()) + 20);
+    }
+
+    void theAgentKindsAreAskedAgainFiveSecondsAfterAFailure()
+    {
+        Harness h(true, [](FakeDaemon &d) { d.kindsFailures = 1; });
+        QVERIFY(h.connected());
+        QTRY_COMPARE_WITH_TIMEOUT(h.daemon.kindsAsked, 2, 9000);
+        h.newAgent();
+        QTRY_COMPARE(h.model("agentBox"), (QStringList{"Claude Code", "Codex", "OpenCode"}));
+    }
+
+    void theAgentKindsAreAskedAtMostThreeTimesAfterFailures()
+    {
+        Harness h(true, [](FakeDaemon &d) { d.kindsFailures = 99; });
+        QVERIFY(h.connected());
+        QTRY_COMPARE_WITH_TIMEOUT(h.daemon.kindsAsked, 4, 20000);
+        QTest::qWait(7000);
+        QCOMPARE(h.daemon.kindsAsked, 4);
     }
 
     void picturesOfTheFormAndTheSettings()

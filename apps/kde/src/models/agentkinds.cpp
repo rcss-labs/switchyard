@@ -6,7 +6,7 @@ namespace sy {
 
 QVariantMap KindInfo::toMap() const
 {
-    return {{"wire", wire}, {"name", name}, {"program", program}, {"abilities", abilities.toVariantMap()}};
+    return {{"wire", wire}, {"name", name}, {"program", program}, {"abilities", abilities.toVariantMap()}, {"rules_file", rulesFile}};
 }
 
 namespace agent_kinds {
@@ -25,7 +25,8 @@ QList<KindInfo> builtin()
                            {"remote_control", claude}, {"short_questions", true}, {"skills", true},
                            {"instructions", claude ? "system_prompt" : "config"}};
     };
-    return {{"claude", "Claude Code", "claude", abilities("hook", true)}, {"codex", "Codex", "codex", abilities("keys", false)}};
+    return {{"claude", "Claude Code", "claude", abilities("hook", true), "CLAUDE.md"},
+            {"codex", "Codex", "codex", abilities("keys", false), "AGENTS.md"}};
 }
 
 QList<KindInfo> parse(const QJsonValue &kinds)
@@ -36,7 +37,8 @@ QList<KindInfo> parse(const QJsonValue &kinds)
         const QString wire = o.value("wire").toString();
         if (wire.isEmpty()) continue;
         const QString name = o.value("name").toString();
-        out << KindInfo{wire, name.isEmpty() ? wire : name, o.value("program").toString(), o.value("abilities").toObject()};
+        out << KindInfo{wire, name.isEmpty() ? wire : name, o.value("program").toString(), o.value("abilities").toObject(),
+                        o.value("rules_file").toString()};
     }
     return out;
 }
@@ -64,6 +66,12 @@ QString answers(const AgentKind &kind)
 {
     const auto info = find(kind);
     return info ? info->answers() : QString();
+}
+
+bool answersKnown(const AgentKind &kind)
+{
+    const QString word = answers(kind);
+    return word == QLatin1String("hook") || word == QLatin1String("api") || word == QLatin1String("keys");
 }
 
 } // namespace agent_kinds

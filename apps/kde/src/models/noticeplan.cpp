@@ -41,6 +41,10 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
                            : q->kind == QLatin1String("plan") ? q->title + QLatin1Char('\n') + q->text : q->text;
         if (!what.trimmed().isEmpty()) plan.body = what.size() > kBody ? what.left(kBody) + QChar(0x2026) : what;
     }
+    if (!agent_kinds::answersKnown(session->agent)) {
+        plan.buttons = {openButton()};
+        return plan;
+    }
     // Without the terminal here, only what Claude's hook takes (a yes, a no, a choice), or what is posted to a server.
     const QString answers = agent_kinds::answers(session->agent);
     const bool api = answers == QLatin1String("api");

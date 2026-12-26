@@ -184,7 +184,7 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
     const QString answers = agent_kinds::answers(agent);
     const bool api = answers == QLatin1String("api");
     // A way of answering that this app does not know is not offered: the terminal is there.
-    if (terminalOnly || (!api && answers != QLatin1String("hook") && answers != QLatin1String("keys"))) return controls;
+    if (terminalOnly || !agent_kinds::answersKnown(agent)) return controls;
     bool held = false;
     // Whether it can be used now. What needs typing waits for the terminal to be here.
     auto usable = [&](const QJsonObject &answer) {

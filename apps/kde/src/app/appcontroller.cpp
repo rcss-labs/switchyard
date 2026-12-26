@@ -1417,7 +1417,7 @@ void AppController::setAppVersion(const QString &version)
     Q_EMIT updateChanged();
 }
 
-void AppController::loadAgentKinds()
+void AppController::loadAgentKinds(int attempt)
 {
     if (!kindsSupported()) {
         // An older Core is not asked: the two built in.
@@ -1426,8 +1426,11 @@ void AppController::loadAgentKinds()
         return;
     }
     Q_EMIT agentKindsChanged(); // the capability
-    m_client.call(QLatin1String(method::AgentsKinds), {}, this, [this](const RpcResult &r) {
-        if (!r.ok) return;
+    m_client.call(QLatin1String(method::AgentsKinds), {}, this, [this, attempt](const RpcResult &r) {
+        if (!r.ok) {
+            if (attempt < 3) QTimer::singleShot(5000, this, [this, attempt] { loadAgentKinds(attempt + 1); });
+            return;
+        }
         agent_kinds::set(agent_kinds::parse(r.result.toObject().value("kinds")));
         Q_EMIT agentKindsChanged();
     });

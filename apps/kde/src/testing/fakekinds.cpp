@@ -12,6 +12,10 @@ void FakeDaemon::installKinds()
     s.setHandler("agents.kinds", [this](const QJsonObject &) {
         ++kindsAsked;
         if (!capabilities.contains("agent_opencode")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        if (kindsFailures > 0) {
+            --kindsFailures;
+            return FakeReply::error(error_code::Internal, "the kinds are not ready");
+        }
         return FakeReply::ok(QJsonObject{{"kinds", kinds}});
     });
     s.setHandler("hosts.check", [this](const QJsonObject &p) {

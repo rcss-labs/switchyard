@@ -255,6 +255,7 @@ public:
     void seedOpenCode();
     QJsonArray kinds;
     int kindsAsked = 0;
+    int kindsFailures = 0; // the next answers of agents.kinds are errors
     QMap<QString, QJsonArray> hostClis; // host name -> the `clis` of hosts.check
     QStringList hostChecks;             // the names hosts.check was asked about
 
