@@ -422,6 +422,7 @@ fn a_secret_is_in_no_argument_and_no_variable() {
 fn helper(w: &World, args: &[&str]) -> Output {
     w.command(args)
         .env("SWITCHYARD_ASKPASS", format!("s-1:{ATTEMPT}"))
+        .env("SWITCHYARD_SERVERS_REVISION", "3")
         .output()
         .unwrap()
 }
@@ -435,7 +436,7 @@ fn the_helper_answers_only_through_core() {
     assert_eq!(
         w.calls("servers.secret"),
         [
-            json!({"session_id": "agent-1", "id": "s-1", "attempt": ATTEMPT,
+            json!({"session_id": "agent-1", "id": "s-1", "revision": 3, "attempt": ATTEMPT,
             "prompt": "u@h's password: "})
         ]
     );
@@ -486,6 +487,10 @@ fn both_helpers_get_the_same_attempt() {
         assert_eq!(attempt.len(), 32, "{attempt}");
         assert!(attempt.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
         assert!(keys.iter().all(|k| k["attempt"] == attempt.as_str()));
+        assert!(keys
+            .iter()
+            .chain(&secrets)
+            .all(|call| call["revision"] == 3));
         assert_eq!(w.calls("servers.result")[0]["attempt"], attempt.as_str());
         assert!(w
             .read("env")

@@ -35,7 +35,8 @@ fn secret(prompt: &str) -> Option<String> {
     let answer = client::call(
         &paths::socket_path(None)?,
         method::SERVERS_SECRET,
-        json!({"session_id": paths::session_id(None)?, "id": id, "attempt": attempt,
+        json!({"session_id": paths::session_id(None)?, "id": id,
+            "revision": crate::servers::revision()?, "attempt": attempt,
             "prompt": shortened(prompt)}),
         TIMEOUT,
         64 << 10,
