@@ -1,7 +1,9 @@
 //! The AWS login of RDS: a token of an SSO profile as the password.
 //!
-//! Only `aws` reads the owner's AWS files. `yard` asks it what the profile is, refuses one that is
-//! not plain SSO, and takes the token from its standard output. It never runs `aws sso login`.
+//! `yard` judges the profile by the configuration file, with the rules of the AWS Inbox
+//! ([`switchyard_secrets::sso_profiles`]): plain SSO or nothing. It runs `aws` with an environment
+//! that cannot name another login or server, and takes the token from its standard output. It
+//! never runs `aws sso login`.
 
 use super::Secret;
 use crate::tools;
@@ -12,12 +14,40 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use switchyard_proto::AwsLogin;
+use switchyard_secrets::sso_profiles;
 use zeroize::Zeroizing;
 
 /// The time of all the calls of `aws` for one token.
 const LIMIT: Duration = Duration::from_secs(20);
 /// The longest token, and the most that is kept of anything `aws` prints.
 const MOST: usize = 8 * 1024;
+/// The largest configuration file.
+const MOST_CONFIG: u64 = 1024 * 1024;
+
+/// As `REMOVED_VARIABLES` of `crates/secrets/src/aws_profiles.rs`, which is private: variables
+/// that would sign in as someone else than the profile, take a role, or send the SSO token to
+/// another server.
+const REMOVED_VARIABLES: [&str; 10] = [
+    "AWS_ACCESS_KEY",
+    "AWS_SECRET",
+    "AWS_SESSION_TOKEN",
+    "AWS_SECURITY_TOKEN",
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_ROLE_",
+    "AWS_WEB_IDENTITY",
+    "AWS_CONTAINER_",
+    "AWS_ENDPOINT_URL",
+];
+/// As `SET_VARIABLES` there.
+const SET_VARIABLES: [(&str, &str); 6] = [
+    ("BROWSER", "/usr/bin/false"),
+    ("AWS_CLI_AUTO_PROMPT", "off"),
+    ("AWS_CLI_ERROR_FORMAT", "legacy"),
+    ("AWS_SHARED_CREDENTIALS_FILE", "/dev/null"),
+    ("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true"),
+    ("AWS_EC2_METADATA_DISABLED", "true"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AwsFailed {
@@ -93,28 +123,48 @@ fn program() -> Option<PathBuf> {
     }
 }
 
-/// A profile of SSO alone: no role to assume and no program that gives the keys.
-fn plain_sso(aws: &Path, profile: &str, deadline: Instant) -> Result<(), AwsFailed> {
-    let holds = |key: &str| -> Result<bool, AwsFailed> {
-        let answer = run(
-            aws,
-            &["configure", "get", key, "--profile", profile],
-            deadline,
-        )?;
-        // `configure get` ends with 1 for a value that is not there.
-        match answer.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(AwsFailed::Failed),
-        }
+/// The file that `aws` reads. `AWS_CONFIG_FILE` is kept, because Core and the Runner read the
+/// file it names and an owner may keep their profiles there. An agent can set it, as it can set
+/// `HOME`; the file is judged by the same rules wherever it is.
+fn config_file() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let Some(named) = std::env::var_os("AWS_CONFIG_FILE").filter(|v| !v.is_empty()) else {
+        return Some(home?.join(".aws/config"));
     };
-    if holds("role_arn")? || holds("credential_process")? {
+    match Path::new(&named).strip_prefix("~") {
+        Ok(rest) => Some(home?.join(rest)),
+        Err(_) => Some(PathBuf::from(named)),
+    }
+}
+
+/// A profile of SSO alone, with an account and a role: no other way to sign in beside it, which
+/// `aws` would take first.
+fn plain_sso(aws: &Path, profile: &str, deadline: Instant) -> Result<(), AwsFailed> {
+    let file = match config_file().map(std::fs::File::open) {
+        Some(Ok(file)) => file,
+        Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(AwsFailed::NotSso),
+        _ => return Err(AwsFailed::Failed),
+    };
+    // It may hold the keys of other profiles.
+    let mut text = Zeroizing::new(String::new());
+    file.take(MOST_CONFIG)
+        .read_to_string(&mut text)
+        .map_err(|_| AwsFailed::Failed)?;
+    if !sso_profiles(&text).iter().any(|p| p.name == profile) {
         return Err(AwsFailed::NotSso);
     }
-    if holds("sso_session")? || holds("sso_start_url")? {
-        return Ok(());
+    // The list does not tell the role.
+    let answer = run(
+        aws,
+        &["configure", "get", "sso_role_name", "--profile", profile],
+        deadline,
+    )?;
+    match answer.status.code() {
+        Some(0) if !answer.stdout.trim_ascii().is_empty() => Ok(()),
+        // `configure get` ends with 1 for a value that is not there.
+        Some(0 | 1) => Err(AwsFailed::NotSso),
+        _ => Err(AwsFailed::Failed),
     }
-    Err(AwsFailed::NotSso)
 }
 
 /// The words of the CLI for an SSO login that has expired or is missing, as the AWS Inbox tells
@@ -162,7 +212,15 @@ fn end(child: &mut Child) {
 
 /// One call of `aws`: each argument as it is, nothing to read, ended at `deadline`.
 fn run(aws: &Path, arguments: &[&str], deadline: Instant) -> Result<Answer, AwsFailed> {
-    let mut child = Command::new(aws)
+    let mut command = Command::new(aws);
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if REMOVED_VARIABLES.iter().any(|p| text.starts_with(p)) {
+            command.env_remove(&name);
+        }
+    }
+    let mut child = command
+        .envs(SET_VARIABLES)
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
