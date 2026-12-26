@@ -23,6 +23,10 @@ import Observation
             for await _ in changes {
                 guard let store else { return }
                 let now: (sessions: [Session], items: [SourceItem], settings: LauncherSettings)? = withObservationTracking {
+                    // A Core that is known to lack the search has no switch to turn it off: nothing stays.
+                    if store.instrumentsKnown && !store.launcherSupported {
+                        return ([], [], LauncherSettings(agents: false, inbox: false))
+                    }
                     // Not before the lists are loaded: an empty list would empty the whole index.
                     guard store.launcherSupported, store.listsLoaded else { return nil }
                     return (store.sessions, store.inbox, store.settings.launcher)
@@ -140,21 +144,21 @@ extension AppStore {
             return
         }
         switch place {
-        case .agent(let id):
-            guard store.session(id) != nil else { return gone(place) }
-            store.openFromNotice(kind: .agentFinished, sessionId: id)
-        case .ask(let id):
-            guard store.session(id) != nil else { return gone(place) }
-            store.openFromNotice(kind: .waitingOnYou, sessionId: id)
+        case .agent(let id), .ask(let id):
+            guard let session = store.session(id) else { return gone(place) }
+            store.placeKeys.placed()
+            // An agent that waits now is as good as asked for by its question, whichever way it is named.
+            var asks = session.state == .waitingOnMe
+            if case .ask = place { asks = true }
+            store.openFromNotice(kind: asks ? .waitingOnYou : .agentFinished, sessionId: id)
             // A program or a link opened it, not a click: like a question the dropdown moved on to, it takes
             // nothing for half a second and nothing that was already pressed.
-            if let ask = store.ask(for: id) { store.questions.moved(id, to: ask.key) }
+            if asks, let ask = store.ask(for: id) { store.questions.moved(id, to: ask.key) }
         case .item(let id):
-            if store.sourceItem(id) != nil { store.jump(.inbox(id)) }
-            else {
-                store.route = .inbox
-                forget(place)
-            }
+            // Only the Inbox, also from a web page: selecting an item here reads it, marks it seen and has
+            // it checked by an AI.
+            store.route = .inbox
+            if store.sourceItem(id) == nil { forget(place) }
             store.onShowMainWindow?()
         case .new(let text):
             // Also an empty one: a form that a link opened does not start on a stray Return.

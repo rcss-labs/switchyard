@@ -173,6 +173,19 @@ private func sourceName(_ source: SourceKind) -> String {
     }
 }
 
+/// The keys of the agents' terminals after a place opened an agent: a key that is still held from the search
+/// or the browser must not answer the agent's own dialog. Its repeats go nowhere until a key is pressed anew.
+public struct PlaceKeys: Equatable, Sendable {
+    private var held = false
+    public init() {}
+    public mutating func placed() { held = true }
+    /// Call for every key that goes down in a terminal: whether it goes to the program.
+    public mutating func passes(isRepeat: Bool) -> Bool {
+        if !isRepeat { held = false }
+        return !held
+    }
+}
+
 public struct IndexChange: Equatable {
     public let put: [SearchItem]
     public let delete: [String]
