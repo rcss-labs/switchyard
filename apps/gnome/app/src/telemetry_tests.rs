@@ -17,6 +17,11 @@ pub fn the_telemetry_page() {
     a_save_sends_telemetry_and_nothing_else();
     a_refused_address_is_said_beside_the_field();
     a_draft_does_not_switch_telemetry_back_on();
+    an_unsaved_draft_is_said_to_be_untested();
+    a_preview_of_a_megabyte_does_not_freeze();
+    a_refused_address_does_not_keep_telemetry_on();
+    the_settings_are_read_again_when_the_page_is_shown();
+    a_failed_status_call_is_said_on_its_own_line();
     the_status_line_says_each_state();
     a_tool_that_sends_its_own_says_what_is_left_out();
     test_shows_the_answer();
@@ -194,8 +199,127 @@ fn a_draft_does_not_switch_telemetry_back_on() {
     }
 }
 
-fn a_refused_address_is_said_beside_the_field() {
+fn an_unsaved_draft_is_said_to_be_untested() {
+    const NOTE: &str = "Test and the preview use what is saved.";
     let host = Host::open(|_| {});
+    assert_eq!(host.text("sy-telemetry-unsaved"), "");
+    let agents: adw::SwitchRow = host.widget("sy-telemetry-name-agents");
+    agents.set_active(true);
+    assert_eq!(host.text("sy-telemetry-unsaved"), NOTE);
+    host.click("sy-telemetry-show");
+    pump_until("the dialog", || {
+        host.text("sy-telemetry-preview-unsaved") == NOTE
+    });
+    agents.set_active(false);
+    assert_eq!(host.text("sy-telemetry-unsaved"), "");
+    host.widget::<adw::ComboRow>("sy-telemetry-own-codex")
+        .set_selected(1);
+    assert_eq!(host.text("sy-telemetry-unsaved"), NOTE);
+    host.click("sy-settings-save");
+    pump_until("saved", || host.text("sy-telemetry-saved") == "Saved");
+    assert_eq!(host.text("sy-telemetry-unsaved"), "");
+    host.close();
+}
+
+fn a_preview_of_a_megabyte_does_not_freeze() {
+    let point = r#"{"asInt":"2","timeUnixNano":"1798286710000000000"},"#;
+    let body = format!("[{}{{}}]", point.repeat(1_000_000 / point.len()));
+    let sent = body.clone();
+    let host = Host::open(|data| data.telemetry.as_mut().unwrap().body = sent);
+    let started = Instant::now();
+    host.click("sy-telemetry-show");
+    pump_until("the dialog", || {
+        !all(&host.root(), &|w| {
+            w.widget_name() == "sy-telemetry-preview-text" && w.is_mapped() && w.height() > 0
+        })
+        .is_empty()
+    });
+    pump_until_idle();
+    eprintln!("a preview of 1 MB: {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let text: gtk::TextView = host.widget("sy-telemetry-preview-text");
+    assert_eq!(crate::util::text_of(&text).replace('\n', ""), body);
+    // The cursor is at the start, so that a first click does not move the view.
+    assert_eq!(text.buffer().cursor_position(), 0);
+    assert!(text.is_cursor_visible() && !text.is_editable());
+    host.close();
+}
+
+fn a_refused_address_does_not_keep_telemetry_on() {
+    let host = Host::open(|data| data.settings.telemetry.on = true);
+    host.widget::<adw::SwitchRow>("sy-telemetry-on")
+        .set_active(false);
+    let address: adw::EntryRow = host.widget("sy-telemetry-address");
+    address.set_text("http://example.com");
+    host.click("sy-settings-save");
+    pump_until("saved", || host.text("sy-telemetry-saved") == "Saved");
+    let stored = host.core.data().settings.telemetry.clone();
+    assert!(!stored.on);
+    assert_eq!(stored.endpoint, "http://localhost:4318");
+    assert_eq!(address.text(), "http://localhost:4318");
+    assert_eq!(
+        host.text("sy-telemetry-address-error"),
+        "Use https, or http to this computer. The saved address was kept."
+    );
+    host.close();
+}
+
+fn the_settings_are_read_again_when_the_page_is_shown() {
+    let host = Host::open(|_| {});
+    host.widget::<adw::SwitchRow>("sy-telemetry-name-agents")
+        .set_active(true);
+    host.window.set_visible(false);
+    pump_until_idle();
+    host.core.data().settings.telemetry.names.hosts = true;
+    let asked = host.asked(method::SETTINGS_GET);
+    host.window.present();
+    pump_until("the settings are read", || {
+        host.asked(method::SETTINGS_GET) > asked
+            && host
+                .controller
+                .snapshot()
+                .settings
+                .unwrap()
+                .telemetry
+                .names
+                .hosts
+    });
+    host.view.refresh(&host.controller.snapshot());
+    for name in ["sy-telemetry-name-agents", "sy-telemetry-name-hosts"] {
+        assert!(host.widget::<adw::SwitchRow>(name).is_active(), "{name}");
+    }
+    host.close();
+}
+
+fn a_failed_status_call_is_said_on_its_own_line() {
+    let host = Host::open(|data| {
+        data.telemetry.as_mut().unwrap().status = json!({"state": "problem", "figures": 0,
+            "without_names": false, "problem": "The collector refused.", "tools": []});
+    });
+    host.core
+        .data()
+        .failing_methods
+        .push(method::TELEMETRY_STATUS.into());
+    pump_until("the failure", || {
+        host.text("sy-telemetry-unasked") == "Could not ask for the status: injected failure"
+    });
+    assert_eq!(
+        host.text("sy-telemetry-problem"),
+        "\u{25b2} The collector refused."
+    );
+    host.core.data().failing_methods.clear();
+    pump_until("asked again", || {
+        host.text("sy-telemetry-unasked").is_empty()
+    });
+    host.close();
+}
+
+fn a_refused_address_is_said_beside_the_field() {
+    let host = Host::open(|data| data.settings.telemetry.on = true);
     let address: adw::EntryRow = host.widget("sy-telemetry-address");
     assert_eq!(address.text(), "http://localhost:4318");
     address.set_text("http://example.com");
@@ -285,12 +409,12 @@ fn test_shows_the_answer() {
         host.asked(method::TELEMETRY_STATUS) > before
     });
     host.core.data().telemetry.as_mut().unwrap().tested = json!({"ok": false, "answer": "<i>no"});
-    // Another address in the field: the test is of the saved one, and says so.
+    // Something is changed and not saved: the test is of what is saved, and says so.
     host.widget::<adw::EntryRow>("sy-telemetry-address")
         .set_text("https://otel.example.com");
     host.click("sy-telemetry-test");
     pump_until("the second answer", || {
-        host.text("sy-telemetry-tested") == "Test of the saved address: <i>no"
+        host.text("sy-telemetry-tested") == "Test of what is saved: <i>no"
     });
     host.close();
 }

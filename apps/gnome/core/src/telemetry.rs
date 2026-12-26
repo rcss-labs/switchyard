@@ -177,6 +177,37 @@ pub fn merged(
     }
 }
 
+pub const UNSAVED: &str = "Test and the preview use what is saved.";
+
+/// The longest line of a preview on screen: a text view lays out a whole line at once, and Core
+/// sends one of up to a megabyte.
+const LINE_SHOWN: usize = 2000;
+
+/// The body as it is put on screen. A line that is too long is broken after its commas, or
+/// anywhere when it has none; nothing else is changed. "Copy" takes the body itself.
+pub fn shown(body: &str) -> String {
+    if body.lines().all(|line| line.len() <= LINE_SHOWN) {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(body.len() + body.len() / 32);
+    let mut line = 0;
+    for part in body.split_inclusive([',', '\n']) {
+        if part.len() > 1 && line > 0 && (line + part.len() > 120) {
+            out.push('\n');
+            line = 0;
+        }
+        for c in part.chars() {
+            if line + c.len_utf8() > LINE_SHOWN {
+                out.push('\n');
+                line = 0;
+            }
+            out.push(c);
+            line = if c == '\n' { 0 } else { line + c.len_utf8() };
+        }
+    }
+    out
+}
+
 const OWN_WORDS: [(&str, &str); 3] = [
     (OWN_AUTO, "By itself"),
     (OWN_SEND, "Send anyway"),
@@ -204,12 +235,8 @@ pub fn own_word(index: u32, stored: &str) -> String {
     word.unwrap_or(stored).to_string()
 }
 
-pub fn tested_line(tested: &TelemetryTested, other_address: bool) -> String {
-    let of = if other_address {
-        " of the saved address"
-    } else {
-        ""
-    };
+pub fn tested_line(tested: &TelemetryTested, unsaved: bool) -> String {
+    let of = if unsaved { " of what is saved" } else { "" };
     format!("Test{of}: {}", said(&tested.answer))
 }
 
@@ -290,6 +317,22 @@ mod tests {
         draft = base.clone();
         draft.on = true;
         assert!(merged(&draft, &base, &now).on);
+    }
+
+    #[test]
+    fn a_long_line_of_a_preview_is_broken_and_nothing_else_is_changed() {
+        let short = "{\"a\":[1,2]}";
+        assert_eq!(shown(short), short);
+        let point = "{\"asInt\":\"1\",\"name\":\"a, \u{5e9}\"}";
+        let body = format!("[{}]", vec![point; 500].join(","));
+        let on_screen = shown(&body);
+        assert!(on_screen.lines().all(|l| l.len() <= 2000));
+        assert_eq!(on_screen.replace('\n', ""), body);
+        // Also without a comma to break at.
+        let solid = "\u{5e9}".repeat(10_000);
+        let on_screen = shown(&solid);
+        assert!(on_screen.lines().all(|l| l.len() <= 2000));
+        assert_eq!(on_screen.replace('\n', ""), solid);
     }
 
     #[test]
@@ -423,7 +466,7 @@ mod tests {
         );
         assert_eq!(
             tested_line(&tested(true, "200"), true),
-            "Test of the saved address: the collector said 200"
+            "Test of what is saved: the collector said 200"
         );
         // A long answer of a collector is cut.
         assert!(said(&"9".repeat(10_000)).chars().count() < 260);

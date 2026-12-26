@@ -66,6 +66,9 @@ pub struct TelemetryPage {
     /// Rows of tools of a kind this page does not know.
     others: RefCell<Vec<adw::ActionRow>>,
     saved: gtk::Label,
+    unsaved: gtk::Label,
+    /// Why the status could not be asked; what was last known stays beside it.
+    unasked: gtk::Label,
     tested: gtk::Label,
     status: gtk::Label,
     problem: gtk::Label,
@@ -137,7 +140,7 @@ impl TelemetryPage {
 
         let tools = group(
             "The tools\u{2019} own telemetry",
-            "What a tool sends itself, Switchyard leaves out.",
+            "What a tool sends itself is left out, unless you choose otherwise.",
         );
         let (claude, codex) = (Own::new("claude"), Own::new("codex"));
         tools.add(&claude.row);
@@ -169,15 +172,21 @@ impl TelemetryPage {
         show.set_widget_name("sy-telemetry-show");
         buttons.append(&test);
         buttons.append(&show);
+        let unsaved = line("sy-telemetry-unsaved");
+        unsaved.add_css_class("dim-label");
         let tested = line("sy-telemetry-tested");
         let status = line("sy-telemetry-status");
         status.add_css_class("dim-label");
         let problem = line("sy-telemetry-problem");
         problem.add_css_class("sy-conn-problem");
+        let unasked = line("sy-telemetry-unasked");
+        unasked.add_css_class("sy-conn-problem");
         below.append(&buttons);
+        below.append(&unsaved);
         below.append(&tested);
         below.append(&status);
         below.append(&problem);
+        below.append(&unasked);
         root.append(&below);
 
         let page = Rc::new(TelemetryPage {
@@ -193,6 +202,8 @@ impl TelemetryPage {
             tools,
             others: RefCell::default(),
             saved,
+            unsaved,
+            unasked,
             tested,
             status,
             problem,
@@ -200,6 +211,25 @@ impl TelemetryPage {
         });
         page.fill(&page.base.borrow().telemetry);
 
+        // Every widget of the draft says when it no longer is what is saved.
+        let note = |page: &Rc<TelemetryPage>| {
+            let weak = Rc::downgrade(page);
+            move || {
+                if let Some(page) = weak.upgrade() {
+                    page.note_unsaved();
+                }
+            }
+        };
+        for row in std::iter::once(&page.on).chain(&page.names) {
+            let note = note(&page);
+            row.connect_active_notify(move |_| note());
+        }
+        for own in [&page.claude, &page.codex] {
+            let note = note(&page);
+            own.row.connect_selected_notify(move |_| note());
+        }
+        let changed_address = note(&page);
+        page.address.connect_changed(move |_| changed_address());
         // What Core said of the address is about what was typed then.
         let error = page.address_error.clone();
         page.address.connect_changed(move |_| say(&error, ""));
@@ -225,6 +255,8 @@ impl TelemetryPage {
         let weak = Rc::downgrade(&page);
         page.root.connect_map(move |_| {
             if let Some(page) = weak.upgrade() {
+                // They may have been changed elsewhere while the page was away.
+                page.ctx.controller.load_settings();
                 page.watch();
             }
         });
@@ -273,6 +305,17 @@ impl TelemetryPage {
         }
     }
 
+    fn is_unsaved(&self) -> bool {
+        changed(&self.draft(), &self.base.borrow().telemetry)
+    }
+
+    fn note_unsaved(&self) {
+        // Not while the widgets are being filled from what is being taken over.
+        if self.base.try_borrow_mut().is_ok() {
+            say(&self.unsaved, if self.is_unsaved() { UNSAVED } else { "" });
+        }
+    }
+
     /// Takes over what changed elsewhere; what the owner changed here stays.
     pub fn refresh(&self, state: &AppState) {
         let Some(now) = &state.settings else {
@@ -283,6 +326,7 @@ impl TelemetryPage {
             let draft = merged(&self.draft(), &stored, &now.telemetry);
             self.base.replace(now.clone());
             self.fill(&draft);
+            self.note_unsaved();
         }
     }
 
@@ -311,11 +355,14 @@ impl TelemetryPage {
                     return;
                 };
                 match answer.and_then(read_status) {
-                    Ok((status, tools)) => page.show_status(&status, &tools),
-                    Err(e) => {
-                        say(&page.status, &e.user_message());
-                        say(&page.problem, "");
+                    Ok((status, tools)) => {
+                        say(&page.unasked, "");
+                        page.show_status(&status, &tools);
                     }
+                    Err(e) => say(
+                        &page.unasked,
+                        &format!("Could not ask for the status: {}", e.user_message()),
+                    ),
                 }
             },
         );
@@ -386,26 +433,54 @@ impl TelemetryPage {
             &self.base.borrow().telemetry,
             &fresh.telemetry,
         );
-        let (controller, sent) = (self.ctx.controller.clone(), draft.clone());
-        let (button, weak) = (button.clone(), Rc::downgrade(self));
+        self.send(draft, fresh, None, button.clone());
+    }
+
+    /// `kept` is why Core refused the address, when this is the second try with the saved one.
+    fn send(
+        self: &Rc<Self>,
+        draft: Settings,
+        fresh: Settings,
+        kept: Option<String>,
+        button: gtk::Button,
+    ) {
+        let (controller, sent, before) =
+            (self.ctx.controller.clone(), draft.clone(), fresh.clone());
+        let weak = Rc::downgrade(self);
         on_main(
-            move |done| controller.save_settings(sent, fresh, done),
+            move |done| controller.save_settings(sent, before, done),
             move |result: RpcResult<()>| {
                 button.set_sensitive(true);
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
-                match result {
+                let error = match result {
                     Ok(()) => {
                         page.fill(&draft.telemetry);
                         page.base.replace(draft);
+                        page.note_unsaved();
+                        if let Some(why) = kept {
+                            let why = format!("{why} The saved address was kept.");
+                            say(&page.address_error, &why);
+                        }
                         say(&page.saved, "Saved");
-                        page.ask();
+                        return page.ask();
                     }
-                    Err(e) => match refusal(&e) {
-                        Some(why) => say(&page.address_error, &why),
-                        None => say(&page.saved, &e.user_message()),
-                    },
+                    Err(e) => e,
+                };
+                match refusal(&error) {
+                    // A bad address must not keep telemetry on.
+                    Some(why)
+                        if !draft.telemetry.on
+                            && draft.telemetry.endpoint != fresh.telemetry.endpoint =>
+                    {
+                        let mut draft = draft;
+                        draft.telemetry.endpoint = fresh.telemetry.endpoint.clone();
+                        button.set_sensitive(false);
+                        page.send(draft, fresh, Some(why), button);
+                    }
+                    Some(why) => say(&page.address_error, &why),
+                    None => say(&page.saved, &error.user_message()),
                 }
             },
         );
@@ -414,7 +489,7 @@ impl TelemetryPage {
     fn test(self: &Rc<Self>, button: &gtk::Button) {
         button.set_sensitive(false);
         say(&self.tested, "Testing\u{2026}");
-        let other = self.address.text() != self.base.borrow().telemetry.endpoint;
+        let unsaved = self.is_unsaved();
         let (button, weak) = (button.clone(), Rc::downgrade(self));
         self.ctx
             .call::<TelemetryTested>(method::TELEMETRY_TEST, json!({}), move |answer| {
@@ -423,7 +498,7 @@ impl TelemetryPage {
                     return;
                 };
                 match answer {
-                    Ok(tested) => say(&page.tested, &tested_line(&tested, other)),
+                    Ok(tested) => say(&page.tested, &tested_line(&tested, unsaved)),
                     Err(e) => say(&page.tested, &e.user_message()),
                 }
                 page.ask();
@@ -455,7 +530,10 @@ impl TelemetryPage {
             .right_margin(12)
             .build();
         text.set_widget_name("sy-telemetry-preview-text");
-        set_text(&text, &preview.body);
+        set_text(&text, &shown(&preview.body));
+        // `set_text` leaves the cursor at the end, and the first click would jump there.
+        let buffer = text.buffer();
+        buffer.place_cursor(&buffer.start_iter());
         let framed = scrolled(&text);
         framed.add_css_class("card");
         framed.set_overflow(gtk::Overflow::Hidden);
@@ -473,6 +551,11 @@ impl TelemetryPage {
             side(column.upcast_ref(), 18);
         }
         column.append(&said);
+        if self.is_unsaved() {
+            let unsaved = note(UNSAVED);
+            unsaved.set_widget_name("sy-telemetry-preview-unsaved");
+            column.append(&unsaved);
+        }
         column.append(&framed);
         let copy = gtk::Button::with_label("Copy");
         copy.set_widget_name("sy-telemetry-copy");
