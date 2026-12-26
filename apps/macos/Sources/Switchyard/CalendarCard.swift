@@ -106,6 +106,7 @@ private struct CalendarCardRows: View {
                 Text(verbatim: row.words).font(.callout).foregroundStyle(row.offersSignIn ? Brand.problemInk : Brand.quietInk)
                 if row.offersSignIn {
                     Button(CalendarWords.signIn) { startSignIn() }.controlSize(.small).fixedSize()
+                        .disabled(store.calendar.savingClient)
                         .accessibilityLabel("\(CalendarWords.signIn): \(row.account.account)")
                 }
                 Button(CalendarWords.remove) { Task { await store.calendar.removeAccount(row.account.account) } }
@@ -142,7 +143,7 @@ private struct CalendarCardRows: View {
         case .failed(let words): ProblemLine(text: words)
         case nil: EmptyView()
         }
-        Button(CalendarWords.addAccount) { startSignIn() }
+        Button(CalendarWords.addAccount) { startSignIn() }.disabled(store.calendar.savingClient)
     }
 
     private func startSignIn() {

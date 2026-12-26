@@ -197,8 +197,12 @@ public final class CalendarModel {
         guard supported, let client else { return nil }
         closeSignIn()
         failure = nil
+        let new: SignInLine
+        do { new = try SignInLine(path: client.socketPath) } catch {
+            failure = error.localizedDescription
+            return nil
+        }
         do {
-            let new = try SignInLine(path: client.socketPath)
             line = new
             signingIn = true
             let address = try await new.address(timeout: client.policy.requestTimeout)
@@ -220,10 +224,10 @@ public final class CalendarModel {
             }
             return url
         } catch {
-            if signingIn {
-                closeSignIn()
-                failure = error.localizedDescription
-            }
+            // A newer sign-in, or "Cancel", took the line meanwhile: its state is not this one's to change.
+            guard line === new else { return nil }
+            closeSignIn()
+            failure = error.localizedDescription
             return nil
         }
     }

@@ -346,6 +346,28 @@ private func row(_ now: CalendarNow?, _ hold: Hold?, at clock: String) -> HoldRo
         #expect(!store.calendar.signingIn && store.calendar.failure == CalendarWords.badAddress)
     }
 
+    @Test func aSecondSignInReplacesTheFirst() async throws {
+        let (server, store) = try await loaded { $0.offerCalendar(.client) }
+        defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.calendar.accounts != nil })
+        server.lateDelays["calendar.sign_in"] = .milliseconds(400)
+        async let first = store.calendar.signIn()
+        try await Task.sleep(for: .milliseconds(100))
+        let second = await store.calendar.signIn()
+        #expect(await first == nil)
+        #expect(second?.absoluteString.hasPrefix("http://127.0.0.1:") == true)
+        #expect(store.calendar.signingIn && store.calendar.failure == nil)
+    }
+
+    @Test func aSignInWithoutCoreSaysSo() async throws {
+        let (server, store) = try await loaded { $0.offerCalendar(.client) }
+        defer { store.stop(); server.stop() }
+        server.stop()
+        #expect(await waitUntil { store.connection != .connected })
+        #expect(await store.calendar.signIn() == nil)
+        #expect(!store.calendar.signingIn && store.calendar.failure != nil)
+    }
+
     @Test func testAnUnknownNoticeKindOfANewerCoreDoesNoHarm() async throws {
         #expect(try CoreJSON.decoder.decode([NoticeKind].self, from: Data(#"["meeting_soon","hold_summary","a_newer_one"]"#.utf8))
                 == [.meetingSoon, .holdSummary, .unknown])

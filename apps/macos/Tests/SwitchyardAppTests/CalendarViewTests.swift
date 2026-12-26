@@ -8,11 +8,11 @@ import FakeCoreKit
 /// The calendar card, the row above the Inbox and the menu in every scene of the fake Core. With
 /// SWITCHYARD_SNAPSHOT_DIR set, each is also written there as a picture.
 @MainActor @Suite(.serialized) struct CalendarViewTests {
-    private func shown(_ view: some View, _ scene: FakeCalendar.Scene, name: String, height: CGFloat,
+    private func shown(_ view: some View, _ scene: FakeCalendar.Scene, name: String, height: CGFloat, only: String? = nil,
                        check: (NSHostingController<AnyView>, AppStore) -> Void = { _, _ in }) async throws {
         _ = NSApplication.shared
         let server = FakeCoreServer(socketPath: "/tmp/sy-calendar-\(getpid()).sock")
-        server.state.offerCalendar(scene)
+        server.state.offerCalendar(scene, only: only)
         try server.start(); defer { server.stop() }
         let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: NoCalendarNotifier())
         store.start(); defer { store.stop() }
@@ -37,7 +37,11 @@ import FakeCoreKit
 
     @Test(arguments: [FakeCalendar.Scene.noClient, .twoAccounts, .signInWaiting, .signInFailed])
     func theCardInEveryState(scene: FakeCalendar.Scene) async throws {
-        try await shown(Form { CalendarCardSection() }.formStyle(.grouped), scene, name: "card", height: 800)
+        try await shown(Form { CalendarCardSection() }.formStyle(.grouped), scene, name: "card", height: 800) { host, _ in
+            let empty = NSHostingController(rootView: AnyView(Form { EmptyView() }.formStyle(.grouped).frame(width: 640)))
+            let measure = NSSize(width: 640, height: 2000)
+            #expect(host.sizeThatFits(in: measure).height > empty.sizeThatFits(in: measure).height)
+        }
     }
 
     @Test(arguments: [FakeCalendar.Scene.meetingHeld, .manualHold, .problem, .meeting, .free])
@@ -48,11 +52,25 @@ import FakeCoreKit
         }
     }
 
+    @Test func theRowTakesNoRoomWithoutAHold() async throws {
+        try await shown(HoldRow(), .client, name: "row-empty", height: 80) { host, store in
+            #expect(store.calendar.row(clock: Date()) == nil)
+            #expect(host.sizeThatFits(in: NSSize(width: 640, height: 400)).height == 0)
+        }
+    }
+
     @Test(arguments: [FakeCalendar.Scene.client, .manualHold])
     func theMenuWithItsEntry(scene: FakeCalendar.Scene) async throws {
-        try await shown(MenuBarView(), scene, name: "menu", height: 260) { _, store in
+        var withEntry: CGFloat = 0, withoutEntry: CGFloat = 0
+        let measure = NSSize(width: 640, height: 1000)
+        try await shown(MenuBarView(), scene, name: "menu", height: 260) { host, store in
             #expect(store.calendar.menu?.releases == (scene == .manualHold))
+            withEntry = host.sizeThatFits(in: measure).height
         }
+        try await shown(MenuBarView(), scene, name: "menu-without-hold", height: 260, only: Capabilities.calendar) { host, _ in
+            withoutEntry = host.sizeThatFits(in: measure).height
+        }
+        #expect(withEntry > withoutEntry)
     }
 }
 
