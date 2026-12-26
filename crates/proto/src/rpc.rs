@@ -295,6 +295,8 @@ pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
 /// `servers.*`, the event `servers_changed` and the notice `server_needs_you`.
 pub const CAPABILITY_SERVERS: &str = "servers";
+/// `telemetry.*` and the setting `telemetry`.
+pub const CAPABILITY_TELEMETRY: &str = "telemetry";
 
 pub mod method {
     pub const SERVERS_LIST: &str = "servers.list";
@@ -307,6 +309,10 @@ pub mod method {
     pub const SERVERS_SECRET: &str = "servers.secret";
     pub const SERVERS_HOST_KEY: &str = "servers.host_key";
     pub const SERVERS_RESULT: &str = "servers.result";
+
+    pub const TELEMETRY_STATUS: &str = "telemetry.status";
+    pub const TELEMETRY_PREVIEW: &str = "telemetry.preview";
+    pub const TELEMETRY_TEST: &str = "telemetry.test";
 
     pub const TIMELINE_GET: &str = "timeline.get";
 
