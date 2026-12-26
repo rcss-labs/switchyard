@@ -528,19 +528,27 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
 /// What `yard` gets to end its check in, once it is asked to.
 const CHECK_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How the child ended, unless it still runs after `limit`.
-fn ended_within(
-    child: &mut std::process::Child,
-    limit: std::time::Duration,
-) -> std::io::Result<Option<std::process::ExitStatus>> {
+/// Whether the child ended within `limit`. It is not reaped, so that its number, which is its
+/// group's too, stays its own until `wait`.
+fn exited_within(child: &std::process::Child, limit: std::time::Duration) -> std::io::Result<bool> {
     let started = std::time::Instant::now();
     loop {
-        match child.try_wait()? {
-            None if started.elapsed() < limit => {
-                std::thread::sleep(std::time::Duration::from_millis(20))
+        // SAFETY: all zeroes is a siginfo_t, and `waitid` writes only into it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let failed = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) } != 0;
+        if failed {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
+                return Err(error);
             }
-            status => return Ok(status),
+        } else if info.si_signo != 0 {
+            return Ok(true);
         }
+        if started.elapsed() >= limit {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -659,18 +667,16 @@ impl LocalBackend {
         let mut child = command
             .spawn()
             .map_err(|e| OpError(format!("cannot start {}: {e}", self.yard.display())))?;
-        if let Some(status) = ended_within(&mut child, self.check_limit)? {
-            return Ok(status.code().unwrap_or(255));
+        if exited_within(&child, self.check_limit)? {
+            return Ok(child.wait()?.code().unwrap_or(255));
         }
         // Asked first, so that `yard` can pass it on to its `ssh`, which has a group of its own.
         // SAFETY: the group of a child that is not reaped yet.
         unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) };
-        let reaped = ended_within(&mut child, CHECK_GRACE);
-        // SAFETY: as above; a group with members keeps its number after its leader is reaped.
+        exited_within(&child, CHECK_GRACE)?;
+        // SAFETY: as above: it is still not reaped.
         unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
-        if !matches!(reaped, Ok(Some(_))) {
-            child.wait()?;
-        }
+        child.wait()?;
         Err(OpError(format!(
             "the check did not end within {} seconds",
             self.check_limit.as_secs()
@@ -1606,5 +1612,38 @@ impl Workspace {
             cwd: cwd.into(),
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn sh(script: &str) -> std::process::Child {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    // A group keeps its number only while somebody, a zombie too, holds it: a leader that was
+    // reaped could leave the number to another group before the signal is sent.
+    #[test]
+    fn a_child_that_was_waited_for_is_not_reaped_yet() {
+        let mut child = sh("exit 3");
+        assert!(exited_within(&child, Duration::from_secs(5)).unwrap());
+        // SAFETY: signal 0 only asks whether the group is there.
+        assert_eq!(unsafe { libc::killpg(child.id() as i32, 0) }, 0);
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
+
+    #[test]
+    fn a_child_that_still_runs_is_said_to() {
+        let mut child = sh("sleep 30");
+        assert!(!exited_within(&child, Duration::from_millis(100)).unwrap());
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }
