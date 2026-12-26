@@ -106,6 +106,7 @@ std::optional<AgentAsk> askOf(const Session &session)
     ask.detail = nonBlank(q.detail);
     ask.questions = q.questions;
     ask.yesNo = q.yesNo;
+    ask.incomplete = q.incomplete;
     ask.asker = nonBlank(q.from);
     if (q.count > 1) ask.place = QString("%1 of %2").arg(q.position).arg(q.count);
     return ask;
@@ -200,8 +201,13 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
     QString placeholder;
     switch (ask.kind) {
     case AgentAsk::Kind::Permission:
-        // Its server takes once or reject, and no words.
-        controls.buttons = {button("Yes", answer::yes(), true), button("No", answer::no())};
+        // Its server takes once or reject, and no words. Of a partial one only the No; the terminal gives the Yes.
+        if (ask.incomplete) {
+            controls.buttons = {button("No", answer::no())};
+            controls.reason = QStringLiteral("Answer Yes in the terminal.");
+        } else {
+            controls.buttons = {button("Yes", answer::yes(), true), button("No", answer::no())};
+        }
         if (!api) placeholder = QStringLiteral("No, do this instead\u2026");
         break;
     case AgentAsk::Kind::Plan:
@@ -234,7 +240,10 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
         controls.placeholder = placeholder;
         controls.send = Button{"Send", answer::text(text), controls.buttons.isEmpty(), enabled && !text.isEmpty()};
     }
-    if (held) controls.reason = QStringLiteral("This agent's terminal is not open here, so nothing can be typed into it.");
+    if (held) {
+        const QString heldWords = QStringLiteral("This agent's terminal is not open here, so nothing can be typed into it.");
+        controls.reason = controls.reason.isEmpty() ? heldWords : heldWords + QLatin1Char(' ') + controls.reason;
+    }
     return controls;
 }
 

@@ -25,6 +25,7 @@ struct AgentAsk {
     QString text, detail;
     QList<ChoiceQuestion> questions;
     bool yesNo = false;
+    bool incomplete = false; // only parts are known: no Yes anywhere, the terminal gives it
     QString asker; // which subagent asks
     QString place; // "1 of 3"
 };

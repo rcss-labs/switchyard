@@ -2207,6 +2207,25 @@ private slots:
         QTRY_COMPARE(env.daemon.answers.size(), 1);
     }
 
+    void anIncompletePermissionHasNoYesInTheJumpFieldOrAnywhere()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command; only its parts are known"; q.detail = "ls";
+        q.yesNo = true; q.incomplete = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.session("s3")->question);
+        QTRY_VERIFY(!env.controller.question()->ask("s3")->key.isEmpty());
+        env.controller.question()->probe();
+        QTRY_VERIFY(!env.controller.question()->controlsOf("s3").value("buttons").toList().isEmpty());
+        for (const auto &e : env.controller.jump("answer jenkins", {}))
+            QVERIFY(e.toMap().value("kind") != "yes");
+        env.controller.answerYes("s3/p1");
+        QTest::qWait(200);
+        QVERIFY(env.daemon.answers.isEmpty());
+    }
+
     // ---- faults the review of the Mac's 0.1.10 found, looked for here ----
 
     static QVariant lineField(StartPlan *plan, const QString &id, const char *name)

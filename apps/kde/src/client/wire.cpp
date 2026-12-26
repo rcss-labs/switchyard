@@ -125,6 +125,7 @@ std::optional<Question> Question::fromJson(const QJsonObject &o)
     q.dialog = str(o, "dialog");
     q.dialogCommand = str(o, "dialog_command");
     q.yesNo = flag(o, "yes_no");
+    q.incomplete = flag(o, "incomplete");
     for (const auto &v : o.value("questions").toArray()) {
         const QJsonObject c = v.toObject();
         ChoiceQuestion choice{str(c, "question"), str(c, "header"), flag(c, "multi"), {}};
@@ -144,6 +145,7 @@ QJsonObject Question::toJson() const
     putIf(o, "from", from);
     putIf(o, "dialog", dialog);
     putIf(o, "dialog_command", dialogCommand);
+    if (incomplete) o.insert("incomplete", true);
     putTime(o, "asked_at", askedAt);
     QJsonArray all;
     for (const auto &c : questions) {

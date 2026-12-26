@@ -162,7 +162,8 @@ QVariantList QuestionsPage::buttons() const
     for (int i = 0; i < offered.size(); ++i) {
         QVariantMap button = offered[i].toMap();
         // For a plan, Y is the careful yes.
-        button.insert("hint", plan ? (i == 1 ? "Y" : "") : (i == 0 ? "Y" : "N"));
+        // Yes is Y and No is N, whichever of them is offered (a partial permission offers only the No).
+        button.insert("hint", plan ? (i == 1 ? "Y" : "") : (button.value("title").toString() == QLatin1String("Yes") ? "Y" : "N"));
         out << button;
     }
     // A plan can be refused here too.
