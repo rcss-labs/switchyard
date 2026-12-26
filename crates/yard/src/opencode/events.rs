@@ -11,9 +11,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The kinds that are read. Each is named on its own: a comma does not work.
+/// The kinds that are read. Each is named on its own: a comma does not work. `server.connected`
+/// comes first all the same, and the real server refuses a request that names it.
 const TYPES: &[&str] = &[
-    "server.connected",
     "session.created",
     "session.execution.started",
     "session.execution.succeeded",

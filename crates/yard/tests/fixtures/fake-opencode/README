@@ -6,7 +6,8 @@ Server: fake-opencode.py serve --hostname 127.0.0.1 --port N
   OPENCODE_PASSWORD. Serves /api/info, /api/session (POST with an id; GET ?parentID=),
   /api/session/active, /api/session/ID, .../message, .../prompt, .../permission,
   .../permission/REQ/reply, .../form and /api/event?types=a&types=b (chunked SSE, server.connected
-  first; nothing is sent again).
+  first; nothing is sent again). A name in types that the
+  real one does not take (server.connected among them) is answered with 400.
   Each prompt plays the next turn of the recording. It waits at a permission or form that the
   recording later shows answered, until a reply is posted or the screen says "answer".
   The recording's own session id is replaced by the first id the server is given. As with the real

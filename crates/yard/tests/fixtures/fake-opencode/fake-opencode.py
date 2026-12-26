@@ -26,6 +26,26 @@ ENDS = {
     "session.execution.interrupted": "interrupted",
 }
 CUT = object()
+# The names that the real 2.6.7 takes in `types`; any other, `server.connected` too, is refused.
+KNOWN_TYPES = {
+    "session.created",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
+    "session.tool.input.started",
+    "session.tool.called",
+    "session.tool.success",
+    "session.tool.failed",
+    "session.text.ended",
+    "session.step.started",
+    "session.usage.updated",
+    "permission.asked",
+    "permission.replied",
+    "form.created",
+    "form.replied",
+    "form.cancelled",
+}
 
 
 def switch(name):
@@ -357,7 +377,10 @@ class Handler(BaseHTTPRequestHandler):
         parts = url.path.strip("/").split("/")
         query = parse_qs(url.query)
         if self.command == "GET" and parts == ["api", "event"]:
-            return self.events(set(query.get("types", [])))
+            types = set(query.get("types", []))
+            if not types <= KNOWN_TYPES:
+                return self.answer(400, error("InvalidRequestError", "unknown event type"))
+            return self.events(types)
         with self.state.cond:
             status, value = self.route(parts, query, body)
             self.state.cond.notify_all()
