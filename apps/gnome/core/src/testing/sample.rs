@@ -350,6 +350,7 @@ pub fn sample_data() -> FakeData {
         update_command: None,
         claude_path: None,
         codex_path: None,
+        opencode_path: None,
     });
     data.hosts.push(Host {
         name: "gpu-lab".into(),
@@ -359,6 +360,7 @@ pub fn sample_data() -> FakeData {
         update_command: None,
         claude_path: None,
         codex_path: None,
+        opencode_path: None,
     });
 
     data.settings = Settings {
