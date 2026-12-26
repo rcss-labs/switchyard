@@ -129,10 +129,7 @@ impl Drop for Slot<'_> {
 }
 
 fn who(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
-    }
+    switchyard_proto::kinds::of(agent).name
 }
 
 fn no_answer(problem: impl Into<String>) -> WorkspaceSuggestion {
@@ -506,12 +503,15 @@ impl Headless {
         };
         if out.status != 0 {
             // Claude reports its own errors (not logged in, no quota) as JSON on stdout.
-            if ask.agent == AgentKind::Claude {
-                if let Err(e) = claude_answer::<Value>(&out.stdout) {
-                    if e.starts_with("reported an error") {
-                        return Err(format!("{name}: {e}"));
+            match ask.agent {
+                AgentKind::Claude => {
+                    if let Err(e) = claude_answer::<Value>(&out.stdout) {
+                        if e.starts_with("reported an error") {
+                            return Err(format!("{name}: {e}"));
+                        }
                     }
                 }
+                AgentKind::Codex => {}
             }
             let line = out.stderr.lines().find(|l| !l.trim().is_empty());
             return Err(match line {
