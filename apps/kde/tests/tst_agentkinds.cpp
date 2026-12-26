@@ -12,6 +12,7 @@
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
 #include "app/terminalslot.h"
+#include "app/terminalhost.h"
 #include "app/themeapplier.h"
 #include "testing/fakedaemon.h"
 #include "testing/fakeserver.h"
@@ -278,6 +279,28 @@ private slots:
         add(h, sessionOf("o2", "opencode"));
         h.settle(400);
         QVERIFY(!h.shown("openCodeNotice"));
+    }
+
+    // The terminal is a widget over its place in the scene: a bar that comes or goes above must not leave it behind.
+    void theTerminalStaysUnderTheBarsThatMoveIt()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        const auto apart = [&h]() -> int {
+            for (auto *i : visualItems(h.window->quickWidget()->quickWindow()->contentItem()))
+                if (QByteArray(i->metaObject()->className()).startsWith("TerminalSlot") && i->isVisible() && i->height() > 8)
+                    return h.window->terminalHost()->y() - h.window->quickWidget()->y() - qRound(i->mapToScene({0, 0}).y());
+            return 9999;
+        };
+        add(h, sessionOf("o1", "opencode", {{"failure_reason", kUnsent}}));
+        h.openAgent("o1");
+        QTRY_VERIFY(h.shown("openCodeNotice") && h.shown("bannerMessage"));
+        QTRY_VERIFY(h.window->terminalHost()->isVisible());
+        h.settle(600);
+        QCOMPARE(apart(), 0);
+        QMetaObject::invokeMethod(h.item("openCodeNotice"), "dismissed");
+        h.settle(600);
+        QCOMPARE(apart(), 0);
     }
 
     void settingsHaveARowForOpenCode()
