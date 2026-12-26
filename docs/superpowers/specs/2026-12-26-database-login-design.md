@@ -113,9 +113,16 @@ What `yard` does holds for an agent that uses it.
 - The check and the statement use one connection: when the check finds a login that can write, the statement is not sent.
 - The check sees that moment, not what a function does. The row says "Reads only", never "safe".
 
+**Corrected by the container test (2026-12-26, PostgreSQL 14 and 19), and binding:**
+- *A statement can outlive its timeout.* A `DO` block that catches `query_canceled` runs past `statement_timeout`, past a cancel and past a client that is gone. `ANALYZE` writes statistics that a `ROLLBACK` keeps, for an owner or a login with `MAINTAIN`; `LOCK TABLE` and `COPY … TO PROGRAM` are no table writes. So `yard` looks at the first word too, as for MongoDB: after white space, comments and opening brackets it must be `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`. Anything else is refused before anything is sent: "yard query only reads: WORD is not one of …". This stands beside the read-only transaction and never in its place.
+- What stays: a function that already exists on the database and catches `query_canceled` itself can run on after the limit. `yard` ends its own call in time and sends the cancel; only the owner can end such a backend.
+- The check also names: `MAINTAIN` (PostgreSQL 17 and newer), a write right on single columns (`has_any_column_privilege`), and `UPDATE` or `USAGE` on a sequence (`setval`, `nextval` change it).
+- `dblink` with a login of its own writes from a read-only transaction and the `ROLLBACK` does not take it back: it stays a note of the check, and the guide says it.
+- MongoDB's own role `read` holds `killCursors`, and `performRawDataOperations` from 8.3; both count as reading.
+
 ## Limits
 
-- **Time**: 10 seconds to connect; 30 for the statement (`statement_timeout`, `maxTimeMS`), then `yard` cancels. Tried: a statement cannot lift its own timeout.
+- **Time**: 10 seconds to connect; 30 for the statement (`statement_timeout`, `maxTimeMS`), then `yard` cancels. A statement that starts with a reading word cannot lift its own timeout (see the correction above).
 - **Rows**: 500, asked for in the protocol (`Execute`, `limit`, a last `$limit`), so the rest is never sent. **Size**: 1 MB; a value over 2,000 characters is cut with `…`.
 - The owner sets time and rows per database, at most 600 seconds and 10,000 rows. One connection per call. There is no count of calls at once (our call: `yard` is one process per call and nothing counts them; Core's limit of 8 waiting reads of one secret applies as for servers).
 - **No limit on load.** A 30-second scan is a scan, and a read makes an `ALTER TABLE` wait, with everything behind it. The form says: "Use a replica if you have one."
@@ -177,7 +184,7 @@ Owner and agent read the same sentence.
 | The login can write | This login can write: WHAT. Use a login that can only read. |
 | Certificate | The certificate of ADDRESS is not signed by the chosen authority. / The certificate has changed. / ADDRESS offers no TLS. Nothing was sent. |
 | No TLS, and the database wants the password itself | ADDRESS asks for the password in the clear. Use a certificate. |
-| The server on the way | NAME goes through SERVER: and that server's own sentence. / SERVER does not allow forwarding. |
+| The server on the way | NAME goes through SERVER: and that server's own sentence. / SERVER did not forward to ADDRESS:PORT. It does not allow forwarding, or cannot reach it. |
 | No TLS in this `yard` | The processor of COMPUTER is too old for Switchyard's TLS. / Switchyard on COMPUTER cannot speak TLS yet. |
 | An old PostgreSQL | This login can write: it may create in the schema public. … |
 | Not one reading statement | One statement at a time. / `$out` writes. yard query only reads. |
@@ -204,7 +211,7 @@ contract come first, side by side; then ten tasks side by side; then the contain
 |---|---|
 | Databases are protocols in the Servers list. | A panel of their own is a new view on the same rows. |
 | A login that can write is refused; there is no "use it anyway". The owner's answer. | The owner makes a second login. |
-| TLS in pure Rust, after a trial of half a day (the owner's answer): `rustls` with `rustls-graviola`, which calls itself "very new" and needs a 64-bit Intel processor with AVX2, ADX and BMI2 (about 2015 or later) or a 64-bit ARM one with AES and SHA-2; else `rustls-rustcrypto`, a pre-release. | **If the trial finds neither good enough** (our call, smaller than approach C): the same code with `ring`, which the tree has for Core already, behind a build feature. The `yard` of this computer and of the Mac is built with it; the Runner's `yard`, which must build without a C compiler, is built without. Agents on hosts then reach only databases with "None, through a server", and read "Switchyard on COMPUTER cannot speak TLS yet." for the others. Approach C stays possible later. |
+| TLS in pure Rust (the owner's answer). The trial's verdict is **A**: `rustls` 0.23.49 with `rustls-graviola` =0.4.6 (see "Facts"). It needs x86_64 with AES, PCLMULQDQ, SSSE3, AVX, AVX2, BMI1, BMI2 and ADX (Intel from Broadwell, about 2015; Haswell lacks ADX) or 64-bit ARM with NEON, AES, PMULL and SHA-2 (not a Raspberry Pi 4 or older). | A computer outside that reads "The processor of COMPUTER is too old for Switchyard's TLS." `rustls-rustcrypto` and the `ring` fallback stay possible later; neither was tried. |
 | DocumentDB's AWS login is left out of this release. The owner's answer. | It is the last task of the old list, unchanged. |
 | The try is `yard connect NAME --check`; no call of its own. | A Runner op of its own, later. |
 | An authority's word is taken from `yard` (`trust`). | Core verifies the chain itself; it has the libraries. |
@@ -214,6 +221,35 @@ contract come first, side by side; then ten tasks side by side; then the contain
 
 Tried on 2026-12-26 with PostgreSQL 19.0 in a throwaway container: every "tried" above; `COMMIT` in a `DO` block
 or procedure fails inside our transaction.
+
+**The trial of TLS, 2026-12-26: verdict A**, with `rustls` 0.23.49 (`std`, `tls12`), `rustls-graviola` 0.4.6
+(`graviola` 0.4.6) and `webpki-roots` 1.0.12. Point by point:
+1. No `cc` in the tree and both musl targets build with `rust-lld`, alone and with the crates added to `yard` in a
+   copy of the workspace (the Runner too); no version that was locked changed. `cargo check` passes for both Apple
+   targets.
+2. TLS 1.2 and 1.3 handshakes and a row read, from PostgreSQL 19.0 and MongoDB 8.0.40.
+3. Chains under RSA 2048/SHA-256, RSA 4096/SHA-384 and ECDSA P-384/SHA-384 roots verify. Amazon's global bundle:
+   114 certificates, all taken, 38 of each of those three kinds. P-521 and RSA 1024 fail; so does an X.509 v1
+   certificate, also with "This certificate only".
+4. Wrong name, wrong IP address, unknown authority, expired, not yet valid: each fails in the handshake and the
+   server gets no byte of ours. So does a certificate with only a CN. A self-signed certificate marked as an
+   authority (what `openssl req -x509` makes by default) fails as a CA file (`CaUsedAsEndEntity`) and passes as
+   "This certificate only".
+5. A verifier of our own that takes one DER certificate and checks the signature with the provider's algorithms
+   works; the same certificate with another key fails (`BadSignature`). It also takes an expired one.
+6. Without what it needs, `graviola` **panics** (an `assert!`, at the first use, not an error). Under `qemu-x86_64`,
+   Nehalem, SandyBridge and Haswell report "too old" when `yard` asks `is_x86_feature_detected!` first. Its own
+   check leaves out BMI2 and SSSE3, so `yard`'s list is the guard. The aarch64 build reads a row under `qemu`.
+7. A static x86_64 program grows from 0.49 MB to 3.76 MB (aarch64: 0.44 to 3.22). All licences are on the list but
+   one: `webpki-roots` is CDLA-Permissive-2.0 (Mozilla's roots as data).
+8. `ssh -W` (OpenSSH 10.2) with every option of `ssh_command` forwards, opens no session, and runs `LocalCommand`:
+   after the login and before the forward is known to work, so also when it fails. The command shares the
+   tunnel's stdin and stdout: it must have `</dev/null >/dev/null`. With `LogLevel=ERROR` a forbidden forward, a
+   closed port and an unknown name all say only `stdio forwarding failed`: "SERVER does not allow forwarding."
+   cannot be told apart from an address the server cannot reach (with `LogLevel=INFO` it can).
+
+Advisories (osv.dev): none for the versions above or for `postgres-protocol` 0.6.13 and `bson` 3.1.0. Do not go
+below `rustls` 0.23.46, `rustls-webpki` 0.103.16, `webpki-roots` 1.0.10, `postgres-protocol` 0.6.12.
 
 Read on 2026-12-26:
 - Read-only is "a high-level notion … that does not prevent all writes to disk": https://www.postgresql.org/docs/current/sql-set-transaction.html
@@ -237,6 +273,8 @@ Read at the review, 2026-12-26:
 - MongoDB: read, not tried. The actions of `read`; that `$out` needs write rights. The container test tries both.
 - DocumentDB (`showPrivileges` there, its SCRAM), Aurora, RDS Proxy, that RDS takes the token: only the owner's first try shows it.
 - `dblink` from a read-only transaction.
-- That `rustls` with either provider builds for the Runner's targets, verifies Amazon's three kinds of roots and speaks to both databases; what Graviola does on an older processor: the trial.
-- That `ssh` runs `LocalCommand` (how a login is reported) with `-W`: the trial tries it; if not, `yard` reports the login itself once the first byte comes back.
+- Of the TLS trial: a Mac build that links and runs; a real 64-bit ARM computer, and one without the
+  cryptographic instructions; a handshake with RDS or Aurora; how the provider takes a hostile server's bytes (not
+  fuzzed or audited here; `graviola` calls itself "very new" and has one maintainer); `rustls-rustcrypto`.
+- `ssh -W` with OpenSSH 8.5 or the Mac's `ssh`.
 - TypeSafe scored neither the approaches nor this review: its calls send text of the design out, and need the owner's leave.
