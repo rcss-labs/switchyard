@@ -262,6 +262,12 @@ public struct AgentServers: Codable, Sendable, Equatable {
 
     public var offeredDatabaseProtocols: [String] { (databaseProtocols ?? []).filter { $0 == "postgres" || $0 == "mongodb" } }
 
+    /// How the agent reaches what the list names; of databases only where there can be one.
+    public static func reach(_ view: AgentServers?) -> String {
+        let servers = "This agent reaches them by name: yard connect NAME"
+        return view?.offeredDatabaseProtocols.isEmpty == false ? servers + ", or yard query NAME for a database" : servers
+    }
+
     public static let installFreeRDP = "brew install freerdp"
 }
 
@@ -559,9 +565,9 @@ public struct DatabaseDraft: Equatable, Sendable {
 
     /// Core reads what is in it, and refuses what is no certificate.
     public mutating func chooseCa(name: String, data: Data) {
-        guard data.count <= Self.maxCaBytes else {
+        guard !data.isEmpty, data.count <= Self.maxCaBytes else {
             caName = nil; caText = nil
-            caProblem = "This file is too big for a CA file."
+            caProblem = data.isEmpty ? "This file is empty." : "This file is too big for a CA file."
             return
         }
         let plain = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }

@@ -15,7 +15,7 @@ struct ServersTab: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     // A finished agent reaches nothing.
                     if !finished {
-                        Text(verbatim: "This agent reaches them by name: yard connect NAME").font(.caption).foregroundStyle(Brand.quietInk)
+                        Text(verbatim: AgentServers.reach(model.of(id))).font(.caption).foregroundStyle(Brand.quietInk)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
