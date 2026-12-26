@@ -591,6 +591,9 @@ public final class FakeCoreState: @unchecked Sendable {
         case "agents.kinds":
             guard kindsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(["kinds": kinds])
+        case "hosts.check":
+            let json = #"{"host": "local", "connected": true, "clis": [{"agent": "claude", "found": true, "path": "/usr/local/bin/claude", "version": "2.1.0", "logged_in": true}, {"agent": "codex", "found": true, "path": "/usr/local/bin/codex", "version": "0.9.0"}, {"agent": "opencode", "found": true, "path": "/opt/homebrew/bin/opencode", "version": "2.6.7", "providers": ["anthropic", "openrouter"]}]}"#
+            return try CoreJSON.decoder.decode(JSONValue.self, from: Data(json.utf8))
         case "agents.programs":
             guard programsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(programs())

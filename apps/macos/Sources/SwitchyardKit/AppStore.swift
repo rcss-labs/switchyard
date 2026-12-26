@@ -194,6 +194,8 @@ public final class AppStore {
     public private(set) var programs: [AgentProgram] = []
     /// The kinds of agent Core knows, in its order. Claude Code and Codex until `agents.kinds` is read.
     public private(set) var agentKinds = AgentKinds.builtIn
+    /// The last `hosts.check` of each host, by name; `local` is this computer.
+    public private(set) var hostChecks: [String: HostCheck] = [:]
     /// Nil until asked; false when Core does not know `agents.programs`.
     public private(set) var programsSupported: Bool?
     public private(set) var programsLoading = false
@@ -1598,6 +1600,11 @@ public final class AppStore {
     /// Keeps the table it has when Core cannot say (an older Core): Claude Code and Codex.
     public func loadAgentKinds() async {
         if let table = try? await client.agentKinds(), !table.rows.isEmpty { agentKinds = table }
+    }
+
+    /// Asks the host's programs again; a host that does not answer keeps what it had.
+    public func checkHost(_ name: String) async {
+        if let check = try? await client.hostCheck(name) { hostChecks[name] = check }
     }
 
     public func loadPrograms() async {

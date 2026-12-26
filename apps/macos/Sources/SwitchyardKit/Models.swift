@@ -614,6 +614,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// Full path of `claude` / `codex` on this computer (`~/` allowed). Empty: found automatically.
     public var claudePath = ""
     public var codexPath = ""
+    /// Full path of `opencode` on this computer. Nil when empty: it is then left out of what is saved.
+    public var opencodePath: String?
     /// Ask Claude Code or Codex which repository a new agent needs. Sends the ticket's text and the repositories' names, origins and short descriptions.
     public var suggestWorkspace = true
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. nil from an older Core,
@@ -648,7 +650,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case defaultAgent = "default_agent"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
-        case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
+        case claudePath = "claude_path", codexPath = "codex_path", opencodePath = "opencode_path", suggestWorkspace = "suggest_workspace"
         case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
         case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
@@ -674,6 +676,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? def.checkForUpdates
         claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? def.claudePath
         codexPath = try c.decodeIfPresent(String.self, forKey: .codexPath) ?? def.codexPath
+        opencodePath = (try? c.decodeIfPresent(String.self, forKey: .opencodePath)) ?? nil
         suggestWorkspace = (try? c.decodeIfPresent(Bool.self, forKey: .suggestWorkspace)) ?? def.suggestWorkspace
         remoteControl = (try? c.decodeIfPresent(Bool.self, forKey: .remoteControl)) ?? nil
         stepLists = (try? c.decodeIfPresent(Bool.self, forKey: .stepLists)) ?? nil
