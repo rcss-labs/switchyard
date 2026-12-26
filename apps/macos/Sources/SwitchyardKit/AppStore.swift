@@ -223,11 +223,13 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) }; leftInstruments(); branches.forgetError(); running.forgetError() }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; servers.closeEditor(); closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) }; leftInstruments(); branches.forgetError(); running.forgetError() }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
             guard panel != oldValue else { return }
+            // What was typed into the form of a server does not wait behind another panel.
+            if oldValue == .servers { servers.closeEditor() }
             // The panel and the dropdown are not open together.
             if panel != nil { closeQuestion() }
             questions.closedByItself = nil

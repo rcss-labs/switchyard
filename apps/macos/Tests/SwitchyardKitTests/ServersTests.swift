@@ -119,7 +119,17 @@ import FakeCoreKit
         let build = try row(store, "build")
         let offered = try #require(build.keyToAccept)
         #expect(!build.keyChanged && offered.typeWord == "ED25519" && offered.fingerprint.hasPrefix("SHA256:"))
-        await store.servers.accept(build.id, fingerprint: offered.fingerprint, of: "s1")
+        store.servers.keyHold = .milliseconds(300)
+        let hold = Task { await store.servers.holdKey(build.id, fingerprint: offered.fingerprint, of: "s1") }
+        // Off for a moment after it first shows.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!store.servers.isArmed(build.id, fingerprint: offered.fingerprint, in: "s1"))
+        await store.servers.acceptShown(build, of: "s1")
+        #expect(!server.receivedMethods.contains("servers.accept_key"))
+        await hold.value
+        #expect(store.servers.isArmed(build.id, fingerprint: offered.fingerprint, in: "s1"))
+        #expect(!store.servers.isArmed(build.id, fingerprint: "SHA256:another", in: "s1"))
+        await store.servers.acceptShown(build, of: "s1")
         #expect(server.state.servers.called("servers.accept_key").last?["fingerprint"]?.stringValue == offered.fingerprint)
         #expect(try row(store, "build").keyToAccept == nil)
     }
@@ -131,7 +141,28 @@ import FakeCoreKit
         #expect(changed.keyChanged)
         #expect(changed.hostKey.accepted?.fingerprint != nil)
         #expect(changed.keyToAccept?.fingerprint != changed.hostKey.accepted?.fingerprint)
-        #expect(changed.stateWords == "The server's key has changed. Nothing is sent to it until you accept the new key.")
+        #expect(changed.stateWords == "Key changed")
+        #expect(changed.warning == "The server's key has changed. Nothing is sent to it until you accept the new key.")
+    }
+
+    @Test func aChangedKeyIsAcceptedOnlyAfterAQuestionWithBothFingerprints() async throws {
+        let (server, store) = try await shown("s3")
+        defer { store.stop(); server.stop() }
+        let changed = try row(store, "db2", of: "s3")
+        let old = try #require(changed.hostKey.accepted).fingerprint, new = try #require(changed.keyToAccept).fingerprint
+        store.servers.keyHold = .zero
+        await store.servers.holdKey(changed.id, fingerprint: new, of: "s3")
+        await store.servers.acceptShown(changed, of: "s3")
+        let question = try #require(store.servers.question?.question)
+        #expect(question.title == "Accept the new key of db2?" && question.message.contains(old) && question.message.contains(new))
+        // Return presses nothing that accepts.
+        #expect(question.buttons.map(\.role) == [.cancel, .destructive] && question.buttons.map(\.title) == ["Cancel", "Accept the new key"])
+        question.resolve(.button(0))
+        store.servers.questionEnded()
+        #expect(!server.receivedMethods.contains("servers.accept_key"))
+        await store.servers.acceptShown(changed, of: "s3")
+        store.servers.question?.question.resolve(.button(1))
+        #expect(await waitUntil { server.state.servers.called("servers.accept_key").last?["fingerprint"]?.stringValue == new })
     }
 
     @Test func aKeyThatIsAnotherByNowIsSaidAndTheListReadAgain() async throws {
@@ -139,7 +170,12 @@ import FakeCoreKit
         defer { store.stop(); server.stop() }
         let build = try row(store, "build")
         server.state.servers.change("s1") { $0[1].hostKey.offered = ServerKeyPrint(keyType: "ssh-ed25519", fingerprint: "SHA256:another") }
-        await store.servers.accept(build.id, fingerprint: build.keyToAccept!.fingerprint, of: "s1")
+        store.servers.keyHold = .zero
+        await store.servers.holdKey(build.id, fingerprint: build.keyToAccept!.fingerprint, of: "s1")
+        // What was on screen is sent, not what has arrived since.
+        await store.servers.load("s1")
+        await store.servers.acceptShown(build, of: "s1")
+        #expect(server.state.servers.called("servers.accept_key").last?["fingerprint"]?.stringValue == build.keyToAccept!.fingerprint)
         #expect(store.servers.problem(of: build.id, in: "s1") == "The server shows another key now.")
         #expect(try row(store, "build").keyToAccept?.fingerprint == "SHA256:another")
     }
@@ -195,6 +231,69 @@ import FakeCoreKit
         draft.forgetSecret()
         draft.keepSecret()
         #expect(draft.showsSaved && !draft.forgets)
+        // And a replacement that was not typed after all.
+        draft.replaceSecret()
+        #expect(draft.isReplacing)
+        draft.secret = "half"
+        draft.keepSecret()
+        #expect(draft.showsSaved && !draft.isReplacing && draft.secret.isEmpty)
+    }
+
+    @Test func onlyProtocolsThatCoreAndTheAppKnowAreOffered() async throws {
+        #expect(AgentServers(protocols: ["winrm", "rdp", "ssh"]).offeredProtocols == ["rdp", "ssh"])
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        server.override = { method, _ in
+            method == "servers.list" ? .success(["servers": [], "protocols": ["winrm", "rdp"], "computer": "this computer", "secret_store": "Keychain", "usable": true]) : nil
+        }
+        await store.servers.load("s1")
+        store.servers.add(to: "s1")
+        #expect(store.servers.editor?.draft.proto == "rdp")
+    }
+
+    @Test func aLateAnswerDoesNotTouchTheFormThatIsOpenNow() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        server.delays["servers.save"] = .milliseconds(300)
+        for refused in [true, false] {
+            store.servers.add(to: "s1")
+            let old = try #require(store.servers.editor)
+            old.draft.name = refused ? "db1" : "late"; old.draft.address = "a.example"; old.draft.secret = "old"
+            let save = Task { await store.servers.save(old) }
+            #expect(await waitUntil { old.saving })
+            store.servers.add(to: "s3")
+            let new = try #require(store.servers.editor)
+            new.draft.secret = "new"
+            await save.value
+            #expect(store.servers.editor === new && new.draft.secret == "new" && new.refusal == nil && !new.saving)
+            #expect(old.draft.secret.isEmpty)
+        }
+    }
+
+    @Test func anotherAgentOrPanelClosesTheFormAndForgetsThePassword() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        store.open(agent: "s1", panel: .servers)
+        for leave in [{ store.open(agent: "s3", panel: .servers) }, { store.closePanel() }, { store.route = .inbox }] {
+            store.open(agent: "s1", panel: .servers)
+            store.servers.add(to: "s1")
+            let editor = try #require(store.servers.editor)
+            editor.draft.secret = "typed"
+            leave()
+            #expect(store.servers.editor == nil && editor.draft.secret.isEmpty)
+        }
+    }
+
+    @Test func theCommandsOfTheDesign() {
+        #expect(AgentServers.installFreeRDP == "brew install freerdp")
+        let old = AgentServers(computer: "buildbox", usable: false, note: "Update Switchyard on buildbox to use servers.")
+        let host = AgentHost(name: "buildbox", sshTarget: "ci@buildbox.internal", status: .connected)
+        #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "c", status: .disconnected)) == nil)
+        #expect(old.updateCommand(for: host) == "yard host add buildbox ci@buildbox.internal")
+        #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "ci@b; x", status: .connected)) == "yard host add buildbox 'ci@b; x'")
+        #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "c", status: .needsUpdate, updateCommand: "yard host add buildbox c")) == "yard host add buildbox c")
+        #expect(old.updateCommand(for: nil) == nil)
+        #expect(AgentServers(computer: "buildbox").updateCommand(for: host) == nil)
     }
 
     @Test func eachWayOfSigningInHasItsFields() {
@@ -346,12 +445,45 @@ import FakeCoreKit
         defer { store.stop(); server.stop() }
         let ran = Ran()
         store.servers.runProgram = { await ran.take($0, answer: "win-desk: the certificate is not the accepted one.") }
+        store.servers.openHold = .zero
         let id = try row(store, "win-desk").id
         await store.servers.open(id, of: "s1")
+        #expect(await waitUntil { store.servers.problem(of: id, in: "s1") != nil })
         #expect(await ran.all == [["/usr/local/bin/yard", "servers", "open", "--session", "s1", id]])
         #expect(store.servers.problem(of: id, in: "s1") == "win-desk: the certificate is not the accepted one.")
         store.servers.runProgram = { await ran.take($0, answer: nil) }
         await store.servers.open(id, of: "s1")
+        #expect(store.servers.problem(of: id, in: "s1") == nil)
+    }
+
+    @Test func openStaysHeldAMomentAfterTheProgramStarted() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let ran = Ran()
+        // A desktop that stays open.
+        store.servers.runProgram = { argv in _ = await ran.take(argv, answer: nil); try? await Task.sleep(for: .seconds(20)); return nil }
+        #expect(store.servers.openHold == .seconds(3))
+        store.servers.openHold = .milliseconds(300)
+        let id = try row(store, "win-desk").id
+        let task = Task { await store.servers.open(id, of: "s1") }
+        #expect(await waitUntil { store.servers.isBusy(id, in: "s1") })
+        await store.servers.open(id, of: "s1")
+        await store.servers.tryServer(id, of: "s1")
+        await task.value
+        #expect(!store.servers.isBusy(id, in: "s1"))
+        #expect(await ran.all.count == 1 && !server.receivedMethods.contains("servers.try"))
+    }
+
+    @Test func anOldNoteGoesWhenTheServerChanges() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        server.state.servers.stop("s1")
+        let id = try row(store, "db1").id
+        await store.servers.tryServer(id, of: "s1")
+        await store.servers.load("s1")
+        #expect(store.servers.problem(of: id, in: "s1") != nil)
+        server.state.servers.change("s1") { $0[0].state = "unreachable" }
+        await store.servers.load("s1")
         #expect(store.servers.problem(of: id, in: "s1") == nil)
     }
 
@@ -364,6 +496,8 @@ import FakeCoreKit
         #expect(await ServerOpener.run(["yard"]) != nil)
         #expect(await ServerOpener.run(["/nowhere/yard"]) != nil)
         #expect(await ServerOpener.run([]) != nil)
+        // Its stderr is no pipe: the desktop must not end when this app does.
+        #expect(await ServerOpener.run(["/bin/sh", "-c", "if test -p /dev/fd/2; then exit 9; fi"]) == nil)
     }
 
     @Test func removingAsksOnce() async throws {
@@ -371,14 +505,14 @@ import FakeCoreKit
         defer { store.stop(); server.stop() }
         let db1 = try row(store, "db1")
         store.servers.askToRemove(db1, of: "s1")
-        let question = try #require(store.servers.removal?.question)
+        let question = try #require(store.servers.question?.question)
         #expect(question.title == "Remove db1?" && question.message == "Its password is deleted.")
         #expect(question.buttons.map(\.title) == ["Remove", "Cancel"])
         question.resolve(.button(1))
-        store.servers.removalEnded()
-        #expect(store.servers.removal == nil && !server.receivedMethods.contains("servers.remove"))
+        store.servers.questionEnded()
+        #expect(store.servers.question == nil && !server.receivedMethods.contains("servers.remove"))
         store.servers.askToRemove(db1, of: "s1")
-        store.servers.removal?.question.resolve(.button(0))
+        store.servers.question?.question.resolve(.button(0))
         #expect(await waitUntil { store.servers.of("s1")?.servers.contains { $0.name == "db1" } == false })
         #expect(server.state.servers.called("servers.remove").last?["id"]?.stringValue == db1.id)
     }
