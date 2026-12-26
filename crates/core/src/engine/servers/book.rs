@@ -2,16 +2,19 @@
 //! knows the form of `session_servers.data`.
 
 use super::super::*;
+use super::database;
 use super::life::finished;
+use super::DATABASES_BROUGHT_IN;
 use crate::call::{ServersRefParams, ServersSaveParams};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::Duration;
 use switchyard_proto::{
-    HostKey, Server, ServerInput, ServerProblem, Servers, AUTH_KEY_FILE, AUTH_PASSWORD,
-    HOST_KEY_CHANGED, HOST_KEY_NONE, HOST_KEY_OFFERED, LOCAL_HOST, MAX_SERVERS, PROBLEM_FAILED,
-    PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW, PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS,
-    PROTOCOL_RDP, STATE_NEEDS_YOU, STATE_NEW,
+    is_database, CaPrint, HostKey, Server, ServerInput, ServerProblem, Servers, Tls, AUTH_KEY_FILE,
+    AUTH_PASSWORD, DATABASE_PROTOCOLS, HOST_KEY_CHANGED, HOST_KEY_NONE, HOST_KEY_OFFERED,
+    LOCAL_HOST, MAX_SERVERS, PROBLEM_FAILED, PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW,
+    PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS, PROTOCOL_RDP, STATE_NEEDS_YOU, STATE_NEW,
+    TLS_CA,
 };
 use switchyard_secrets::{server_account, Secret};
 use switchyard_store::StoredServer;
@@ -62,6 +65,9 @@ pub(super) struct Stored {
     pub(super) accepted: Option<FullKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) offered: Option<FullKey>,
+    /// The certificates of a database's CA file, in base64. No list shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) ca: Vec<String>,
     /// The login was refused and the owner has not acted: no secret goes out. It stands also
     /// while another problem is shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,7 +78,7 @@ pub(super) struct Stored {
 }
 
 /// The fields this version knows. Every other one is a newer version's and stays.
-const TOP_FIELDS: &[&str] = &["server", "accepted", "offered", "refused", "entry"];
+const TOP_FIELDS: &[&str] = &["server", "accepted", "offered", "refused", "entry", "ca"];
 const SERVER_FIELDS: &[&str] = &[
     "id",
     "name",
@@ -88,6 +94,13 @@ const SERVER_FIELDS: &[&str] = &[
     "problem",
     "worked_at",
     "revision",
+    "database",
+    "tls",
+    "through",
+    "aws",
+    "limits",
+    "hide",
+    "access",
 ];
 
 pub(super) struct Row {
@@ -157,8 +170,13 @@ pub(super) fn settle(stored: &mut Stored) {
 }
 
 pub(super) fn host_key_problem(kind: &str, server: &Server) -> ServerProblem {
-    let certificate = server.protocol == PROTOCOL_RDP;
+    let database = is_database(&server.protocol);
+    let certificate = database || server.protocol == PROTOCOL_RDP;
     let text = match (kind, certificate) {
+        (PROBLEM_HOST_KEY_CHANGED, _) if database => {
+            "The server's certificate has changed. Nothing is sent to it until you accept the new \
+             certificate."
+        }
         (PROBLEM_HOST_KEY_CHANGED, _) => {
             "The server's key has changed. Nothing is sent to it until you accept the new key."
         }
@@ -240,6 +258,7 @@ impl Engine {
             })
             .collect();
         let said = self.servers_use(&session);
+        let databases = self.runner_is_new_enough(&session.host, DATABASES_BROUGHT_IN);
         self.servers_listed(session_id, &said);
         let (usable, note, update_command) = said;
         Ok(Servers {
@@ -251,6 +270,12 @@ impl Engine {
             note,
             update_command,
             rdp_program: self.servers_rdp_program(Some(session_id)).await,
+            database_protocols: DATABASE_PROTOCOLS
+                .iter()
+                .filter(|_| databases)
+                .map(|p| p.to_string())
+                .collect(),
+            database_howto: databases.then(database::howto).unwrap_or_default(),
         })
     }
 
@@ -263,10 +288,17 @@ impl Engine {
     async fn save_server(&self, p: ServersSaveParams) -> Result<(), RpcError> {
         let session_id = p.session_id.as_str();
         let done = |session: Session| finished(session.state);
-        if done(self.session(session_id)?) {
+        let session = self.session(session_id)?;
+        let host = session.host.clone();
+        if done(session) {
             return Err(conflict("This agent is finished."));
         }
         let input = p.server;
+        if is_database(&input.protocol) && !self.runner_is_new_enough(&host, DATABASES_BROUGHT_IN) {
+            return Err(conflict(format!(
+                "Update Switchyard on {host} to use databases."
+            )));
+        }
         let id = match &input.id {
             Some(id) => id.clone(),
             None => uuid::Uuid::new_v4().to_string(),
@@ -296,6 +328,14 @@ impl Engine {
             &input.name,
             old.is_none(),
         )?;
+        let rows = self.server_rows(session_id)?;
+        if let Some(problem) = database::save_problem(&input, &rows, old.as_ref()) {
+            return Err(problem);
+        }
+        let ca = match input.tls.as_ref().and_then(|tls| tls.ca.as_deref()) {
+            Some(text) => Some(database::ca_of(text, input.ca_name.as_deref())?),
+            None => None,
+        };
         // Every secret gets an entry of its own, and the row is pointed at it once it is
         // written. So a write that is late, or that a stop of Core cuts off, is never read.
         let part = uuid::Uuid::new_v4().simple().to_string();
@@ -306,18 +346,28 @@ impl Engine {
         let had = old.is_some_and(|old| old.entry.is_some());
         let takes_one = [AUTH_PASSWORD, AUTH_KEY_FILE].contains(&input.auth.as_str());
         let auth_changed = old.is_some_and(|old| old.server.auth != input.auth);
+        // A password typed for a server is not offered to a database, nor the other way.
+        let other_kind = old.is_some_and(|old| {
+            let was = old.server.protocol.as_str();
+            was != input.protocol && (is_database(was) || is_database(&input.protocol))
+        });
         let writing = match p.secret {
             Some(secret) => Some(self.server_entry_write(&account, secret).await?),
             None => None,
         };
         let written = writing.is_some();
-        let dropped = !written && had && (p.forget_secret || auth_changed || !takes_one);
+        let dropped =
+            !written && had && (p.forget_secret || auth_changed || other_kind || !takes_one);
 
         let saved = {
             let _rows = self.servers.book.rows.lock().unwrap();
             let rows = self.server_rows(session_id)?;
             self.name_and_room(&rows, &id, &input.name, old.is_none())
                 .and_then(|()| {
+                    // Again: a server on the way may have gone or changed meanwhile.
+                    if let Some(problem) = database::save_problem(&input, &rows, old) {
+                        return Err(problem);
+                    }
                     // As it is now: the key may have been offered while the key store answered.
                     let mut row = match old {
                         Some(_) => self.server_row(session_id, &id)?,
@@ -346,15 +396,22 @@ impl Engine {
                             .map_err(store_err)?;
                     }
                     let changed = written || replaced.is_some();
-                    let mut row = changed_server(row, input, entry.is_some(), changed);
+                    let mut row = changed_server(row, input, ca, entry.is_some(), changed);
                     row.stored.entry = entry;
+                    let revised = row.stored.server.revision != before;
+                    // First, so that no check outlives the way it was made on.
+                    let behind = if revised {
+                        self.forget_checks_behind(rows, &id)?
+                    } else {
+                        Vec::new()
+                    };
                     self.put_server_row(&row)?;
                     if written && row.stored.entry.is_some() {
                         self.store
                             .clear_secret_leftover(&account)
                             .map_err(store_err)?;
                     }
-                    Ok((row.stored.server.revision != before, renamed, replaced))
+                    Ok((revised, renamed, replaced, behind))
                 })
         };
         drop(writing);
@@ -362,9 +419,12 @@ impl Engine {
         if written {
             self.server_entry_delete(&account).await?;
         }
-        let (revised, renamed, replaced) = saved?;
+        let (revised, renamed, replaced, behind) = saved?;
         if let Some(replaced) = replaced {
             self.server_entry_delete(&replaced).await?;
+        }
+        for database in &behind {
+            self.server_memory_forget(session_id, database);
         }
         if revised {
             self.server_memory_forget(session_id, &id);
@@ -373,6 +433,26 @@ impl Engine {
         }
         self.server_changed(session_id);
         Ok(())
+    }
+
+    /// Behind another SSH server the same address may be another database: the databases that go
+    /// through `id` are checked again. A login that was refused stays held for the owner.
+    fn forget_checks_behind(&self, rows: Vec<Row>, id: &str) -> Result<Vec<String>, RpcError> {
+        let mut forgotten = Vec::new();
+        for mut row in rows {
+            let server = &mut row.stored.server;
+            if server.through.as_deref() != Some(id) || server.id == id {
+                continue;
+            }
+            server.revision += 1;
+            server.access = None;
+            forgotten.push(server.id.clone());
+            if !server.problem.as_ref().is_some_and(is_host_key_problem) {
+                settle(&mut row.stored);
+            }
+            self.put_server_row(&row)?;
+        }
+        Ok(forgotten)
     }
 
     /// Upper and lower case do not tell two names apart, and an agent has only so many.
@@ -509,6 +589,10 @@ impl Engine {
         let entry = {
             let _rows = self.servers.book.rows.lock().unwrap();
             let entry = self.server_row(&p.session_id, &p.id)?.stored.entry;
+            let rows = self.server_rows(&p.session_id)?;
+            if let Some(problem) = database::in_the_way(&rows, &p.id) {
+                return Err(problem);
+            }
             if let Some(entry) = &entry {
                 self.store.note_secret_leftover(entry).map_err(store_err)?;
             }
@@ -678,9 +762,17 @@ fn new_server(id: &str, input: &ServerInput) -> Stored {
             problem: None,
             worked_at: None,
             revision: 0,
+            database: None,
+            tls: None,
+            through: None,
+            aws: None,
+            limits: None,
+            hide: Vec::new(),
+            access: None,
         },
         accepted: None,
         offered: None,
+        ca: Vec::new(),
         refused: None,
         entry: None,
     }
@@ -688,18 +780,54 @@ fn new_server(id: &str, input: &ServerInput) -> Stored {
 
 /// The row with what the owner saved. The revision grows when it is another server now; then
 /// what was refused or tried of the old one no longer counts.
-fn changed_server(mut row: Row, input: ServerInput, has_secret: bool, secret_changed: bool) -> Row {
+fn changed_server(
+    mut row: Row,
+    input: ServerInput,
+    ca: Option<(Vec<String>, CaPrint)>,
+    has_secret: bool,
+    secret_changed: bool,
+) -> Row {
     let stored = &mut row.stored;
     let server = &mut stored.server;
+    let mode = input.tls.map(|tls| tls.mode);
+    // Without a new file the stored one stays, as long as the mode asks for one.
+    let (certificates, print) = match ca {
+        Some((certificates, print)) => (certificates, Some(print)),
+        None if mode.as_deref() == Some(TLS_CA) => {
+            let print = server.tls.as_ref().and_then(|tls| tls.ca.clone());
+            (stored.ca.clone(), print)
+        }
+        None => (Vec::new(), None),
+    };
+    let tls = mode.map(|mode| Tls { mode, ca: print });
+    let checked = |tls: &Option<Tls>| {
+        tls.as_ref().map(|tls| {
+            let sha256 = tls.ca.as_ref().map(|ca| ca.sha256.clone());
+            (tls.mode.clone(), sha256)
+        })
+    };
+    // What was accepted under one rule of checking says nothing under another.
     let moved = server.address != input.address
         || server.port != input.port
-        || server.protocol != input.protocol;
+        || server.protocol != input.protocol
+        || checked(&server.tls) != checked(&tls);
     let revised = server.revision == 0
         || moved
         || server.user != input.user
         || server.auth != input.auth
         || server.key_file != input.key_file
+        || server.database != input.database
+        || server.through != input.through
+        || server.aws != input.aws
         || secret_changed;
+    let database = is_database(&input.protocol);
+    server.database = input.database;
+    server.tls = tls;
+    server.through = input.through;
+    server.aws = input.aws;
+    server.limits = database.then(|| input.limits.unwrap_or_default());
+    server.hide = input.hide;
+    stored.ca = certificates;
     server.name = input.name;
     server.protocol = input.protocol;
     server.address = input.address;
@@ -710,6 +838,7 @@ fn changed_server(mut row: Row, input: ServerInput, has_secret: bool, secret_cha
     server.has_secret = has_secret;
     if revised {
         server.revision += 1;
+        server.access = None;
         stored.refused = None;
     }
     if moved {

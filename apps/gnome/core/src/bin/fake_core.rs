@@ -187,6 +187,71 @@ fn servers(data: &mut FakeData, set: &str) {
     }
 }
 
+/// The card and the row of the calendar, with times from now on.
+fn calendar(data: &mut FakeData, set: &str) {
+    app_core::testing::enable_calendar(data);
+    let Some(calendar) = &mut data.calendar else {
+        return;
+    };
+    let now = chrono::Utc::now();
+    let after = |minutes| now + chrono::Duration::minutes(minutes);
+    if let Some(next) = &mut calendar.now.next {
+        next.start = after(48);
+        next.end = after(78);
+    }
+    if let Some(meeting) = &mut calendar.now.meeting {
+        meeting.until = after(18);
+    }
+    calendar.hold.until = Some(after(18));
+    calendar.accounts.sign_in = None;
+    match set {
+        "none" => {
+            calendar.accounts = Default::default();
+            calendar.now = Default::default();
+            calendar.hold = Default::default();
+        }
+        "failed" => {
+            calendar.accounts.sign_in = Some(switchyard_proto::SignInState {
+                state: switchyard_proto::SignInStep::Failed,
+                problem: Some(
+                    "Switchyard needs both permissions: to see your calendars and to see \
+                     their events."
+                        .into(),
+                ),
+            });
+        }
+        "long" => {
+            let long = "platform-observability-and-release-coordination";
+            let account = &mut calendar.accounts.accounts[0];
+            account.account = format!("{long}@example.com");
+            account.calendars[1].name = format!("Team of {long}");
+            let title = "Quarterly planning of the platform group, with every team lead";
+            if let Some(meeting) = &mut calendar.now.meeting {
+                meeting.title = title.into();
+            }
+        }
+        "meeting-none" => calendar.hold.held = 0,
+        "manual" => {
+            calendar.hold.reason = Some(switchyard_proto::HoldReason::Manual);
+            calendar.hold.until = Some(after(60));
+        }
+        "problem" => calendar.hold = Default::default(),
+        "running" | "next" | "soon" => {
+            calendar.hold = Default::default();
+            calendar.now.problem = None;
+            if set != "running" {
+                calendar.now.meeting = None;
+            }
+            if let (true, Some(next)) = (set == "soon", &mut calendar.now.next) {
+                next.start = after(0);
+                next.join_url = None;
+            }
+        }
+        // "accounts", "meeting": the fixtures as they are.
+        _ => {}
+    }
+}
+
 /// The states of the AWS card. `expired` is the contract's fixture, with one login expired.
 fn aws(data: &mut FakeData, set: &str) {
     app_core::testing::enable_aws(data);
@@ -253,7 +318,7 @@ fn aws(data: &mut FakeData, set: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer] [--servers sketch|none|changed|no-rdp|host|host-ok|finished] [--telemetry off|ok|problem]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer] [--calendar none|accounts|failed|long|meeting|meeting-none|manual|problem|running|next|soon] [--servers sketch|none|changed|no-rdp|host|host-ok|finished] [--telemetry off|ok|problem]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -354,6 +419,10 @@ fn main() {
     // Progress, the ticket check, what agents should know and attachments.
     if let Some(set) = value_of("--aws") {
         aws(&mut data, set);
+    }
+    // Calendar and held notifications
+    if let Some(set) = value_of("--calendar") {
+        calendar(&mut data, set);
     }
     if flags.iter().any(|f| f == "--later") {
         app_core::testing::sample_later(&mut data);

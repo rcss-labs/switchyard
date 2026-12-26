@@ -148,7 +148,9 @@ impl Client {
         if let Some(stream) = self.shared.writer.lock().unwrap().take() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
-        if let Some(handle) = self.thread.lock().unwrap().take() {
+        // Not held while joining: a callback on that thread may stop the client too.
+        let handle = self.thread.lock().unwrap().take();
+        if let Some(handle) = handle {
             // A callback may drop the last owner of the client on its own thread.
             if handle.thread().id() != std::thread::current().id() {
                 let _ = handle.join();
@@ -219,7 +221,10 @@ impl Client {
             }
         };
         if !written {
-            if let Some(callback) = self.shared.pending.lock().unwrap().remove(&id) {
+            // Taken out first: in an `if let` the lock would be held while the callback runs,
+            // and a callback may call again.
+            let waiting = self.shared.pending.lock().unwrap().remove(&id);
+            if let Some(callback) = waiting {
                 callback(Err(RpcError::Disconnected));
             }
         }

@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `launcher`: see "Desktop search") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `launcher`: see "Desktop search") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -77,6 +77,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `templates.from_session` | `{id}` (a session) | `Template`, not saved |
 | `settings.get` | none | `Settings` (`launcher`: see "Desktop search") |
 | `settings.save` | `{settings}`; a key that is missing keeps its stored value | `Settings` |
+| `calendar.*`, `hold.*` | see "Calendar and held notifications", which also has `Settings.calendar` | |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.kinds` | none | `AgentKinds` (see "Agent kinds") |
 | `agents.programs` | none | `AgentProgram[]`, one for each kind in the order of `agents.kinds`; this computer only (see "Finding the agent programs") |
@@ -144,7 +145,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `calendar_changed {}` and `hold_changed {}` (see "Calendar and held notifications"), `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -166,6 +167,8 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `limit_near` | A window will be full within 30 minutes and before its reset, or passes 90 % | The tool and window; when it is full, when new |
 | `limit_reached` | An agent stopped for a limit | The tool and window; when new, when known |
 | `limit_continued` | Agents were continued after a reset | What was done; their names |
+| `meeting_soon` | A meeting begins soon and agents wait for the owner; once for a meeting (see "Calendar and held notifications") | "TITLE in N minutes"; how many agents wait, their names and until when |
+| `hold_summary` | A hold ended and notices were held | "While you were in TITLE" or "While notifications were held"; the counts |
 
 Clients ignore a kind they do not know.
 
@@ -1026,6 +1029,69 @@ KeyPrint    {key_type, fingerprint, at}
 
 **Compatibility.** All of it is additive. A client that does not find the capability hides "Servers". A Runner without these methods answers -32601 to `yard`, which then says "Update Switchyard on this computer to use servers."; Core does not tell agents there of servers. The link protocol is unchanged. The table `session_servers` is made outside the migrations, so an older Core opens the database.
 
+### Databases
+
+Capability `databases`. A database is a server of the list above with the `protocol` `postgres` or `mongodb`: the same methods, names, limit of 20, key store entries, attempt and revision rules. An agent reads it with `yard query`. Design and reasons: `docs/superpowers/specs/2026-12-26-database-login-design.md`. There is no new method, and every change below is additive.
+
+```
+servers.host_key   {session_id, id, revision, attempt, asked, key_type?, key?, trust?} -> {lines: string[]}
+servers.result     {session_id, id, attempt, revision, outcome, detail?, access?: {reads_only, findings: string[]}} -> {logged_in: bool}
+
+Servers     {…, database_protocols?: string[], database_howto?: {PROTOCOL: text}}
+Server      {…, database?, tls?: {mode, ca?: {name, certificates, sha256}}, through?, aws?: {profile, region},
+             limits?: {seconds, rows}, hide?: string[], access?: {checked_at, reads_only, findings: string[]}}
+ServerInput {…, database?, tls?: {mode, ca?}, ca_name?, through?, aws?: {profile, region}, limits?: {seconds, rows}, hide?: string[]}
+```
+
+**The lists.** `protocols` stays `["ssh", "rdp"]`. `database_protocols` is `["postgres", "mongodb"]`, or left out where no database can be used (the agent's Runner is too old); an app offers a database only when it is there. `database_howto` holds for each of them the text that makes a login that can only read, with `LOGIN` and `DATABASE` as the words to replace; apps show it as it is, and Switchyard never runs it.
+
+**Fields.** `ssh` and `rdp` servers refuse every field below (-32602 with that field; `ca_name` answers with `tls`). Absent and empty fields are left out of every answer.
+
+- `user`: required; the rules of an `ssh` user.
+- `auth`: `password`, or for `postgres` also `aws_sso`, which takes no `secret`. `key_file` never.
+- `database`: 1 to 63 of letters, digits, `_`, `-`, `.`, `$`, not beginning with `-`. Left out for `postgres`: the user's name. Required for `mongodb`.
+- `port`: left out means 5432 or 27017.
+- `tls`: required. `mode` is `public` (the usual roots), `ca` (the owner's CA file), `pinned` (this certificate only) or `none`. `none` only with `through`, never with `aws_sso`. `ca` only with mode `ca`: the PEM text, at most 524 288 bytes, at least one `CERTIFICATE` block and no other block; left out on a change, the stored one stays. `ca_name`: the file's name, at most 255 characters without control characters. The answer holds the name, the number of certificates and the SHA-256 (hex) over their DER in order, never the text.
+- `through`: the `id` of an `ssh` server of the same session, not the database itself.
+- `aws`: required with `aws_sso`, refused otherwise. `profile`: 1 to 64 of letters, digits, `_`, `-`, `.`; `region`: at most 32 of lower-case letters, digits and `-`. Neither begins with `-`.
+- `limits`: `seconds` 1 to 600, `rows` 1 to 10 000. Left out: 30 and 500.
+- `hide`: at most 50 patterns of 1 to 64 letters, digits, `_`, `-`, `.`, `*`. A column or field whose name matches (case ignored, `*` any run) is printed as `[hidden]`. A pattern is held against the key alone, against the dotted path from the top (`customer.email`) and against each part of a key that has dots; `{"distinct": …, "key": "email"}` hides its values when the key or its path matches. It is no barrier.
+
+`data.field` of a refusal is also one of `database`, `tls`, `through`, `aws`, `limits`, `hide`. A change from an app that does not know databases has no `tls` and is refused, so it cannot strip a database of its fields. -32005: a session whose host's Runner is older ("Update Switchyard on NAME to use databases."); removing a server that a database goes through, or making it `rdp` ("NAME goes through this server. Change or remove NAME first.").
+
+**The revision** also grows when `database`, `tls.mode`, the CA's `sha256`, `through` or `aws` change, and `access` is then forgotten. Another `tls.mode` or CA also forgets the accepted certificate, as another address does. `limits`, `hide` and the name revise nothing. A change of `protocol` from or to a database deletes the stored password, unless the save brings a new one. When the revision of the `through` server grows, the revision of each database behind it grows too and its `access` is forgotten, for the same address may now be another database; a refusal stays.
+
+**Certificates.** `yard` verifies; Core believes it, as it believes the SSH login program.
+
+- `servers.host_key` without `key`: for `ca`, `lines` are `ASKED x509-ca BASE64`, one for each stored certificate; for `pinned` the accepted certificate, as for `rdp`; for `public` and `none` none.
+- With `key_type: "x509"`, `key` and `trust: "authority"`, only for `public` and `ca`: `yard` has verified chain and name. The certificate becomes the accepted one of this attempt without the owner: `host_key.state` is `accepted`, `host_key.accepted` its print, never `offered` or `changed`; it may change without the owner.
+- With `trust: "none"` and no key, only for `none`: the attempt counts as having shown the key: `host_key.state` is `accepted`, and `host_key.accepted` stays absent.
+- `pinned`: as for `rdp` (`servers.accept_key`); `trust` is refused. Any other use of `trust` is -32602.
+
+**The secret.** `servers.secret` takes as `prompt` exactly `postgres` or `mongodb`, the server's protocol. `yard` asks only when the database asks, and only after the certificate. -32004 also while `access.reads_only` is false.
+
+**The check of the login and `can_write`.** `servers.result` with `ok` may carry `access`, what `yard` found on the same connection; Core adds `checked_at`. It is believed only as an `ok` is. `reads_only: false` makes the server `needs_you` with the problem `can_write`, "This login can write: FINDINGS. Use a login that can only read.", and holds the secret back as a refused login does, until `servers.try` (which clears `access`) or a change of the login. `findings` are sentences of `yard`, never the database's words; Core keeps at most 20, each at most 120 plain characters. A finished agent loses `access` with its password. For `postgres` the check follows every role the login can become and names every right to change something: also `MAINTAIN` (PostgreSQL 17), a right on single columns, and `UPDATE` or `USAGE` on a sequence. Functions with their owner's rights, and `dblink` or `postgres_fdw`, are findings that do not refuse.
+
+**Outcomes.** `refused` of a database: "The database refused the login." Two new ones: `aws_login` (the AWS login has expired; `detail` `profile`: the profile is not an SSO profile) and `no_tls` (this `yard` cannot speak TLS here; `detail` `cpu` or `build`). Both make the server `unreachable` with the problem of the same kind and hold nothing back. An older Core counts them as `failed`.
+
+**`yard query NAME [STATEMENT] [--rows N] [--timeout SECONDS] [--json] [--session ID]`**
+
+- One statement, from the argument or, left out, from stdin (at most 1 MB). For `postgres` SQL; for `mongodb` one command as JSON, of `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `collStats`, `dbStats`, or `explain` of one; `$out`, `$merge`, `$where`, `$function`, `$accumulator` are refused anywhere in it.
+- For `postgres` the first word, after white space, `--` and `/* */` comments and `(`, is `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN` (case ignored); anything else is refused before anything is sent. After `EXPLAIN` and its options one of `SELECT`, `WITH`, `VALUES`, `TABLE` must follow and no `INTO` anywhere (`EXPLAIN ANALYZE` of `CREATE TABLE … AS` and of `SELECT … INTO` runs in a read-only transaction). This stands beside the read-only transaction, never in its place.
+- It is run so that it cannot write: Postgres inside `BEGIN READ ONLY` through the extended protocol, which takes one statement, then `ROLLBACK`. The login is checked at every try and when the last check is older than a day; a login that can write runs nothing.
+- `--rows` and `--timeout` only lower the owner's limits. An answer is also cut at 1 MB, a value at 2 000 characters.
+- Output: a header line and rows separated by tabs; in a value a tab, a line end and `\` are written `\t`, `\n`, `\\`; no value is `\N`; other control characters are dropped. For `mongodb` the columns are the keys of all rows, in the order in which they first appear; a key that a row lacks is `\N`, a document or list inside a row is written as JSON. `--json`: one object a line; `postgres` values are strings or `null`, `mongodb` documents relaxed extended JSON. stderr says how it ended ("500 rows shown; there are more.").
+- Exit code 0; 1 when the database refused the statement, with "CODE: MESSAGE" of the database on stderr (at most 2 000 characters), and when the time was over ("Stopped after 30 seconds."); 255 with `yard query: NAME: SENTENCE` when the statement never ran, also when the database refused something of `yard`'s own before it (its text is then on stderr only), and when the answer could not be written, such as to a full disk. A reader that leaves early is no failure. `--rows 0` and `--timeout 0` are refused.
+- Certificates: "The certificate of ADDRESS is not signed by the chosen authority." (`ca`) / "… is not signed by a known authority." (`public`) / "… is for another name." / "… has expired or is not valid yet." A database that wants an MD5 or a clear password without verified TLS: "ADDRESS asks for the password in the clear. Use a certificate."
+- A database behind a server: when the forward fails, "SERVER did not forward to ADDRESS:PORT. It does not allow forwarding, or cannot reach it." A failure of the server itself is that server's own sentence, after "NAME goes through SERVER: ".
+- A certificate that is itself an authority (a self-signed one marked CA) passes no CA file; the sentence tells the owner to use "This certificate only".
+- A removed or revised database, SIGINT, SIGTERM and the time limit end it.
+- **The try** is `yard connect NAME --check`, as `servers.try` starts it: it logs in and checks the login. Without `--check`, `yard connect` of a database answers "NAME is a database. Use `yard query NAME`."; `yard query` of a server answers "NAME is a server. Use `yard connect NAME`."
+
+**What a database prints** reaches only the stdout and stderr of `yard query`: never `servers.result.detail`, a problem, a notice, an event or a log. Core and the apps keep no statement and no result.
+
+**Compatibility.** A client that does not find the capability `databases` offers none and shows a database row as a server of an unknown protocol. An app of the servers release does the same. A host with an older Runner gets `database_protocols` left out and refuses with "Update Switchyard on NAME to use databases."; its `yard` says of a database "uses postgres, which this `yard` cannot connect to". The link protocol and the store are unchanged: the new fields stand in the same rows, and an older Core that reads a database row shows it as an unknown protocol and keeps the fields it does not know.
+
 ## Logs
 
 Capability `logs`. A reader for big logs, on this computer or a host.
@@ -1551,6 +1617,172 @@ Core reads only what was added since the last call, so asking every 2 seconds is
 - An inbox item linked to the session is unlinked (`session_id` null), so it can be sent again; `inbox_changed` is sent.
 - Subscribers receive `{"type":"session_removed","data":{"id"}}` for each removed session. The session does not come back after a Core restart or a reconnect (clients re-list). A client that gets -32601 talks to an older Core: it hides the feature.
 
+## Calendar and held notifications
+
+Capability `calendar` (`calendar.*`, `Settings.calendar`, the event `calendar_changed`) and capability `hold` (`hold.*`, the event `hold_changed`). Without the capability an app shows nothing of it and sends no `calendar` setting. Design and reasons: `docs/superpowers/specs/2026-12-26-calendar-design.md`.
+
+While a meeting of the owner's Google calendars runs, or while the owner holds them by hand, Core keeps every notification back and sends one summary at the end. Google is only read: the calendar is no connector and not in `connectors.list`, a meeting is no Inbox item, and nothing of an event reaches an agent. A hold needs no calendar.
+
+```
+calendar.set_client     {client_id, secret?} -> CalendarAccounts
+calendar.sign_in        {} -> {url}
+calendar.accounts       {} -> CalendarAccounts
+calendar.remove_account {account} -> CalendarAccounts
+calendar.now            {} -> CalendarNow
+hold.get                {} -> Hold
+hold.start              {minutes} -> Hold
+hold.release            {} -> Hold
+
+CalendarAccounts {client_id?, sign_in?: {state: "waiting"|"failed", problem?}, accounts: CalendarAccount[], checked_at?}
+CalendarAccount  {account, state: "connected"|"refused"|"unreachable", problem?, calendars: {id, name, primary, on}[]}
+CalendarNow      {next?: {title, start, end, join_url?, url?}, free_minutes?, meeting?: {title, until}, problem?}
+Hold             {on, reason?: "meeting"|"manual", until?, held}
+```
+
+These calls are for the owner's apps on Core's socket; a host's link reaches none of them.
+
+**Errors.** -32602: a `client_id` that is neither empty nor at most 200 characters ending in `.apps.googleusercontent.com`; a `secret` longer than 200; an `account` that is empty or longer than 320; `minutes` outside 1 to 240; `before_minutes` over 60 in `settings.save`. -32001: `calendar.sign_in` without a client; `calendar.remove_account` of an unknown account. -32005: `calendar.set_client` while a sign-in waits. -32004: the key store cannot be written.
+
+### The client and the accounts
+
+The owner makes an OAuth client of type "Desktop app" in their own Google Cloud project and enters its ID and secret. `calendar.set_client` saves them; an app trims both first. The secret may be absent or empty; it is kept in the key store and never answered. Every call replaces the stored secret: without one, the old one is removed. An empty `client_id` disconnects: the client, every account, every token and what is in memory are removed, and a hold by the calendar ends. Another client with accounts present makes them `refused` ("Sign in again: the client changed.").
+
+`calendar.sign_in` answers the address that the app opens in the owner's browser; Core listens on `127.0.0.1` for Google's answer for 5 minutes. **Make this call on a connection of its own and keep it open while `sign_in.state` is `waiting`: closing it cancels.** After closing it, wait until `sign_in` is gone before calling `calendar.set_client`, which answers -32005 while a sign-in waits. A second `calendar.sign_in` replaces the first. An app opens the address only when it begins with `https://accounts.google.com/`, or `http://127.0.0.1:` for a stand-in. While the listener waits, `calendar.accounts` has `sign_in.state` `waiting`; after a failure `failed` with a sentence, until the next sign-in or for 10 minutes; after a success no `sign_in`. A second sign-in of an account replaces its token; there is one entry.
+
+An app shows `problem` as it is. Its sentences after a failed sign-in, among others (Google refused the code, Google cannot be reached): "Switchyard needs both permissions: to see your calendars and to see their events." (one of the two was not granted; nothing is saved), "Sign-in was cancelled.", "Sign-in was not finished." (5 minutes), and, when an administrator blocks the app, Google's own sentence and "Your administrator must allow this app."
+
+The scopes are `https://www.googleapis.com/auth/calendar.events.readonly` and `https://www.googleapis.com/auth/calendar.calendarlist.readonly`. `SWITCHYARD_GOOGLE_URL`, for tests, replaces Google when it is `http://127.0.0.1:PORT` or `http://localhost:PORT`: Core then asks `BASE/o/oauth2/v2/auth`, `BASE/token` and `BASE/calendar/v3`.
+
+`account` is the address of the primary calendar, or its name. A `refused` account must sign in again; an `unreachable` one is asked again by itself. `calendars[].on`: asked for meetings. `checked_at`: when Google last answered. An account that was not asked yet since Core started is `connected` with no calendars. `calendar.accounts` answers what Core knows; it also asks for a new round, at most once a minute.
+
+```json
+{
+  "client_id": "123456789012-example.apps.googleusercontent.com",
+  "sign_in": {"state": "failed", "problem": "Sign-in was not finished."},
+  "accounts": [
+    {
+      "account": "dana@example.com",
+      "state": "connected",
+      "calendars": [
+        {"id": "dana@example.com", "name": "Dana", "primary": true, "on": true},
+        {"id": "team@group.calendar.google.com", "name": "Team", "primary": false, "on": false},
+        {"id": "holidays@group.v.calendar.google.com", "name": "Holidays", "primary": false, "on": false}
+      ]
+    },
+    {
+      "account": "dana@work.example",
+      "state": "refused",
+      "problem": "A Google login has expired. Sign in again.",
+      "calendars": [
+        {"id": "dana@work.example", "name": "dana@work.example", "primary": true, "on": true}
+      ]
+    }
+  ],
+  "checked_at": "2026-12-26T13:10:00Z"
+}
+```
+
+### Settings
+
+`Settings.calendar`, here with its defaults; a Core or a stored setting without it, or without one of its fields, means these:
+
+```json
+{"hold": true, "without_guests": false, "focus_time": false, "before_minutes": 10, "calendars": []}
+```
+
+| Field | Meaning |
+|---|---|
+| `hold` | "Hold notifications during meetings". Off: meetings hold nothing; the row and the hold by hand stay |
+| `without_guests` | "Also events without guests" |
+| `focus_time` | "Also focus time" |
+| `before_minutes` | "Tell me before a meeting when agents wait": this many minutes before; `0` is off, at most 60. The apps' switch writes 10 or 0 |
+| `calendars` | `[{account, id, on}]`, only what the owner changed. A calendar that is not named is on when it is its account's primary one |
+
+`settings.save` replaces `calendar` whole: send the whole object, with the choices that were not changed.
+
+### What counts as a meeting
+
+An event of a calendar that is on, which:
+
+- has a start and end time (no all-day event),
+- is busy (not `transparent`) and not cancelled,
+- the owner did not decline (an unanswered invitation counts),
+- has a guest besides the owner or a call link, unless `without_guests` is on (focus time counts with its switch even without either),
+- is of type `default`; `focusTime` only with `focus_time`; `outOfOffice`, `workingLocation`, `birthday`, `fromGmail` and any type Core does not know never,
+- lasts at most 4 hours.
+
+Meetings that touch or overlap are one hold with one summary. The same meeting on two accounts is one: its accepted copies decide when there is one, else all, and it is no meeting when a deciding copy is declined or not busy. A call link is Google's `hangoutLink` or its `video` entry point, only `https`; Core looks for no link in a place or a text.
+
+**A title is a stranger's text**: anyone can send an invitation. Core cuts it to 80 characters and removes control characters; an app shows it as plain text and escapes it where a notification server reads markup. "Join" opens only `join_url`.
+
+### The hold
+
+While a hold is on, Core sends no `notice` event, the calendar's own included; all other events pass, so counts stay right. The one notice that passes is the summary. `reason` is `meeting` while a meeting holds, also beside a hold by hand, else `manual`; `until` is the later end. `held` counts the notices that wait for the summary; it is `0` and `reason` and `until` are absent when no hold is on. `held` is kept over a restart of Core.
+
+- `hold.start {minutes}` holds by hand; a second one sets a new end. It works without a calendar and with `calendar.hold` off.
+- `hold.release` ends the hold, by hand and by the calendar, and sends the summary. The next hold begins with a meeting that starts after it.
+- A hold also ends with its time or its meeting, when the calendar could not be read for 60 minutes, when the account is removed or the switch turned off, and after 4 hours in any case (a meeting that still runs begins a new one).
+
+```json
+{"on": true, "reason": "meeting", "until": "2026-12-26T13:30:00Z", "held": 3}
+```
+
+### The row above the Inbox
+
+`calendar.now`: `next` and `free_minutes` when a meeting starts within 2 hours; `meeting` while one runs, held or not; `problem` when an account is `refused` or `unreachable`. All may be present at once, and all are absent when there is nothing to say.
+
+```json
+{
+  "next": {
+    "title": "Design talk",
+    "start": "2026-12-26T14:00:00Z",
+    "end": "2026-12-26T14:30:00Z",
+    "join_url": "https://meet.google.com/abc-defg-hij",
+    "url": "https://www.google.com/calendar/event?eid=ZXhhbXBsZQ"
+  },
+  "free_minutes": 48,
+  "meeting": {"title": "Sprint review", "until": "2026-12-26T13:30:00Z"},
+  "problem": "dana@work.example must sign in again. Its meetings hold nothing."
+}
+```
+
+An app shows one row, the first of these that applies. Times are local; N is `hold.held`. The app counts by itself: the minutes until `next.start` by its own clock (`free_minutes` is what they were when Core answered), and it chooses the row again at least every 30 seconds, because Core sends no event for a minute that passed.
+
+| When | Words | Button |
+|---|---|---|
+| `hold.on`, `reason` `meeting`, `meeting` present | "In a meeting until 15:30: Sprint review · 3 notifications held" (the time is `meeting.until`, also when `hold.until` is later); with none held "In a meeting until 15:30: Sprint review · notifications are held" | "Show them now" (`hold.release`) |
+| `hold.on` otherwise | "Notifications are held until 16:10 · 3 held" (`hold.until`); with none held "Notifications are held until 16:10" | "Show them now" |
+| `problem` present | "Google Calendar: " and `problem` | "Settings" (Settings, Sources) |
+| `meeting` present | "In a meeting until 15:30: Sprint review" | none |
+| `next` present | "Free for 48 minutes · Sprint review at 15:00 (30 min)" | "Join" (opens `next.join_url`; none without it) |
+| otherwise | no row | |
+
+The length is `end` minus `start`. With `free_minutes` 0 the row begins "Now" in place of "Free for 0 minutes". "1 minute" and "1 notification" in the singular.
+
+In the tray menu (capability `hold`): "Hold notifications for an hour" (`hold.start {minutes: 60}`), and while a hold is on "Show held notifications (N)" (`hold.release`).
+
+### The notifications
+
+Both are `notice` events with `session_id` null and no `connector`.
+
+- **`meeting_soon`**, `before_minutes` before a meeting and only when agents wait: "Sprint review in 10 minutes" / "2 agents wait for you: api-retry, docs-fix. They wait until 15:30." At most three names; "1 agent waits for you: …" for one. A click opens the main window.
+- **`hold_summary`**, when a hold ends with something held: "While you were in Sprint review" / "3 agents wait for you, 1 finished, 1 failed. Also: GitHub is not connected any more; Update available; and 2 more." After a hold by hand, or when the title is not known, the title is "While notifications were held". The agents that wait are counted when the summary is made. With nothing held there is none. When what was held leaves nothing to say, because every agent was answered meanwhile, the body is "Nothing waits for you any more.". When Core could not read what an earlier run had held, the body ends with "Some held notifications could not be read.". A click opens "Waiting on me".
+
+A login that ended, and a calendar that could not be read for an hour, are `connector_refused` notices with `connector: "calendar"`; a click opens Settings, Sources. "A Google login has expired" / "Sign in again." and the account; when the login was younger than 8 days: "Your Google project is in Testing, so logins end after 7 days. Set it to In production." And "The calendar could not be read since 14:05. Notifications are not held."
+
+### The card (Settings, Sources)
+
+"Google Calendar", "Connected" when an account is. Without `client_id`: the steps, a link to https://console.cloud.google.com/ and the fields "Client ID" and "Client secret". The steps: make a project; switch on the Google Calendar API; set up the consent screen as "External" and publish it ("In production"); create a client of type "Desktop app"; paste its ID and secret.
+
+With a client: "Client" and its ID with "Change"; each account with its state ("Connected", "Sign in again" with "Sign in", "Not reachable"), its `problem`, "Remove" and one switch for each calendar; "Add account" ("Sign in" and "Add account" both call `calendar.sign_in`); the switches "Hold notifications during meetings", "Also events without guests", "Also focus time" and "Tell me before a meeting when agents wait" (10 min); "Checked every 5 minutes. Read only." and "Disconnect" (ask first).
+
+Before the first sign-in the card says: "Google will say it has not verified this app. It is your own project." By "Remove" and "Disconnect" it says how to withdraw the permission at Google too: at https://myaccount.google.com/connections.
+
+### Events
+
+`calendar_changed {}`: call `calendar.accounts` and `calendar.now` again. It is not sent when only `checked_at` or `free_minutes` changed. `hold_changed {}`: call `hold.get` again.
+
+
 ## Telemetry
 
 With the capability `telemetry` Core can send figures about its agents (never their text) to a collector of the owner, as OTLP metrics in JSON over HTTP to `<endpoint>/v1/metrics`, every 60 seconds while the switch is on. Without the capability an app shows no page "Telemetry", sends no `telemetry` setting and calls none of the three methods. What is sent and what never is: `docs/superpowers/specs/2026-12-26-otel-export-design.md`. A host's link reaches none of the three methods (-32601). There is no event: a page asks `telemetry.status` while it is shown.
@@ -1646,4 +1878,3 @@ The id of an agent is 1 to 64 ASCII letters, digits, `-` and `_`. The id of an I
 A text (the typed words for the form), at every reader: line breaks (also U+2028 and U+2029) and tabs become spaces, other control characters are dropped, and it is trimmed and cut at 2,000 characters (Unicode scalar values). Typed words are never put on a command line or in a log.
 
 **The Mac's addresses.** `switchyard://agent/ID`, `switchyard://ask/ID`, `switchyard://item/ID` (ID percent-encoded; an agent's or ask's id as above), `switchyard://new?text=TEXT`, `switchyard://questions`. No port, user or fragment, at most one path part; anything else only shows the window.
-

@@ -4,8 +4,10 @@
 //! Words such as `protocol` and `state` are plain strings with their known values beside them, so
 //! that a word of a newer version is kept and not refused.
 
+use crate::databases::{self, Access, AwsLogin, Limits, Tls, TlsInput};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -88,6 +90,12 @@ pub struct Servers {
     pub update_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdp_program: Option<RdpProgram>,
+    /// Empty where no database can be used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub database_protocols: Vec<String>,
+    /// For each database protocol, how to make a login that can only read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub database_howto: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +120,22 @@ pub struct Server {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worked_at: Option<DateTime<Utc>>,
     pub revision: u64,
+    // The fields of a database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<Tls>,
+    /// The id of the SSH server it is reached through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws: Option<AwsLogin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
 }
 
 /// What `servers.save` takes of a server.
@@ -130,6 +154,22 @@ pub struct ServerInput {
     pub auth: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_file: Option<String>,
+    // The fields of a database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<TlsInput>,
+    /// The CA file's name, shown with its print.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws: Option<AwsLogin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,7 +221,7 @@ pub struct FieldProblem {
     pub message: String,
 }
 
-fn refused(field: &'static str, message: impl Into<String>) -> Result<(), FieldProblem> {
+pub(crate) fn refused(field: &'static str, message: impl Into<String>) -> Result<(), FieldProblem> {
     Err(FieldProblem {
         field,
         message: message.into(),
@@ -242,7 +282,8 @@ impl ServerInput {
                  a letter or digit.",
             );
         }
-        if !PROTOCOLS.contains(&self.protocol.as_str()) {
+        let database = databases::is_database(&self.protocol);
+        if !database && !PROTOCOLS.contains(&self.protocol.as_str()) {
             return refused("protocol", "The protocol is ssh or rdp.");
         }
         if let Some(problem) = address_problem(&self.address) {
@@ -251,6 +292,10 @@ impl ServerInput {
         if self.port == Some(0) {
             return refused("port", "The port is 1 to 65535.");
         }
+        if database {
+            return databases::validate(self);
+        }
+        self.no_database_field()?;
         if self
             .user
             .as_deref()
@@ -287,6 +332,21 @@ impl ServerInput {
                 "key_file",
                 "The key file is a full path or one that begins with ~/, without % and ${.",
             ),
+        }
+    }
+
+    fn no_database_field(&self) -> Result<(), FieldProblem> {
+        let given = [
+            ("database", self.database.is_some()),
+            ("tls", self.tls.is_some() || self.ca_name.is_some()),
+            ("through", self.through.is_some()),
+            ("aws", self.aws.is_some()),
+            ("limits", self.limits.is_some()),
+            ("hide", !self.hide.is_empty()),
+        ];
+        match given.into_iter().find(|(_, given)| *given) {
+            Some((field, _)) => refused(field, "Only a database has this."),
+            None => Ok(()),
         }
     }
 }
@@ -560,5 +620,36 @@ mod tests {
         // A key file goes with "key_file" and with nothing else.
         assert!(with("ssh", "auth", json!("key_file")).validate().is_err());
         assert!(with("ssh", "key_file", json!("/k")).validate().is_err());
+    }
+
+    #[test]
+    fn an_older_list_reads_without_the_new_fields() {
+        let text = include_str!("../tests/fixtures/servers.json");
+        let answer: Servers = serde_json::from_str(text).unwrap();
+        assert!(answer.database_protocols.is_empty() && answer.database_howto.is_empty());
+        assert!(answer
+            .servers
+            .iter()
+            .all(|s| s.tls.is_none() && s.hide.is_empty()));
+        let written = serde_json::to_string(&answer).unwrap();
+        for absent in ["\"hide\"", "\"database", "\"tls\"", "\"access\"", "null"] {
+            assert!(!written.contains(absent), "{absent}");
+        }
+    }
+
+    #[test]
+    fn a_server_takes_no_database_field() {
+        for (protocol, field, value, named) in [
+            ("ssh", "tls", json!({"mode": "public"}), "tls"),
+            ("ssh", "ca_name", json!("a.pem"), "tls"),
+            ("ssh", "database", json!("d"), "database"),
+            ("ssh", "through", json!("a1"), "through"),
+            ("ssh", "aws", json!({"profile": "p", "region": "r"}), "aws"),
+            ("rdp", "limits", json!({"seconds": 1, "rows": 1}), "limits"),
+            ("rdp", "hide", json!(["a"]), "hide"),
+        ] {
+            let refused = with(protocol, field, value).validate().unwrap_err();
+            assert_eq!(refused.field, named, "{protocol} {field}");
+        }
     }
 }

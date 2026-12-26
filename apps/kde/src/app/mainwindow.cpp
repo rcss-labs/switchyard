@@ -99,6 +99,7 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     });
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
+    connect(controller->hold(), &sy::Hold::changed, this, &MainWindow::rebuildTrayMenu);
     m_restoreJump.setSingleShot(true);
     m_restoreJump.setInterval(50); // after the terminal is on screen again: it hides while the field is open
     connect(&m_restoreJump, &QTimer::timeout, this, [this] {
@@ -555,6 +556,14 @@ void MainWindow::rebuildTrayMenu()
         m_trayMenu->addSeparator();
         m_trayMenu->addAction(QStringLiteral("Restart Switchyard (updated to %1)").arg(m_controller->updatedTo()), this, [this] { m_controller->restartSwitchyard(); });
     }
+    if (sy::Hold *hold = m_controller->hold(); hold->supported()) {
+        m_trayMenu->addSeparator();
+        // One entry: it becomes the other while a hold is on.
+        if (hold->on())
+            m_trayMenu->addAction(QStringLiteral("Show held notifications (%1)").arg(hold->held()), hold, &sy::Hold::release);
+        else
+            m_trayMenu->addAction(QStringLiteral("Hold notifications for an hour"), hold, [hold] { hold->start(60); });
+    }
     m_trayMenu->addSeparator();
     m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { showMainWindow(); });
     m_trayMenu->addAction(QStringLiteral("Jump to\u2026"), this, [this] { showMainWindow(); m_controller->requestJump(); })
@@ -609,6 +618,16 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
             m_controller->showConnector(connector);
         });
     }
+    // Calendar and held notifications. They are read later, so the desktop keeps them: nothing here takes them back.
+    const bool summary = kind == QLatin1String("hold_summary"), soon = kind == QLatin1String("meeting_soon");
+    if (summary || soon) {
+        auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));
+        connect(open, &KNotificationAction::activated, this, [this, summary] {
+            if (!isActiveWindow()) m_controller->plan()->keepUnseen(); // as in showAgent
+            showMainWindow();
+            if (summary) m_controller->showWaiting();
+        });
+    }
     if (kind == QLatin1String("update_available")) {
         auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));
         connect(open, &KNotificationAction::activated, this, [this] { showMainWindow(); });
@@ -645,6 +664,10 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         m_pullNotices.insert(slot, n);
     } else {
         m_otherNotices.insert(slot, n);
+        if (summary || soon) {
+            send(n, said);
+            return;
+        }
         // With the window as context: the notification can outlive it.
         QTimer::singleShot(5000, this, [this, slot, n = QPointer<KNotification>(n)] {
             if (!n || m_otherNotices.value(slot) != n) return;

@@ -33,6 +33,7 @@
 #include "models/ticketcheck.h"
 #include "models/inboxreader.h"
 #include "models/connectorscontroller.h"
+#include "models/calendar.h"
 #include "models/questionscontroller.h"
 #include "models/questionspage.h"
 #include "models/workerscontroller.h"
@@ -87,6 +88,9 @@ class AppController : public QObject {
     Q_PROPERTY(int hostCount READ hostCount NOTIFY configChanged)
     // The connector cards, their form, the JQL test and the Inbox rows.
     Q_PROPERTY(sy::ConnectorsController *connectors READ connectors CONSTANT)
+    // Calendar and held notifications
+    Q_PROPERTY(sy::Calendar *calendar READ calendar CONSTANT)
+    Q_PROPERTY(sy::Hold *hold READ hold CONSTANT)
     Q_PROPERTY(QVariantMap groupCounts READ groupCounts NOTIFY countsChanged)
     // False when Core has no sessions.remove (an older Core): every "Remove from list" control is hidden.
     Q_PROPERTY(bool removeSupported READ removeSupported NOTIFY configChanged)
@@ -159,6 +163,8 @@ public:
     sy::QuestionsPage *questions() { return &m_questionsPage; }
     sy::WorkersController m_workers;
     sy::ConnectorsController m_connectorCards;
+    sy::Hold m_hold;
+    sy::Calendar m_calendar; // after m_hold, which it reads
     sy::QuestionsController m_questions;
     sy::QuestionsPage m_questionsPage;
     QVariantMap aboutAgent(const sy::Session &session) const;
@@ -293,6 +299,10 @@ public:
     QVariantMap usageToday() const { return m_usage; }
     int hostCount() const { return m_hosts.rowCount(); }
     sy::ConnectorsController *connectors() { return &m_connectorCards; }
+    sy::Calendar *calendar() { return &m_calendar; }
+    sy::Hold *hold() { return &m_hold; }
+    /// "Waiting on me": where the summary of a hold leads.
+    void showWaiting();
     bool removeSupported() const { return m_removeSupported; }
     QVariantMap groupCounts() const;
     bool coreStarting() const { return m_coreStarting; }

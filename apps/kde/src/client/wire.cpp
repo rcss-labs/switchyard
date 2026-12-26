@@ -588,6 +588,10 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("toolbox_changed")) {
         e.type = Type::ToolboxChanged;
         e.data = data;
+    } else if (type == QLatin1String("calendar_changed")) {
+        e.type = Type::CalendarChanged;
+    } else if (type == QLatin1String("hold_changed")) {
+        e.type = Type::HoldChanged;
     } else if (type == QLatin1String("servers_changed")) {
         e.type = Type::ServersChanged;
         e.data = data;

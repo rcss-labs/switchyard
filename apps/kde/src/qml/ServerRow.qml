@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 
-/// One server of an agent: its name, where it goes, how it is, the key to compare, and what can be asked of it.
+/// One server or database of an agent: its name, where it goes, how it is, the key to compare, and what can be asked of it.
 Rectangle {
     id: card
     required property var row
@@ -101,6 +101,8 @@ Rectangle {
             }
         }
         Line { objectName: "serverTarget-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; quiet: true; text: card.row.target }
+        // A database: the way there and its limits.
+        Line { objectName: "serverSecond-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; quiet: true; small: true; text: card.row.second }
         Line { objectName: "serverProblem-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; text: card.row.problem; color: card.row.keyChanged ? Look.toneInk("bad") : Look.ink; visible: !card.finished && text !== "" }
 
         ColumnLayout {

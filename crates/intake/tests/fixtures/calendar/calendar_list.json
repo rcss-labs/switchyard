@@ -1,0 +1,16 @@
+{
+  "kind": "calendar#calendarList",
+  "etag": "\"p33a\"",
+  "nextSyncToken": "CPDAlvWDx70CEPDAlvWDx70CGAU=",
+  "items": [
+    {"kind": "calendar#calendarListEntry", "id": "dana@example.com", "summary": "dana@example.com", "summaryOverride": "Dana", "primary": true, "accessRole": "owner", "timeZone": "Europe/Berlin", "selected": true},
+    {"kind": "calendar#calendarListEntry", "id": "team@group.calendar.google.com", "summary": "Te\u202eam\nplans", "accessRole": "writer"},
+    {"kind": "calendar#calendarListEntry", "id": "gone@group.calendar.google.com", "summary": "Gone", "deleted": true},
+    {"kind": "calendar#calendarListEntry", "id": "unseen@group.calendar.google.com", "summary": "Hidden", "hidden": true},
+    {"kind": "calendar#calendarListEntry", "summary": "No id"},
+    {"kind": "calendar#calendarListEntry", "id": "..", "summary": "Dots"},
+    {"kind": "calendar#calendarListEntry", "id": 7, "summary": "Number"},
+    "not an entry",
+    {"kind": "calendar#calendarListEntry", "id": "plain@group.calendar.google.com", "summary": 12}
+  ]
+}

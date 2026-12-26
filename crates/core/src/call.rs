@@ -251,6 +251,9 @@ pub struct ServersHostKeyParams {
     /// Base64, as the server offered it.
     #[serde(default)]
     pub key: Option<String>,
+    /// Databases only: `authority` or `none`.
+    #[serde(default)]
+    pub trust: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServersResultParams {
@@ -262,6 +265,9 @@ pub struct ServersResultParams {
     pub outcome: String,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Databases only: what the check of the login found.
+    #[serde(default)]
+    pub access: Option<switchyard_proto::AccessReport>,
 }
 
 fn servers_save_problem(p: &ServersSaveParams) -> Option<FieldProblem> {
@@ -468,6 +474,13 @@ calls! {
         ToolFilesList = "tool_files.list",
 
         TunnelsList = "tunnels.list",
+
+        // Calendar and held notifications
+        CalendarSignIn = "calendar.sign_in",
+        CalendarAccounts = "calendar.accounts",
+        CalendarNow = "calendar.now",
+        HoldGet = "hold.get",
+        HoldRelease = "hold.release",
         TelemetryStatus = "telemetry.status",
         TelemetryPreview = "telemetry.preview",
         TelemetryTest = "telemetry.test",
@@ -615,6 +628,11 @@ calls! {
         ServersSecret(ServersSecretParams) = "servers.secret",
         ServersHostKey(ServersHostKeyParams) = "servers.host_key",
         ServersResult(ServersResultParams) = "servers.result",
+
+        // Calendar and held notifications
+        CalendarSetClient(switchyard_proto::SetClientParams) = "calendar.set_client",
+        CalendarRemoveAccount(switchyard_proto::RemoveAccountParams) = "calendar.remove_account",
+        HoldStart(switchyard_proto::HoldStartParams) = "hold.start",
     }
 }
 
@@ -651,6 +669,8 @@ impl Call {
                 | Call::TerminalsRegister(_)
                 // It saves nothing when its connection closes during the check.
                 | Call::ConnectorsConnect(_)
+                // Calendar and held notifications: closing the connection cancels.
+                | Call::CalendarSignIn
         )
     }
 
@@ -740,6 +760,23 @@ impl Call {
                     }) =>
             {
                 bad("id, outcome or detail do not fit")
+            }
+            // Calendar and held notifications
+            Call::CalendarSetClient(p)
+                if !(p.client_id.is_empty()
+                    || p.client_id.len() <= 200
+                        && p.client_id.ends_with(".apps.googleusercontent.com")) =>
+            {
+                bad("the client ID ends in .apps.googleusercontent.com, at most 200 characters")
+            }
+            Call::CalendarSetClient(p) if p.secret.as_ref().is_some_and(|s| s.len() > 200) => {
+                bad("the client secret is at most 200 characters")
+            }
+            Call::CalendarRemoveAccount(p) if p.account.is_empty() || p.account.len() > 320 => {
+                bad("account must be 1 to 320 characters")
+            }
+            Call::HoldStart(p) if !(1..=240).contains(&p.minutes) => {
+                bad("minutes must be 1 to 240")
             }
             Call::SessionsGet(p)
             | Call::SessionsAttachCommand(p)
@@ -977,6 +1014,18 @@ mod tests {
             ("sessions.list", Value::Null),
             ("agents.kinds", json!({})),
             ("aws.profiles", json!({})),
+            // Calendar and held notifications
+            ("calendar.set_client", json!({"client_id": ""})),
+            ("calendar.sign_in", json!({})),
+            ("calendar.accounts", json!({})),
+            (
+                "calendar.remove_account",
+                json!({"account": "dana@example.com"}),
+            ),
+            ("calendar.now", json!({})),
+            ("hold.get", json!({})),
+            ("hold.start", json!({"minutes": 60})),
+            ("hold.release", json!({})),
             ("sessions.get", id.clone()),
             ("sessions.create", json!({"workspace": {"kind": "scratch"}})),
             (
@@ -1491,6 +1540,95 @@ mod tests {
         for (changed, secret) in [(&json!({}), "x"), (&password, "a\nb")] {
             assert_eq!(save(changed, secret).data, Some(json!({"field": "secret"})));
         }
+    }
+
+    // Calendar and held notifications
+    const CLIENT: &str = "123-abc.apps.googleusercontent.com";
+
+    fn calendar_cases() -> [(&'static str, Value); 8] {
+        [
+            (
+                "calendar.set_client",
+                json!({"client_id": CLIENT, "secret": "s"}),
+            ),
+            ("calendar.sign_in", json!({})),
+            ("calendar.accounts", json!({})),
+            (
+                "calendar.remove_account",
+                json!({"account": "dana@example.com"}),
+            ),
+            ("calendar.now", json!({})),
+            ("hold.get", json!({})),
+            ("hold.start", json!({"minutes": 60})),
+            ("hold.release", json!({})),
+        ]
+    }
+
+    fn checked(method: &str, params: Value) -> Option<i64> {
+        let call = Call::parse(method, &params).unwrap();
+        call.validate().err().map(|e| e.code)
+    }
+
+    #[test]
+    fn a_client_id_is_empty_or_googles() {
+        let longest = format!("{}.apps.googleusercontent.com", "c".repeat(173));
+        for good in ["", CLIENT, &longest] {
+            let params = json!({"client_id": good});
+            assert_eq!(checked("calendar.set_client", params), None, "{good}");
+        }
+        let longer = format!("c{longest}");
+        for bad in ["abc", "x.apps.googleusercontent.com.evil.example", &longer] {
+            let params = json!({"client_id": bad});
+            assert_eq!(
+                checked("calendar.set_client", params),
+                Some(error_code::INVALID_PARAMS),
+                "{bad}"
+            );
+        }
+        let secret = |n: usize| json!({"client_id": CLIENT, "secret": "s".repeat(n)});
+        assert_eq!(checked("calendar.set_client", secret(200)), None);
+        assert_eq!(
+            checked("calendar.set_client", secret(201)),
+            Some(error_code::INVALID_PARAMS)
+        );
+        let account = |n: usize| json!({"account": "a".repeat(n)});
+        assert_eq!(checked("calendar.remove_account", account(320)), None);
+        for n in [0, 321] {
+            assert_eq!(
+                checked("calendar.remove_account", account(n)),
+                Some(error_code::INVALID_PARAMS)
+            );
+        }
+        let params = json!({"client_id": CLIENT, "secret": "hunter2-value"});
+        let call = Call::parse("calendar.set_client", &params).unwrap();
+        assert!(!format!("{call:?}").contains("hunter2-value"));
+    }
+
+    #[test]
+    fn minutes_are_one_to_240() {
+        for good in [1, 60, 240] {
+            assert_eq!(checked("hold.start", json!({"minutes": good})), None);
+        }
+        for bad in [0, 241] {
+            assert_eq!(
+                checked("hold.start", json!({"minutes": bad})),
+                Some(error_code::INVALID_PARAMS),
+                "{bad}"
+            );
+        }
+        for wrong in [json!({}), json!({"minutes": -1})] {
+            let refused = Call::parse("hold.start", &wrong).unwrap_err();
+            assert_eq!(refused.code, error_code::INVALID_PARAMS);
+        }
+    }
+
+    #[test]
+    fn a_host_reaches_no_calendar_call() {
+        for (method, _) in calendar_cases() {
+            assert!(!switchyard_runner::is_link_method(method), "{method}");
+        }
+        let sign_in = Call::parse("calendar.sign_in", &json!({})).unwrap();
+        assert!(sign_in.belongs_to_connection());
     }
 
     #[test]

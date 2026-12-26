@@ -316,6 +316,7 @@ void FakeDaemon::install()
     installInsight();
     installServers();
     installKinds();
+    installCalendar();
     s.setHandler("system.ping", [this](const QJsonObject &) {
         QJsonObject out{{"version", "0.1.0-fake"}};
         if (!capabilities.isEmpty()) out.insert("capabilities", QJsonArray::fromStringList(capabilities));

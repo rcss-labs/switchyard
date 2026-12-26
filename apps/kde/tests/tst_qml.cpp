@@ -42,6 +42,7 @@
 #include "client/links.h"
 #include "testing/fakedaemon.h"
 #include "models/connectors.h"
+#include "models/calendar.h"
 #include "models/itemactions.h"
 
 using namespace sy;
@@ -2870,6 +2871,155 @@ private slots:
         QTRY_VERIFY(!shown(s, "sourcesSave"));
         QCOMPARE(amount->property("text").toString(), QString("0"));
         QCOMPARE(::textOf(s, "awsTagKey"), QString());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // Calendar and held notifications: the card and the row in every state, nothing outside the card.
+    void theCalendarCardAndRowLoadInEveryState()
+    {
+        Harness s;
+        s.daemon.seedCalendar();
+        QVERIFY(s.waitConnected());
+        QTRY_COMPARE(s.controller.calendar()->accounts().size(), 2);
+        const auto outside = [&] {
+            QStringList out;
+            for (const QString &what : cutOff(s.itemNamed("calendarCard")))
+                if (what.startsWith("outside")) out << what;
+            return out;
+        };
+        const auto cardPictures = [&](const QString &name) {
+            for (const auto &[size, suffix] : {std::pair{QSize(1360, 860), ""}, std::pair{QSize(960, 640), "-small"}}) {
+                s.window->resize(size);
+                s.settle(300);
+                auto *card = s.itemNamed("calendarCard");
+                s.scrollTo("calendarCard");
+                QVERIFY2(outside().isEmpty(), qPrintable(name + " " + outside().join(", ")));
+                s.shot(schemeName() + "-" + name + suffix);
+                auto *flick = card->parentItem();
+                while (flick && flick->metaObject()->indexOfProperty("contentY") < 0) flick = flick->parentItem();
+                QVERIFY(flick);
+                // A card longer than the window: the rest of it, too.
+                const double top = flick->property("contentY").toDouble(), view = flick->height();
+                if (card->height() <= view) continue;
+                flick->setProperty("contentY", top + view - 80);
+                s.settle(150);
+                s.shot(schemeName() + "-" + name + "-lower" + suffix);
+                if (card->height() <= 2 * view - 80) continue;
+                flick->setProperty("contentY", top + card->height() - view + 8);
+                s.settle(150);
+                s.shot(schemeName() + "-" + name + "-end" + suffix);
+            }
+        };
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "calendarCard"));
+        cardPictures("calendar-two-accounts");
+
+        s.controller.calendar()->signIn();
+        QTRY_VERIFY(shown(s, "calendarCancel") && shown(s, "calendarWaiting"));
+        cardPictures("calendar-waiting");
+        s.daemon.endSignIn("Sign-in was not finished.");
+        QTRY_VERIFY(shown(s, "calendarSignInProblem"));
+        QVERIFY(!shown(s, "calendarWaiting") && !shown(s, "calendarCancel"));
+        cardPictures("calendar-failed");
+
+        QMetaObject::invokeMethod(s.itemNamed("calendarDisconnect"), "clicked");
+        QTRY_VERIFY(s.itemNamed("calendarDisconnectButtons"));
+        s.settle(300);
+        s.shot(schemeName() + "-calendar-disconnect-asks-small");
+        QVERIFY(QMetaObject::invokeMethod(s.itemNamed("calendarDisconnectButtons"), "rejected"));
+        s.settle(300);
+
+        // Long names shorten; they push nothing out of the card.
+        QJsonObject accounts = s.daemon.calendarAccounts;
+        QJsonArray list = accounts.value("accounts").toArray();
+        QJsonObject first = list.at(0).toObject();
+        first.insert("account", "dana.from.the.department.of.very.long.addresses.and.more@subdomain.example-university.example.com");
+        QJsonArray calendars = first.value("calendars").toArray();
+        QJsonObject team = calendars.at(1).toObject();
+        team.insert("name", "Release planning, on-call rotation and everything else that the whole platform team shares with every other team");
+        calendars.replace(1, team);
+        first.insert("calendars", calendars);
+        list.replace(0, first);
+        accounts.insert("accounts", list);
+        s.daemon.calendarAccounts = accounts;
+        s.daemon.calendarChanged();
+        QTRY_VERIFY(shown(s, "calendarName-team@group.calendar.google.com")
+                    && s.itemNamed("calendarName-team@group.calendar.google.com")->property("text").toString().startsWith("Release"));
+        cardPictures("calendar-long-names");
+        QVERIFY(s.itemNamed("calendarName-team@group.calendar.google.com")->property("truncated").toBool());
+
+        // The client form over the stored client: an empty secret, then a save that failed.
+        s.scrollTo("calendarChange");
+        click(s, "calendarChange");
+        QTRY_VERIFY(shown(s, "calendarClientSave"));
+        QTRY_COMPARE(s.itemNamed("calendarSecretHint")->property("text").toString(), QString("Without a secret the stored one is removed."));
+        pictures(s, "calendar-stored-no-secret", "calendarSecretHint");
+        s.scrollTo("calendarSecret");
+        click(s, "calendarSecret");
+        QTest::keyClicks(s.window->quickWidget(), "not-a-real-secret");
+        s.settle(150);
+        s.daemon.calendarClientFailure = {-32004, "The key store cannot be written."};
+        s.scrollTo("calendarClientSave");
+        click(s, "calendarClientSave");
+        QTRY_COMPARE(s.itemNamed("calendarSecretHint")->property("text").toString(), QString("Paste the secret again."));
+        pictures(s, "calendar-failed-save", "calendarSecretHint");
+        s.daemon.calendarClientFailure.reset();
+        s.scrollTo("calendarClientCancel");
+        click(s, "calendarClientCancel");
+
+        s.daemon.calendarWithoutClient();
+        QTRY_VERIFY(shown(s, "calendarSteps"));
+        cardPictures("calendar-no-client");
+
+        // The row, in every form it has.
+        const auto row = [&](const QString &name, const QString &starts) {
+            QTRY_VERIFY2(s.controller.calendar()->row().value("text").toString().startsWith(starts),
+                         qPrintable(s.controller.calendar()->row().value("text").toString()));
+            s.settle(150);
+            QVERIFY(shown(s, "holdRow"));
+            QVERIFY(!s.itemNamed("holdRowText")->property("truncated").toBool());
+            pictures(s, "row-" + name);
+        };
+        s.openInbox();
+        QVERIFY(!shown(s, "holdRow"));
+        s.daemon.calendarFree(48);
+        row("free", "Free for 48 minutes");
+        s.daemon.calendarFree(0);
+        row("now", "Now");
+        s.daemon.calendarInMeeting(3);
+        row("meeting-held", "In a meeting until");
+        QTRY_VERIFY(s.controller.calendar()->row().value("text").toString().endsWith("3 notifications held"));
+        s.daemon.calendarInMeeting(0);
+        QTRY_VERIFY(s.controller.calendar()->row().value("text").toString().endsWith("notifications are held"));
+        pictures(s, "row-meeting-none-held");
+        s.daemon.holdOff();
+        QTRY_VERIFY(!s.controller.hold()->on());
+        row("meeting-not-held", "In a meeting until");
+        QVERIFY(!shown(s, "holdRowButton"));
+        s.daemon.calendarNow = {};
+        s.daemon.calendarChanged();
+        s.daemon.holdByHand(60, 3);
+        row("by-hand", "Notifications are held until");
+        s.daemon.holdOff();
+        QTRY_VERIFY(!s.controller.hold()->on());
+        s.daemon.calendarProblem();
+        row("problem", "Google Calendar:");
+        click(s, "holdRowButton");
+        QTRY_COMPARE(s.controller.settingsSection(), QString("sources"));
+        QTRY_VERIFY(shown(s, "calendarCard"));
+        QStringList tray;
+        s.daemon.holdByHand(60, 3);
+        QTRY_VERIFY(s.controller.hold()->on());
+        for (QAction *action : s.window->trayMenu()->actions())
+            if (!action->isSeparator()) tray << action->text();
+        qInfo().noquote() << "tray menu, hold on:" << tray.join(" | ");
+        QVERIFY(!tray.contains("Hold notifications for an hour") && tray.contains("Show held notifications (3)"));
+        s.daemon.holdOff();
+        QTRY_VERIFY(!s.controller.hold()->on());
+        tray.clear();
+        for (QAction *action : s.window->trayMenu()->actions())
+            if (!action->isSeparator()) tray << action->text();
+        qInfo().noquote() << "tray menu, hold off:" << tray.join(" | ");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -11036,6 +11186,99 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         QVERIFY(shown(s, "serverSecretSaved") && !shown(s, "serverFormSecret"));
         QVERIFY(s.itemNamed("serverFormSecret")->property("text").toString().isEmpty());
         closed(s, "serverForm");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theDatabaseFormSendsAChangeAndKeepsSecretsNowhere()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.capabilities << "databases";
+        s.daemon.seedServers();
+        openServers(s, 7);
+        QCOMPARE(wordsOf(s, "serversReach"), QString("This agent reaches them by name: yard connect NAME, or yard query NAME for a database"));
+        const auto form = [&s]() { return serverDialog(s, "databaseForm"); };
+        const auto call = [&form](const char *method, const QString &with) { QMetaObject::invokeMethod(form(), method, Q_ARG(QVariant, with)); };
+        const auto accept = [&s]() { return s.itemNamed("databaseFormButtonsAccept"); };
+        const auto typed = [&s]() { return s.itemNamed("databaseFormSecret")->property("text").toString(); };
+        QTemporaryDir dir;
+        QFile ca(dir.filePath("ca.pem"));
+        QVERIFY(ca.open(QIODevice::WriteOnly));
+        ca.write("-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n");
+        ca.close();
+
+        // What is typed and chosen is gone with the form, and a file chooser answered after it gives nothing.
+        QVERIFY(press(s, "databaseAdd"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        write(s, "databaseFormSecret", "typed");
+        form()->setProperty("mode", "ca");
+        call("takeCa", ca.fileName());
+        QVERIFY(!form()->property("caText").toString().isEmpty());
+        closed(s, "databaseForm");
+        QTRY_COMPARE(typed(), QString());
+        QCOMPARE(form()->property("caText").toString(), QString());
+        call("takeCa", ca.fileName());
+        QCOMPARE(form()->property("caText").toString(), QString());
+
+        // The AWS login takes "None" away, also when it was chosen.
+        QVERIFY(press(s, "databaseAdd"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        call("pickThrough", "v1");
+        form()->setProperty("mode", "none");
+        QVERIFY(press(s, "databaseAuth-aws_sso"));
+        QCOMPARE(form()->property("mode").toString(), QString("public"));
+        closed(s, "databaseForm");
+
+        QVERIFY(press(s, "serverEdit-d1"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        QVERIFY(shown(s, "databaseSecretSaved") && !shown(s, "databaseFormSecret"));
+        // Core drops the saved password with the kind.
+        call("pickKind", "mongodb");
+        QTRY_VERIFY(shown(s, "databaseFormSecret") && !shown(s, "databaseSecretSaved"));
+        QCOMPARE(typed(), QString());
+        call("pickKind", "postgres");
+        QTRY_VERIFY(shown(s, "databaseSecretSaved"));
+        // Nothing is saved with a CA file that cannot be used.
+        call("takeCa", dir.filePath("gone.pem"));
+        QVERIFY(!accept()->isEnabled());
+        QTRY_VERIFY(wordsOf(s, "serverError-database-tls").contains("Could not read gone.pem"));
+        call("takeCa", ca.fileName());
+        QVERIFY(accept()->isEnabled());
+        closed(s, "databaseForm");
+
+        // A refusal stands beside its field; the change that goes through is the database as it was.
+        QVERIFY(press(s, "serverEdit-d1"));
+        QTRY_VERIFY(isOpen(s, "databaseForm"));
+        s.daemon.serverSaveFailure = {-32602, "Core's words."};
+        s.daemon.serverSaveField = "hide";
+        QVERIFY(press(s, "databaseFormButtonsAccept"));
+        QTRY_VERIFY(wordsOf(s, "serverError-database-hide").contains("Core's words."));
+        s.daemon.serverSaveFailure.reset();
+        const int before = s.daemon.serverSaves.size();
+        QVERIFY(press(s, "databaseFormButtonsAccept"));
+        QTRY_COMPARE(s.daemon.serverSaves.size(), before + 1);
+        QCOMPARE(s.daemon.serverSaves.last(),
+                 (QJsonObject{{"session_id", "s3"}, {"server", QJsonObject{
+                     {"id", "d1"}, {"name", "orders"}, {"protocol", "postgres"}, {"address", "orders.internal"}, {"database", "shop"}, {"user", "agent_ro"},
+                     {"auth", "password"}, {"through", "v1"}, {"tls", QJsonObject{{"mode", "ca"}}}, {"limits", QJsonObject{{"seconds", 30}, {"rows", 500}}},
+                     {"hide", QJsonArray{"email", "phone", "*name*"}}}}}));
+        QTRY_VERIFY(!isOpen(s, "databaseForm"));
+
+        const auto removes = [&s](const QString &id) {
+            if (!press(s, "serverRemove-" + id) || !QTest::qWaitFor([&] { return isOpen(s, "serverRemove"); })) return QString();
+            const QString title = serverDialog(s, "serverRemove")->property("title").toString();
+            QMetaObject::invokeMethod(serverDialog(s, "serverRemove"), "close");
+            return QTest::qWaitFor([&] { return !isOpen(s, "serverRemove"); }) ? title : QString();
+        };
+        QCOMPARE(removes("d1"), QString("Remove database"));
+        QCOMPARE(removes("v1"), QString("Remove server"));
+        // Without a database, offered or listed, the line is as before.
+        QJsonObject list = s.daemon.serverLists.value("s3");
+        list.insert("servers", QJsonArray{list.value("servers").toArray().first()});
+        list.remove("database_protocols");
+        s.daemon.serverLists.insert("s3", list);
+        s.daemon.serversChanged("s3");
+        QTRY_COMPARE(wordsOf(s, "serversReach"), QString("This agent reaches them by name: yard connect NAME"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

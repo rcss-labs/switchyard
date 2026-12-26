@@ -12,6 +12,10 @@ mod aws_tests;
 mod branches_page;
 mod bundle_tell;
 mod bundles_tab;
+// Calendar and held notifications
+mod calendar_card;
+#[cfg(test)]
+mod calendar_tests;
 mod collision_views;
 mod connectors;
 #[cfg(test)]
@@ -20,6 +24,7 @@ mod copies;
 #[cfg(test)]
 mod copies_tests;
 mod ctx;
+mod database_form;
 mod desktop_search;
 mod dialogs;
 mod disconnected;
@@ -29,6 +34,8 @@ mod files;
 mod files_tab;
 mod fit;
 mod graph;
+// Calendar and held notifications
+mod hold_row;
 mod icon_count;
 mod in_line;
 mod inbox;
@@ -147,7 +154,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(0u8),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Open straight to a screen: inbox[:ITEM[:PIXELS]], usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]|::ask|::answer], settings[:PAGE], new-agent, send:ITEM",
+        "Open straight to a screen: inbox[:ITEM[:PIXELS]], usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]|::ask|::answer], settings[:PAGE], calendar[:PIXELS|:add|:disconnect], new-agent, send:ITEM",
         Some("SCREEN"),
     );
     let screen: Rc<RefCell<Option<String>>> = Rc::default();
@@ -335,6 +342,28 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             }
         }),
     );
+
+    // Calendar and held notifications
+    for (name, to) in [
+        ("open-waiting", UiCommand::OpenQuestions),
+        (
+            "open-calendar",
+            UiCommand::OpenSettings(SettingsPage::Sources),
+        ),
+    ] {
+        let w = w.clone();
+        add(
+            name,
+            None,
+            Box::new(move || {
+                if let Some(win) = w.upgrade() {
+                    win.notice_clicked();
+                    win.command(to.clone());
+                    win.window.present();
+                }
+            }),
+        );
+    }
 
     // Notification clicks.
     app.add_action(&win.answer_action());

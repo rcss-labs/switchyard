@@ -189,6 +189,11 @@ pub enum Event {
         session_id: String,
         bundle: Box<crate::bundle::Bundle>,
     },
+    // Calendar and held notifications
+    /// Clients call `calendar.accounts` and `calendar.now` again.
+    CalendarChanged {},
+    /// Clients call `hold.get` again.
+    HoldChanged {},
     /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
@@ -205,7 +210,7 @@ pub enum Event {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
     /// A session starts to wait for the owner: the title is its name, the body what it asks.
@@ -238,6 +243,11 @@ pub enum NoticeKind {
     AgentOpened,
     /// An agent's own connection to a server needs the owner: the title is the session's name.
     ServerNeedsYou,
+    // Calendar and held notifications
+    /// A meeting begins soon and agents wait for the owner.
+    MeetingSoon,
+    /// The one notification after a hold.
+    HoldSummary,
 }
 
 /// Core watches for circles: `Session.circles`, `sessions.circles`, `sessions.tell`.
@@ -295,6 +305,13 @@ pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
 /// `servers.*`, the event `servers_changed` and the notice `server_needs_you`.
 pub const CAPABILITY_SERVERS: &str = "servers";
+// Calendar and held notifications
+/// `calendar.*`, the setting `calendar` and the event `calendar_changed`.
+pub const CAPABILITY_CALENDAR: &str = "calendar";
+/// `hold.*` and the event `hold_changed`.
+pub const CAPABILITY_HOLD: &str = "hold";
+/// Databases among an agent's servers (`docs/api.md`, "Databases").
+pub const CAPABILITY_DATABASES: &str = "databases";
 /// The kind `opencode` and `agents.kinds`.
 pub const CAPABILITY_AGENT_OPENCODE: &str = "agent_opencode";
 /// `telemetry.*` and the setting `telemetry`.

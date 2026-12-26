@@ -57,6 +57,9 @@ pub struct CoreConfig {
     /// A round of AWS checks this often, and no look in between; `Duration::MAX`: no round at
     /// all. `None` but in tests: the rounds then keep their own times.
     pub aws_round_every: Option<Duration>,
+    /// A round of the calendar this often; `Duration::MAX`: no loop of the calendar at all.
+    /// `None` but in tests: every 5 minutes.
+    pub calendar_round_every: Option<Duration>,
     /// How long one old copy is measured before it shows as "more than".
     pub copy_measure_limit: Duration,
     /// How long the removal of a copy on a host is waited for before its outcome counts as
@@ -75,6 +78,54 @@ pub struct CoreConfig {
     /// How often the servers of agents are counted for their rows; `None` only when asked.
     pub running_interval: Option<Duration>,
     pub updates: crate::engine::updates::UpdateConfig,
+    /// Where Google is asked. Another one only on this computer, for tests.
+    pub google: GoogleAddresses,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoogleAddresses {
+    /// The page the owner agrees on.
+    pub auth: String,
+    /// Where codes and refresh tokens are exchanged.
+    pub token: String,
+    /// The Calendar API, without a slash at the end.
+    pub api: String,
+}
+
+impl Default for GoogleAddresses {
+    fn default() -> Self {
+        Self {
+            auth: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            token: "https://oauth2.googleapis.com/token".into(),
+            api: "https://www.googleapis.com/calendar/v3".into(),
+        }
+    }
+}
+
+impl GoogleAddresses {
+    /// `SWITCHYARD_GOOGLE_URL` names a stand-in: `http://127.0.0.1:PORT` or
+    /// `http://localhost:PORT`. Anything else would send the owner's login elsewhere and is
+    /// ignored.
+    pub fn from_env(value: Option<&str>) -> Self {
+        let Some(value) = value else {
+            return Self::default();
+        };
+        let port = ["http://127.0.0.1:", "http://localhost:"]
+            .iter()
+            .find_map(|start| value.strip_prefix(start));
+        let ok = port.is_some_and(|port| {
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0)
+        });
+        if !ok {
+            tracing::warn!("SWITCHYARD_GOOGLE_URL is not an address of this computer; ignored");
+            return Self::default();
+        }
+        Self {
+            auth: format!("{value}/o/oauth2/v2/auth"),
+            token: format!("{value}/token"),
+            api: format!("{value}/calendar/v3"),
+        }
+    }
 }
 
 /// Which Docker Core looks at for `machine.status`, and how often (docs/api.md, "Containers").
@@ -183,6 +234,7 @@ impl CoreConfig {
             monitor_interval: Duration::from_secs(2),
             yumdrake_check_every: Duration::from_secs(3600),
             aws_round_every: None,
+            calendar_round_every: None,
             copy_measure_limit: Duration::from_secs(60),
             copy_remove_limit: Duration::from_secs(1800),
             progress_interval: Duration::from_secs(2),
@@ -193,6 +245,12 @@ impl CoreConfig {
             docker: DockerConfig::standard(),
             running_interval: Some(Duration::from_secs(60)),
             updates: crate::engine::updates::UpdateConfig::for_this_system(),
+            google: GoogleAddresses::from_env(
+                std::env::var("SWITCHYARD_GOOGLE_URL")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .as_deref(),
+            ),
         })
     }
 
@@ -252,6 +310,34 @@ mod tests {
             let found = default_agent_socket_dir(|v| (v == "TMPDIR").then(|| tmp.into()), 501);
             assert_eq!(found, PathBuf::from(dir));
             assert!(found.as_os_str().len() + SOCKET_NAME_LEN <= SOCKET_PATH_MAX);
+        }
+    }
+
+    #[test]
+    fn google_is_only_replaced_by_this_computer() {
+        let real = GoogleAddresses::default();
+        assert_eq!(real.auth, "https://accounts.google.com/o/oauth2/v2/auth");
+        assert_eq!(real.token, "https://oauth2.googleapis.com/token");
+        assert_eq!(real.api, "https://www.googleapis.com/calendar/v3");
+        assert_eq!(GoogleAddresses::from_env(None), real);
+        for base in ["http://127.0.0.1:8099", "http://localhost:8099"] {
+            let other = GoogleAddresses::from_env(Some(base));
+            assert_eq!(other.auth, format!("{base}/o/oauth2/v2/auth"));
+            assert_eq!(other.token, format!("{base}/token"));
+            assert_eq!(other.api, format!("{base}/calendar/v3"));
+        }
+        for bad in [
+            "https://evil.example",
+            "http://10.0.0.5:80",
+            "http://127.0.0.1.evil.example:80",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:+80",
+            "http://127.0.0.1:80@evil.example",
+            "http://localhost:80/path",
+            "https://127.0.0.1:80",
+        ] {
+            assert_eq!(GoogleAddresses::from_env(Some(bad)), real, "{bad}");
         }
     }
 }

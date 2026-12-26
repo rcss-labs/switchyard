@@ -1,0 +1,20 @@
+{
+  "kind": "calendar#events",
+  "somethingNew": {"nested": [1, 2, 3]},
+  "items": [
+    null,
+    7,
+    "event",
+    [],
+    {},
+    {"id": "no-end", "start": {"dateTime": "2026-12-28T09:00:00Z"}},
+    {"id": "all-day", "start": {"date": "2026-12-28"}, "end": {"date": "2026-12-29"}},
+    {"id": "bad-time", "start": {"dateTime": "soon"}, "end": {"dateTime": 4}},
+    {"id": "start-text", "start": "2026-12-28T09:00:00Z", "end": "2026-12-28T10:00:00Z"},
+    {"id": "empty", "start": {"dateTime": "2026-12-28T09:00:00Z"}, "end": {"dateTime": "2026-12-28T09:00:00Z"}},
+    {"id": "backwards", "start": {"dateTime": "2026-12-28T10:00:00Z"}, "end": {"dateTime": "2026-12-28T09:00:00Z"}},
+    {"id": "odd", "iCalUID": 3, "summary": ["x"], "status": 5, "eventType": 9, "transparency": false, "attendees": "nobody", "hangoutLink": 1, "htmlLink": {}, "conferenceData": {"entryPoints": "none"}, "newField": true, "start": {"dateTime": "2026-12-28T09:00:00Z"}, "end": {"dateTime": "2026-12-28T10:00:00Z"}},
+    {"id": "guests", "attendees": [null, 3, {"self": "yes"}, {"self": true, "responseStatus": 8}], "conferenceData": {"entryPoints": [null, {"entryPointType": "video"}]}, "start": {"dateTime": "2026-12-28T11:00:00Z"}, "end": {"dateTime": "2026-12-28T12:00:00Z"}},
+    {"id": "good", "iCalUID": "good@google.com", "summary": "Sprint review", "start": {"dateTime": "2026-12-28T13:00:00Z"}, "end": {"dateTime": "2026-12-28T14:00:00Z"}}
+  ]
+}

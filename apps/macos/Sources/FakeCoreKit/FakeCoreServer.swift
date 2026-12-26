@@ -48,6 +48,8 @@ public final class FakeCoreServer: @unchecked Sendable {
         let connection: SocketConnection
         var subscribed = false
         var gone = false
+        /// The `calendar.sign_in` that was made on this connection.
+        var signIn: Int?
         init(_ c: SocketConnection) { connection = c }
     }
 
@@ -134,7 +136,13 @@ public final class FakeCoreServer: @unchecked Sendable {
                 guard let self else { break }
                 Task.detached { await self.respond(to: line, client: client) }
             }
-            self?.lock.withLock { client.gone = true; _ = self?.clients.removeValue(forKey: key) }
+            let signIn = self?.lock.withLock { () -> Int? in
+                client.gone = true
+                _ = self?.clients.removeValue(forKey: key)
+                return client.signIn
+            }
+            // Like Core: a sign-in whose connection closed is cancelled.
+            if let signIn = signIn ?? nil { self?.state.calendarSignInClosed(signIn) }
         }
     }
 
@@ -160,6 +168,11 @@ public final class FakeCoreServer: @unchecked Sendable {
             do { outcome = .success(try telemetry.handle(method, params, state) ?? state.handle(method: method, params: params)) }
             catch let f as RPCFailure { outcome = .failure(f) }
             catch { outcome = .failure(RPCFailure(-32603, "\(error)")) }
+        }
+        if method == "calendar.sign_in", case .success = outcome {
+            let token = state.calendarSignInToken
+            let gone = lock.withLock { client.signIn = token; return client.gone }
+            if gone { state.calendarSignInClosed(token) }
         }
         // The answer is made already: it is old when it arrives.
         if let d = lateDelays[method] { try? await Task.sleep(for: d) }

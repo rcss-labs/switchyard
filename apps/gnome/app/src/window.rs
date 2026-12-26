@@ -1033,6 +1033,34 @@ impl MainWindow {
                     }
                 }
             }
+            // `calendar[:PIXELS|:add|:disconnect]`: the calendar card, scrolled to, or with
+            // that button of it pressed.
+            Some("calendar") => {
+                let what = parts.next().unwrap_or_default().to_string();
+                self.handle(UiCommand::OpenSettings(SettingsPage::Sources));
+                let win = self.clone();
+                later(1500, move || {
+                    let root = win.window.upcast_ref::<gtk::Widget>().clone();
+                    let Some(card) = find(&root, "sy-calendar-card") else {
+                        return;
+                    };
+                    let page = card
+                        .ancestor(gtk::ScrolledWindow::static_type())
+                        .and_downcast::<gtk::ScrolledWindow>();
+                    let content = page.as_ref().and_then(|p| p.child());
+                    if let (Some(page), Some(content)) = (page, content) {
+                        if let Some(at) = card.compute_bounds(&content) {
+                            let below = what.parse::<f64>().unwrap_or(0.0);
+                            let adjustment = page.vadjustment();
+                            adjustment.set_value(adjustment.value() + f64::from(at.y()) + below);
+                        }
+                    }
+                    // Only against the fake Core: a command line must not start a sign-in.
+                    if win.ctx.controller.snapshot().demo_core() {
+                        click(&root, &format!("sy-calendar-{what}"));
+                    }
+                });
+            }
             // `credential:new|aws|hidden|shown`: the dialog of a credential.
             Some("credential") => {
                 let which = parts.next().unwrap_or_default().to_string();
@@ -1372,7 +1400,9 @@ impl MainWindow {
             crate::icon_count::show(&self.app, waiting);
         }
         if let Some(tray) = self.tray.borrow().as_ref() {
-            tray.update(waiting, state.update_menu_entry());
+            // Calendar and held notifications
+            let hold = app_core::calendar::tray_entry(state);
+            tray.update(waiting, state.update_menu_entry(), hold);
         }
     }
 
@@ -1385,6 +1415,8 @@ impl MainWindow {
             }
             TrayCommand::RestartApp => self.restart_app(None),
             TrayCommand::Quit => self.quit_app(),
+            // Calendar and held notifications
+            TrayCommand::Hold(release) => crate::hold_row::hold(&self.ctx, release),
         }
     }
 

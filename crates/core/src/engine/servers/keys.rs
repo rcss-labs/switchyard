@@ -1,4 +1,5 @@
-//! Host keys and certificates: what was offered, what the owner accepted.
+//! Host keys and certificates: what was offered, what the owner accepted, and for a database
+//! what `yard` verified itself.
 
 use super::super::*;
 use super::book::{settle, FullKey, Stored};
@@ -7,8 +8,56 @@ use super::secret::changed_since;
 use crate::call::{ServersAcceptParams, ServersHostKeyParams};
 use base64::Engine as _;
 use switchyard_proto::{
-    KeyPrint, Servers, HOST_KEY_ACCEPTED, HOST_KEY_CHANGED, HOST_KEY_OFFERED, KEY_TYPE_X509,
+    is_database, KeyPrint, Server, Servers, HOST_KEY_ACCEPTED, HOST_KEY_CHANGED, HOST_KEY_OFFERED,
+    KEY_TYPE_X509, KEY_TYPE_X509_CA, TLS_CA, TLS_NONE, TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY,
+    TRUST_NONE,
 };
+
+/// The key type under which the attempt of a database without TLS counts as having shown a key.
+const NO_KEY: &str = "none";
+
+/// Who says that the other end is the right one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verifier {
+    /// The owner accepted this very key: `ssh`, RDP and a `pinned` database.
+    Owner,
+    /// The owner accepted an authority, and `yard` verifies against it: `public` and `ca`.
+    Authority,
+    /// Nobody: a database without TLS.
+    Nobody,
+    /// A database that does not say how: nothing is shown and nothing is given.
+    Unknown,
+}
+
+fn verifier(server: &Server) -> Verifier {
+    let mode = server.tls.as_ref().map(|tls| tls.mode.as_str());
+    match (is_database(&server.protocol), mode) {
+        (false, _) | (true, Some(TLS_PINNED)) => Verifier::Owner,
+        (true, Some(TLS_PUBLIC | TLS_CA)) => Verifier::Authority,
+        (true, Some(TLS_NONE)) => Verifier::Nobody,
+        (true, _) => Verifier::Unknown,
+    }
+}
+
+/// Whether `shown`, the key an attempt showed, still counts for this server. The caller checks
+/// the attempt's revision.
+pub(super) fn counts(stored: &Stored, shown: &FullKey) -> bool {
+    let database = is_database(&stored.server.protocol);
+    let accepted = stored.accepted.as_ref() == Some(shown);
+    match verifier(&stored.server) {
+        Verifier::Owner => accepted && (!database || shown.key_type == KEY_TYPE_X509),
+        // Each connection keeps the certificate it verified itself: another one that was
+        // verified meanwhile says nothing about it.
+        Verifier::Authority => shown.key_type == KEY_TYPE_X509,
+        Verifier::Nobody => accepted && shown.key_type == NO_KEY,
+        Verifier::Unknown => false,
+    }
+}
+
+/// Whether the stored accepted key can differ from the one a connection that counts showed.
+pub(super) fn accepted_may_change(server: &Server) -> bool {
+    verifier(server) == Verifier::Authority
+}
 
 impl Engine {
     pub(crate) async fn servers_accept_key(
@@ -48,6 +97,7 @@ impl Engine {
     /// `{lines}`.
     pub(crate) async fn servers_host_key(&self, p: ServersHostKeyParams) -> ApiResult {
         let session = self.session(&p.session_id)?;
+        let half_a_key = p.key_type.is_some() || p.key.is_some();
         let offered = match (p.key_type, p.key) {
             (Some(key_type), Some(key)) => {
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -62,14 +112,45 @@ impl Engine {
             }
             _ => None,
         };
-        let shown = offered.as_ref().map(|(key, _)| key.clone());
+        let trust = p.trust.as_deref();
+        let mut shown = offered.as_ref().map(|(key, _)| key.clone());
         let mut stale = false;
+        let mut refused = false;
         let stored = self.change_server(&p.session_id, &p.id, |stored| {
             stale = stored.server.revision != p.revision;
-            !stale && offered.is_some_and(|(key, print)| offer(stored, key, print))
+            if stale {
+                return false;
+            }
+            match (verifier(&stored.server), trust, offered) {
+                (Verifier::Owner, None, Some((key, print))) => offer(stored, key, print),
+                (Verifier::Authority, Some(TRUST_AUTHORITY), Some((key, print)))
+                    if key.key_type == KEY_TYPE_X509 =>
+                {
+                    believe(stored, key, Some(print))
+                }
+                // No key at all, not even a part of one.
+                (Verifier::Nobody, Some(TRUST_NONE), None) if !half_a_key => {
+                    let key = FullKey {
+                        key_type: NO_KEY.into(),
+                        key: String::new(),
+                    };
+                    shown = Some(key.clone());
+                    believe(stored, key, None)
+                }
+                (_, None, None) => false,
+                _ => {
+                    refused = true;
+                    false
+                }
+            }
         })?;
         if stale {
             return Err(changed_since());
+        }
+        if refused {
+            return Err(invalid(
+                "This server's certificate is not accepted this way.",
+            ));
         }
         if let Some(key) = shown {
             let is_accepted = stored.accepted.as_ref() == Some(&key);
@@ -84,13 +165,45 @@ impl Engine {
                 self.server_tell_owner(&session, &stored.server);
             }
         }
-        let lines: Vec<String> = stored
-            .accepted
-            .iter()
-            .map(|key| format!("{} {} {}", p.asked, key.key_type, key.key))
-            .collect();
+        let line = |key_type: &str, key: &str| format!("{} {key_type} {key}", p.asked);
+        let accepted = || {
+            let accepted = stored.accepted.iter();
+            accepted
+                .map(|key| line(&key.key_type, &key.key))
+                .collect::<Vec<_>>()
+        };
+        let lines: Vec<String> = match (verifier(&stored.server), trust) {
+            (Verifier::Owner, _) | (Verifier::Authority, Some(_)) => accepted(),
+            (Verifier::Authority, None) => {
+                let ca = stored.server.tls.as_ref().is_some_and(|t| t.mode == TLS_CA);
+                let certificates = stored.ca.iter().filter(|_| ca);
+                certificates
+                    .map(|der| line(KEY_TYPE_X509_CA, der))
+                    .collect()
+            }
+            (Verifier::Nobody | Verifier::Unknown, _) => Vec::new(),
+        };
         Ok(json!({ "lines": lines }))
     }
+}
+
+/// What `yard` says it verified, or that there is nothing to verify: it becomes the accepted
+/// key without the owner. True when what is stored changed.
+fn believe(stored: &mut Stored, key: FullKey, print: Option<KeyPrint>) -> bool {
+    let state = stored.server.host_key.state.clone();
+    if state == HOST_KEY_ACCEPTED && stored.accepted.as_ref() == Some(&key) {
+        return false;
+    }
+    stored.accepted = Some(key);
+    stored.offered = None;
+    stored.server.host_key.accepted = print;
+    stored.server.host_key.offered = None;
+    stored.server.host_key.state = HOST_KEY_ACCEPTED.into();
+    // Only a key that waited for the owner changes what the row says.
+    if [HOST_KEY_OFFERED, HOST_KEY_CHANGED].contains(&state.as_str()) {
+        settle(stored);
+    }
+    true
 }
 
 /// What the server showed. True when what is stored changed.

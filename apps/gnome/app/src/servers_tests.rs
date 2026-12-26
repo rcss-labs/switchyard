@@ -6,7 +6,8 @@ use crate::runterm::tests::{pump_until, pump_until_idle};
 use adw::prelude::*;
 use app_core::panel::Panel;
 use app_core::testing::{
-    changed_key_server, enable_servers, server, FakeData, Tried, FINGERPRINT, OTHER_FINGERPRINT,
+    changed_key_server, enable_databases, enable_servers, server, FakeData, Tried, FINGERPRINT,
+    OTHER_FINGERPRINT,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -30,6 +31,18 @@ pub fn the_servers_panel() {
     a_key_that_arrives_during_the_question_is_not_accepted();
     nothing_to_use_and_a_finished_agent();
     twenty_long_names_fit_a_narrow_panel();
+    a_database_row_shows_reads_only();
+    a_login_that_can_write_shows_its_findings();
+    the_form_sends_what_the_contract_names();
+    none_is_offered_only_through_a_server();
+    aws_login_is_postgres_only();
+    a_field_refusal_stands_beside_its_field();
+    without_the_capability_nothing_is_offered();
+    the_ca_text_is_sent_and_never_shown();
+    a_saved_password_does_not_go_with_another_kind();
+    a_replaced_password_does_not_go_with_another_kind();
+    a_database_save_that_answers_late_changes_nothing_else();
+    a_database_password_does_not_outlive_its_form();
 }
 
 fn with(width: i32, edit: impl FnOnce(&mut FakeData)) -> Page {
@@ -863,5 +876,539 @@ fn twenty_long_names_fit_a_narrow_panel() {
         let button = button.downcast::<gtk::Button>().unwrap();
         assert!(button.is_focusable() && button.label().is_some());
     }
+    close(page);
+}
+
+// ----- databases -----
+
+fn databases(width: i32, edit: impl FnOnce(&mut FakeData)) -> Page {
+    open(width, |data| {
+        enable_databases(data);
+        edit(data);
+    })
+}
+
+/// The list of the first agent of the fake Core.
+fn list_of(data: &mut FakeData) -> &mut switchyard_proto::Servers {
+    let id = data.sessions[0].id.clone();
+    data.servers.as_mut().unwrap().lists.get_mut(&id).unwrap()
+}
+
+/// The words of a dropdown.
+fn items(page: &Page, name: &str) -> Vec<String> {
+    let model = get::<gtk::DropDown>(page, name).model().unwrap();
+    let list = model.downcast::<gtk::StringList>().unwrap();
+    (0..list.n_items())
+        .filter_map(|at| list.string(at).map(|s| s.to_string()))
+        .collect()
+}
+
+fn pick(page: &Page, name: &str, word: &str) {
+    let at = items(page, name).iter().position(|w| w == word);
+    let at = at.unwrap_or_else(|| panic!("{name} has no {word}: {:?}", items(page, name)));
+    get::<gtk::DropDown>(page, name).set_selected(at as u32);
+    pump_until_idle();
+}
+
+fn picked(page: &Page, name: &str) -> String {
+    let at = get::<gtk::DropDown>(page, name).selected() as usize;
+    items(page, name)[at].clone()
+}
+
+/// What the file chooser answers.
+fn ca_file(page: &Page, path: &std::path::Path) {
+    let field = get::<gtk::Widget>(page, "sy-database-form-tls");
+    field
+        .activate_action(
+            "database.ca-file",
+            Some(&path.to_string_lossy().to_variant()),
+        )
+        .expect("the form takes a file");
+    pump_until_idle();
+}
+
+fn route(page: &Page, id: &str) -> String {
+    let row: gtk::Widget = get(page, &format!("sy-server:{id}"));
+    let line = named(&row, "sy-server-route");
+    line.downcast::<gtk::Label>().unwrap().text().to_string()
+}
+
+fn a_database_row_shows_reads_only() {
+    let page = databases(1000, |data| {
+        let list = list_of(data);
+        let mut direct = list.servers[1].clone();
+        direct.id = "d3".into();
+        direct.name = "billing".into();
+        direct.through = None;
+        direct.database = None;
+        direct.port = Some(6432);
+        direct.state = "needs_you".into();
+        direct.access = None;
+        direct.problem = None;
+        direct.host_key.state = "offered".into();
+        direct.host_key.offered = Some(switchyard_proto::KeyPrint {
+            key_type: "x509".into(),
+            fingerprint: "AA:BB:CC".into(),
+            at: chrono::Utc::now(),
+        });
+        list.servers.push(direct);
+    });
+    let orders = row(&page, "d1");
+    let at = chrono::Local::now().format("%H:%M").to_string();
+    for said in [
+        "orders",
+        "Postgres",
+        "agent_ro@orders.internal / shop",
+        &format!("Reads only \u{b7} {at}"),
+    ] {
+        assert!(orders.contains(said), "{said}: {orders}");
+    }
+    assert_eq!(route(&page, "d1"), "through db1 \u{b7} 30 s, 500 rows");
+    assert_eq!(route(&page, "d3"), "30 s, 500 rows");
+    assert!(row(&page, "d3").contains("agent_ro@orders.internal, port 6432"));
+    assert_eq!(
+        text_of(&page, "sy-servers-intro"),
+        "This agent reaches them by name: yard connect NAME, or yard query NAME for a database"
+    );
+    click(&page, "sy-server-remove:d1");
+    let dialog = question(&page);
+    assert_eq!(dialog.heading().unwrap(), "Remove database");
+    answer(&dialog, "cancel");
+    assert!(row(&page, "d2").contains("MongoDB"));
+    assert!(row(&page, "d2").contains("reader@10.0.4.9 / events"));
+    for act in ["try", "edit", "remove"] {
+        assert!(sensitive(&page, &format!("sy-server-{act}:d1")), "{act}");
+    }
+    assert!(!there(&page, "sy-server-open:d1"));
+    let accept: gtk::Button = get(&page, "sy-server-accept:d3");
+    assert_eq!(accept.label().unwrap(), "Accept certificate");
+    assert!(get::<gtk::Button>(&page, "sy-servers-add-database").is_visible());
+    assert_eq!(
+        get::<gtk::Button>(&page, "sy-servers-add-database")
+            .label()
+            .unwrap(),
+        "Add database"
+    );
+    click(&page, "sy-server-try:d1");
+    until(&page, "the try", |p| called(p, method::SERVERS_TRY) == 1);
+    close(page);
+}
+
+fn a_login_that_can_write_shows_its_findings() {
+    let text = "This login can write: It may insert in \"events\". It may remove in \"events\". \
+                It may create in the schema public. Use a login that can only read.";
+    let page = databases(1000, |data| {
+        let list = list_of(data);
+        let events = &mut list.servers[2];
+        events.problem.as_mut().unwrap().text = text.into();
+        events.access.as_mut().unwrap().findings = [
+            "It may insert in \"events\".",
+            "It may remove in \"events\".",
+            "It may create in the schema public.",
+        ]
+        .map(String::from)
+        .to_vec();
+        // Notes of a login that only reads are no warning.
+        let orders = &mut list.servers[1];
+        orders.access.as_mut().unwrap().findings = vec!["dblink is installed.".into()];
+    });
+    let events = row(&page, "d2");
+    // Core's sentence, whole, names the findings: they are not listed a second time.
+    assert!(events.contains(text), "{events}");
+    assert_eq!(events.matches("It may insert").count(), 1, "{events}");
+    assert!(!events.contains("Reads only"), "{events}");
+    assert!(!row(&page, "d1").contains("dblink"));
+    close(page);
+}
+
+fn the_form_sends_what_the_contract_names() {
+    let page = databases(1000, |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    let pem = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
+    let file = dir.path().join("bundle.pem");
+    std::fs::write(&file, pem).unwrap();
+    let fill = |name: &str| {
+        click(&page, "sy-servers-add-database");
+        assert_eq!(picked(&page, "sy-database-form-protocol"), "Postgres");
+        set(&page, "sy-database-form-name", name);
+        set(&page, "sy-database-form-address", "pg.example");
+        set(&page, "sy-database-form-database", "shop");
+        set(&page, "sy-database-form-user", "agent_ro");
+    };
+    let save = |saves: usize| {
+        click(&page, "sy-database-form-save");
+        until(&page, "the save and the try", |p| {
+            called(p, method::SERVERS_SAVE) == saves
+                && called(p, method::SERVERS_TRY) == saves
+                && !there(p, "sy-database-form-save")
+        });
+        sent(&page, method::SERVERS_SAVE).unwrap()
+    };
+    let server = |name: &str, auth: &str, tls: Value| {
+        json!({"name": name, "protocol": "postgres", "address": "pg.example",
+            "database": "shop", "user": "agent_ro", "auth": auth, "tls": tls,
+            "limits": {"seconds": 30, "rows": 500}})
+    };
+    fill("a");
+    assert_eq!(
+        text_of(&page, "sy-database-form-name-help"),
+        "The agent uses this name: yard query a"
+    );
+    assert_eq!(
+        text_of(&page, "sy-database-form-secret-help"),
+        "Kept in your keyring. The agent is not shown it."
+    );
+    assert_eq!(
+        items(&page, "sy-database-form-protocol"),
+        ["Postgres", "MongoDB"]
+    );
+    let port: gtk::Entry = get(&page, "sy-database-form-port");
+    assert_eq!(port.placeholder_text().unwrap(), "5432");
+    click(&page, "sy-database-form-howto");
+    let howto = text_of(&page, "sy-database-form-howto-text");
+    assert!(
+        howto.contains("GRANT pg_read_all_data TO LOGIN;"),
+        "{howto}"
+    );
+    assert!(there(&page, "sy-database-form-howto-copy"));
+    set(&page, "sy-database-form-secret", "correct horse");
+    assert_eq!(
+        save(1),
+        json!({"session_id": page.id, "secret": "correct horse",
+            "server": server("a", "password", json!({"mode": "public"}))})
+    );
+    // A CA file, with the fields that are left empty by most.
+    fill("b");
+    pick(&page, "sy-database-form-tls", "A CA file");
+    ca_file(&page, &file);
+    set(&page, "sy-database-form-port", "6432");
+    set(&page, "sy-database-form-seconds", "60");
+    set(&page, "sy-database-form-rows", "20");
+    set(&page, "sy-database-form-hide", " email, phone,,*name* ");
+    let mut expected = server("b", "password", json!({"mode": "ca", "ca": pem}));
+    expected["ca_name"] = "bundle.pem".into();
+    expected["port"] = 6432.into();
+    expected["limits"] = json!({"seconds": 60, "rows": 20});
+    expected["hide"] = json!(["email", "phone", "*name*"]);
+    assert_eq!(save(2)["server"], expected);
+    fill("c");
+    pick(&page, "sy-database-form-tls", "This certificate only");
+    assert_eq!(
+        save(3)["server"],
+        server("c", "password", json!({"mode": "pinned"}))
+    );
+    fill("d");
+    pick(&page, "sy-database-form-through", "through db1");
+    pick(
+        &page,
+        "sy-database-form-tls",
+        "None (only through a server)",
+    );
+    let mut expected = server("d", "password", json!({"mode": "none"}));
+    expected["through"] = "s1".into();
+    assert_eq!(save(4)["server"], expected);
+    fill("e");
+    set(&page, "sy-database-form-secret", "typed before");
+    choose(&page, "sy-database-form-auth-aws_sso");
+    set(&page, "sy-database-form-profile", "admin");
+    set(&page, "sy-database-form-region", "eu-west-1");
+    let mut expected = server("e", "aws_sso", json!({"mode": "public"}));
+    expected["aws"] = json!({"profile": "admin", "region": "eu-west-1"});
+    assert_eq!(save(5), json!({"session_id": page.id, "server": expected}));
+    // A saved one is sent back as it was, and its CA text is not asked for again.
+    click(&page, "sy-server-edit:d1");
+    assert_eq!(picked(&page, "sy-database-form-through"), "through db1");
+    set(&page, "sy-database-form-address", "orders2.internal");
+    assert_eq!(
+        save(6),
+        json!({"session_id": page.id, "server": {"id": "d1", "name": "orders",
+            "protocol": "postgres", "address": "orders2.internal", "database": "shop",
+            "user": "agent_ro", "auth": "password", "tls": {"mode": "ca"}, "through": "s1",
+            "limits": {"seconds": 30, "rows": 500}, "hide": ["email", "phone", "*name*"]}})
+    );
+    close(page);
+}
+
+fn none_is_offered_only_through_a_server() {
+    let page = databases(1000, |_| {});
+    click(&page, "sy-servers-add-database");
+    let direct = ["Public authority", "A CA file", "This certificate only"];
+    assert_eq!(
+        items(&page, "sy-database-form-through"),
+        ["Directly", "through db1"]
+    );
+    assert_eq!(items(&page, "sy-database-form-tls"), direct);
+    pick(&page, "sy-database-form-through", "through db1");
+    assert_eq!(items(&page, "sy-database-form-tls").len(), 4);
+    pick(
+        &page,
+        "sy-database-form-tls",
+        "None (only through a server)",
+    );
+    pick(&page, "sy-database-form-through", "Directly");
+    assert_eq!(items(&page, "sy-database-form-tls"), direct);
+    assert_eq!(picked(&page, "sy-database-form-tls"), "Public authority");
+    // An AWS login needs a certificate.
+    pick(&page, "sy-database-form-through", "through db1");
+    pick(
+        &page,
+        "sy-database-form-tls",
+        "None (only through a server)",
+    );
+    choose(&page, "sy-database-form-auth-aws_sso");
+    assert_eq!(items(&page, "sy-database-form-tls"), direct);
+    assert_eq!(picked(&page, "sy-database-form-tls"), "Public authority");
+    click(&page, "sy-database-form-cancel");
+    close(page);
+}
+
+fn aws_login_is_postgres_only() {
+    let page = databases(1000, |_| {});
+    click(&page, "sy-servers-add-database");
+    assert!(there(&page, "sy-database-form-auth-aws_sso"));
+    assert!(!there(&page, "sy-database-form-profile"));
+    choose(&page, "sy-database-form-auth-aws_sso");
+    assert!(there(&page, "sy-database-form-profile") && there(&page, "sy-database-form-region"));
+    assert!(!there(&page, "sy-database-form-secret"));
+    pick(&page, "sy-database-form-protocol", "MongoDB");
+    assert!(!there(&page, "sy-database-form-auth-aws_sso"));
+    assert!(!there(&page, "sy-database-form-profile"));
+    assert!(there(&page, "sy-database-form-secret"));
+    let password: gtk::ToggleButton = get(&page, "sy-database-form-auth-password");
+    assert!(password.is_active());
+    let port: gtk::Entry = get(&page, "sy-database-form-port");
+    assert_eq!(port.placeholder_text().unwrap(), "27017");
+    click(&page, "sy-database-form-cancel");
+    close(page);
+}
+
+fn a_field_refusal_stands_beside_its_field() {
+    let page = databases(1000, |_| {});
+    click(&page, "sy-servers-add-database");
+    set(&page, "sy-database-form-seconds", "soon");
+    click(&page, "sy-database-form-save");
+    assert_eq!(
+        text_of(&page, "sy-database-form-error-limits"),
+        "The limits are 1 to 600 seconds and 1 to 10000 rows."
+    );
+    assert_eq!(called(&page, method::SERVERS_SAVE), 0);
+    set(&page, "sy-database-form-seconds", "30");
+    pick(&page, "sy-database-form-through", "through db1");
+    let fields = ["database", "tls", "through", "limits", "hide", "aws"];
+    for (at, field) in fields.into_iter().enumerate() {
+        if field == "aws" {
+            choose(&page, "sy-database-form-auth-aws_sso");
+        }
+        page._core.data().servers.as_mut().unwrap().refuse_save =
+            Some((Some(field), -32602, format!("Wrong {field}.")));
+        click(&page, "sy-database-form-save");
+        let name = format!("sy-database-form-error-{field}");
+        pump_until("the refusal", || {
+            called(&page, method::SERVERS_SAVE) == at + 1 && there(&page, &name)
+        });
+        assert_eq!(text_of(&page, &name), format!("Wrong {field}."));
+        assert!(!there(&page, "sy-database-form-error"), "{field}");
+    }
+    click(&page, "sy-database-form-cancel");
+    close(page);
+}
+
+fn without_the_capability_nothing_is_offered() {
+    for capable in [false, true] {
+        let page = databases(1000, |data| {
+            if capable {
+                list_of(data).database_protocols.clear();
+            } else {
+                data.servers.as_mut().unwrap().databases = false;
+            }
+        });
+        assert!(!there(&page, "sy-servers-add-database"), "{capable}");
+        let orders = row(&page, "d1");
+        assert!(orders.contains("postgres"), "{orders}");
+        assert!(!orders.contains("Reads only"), "{orders}");
+        assert!(!there(&page, "sy-server-try:d1"));
+        assert!(there(&page, "sy-server-remove:d1"));
+        close(page);
+    }
+}
+
+fn the_ca_text_is_sent_and_never_shown() {
+    let page = databases(1000, |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    let pem = "-----BEGIN CERTIFICATE-----\nU0VDUkVU\n-----END CERTIFICATE-----\n";
+    let file = dir.path().join("mine.pem");
+    std::fs::write(&file, pem).unwrap();
+    let big = dir.path().join("big.pem");
+    std::fs::write(&big, "x".repeat(512 * 1024 + 1)).unwrap();
+    let shown = |page: &Page| {
+        !on_screen(page, &|w| {
+            let has = |t: &str| t.contains("U0VDUkVU") || t.contains("BEGIN CERT");
+            w.tooltip_text().is_some_and(|t| has(&t))
+                || w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| has(&l.text()))
+                || w.dynamic_cast_ref::<gtk::Editable>()
+                    .is_some_and(|e| has(&e.text()))
+        })
+        .is_empty()
+    };
+    click(&page, "sy-servers-add-database");
+    set(&page, "sy-database-form-name", "pg");
+    set(&page, "sy-database-form-address", "pg.example");
+    set(&page, "sy-database-form-user", "agent_ro");
+    pick(&page, "sy-database-form-tls", "A CA file");
+    ca_file(&page, &big);
+    assert_eq!(
+        text_of(&page, "sy-database-form-error-tls"),
+        "This file is too big for a CA file."
+    );
+    assert!(!sensitive(&page, "sy-database-form-save"));
+    ca_file(&page, &dir.path().join("none.pem"));
+    assert!(!sensitive(&page, "sy-database-form-save"));
+    // Nothing in it, or no plain file: said beside the field, and nothing is saved.
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+    for wrong in [empty.as_path(), dir.path()] {
+        ca_file(&page, &file);
+        ca_file(&page, wrong);
+        assert!(!sensitive(&page, "sy-database-form-save"), "{wrong:?}");
+        assert!(there(&page, "sy-database-form-error-tls"), "{wrong:?}");
+    }
+    ca_file(&page, &file);
+    assert!(sensitive(&page, "sy-database-form-save"));
+    assert!(!there(&page, "sy-database-form-error-tls"));
+    assert_eq!(text_of(&page, "sy-database-form-ca"), "mine.pem");
+    assert!(!shown(&page));
+    click(&page, "sy-database-form-save");
+    until(&page, "the save", |p| there(p, "sy-server:n1"));
+    let params = sent(&page, method::SERVERS_SAVE).unwrap();
+    assert_eq!(params["server"]["tls"], json!({"mode": "ca", "ca": pem}));
+    assert_eq!(params["server"]["ca_name"], "mine.pem");
+    click(&page, "sy-server-edit:n1");
+    assert_eq!(
+        text_of(&page, "sy-database-form-ca"),
+        "mine.pem \u{b7} 1 certificate"
+    );
+    assert!(!shown(&page));
+    click(&page, "sy-database-form-cancel");
+    close(page);
+}
+
+fn a_saved_password_does_not_go_with_another_kind() {
+    let page = databases(1000, |_| {});
+    click(&page, "sy-server-edit:d1");
+    assert_eq!(text_of(&page, "sy-database-form-saved"), "Saved");
+    assert!(!there(&page, "sy-database-form-secret"));
+    // Core drops the password of another kind: the form asks for one.
+    pick(&page, "sy-database-form-protocol", "MongoDB");
+    assert!(!there(&page, "sy-database-form-saved"));
+    assert_eq!(text_of(&page, "sy-database-form-secret"), "");
+    pick(&page, "sy-database-form-protocol", "Postgres");
+    assert_eq!(text_of(&page, "sy-database-form-saved"), "Saved");
+    click(&page, "sy-database-form-cancel");
+    close(page);
+}
+
+fn a_replaced_password_does_not_go_with_another_kind() {
+    let page = databases(1000, |_| {});
+    click(&page, "sy-server-edit:d1");
+    click(&page, "sy-database-form-replace");
+    set(&page, "sy-database-form-secret", "hunter2");
+    pick(&page, "sy-database-form-protocol", "MongoDB");
+    assert_eq!(
+        text_of(&page, "sy-database-form-secret"),
+        "",
+        "typed for the other kind"
+    );
+    let helps: Vec<String> = mapped(&page, "sy-database-form-secret-help")
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+        .map(|l| l.text().to_string())
+        .collect();
+    assert!(
+        helps
+            .iter()
+            .all(|h| h != "Left empty, the saved password stays."),
+        "{helps:?}"
+    );
+    click(&page, "sy-database-form-save");
+    pump_until("the save", || called(&page, method::SERVERS_SAVE) == 1);
+    let params = sent(&page, method::SERVERS_SAVE).unwrap();
+    assert!(params.get("secret").is_none(), "{params}");
+    close(page);
+}
+
+fn a_database_save_that_answers_late_changes_nothing_else() {
+    let page = databases(1000, |data| {
+        data.method_delays
+            .insert(method::SERVERS_SAVE.into(), Duration::from_millis(500));
+    });
+    let wait = || {
+        let started = std::time::Instant::now();
+        pump_until("the late answer", || {
+            started.elapsed() > Duration::from_millis(900)
+        });
+    };
+    click(&page, "sy-servers-add-database");
+    set(&page, "sy-database-form-name", "late");
+    set(&page, "sy-database-form-address", "late.example");
+    click(&page, "sy-database-form-save");
+    click(&page, "sy-database-form-cancel");
+    wait();
+    assert_eq!(
+        called(&page, method::SERVERS_TRY),
+        0,
+        "cancelled: not tried"
+    );
+    assert!(!there(&page, "sy-database-form-error"));
+    assert!(page.said().is_empty());
+    click(&page, "sy-servers-add-database");
+    set(&page, "sy-database-form-name", "late2");
+    set(&page, "sy-database-form-address", "late2.example");
+    click(&page, "sy-database-form-save");
+    let other = page.controller.snapshot();
+    let other = other
+        .agents
+        .keys()
+        .find(|id| **id != page.id)
+        .unwrap()
+        .clone();
+    page.view.select(&other, None, &page.controller.snapshot());
+    wait();
+    assert_eq!(
+        called(&page, method::SERVERS_TRY),
+        0,
+        "another agent: not tried"
+    );
+    assert!(page.said().is_empty());
+    close(page);
+}
+
+fn a_database_password_does_not_outlive_its_form() {
+    let page = databases(1000, |_| {});
+    let field = |page: &Page| get::<gtk::Widget>(page, "sy-database-form-secret");
+    let text = |field: &gtk::Widget| {
+        let field = field.clone().dynamic_cast::<gtk::Editable>().unwrap();
+        field.text().to_string()
+    };
+    click(&page, "sy-servers-add-database");
+    set(&page, "sy-database-form-name", "pw");
+    set(&page, "sy-database-form-address", "pw.example");
+    set(&page, "sy-database-form-secret", "correct horse");
+    let typed = field(&page);
+    click(&page, "sy-database-form-cancel");
+    assert_eq!(text(&typed), "");
+    click(&page, "sy-servers-add-database");
+    set(&page, "sy-database-form-secret", "correct horse");
+    let typed = field(&page);
+    let other = page.controller.snapshot();
+    let other = other
+        .agents
+        .keys()
+        .find(|id| **id != page.id)
+        .unwrap()
+        .clone();
+    page.view.select(&other, None, &page.controller.snapshot());
+    pump_until("the form to go", || !typed.is_mapped());
+    assert_eq!(text(&typed), "");
     close(page);
 }

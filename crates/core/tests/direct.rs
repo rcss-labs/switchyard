@@ -57,6 +57,9 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "aws_inbox",
             "servers",
             "agent_opencode",
+            "calendar",
+            "hold",
+            "databases",
             "telemetry",
             "launcher"
         ])

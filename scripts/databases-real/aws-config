@@ -1,0 +1,34 @@
+# The AWS configuration of the computers of scripts/databases-real.sh. No account is behind it.
+[sso-session sy]
+sso_start_url = https://sy-test.awsapps.com/start
+sso_region = eu-central-1
+
+[profile sy-sso]
+sso_session = sy
+sso_account_id = 111111111111
+sso_role_name = Read
+region = eu-central-1
+
+[profile sy-expired]
+sso_session = sy
+sso_account_id = 111111111111
+sso_role_name = Read
+region = eu-central-1
+
+[profile sy-slow]
+sso_session = sy
+sso_account_id = 111111111111
+sso_role_name = Read
+region = eu-central-1
+
+[profile sy-norole]
+sso_session = sy
+sso_account_id = 111111111111
+region = eu-central-1
+
+[profile sy-role]
+role_arn = arn:aws:iam::111111111111:role/sy-test
+source_profile = sy-sso
+
+[profile sy-keys]
+credential_process = /usr/bin/false

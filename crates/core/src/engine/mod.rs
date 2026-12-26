@@ -11,6 +11,8 @@ mod attach;
 mod aws;
 mod branches;
 mod bundles;
+mod calendar;
+pub use calendar::{CalendarError, LoginEnd};
 mod circles;
 mod collisions;
 mod connectors;
@@ -20,6 +22,8 @@ pub use creds::{YumdrakeEnv, YumdrakeGap};
 mod digest;
 mod ext;
 mod files_seen;
+mod hold;
+pub use hold::MeetingHold;
 mod hooks;
 mod inbox;
 mod kinds;
@@ -141,6 +145,9 @@ pub struct Engine {
     timeline: timeline_log::TimelineLog,
     tunnels: tunnels::TunnelsState,
     servers: servers::State,
+    // Calendar and held notifications
+    calendar: calendar::CalendarState,
+    hold: hold::Holder,
     telemetry: telemetry::Telemetry,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
@@ -251,6 +258,9 @@ impl Engine {
         let collisions = collisions::Collisions::load(&cfg.data_dir);
         let limits = limits::LimitsWatch::load(&cfg.data_dir);
         let tunnels = tunnels::TunnelsState::load(&cfg.data_dir);
+        // Calendar and held notifications
+        let calendar = calendar::CalendarState::default();
+        let hold = hold::Holder::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -314,6 +324,8 @@ impl Engine {
             collisions,
             limits,
             tunnels,
+            calendar,
+            hold,
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -355,6 +367,8 @@ impl Engine {
     /// background loops. Call once, after `set_links`.
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
+        // Calendar and held notifications: before anything can send a notice.
+        self.hold_recover();
         self.aws_keep_source_at_start().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.drop_bundle_downloads();
@@ -396,6 +410,9 @@ impl Engine {
         tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
         tasks.push(tokio::spawn(plan::plan_loop(self.clone())));
+        // Calendar and held notifications
+        tasks.push(tokio::spawn(hold::hold_loop(self.clone())));
+        tasks.push(tokio::spawn(calendar::rounds::calendar_loop(self.clone())));
         tasks.push(tokio::spawn(telemetry::send_loop(self.clone())));
         let engine = self.clone();
         tasks.push(tokio::spawn(async move { engine.servers_sweep().await }));
@@ -553,6 +570,9 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_AWS_INBOX,
             switchyard_proto::CAPABILITY_SERVERS,
             switchyard_proto::CAPABILITY_AGENT_OPENCODE,
+            switchyard_proto::CAPABILITY_CALENDAR,
+            switchyard_proto::CAPABILITY_HOLD,
+            switchyard_proto::CAPABILITY_DATABASES,
             switchyard_proto::CAPABILITY_TELEMETRY,
             switchyard_proto::CAPABILITY_LAUNCHER,
         ]
@@ -563,6 +583,8 @@ impl Api for Engine {
     async fn connection_call(&self, conn: &crate::dispatch::Conn, call: Call) -> ApiResult {
         match call {
             Call::ConnectorsConnect(p) => self.connectors_connect(conn, p).await,
+            // Calendar and held notifications
+            Call::CalendarSignIn => self.calendar_sign_in(conn).await,
             call => self.runs_call(conn, call).await,
         }
     }
@@ -786,6 +808,15 @@ impl Api for Engine {
             Call::TunnelsClose(p) => self.tunnels_close(&p.id).await,
             Call::TunnelsForget(p) => self.tunnels_forget(&p.id),
             Call::SystemPing | Call::EventsSubscribe => Err(internal("handled by the dispatcher")),
+            // Calendar and held notifications
+            Call::CalendarSetClient(p) => self.calendar_set_client(p).await,
+            Call::CalendarSignIn => Err(unknown_method(&Call::CalendarSignIn)),
+            Call::CalendarAccounts => self.calendar_accounts().await,
+            Call::CalendarRemoveAccount(p) => self.calendar_remove_account(p).await,
+            Call::CalendarNow => to_value(&self.calendar_now()),
+            Call::HoldGet => to_value(&self.hold_get()),
+            Call::HoldStart(p) => self.hold_start(p.minutes),
+            Call::HoldRelease => self.hold_release(),
         }
     }
 

@@ -264,6 +264,7 @@ public final class AppStore {
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
     public let aws = AwsModel()
+    public let calendar = CalendarModel()
     public let plan = PlanModel()
     public let timeline = TimelineModel(), tunnels = TunnelsModel(), logReader = LogReaderModel()
     public let servers = ServersModel()
@@ -435,6 +436,10 @@ public final class AppStore {
         takeInstruments(caps)
         aws.supported = caps.contains(Capabilities.awsInbox)
         if aws.supported { Task { await aws.load() } }
+        calendar.supported = caps.contains(Capabilities.calendar)
+        calendar.holdSupported = caps.contains(Capabilities.hold)
+        if calendar.supported { Task { await calendar.load() } }
+        if calendar.holdSupported { Task { await calendar.loadHold() } }
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
         plan.supported = caps.contains(Capabilities.plan)
@@ -598,6 +603,7 @@ public final class AppStore {
         collisions.store = self
         limits.store = self
         aws.attach(self)
+        calendar.attach(self)
         plan.store = self
         timeline.store = self
         tunnels.store = self
@@ -1168,6 +1174,8 @@ public final class AppStore {
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings(); await aws.load() }
+        case .calendarChanged: Task { await calendar.load() }
+        case .holdChanged: Task { await calendar.loadHold() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
         case .updateChanged(let status):
@@ -1330,10 +1338,14 @@ public final class AppStore {
     }
 
     /// What a click on a notification shows.
-    public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
+    public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil, defaults: UserDefaults = .standard) {
         routingByItself = !wasInFront()
         defer { routingByItself = false }
-        if kind == .connectorRefused {
+        // Calendar and held notifications. Before a meeting the window is enough.
+        if kind == .meetingSoon {}
+        else if kind == .holdSummary { route = questions.supported ? .questions : .inbox }
+        else if kind == .connectorRefused && connector == Capabilities.calendar { openSettings(.sources, in: defaults) }
+        else if kind == .connectorRefused {
             focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings
         }
@@ -1591,7 +1603,9 @@ public final class AppStore {
             settingsError = error.localizedDescription
             return false
         }
-        let changes = draft.rebased(from: settings, onto: stored).changes(from: stored)
+        var changes = draft.rebased(from: settings, onto: stored).changes(from: stored)
+        // The calendar card saves `calendar` itself, from what is stored then.
+        changes["calendar"] = nil
         guard !changes.isEmpty else {
             asked += 1
             settingsAt = asked

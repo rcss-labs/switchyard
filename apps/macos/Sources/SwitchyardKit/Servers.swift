@@ -34,9 +34,32 @@ extension CoreClient {
     }
 }
 
+/// What a save tells the form it came from.
+@MainActor private protocol SavingForm: AnyObject {
+    var session: String { get }
+    var saving: Bool { get set }
+    var refusal: String? { get set }
+    var refusedField: ServerField? { get set }
+}
+
+/// "Add database" or "Edit database".
+@MainActor @Observable
+public final class DatabaseEditor: Identifiable, SavingForm {
+    public nonisolated let id = UUID()
+    public let session: String
+    public var draft: DatabaseDraft
+    /// The text of "How to make a login that can only read" is open.
+    public var showsHowto = false
+    public fileprivate(set) var saving = false
+    public fileprivate(set) var refusal: String?
+    public fileprivate(set) var refusedField: ServerField?
+
+    init(session: String, draft: DatabaseDraft) { self.session = session; self.draft = draft }
+}
+
 /// The open form, "Add server" or "Edit". What is typed lives only as long as it.
 @MainActor @Observable
-public final class ServerEditor: Identifiable {
+public final class ServerEditor: Identifiable, SavingForm {
     public nonisolated let id = UUID()
     public let session: String
     public var draft: ServerDraft
@@ -74,6 +97,7 @@ public final class ServersModel {
     @ObservationIgnored public var keyHold: Duration = .seconds(1)
     @ObservationIgnored public var openHold: Duration = .seconds(3)
     public private(set) var editor: ServerEditor?
+    public private(set) var databaseEditor: DatabaseEditor?
     public private(set) var question: ServerQuestion?
     /// Runs what `servers.open` answers; its answer is the line to show, or nil.
     @ObservationIgnored public var runProgram: @Sendable ([String]) async -> String? = ServerOpener.run
@@ -108,7 +132,7 @@ public final class ServersModel {
 
     func forget(_ session: String) {
         views[session] = nil; errors[session] = nil
-        if editor?.session == session { closeEditor() }
+        if editor?.session == session || databaseEditor?.session == session { closeEditor() }
     }
 
     private func apply(_ new: AgentServers, to session: String, _ number: Int) {
@@ -150,40 +174,75 @@ public final class ServersModel {
         if let offered = views[session]?.offeredProtocols, !offered.contains(draft.proto), let first = offered.first { draft.setProtocol(first) }
         editor = ServerEditor(session: session, draft: draft)
     }
-    public func edit(_ server: AgentServer, of session: String) { closeEditor(); editor = ServerEditor(session: session, draft: ServerDraft(server)) }
+    public func edit(_ server: AgentServer, of session: String) {
+        closeEditor()
+        if views[session]?.offeredDatabaseProtocols.contains(server.proto) == true {
+            databaseEditor = DatabaseEditor(session: session, draft: DatabaseDraft(server))
+        } else {
+            editor = ServerEditor(session: session, draft: ServerDraft(server))
+        }
+    }
+
+    /// Nothing where no database can be used.
+    public func addDatabase(to session: String) {
+        closeEditor()
+        guard let first = views[session]?.offeredDatabaseProtocols.first else { return }
+        var draft = DatabaseDraft()
+        draft.kind = first
+        databaseEditor = DatabaseEditor(session: session, draft: draft)
+    }
 
     public func closeEditor() {
         editor?.draft.secret = ""
         editor = nil
+        databaseEditor?.draft.secret = ""
+        databaseEditor = nil
     }
 
     /// "Save and try": saves, closes the form, then tries the connection. A refusal stays in the form.
     public func save(_ editor: ServerEditor) async {
-        guard let store, !editor.saving, editor.draft.complete else { return }
-        editor.saving = true
-        editor.refusal = nil; editor.refusedField = nil
-        let input = editor.draft.input, secret = editor.draft.secretToSend
-        let forget = editor.draft.forgets && secret == nil
+        guard !editor.saving, editor.draft.complete else { return }
+        let secret = editor.draft.secretToSend
+        await save(editor, editor.draft.input, secret: secret, forget: editor.draft.forgets && secret == nil) {
+            editor.draft.secret = ""
+            if self.editor === editor { self.editor = nil }
+        }
+        // This form has no place for a field of a database: the words stand above the buttons.
+        if editor.refusedField?.isOfDatabase == true { editor.refusedField = nil }
+    }
+
+    public func save(_ editor: DatabaseEditor) async {
+        guard !editor.saving, editor.draft.complete else { return }
+        let secret = editor.draft.secretToSend
+        await save(editor, editor.draft.input(), secret: secret, forget: editor.draft.forgets && secret == nil) {
+            editor.draft.secret = ""
+            if self.databaseEditor === editor { self.databaseEditor = nil }
+        }
+    }
+
+    private func save(_ form: some SavingForm, _ input: ServerInput, secret: String?, forget: Bool, close: () -> Void) async {
+        guard let store else { return }
+        let session = form.session
+        form.saving = true
+        form.refusal = nil; form.refusedField = nil
         let answer: AgentServers
         do {
-            answer = try await change(editor.session) {
-                try await store.client.saveServer(input, secret: secret, forgetSecret: forget, of: editor.session)
+            answer = try await change(session) {
+                try await store.client.saveServer(input, secret: secret, forgetSecret: forget, of: session)
             }
         } catch {
-            editor.saving = false
-            let words = Self.words(of: error)
-            editor.refusal = words
-            if case CoreError.refused(let field, _) = error { editor.refusedField = ServerField(rawValue: field) }
+            form.saving = false
+            form.refusal = Self.words(of: error)
+            if case CoreError.refused(let field, _) = error { form.refusedField = ServerField(rawValue: field) }
             return
         }
-        editor.saving = false
-        editor.draft.secret = ""
-        if self.editor === editor { self.editor = nil }
+        form.saving = false
+        close()
         // A new one has an id only now; names of one agent differ in more than case.
         let saved = answer.servers.first { input.id == nil ? $0.name.lowercased() == input.name.lowercased() : $0.id == input.id }
         guard let saved else { return }
-        rowProblems["\(editor.session)/\(saved.id)"] = nil
-        if saved.actions(in: answer, finished: false).test { await tryServer(saved.id, of: editor.session) }
+        rowProblems["\(session)/\(saved.id)"] = nil
+        if saved.actions(in: answer, finished: false).test { await tryServer(saved.id, of: session) }
     }
 
     // MARK: A row

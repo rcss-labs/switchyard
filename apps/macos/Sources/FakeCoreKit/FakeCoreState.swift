@@ -39,6 +39,7 @@ public final class FakeCoreState: @unchecked Sendable {
     var tokenServers: [String: String] = [:]
     public var connectorsEnabled = true
     public var aws = FakeAws()
+    public var calendar = FakeCalendar()
     public var connectEnabled = true
     public var silentConnectors = false
     public var savedSettingsKeys: [[String]] = []
@@ -414,6 +415,8 @@ public final class FakeCoreState: @unchecked Sendable {
             if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
             if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
             if lock.withLock({ aws.offered }) { capabilities.append(.string(Capabilities.awsInbox)) }
+            // Calendar and held notifications
+            capabilities += lock.withLock { calendar.capabilities }.map(JSONValue.string)
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
@@ -632,6 +635,8 @@ public final class FakeCoreState: @unchecked Sendable {
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
         case "aws.profiles": return try handleAwsProfiles()
+        // Calendar and held notifications
+        case let m where m.hasPrefix("calendar.") || m.hasPrefix("hold."): return try handleCalendar(method: m, params: params)
         case "connectors.list", "connectors.set_token", "connectors.connect", "connectors.check", "connectors.disconnect", "connectors.test_query":
             return try handleConnectors(method: method, params: params)
         case "extensions.list", "extensions.get", "extensions.set_enabled", "extensions.available", "extensions.install",
