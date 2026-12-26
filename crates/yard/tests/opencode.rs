@@ -59,6 +59,8 @@ struct CoreState {
     over: Mutex<HashSet<String>>,
     /// What an agent reports is not answered, as when Core is away.
     away: AtomicBool,
+    /// What an agent reports is taken and never answered.
+    hangs: AtomicBool,
     changed: Condvar,
     questions: Mutex<u32>,
 }
@@ -88,6 +90,10 @@ fn serve(stream: UnixStream, state: Arc<CoreState>) {
             if method.starts_with("hook.") && state.away.load(Ordering::SeqCst) {
                 // `conns` holds a copy: only this closes it.
                 let _ = writer.shutdown(std::net::Shutdown::Both);
+                break;
+            }
+            if method.starts_with("hook.") && state.hangs.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(60));
                 break;
             }
             state
@@ -1466,6 +1472,36 @@ fn stopping_ends_the_screen_then_the_server() {
     assert!(at("screen") < at("serve"));
     rig.all_gone();
     assert_eq!(rig.all("runs.exited").len(), 1);
+}
+
+#[test]
+fn screen_server_and_reporter_stop_within_the_time_core_waits() {
+    let rig = Rig::new();
+    rig.core.hangs.store(true, Ordering::SeqCst);
+    let mut launch = rig.launch(
+        "r1",
+        Some(MESSAGE),
+        &[("CASE", "turn"), ("IGNORE_TERM", "both")],
+    );
+    launch["stop"] = json!({"term_wait_ms": 5000, "kill_wait_ms": 2000});
+    rig.queue(launch);
+    let mut yard = rig.start();
+    rig.process("screen");
+    std::thread::sleep(Duration::from_millis(500));
+    let began = Instant::now();
+    // SAFETY: our own child.
+    unsafe { libc::kill(yard.pid(), libc::SIGTERM) };
+    yard.wait(20);
+    assert!(
+        began.elapsed() >= Duration::from_secs(5),
+        "the screen's time"
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    rig.all_gone();
 }
 
 #[cfg(target_os = "linux")]

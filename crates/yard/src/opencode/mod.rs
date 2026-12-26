@@ -31,6 +31,9 @@ const OWED_PAUSE: Duration = Duration::from_secs(1);
 const OWED_PAUSE_MAX: Duration = Duration::from_secs(5);
 /// At the end of a run the reporter has this long to finish what it is sending.
 const LEAVE_LIMIT: Duration = Duration::from_secs(3);
+/// Core waits 10 s for a run to end. The screen, the reporter and the server together are kept
+/// under 8 s: what the screen took of this is not there for the other two.
+const STOP_BUDGET: Duration = Duration::from_millis(7500);
 
 /// Where the events of one agent go: the socket `yard hook event` uses.
 #[derive(Clone)]
@@ -115,6 +118,8 @@ pub struct Opencode {
     /// What is to be told first, and the events that follow it.
     told_first: Option<(Conversation, Vec<Step>, Receiver<Seen>)>,
     reporting: Option<Reporting>,
+    /// When the run began to be stopped.
+    stopping: Option<Instant>,
 }
 
 /// The id of the conversation, as the screen's command names it.
@@ -159,6 +164,7 @@ pub fn start(
         reading,
         told_first: None,
         reporting: None,
+        stopping: None,
     };
     match opencode.join(helper, launch, &conversation, stop) {
         Ok(()) => Start::Joined(Box::new(opencode)),
@@ -369,17 +375,35 @@ impl Opencode {
         self.server.gone()
     }
 
+    /// The screen is about to be stopped: the reporter ends meanwhile, not after it.
+    pub fn begin_stop(&mut self) {
+        self.stopping.get_or_insert_with(Instant::now);
+        if let Some(reporting) = &self.reporting {
+            let _ = reporting.words.send(Word::Leave(false));
+        }
+    }
+
+    /// What is left of the time for stopping.
+    fn time_left(&self) -> Duration {
+        match self.stopping {
+            Some(began) => STOP_BUDGET.saturating_sub(began.elapsed()),
+            None => STOP_BUDGET,
+        }
+    }
+
     /// Ends the reporter. With `over`, every open question is first said to be over.
     pub fn leave(&mut self, over: bool) {
+        let limit = LEAVE_LIMIT.min(self.time_left());
         if let Some(reporting) = self.reporting.take() {
             let _ = reporting.words.send(Word::Leave(over));
-            let _ = reporting.done.recv_timeout(LEAVE_LIMIT);
+            let _ = reporting.done.recv_timeout(limit);
         }
     }
 
     fn stop_server(&mut self) {
         self.reading.store(true, Ordering::SeqCst);
-        self.server.stop();
+        let limit = self.time_left();
+        self.server.stop_within(limit);
     }
 
     /// After the screen: the reporter, then the server.

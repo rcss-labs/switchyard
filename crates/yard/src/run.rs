@@ -862,6 +862,9 @@ impl Runner {
                 }
             }
             None => {
+                if let Some(server) = &mut server {
+                    server.begin_stop();
+                }
                 let then = || {
                     if let Some(server) = &mut server {
                         server.stop();

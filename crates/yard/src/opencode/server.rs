@@ -26,6 +26,7 @@ const LISTENING: &str = "server listening on http://127.0.0.1:";
 const START_LIMIT: Duration = Duration::from_secs(15);
 /// After SIGTERM, before SIGKILL.
 const STOP_LIMIT: Duration = Duration::from_secs(3);
+const SHORTEST_STOP: Duration = Duration::from_millis(500);
 /// Longest wait for the other servers that are starting. Then this one starts beside them.
 const LOCK_LIMIT: Duration = Duration::from_secs(60);
 const REQUEST_LIMIT: Duration = Duration::from_secs(5);
@@ -509,6 +510,12 @@ impl Server {
 
     /// SIGTERM to its process group, 3 s, then SIGKILL to the group.
     pub fn stop(&mut self) {
+        self.stop_within(STOP_LIMIT);
+    }
+
+    /// The same when there is less time than 3 s; it keeps a short while to end by itself.
+    pub fn stop_within(&mut self, limit: Duration) {
+        let patience = limit.clamp(SHORTEST_STOP, STOP_LIMIT);
         if std::mem::replace(&mut self.ended, true) {
             return;
         }
@@ -527,7 +534,7 @@ impl Server {
             return;
         }
         for (signal, limit) in [
-            (libc::SIGTERM, STOP_LIMIT),
+            (libc::SIGTERM, patience),
             (libc::SIGKILL, Duration::from_secs(2)),
         ] {
             // SAFETY: signalling the group of our own child, which still has a member.
