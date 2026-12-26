@@ -573,7 +573,7 @@ const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIELajWiqnTmqoJmHWch79Clwd75crDhOHYVz2
 
 /// The server shows its key, as `yard` reports it in one connection.
 async fn offers_key(rig: &mut Rig, session: &str, id: &str, attempt: &str) {
-    let params = json!({"session_id": session, "id": id, "attempt": attempt,
+    let params = json!({"session_id": session, "id": id, "revision": 1, "attempt": attempt,
         "asked": "192.0.2.7", "key_type": "ssh-ed25519", "key": KEY});
     rig.ok("servers.host_key", params).await;
 }
@@ -590,7 +590,7 @@ async fn accept_key(rig: &mut Rig, session: &str, id: &str) {
 /// The password, asked for in one connection that was shown the accepted key.
 async fn ask(rig: &mut Rig, session: &str, id: &str, attempt: &str) -> Value {
     offers_key(rig, session, id, attempt).await;
-    let params = json!({"session_id": session, "id": id, "attempt": attempt,
+    let params = json!({"session_id": session, "id": id, "revision": 1, "attempt": attempt,
         "prompt": "deployer@192.0.2.7's password: "});
     rig.client.call(1, "servers.secret", params).await
 }

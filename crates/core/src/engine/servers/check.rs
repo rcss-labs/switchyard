@@ -3,7 +3,7 @@
 use super::super::*;
 use crate::call::{ServersRefParams, ServersResultParams};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
     RdpProgram, Server, Servers, DETAIL_TIMEOUT, OUTCOME_FAILED, OUTCOME_UNREACHABLE, PROTOCOL_RDP,
@@ -141,7 +141,12 @@ fn find_rdp(
     home: PathBuf,
 ) -> Option<RdpProgram> {
     let env = programs.environment();
-    let found = |name: &str| programs.find_known(name).is_some();
+    // As `yard` looks: on a Mac also where Homebrew puts programs.
+    let brew = ["/opt/homebrew/bin", "/usr/local/bin"];
+    let found = |name: &str| {
+        programs.find_known(name).is_some()
+            || cfg!(target_os = "macos") && brew.iter().any(|f| Path::new(f).join(name).is_file())
+    };
     let program = |name: &str, takes_password| {
         Some(RdpProgram {
             name: name.into(),
