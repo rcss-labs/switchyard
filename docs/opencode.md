@@ -55,7 +55,7 @@ Then `yard run` shows OpenCode's usual screen in the terminal.
 
 OpenCode started by hand loads what a repository brings along, without a question: its `opencode.json` and its `.opencode` folder, with permissions, plugins, MCP servers, commands and skills. Under Switchyard these do not load, in a worktree or a subfolder neither. Your own configuration in `~/.config/opencode` loads as always.
 
-The rules still arrive: Switchyard hands OpenCode the `AGENTS.md` files of the folder and of the folders above it, or `CLAUDE.md` where there is no `AGENTS.md`.
+The rules still arrive: Switchyard hands OpenCode the `AGENTS.md` files of the folder and of the folders above it, or `CLAUDE.md` where there is no `AGENTS.md`. It looks for them when the agent starts: a file made later counts from the next start on.
 
 If you want a repository's plugin, MCP server or permission rule, put it into your own configuration. If you set `OPENCODE_CONFIG_CONTENT` yourself, Switchyard adds the rules to it. It can do so only when the text is JSON without comments.
 
