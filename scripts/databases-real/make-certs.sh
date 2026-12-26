@@ -11,9 +11,13 @@ Makes in FOLDER, which has to be empty:
   postgres      signed by ca-rsa    for the name postgres
   postgres14    signed by ca-p384   for the name postgres14
   mongo         signed by ca-rsa    for the name mongo
+  mongo-open    signed by ca-rsa    for the name mongo-open
   wrong-name    signed by ca-rsa    for another name
   other         signed by ca-other  for the name postgres
   changed       signed by ca-rsa    for the name postgres, another key than postgres'
+  selfsigned     signed by itself   for the name postgres, marked as no authority
+  selfsigned-ca  signed by itself   for the name postgres, marked as an authority, as
+                                    \`openssl req -x509\` makes one by default
 each as NAME.crt and NAME.key, and keyfile for MongoDB's replica set.
 Exit codes: 0 made, 1 openssl failed, 2 usage.
 U
@@ -60,7 +64,14 @@ authority ca-other rsa:2048
 leaf postgres ca-rsa postgres rsa:2048
 leaf postgres14 ca-p384 postgres14 "${p384[@]}"
 leaf mongo ca-rsa mongo rsa:2048
+leaf mongo-open ca-rsa mongo-open rsa:2048
 leaf wrong-name ca-rsa elsewhere rsa:2048
 leaf other ca-other postgres rsa:2048
 leaf changed ca-rsa postgres rsa:2048
+self_signed() { # name, CA:TRUE or CA:FALSE
+  quietly openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=postgres" \
+    -addext "subjectAltName=DNS:postgres" -addext "basicConstraints=critical,$2" -keyout "$1.key" -out "$1.crt"
+}
+self_signed selfsigned CA:FALSE
+self_signed selfsigned-ca CA:TRUE
 openssl rand -base64 48 >keyfile
