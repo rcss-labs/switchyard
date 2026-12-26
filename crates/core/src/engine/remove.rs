@@ -150,6 +150,7 @@ impl Engine {
         self.forget_run(id);
         self.limits.forget(id);
         self.collisions.forget(id);
+        self.servers_forget(id).await;
 
         if let (Some(ws), switchyard_proto::WorkspaceKind::Folder) = (ws, session.workspace_kind) {
             self.take_back_attachments(session, ws).await;

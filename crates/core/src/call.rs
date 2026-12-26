@@ -218,6 +218,8 @@ pub struct ServersAcceptParams {
 pub struct ServersSecretParams {
     pub session_id: String,
     pub id: String,
+    /// The server as `servers.list` showed it to this connection.
+    pub revision: u64,
     /// One `yard connect`, check or open.
     pub attempt: String,
     pub prompt: String,
@@ -234,6 +236,8 @@ impl std::fmt::Debug for ServersSecretParams {
 pub struct ServersHostKeyParams {
     pub session_id: String,
     pub id: String,
+    /// The server as `servers.list` showed it to this connection.
+    pub revision: u64,
     /// The same as of the `servers.secret` that follows.
     pub attempt: String,
     /// The name the login program looks up.
@@ -248,6 +252,8 @@ pub struct ServersHostKeyParams {
 pub struct ServersResultParams {
     pub session_id: String,
     pub id: String,
+    /// The connection whose login ended: the same as of its `servers.host_key`.
+    pub attempt: String,
     pub revision: u64,
     pub outcome: String,
     #[serde(default)]
@@ -699,6 +705,9 @@ impl Call {
                 bad("attempt must be 32 lower-case hex digits")
             }
             Call::ServersHostKey(p) if !attempt_ok(&p.attempt) => {
+                bad("attempt must be 32 lower-case hex digits")
+            }
+            Call::ServersResult(p) if !attempt_ok(&p.attempt) => {
                 bad("attempt must be 32 lower-case hex digits")
             }
             Call::ServersSecret(p) if !id_ok(&p.id) || p.prompt.chars().count() > 300 => {
@@ -1265,17 +1274,17 @@ mod tests {
             ("servers.open", of.clone()),
             (
                 "servers.secret",
-                with(json!({"attempt": ATTEMPT, "prompt": "u@h's password: "})),
+                with(json!({"attempt": ATTEMPT, "revision": 1, "prompt": "u@h's password: "})),
             ),
             (
                 "servers.host_key",
                 with(
-                    json!({"attempt": ATTEMPT, "asked": "[h]:2222", "key_type": "ssh-ed25519", "key": "AAAA"}),
+                    json!({"attempt": ATTEMPT, "revision": 1, "asked": "[h]:2222", "key_type": "ssh-ed25519", "key": "AAAA"}),
                 ),
             ),
             (
                 "servers.result",
-                with(json!({"revision": 1, "outcome": "ok"})),
+                with(json!({"attempt": ATTEMPT, "revision": 1, "outcome": "ok"})),
             ),
         ]
     }
@@ -1295,8 +1304,7 @@ mod tests {
             refused.message
         );
         // Nor is the question of a login program shown.
-        let params =
-            json!({"session_id": "s", "id": "v", "attempt": ATTEMPT, "prompt": "hunter2-value"});
+        let params = json!({"session_id": "s", "id": "v", "attempt": ATTEMPT, "revision": 1, "prompt": "hunter2-value"});
         let call = Call::parse("servers.secret", &params).unwrap();
         assert!(!format!("{call:?}").contains("hunter2-value"));
     }
@@ -1334,8 +1342,8 @@ mod tests {
         let server =
             |auth: &str| json!({"name": "db1", "protocol": "ssh", "address": "h", "auth": auth});
         let save = |auth: &str, secret: String| json!({"session_id": "s", "server": server(auth), "secret": secret});
-        let host_key = |asked: &str, key_type: &str, key: &str| json!({"session_id": "s", "id": "v", "attempt": ATTEMPT, "asked": asked, "key_type": key_type, "key": key});
-        let prompt = |text: String| json!({"session_id": "s", "id": "v", "attempt": ATTEMPT, "prompt": text});
+        let host_key = |asked: &str, key_type: &str, key: &str| json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "asked": asked, "key_type": key_type, "key": key});
+        let prompt = |text: String| json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "prompt": text});
         let good = [
             ("servers.save", save("password", "x".repeat(8192))),
             ("servers.save", save("key_file", String::new())),
@@ -1346,7 +1354,7 @@ mod tests {
             ),
             (
                 "servers.host_key",
-                json!({"session_id": "s", "id": "v", "attempt": ATTEMPT, "asked": "h"}),
+                json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "asked": "h"}),
             ),
             ("servers.secret", prompt("ä".repeat(300))),
         ];
@@ -1380,7 +1388,7 @@ mod tests {
             ),
             (
                 "servers.host_key",
-                json!({"session_id": "s", "id": "v", "attempt": ATTEMPT, "asked": "h", "key": "AAAA"}),
+                json!({"session_id": "s", "id": "v", "revision": 1, "attempt": ATTEMPT, "asked": "h", "key": "AAAA"}),
             ),
             ("servers.secret", prompt("p".repeat(301))),
             ("servers.list", json!({"session_id": ""})),
@@ -1401,11 +1409,15 @@ mod tests {
         let calls = [
             (
                 "servers.secret",
-                json!({"session_id": "s", "id": "v", "prompt": "Password:"}),
+                json!({"session_id": "s", "id": "v", "revision": 1, "prompt": "Password:"}),
             ),
             (
                 "servers.host_key",
-                json!({"session_id": "s", "id": "v", "asked": "h"}),
+                json!({"session_id": "s", "id": "v", "revision": 1, "asked": "h"}),
+            ),
+            (
+                "servers.result",
+                json!({"session_id": "s", "id": "v", "revision": 1, "outcome": "ok"}),
             ),
         ];
         for (method, params) in calls {

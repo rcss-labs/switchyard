@@ -98,6 +98,7 @@ Desktop clients have separate build requirements and checks:
 - [Slack setup](docs/slack.md)
 - [Yumdrake setup](docs/yumdrake.md)
 - [AWS alarms and unusual costs](docs/aws.md)
+- [Servers for an agent](docs/servers.md)
 - [Releasing](docs/releasing.md)
 - [Design document](docs/design.md) and [build plan](docs/plan.md)
 - [Branding](branding/README.md)

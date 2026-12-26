@@ -30,10 +30,12 @@ Rectangle {
     readonly property var insightPanels: [
         { name: "files", title: "Files", icon: "document-multiple", width: Kirigami.Units.gridUnit * 30, content: filesPanel, fills: true, shown: app.files.supported },
         { name: "environment", title: "Environment", icon: "utilities-terminal-symbolic", width: Kirigami.Units.gridUnit * 30, content: environmentPanel, fills: true, shown: app.toolbox.supported || app.account.supported },
+        { name: "servers", title: "Servers", icon: "network-server", width: Kirigami.Units.gridUnit * 30, content: serversPanel, fills: true, shown: app.servers.supported },
         { name: "bundles", title: "Log bundles", icon: "package-x-generic", width: Kirigami.Units.gridUnit * 28, content: bundlesPanel, fills: true, shown: app.bundles.supported }
     ].filter(p => p.shown)
     Component { id: filesPanel; FilesTab { agent: page.agent } }
     Component { id: environmentPanel; EnvironmentTab { agent: page.agent } }
+    Component { id: serversPanel; ServersTab { agent: page.agent } }
     Component { id: bundlesPanel; BundlesTab { agent: page.agent } }
     readonly property var panels: basePanels.concat(insightPanels, hasPull ? [{ name: "pull", title: "Pull request", icon: "vcs-merge-request", width: Kirigami.Units.gridUnit * 30, content: pullPanel, fills: true }] : [])
     Component { id: pullPanel; PullTab { agent: page.agent; onFinishRequested: { app.closePanel(); page.finish() } } }

@@ -135,7 +135,6 @@ pub struct Engine {
     running: running::RunningState,
     timeline: timeline_log::TimelineLog,
     tunnels: tunnels::TunnelsState,
-    #[allow(dead_code)] // read by the servers tasks
     servers: servers::State,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
@@ -387,6 +386,8 @@ impl Engine {
         tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
         tasks.push(tokio::spawn(plan::plan_loop(self.clone())));
+        let engine = self.clone();
+        tasks.push(tokio::spawn(async move { engine.servers_sweep().await }));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -458,8 +459,12 @@ impl Engine {
         let _guard = self.session_lock.lock().unwrap();
         let mut session = self.session(id)?;
         let waited = session.state == SessionState::WaitingOnMe;
+        let was_finished = servers::life::finished(session.state);
         if change(&mut session) {
             self.store.upsert_session(&session).map_err(store_err)?;
+            if !was_finished && servers::life::finished(session.state) {
+                self.servers_session_finished(id);
+            }
             let shown = self.emit_session(&session);
             // With a question, `emit_session` has said what has to be said.
             if session.state == SessionState::WaitingOnMe && !waited && shown.question.is_none() {

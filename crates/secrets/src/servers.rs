@@ -5,14 +5,18 @@ use crate::{Broker, Platform, Secret, SecretsError};
 /// The service of server entries. Its own, so no name can reach a connector token or a credential.
 pub(crate) const SERVER_SERVICE: &str = "switchyard-server";
 
-/// `SESSION.SERVER`; `None` unless both are letters, digits and `-`.
-pub fn server_account(session_id: &str, server_id: &str) -> Option<String> {
+/// `SESSION.SERVER.ENTRY`, `entry` new for every secret that is saved; `None` unless all three
+/// are letters, digits and `-`.
+pub fn server_account(session_id: &str, server_id: &str, entry: &str) -> Option<String> {
     let plain = |part: &str| {
         !part.is_empty()
             && !part.starts_with('-')
             && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     };
-    (plain(session_id) && plain(server_id)).then(|| format!("{session_id}.{server_id}"))
+    [session_id, server_id, entry]
+        .iter()
+        .all(|part| plain(part))
+        .then(|| format!("{session_id}.{server_id}.{entry}"))
 }
 
 impl Broker {
@@ -142,7 +146,7 @@ mod tests {
     #[test]
     fn a_secret_is_stored_read_and_deleted() {
         let rig = make_rig(Platform::MacOs);
-        let account = server_account("s1", "a").unwrap();
+        let account = server_account("s1", "a", "1").unwrap();
         assert!(rig.broker.server_secret(&account).unwrap().is_none());
         rig.broker
             .set_server_secret(&account, Secret::new(VALUE.into()))
@@ -230,24 +234,19 @@ mod tests {
     }
 
     #[test]
-    fn an_account_that_is_not_two_plain_ids_is_refused() {
-        assert_eq!(server_account("s1", "a").as_deref(), Some("s1.a"));
-        assert_eq!(server_account("Ab-9", "x-1").as_deref(), Some("Ab-9.x-1"));
-        for (session, server) in [
-            ("", "a"),
-            ("s1", ""),
-            ("s.1", "a"),
-            ("s1", "a.b"),
-            ("s 1", "a"),
-            ("s1", "a/b"),
-            ("s1", "a\n"),
-            ("-s1", "a"),
-            ("s1", "\u{e9}t\u{e9}"),
-        ] {
-            assert!(
-                server_account(session, server).is_none(),
-                "{session:?} {server:?}"
-            );
+    fn an_account_that_is_not_three_plain_ids_is_refused() {
+        assert_eq!(server_account("s1", "a", "1").as_deref(), Some("s1.a.1"));
+        assert_eq!(
+            server_account("Ab-9", "x-1", "f0").as_deref(),
+            Some("Ab-9.x-1.f0")
+        );
+        for bad in ["", "s.1", "s 1", "a/b", "a\n", "-s1", "\u{e9}t\u{e9}"] {
+            for [session, server, entry] in [[bad, "a", "1"], ["s", bad, "1"], ["s", "a", bad]] {
+                assert!(
+                    server_account(session, server, entry).is_none(),
+                    "{session:?} {server:?} {entry:?}"
+                );
+            }
         }
     }
 

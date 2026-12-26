@@ -1,3 +1,4 @@
+#include <QRegularExpression>
 #include "appcontroller.h"
 #include <QStandardPaths>
 #include <QDir>
@@ -105,8 +106,19 @@ AppController::AppController(QObject *parent)
       m_files([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_toolbox([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_account([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
-      m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); })
+      m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); }),
+      m_servers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); })
 {
+    // docs/api.md "Hosts": Core sends the command for a host it cannot use. For one that is connected but too old for the
+    // servers it is the same command, put together here when nothing in it needs quoting.
+    m_servers.setHostCommand([this](const QString &name) -> QString {
+        const auto host = m_hosts.find(name);
+        if (!host || (host->status != HostStatus::Connected && host->status != HostStatus::NeedsUpdate)) return {};
+        if (!host->updateCommand.isEmpty()) return host->updateCommand;
+        static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9._@:-]*$"));
+        if (!plain.match(host->name).hasMatch() || !plain.match(host->sshTarget).hasMatch()) return {};
+        return QStringLiteral("yard host add %1 %2").arg(host->name, host->sshTarget);
+    });
     // What was typed for a sign that is over stays; only the note that something was sent goes with it.
     connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
         const QString key = "circles:" + id;
@@ -219,6 +231,7 @@ AppController::AppController(QObject *parent)
         m_toolbox.setSupported(m_client.hasCapability(QStringLiteral("toolbox")));
         m_account.setSupported(m_client.hasCapability(QStringLiteral("account")));
         m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
+        m_servers.setSupported(m_client.hasCapability(QStringLiteral("servers")));
         m_attachments.setBundles(m_bundles.supported(), [this](const QString &agent, const QString &path) {
             m_bundles.add(agent, path);
             if (agent == m_selected) setPanel(QStringLiteral("bundles"));
@@ -750,6 +763,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::ServersChanged:
+        m_servers.serversChanged(event.data.value("session_id").toString());
         break;
     case Event::Type::TunnelsChanged:
         m_tunnels.tunnelsChanged();

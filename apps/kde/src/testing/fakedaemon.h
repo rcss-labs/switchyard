@@ -219,6 +219,19 @@ public:
     bool stopDeferred = false, branchesDeferred = false, bundleDeferred = false;
     void pushBundle(const QString &session, const QJsonObject &bundle);
 
+    // servers.* (fakeservers.cpp, docs/api.md "Servers"). `seedServers` adds the capability and the invented list of
+    // one session. A try reports what `triedAs` says: nothing is ever connected to.
+    void installServers();
+    void seedServers(const QString &session = QStringLiteral("s3"));
+    QMap<QString, QJsonObject> serverLists;                             // session id -> Servers
+    QList<QJsonObject> serverSaves, serverTries, serverAccepts, serverRemovals, serverOpens; // params
+    bool tryDeferred = false, serverSaveDeferred = false, serverAcceptDeferred = false;
+    std::optional<QPair<int, QString>> serverSaveFailure, serverTryFailure, serverOpenFailure;
+    QString serverSaveField; // `data.field` of the refusal of a save; empty: the refusal names none
+    QStringList serverOpenArgv{"true"};
+    void serversChanged(const QString &session);
+    void setServer(const QString &session, const QString &id, const QJsonObject &changes); // a null value removes a field
+
     // copies.* (fakecopies.cpp, docs/api.md "Copies"). `seedCopies` adds the capability and invented copies. A job
     // goes on only when the test moves it with `moveJob` and `endJob`.
     void installCopies();

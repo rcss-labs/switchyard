@@ -23,6 +23,14 @@ pub mod tools;
 pub fn cli_main() -> ! {
     use clap::Parser;
     use std::io::Write;
+    // `ssh` starts its password helper as `yard <question>`: no command line of ours, so this
+    // comes before the arguments are read.
+    if std::env::var_os(askpass::VARIABLE).is_some_and(|v| !v.is_empty()) {
+        let mut args = std::env::args_os().skip(1);
+        if let (Some(prompt), None) = (args.next(), args.next()) {
+            std::process::exit(askpass::run(&prompt.to_string_lossy()));
+        }
+    }
     let cli = commands::Cli::parse();
     let mut stdout = std::io::stdout().lock();
     let result = commands::run(cli, &mut stdout);
