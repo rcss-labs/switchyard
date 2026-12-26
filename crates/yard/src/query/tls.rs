@@ -8,7 +8,7 @@
 use super::transport::Stream;
 use crate::commands::Failure;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::Resumption;
+use rustls::client::{Resumption, WebPkiServerVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
@@ -79,6 +79,10 @@ pub enum TlsFailed {
     NotAccepted(Shown),
     /// `show` itself failed.
     NotShown(Failure),
+    /// The server did not go on with the handshake in time.
+    Timeout,
+    /// The connection ended in the handshake. Through a server, ask the tunnel first.
+    Closed,
     Handshake,
     NoTls(NoTls),
 }
@@ -177,32 +181,112 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// The usual check of chain and name, with two of its errors read as what they are.
+#[derive(Debug)]
+struct Chain {
+    usual: Arc<WebPkiServerVerifier>,
+    /// The certificates of the owner's file; none for the public roots.
+    own: Vec<Vec<u8>>,
+}
+
+impl ServerCertVerifier for Chain {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let unknown = rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer);
+        self.usual
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+            .map_err(|error| match &error {
+                // A signature of the chain, not of the handshake, which has checks of its own:
+                // an authority of the right name with another key.
+                rustls::Error::InvalidCertificate(CertificateError::BadSignature) => unknown,
+                // Any certificate can call itself an authority. Only one that stands in the
+                // owner's file is told to be accepted as it is.
+                rustls::Error::InvalidCertificate(CertificateError::Other(other))
+                    if is_ca_leaf(other) && !self.own.iter().any(|c| c[..] == end_entity[..]) =>
+                {
+                    unknown
+                }
+                _ => error,
+            })
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.usual.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.usual.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.usual.supported_verify_schemes()
+    }
+}
+
+/// The kind is in a box of a crate that `yard` does not name.
+fn is_ca_leaf(other: &rustls::OtherError) -> bool {
+    format!("{other:?}").contains("CaUsedAsEndEntity")
+}
+
 /// TLS 1.3 and 1.2, no certificate of ours, no tickets kept, no key log.
 fn config(trust: Trust) -> Result<ClientConfig, rustls::Error> {
     let provider = Arc::new(rustls_graviola::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(rustls::ALL_VERSIONS)?;
     let mut roots = RootCertStore::empty();
-    let builder = match trust {
-        Trust::Public => {
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            builder.with_root_certificates(roots)
+    let verifier: Arc<dyn ServerCertVerifier> = match trust {
+        Trust::Pinned => Arc::new(Pinned(provider)),
+        trust => {
+            let own = if let Trust::Authority(certificates) = trust {
+                roots.add_parsable_certificates(
+                    certificates.iter().cloned().map(CertificateDer::from),
+                );
+                certificates
+            } else {
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                Vec::new()
+            };
+            // Fails only without a single root.
+            let usual = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer))?;
+            Arc::new(Chain { usual, own })
         }
-        Trust::Authority(certificates) => {
-            roots.add_parsable_certificates(certificates.into_iter().map(CertificateDer::from));
-            builder.with_root_certificates(roots)
-        }
-        Trust::Pinned => builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Pinned(provider))),
     };
-    let mut config = builder.with_no_client_auth();
+    let mut config = builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
     config.resumption = Resumption::disabled();
     Ok(config)
 }
 
 /// Why a handshake failed. What the server sent is not repeated.
 fn why(error: &io::Error) -> TlsFailed {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => return TlsFailed::Timeout,
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe => return TlsFailed::Closed,
+        _ => {}
+    }
     let inner = error.get_ref().and_then(|e| e.downcast_ref());
     let Some(rustls::Error::InvalidCertificate(certificate)) = inner else {
         return TlsFailed::Handshake;
@@ -216,10 +300,7 @@ fn why(error: &io::Error) -> TlsFailed {
         | CertificateError::ExpiredContext { .. }
         | CertificateError::NotValidYet
         | CertificateError::NotValidYetContext { .. } => TlsFailed::Expired,
-        // The kind is in a box of a crate that `yard` does not name.
-        CertificateError::Other(other) if format!("{other:?}").contains("CaUsedAsEndEntity") => {
-            TlsFailed::CaUsedAsEndEntity
-        }
+        CertificateError::Other(other) if is_ca_leaf(other) => TlsFailed::CaUsedAsEndEntity,
         _ => TlsFailed::Handshake,
     }
 }
@@ -229,19 +310,20 @@ fn ssl_request(stream: &mut dyn Stream) -> Result<(), TlsFailed> {
     stream
         .write_all(&[0, 0, 0, 8, 4, 210, 22, 47])
         .and_then(|()| stream.flush())
-        .map_err(|_| TlsFailed::Handshake)?;
+        .map_err(|e| why(&e))?;
     // Room for more than the one byte: what follows the `S` before our handshake is not the
     // server's word under TLS, and someone on the way may have put it there.
     let mut answer = [0u8; 64];
     let read = loop {
         match stream.read(&mut answer) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            other => break other.map_err(|_| TlsFailed::Handshake)?,
+            other => break other.map_err(|e| why(&e))?,
         }
     };
     match &answer[..read] {
         b"S" => Ok(()),
         [b'N', ..] => Err(TlsFailed::NotOffered),
+        [] => Err(TlsFailed::Closed),
         _ => Err(TlsFailed::Handshake),
     }
 }
@@ -256,7 +338,7 @@ pub fn connect(
     show: &mut dyn FnMut(&[u8]) -> Result<Shown, Failure>,
 ) -> Result<Box<dyn Stream>, TlsFailed> {
     usable().map_err(TlsFailed::NoTls)?;
-    let config = config(trust).map_err(|_| TlsFailed::Handshake)?;
+    let config = config(trust).map_err(|e| why(&io::Error::other(e)))?;
     // The zone of a link-local address is the computer's, not the certificate's.
     let name = name.split_once('%').map_or(name, |(address, _)| address);
     let name = ServerName::try_from(name.to_string()).map_err(|_| TlsFailed::WrongName)?;

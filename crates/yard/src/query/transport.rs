@@ -1,7 +1,7 @@
 //! The bytes under a database's protocol, and the direct way to them.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -135,6 +135,8 @@ pub enum NotReached {
     Refused,
     Timeout,
     Name,
+    /// No connection for another reason, such as no route. `unreachable` without a `detail`.
+    NoRoute,
 }
 
 /// A TCP connection, made within `limit`, which is also the first limit of its reads and writes.
@@ -143,28 +145,85 @@ pub fn direct(
     port: u16,
     limit: Duration,
 ) -> Result<(Box<dyn Stream>, Patience), NotReached> {
-    let deadline = Instant::now() + limit;
-    let addresses = (address, port)
+    let addresses: Vec<_> = (address, port)
         .to_socket_addrs()
-        .map_err(|_| NotReached::Name)?;
+        .map_err(|_| NotReached::Name)?
+        .collect();
+    reach(&addresses, limit, |to, left| {
+        let socket = TcpStream::connect_timeout(to, left)?;
+        let _ = socket.set_nodelay(true);
+        let patience = Patience::new(limit);
+        let into = socket.try_clone()?;
+        Ok((polled(socket, into, patience.clone())?, patience))
+    })
+}
+
+/// The first of `addresses` that `connect` reaches, all of them within `limit`.
+fn reach<T>(
+    addresses: &[SocketAddr],
+    limit: Duration,
+    mut connect: impl FnMut(&SocketAddr, Duration) -> io::Result<T>,
+) -> Result<T, NotReached> {
+    let deadline = Instant::now() + limit;
     let mut why = NotReached::Name;
-    for to in addresses {
+    for (at, to) in addresses.iter().enumerate() {
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        // An address that does not answer leaves the ones after it their share.
+        let share = left / u32::try_from(addresses.len() - at).unwrap_or(u32::MAX);
+        if share.is_zero() {
             return Err(NotReached::Timeout);
         }
-        let made = TcpStream::connect_timeout(&to, left).and_then(|socket| {
-            let _ = socket.set_nodelay(true);
-            let patience = Patience::new(limit);
-            let into = socket.try_clone()?;
-            Ok((polled(socket, into, patience.clone())?, patience))
-        });
-        match made {
+        why = match connect(to, share) {
             Ok(made) => return Ok(made),
-            Err(e) if e.kind() == ErrorKind::TimedOut => why = NotReached::Timeout,
-            // Nothing else has a word of its own.
-            Err(_) => why = NotReached::Refused,
-        }
+            Err(e) if e.kind() == ErrorKind::TimedOut => NotReached::Timeout,
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => NotReached::Refused,
+            Err(_) => NotReached::NoRoute,
+        };
     }
     Err(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addresses(count: u8) -> Vec<SocketAddr> {
+        (1..=count)
+            .map(|n| SocketAddr::from(([192, 0, 2, n], 5432)))
+            .collect()
+    }
+
+    #[test]
+    fn a_silent_address_leaves_time_for_the_next() {
+        let mut given = Vec::new();
+        let limit = Duration::from_secs(9);
+        let made = reach(&addresses(3), limit, |to, left| {
+            given.push(left);
+            match given.len() {
+                1 | 2 => Err(ErrorKind::TimedOut.into()),
+                _ => Ok(*to),
+            }
+        });
+        assert_eq!(made, Ok(addresses(3)[2]));
+        // A third of 9 s, half of what is left, all of it: the stand-in takes no time.
+        for (got, most) in given.iter().zip([3.0, 4.5, 9.0]) {
+            let got = got.as_secs_f64();
+            assert!(got <= most && got > most - 0.5, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn refused_is_said_only_of_a_refusal() {
+        for (kind, why) in [
+            (ErrorKind::ConnectionRefused, NotReached::Refused),
+            (ErrorKind::TimedOut, NotReached::Timeout),
+            (ErrorKind::NetworkUnreachable, NotReached::NoRoute),
+            (ErrorKind::HostUnreachable, NotReached::NoRoute),
+        ] {
+            let made = reach(&addresses(1), Duration::from_secs(1), |_, _| {
+                Err::<(), _>(kind.into())
+            });
+            assert_eq!(made, Err(why), "{kind:?}");
+        }
+    }
 }

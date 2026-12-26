@@ -50,8 +50,9 @@ impl ResolvesServerCert for Fixed {
 static TLS12: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
 static TLS13: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
 
-/// What the server got of the client after the handshake. It answers each read with `ok`.
-type Got = JoinHandle<Vec<u8>>;
+/// What the server got of the client after the handshake, which it answers with `ok`; `None`
+/// when the handshake did not finish, so that nothing of the client's could be read.
+type Got = JoinHandle<Option<Vec<u8>>>;
 
 fn serve(
     certificate: &str,
@@ -82,7 +83,7 @@ fn serve(
         let mut connection = ServerConnection::new(Arc::new(config)).unwrap();
         while connection.is_handshaking() {
             if connection.complete_io(&mut socket).is_err() {
-                return Vec::new();
+                return None;
             }
         }
         let mut got = Vec::new();
@@ -92,7 +93,7 @@ fn serve(
             got.extend_from_slice(&buffer[..n]);
             stream.write_all(b"ok").unwrap();
         }
-        got
+        Some(got)
     });
     (port, got)
 }
@@ -131,7 +132,7 @@ fn login(stream: &mut Box<dyn Stream>) {
     assert_eq!(&answer, b"ok");
 }
 
-/// The handshake fails, `show` is not asked, and the server gets nothing of ours.
+/// The handshake fails, at the server too, and `show` is not asked.
 fn fails(certificate: &str, key: &str, name: &str, trust: Trust) -> TlsFailed {
     let (port, got) = serve(certificate, key, rustls::ALL_VERSIONS, None);
     let (result, shown) = connect(dial(port), name, trust, Start::Direct, Shown::Accepted);
@@ -140,7 +141,7 @@ fn fails(certificate: &str, key: &str, name: &str, trust: Trust) -> TlsFailed {
         Ok(_) => panic!("{certificate} passed"),
         Err(failed) => failed,
     };
-    assert_eq!(got.join().unwrap(), b"");
+    assert_eq!(got.join().unwrap(), None);
     failed
 }
 
@@ -151,7 +152,7 @@ fn passes(certificate: &str, name: &str, trust: Trust) {
     let mut stream = result.unwrap_or_else(|e| panic!("{certificate}: {e:?}"));
     login(&mut stream);
     drop(stream);
-    assert_eq!(got.join().unwrap(), b"LOGIN");
+    assert_eq!(got.join().unwrap().unwrap(), b"LOGIN");
 }
 
 // ---------------------------------------------------------------- certificates
@@ -197,6 +198,21 @@ fn an_authority_as_the_servers_certificate_is_told_apart() {
     passes("self", "db.test", Trust::Pinned);
 }
 
+/// A stranger's certificate that says it is an authority is not one to accept as it is.
+#[test]
+fn a_strangers_authority_certificate_is_an_unknown_authority() {
+    for trust in [authority("other-root"), Trust::Public] {
+        let failed = fails("self", "self", "db.test", trust);
+        assert!(matches!(failed, TlsFailed::UnknownAuthority), "{failed:?}");
+    }
+}
+
+#[test]
+fn an_authority_of_the_same_name_with_another_key_is_unknown() {
+    let failed = fails("rsa-leaf", "rsa-leaf", "db.test", authority("renewed-root"));
+    assert!(matches!(failed, TlsFailed::UnknownAuthority), "{failed:?}");
+}
+
 #[test]
 fn an_ip_address_is_verified_as_one() {
     passes("rsa-leaf", "127.0.0.1", authority("rsa-root"));
@@ -218,7 +234,7 @@ fn nothing_of_ours_is_sent_before_show_says_accepted() {
             Err(TlsFailed::NotAccepted(said)) => assert_eq!(said, says),
             _ => panic!("{says:?} gave a stream"),
         }
-        assert_eq!(got.join().unwrap(), b"");
+        assert_eq!(got.join().unwrap().unwrap(), b"");
     }
     let (port, got) = server("rsa-leaf");
     let result = tls::connect(
@@ -232,15 +248,62 @@ fn nothing_of_ours_is_sent_before_show_says_accepted() {
         Err(TlsFailed::NotShown(failure)) => assert_eq!(failure.message, "Core is gone"),
         _ => panic!("a stream without Core's word"),
     }
-    assert_eq!(got.join().unwrap(), b"");
+    assert_eq!(got.join().unwrap().unwrap(), b"");
 }
 
 #[test]
 fn pinned_hands_over_the_leaf_and_needs_the_key() {
     // Any certificate is handed over: expired, unknown, or for another name.
     passes("expired-leaf", "other.test", Trust::Pinned);
-    let failed = fails("rsa-leaf", "ec-leaf", "db.test", Trust::Pinned);
-    assert!(matches!(failed, TlsFailed::Handshake), "{failed:?}");
+    // Another key of the same kind, so that only the signature itself can tell. Each version
+    // of TLS has a check of its own.
+    for versions in [TLS12, TLS13] {
+        let (port, got) = serve("rsa-leaf", "other-root", versions, None);
+        let (result, shown) = connect(
+            dial(port),
+            "db.test",
+            Trust::Pinned,
+            Start::Direct,
+            Shown::Accepted,
+        );
+        assert!(shown.is_empty());
+        assert!(matches!(result, Err(TlsFailed::Handshake)));
+        assert_eq!(got.join().unwrap(), None);
+    }
+}
+
+/// How the handshake with a server ends that does `then` with the connection.
+fn handshake_with(start: Start, then: fn(TcpStream)) -> TlsFailed {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || then(listener.accept().unwrap().0));
+    let (stream, patience) = transport::direct("127.0.0.1", port, LIMIT).unwrap();
+    patience.set(Duration::from_millis(200));
+    let (result, _) = connect(stream, "db.test", Trust::Pinned, start, Shown::Accepted);
+    server.join().unwrap();
+    match result {
+        Ok(_) => panic!("a stream"),
+        Err(failed) => failed,
+    }
+}
+
+#[test]
+fn a_timeout_and_an_end_in_the_handshake_are_told_apart() {
+    for start in [Start::Direct, Start::Postgres] {
+        let failed = handshake_with(start, |socket| {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(socket);
+        });
+        assert!(
+            matches!(failed, TlsFailed::Timeout),
+            "{start:?}: {failed:?}"
+        );
+        let failed = handshake_with(start, |mut socket| {
+            // What the client says first is read, or the close would be a reset.
+            let _ = socket.read(&mut [0u8; 4096]);
+        });
+        assert!(matches!(failed, TlsFailed::Closed), "{start:?}: {failed:?}");
+    }
 }
 
 #[test]
@@ -252,7 +315,7 @@ fn tls_12_and_13_both_work() {
             let mut stream = result.unwrap_or_else(|e| panic!("{e:?}"));
             login(&mut stream);
             drop(stream);
-            assert_eq!(got.join().unwrap(), b"LOGIN");
+            assert_eq!(got.join().unwrap().unwrap(), b"LOGIN");
         }
     }
 }
@@ -272,7 +335,7 @@ fn postgres_is_asked_for_tls_first() {
     let mut stream = result.unwrap_or_else(|e| panic!("{e:?}"));
     login(&mut stream);
     drop(stream);
-    assert_eq!(got.join().unwrap(), b"LOGIN");
+    assert_eq!(got.join().unwrap().unwrap(), b"LOGIN");
 }
 
 /// What the client sends to a Postgres that answers `answer`.
@@ -448,7 +511,7 @@ fn a_timeout_in_the_middle_of_a_tls_record_loses_nothing() {
     assert_eq!(answer, b"ok");
     assert!(timeouts > 1);
     drop(stream);
-    assert_eq!(got.join().unwrap(), b"LOGIN");
+    assert_eq!(got.join().unwrap().unwrap(), b"LOGIN");
 }
 
 // ---------------------------------------------------------------- through a server
@@ -555,7 +618,9 @@ fn the_forward_command_is_the_one_of_connect_plus_w() {
         let mut want = plain.args.clone();
         for arg in &mut want {
             if arg.starts_with("LocalCommand=") {
-                arg.push_str(" </dev/null >/dev/null");
+                arg.push_str(&format!(
+                    " </dev/null >/dev/null; echo switchyard-logged-in:{ATTEMPT} >&2"
+                ));
             }
         }
         let end = want.len() - 2;
@@ -721,14 +786,12 @@ fn the_failure_of_the_server_on_the_way_is_its_own_sentence() {
 fn dropping_the_tunnel_ends_ssh() {
     let w = world();
     w.write("behave", "exec sleep 60\n");
-    let (stream, mut tunnel) = w.open(&jump(json!({})), ("db.internal", 5432)).unwrap();
+    let (stream, tunnel) = w.open(&jump(json!({})), ("db.internal", 5432)).unwrap();
     let end = Instant::now() + LIMIT;
     while w.read("pid").is_empty() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(20));
     }
-    // An `ssh` that runs has no failure yet.
-    assert!(tunnel.failure().is_none());
     let pid = w.read("pid").trim().to_string();
     let began = Instant::now();
     drop(tunnel);
@@ -736,4 +799,26 @@ fn dropping_the_tunnel_ends_ssh() {
     assert!(!Path::new(&format!("/proc/{pid}")).exists());
     drop(stream);
     assert_eq!(w.outcomes(), ["failed"]);
+}
+
+#[test]
+fn an_ssh_that_has_not_logged_in_is_not_the_databases_failure() {
+    let w = world();
+    w.write("behave", "exec sleep 60\n");
+    let (_stream, mut tunnel) = w.open(&jump(json!({})), ("db.internal", 5432)).unwrap();
+    assert_eq!(
+        tunnel.failure().unwrap().message,
+        "orders goes through db1: db1 has not logged in yet."
+    );
+    // Nothing has ended, so nothing is reported yet.
+    assert!(w.outcomes().is_empty());
+}
+
+#[test]
+fn after_the_login_a_silent_tunnel_is_the_databases_failure() {
+    let w = world();
+    // What the LocalCommand says on stderr when the login worked.
+    w.write("behave", "eval \"${local##*; }\"; exec sleep 60\n");
+    let (_stream, mut tunnel) = w.open(&jump(json!({})), ("db.internal", 5432)).unwrap();
+    assert!(tunnel.failure().is_none());
 }

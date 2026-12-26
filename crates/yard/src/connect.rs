@@ -212,6 +212,11 @@ pub fn ssh_command(
     Ok(SshCommand { args, env })
 }
 
+/// The line with which the `LocalCommand` of a tunnel tells `yard` that the login worked.
+pub(crate) fn logged_in_mark(attempt: &str) -> String {
+    format!("switchyard-logged-in:{attempt}")
+}
+
 /// `address:port` as `-W` takes it.
 pub(crate) fn forward_target((address, port): (&str, u16)) -> String {
     if address.contains(':') {
@@ -222,8 +227,9 @@ pub(crate) fn forward_target((address, port): (&str, u16)) -> String {
 }
 
 /// The `ssh` of a database that is reached through `server`: `ssh_command` with `-W` to the
-/// target and no command. Its `LocalCommand` ends in `</dev/null >/dev/null`: it shares the
-/// stdin and stdout of `ssh`, which are the tunnel.
+/// target and no command. Its `LocalCommand` gets `</dev/null >/dev/null`: it shares the stdin
+/// and stdout of `ssh`, which are the tunnel. It then says [`logged_in_mark`] on stderr, so that
+/// `yard` knows of the login.
 pub fn forward_command(
     server: &Server,
     attempt: &str,
@@ -236,7 +242,10 @@ pub fn forward_command(
     let mut ssh = ssh_command(server, attempt, yard, &[], false)?;
     for arg in &mut ssh.args {
         if arg.starts_with("LocalCommand=") {
-            arg.push_str(" </dev/null >/dev/null");
+            arg.push_str(&format!(
+                " </dev/null >/dev/null; echo {} >&2",
+                logged_in_mark(attempt)
+            ));
         }
     }
     // Before `--` and the server's address, which end the list.
