@@ -321,13 +321,18 @@ for the provider: `scripts/opencode-real.sh`. Result: none of the three reasons 
 1. **The screen joins our server.** `opencode --server URL --session ID` takes `OPENCODE_PASSWORD` from the
    environment, creates the session with that id, and shows turns, permissions and forms. A wrong password ends
    it with "rejected the password". Without `--prompt` the session does not exist until the first message.
-   **`--prompt` is not safe:** in one start of ten to one of two (1 of 10 to 12 of 20 on a new data folder, 4 of
-   20 on one that was kept) the message went to OpenCode's own hosted free model (`opencode`, "Big Pickle") and
-   not to the configured one.
-   Sent by `POST /api/session/ID/prompt` it went to the configured model every time, in every run.
+   **`--prompt` is not safe:** on a new data folder the first message was addressed to OpenCode's own hosted
+   free model (`opencode/big-pickle`, "Big Pickle") and not to the configured one in 1 of 10 to 16 of 20 starts
+   (4 of 20 on a folder that was kept). The container has no network, so nothing left it.
+   **The order `yard run` is to use is safe:** 20 starts, each on no data: session and first message by API, then
+   the screen without `--prompt`, a second message typed at once; a new server and screen, and a message that
+   starts a child. Every assistant message of parents and children was `trial/scripted`. But **after a resume, a
+   message typed the moment the screen looked ready was not sent** in 17 and 18 of 20 starts (two runs): the text stayed in the
+   input box until Enter was pressed again.
 2. **A turn ends** with `session.execution.succeeded`, `.failed` or `.interrupted` (`reason: "user"`), always
    while the server lives. A provider that cannot be reached: 10 `session.retry.scheduled`, then `.failed` after
-   85 to 90 s. A server that is stopped or killed sends no end. `session.idle` was never sent.
+   85 to 90 s. A server that is stopped or killed sends no end. `session.idle` was never sent. "Always" rests on
+   the cases tried: a child that fails and a compaction were not among them.
 3. **Permission.** `permission.asked` has `{id, sessionID, action, resources, save, source{type, messageID,
    id}}`. The reply is `POST .../permission/ID/reply` with `{"decision": "once"|"always"|"reject",
    "message"?}`, answered 204; `{"reply": ...}` is refused (400); a second reply is 404. The event
@@ -338,8 +343,10 @@ for the provider: `scripts/opencode-real.sh`. Result: none of the three reasons 
    refuse others. A second `POST` with the same id answers the same session.
 5. **Two servers on one database** ran 15 turns each side by side: both conversations whole, readable from
    either, no lock error, and neither stream names the other's session. What is running and what asks is known
-   only to its own server. But two first starts at once on a new database: one server of the two ends with a
-   migration error in 2 to 6 rounds of 10. `OPENCODE_DB` for each agent loses the stored logins.
+   only to its own server. These runs were plain turns without tool calls. On a database that already holds
+   data, 10 rounds of two started at once: 20 of 20 servers came up and each ran a turn. On a new database one
+   of the two ends in 2 to 6 rounds of 10 while it migrates, with `SQLiteError: table 'account_state' already
+   exists`. `OPENCODE_DB` for each agent loses the stored logins.
 6. **Tools and children.** `session.tool.called` `{id, input, executed}`, `.success` `{id, content, metadata}`,
    `.failed` `{id, error{type, message}}`. A child's `session.created` has `parentID`; its other events do not.
    It ends with its own `session.execution.*`, and the parent then gets a synthetic message and runs again.
@@ -348,7 +355,8 @@ for the provider: `scripts/opencode-real.sh`. Result: none of the three reasons 
 7. **Usage** (`session.usage.updated`) is the running total of one session, not growth, without the children and
    without a model's name (`session.step.started` has it). `output` leaves out `reasoning`; `input` leaves out
    the cached part. It includes the title's request and can arrive after the turn's end. `cost` is in dollars,
-   computed from the model's prices; 0 for a model without prices. A new server continues the totals.
+   computed from the model's prices; 0 for a model without prices. A new server answers the same totals and the
+   next turn adds to them.
 8. **Forms.** `form.created` `{form{id, sessionID, title, metadata{kind, tool}, fields[{key, title,
    description, type, options[{value, label, description}], custom}]}}`; reply `{"answer": {"q0": "Blue"}}`,
    cancel by `DELETE`. Both work by API and a reply shows on the screen, so forms can be answered in the app later.
@@ -365,6 +373,13 @@ for the provider: `scripts/opencode-real.sh`. Result: none of the three reasons 
 12. SIGTERM ends the server within 0.2 s, also while a command runs, and the command with it; SIGKILL too in
     this trial. Commands have a process group of their own. No event is sent; the session then has no `outcome`,
     and a restarted server does not take the turn up again.
+
+13. **Configuration by environment**, for the private server alone: `OPENCODE_CONFIG_CONTENT` (JSON) and
+    `OPENCODE_CONFIG` (a file, tried only for `model`) are **added** to the owner's configuration, which stays
+    unchanged on disk. For `model` the added one wins; a provider of its own is added; an added `permissions`
+    rule comes after the owner's, so an added `allow` overrode the owner's `ask`. `OPENCODE_CONFIG_DIR`
+    **replaces** the owner's folder: provider and `ask` were gone and the message went to `opencode/big-pickle`.
+    The agent's commands see these variables like the server's others.
 
 Also seen: **the screen does not end when the server dies**; it says "Connection lost" until a server answers on
 the same port with the same password, and then goes on. `/new` on the screen makes another session on the same
@@ -386,11 +401,14 @@ Read "How it works" and the rest with these; the plan's Tasks 10 to 13 are to be
   connection: `active`, then for each known and active session its open requests; children by
   `GET /api/session?parentID=`.
 - A first start that fails on the database is tried once more.
+- Whatever types into the screen right after it opens has to see that the message arrived.
 - The check runs `opencode auth list --format json --standalone`, and an empty list is not "no provider".
 - The owner's page says that the agent can read the stored provider keys through its own server.
 
 **Not verified.** Whether `--prompt` also misses a built-in provider with a stored login (only a provider of
-the configuration was tried); why it does. A slow consumer whose stream overflows (the stream was cut by hand).
+the configuration was tried); why it does; why a message typed at once after a resume stays unsent, and how long
+one has to wait. Whether every turn ends when a child fails or during a compaction. Two servers side by side
+with tool calls. A slow consumer whose stream overflows (the stream was cut by hand).
 `always` as a decision. Usage after a compaction or a fork. Events of todos. A subscription's cost. A form with
 other field types than a string with options. An upgrade of the database by two servers at once. macOS, ARM64
 and a remote host. A real provider.
