@@ -332,8 +332,15 @@ pub struct HostRows {
     pub host: String,
     #[serde(default)]
     pub connected: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "rows")]
     pub clis: Vec<CliRow>,
+}
+
+/// The answer of `agents.kinds`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Table {
+    #[serde(deserialize_with = "rows")]
+    pub kinds: Vec<KindOnWire>,
 }
 
 pub fn check_row(rows: Option<&[CliRow]>, kind: Kind) -> Option<&CliRow> {
@@ -386,6 +393,10 @@ pub fn check_line(kind: Kind, row: Option<&CliRow>) -> Option<ProgramLine> {
 /// What `hosts.check` of this computer is asked with.
 pub fn check_local() -> Value {
     json!({"name": LOCAL_HOST})
+}
+
+fn rows<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Vec<T>, D::Error> {
+    Ok(Rows::deserialize(from)?.0)
 }
 
 /// A list of Core's, read row by row: a row that cannot be read is left out, the others stay.

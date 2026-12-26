@@ -284,9 +284,11 @@ impl AnswerControls {
     ) -> AnswerControls {
         let mut controls = AnswerControls::default();
         let agent = agent_kinds::answers(agent.into());
-        // A dialog whose way of answering is not known is answered in its terminal only.
-        let dialog = !matches!(ask.kind, AskKind::Message | AskKind::Finished);
-        if terminal_only || (agent == Answers::Unknown && dialog) {
+        if terminal_only {
+            return controls;
+        }
+        if agent == Answers::Unknown {
+            controls.reason = Some("Answer it in its terminal.");
             return controls;
         }
         let mut held = false;

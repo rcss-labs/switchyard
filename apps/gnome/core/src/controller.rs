@@ -3,7 +3,7 @@
 //!
 //! Callbacks and the listener run on the connection thread. The GTK app hops them onto the main loop.
 
-use crate::agent_kinds::{self, HostRows, Kind, ProgramRow};
+use crate::agent_kinds::{self, HostRows, Kind, ProgramRow, Rows};
 use crate::api_types::Template;
 use crate::api_types::{
     Credential, FinishResult, ToolFile, ToolFileContent, UsageHistory, CONNECTOR_NAMES,
@@ -22,7 +22,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use std::time::Instant;
-use switchyard_proto::kinds::AgentKinds;
 use switchyard_proto::*;
 
 /// What changed, for whoever renders.
@@ -86,6 +85,10 @@ fn apply_remote<T>(slot: &mut Remote<T>, result: RpcResult<T>) {
         }
     }
 }
+
+/// A failed `agents.kinds` is asked again so many times, after this long each.
+const KINDS_AGAIN: u32 = 3;
+const KINDS_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 /// Unique per run of the app: a process id and the clock, enough to tell two windows apart.
 fn new_client_id() -> String {
@@ -1199,9 +1202,9 @@ impl Controller {
         self.inner.client.call_typed(
             method::EXTENSIONS_LIST,
             json!({}),
-            move |result: RpcResult<Vec<Extension>>| {
+            move |result: RpcResult<Rows<Extension>>| {
                 this.update(|s| match result {
-                    Ok(list) => {
+                    Ok(Rows(list)) => {
                         s.load_errors.remove(&Area::Extensions);
                         s.extensions_unsupported = false;
                         s.extensions = list;
@@ -1400,9 +1403,9 @@ impl Controller {
         self.inner.client.call_typed(
             method::AGENTS_PROGRAMS,
             json!({}),
-            move |result: RpcResult<Vec<ProgramRow>>| {
+            move |result: RpcResult<Rows<ProgramRow>>| {
                 this.update(|s| match result {
-                    Ok(list) => s.programs = Programs::Loaded(list),
+                    Ok(Rows(list)) => s.programs = Programs::Loaded(list),
                     Err(e) if e.is_method_not_found() => s.programs = Programs::Unsupported,
                     Err(RpcError::Disconnected) => s.programs = Programs::Unknown,
                     Err(e) => s.programs = Programs::Failed(e.user_message()),
@@ -1432,10 +1435,19 @@ impl Controller {
     }
 
     /// Asks for the table again when the last asking got none.
-    pub fn ask_kinds_again(&self) {}
+    pub fn ask_kinds_again(&self) {
+        if self.snapshot().agent_kinds.is_empty() {
+            self.read_agent_kinds(0);
+        }
+    }
 
     /// The table of kinds, from a Core that has one.
     fn load_agent_kinds(&self) {
+        self.read_agent_kinds(KINDS_AGAIN);
+    }
+
+    /// `again`: how many times a failure is followed by another asking.
+    fn read_agent_kinds(&self, again: u32) {
         if !self.snapshot().has(CAPABILITY_AGENT_OPENCODE) {
             return self.update(|s| s.agent_kinds.clear());
         }
@@ -1443,9 +1455,21 @@ impl Controller {
         self.inner.client.call_typed(
             method::AGENTS_KINDS,
             json!({}),
-            move |result: RpcResult<AgentKinds>| {
-                let Ok(table) = result else {
-                    return;
+            move |result: RpcResult<agent_kinds::Table>| {
+                let table = match result {
+                    Ok(table) => table,
+                    // A new connection asks by itself.
+                    Err(RpcError::Disconnected) => return,
+                    Err(_) if again == 0 => return,
+                    Err(_) => {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(KINDS_AGAIN_AFTER);
+                            if this.snapshot().agent_kinds.is_empty() {
+                                this.read_agent_kinds(again - 1);
+                            }
+                        });
+                        return;
+                    }
                 };
                 agent_kinds::learn(&table.kinds);
                 let kinds = table.kinds.iter().map(|r| Kind::from_word(&r.wire));

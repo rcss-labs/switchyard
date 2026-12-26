@@ -499,7 +499,9 @@ fn a_rule_file_of_an_unknown_kind_does_not_cost_the_others() {
 fn a_lane_of_an_unknown_kind_does_not_cost_the_timeline() {
     let answer = app_core::timeline::read(json!({
         "from": "2026-12-20T10:00:00Z", "to": "2026-12-20T11:00:00Z",
-        "lanes": [{"session_id": "s", "agent": "aider", "pieces": [], "marks": []}]
+        "gaps": [], "at_once": [], "waited": {"seconds": 0, "added_seconds": 0},
+        "lanes": [{"session_id": "s", "agent": "aider", "pieces": [], "marks": [],
+            "worked_seconds": 0, "waited_seconds": 0, "your_turn_seconds": 0}]
     }));
     assert!(answer.is_ok(), "{:?}", answer.err());
 }
