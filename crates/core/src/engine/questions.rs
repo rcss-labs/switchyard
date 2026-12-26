@@ -850,6 +850,17 @@ fn parts_of(input: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| capped(&lines.join("\n")))
 }
 
+/// A permission's text is brief when Core shows it whole: one line of at most this many characters.
+const BRIEF_CHARS: usize = 80;
+
+/// Whether `original`, as the agent sent it, is short enough to stand whole in a jump field.
+fn is_brief(original: &str) -> bool {
+    !original.trim().is_empty()
+        && plain(original) == original
+        && !original.contains(['\n', '\t'])
+        && original.chars().count() <= BRIEF_CHARS
+}
+
 fn runs_a_command(tool: &str) -> bool {
     matches!(tool, "Bash" | "shell" | "exec_command" | "local_shell")
 }
