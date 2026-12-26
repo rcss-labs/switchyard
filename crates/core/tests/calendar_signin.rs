@@ -2,10 +2,12 @@
 //! its list of calendars and of the key store. The browser is a TCP connection of the test.
 
 mod common;
+#[path = "common/google.rs"]
+mod google;
 
 use common::direct::{until, Rig};
-use common::google::{rig_with, Stand, CLIENT, CLIENT_SECRET, EVENTS_SCOPE, LIST_SCOPE};
 use common::Client;
+use google::{rig_with, Stand, CLIENT, CLIENT_SECRET, EVENTS_SCOPE, LIST_SCOPE};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};

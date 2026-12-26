@@ -6,7 +6,7 @@
 //! [`Google::account_of`] whose access token a request carries.
 #![allow(dead_code)]
 
-use super::direct::{rig_on, Rig, Services};
+use crate::common::direct::{rig_on, Rig, Services};
 use async_trait::async_trait;
 use base64::Engine as _;
 use serde_json::json;

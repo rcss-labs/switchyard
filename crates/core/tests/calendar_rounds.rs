@@ -2,11 +2,15 @@
 //! Google and the key store, its clock moved and never waited for.
 
 mod common;
+#[path = "common/google.rs"]
+mod google;
+#[path = "common/google_calendar.rs"]
+mod google_calendar;
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use common::direct::{id_of, Rig};
-use common::google::{rig_with, Stand, CLIENT, CLIENT_SECRET};
-use common::google_calendar::{event, Failure, GoogleCalendar, BLOCKED_SENTENCE};
+use google::{rig_with, Stand, CLIENT, CLIENT_SECRET};
+use google_calendar::{event, Failure, GoogleCalendar, BLOCKED_SENTENCE};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

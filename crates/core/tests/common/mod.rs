@@ -2,8 +2,6 @@
 pub mod direct;
 #[path = "../../src/engine/machine/docker/fake.rs"]
 pub mod docker_fake;
-pub mod google;
-pub mod google_calendar;
 pub mod insight;
 pub mod yumdrake;
 use async_trait::async_trait;

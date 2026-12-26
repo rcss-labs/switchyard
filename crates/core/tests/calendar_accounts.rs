@@ -2,10 +2,12 @@
 //! address and of the key store.
 
 mod common;
+#[path = "common/google.rs"]
+mod google;
 
 use common::direct::{until, Rig};
-use common::google::{rig_with, Stand, CLIENT, CLIENT_SECRET};
 use common::Client;
+use google::{rig_with, Stand, CLIENT, CLIENT_SECRET};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
