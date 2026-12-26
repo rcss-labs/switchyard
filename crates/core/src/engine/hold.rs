@@ -180,13 +180,19 @@ impl State {
             self.waiting = None;
         }
         self.end_if_too_long(now);
+        // A hold by hand that outlasted its meeting is not named after it.
+        if let (Some(manual), Some(meeting)) = (self.manual_until, &self.meeting) {
+            if meeting.until <= now && manual > meeting.until {
+                self.held.meeting = None;
+            }
+        }
         self.manual_until = self.manual_until.filter(|until| *until > now);
         let meeting = self.meeting_runs(now);
         if meeting || self.manual_until.is_some() {
             self.began.get_or_insert(now);
-            if meeting {
-                self.held.meeting = self.meeting.as_ref().map(|m| m.title.clone());
-            }
+            // By hand only, it has no meeting's title.
+            let title = self.meeting.as_ref().filter(|_| meeting);
+            self.held.meeting = title.map(|m| m.title.clone());
         } else if self.began.is_some() || !self.held.is_empty() {
             self.end();
         }

@@ -1050,3 +1050,29 @@ async fn no_title_is_in_a_log_or_a_file() {
     assert!(!text.contains("Marker-title"), "a title is in the log");
     assert!(!files(&w.rig.cfg.data_dir).contains("Marker-title"));
 }
+
+#[tokio::test]
+async fn without_a_client_a_tick_asks_for_no_round() {
+    let (mut rig, _stand) = rig_with(|_| {}, |_| None).await;
+    rig.ok("system.ping", json!({})).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.calendar_tick();
+    assert_eq!(engine.calendar_asks(), 0);
+}
+
+#[tokio::test]
+async fn a_disconnect_ends_the_hold_and_the_ticks_after_it_ask_nothing() {
+    let mut w = world().await;
+    w.meeting(DANA, "a", "Sprint review", -MINUTE, 30 * MINUTE);
+    w.sign_in(DANA).await;
+    assert!(w.hold().on);
+    let before = w.asks();
+    w.rig
+        .ok("calendar.set_client", json!({"client_id": ""}))
+        .await;
+    w.asked(before).await;
+    let before = w.asks();
+    w.step(10 * MINUTE).await;
+    assert_eq!(w.hold(), Hold::default());
+    assert_eq!(w.asks(), before);
+}

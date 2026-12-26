@@ -47,7 +47,7 @@ impl Engine {
 
     /// Each account that cannot be read, as a sentence.
     fn calendar_problem(&self) -> Option<String> {
-        let file = accounts::CalendarFile::load(&self.cfg.data_dir);
+        let file = self.calendar_file().unwrap_or_default();
         let seen = self.calendar.seen.lock().unwrap();
         let sentences: Vec<String> = file
             .accounts
@@ -134,7 +134,7 @@ impl Engine {
     pub(super) fn calendar_announce(&self) {
         let mut row = self.calendar_now();
         row.free_minutes = None;
-        let file = accounts::CalendarFile::load(&self.cfg.data_dir);
+        let file = self.calendar_file().unwrap_or_default();
         let accounts: Vec<_> = {
             let seen = self.calendar.seen.lock().unwrap();
             file.accounts
