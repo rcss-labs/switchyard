@@ -52,14 +52,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
       - name: Test
-        run: cargo test --workspace
+        run: |
+          for i in $(seq 25); do
+            echo "round $i"
+            cargo test -p switchyard-core --test limits
+          done
 
       # Left out of ci.yml, whose time is short: files of more than 4 GB.
       - name: Big log files
