@@ -28,6 +28,27 @@ pub(super) fn read_or_say<T: Default + serde::de::DeserializeOwned>(
         Err(e) if e.kind() == ErrorKind::NotFound => return (T::default(), None),
         Err(e) => e.to_string(),
     };
+    move_aside(file, &problem);
+    (T::default(), Some(problem))
+}
+
+/// [`read`] for a file that must not count as empty, or be moved, because it could not be read
+/// this once: that is an error, and the file stays where it is.
+pub(super) fn try_read<T: Default + serde::de::DeserializeOwned>(
+    file: &Path,
+) -> std::io::Result<T> {
+    let text = match std::fs::read(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(e),
+    };
+    Ok(serde_json::from_slice(&text).unwrap_or_else(|e| {
+        move_aside(file, &e.to_string());
+        T::default()
+    }))
+}
+
+fn move_aside(file: &Path, problem: &str) {
     // An earlier copy stays as it is.
     let mut aside = beside(file, ".broken");
     let mut n = 1;
@@ -39,7 +60,6 @@ pub(super) fn read_or_say<T: Default + serde::de::DeserializeOwned>(
     if let Err(e) = std::fs::rename(file, &aside) {
         tracing::warn!("{} is not moved: {e}", file.display());
     }
-    (T::default(), Some(problem))
 }
 
 /// The whole file or none of it: a temporary name, then a rename.
@@ -53,5 +73,11 @@ pub(super) fn write(file: &Path, text: &[u8]) -> std::io::Result<()> {
         .open(&new)?;
     out.write_all(text)?;
     out.sync_all()?;
-    std::fs::rename(&new, file)
+    std::fs::rename(&new, file)?;
+    // The rename too is on the disk only once its folder is. Not every filesystem can do that, and
+    // the new file is in place either way.
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
 }

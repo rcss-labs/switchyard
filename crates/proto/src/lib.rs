@@ -8,10 +8,12 @@ pub mod account;
 pub mod attach;
 pub mod branches;
 pub mod bundle;
+pub mod calendar;
 pub mod clock;
 pub mod copies;
 pub mod databases;
 pub mod files_seen;
+pub mod hold;
 pub mod insight;
 pub mod kinds;
 pub mod launcher;
@@ -40,6 +42,7 @@ pub use account::*;
 pub use attach::*;
 pub use branches::*;
 pub use bundle::*;
+pub use calendar::*;
 pub use copies::*;
 // Not `Limits`, which `watch` has too, and not `validate`: both are read as `databases::…`.
 pub use databases::{
@@ -50,6 +53,7 @@ pub use databases::{
     PROTOCOL_POSTGRES, TLS_CA, TLS_NONE, TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY, TRUST_NONE,
 };
 pub use files_seen::*;
+pub use hold::*;
 pub use insight::*;
 pub use kinds::*;
 pub use launcher::*;

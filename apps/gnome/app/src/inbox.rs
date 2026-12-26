@@ -27,6 +27,8 @@ pub struct InboxView {
     pub split: adw::NavigationSplitView,
     ctx: Rc<Ctx>,
     banner: adw::Banner,
+    // Calendar and held notifications
+    hold_row: Rc<crate::hold_row::HoldRow>,
     /// A source that is on and needs the owner, above everything, an empty inbox included.
     problems: gtk::Box,
     problems_scroll: gtk::ScrolledWindow,
@@ -147,6 +149,9 @@ impl InboxView {
         banner.set_use_markup(false);
         banner.set_button_label(Some("Dismiss"));
         root.append(&banner);
+        // Calendar and held notifications
+        let hold_row = crate::hold_row::HoldRow::new(ctx.clone());
+        root.append(&hold_row.root);
         let logins = gtk::Box::new(gtk::Orientation::Vertical, 0);
         logins.set_widget_name("sy-aws-logins");
         crate::aws_card::wraps_like_a_column(&logins);
@@ -195,6 +200,7 @@ impl InboxView {
             split,
             ctx,
             banner,
+            hold_row,
             problems,
             problems_scroll,
             logins,
@@ -476,6 +482,8 @@ impl InboxView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        // Calendar and held notifications
+        self.hold_row.refresh(state);
         let runs = has_yumdrake(&state.connectors);
         self.yumdrake_runs.set_visible(runs);
         // A filter that was saved and has no button now would hide everything.

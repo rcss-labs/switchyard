@@ -1,0 +1,7 @@
+{
+  "kind": "calendar#events",
+  "nextSyncToken": "CPDAlvWDx70C",
+  "items": [
+    {"id": "b", "iCalUID": "b@google.com", "summary": "Design talk", "start": {"dateTime": "2026-12-28T11:00:00Z"}, "end": {"dateTime": "2026-12-28T11:30:00Z"}}
+  ]
+}

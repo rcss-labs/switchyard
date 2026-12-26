@@ -4,6 +4,7 @@
 pub mod adf;
 pub mod aws;
 pub mod brief;
+pub mod calendar;
 pub mod check;
 pub mod error;
 pub mod finish;

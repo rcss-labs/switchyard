@@ -55,6 +55,9 @@ struct MenuBarView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
+            if let menu = store.calendar.menu {
+                Button(menu.title) { Task { await store.calendar.chooseMenu() } }
+            }
             Divider()
             HStack {
                 Button("Open Switchyard") { NSApp.activate(); openWindow(id: "main") }

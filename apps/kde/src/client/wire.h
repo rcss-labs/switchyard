@@ -36,7 +36,8 @@ enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
 enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused,
-                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged, AgentInCircles, AgentsSameFile, LimitNear, LimitReached, LimitContinued, LimitWaits, AgentOpened, ServerNeedsYou };
+                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged, AgentInCircles, AgentsSameFile, LimitNear, LimitReached, LimitContinued, LimitWaits, AgentOpened, ServerNeedsYou,
+                        MeetingSoon, HoldSummary };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack", "yumdrake", "aws")
@@ -52,7 +53,7 @@ SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailab
              "update_available", "waiting_on_you", "connector_refused",
              "pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged",
              "agent_in_circles", "agents_same_file", "limit_near", "limit_reached", "limit_continued", "limit_waits",
-             "agent_opened", "server_needs_you")
+             "agent_opened", "server_needs_you", "meeting_soon", "hold_summary")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -540,7 +541,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TunnelsChanged, LogChanged, LogFilterChanged, TerminalType, CopiesChanged, BranchesChanged, RunningChanged, ToolboxChanged, BundleChanged, ServersChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TunnelsChanged, LogChanged, LogFilterChanged, TerminalType, CopiesChanged, BranchesChanged, RunningChanged, ToolboxChanged, BundleChanged, ServersChanged, CalendarChanged, HoldChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged

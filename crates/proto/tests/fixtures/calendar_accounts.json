@@ -1,0 +1,24 @@
+{
+  "client_id": "123456789012-example.apps.googleusercontent.com",
+  "sign_in": {"state": "failed", "problem": "Sign-in was not finished."},
+  "accounts": [
+    {
+      "account": "dana@example.com",
+      "state": "connected",
+      "calendars": [
+        {"id": "dana@example.com", "name": "Dana", "primary": true, "on": true},
+        {"id": "team@group.calendar.google.com", "name": "Team", "primary": false, "on": false},
+        {"id": "holidays@group.v.calendar.google.com", "name": "Holidays", "primary": false, "on": false}
+      ]
+    },
+    {
+      "account": "dana@work.example",
+      "state": "refused",
+      "problem": "A Google login has expired. Sign in again.",
+      "calendars": [
+        {"id": "dana@work.example", "name": "dana@work.example", "primary": true, "on": true}
+      ]
+    }
+  ],
+  "checked_at": "2026-12-26T13:10:00Z"
+}

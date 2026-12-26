@@ -2,6 +2,7 @@
 //! Hosts, Finish defaults and Obsidian export. Every page reads and writes through Core's API.
 
 use crate::aws_card::AwsCard;
+use crate::calendar_card::CalendarCard;
 use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
 use crate::programs::ProgramsGroup;
@@ -46,6 +47,8 @@ pub struct SettingsView {
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
     aws_card: RefCell<Option<Rc<AwsCard>>>,
+    // Calendar and held notifications
+    calendar_card: RefCell<Option<Rc<CalendarCard>>>,
     telemetry: RefCell<Option<Rc<TelemetryPage>>>,
     sources_live: RefCell<Option<SourcesLive>>,
     limits_live: RefCell<Option<LimitsLive>>,
@@ -377,6 +380,7 @@ impl SettingsView {
             taught: Default::default(),
             cards: RefCell::new(vec![]),
             aws_card: RefCell::new(None),
+            calendar_card: RefCell::new(None),
             telemetry: RefCell::new(None),
             sources_live: RefCell::new(None),
             limits_live: RefCell::new(None),
@@ -480,6 +484,7 @@ impl SettingsView {
         let page = self.current.get();
         self.cards.borrow_mut().clear();
         self.aws_card.borrow_mut().take();
+        self.calendar_card.borrow_mut().take();
         self.telemetry.borrow_mut().take();
         self.sources_live.borrow_mut().take();
         self.limits_live.borrow_mut().take();
@@ -540,6 +545,7 @@ impl SettingsView {
                 state.settings.is_some(),
                 state.connect_supported,
                 state.has(switchyard_proto::CAPABILITY_AWS_INBOX),
+                state.has(switchyard_proto::CAPABILITY_CALENDAR),
             )),
             SettingsPage::General if app_core::search::supported(&state.capabilities) => {
                 signature(&"search")
@@ -590,6 +596,9 @@ impl SettingsView {
             card.refresh(state);
         }
         if let Some(card) = self.aws_card.borrow().as_ref() {
+            card.refresh(state);
+        }
+        if let Some(card) = self.calendar_card.borrow().as_ref() {
             card.refresh(state);
         }
         if let Some(live) = self.sources_live.borrow().as_ref() {
@@ -1018,6 +1027,14 @@ impl SettingsView {
             column.append(&aws.root);
             cards.push(aws.status.clone());
             *self.aws_card.borrow_mut() = Some(aws);
+        }
+
+        // Calendar and held notifications
+        if state.has(switchyard_proto::CAPABILITY_CALENDAR) {
+            let calendar = CalendarCard::new(&self.ctx, &self.root);
+            calendar.refresh(state);
+            column.append(&calendar.root);
+            *self.calendar_card.borrow_mut() = Some(calendar);
         }
 
         let jql = entry_row("Query (JQL)", &s.jira_jql);

@@ -73,6 +73,7 @@ public enum Capabilities {
     public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let servers = "servers"
+    public static let calendar = "calendar", hold = "hold"
     public static let launcher = "launcher"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
@@ -138,6 +139,8 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case agentOpened = "agent_opened"
     case serverNeedsYou = "server_needs_you"
     case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued", limitWaits = "limit_waits"
+    // Calendar and held notifications
+    case meetingSoon = "meeting_soon", holdSummary = "hold_summary"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 
@@ -659,6 +662,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var toolboxNames: [String]?
     /// The AWS source. nil from an older Core.
     public var aws: AwsSettings?
+    /// Calendar and held notifications. nil from an older Core: the defaults of docs/api.md.
+    public var calendar: CalendarSettings?
     /// Telemetry to the owner's collector. nil from an older Core.
     public var telemetry: TelemetrySettings?
     public var launcher = LauncherSettings()
@@ -675,7 +680,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
-        case aws, telemetry, launcher
+        case aws, calendar, telemetry, launcher
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -710,6 +715,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
         aws = (try? c.decodeIfPresent(AwsSettings.self, forKey: .aws)) ?? nil
+        calendar = (try? c.decodeIfPresent(CalendarSettings.self, forKey: .calendar)) ?? nil
         telemetry = (try? c.decodeIfPresent(TelemetrySettings.self, forKey: .telemetry)) ?? nil
         launcher = try c.decodeIfPresent(LauncherSettings.self, forKey: .launcher) ?? def.launcher
     }
@@ -854,6 +860,8 @@ public enum Event: Codable, Sendable, Equatable {
     case updateChanged(UpdateStatus)
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
+    case calendarChanged
+    case holdChanged
     case templatesChanged
     case collisionsChanged
     case planChanged
@@ -922,6 +930,8 @@ public enum Event: Codable, Sendable, Equatable {
             // A step this app does not know fails the whole event: nothing of it is typed.
             self = .terminalType(try c.decode(TerminalTypeRequest.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
+        case "calendar_changed": self = .calendarChanged
+        case "hold_changed": self = .holdChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
@@ -945,6 +955,8 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .calendarChanged: try c.encode("calendar_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .holdChanged: try c.encode("hold_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .limitsChanged(let limits): try c.encode("limits_changed", forKey: .type); try c.encode(limits, forKey: .data)
         case .terminalType(let request): try c.encode("terminal_type", forKey: .type); try c.encode(request, forKey: .data)
         case .copiesChanged(let copies): try c.encode("copies_changed", forKey: .type); try c.encode(copies, forKey: .data)

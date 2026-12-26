@@ -41,7 +41,7 @@ pub trait Sink {
 }
 
 /// The body as the server reads it.
-fn body_for(body: &str, reads_markup: bool) -> String {
+pub(crate) fn body_for(body: &str, reads_markup: bool) -> String {
     if reads_markup {
         glib::markup_escape_text(body).to_string()
     } else {
@@ -199,7 +199,17 @@ impl Notifications {
 
     fn plain(&self, notice: &Notice, connector: Option<Service>) {
         self.counter.set(self.counter.get() + 1);
-        let default = if notice.kind == NoticeKind::UpdateAvailable {
+        // Calendar and held notifications
+        let calendar = notice.kind == NoticeKind::ConnectorRefused
+            && notice.connector.as_deref() == Some("calendar");
+        let default = if calendar {
+            Some(("open-calendar", None))
+        } else if notice.kind == NoticeKind::HoldSummary {
+            Some(("open-waiting", None))
+        } else if matches!(
+            notice.kind,
+            NoticeKind::UpdateAvailable | NoticeKind::MeetingSoon
+        ) {
             // Nothing to open but the window: its banner offers the update.
             Some(("show-window", None))
         } else if let Some(service) = connector {
