@@ -436,12 +436,71 @@ private slots:
         QCOMPARE(e.text("v2", "words"), QString("Needs you"));
     }
 
-    // docs/api.md "Servers": a Runner too old for them is updated by the command that adds its host again.
-    void theCommandThatUpdatesAHostIsGiven()
+    // docs/api.md "Servers": the command is Core's; the app makes none of its own.
+    void theCommandThatUpdatesAHostIsCores()
     {
         Env e([](FakeDaemon &d) { d.sessions["s3"].host = "debian-box"; });
         e.show();
-        QTRY_COMPARE(e.servers->view().value("updateCommand").toString(), QString("yard host add debian-box sam@debian-box.lan"));
+        QTest::qWait(200);
+        QCOMPARE(e.servers->view().value("updateCommand").toString(), QString());
+        QJsonObject list = e.env.daemon.serverLists.value("s3");
+        list.insert("update_command", "yard host add debian-box 'sam@a b'");
+        e.env.daemon.serverLists.insert("s3", list);
+        e.env.daemon.serversChanged("s3");
+        QTRY_COMPARE(e.servers->view().value("updateCommand").toString(), QString("yard host add debian-box 'sam@a b'"));
+    }
+
+    void aServerThatAnsweredWithoutALoginSaysSo()
+    {
+        const QDateTime at = QDateTime::currentDateTime();
+        Env e([at](FakeDaemon &d) {
+            d.setServer("s3", "v1", {{"state", "new"}, {"worked_at", at.toUTC().toString(Qt::ISODateWithMs)},
+                                     {"problem", QJsonObject{{"kind", "reached"}, {"text", "It answers. The password was not tried."}}}});
+            d.setServer("s3", "v4", {{"state", "new"}, {"problem", QJsonValue()}});
+        });
+        e.show();
+        QCOMPARE(e.text("v1", "words"), QStringLiteral("Answers \u00b7 ") + at.toString("HH:mm"));
+        QCOMPARE(e.text("v1", "tone"), QString()); // the quiet colour
+        QCOMPARE(e.text("v1", "problem"), QString("It answers. The password was not tried."));
+        QCOMPARE(e.text("v4", "words"), QString("Not tried yet"));
+    }
+
+    void aSaveHoldsItsServerEvenWhenItsFormIsGone()
+    {
+        Env e([](FakeDaemon &d) { d.serverSaveDeferred = true; d.tryDeferred = true; });
+        e.show();
+        QVariantMap form = Env::form("db1");
+        form.insert("id", "v1");
+        e.save(form, "", false, false); // the form is closed: nobody waits for it
+        e.servers->tryServer("v1");
+        e.servers->remove("v1");
+        QTRY_VERIFY(e.row("v1").value("busy").toBool());
+        QTest::qWait(150);
+        QCOMPARE(e.env.server.countOf("servers.try"), 0);
+        QCOMPARE(e.env.server.countOf("servers.remove"), 0);
+        QVERIFY(e.env.server.release("servers.save", FakeReply::ok(e.env.daemon.serverLists.value("s3"))));
+        QTRY_VERIFY(!e.row("v1").value("busy").toBool());
+        // And a save waits for what was asked before it.
+        QSignalSpy refused(e.servers, &ServersController::refused);
+        e.servers->tryServer("v1");
+        QTRY_COMPARE(e.env.server.countOf("servers.try"), 1);
+        const int number = e.save(form, "", false, false);
+        QTRY_COMPARE(refused.size(), 1);
+        QCOMPARE(refused.at(0).at(0).toInt(), number);
+        QCOMPARE(e.env.server.countOf("servers.save"), 1);
+    }
+
+    void anOldRefusalDoesNotSurviveAChangeSeenAfterAnotherAgent()
+    {
+        Env e([](FakeDaemon &d) { d.serverTryFailure = {-32005, "Start the agent to try the connection."}; });
+        e.show();
+        e.servers->tryServer("v4");
+        QTRY_VERIFY(!e.text("v4", "note").isEmpty());
+        e.servers->showFor("s4", true);
+        e.env.daemon.setServer("s3", "v4", {{"state", "ready"}});
+        e.servers->showFor("s3", true);
+        QTRY_COMPARE(e.text("v4", "words").left(5), QString("Ready"));
+        QCOMPARE(e.text("v4", "note"), QString());
     }
 
     void aNoticeOfAServerIsKnown()

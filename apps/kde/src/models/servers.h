@@ -5,7 +5,6 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QSet>
-#include <functional>
 #include <QVariantMap>
 
 #include "models/instruments.h"
@@ -22,8 +21,6 @@ public:
     ServersController(RpcFunction rpc, AgentLookup session, QObject *parent = nullptr);
     ~ServersController() override;
 
-    /// What updates Switchyard on a host that is reachable; empty when nothing is known.
-    void setHostCommand(std::function<QString(const QString &)> command) { m_hostCommand = std::move(command); }
     PlanRows *rows() { return &m_rows; }
     QVariantMap view() const;
     Q_INVOKABLE void showFor(const QString &agent, bool shown);
@@ -63,7 +60,7 @@ private:
     QSet<QString> m_busy, m_trying;
     QHash<QString, int> m_opening; // the number of the open that holds the button
     int m_openings = 0;
-    std::function<QString(const QString &)> m_hostCommand;
+    QHash<QString, QString> m_states; // by agent/server: as it was last seen
     QHash<QString, QString> m_problems; // by agent/server: what was refused, until the next thing asked of it
     QList<QProcess *> m_programs;
     PlanRows m_rows;

@@ -17,6 +17,14 @@ constexpr int kOpenHeldMs = 3000;
 
 QString shown(const QJsonValue &v) { return shownText(v.toString()); }
 
+/// " · 14:05" for today, " · 3 May" before; nothing without a time.
+QString when(const QJsonValue &time)
+{
+    const QDateTime at = QDateTime::fromString(time.toString(), Qt::ISODateWithMs).toLocalTime();
+    if (!at.isValid()) return {};
+    return QStringLiteral(" \u00b7 ") + at.toString(at.date() == QDate::currentDate() ? QStringLiteral("HH:mm") : QStringLiteral("d MMM"));
+}
+
 QString keyType(const QString &type)
 {
     if (type == QLatin1String("x509")) return QStringLiteral("Certificate");
@@ -61,8 +69,6 @@ QVariantMap ServersController::view() const
     QStringList protocols;
     for (const auto &value : m_answer.value("protocols").toArray()) // what Core can do and this app can fill in
         if (const QString word = value.toString(); word == QLatin1String("ssh") || word == QLatin1String("rdp")) protocols << word;
-    const auto session = m_session(m_agent);
-    const bool away = session && !session->host.isEmpty() && session->host != QLatin1String("local");
     return {{"loaded", m_loaded},
             {"error", m_error},
             {"computer", shown(m_answer.value("computer"))},
@@ -70,7 +76,7 @@ QVariantMap ServersController::view() const
             {"usable", m_answer.value("usable").toBool()},
             {"note", shown(m_answer.value("note"))},
             {"protocols", protocols},
-            {"updateCommand", away && m_hostCommand ? m_hostCommand(session->host) : QString()},
+            {"updateCommand", shown(m_answer.value("update_command"))},
             {"hasRdpProgram", m_answer.contains("rdp_program") && !m_answer.value("rdp_program").isNull()}};
 }
 
@@ -114,8 +120,10 @@ void ServersController::take(const QString &agent, int asked, const QJsonObject 
     m_taken = asked;
     // What was refused was about the server as it was.
     for (const auto &value : answer.value("servers").toArray()) {
-        const QJsonObject now = value.toObject(), before = byId(now.value("id").toString());
-        if (!before.isEmpty() && before.value("state") != now.value("state")) m_problems.remove(keyOf(now.value("id").toString()));
+        const QJsonObject now = value.toObject();
+        const QString key = keyOf(now.value("id").toString()), state = now.value("state").toString();
+        if (m_states.contains(key) && m_states.value(key) != state) m_problems.remove(key);
+        m_states.insert(key, state);
     }
     m_answer = answer;
     m_error.clear();
@@ -140,8 +148,10 @@ void ServersController::rebuild()
         if (state == QLatin1String("ready")) {
             words = QStringLiteral("Ready");
             tone = QStringLiteral("good");
-            const QDateTime at = QDateTime::fromString(s.value("worked_at").toString(), Qt::ISODateWithMs).toLocalTime();
-            if (at.isValid()) words += QStringLiteral(" \u00b7 ") + at.toString(at.date() == QDate::currentDate() ? QStringLiteral("HH:mm") : QStringLiteral("d MMM"));
+            words += when(s.value("worked_at"));
+        } else if (state == QLatin1String("new") && s.value("problem").toObject().value("kind").toString() == QLatin1String("reached")) {
+            words = QStringLiteral("Answers"); // the server did, the login was not tried
+            words += when(s.value("worked_at"));
         } else if (state == QLatin1String("new")) {
             words = QStringLiteral("Not tried yet");
         } else if (state == QLatin1String("needs_you")) {
@@ -221,9 +231,22 @@ void ServersController::save(int number, const QVariantMap &form, const QString 
     if (takesSecret && !secret.isEmpty()) params.insert("secret", secret);
     else if (takesSecret && forgetSecret) params.insert("forget_secret", true);
 
+    // One request for a server at a time: a save holds it too, also after its form was closed.
+    const QString key = id.isEmpty() ? QString() : keyOf(id);
+    if (!key.isEmpty()) {
+        if (m_busy.contains(key)) {
+            emit refused(number, QString(), QStringLiteral("Something else is being done with this server. Save again when it is over."));
+            return;
+        }
+        m_busy.insert(key);
+        rebuild();
+    }
+
     const int asked = ++m_asked;
-    m_rpc(QStringLiteral("servers.save"), params, [this, number, agent = m_agent, asked, id, name, andTry](const RpcResult &r) {
+    m_rpc(QStringLiteral("servers.save"), params, [this, number, agent = m_agent, key, asked, id, name, andTry](const RpcResult &r) {
+        m_busy.remove(key);
         if (agent != m_agent) return; // the form it came from is gone
+        rebuild();
         if (!r.ok) {
             emit refused(number, fieldOf(r.errorData), shownText(r.errorMessage));
             return;

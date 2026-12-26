@@ -11,9 +11,6 @@ Item {
     readonly property var view: app.servers.revision >= 0 ? app.servers.view : ({})
     /// A finished agent keeps its list, without buttons.
     readonly property bool finished: agent.state === "done"
-    // Nothing can be used although the agent runs and its host is reachable (the command is empty otherwise).
-    readonly property bool outdated: view.loaded === true && view.usable !== true && (view.updateCommand || "") !== ""
-                                     && (agent.state === "running" || agent.state === "waiting_on_me")
 
     readonly property bool looking: app.panel === "servers" && app.windowShown
     property string shownFor: ""
@@ -88,7 +85,7 @@ Item {
                 }
                 // A Runner too old for servers: what the owner runs, as on the Hosts screen.
                 ColumnLayout {
-                    visible: tab.outdated
+                    visible: (tab.view.updateCommand || "") !== ""
                     Layout.fillWidth: true
                     spacing: Look.xs
                     Line { quiet: true; text: "Run this on this computer:" }
