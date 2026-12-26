@@ -377,6 +377,22 @@ fn the_page_of_an_agent_of_an_unknown_kind_opens() {
     page.close();
 }
 
+/// The sentence that says OpenCode acts without asking stays on the page of every OpenCode agent,
+/// also after the first-time notice has been read.
+fn the_page_of_every_opencode_agent_says_that_it_does_not_ask() {
+    const WORDS: &str = "OpenCode runs commands and edits files without asking, \
+                         unless your OpenCode configuration says otherwise.";
+    let page = Page::new(900, |data| {
+        data.sessions[0].agent = switchyard_proto::AgentKind::OpenCode;
+    });
+    page.ctx.view.borrow_mut().opencode_told = true;
+    set_session(&page, |s| s.agent = switchyard_proto::AgentKind::OpenCode);
+    pump_until("the note of the page", || {
+        shown(&page.root()).contains(WORDS)
+    });
+    page.close();
+}
+
 pub(crate) fn the_kinds_of_agents() {
     the_start_form(3, enable_kinds);
     the_start_form(2, |_| {});
@@ -387,4 +403,5 @@ pub(crate) fn the_kinds_of_agents() {
     an_opencode_permission_is_answered_yes_or_no_with_no_field();
     a_host_dialog_says_what_the_host_did_not_answer_for();
     the_page_of_an_agent_of_an_unknown_kind_opens();
+    the_page_of_every_opencode_agent_says_that_it_does_not_ask();
 }
