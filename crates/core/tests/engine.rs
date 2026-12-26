@@ -2245,3 +2245,37 @@ async fn the_owner_is_told_who_opened_an_agent() {
     let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
     assert_eq!(said, ["first opened the agent second"]);
 }
+
+#[tokio::test]
+async fn agents_kinds_answers_two_until_the_third_is_built() {
+    let mut rig = rig().await;
+    let answer = rig.ok(1, "agents.kinds", json!({})).await;
+    let wires: Vec<&str> = answer["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["wire"].as_str().unwrap())
+        .collect();
+    assert_eq!(wires, ["claude", "codex"]);
+    let ping = rig.ok(2, "system.ping", Value::Null).await;
+    assert!(!ping["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("agent_opencode")));
+}
+
+#[tokio::test]
+async fn an_emptied_opencode_path_is_cleared() {
+    let mut rig = rig().await;
+    let mut settings = rig.ok(1, "settings.get", Value::Null).await;
+    settings["opencode_path"] = json!("/opt/opencode");
+    rig.ok(2, "settings.save", json!({"settings": settings}))
+        .await;
+    let saved = rig.ok(3, "settings.get", Value::Null).await;
+    assert_eq!(saved["opencode_path"], "/opt/opencode");
+    settings["opencode_path"] = json!("");
+    rig.ok(4, "settings.save", json!({"settings": settings}))
+        .await;
+    let cleared = rig.ok(5, "settings.get", Value::Null).await;
+    assert!(cleared.get("opencode_path").is_none(), "{cleared}");
+}

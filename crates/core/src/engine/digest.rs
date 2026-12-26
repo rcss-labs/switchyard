@@ -3,6 +3,7 @@
 //! conversation is text by other people: it is data in the prompt, only links that stand in it
 //! are kept, and nothing the program answers is read as a path or a command.
 
+use super::kinds::{can, question_kinds};
 use super::suggest::{one_line, visible, Headless, Launch, Run};
 use super::*;
 use chrono::Local;
@@ -369,17 +370,20 @@ impl Engine {
     /// The owner's default agent, or the other one when that is not installed.
     pub(super) fn summary_launch(&self) -> Result<(AgentKind, Launch), String> {
         let first = self.settings().default_agent;
-        let other = match first {
-            AgentKind::Claude => AgentKind::Codex,
-            AgentKind::Codex => AgentKind::Claude,
-        };
-        match self.ai_launch(first) {
-            Ok(launch) => Ok((first, launch)),
-            Err(problem) => match self.ai_launch(other) {
-                Ok(launch) => Ok((other, launch)),
-                Err(_) => Err(problem),
-            },
+        let others = question_kinds().filter(|&agent| agent != first);
+        let mut problem = None;
+        for agent in std::iter::once(first)
+            .filter(|&agent| can(agent).short_questions)
+            .chain(others)
+        {
+            match self.ai_launch(agent) {
+                Ok(launch) => return Ok((agent, launch)),
+                Err(e) => {
+                    problem.get_or_insert(e);
+                }
+            }
         }
+        Err(problem.expect("a kind of agent answers short questions"))
     }
 }
 

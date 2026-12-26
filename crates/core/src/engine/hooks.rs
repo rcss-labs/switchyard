@@ -1,10 +1,12 @@
 //! `hook.event`: what an agent does, as its own hooks report it. A hook here is only listened to;
 //! its answer never says anything about a call of the agent.
 
+use super::kinds::can;
 use super::questions::agent_of;
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use switchyard_proto::kinds::Answers;
 use switchyard_proto::{AgentKind, HookEvent, SessionState, TerminalStatus, WaitingReason};
 
 /// A run that has said nothing after this long is probably asking something before any hook runs
@@ -45,18 +47,20 @@ impl Engine {
             .unwrap()
             .insert(session.id.clone(), event.event.clone());
         self.note_hook_event(&session.id, &event.event);
-        if session.agent == AgentKind::Codex && session.conversation_id.is_none() {
-            if let Some(conversation) = event
+        // The id of a conversation that the agent names itself is learned from its hooks.
+        let learned = match session.agent {
+            AgentKind::Codex if session.conversation_id.is_none() => event
                 .payload
                 .get("session_id")
                 .and_then(|v| v.as_str())
-                .filter(|v| !v.is_empty())
-            {
-                let _ = self.update_session(&session.id, |s| {
-                    s.conversation_id = Some(conversation.to_string());
-                    true
-                });
-            }
+                .filter(|v| !v.is_empty()),
+            AgentKind::Codex | AgentKind::Claude => None,
+        };
+        if let Some(conversation) = learned {
+            let _ = self.update_session(&session.id, |s| {
+                s.conversation_id = Some(conversation.to_string());
+                true
+            });
         }
         let asked = self.apply_event(&session, &event);
         self.watch_circles(&session, &event);
@@ -71,7 +75,7 @@ impl Engine {
         self.progress_event(&session, &event);
         match asked {
             // Claude shows its dialog while this hook runs on: it can wait for the answer.
-            Some(question) if session.agent == AgentKind::Claude => {
+            Some(question) if can(session.agent).answers == Answers::Hook => {
                 Ok(serde_json::json!({ "question_id": question }))
             }
             _ => empty(),
