@@ -239,6 +239,8 @@ pub struct FakeData {
     pub tools: Option<super::FakeTools>,
     /// Changing items and templates.
     pub tickets: super::FakeTickets,
+    /// `servers.*`; `None` is an older Core.
+    pub servers: Option<super::FakeServers>,
     pub later: super::FakeLater,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
@@ -301,6 +303,7 @@ impl Default for FakeData {
             holds_prompt: false,
             wanted_on_register: vec![],
             tickets: Default::default(),
+            servers: None,
             later: Default::default(),
             insight: Default::default(),
             workers: BTreeMap::new(),
@@ -905,12 +908,12 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, (i64, String)>
         .ok_or((error_code::INVALID_PARAMS, format!("missing {key}")))
 }
 
-/// A refusal of a connector carries its field: the handler writes it in front of the message.
+/// A refusal of a connector or of a server carries its field: the handler writes it in front of the message.
 fn response(id: u64, outcome: Outcome) -> Response {
     match outcome {
         Ok(value) => Response::ok(id, value),
         Err((code, message)) => match message.split_once(FIELD_MARK) {
-            Some((field, reason)) if code == error_code::CONNECTOR_REFUSED => Response::failure(
+            Some((field, reason)) => Response::failure(
                 Some(id),
                 switchyard_proto::RpcError {
                     code,
@@ -935,7 +938,7 @@ fn response(id: u64, outcome: Outcome) -> Response {
     }
 }
 
-const FIELD_MARK: char = '\u{1}';
+pub(super) const FIELD_MARK: char = '\u{1}';
 /// The same for what a refusal says to run.
 pub(super) const COMMAND_MARK: char = '\u{2}';
 
@@ -1105,6 +1108,7 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
     let mut events = Vec::new();
     let outcome = super::fake_plan::answer(data, method_name, params)
         .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
+        .or_else(|| super::fake_servers::answer(data, method_name, params, &mut events))
         .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
     (outcome, events)
 }
@@ -1147,6 +1151,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             if data.aws.is_some() {
                 can.push(switchyard_proto::CAPABILITY_AWS_INBOX);
+            }
+            if data.servers.is_some() {
+                can.push(CAPABILITY_SERVERS);
             }
             if data.pulls.is_some() {
                 can.push(CAPABILITY_PULLS);

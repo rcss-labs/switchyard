@@ -129,7 +129,6 @@ private struct HeaderRow: View {
 /// At most one row, and only when something needs attention.
 struct BannerRow: View {
     @Environment(AppStore.self) private var store
-    @AppStorage("settings.pane") private var settingsPane = SettingsPage.general.rawValue
     @Environment(AppModel.self) private var model
     let session: Session
     private var pane: DirectPaneState { .of(session, in: store, model: model) }
@@ -165,7 +164,7 @@ struct BannerRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
                 if session.failedForMissingProgram {
-                    Button("Open Settings") { settingsPane = SettingsPage.agents.rawValue; store.route = .settings }.fixedSize()
+                    Button("Open Settings") { store.openSettings(.agents) }.fixedSize()
                 }
                 Button("Retry") { Task { await store.retry(session.id) } }.buttonStyle(SignalButtonStyle(compact: true)).fixedSize()
             }

@@ -46,7 +46,7 @@ pub(crate) struct Page {
     pub(crate) controller: app_core::controller::Controller,
     pub(crate) view: Rc<AgentView>,
     pub(crate) terminals: Rc<Terminals>,
-    window: gtk::Window,
+    pub(crate) window: gtk::Window,
     pub(crate) ctx: Rc<crate::ctx::Ctx>,
     pub(crate) answering: Rc<crate::answering::Answering>,
     pub(crate) id: String,
@@ -164,6 +164,7 @@ pub(crate) fn a_panel_lies_over_the_terminal_which_never_changes_size() {
     // every icon.
     let page = Page::new(1200, |data| {
         app_core::testing::enable_insight(data);
+        app_core::testing::enable_servers(data);
         data.sessions[0].pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
         data.pulls = Some(app_core::testing::FakePulls::default());
     });

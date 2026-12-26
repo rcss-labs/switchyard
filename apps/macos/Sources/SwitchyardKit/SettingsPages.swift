@@ -42,11 +42,14 @@ public struct SaveBarState: Equatable, Sendable {
     }
 }
 
-/// The unsaved edits of the settings pages.
+/// The unsaved edits of the settings pages. The store keeps them: another screen must not drop them.
 @MainActor @Observable public final class SettingsDrafts {
     /// `draft` was made from `base`, the settings as they were then.
     private struct Edit { var draft, base: CoreSettings }
     private var edits: [SettingsPage: Edit] = [:]
+    private var saving: Set<SettingsPage> = []
+    /// Why Core refused the last save of a page.
+    private var errors: [SettingsPage: String] = [:]
     /// Typed into the AWS card and not left yet. An amount that is none keeps the page from being saved.
     public var awsAmount: String?
     public var awsRegions: String?
@@ -57,12 +60,16 @@ public struct SaveBarState: Equatable, Sendable {
 
     public func edit(_ page: SettingsPage, _ draft: CoreSettings, stored: CoreSettings) {
         edits[page] = Edit(draft: draft, base: edits[page]?.base ?? stored)
+        // Undone by hand: what was refused is not asked for any more.
+        if !differs(page, stored: stored) { errors[page] = nil }
     }
 
     /// Settings changed elsewhere (a connect, a disconnect, another app) reach the draft; what was edited here stays.
+    /// Not while the page is saved: what is typed then is measured against what was sent.
     public func follow(_ page: SettingsPage, stored: CoreSettings) {
-        guard let edit = edits[page], edit.base != stored else { return }
+        guard !saving.contains(page), let edit = edits[page], edit.base != stored else { return }
         edits[page] = Edit(draft: edit.draft.rebased(from: edit.base, onto: stored), base: stored)
+        if !differs(page, stored: stored) { errors[page] = nil }
     }
 
     /// Why "Save" is off.
@@ -79,19 +86,77 @@ public struct SaveBarState: Equatable, Sendable {
         differs(page, stored: stored) || whyBlocked(page) != nil
     }
 
-    public func bar(_ page: SettingsPage, stored: CoreSettings, saving: Bool, error: String?) -> SaveBarState? {
-        SaveBarState(unsaved: differs(page, stored: stored), saving: saving, blocked: whyBlocked(page), error: error)
+    public func isSaving(_ page: SettingsPage) -> Bool { saving.contains(page) }
+
+    public func canSave(_ page: SettingsPage, stored: CoreSettings) -> Bool {
+        differs(page, stored: stored) && whyBlocked(page) == nil && !saving.contains(page)
+    }
+
+    public func bar(_ page: SettingsPage, stored: CoreSettings) -> SaveBarState? {
+        SaveBarState(unsaved: differs(page, stored: stored), saving: saving.contains(page), blocked: whyBlocked(page), error: errors[page])
     }
 
     public func revert(_ page: SettingsPage) {
         edits[page] = nil
+        errors[page] = nil
         if page == .sources { (awsAmount, awsRegions) = (nil, nil) }
+    }
+
+    /// Sends the page with `send`, which answers with the settings as they are stored now, or with why not.
+    fileprivate func save(_ page: SettingsPage, stored: CoreSettings,
+                          send: (CoreSettings) async -> (stored: CoreSettings, refusal: String?)) async {
+        guard saving.insert(page).inserted else { return }
+        defer { saving.remove(page) }
+        errors[page] = nil
+        let sent = draft(page, stored: stored), typed = (amount: awsAmount, regions: awsRegions)
+        let answer = await send(sent)
+        if let refusal = answer.refusal {
+            errors[page] = refusal
+            // What changed while it was on its way was not followed: else the next save sends the old value back.
+            if let edit = edits[page] { edits[page] = Edit(draft: edit.draft.rebased(from: edit.base, onto: answer.stored), base: answer.stored) }
+            return
+        }
+        // What was typed while it was on its way is still to be saved.
+        if let later = edits[page]?.draft, later != sent {
+            edits[page] = Edit(draft: later.rebased(from: sent, onto: answer.stored), base: answer.stored)
+        } else {
+            edits[page] = nil
+        }
+        guard page == .sources else { return }
+        if awsAmount == typed.amount { awsAmount = nil }
+        if awsRegions == typed.regions { awsRegions = nil }
     }
 }
 
 extension AppStore {
     /// Whether the menu shows a dot at this page. Templates keeps its own drafts.
-    public func hasUnsaved(_ page: SettingsPage, _ drafts: SettingsDrafts) -> Bool {
-        page == .templates ? templates.rows.contains { $0.unsaved } : drafts.isUnsaved(page, stored: settings)
+    public func hasUnsaved(_ page: SettingsPage) -> Bool {
+        page == .templates ? templates.rows.contains { $0.unsaved } : settingsDrafts.isUnsaved(page, stored: settings)
+    }
+
+    /// "Save" of a page. A refusal stays with the page.
+    public func save(_ page: SettingsPage) async {
+        await settingsDrafts.save(page, stored: settings) { sent in
+            if await saveSettings(sent) { return (settings, nil) }
+            defer { settingsError = nil }
+            return (settings, settingsError ?? "The settings could not be saved.")
+        }
+    }
+
+    /// Settings at one page. The page is kept where the app reads which one is open.
+    public func openSettings(_ page: SettingsPage, in defaults: UserDefaults = .standard) {
+        defaults.set(page.rawValue, forKey: "settings.pane")
+        route = .settings
+    }
+}
+
+extension TemplatesModel {
+    private func nameless(_ key: String) -> Bool { shown(key)?.name.trimmingCharacters(in: .whitespaces).isEmpty == true }
+
+    public func canSave(_ key: String) -> Bool { isUnsaved(key) && !nameless(key) && !saving.contains(key) }
+
+    public func bar(_ key: String) -> SaveBarState? {
+        SaveBarState(unsaved: isUnsaved(key), saving: saving.contains(key),
+                     blocked: isUnsaved(key) && nameless(key) ? "Give the template a name to save it." : nil, error: problem)
     }
 }

@@ -576,6 +576,9 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("toolbox_changed")) {
         e.type = Type::ToolboxChanged;
         e.data = data;
+    } else if (type == QLatin1String("servers_changed")) {
+        e.type = Type::ServersChanged;
+        e.data = data;
     } else if (type == QLatin1String("bundle_changed")) {
         e.type = Type::BundleChanged;
         e.data = data;

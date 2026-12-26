@@ -140,6 +140,8 @@ pub struct AppState {
     /// Why the plan could not be read; its screen says it.
     pub plan_error: Option<String>,
     pub tunnels: Option<std::sync::Arc<crate::tunnels::Read>>,
+    /// The servers of the agent whose panel is on screen.
+    pub servers: crate::servers::Part,
     /// The logs this app has open, and the search of each.
     pub logs: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFile>>,
     pub log_filters: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFilter>>,
@@ -273,6 +275,7 @@ impl Default for AppState {
             plan: None,
             plan_error: None,
             tunnels: None,
+            servers: Default::default(),
             logs: BTreeMap::new(),
             log_filters: BTreeMap::new(),
             logs_gone: Default::default(),
@@ -702,6 +705,8 @@ impl AppState {
             }
             // The controller lists the tunnels again.
             Event::TunnelsChanged {} => None,
+            // The controller lists the servers again.
+            Event::ServersChanged { .. } => None,
             Event::LogChanged { file } => {
                 self.take_log(*file);
                 None

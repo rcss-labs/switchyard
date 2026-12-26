@@ -14,12 +14,12 @@ struct CopiesPane: View {
     var body: some View {
         let model = store.copies
         TimelineView(.everyMinute) { time in
-            ScrollView {
+            SettingsScroll {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     Panel("Old copies of the code") { card(model, now: time.date) }
                     if !model.removed.isEmpty { Panel("Removed in the last 7 days") { removed(model) } }
                 }
-                .padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
+                .padding(20)
             }
         }
         .task(id: store.connection) { if store.connection == .connected { await model.load() } }

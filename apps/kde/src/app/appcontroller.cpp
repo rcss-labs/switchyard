@@ -105,7 +105,8 @@ AppController::AppController(QObject *parent)
       m_files([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_toolbox([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
       m_account([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
-      m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); })
+      m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); }),
+      m_servers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); })
 {
     // What was typed for a sign that is over stays; only the note that something was sent goes with it.
     connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
@@ -219,6 +220,7 @@ AppController::AppController(QObject *parent)
         m_toolbox.setSupported(m_client.hasCapability(QStringLiteral("toolbox")));
         m_account.setSupported(m_client.hasCapability(QStringLiteral("account")));
         m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
+        m_servers.setSupported(m_client.hasCapability(QStringLiteral("servers")));
         m_attachments.setBundles(m_bundles.supported(), [this](const QString &agent, const QString &path) {
             m_bundles.add(agent, path);
             if (agent == m_selected) setPanel(QStringLiteral("bundles"));
@@ -750,6 +752,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::ServersChanged:
+        m_servers.serversChanged(event.data.value("session_id").toString());
         break;
     case Event::Type::TunnelsChanged:
         m_tunnels.tunnelsChanged();

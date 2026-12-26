@@ -1,0 +1,69 @@
+// The servers of an agent (docs/api.md, "Servers"): the list Core keeps, and what the owner asks of it. Read only while
+// the panel is on screen. A password goes from the form into one call and is kept nowhere; none ever comes back.
+#pragma once
+
+#include <QJsonObject>
+#include <QProcess>
+#include <QSet>
+#include <QVariantMap>
+
+#include "models/instruments.h"
+#include "models/plan.h" // PlanRows
+
+namespace sy {
+
+class ServersController : public Instrument {
+    Q_OBJECT
+    Q_PROPERTY(sy::PlanRows *rows READ rows CONSTANT)
+    /// `loaded`, `error`, `computer`, `secretStore`, `usable`, `note`, `protocols`, `hasRdpProgram`, `updateCommand`.
+    Q_PROPERTY(QVariantMap view READ view NOTIFY changed)
+public:
+    ServersController(RpcFunction rpc, AgentLookup session, QObject *parent = nullptr);
+    ~ServersController() override;
+
+    PlanRows *rows() { return &m_rows; }
+    QVariantMap view() const;
+    Q_INVOKABLE void showFor(const QString &agent, bool shown);
+    void serversChanged(const QString &agent);
+    void reload() override;
+
+    /// `form`: id (none for a new one), name, protocol, address, port and user as typed, auth, keyFile. `secret` is sent
+    /// only when typed. Answers by `saved` or `refused`; `andTry` tries the saved server.
+    /// A number for the next save, by which its answer is known.
+    Q_INVOKABLE int newSave() { return ++m_saves; }
+    Q_INVOKABLE void save(int number, const QVariantMap &form, const QString &secret, bool forgetSecret, bool andTry);
+    Q_INVOKABLE void tryServer(const QString &id);
+    /// The fingerprint that was on screen: Core accepts that one only.
+    Q_INVOKABLE void acceptKey(const QString &id, const QString &fingerprint);
+    Q_INVOKABLE void remove(const QString &id);
+    /// RDP: asks Core what to run and runs it here.
+    Q_INVOKABLE void open(const QString &id);
+
+signals:
+    void saved(int number);
+    /// `field` is "name", "protocol", "address", "port", "user", "auth", "keyFile", "secret" or "" for none of them.
+    void refused(int number, const QString &field, const QString &message);
+
+private:
+    QString keyOf(const QString &id) const { return m_agent + '/' + id; }
+    QJsonObject byId(const QString &id) const;
+    void send(const QString &method, const QString &id, QJsonObject params);
+    void take(const QString &agent, int asked, const QJsonObject &answer);
+    void rebuild();
+    void run(const QString &key, const QStringList &argv);
+
+    QString m_agent, m_error;
+    bool m_shown = false, m_loaded = false;
+    int m_asked = 0, m_taken = 0, m_saves = 0;
+    QJsonObject m_answer;
+    /// By agent/server: a request is out (one at a time), a try is under way, a desktop was just started.
+    QSet<QString> m_busy, m_trying;
+    QHash<QString, int> m_opening; // the number of the open that holds the button
+    int m_openings = 0;
+    QHash<QString, QString> m_states; // by agent/server: as it was last seen
+    QHash<QString, QString> m_problems; // by agent/server: what was refused, until the next thing asked of it
+    QList<QProcess *> m_programs;
+    PlanRows m_rows;
+};
+
+} // namespace sy

@@ -40,6 +40,9 @@ pub trait Api: Send + Sync + 'static {
     /// that arrived on it may still be running.
     fn disconnected(&self, _conn: &Conn, _core_is_stopping: bool) {}
 
+    /// The link to a host says something new: its status or the version there.
+    fn host_changed(&self, _name: &str) {}
+
     /// The optional features `system.ping` names.
     fn capabilities(&self) -> Vec<String> {
         Vec::new()

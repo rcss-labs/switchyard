@@ -545,6 +545,56 @@ async fn an_agent_that_ended_is_continued_with_the_message() {
     assert_eq!(session["state"], "running", "{session}");
 }
 
+/// A server with a stored password for an agent that ended and has a pull request, which is in
+/// `state` when Core starts again and is then taken up with `pulls.send`. Its servers after that.
+async fn servers_after_taking_up(state: &str) -> (Rig, Value) {
+    let mut rig = rig().await;
+    let conversation = "11111111-2222-3333-4444-555555555555";
+    let id = "99999999-2222-3333-4444-555555555555";
+    let project = rig.dir.join("home/.claude/projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
+    let ended = json!({"pr_url": URL, "conversation_id": conversation, "agent_started": true});
+    rig.agent(id, ended.clone());
+    let server = json!({"name": "db1", "protocol": "ssh", "address": "192.0.2.7",
+        "user": "deployer", "auth": "password"});
+    let params = json!({"session_id": id, "server": server, "secret": "server-password-9c1e"});
+    rig.ok("servers.save", params).await;
+    let mut ended = ended;
+    ended["state"] = json!(state);
+    rig.agent(id, ended);
+    rig.restart().await;
+    // The start looks at what finished agents left, beside what is asked here.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let sent = rig.ok("pulls.send", json!({"id": id, "all": true})).await;
+    assert_eq!(sent["continued"], true, "{sent}");
+    let list = rig.ok("servers.list", json!({"session_id": id})).await;
+    (rig, list)
+}
+
+#[tokio::test]
+async fn an_agent_in_review_keeps_its_passwords_and_has_them_when_taken_up() {
+    let (rig, list) = servers_after_taking_up("review").await;
+    assert_eq!(list["usable"], true, "{list}");
+    assert_eq!(list["servers"][0]["has_secret"], true, "{list}");
+    // The stored password, and the token of GitHub.
+    assert_eq!(rig.keychain.0.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_finished_agent_taken_up_again_says_to_type_the_password_again() {
+    let (_rig, list) = servers_after_taking_up("done").await;
+    assert_eq!(list["usable"], true, "{list}");
+    let server = &list["servers"][0];
+    assert_eq!(server["has_secret"], false, "{list}");
+    assert_eq!(server["state"], "needs_you", "{list}");
+    let said = &server["problem"]["text"];
+    assert_eq!(
+        said, "Its password was deleted when the agent finished. Type it again.",
+        "{list}"
+    );
+}
+
 #[tokio::test]
 async fn two_that_send_at_once_continue_an_ended_agent_once() {
     let mut rig = rig().await;

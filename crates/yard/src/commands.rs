@@ -90,6 +90,37 @@ pub enum Command {
     /// Credential helpers called by tools in an agent's environment
     #[command(subcommand)]
     Creds(CredsCommand),
+    /// The servers the user gave this agent
+    Servers {
+        /// Session id (default: $SWITCHYARD_SESSION_ID)
+        #[arg(long, global = true)]
+        session: Option<String>,
+        /// Print the raw JSON
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        command: Option<ServersCommand>,
+    },
+    /// Run a command on one of this agent's servers, by its name
+    Connect(crate::connect::ConnectArgs),
+}
+
+#[derive(Subcommand)]
+pub enum ServersCommand {
+    /// Open the desktop of an RDP server (the app runs this)
+    Open { id: String },
+    /// Called by `ssh` once the login worked
+    #[command(hide = true)]
+    LoggedIn { id: String, attempt: String },
+    /// Called by `ssh`: report the offered host key, print the accepted one
+    #[command(hide = true)]
+    HostKey {
+        id: String,
+        attempt: String,
+        asked: String,
+        key_type: String,
+        key: String,
+    },
 }
 
 #[derive(Args)]
@@ -275,6 +306,8 @@ impl From<CallError> for Failure {
 
 pub struct Ctx {
     pub socket: PathBuf,
+    /// `--session` of `yard servers` and `yard connect`; it wins over `SWITCHYARD_SESSION_ID`.
+    pub session: Option<String>,
 }
 
 impl Ctx {
@@ -352,6 +385,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
     {
         let ctx = Ctx {
             socket: paths::socket_path(cli.socket.clone()).unwrap_or_default(),
+            session: None,
         };
         let code = crate::run::run(&ctx, session, *take_over, true, client_id.clone())?;
         let _ = out.flush();
@@ -372,7 +406,10 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             "cannot locate the Core socket: set SWITCHYARD_SOCKET",
         ));
     };
-    let ctx = Ctx { socket };
+    let ctx = Ctx {
+        socket,
+        session: None,
+    };
     match cli.command {
         Command::Attach { session } => attach(&ctx, &session),
         Command::Run {
@@ -410,6 +447,37 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         }
         Command::Creds(CredsCommand::Git { operation, session }) => {
             creds_git(&ctx, operation, session, out)
+        }
+        Command::Servers {
+            session,
+            json,
+            command,
+        } => match command {
+            None => crate::servers::list(&ctx, &require_session(session)?, json, out),
+            Some(ServersCommand::Open { id }) => {
+                let session = require_session(session)?;
+                let code = crate::rdp_open::open(&ctx, &session, &id);
+                let _ = out.flush();
+                std::process::exit(code)
+            }
+            Some(ServersCommand::LoggedIn { id, attempt }) => {
+                crate::servers::logged_in(&ctx, &id, &attempt);
+                Ok(())
+            }
+            Some(ServersCommand::HostKey {
+                id,
+                attempt,
+                asked,
+                key_type,
+                key,
+            }) => {
+                crate::servers::host_key(&ctx, &id, &attempt, &asked, &key_type, &key, out);
+                Ok(())
+            }
+        },
+        Command::Connect(args) => {
+            let _ = out.flush();
+            std::process::exit(crate::connect::run(&ctx, args))
         }
     }
 }

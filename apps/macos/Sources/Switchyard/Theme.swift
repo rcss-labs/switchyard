@@ -13,7 +13,6 @@ enum Brand {
             ? NSColor(srgbRed: 0xF5 / 255, green: 0x74 / 255, blue: 0, alpha: 1)
             : NSColor(srgbRed: 0xA8 / 255, green: 0x4F / 255, blue: 0, alpha: 1)
     })
-    // The bar of a waiting agent and its dropdown: its own light or dark orange, with text that reads on it.
     // The side menu of Settings and the bar under a page, in the KDE app's colours.
     static let ink = dynamic(light: 0x1C1C1A, dark: 0xF3F2EF)
     static let line = dynamic(light: 0xE4E2DC, dark: 0x383836)
@@ -21,6 +20,7 @@ enum Brand {
     static let menuHover = dynamic(light: 0xECEAE4, dark: 0x2C2C2A)
     static let menuPick = dynamic(light: 0xE2DFD7, dark: 0x383734)
     static let focusRing = dynamic(light: 0x2B6CB0, dark: 0x6FB1FF)
+    // The bar of a waiting agent and its dropdown: its own light or dark orange, with text that reads on it.
     /// The border of a text field: at least 3:1 against the field and the sheet.
     static let fieldEdge = dynamic(light: 0x85858A, dark: 0x808085)
     static let askFill = dynamic(light: 0xFDEEDF, dark: 0x34261A)

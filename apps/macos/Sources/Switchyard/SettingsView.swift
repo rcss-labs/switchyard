@@ -5,14 +5,12 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @AppStorage("settings.pane") private var paneName = SettingsPage.general.rawValue
     private var page: SettingsPage { .chosen(paneName, templates: store.templates.supported, disk: store.copies.supported) }
-    /// Held here, so that another page does not throw away what was not saved.
-    @State private var drafts = SettingsDrafts()
     @State private var narrow = false
 
     var body: some View {
         HStack(spacing: 0) {
             SettingsMenu(pages: SettingsPage.shown(templates: store.templates.supported, disk: store.copies.supported), chosen: page,
-                         unsaved: { store.hasUnsaved($0, drafts) }, select: { paneName = $0.rawValue })
+                         unsaved: { store.hasUnsaved($0) }, select: { paneName = $0.rawValue })
                 .frame(width: narrow ? 180 : 216)
             Brand.line.frame(width: 1)
             Group {
@@ -32,7 +30,6 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { narrow = $0 }
-        .environment(drafts)
         .navigationTitle("Settings")
         // Sent to a card, from the Inbox or a notification.
         .onChange(of: store.focusedConnector, initial: true) { _, card in if card != nil { paneName = SettingsPage.sources.rawValue } }
@@ -45,32 +42,28 @@ struct SettingsView: View {
 /// Edits a copy of the settings; Save writes it all in one call.
 private struct SettingsDraft<Content: View>: View {
     @Environment(AppStore.self) private var store
-    @Environment(SettingsDrafts.self) private var drafts
     let page: SettingsPage
     @ViewBuilder let content: (Binding<CoreSettings>) -> Content
-    @State private var saving = false
 
-    private var draft: CoreSettings { drafts.draft(page, stored: store.settings) }
+    private var drafts: SettingsDrafts { store.settingsDrafts }
     private var binding: Binding<CoreSettings> {
-        Binding(get: { draft }, set: { drafts.edit(page, $0, stored: store.settings) })
+        Binding(get: { drafts.draft(page, stored: store.settings) }, set: { drafts.edit(page, $0, stored: store.settings) })
     }
 
     var body: some View {
         VStack(spacing: 0) {
             content(binding).frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let bar = drafts.bar(page, stored: store.settings, saving: saving, error: store.settingsError) {
-                SaveBar(state: bar, saving: saving,
-                        canSave: drafts.differs(page, stored: store.settings) && drafts.whyBlocked(page) == nil && store.connection == .connected) {
-                    let sent = draft
-                    Task { saving = true; if await store.saveSettings(sent) { drafts.revert(page) }; saving = false }
+            if let bar = drafts.bar(page, stored: store.settings) {
+                SaveBar(state: bar, saving: drafts.isSaving(page),
+                        canSave: drafts.canSave(page, stored: store.settings) && store.connection == .connected) {
+                    Task { await store.save(page) }
                 } discard: {
-                    store.settingsError = nil
                     drafts.revert(page)
                 }
             }
         }
-        // Also what changed while another page was shown.
-        .onAppear { store.settingsError = nil; drafts.follow(page, stored: store.settings) }
+        // Also what changed while another page or screen was shown.
+        .onAppear { drafts.follow(page, stored: store.settings) }
         .onChange(of: store.settings) { drafts.follow(page, stored: store.settings) }
     }
 }
@@ -135,11 +128,11 @@ private struct GeneralPane: View {
 }
 
 private struct SourcesPane: View {
-    @Environment(SettingsDrafts.self) private var drafts
+    @Environment(AppStore.self) private var store
     @Binding var draft: CoreSettings
 
     var body: some View {
-        @Bindable var drafts = drafts
+        @Bindable var drafts = store.settingsDrafts
         SettingsColumn(heading: "Sources", sub: "Where inbox items come from. Tokens are never shown again. Core keeps them in your secret store.") {
             ConnectorCardSection(service: .jira, draft: $draft) { JqlField(jql: $draft.jiraJql) }
             ConnectorCardSection(service: .github, draft: $draft) {}

@@ -39,10 +39,9 @@ struct TemplatesPane: View {
     }
 
     @ViewBuilder private var saveBar: some View {
-        if let key = templates.selection, let template = templates.shown(key),
-           let state = SaveBarState(unsaved: templates.isUnsaved(key), saving: templates.saving.contains(key), blocked: nil, error: templates.problem) {
+        if let key = templates.selection, let state = templates.bar(key) {
             SaveBar(state: state, saving: templates.saving.contains(key),
-                    canSave: templates.isUnsaved(key) && !template.name.trimmingCharacters(in: .whitespaces).isEmpty && store.connection == .connected) {
+                    canSave: templates.canSave(key) && store.connection == .connected) {
                 Task { await templates.save(key) }
             } discard: {
                 templates.revert(key)

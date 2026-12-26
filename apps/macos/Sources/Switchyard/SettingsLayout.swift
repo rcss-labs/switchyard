@@ -113,12 +113,27 @@ struct SettingsColumn<Actions: View, Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        ScrollView {
+        SettingsScroll {
             VStack(spacing: 0) {
                 if let heading { SettingsHeading(title: heading, sub: sub, actions: actions).padding(.horizontal, 20).padding(.top, 20) }
                 Form(content: content).formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden)
             }
-            .frame(maxWidth: 720).frame(maxWidth: .infinity)
+        }
+    }
+}
+
+/// The scrolling column of a page. It is centred in the whole width, so that a page long enough for a scroller,
+/// which takes width where scrollers are always shown, stands where the others do.
+struct SettingsScroll<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        GeometryReader { space in
+            ScrollView {
+                content().frame(maxWidth: 720)
+                    .padding(.leading, max(0, (space.size.width - 720) / 2))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 }

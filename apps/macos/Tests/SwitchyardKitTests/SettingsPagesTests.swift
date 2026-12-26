@@ -69,9 +69,9 @@ import FakeCoreKit
         #expect(SaveBarState(unsaved: true, saving: false, blocked: "No amount", error: "older") == SaveBarState(text: "No amount", bad: true))
         #expect(SaveBarState(unsaved: false, saving: false, blocked: nil, error: "Core said no") == SaveBarState(text: "Core said no", bad: true))
         let drafts = SettingsDrafts()
-        #expect(drafts.bar(.general, stored: CoreSettings(), saving: false, error: nil) == nil)
+        #expect(drafts.bar(.general, stored: CoreSettings()) == nil)
         drafts.awsAmount = "nonsense"
-        #expect(drafts.bar(.sources, stored: CoreSettings(), saving: false, error: nil)?.bad == true)
+        #expect(drafts.bar(.sources, stored: CoreSettings())?.bad == true)
     }
 
     @Test func aRepositoryIsAddedAndEditedOnItsPage() async throws {
@@ -95,12 +95,133 @@ import FakeCoreKit
         try server.start(); defer { server.stop() }
         let store = makeStore(server: server); store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded && store.templates.supported == true })
-        let drafts = SettingsDrafts()
-        #expect(SettingsPage.allCases.allSatisfy { !store.hasUnsaved($0, drafts) })
+        #expect(SettingsPage.allCases.allSatisfy { !store.hasUnsaved($0) })
         _ = store.templates.add(AgentTemplate(name: "Deploy", firstPrompt: "go"))
-        #expect(SettingsPage.allCases.filter { store.hasUnsaved($0, drafts) } == [.templates])
-        drafts.awsAmount = "nonsense"
-        #expect(SettingsPage.allCases.filter { store.hasUnsaved($0, drafts) } == [.sources, .templates])
+        #expect(SettingsPage.allCases.filter { store.hasUnsaved($0) } == [.templates])
+        store.settingsDrafts.awsAmount = "nonsense"
+        #expect(SettingsPage.allCases.filter { store.hasUnsaved($0) } == [.sources, .templates])
+    }
+
+    private func loaded(_ prepare: (FakeCoreServer) -> Void = { _ in }) async throws -> (FakeCoreServer, AppStore) {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        prepare(server)
+        try server.start()
+        let store = makeStore(server: server); store.start()
+        #expect(await waitUntil { store.hasLoaded && store.templates.supported == true })
+        return (server, store)
+    }
+
+    private func type(_ store: AppStore, _ page: SettingsPage, _ change: (inout CoreSettings) -> Void) {
+        var draft = store.settingsDrafts.draft(page, stored: store.settings)
+        change(&draft)
+        store.settingsDrafts.edit(page, draft, stored: store.settings)
+    }
+
+    @Test func whatIsNotSavedIsStillThereAfterAnotherScreen() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.route = .settings
+        type(store, .general) { $0.scratchRoot = "~/not-saved" }
+        store.route = .inbox
+        store.route = .settings
+        #expect(store.settingsDrafts.draft(.general, stored: store.settings).scratchRoot == "~/not-saved")
+        #expect(store.hasUnsaved(.general))
+    }
+
+    @Test func aSaveDropsWhatItSent() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        type(store, .general) { $0.scratchRoot = "~/sent" }
+        await store.save(.general)
+        #expect(store.settings.scratchRoot == "~/sent")
+        #expect(!store.hasUnsaved(.general))
+        #expect(store.settingsDrafts.bar(.general, stored: store.settings) == nil)
+    }
+
+    @Test func whatIsTypedWhileASaveIsOnItsWayStays() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let before = store.settings.scratchRoot
+        server.delays = ["settings.save": .milliseconds(300)]
+        type(store, .general) { $0.scratchRoot = "~/sent" }
+        async let save: Void = store.save(.general)
+        #expect(await waitUntil { store.settingsDrafts.isSaving(.general) })
+        #expect(store.settingsDrafts.bar(.general, stored: store.settings)?.text == "Saving…")
+        // One field typed back to what it was, another one new.
+        type(store, .general) { $0.scratchRoot = before; $0.graduateRoot = "~/later" }
+        // As when Core's event arrives before its answer.
+        store.settingsDrafts.follow(.general, stored: store.settings)
+        await save
+        let draft = store.settingsDrafts.draft(.general, stored: store.settings)
+        #expect(store.settings.scratchRoot == "~/sent")
+        #expect(draft.scratchRoot == before && draft.graduateRoot == "~/later")
+        #expect(store.hasUnsaved(.general) && !store.settingsDrafts.isSaving(.general))
+    }
+
+    @Test func anAmountTypedWhileSourcesIsSavedStays() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.delays = ["settings.save": .milliseconds(300)]
+        type(store, .sources) { $0.pollIntervalSeconds += 30 }
+        async let save: Void = store.save(.sources)
+        #expect(await waitUntil { store.settingsDrafts.isSaving(.sources) })
+        store.settingsDrafts.awsAmount = "nonsense"
+        await save
+        #expect(store.settingsDrafts.awsAmount == "nonsense")
+    }
+
+    @Test func aRefusalBelongsToItsPageAndGoesWhenTheEditIsUndone() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let drafts = store.settingsDrafts
+        let before = store.settings.codexPath
+        type(store, .agents) { $0.codexPath = "/no/such/codex" }
+        type(store, .general) { $0.scratchRoot = "~/other" }
+        await store.save(.agents)
+        #expect(drafts.bar(.agents, stored: store.settings)?.text.contains("/no/such/codex") == true)
+        #expect(drafts.bar(.general, stored: store.settings) == SaveBarState(text: "You have unsaved changes", bad: false))
+        type(store, .agents) { $0.codexPath = before }
+        #expect(drafts.bar(.agents, stored: store.settings) == nil)
+        type(store, .agents) { $0.codexPath = "/no/such/codex" }
+        #expect(drafts.bar(.agents, stored: store.settings)?.bad == false, "the old refusal does not come back")
+        await store.save(.agents)
+        drafts.revert(.agents)
+        #expect(drafts.bar(.agents, stored: store.settings) == nil)
+    }
+
+    @Test func aRefusedSaveDoesNotSendBackWhatChangedMeanwhile() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.delays = ["settings.save": .milliseconds(300)]
+        type(store, .agents) { $0.codexPath = "/no/such/codex" }
+        async let save: Void = store.save(.agents)
+        #expect(await waitUntil { server.receivedMethods.contains("settings.save") })
+        // Only that one is slow: the change below is here before the refusal.
+        server.delays = [:]
+        // Another app, or a connect: a key this page did not touch.
+        var elsewhere = store.settings
+        elsewhere.scratchRoot = "~/from-elsewhere"
+        #expect(await store.saveSettings(elsewhere))
+        #expect(store.settingsDrafts.isSaving(.agents))
+        store.settingsDrafts.follow(.agents, stored: store.settings)
+        await save
+        #expect(store.settingsDrafts.bar(.agents, stored: store.settings)?.bad == true)
+        #expect(store.settingsDrafts.draft(.agents, stored: store.settings).scratchRoot == "~/from-elsewhere")
+        type(store, .agents) { $0.codexPath = ""; $0.pollIntervalSeconds += 30 }
+        await store.save(.agents)
+        #expect(store.settings.scratchRoot == "~/from-elsewhere")
+    }
+
+    @Test func theBarOfATemplateWithoutANameSaysWhySaveIsOff() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let key = store.templates.add(AgentTemplate(name: "  ", firstPrompt: "go"))
+        #expect(store.templates.bar(key) == SaveBarState(text: "Give the template a name to save it.", bad: true))
+        #expect(!store.templates.canSave(key))
+        store.templates.edit(AgentTemplate(name: "Deploy", firstPrompt: "go"), as: key)
+        #expect(store.templates.bar(key)?.bad == false && store.templates.canSave(key))
+    }
+
+    @Test func settingsAreOpenedAtTheAskedPage() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let defaults = try #require(UserDefaults(suiteName: "sy-settings-tests"))
+        defer { defaults.removePersistentDomain(forName: "sy-settings-tests") }
+        store.openSettings(.sources, in: defaults)
+        #expect(store.route == .settings)
+        #expect(defaults.string(forKey: "settings.pane") == "Sources")
     }
 
     @Test func thePaletteFindsRepositoriesAndFinishingWork() async throws {

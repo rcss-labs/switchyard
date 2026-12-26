@@ -19,7 +19,8 @@ pub const INVALID_REQUEST: i64 = -32600;
 const MAX_IN_FLIGHT: usize = 32;
 /// Calls that are answered when the owner does something: they wait apart, so that they never
 /// hold up the reading of the stream.
-const HELD_METHODS: &[&str] = &["hook.answer"];
+/// `servers.secret` is held too: a host's Core must learn that the password helper gave up.
+const HELD_METHODS: &[&str] = &["hook.answer", "servers.secret"];
 const MAX_HELD: usize = 256;
 /// The notification that a held call is not waited for any more.
 const CANCEL: &str = "cancel";
@@ -498,6 +499,12 @@ mod tests {
         let short = Duration::from_millis(100);
         assert!(caller
             .call("hook.answer", Value::Null, short)
+            .await
+            .is_err());
+        tokio::time::timeout(limit, gone.recv()).await.unwrap();
+        // A password helper that gave up: Core must not count it as a login that got one.
+        assert!(caller
+            .call("servers.secret", Value::Null, short)
             .await
             .is_err());
         tokio::time::timeout(limit, gone.recv()).await.unwrap();

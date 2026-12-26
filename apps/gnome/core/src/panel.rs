@@ -13,11 +13,12 @@ pub enum Panel {
     PullRequest,
     Files,
     Environment,
+    Servers,
     Bundles,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 9] = [
+    pub const ALL: [Panel; 10] = [
         Panel::Brief,
         Panel::Diff,
         Panel::Rules,
@@ -26,6 +27,7 @@ impl Panel {
         Panel::PullRequest,
         Panel::Files,
         Panel::Environment,
+        Panel::Servers,
         Panel::Bundles,
     ];
 
@@ -39,6 +41,7 @@ impl Panel {
             Panel::PullRequest => "pull",
             Panel::Files => "files",
             Panel::Environment => "environment",
+            Panel::Servers => "servers",
             Panel::Bundles => "bundles",
         }
     }
@@ -53,6 +56,7 @@ impl Panel {
             Panel::PullRequest => "Pull request",
             Panel::Files => "Files",
             Panel::Environment => "Environment",
+            Panel::Servers => "Servers",
             Panel::Bundles => "Bundles",
         }
     }
@@ -68,6 +72,7 @@ impl Panel {
             Panel::PullRequest => "network-transmit-receive-symbolic",
             Panel::Files => "folder-open-symbolic",
             Panel::Environment => "utilities-terminal-symbolic",
+            Panel::Servers => "network-server-symbolic",
             Panel::Bundles => "package-x-generic-symbolic",
         }
     }
@@ -117,6 +122,7 @@ mod tests {
                 "pull",
                 "files",
                 "environment",
+                "servers",
                 "bundles"
             ]
         );
@@ -131,6 +137,7 @@ mod tests {
                 "Pull request",
                 "Files",
                 "Environment",
+                "Servers",
                 "Bundles"
             ]
         );
