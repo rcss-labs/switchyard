@@ -499,7 +499,6 @@ impl Engine {
     }
 
     fn end_limit_stop(&self, id: &str) {
-        eprintln!("TRACE end_limit_stop id={id}");
         if !self.limits.state.lock().unwrap().stops.contains_key(id) {
             return;
         }
@@ -861,21 +860,6 @@ impl Engine {
                 .collect()
         };
         due.sort();
-        {
-            let state = self.limits.state.lock().unwrap();
-            let passing = self.limits.passing.lock().unwrap();
-            for (id, s) in &state.stops {
-                eprintln!(
-                    "TRACE tick now={now} id={id} done={} relaunched={} owner_wrote={} passed={:?} due={} sure={}",
-                    s.done,
-                    s.relaunched,
-                    s.owner_wrote,
-                    passing.passed.get(id),
-                    due.iter().any(|(_, d)| d == id),
-                    passing.sure.contains(id),
-                );
-            }
-        }
         // Nothing is typed into a program that was started again, whatever it does now.
         let again: Vec<String> = {
             let state = self.limits.state.lock().unwrap();
@@ -895,15 +879,6 @@ impl Engine {
         // Those that still wait at their prompt, in a terminal of an app.
         let next = due.iter().find_map(|(_, id)| {
             let session = self.session(id).ok()?;
-            eprintln!(
-                "TRACE candidate state={:?} reason={:?} dialog={} connected={} terminal={:?} terminal_of={:?}",
-                session.state,
-                session.waiting_reason,
-                self.questions.dialog_is_open(id),
-                self.host_connected(&session.host),
-                session.terminal,
-                self.terminal_of(id),
-            );
             let waits = session.state == SessionState::WaitingOnMe
                 && session.waiting_reason == Some(WaitingReason::Question)
                 && !self.questions.dialog_is_open(id)
@@ -927,9 +902,7 @@ impl Engine {
             return;
         }
         if !self.limits.passing.lock().unwrap().sure.contains(id) {
-            let looked = self.went_on(&session, stop.at).await;
-            eprintln!("TRACE went_on={looked:?} stopped_at={}", stop.at);
-            match looked {
+            match self.went_on(&session, stop.at).await {
                 Some(true) => return self.end_limit_stop(id),
                 Some(false) => {
                     let mut passing = self.limits.passing.lock().unwrap();
@@ -1000,25 +973,19 @@ impl Engine {
 
     /// Whether the agent's own log was written since the limit stopped it; None: cannot look.
     async fn went_on(&self, session: &Session, stopped_at: DateTime<Utc>) -> Option<bool> {
-        let workspace = self.workspace(&session.host);
-        eprintln!("TRACE workspace ok={}", workspace.is_ok());
-        let workspace = workspace.ok()?;
+        let workspace = self.workspace(&session.host).ok()?;
         let mut conversations = vec![session.id.clone()];
         conversations.extend(session.conversation_id.clone());
         let asked = workspace.log_written(session.agent, conversations);
-        let written = tokio::time::timeout(HOST_TIMEOUT, asked).await;
-        match &written {
-            Err(_) => eprintln!("TRACE log_written timed out"),
-            Ok(Err(e)) => eprintln!("TRACE log_written failed: {}", e.0),
-            Ok(Ok(at)) => eprintln!("TRACE log_written={at:?}"),
-        }
-        let written = written.ok()?.ok()??;
+        let written = tokio::time::timeout(HOST_TIMEOUT, asked)
+            .await
+            .ok()?
+            .ok()??;
         Some(written > stopped_at + WENT_ON)
     }
 
     /// Nothing is typed for this stop: the owner is told that the agent waits.
     fn leave_to_owner(&self, id: &str, name: &str) {
-        eprintln!("TRACE leave_to_owner id={id}");
         if !self.limits.state.lock().unwrap().stops.contains_key(id) {
             return;
         }
