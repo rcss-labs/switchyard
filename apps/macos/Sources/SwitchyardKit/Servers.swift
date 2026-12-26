@@ -48,8 +48,8 @@ public final class ServerEditor: Identifiable {
     init(session: String, draft: ServerDraft) { self.session = session; self.draft = draft }
 }
 
-/// The question before a server is removed.
-public struct ServerRemoval {
+/// The question before a server is removed or a changed key is accepted.
+public struct ServerQuestion {
     public let session: String
     public let question: ConfirmationQuestion
 }
@@ -65,8 +65,15 @@ public final class ServersModel {
     /// What the last action on a row could not do, by `session/server`.
     private var rowProblems: [String: String] = [:]
     private var trying: Set<String> = []
+    /// Rows with a request under way: one at a time.
+    private var busy: Set<String> = []
+    /// The fingerprint a row shows, and the one of them that has been shown long enough to be accepted.
+    @ObservationIgnored private var shownKeys: [String: String] = [:]
+    private var armedKeys: [String: String] = [:]
+    @ObservationIgnored public var keyHold: Duration = .seconds(1)
+    @ObservationIgnored public var openHold: Duration = .seconds(3)
     public private(set) var editor: ServerEditor?
-    public private(set) var removal: ServerRemoval?
+    public private(set) var question: ServerQuestion?
     /// Runs what `servers.open` answers; its answer is the line to show, or nil.
     @ObservationIgnored public var runProgram: @Sendable ([String]) async -> String? = ServerOpener.run
     /// The agent whose panel is on screen: else a change is not read.
@@ -78,6 +85,8 @@ public final class ServersModel {
     public func error(of session: String) -> String? { errors[session] }
     public func problem(of id: String, in session: String) -> String? { rowProblems["\(session)/\(id)"] }
     public func isTrying(_ id: String, in session: String) -> Bool { trying.contains("\(session)/\(id)") }
+    public func isBusy(_ id: String, in session: String) -> Bool { busy.contains("\(session)/\(id)") }
+    public func isArmed(_ id: String, fingerprint: String, in session: String) -> Bool { armedKeys["\(session)/\(id)"] == fingerprint }
 
     public func watch(_ session: String, _ on: Bool) {
         if on { onScreen = session } else if onScreen == session { onScreen = nil }
@@ -103,6 +112,13 @@ public final class ServersModel {
     private func apply(_ new: AgentServers, to session: String, _ number: Int) {
         guard number > taken[session, default: 0] else { return }
         taken[session] = number
+        // What a row could not do was said of the server as it was.
+        for old in views[session]?.servers ?? [] {
+            let now = new.servers.first { $0.id == old.id }
+            if now?.state != old.state || now?.hostKey != old.hostKey || now?.revision != old.revision || now?.problem != old.problem {
+                rowProblems["\(session)/\(old.id)"] = nil
+            }
+        }
         if views[session] != new { views[session] = new }
         errors[session] = nil
     }
@@ -121,7 +137,12 @@ public final class ServersModel {
 
     // MARK: The form
 
-    public func add(to session: String) { closeEditor(); editor = ServerEditor(session: session, draft: ServerDraft()) }
+    public func add(to session: String) {
+        closeEditor()
+        var draft = ServerDraft()
+        if let offered = views[session]?.offeredProtocols, !offered.contains(draft.proto), let first = offered.first { draft.setProtocol(first) }
+        editor = ServerEditor(session: session, draft: draft)
+    }
     public func edit(_ server: AgentServer, of session: String) { closeEditor(); editor = ServerEditor(session: session, draft: ServerDraft(server)) }
 
     public func closeEditor() {
@@ -160,35 +181,72 @@ public final class ServersModel {
 
     public func tryServer(_ id: String, of session: String) async {
         let key = "\(session)/\(id)"
-        guard let store, !trying.contains(key) else { return }
-        trying.insert(key)
+        guard let store, !busy.contains(key) else { return }
+        busy.insert(key); trying.insert(key)
         rowProblems[key] = nil
-        defer { trying.remove(key) }
+        defer { busy.remove(key); trying.remove(key) }
         do { take(try await store.client.tryServer(id, of: session), of: session) }
         catch { rowProblems[key] = Self.words(of: error) }
     }
 
-    /// `fingerprint` is the one that was on screen: Core takes only that one.
-    public func accept(_ id: String, fingerprint: String, of session: String) async {
+    /// The row shows `fingerprint`: "Accept key" is off for a moment, so that a click meant for what was there
+    /// before does not accept it.
+    public func holdKey(_ id: String, fingerprint: String, of session: String) async {
         let key = "\(session)/\(id)"
-        guard let store else { return }
+        shownKeys[key] = fingerprint
+        armedKeys[key] = nil
+        do { try await Task.sleep(for: keyHold) } catch { return }
+        if shownKeys[key] == fingerprint { armedKeys[key] = fingerprint }
+    }
+
+    /// "Accept key" of a row as it is on screen: `server` is what the row was drawn from. A changed key is asked about.
+    public func acceptShown(_ server: AgentServer, of session: String) async {
+        guard let shown = server.keyToAccept, isArmed(server.id, fingerprint: shown.fingerprint, in: session) else { return }
+        let id = server.id, fingerprint = shown.fingerprint
+        guard server.keyChanged else { return await accept(id, fingerprint: fingerprint, of: session) }
+        let what = shown.keyType == "x509" ? "certificate" : "key"
+        let old = server.hostKey.accepted.map { CopyText.visible($0.fingerprint) } ?? "none"
+        question = ServerQuestion(session: session, question: ConfirmationQuestion(
+            title: "Accept the new \(what) of \(CopyText.visible(server.name))?",
+            message: "Accepted before:\n\(old)\n\nThe server shows now:\n\(CopyText.visible(fingerprint))",
+            buttons: [
+                // Cancel is first, so that Return accepts nothing.
+                ConfirmationButton(title: "Cancel", role: .cancel) {},
+                ConfirmationButton(title: "Accept the new \(what)", role: .destructive) { [weak self] in
+                    Task { await self?.accept(id, fingerprint: fingerprint, of: session) }
+                },
+            ]))
+    }
+
+    /// `fingerprint` is the one that was on screen: Core takes only that one.
+    private func accept(_ id: String, fingerprint: String, of session: String) async {
+        let key = "\(session)/\(id)"
+        guard let store, !busy.contains(key) else { return }
+        busy.insert(key)
+        defer { busy.remove(key) }
         rowProblems[key] = nil
         do { take(try await store.client.acceptServerKey(id, fingerprint: fingerprint, of: session), of: session) }
         catch {
-            rowProblems[key] = Self.words(of: error)
             // The server shows another key by now: the list has it.
             await load(session)
+            rowProblems[key] = Self.words(of: error)
         }
     }
 
     public func open(_ id: String, of session: String) async {
         let key = "\(session)/\(id)"
-        guard let store else { return }
+        guard let store, !busy.contains(key) else { return }
+        busy.insert(key)
+        defer { busy.remove(key) }
         rowProblems[key] = nil
         do {
             let argv = try await store.client.openServerCommand(id, of: session)
-            // It runs as long as the desktop is open.
-            if let line = await runProgram(argv) { rowProblems[key] = CopyText.visible(line) }
+            // It runs as long as the desktop is open: the button waits only until its window is likely there.
+            let run = runProgram
+            Task { [weak self] in
+                if let line = await run(argv) { self?.rowProblems[key] = CopyText.visible(line) }
+            }
+            try? await Task.sleep(for: openHold)
         } catch { rowProblems[key] = Self.words(of: error) }
     }
 
@@ -197,13 +255,13 @@ public final class ServersModel {
             ? "Its \(server.auth == "key_file" ? "passphrase" : "password") is deleted."
             : "The agent can no longer reach it by this name."
         let id = server.id
-        removal = ServerRemoval(session: session, question: ConfirmationQuestion(title: "Remove \(CopyText.visible(server.name))?", message: gone, buttons: [
+        question = ServerQuestion(session: session, question: ConfirmationQuestion(title: "Remove \(CopyText.visible(server.name))?", message: gone, buttons: [
             ConfirmationButton(title: "Remove", role: .destructive) { [weak self] in Task { await self?.remove(id, of: session) } },
             ConfirmationButton(title: "Cancel", role: .cancel) {},
         ]))
     }
 
-    public func removalEnded() { removal = nil }
+    public func questionEnded() { question = nil }
 
     public func remove(_ id: String, of session: String) async {
         let key = "\(session)/\(id)"
@@ -219,48 +277,33 @@ public enum ServerOpener {
     /// nil when it ended with code 0.
     @Sendable public static func run(_ argv: [String]) async -> String? {
         guard let program = argv.first, program.hasPrefix("/") else { return "Switchyard Core did not say what to run." }
+        // Not a pipe: writing to one whose reader has quit ends the program, and the desktop with it.
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("switchyard-open-\(UUID().uuidString)").path
+        let descriptor = path.withCString { open($0, O_RDWR | O_CREAT | O_EXCL, 0o600) }
+        guard descriptor >= 0 else { return "Could not make a temporary file for the RDP program." }
+        unlink(path)
+        let errors = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         return await withCheckedContinuation { done in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: program)
             process.arguments = Array(argv.dropFirst())
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
-            let errors = Pipe()
             process.standardError = errors
-            let reader = errors.fileHandleForReading
-            let tail = Tail()
-            // Read while it runs: a program that fills the pipe stops. Not until the end of the pipe, which a
-            // program it left behind can keep open.
-            reader.readabilityHandler = { handle in
-                let data = handle.availableData
-                if data.isEmpty { handle.readabilityHandler = nil; tail.close() } else { tail.add(data) }
-            }
             process.terminationHandler = { ended in
                 let code = ended.terminationStatus
-                Task {
-                    for _ in 0..<50 where !tail.closed { try? await Task.sleep(for: .milliseconds(10)) }
-                    reader.readabilityHandler = nil
-                    done.resume(returning: code == 0 ? nil : tail.lastLine ?? "The RDP program ended with code \(code).")
-                }
+                done.resume(returning: code == 0 ? nil : lastLine(of: errors) ?? "The RDP program ended with code \(code).")
             }
             do { try process.run() } catch {
-                reader.readabilityHandler = nil
                 done.resume(returning: "Could not start \(program): \(error.localizedDescription)")
             }
         }
     }
 
-    private final class Tail: @unchecked Sendable {
-        private let lock = NSLock()
-        private var bytes = Data()
-        private var ended = false
-
-        func add(_ data: Data) { lock.withLock { bytes = Data((bytes + data).suffix(4096)) } }
-        func close() { lock.withLock { ended = true } }
-        var closed: Bool { lock.withLock { ended } }
-        var lastLine: String? {
-            let text = lock.withLock { String(decoding: bytes, as: UTF8.self) }
-            return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
-        }
+    private static func lastLine(of file: FileHandle) -> String? {
+        guard let end = try? file.seekToEnd(), (try? file.seek(toOffset: end > 4096 ? end - 4096 : 0)) != nil,
+              let data = try? file.readToEnd() else { return nil }
+        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
     }
 }

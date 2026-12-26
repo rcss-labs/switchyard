@@ -82,6 +82,7 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var stateWords: String {
+        if keyChanged { return "Key changed" }
         if let problem { return CopyText.visible(problem.text) }
         switch state {
         case "new": return "Not tried yet"
@@ -95,6 +96,13 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     /// The key or certificate the owner is asked about; nil when there is nothing to accept.
     public var keyToAccept: ServerKeyPrint? { hostKey.state == "offered" || hostKey.state == "changed" ? hostKey.offered : nil }
     public var keyChanged: Bool { hostKey.state == "changed" }
+    /// The line under "Key changed".
+    public var warning: String? {
+        guard keyChanged else { return nil }
+        if let problem { return CopyText.visible(problem.text) }
+        let what = hostKey.offered?.keyType == "x509" ? "certificate" : "key"
+        return "The server's \(what) has changed. Nothing is sent to it until you accept the new \(what)."
+    }
 
     /// A finished agent's list has no buttons. A protocol this app or this Core does not know is not tried or opened.
     public func actions(in view: AgentServers, finished: Bool) -> ServerActions {
@@ -144,6 +152,23 @@ public struct AgentServers: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case servers, protocols, computer, secretStore = "secret_store", usable, note, rdpProgram = "rdp_program"
+    }
+
+    /// What Core can do and this app knows.
+    public var offeredProtocols: [String] { protocols.filter { $0 == "ssh" || $0 == "rdp" } }
+
+    public static let installFreeRDP = "brew install freerdp"
+
+    /// What updates the Runner of the host the agent is on, when that is what keeps the servers from use: the host
+    /// answers and the list cannot be used. `host` is nil for an agent of this computer.
+    public func updateCommand(for host: AgentHost?) -> String? {
+        guard !usable, let host, host.status == .connected || host.status == .needsUpdate else { return nil }
+        return host.updateCommand ?? "yard host add \(Self.shellWord(host.name)) \(Self.shellWord(host.sshTarget))"
+    }
+
+    private static func shellWord(_ word: String) -> String {
+        let plain = !word.isEmpty && word.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "@._-:/".contains($0)) }
+        return plain ? word : "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 
@@ -232,7 +257,10 @@ public struct ServerDraft: Equatable, Sendable {
     public var showsSecretField: Bool { takesSecret && !showsSaved && !(forgets && savedFor == auth) }
     public mutating func replaceSecret() { replacing = true; forgets = false }
     public mutating func forgetSecret() { forgets = true; replacing = false; secret = "" }
-    public mutating func keepSecret() { forgets = false }
+    /// Back to the saved one, from "Forget" and from "Replace".
+    public mutating func keepSecret() { forgets = false; replacing = false; secret = "" }
+    /// A new one is being typed over a saved one.
+    public var isReplacing: Bool { replacing && savedFor == auth }
 
     public var secretToSend: String? { takesSecret && !secret.isEmpty ? secret : nil }
 

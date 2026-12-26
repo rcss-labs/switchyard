@@ -13,8 +13,11 @@ struct ServersTab: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: "This agent reaches them by name: yard connect NAME").font(.caption).foregroundStyle(.secondary)
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    // A finished agent reaches nothing.
+                    if !finished {
+                        Text(verbatim: "This agent reaches them by name: yard connect NAME").font(.caption).foregroundStyle(.secondary)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer(minLength: 8)
                     if !finished { Button("Add server") { model.add(to: id) }.controlSize(.small).fixedSize().disabled(model.of(id) == nil) }
                 }
@@ -24,6 +27,7 @@ struct ServersTab: View {
                         Text(verbatim: CopyText.visible(note)).font(.callout).foregroundStyle(ItemTone.attention.ink)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
+                    if let command = view.updateCommand(for: store.hosts.first { $0.name == session.host }) { CommandLine(command: command) }
                     if view.servers.isEmpty { Text("No server yet.").foregroundStyle(.secondary) }
                     ForEach(view.servers) { server in
                         ServerRow(session: session, server: server, view: view)
@@ -40,12 +44,22 @@ struct ServersTab: View {
         .onDisappear {
             model.watch(id, false)
             model.closeEditor()
-            model.removalEnded()
+            model.questionEnded()
         }
         .sheet(item: Binding(get: { model.editor?.session == id ? model.editor : nil }, set: { if $0 == nil { model.closeEditor() } })) { editor in
             ServerForm(editor: editor, session: session)
         }
-        .confirmation(model.removal?.session == id ? model.removal?.question : nil, onEnded: { model.removalEnded() })
+        .confirmation(model.question?.session == id ? model.question?.question : nil, onEnded: { model.questionEnded() })
+    }
+}
+
+/// A command for the owner to run, as text that can be selected.
+private struct CommandLine: View {
+    let command: String
+
+    var body: some View {
+        Text(verbatim: CopyText.visible(command)).font(.system(size: 11.5, design: .monospaced))
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -59,7 +73,7 @@ private struct ServerRow: View {
         let model = store.servers
         let finished = session.state == .done
         let actions = server.actions(in: view, finished: finished)
-        let busy = model.isTrying(server.id, in: session.id)
+        let busy = model.isBusy(server.id, in: session.id)
         let name = CopyText.visible(server.name)
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -69,15 +83,20 @@ private struct ServerRow: View {
             }
             Text(verbatim: server.destination).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if busy {
+            if model.isTrying(server.id, in: session.id) {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Trying…").font(.callout).foregroundStyle(.secondary) }
             } else {
                 Text(verbatim: server.stateWords).font(.callout).foregroundStyle(ink)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let warning = server.warning {
+                    Text(verbatim: warning).font(.callout).foregroundStyle(ItemTone.bad.ink)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if !finished, let key = server.keyToAccept { offered(key, name: name, busy: busy) }
             if actions.open, let why = server.openBlocked(in: view) {
                 Text(verbatim: why).font(.caption).foregroundStyle(ItemTone.attention.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                CommandLine(command: AgentServers.installFreeRDP)
             }
             if let problem = model.problem(of: server.id, in: session.id) { ProblemLine(text: CopyText.visible(problem)) }
             if actions != ServerActions() { buttons(actions, name: name, busy: busy) }
@@ -87,7 +106,8 @@ private struct ServerRow: View {
     }
 
     private var ink: Color {
-        switch server.state {
+        if server.keyChanged { return ItemTone.bad.ink }
+        return switch server.state {
         case "needs_you": ItemTone.attention.ink
         case "unreachable": ItemTone.bad.ink
         default: Color.secondary
@@ -109,13 +129,15 @@ private struct ServerRow: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer(minLength: 0)
-                Button(title) { Task { await store.servers.accept(server.id, fingerprint: key.fingerprint, of: session.id) } }
-                    .controlSize(.small).fixedSize().disabled(busy)
+                Button(server.keyChanged ? "\(title)…" : title) { Task { await store.servers.acceptShown(server, of: session.id) } }
+                    .controlSize(.small).fixedSize()
+                    .disabled(busy || !store.servers.isArmed(server.id, fingerprint: key.fingerprint, in: session.id))
                     .accessibilityLabel("\(title), \(name)")
             }
         }
         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quinary))
+        .task(id: key.fingerprint) { await store.servers.holdKey(server.id, fingerprint: key.fingerprint, of: session.id) }
     }
 
     private func keyLines(_ heading: String?, _ key: ServerKeyPrint) -> some View {

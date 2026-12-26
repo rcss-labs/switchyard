@@ -41,11 +41,14 @@ struct ServerForm: View {
         .padding(20).frame(width: 480)
         .onAppear { if editor.draft.id == nil { focused = .name } }
         // "Show" was for what was typed before, not for what comes next.
-        .onChange(of: editor.draft.auth) { revealed = false }
+        .onChange(of: editor.draft.auth) { revealed = false; forgetUndo() }
+        .onDisappear { forgetUndo() }
     }
 
     private var protocolPicker: some View {
-        let offered = view.protocols.contains(editor.draft.proto) ? view.protocols : view.protocols + [editor.draft.proto]
+        // The word of the server being edited stays, so that the picker shows it.
+        let known = view.offeredProtocols
+        let offered = known.contains(editor.draft.proto) ? known : known + [editor.draft.proto]
         return VStack(alignment: .leading, spacing: 5) {
             Text("Protocol").font(.callout.weight(.medium)).accessibilityHidden(true)
             Picker("Protocol", selection: Binding(get: { editor.draft.proto }, set: { editor.draft.setProtocol($0) })) {
@@ -95,6 +98,13 @@ struct ServerForm: View {
                        error: refusal(.secret)) {
                 VStack(alignment: .leading, spacing: 3) {
                     if editor.draft.auth == "key_file" { hint("Empty when the key has none, or your ssh-agent holds it.") }
+                    if editor.draft.isReplacing && editor.draft.secret.isEmpty {
+                        HStack(spacing: 8) {
+                            hint("Left empty, the saved \(label.lowercased()) stays.")
+                            Button("Keep it") { editor.draft.keepSecret() }.controlSize(.small)
+                                .accessibilityLabel("Keep the saved \(label.lowercased())")
+                        }
+                    }
                     hint("Kept in \(CopyText.visible(view.secretStore)). The agent is not shown it.")
                     if rdp, let program = view.rdpProgram, !program.takesPassword { hint("\(program.name) asks for the password itself.") }
                 }
@@ -116,6 +126,12 @@ struct ServerForm: View {
             }
             .controlSize(.small)
         }
+    }
+
+    /// Undo must not bring back a password that was cleared.
+    private func forgetUndo() {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.undoManager?.removeAllActions()
+        NSApp.keyWindow?.undoManager?.removeAllActions()
     }
 
     private var buttons: some View {

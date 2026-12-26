@@ -58,6 +58,16 @@ enum ServersTour {
         await form("form-rdp-asks", "s1") { filled(&$0); $0.setProtocol("rdp"); $0.auth = "own" }
         await form("form-saved-password", "s1", editing: "db1")
         await form("form-on-a-host", "h1", editing: "ci-runner")
+        await form("form-replace-left-empty", "s1", editing: "db1") { $0.replaceSecret() }
+        // The question before a changed key is accepted.
+        store.open(agent: "s3", panel: .servers)
+        await wait(1.6)
+        if let server = store.servers.of("s3")?.servers.first(where: \.keyChanged) {
+            await store.servers.acceptShown(server, of: "s3")
+            await shot("servers-accept-question")
+            store.servers.questionEnded()
+            await wait(0.6)
+        }
         // Refused: the name is taken.
         store.open(agent: "s1", panel: .servers)
         await wait()
