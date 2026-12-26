@@ -1028,11 +1028,9 @@ processes_hold() { # computer
 # /run/sy-secrets, holds the passwords on purpose and is not searched.
 search_for_secrets() {
   local found=""
-  # Positive controls: Core's log holds a line that must be there, and the key store holds the
-  # passwords; so the searches below can find what they look for.
+  # Positive control: Core's log holds a line that must be there, so the search of it can find one.
   in_core sh -c 'echo sy-log-marker >/proc/1/fd/1' || abort "Core's log got no marker"
   wait_log core 'sy-log-marker' 1
-  files_hold core /run/sy-secrets <<<"$secrets" || abort "the key store holds no password"
 
   docker logs "$run_id-core" >"$work/log-core" 2>&1 || abort "Core's log could not be read"
   if secret_in "$work/log-core"; then found+=" Core's log"; fi
@@ -1734,6 +1732,8 @@ scenario_no_secret_anywhere() {
 
   accepted_server gate server
   reading pg reader "$(through_of gate)"
+  # Positive control: the key store holds the password of a database that is saved.
+  files_hold core /run/sy-secrets <<<"$secrets" || abort "the key store holds no password"
   # The processes of the agent's computer while its query runs.
   agent_yard query pg "SELECT pg_sleep(20)" </dev/null >"$work/out" 2>&1 &
   running=$!
