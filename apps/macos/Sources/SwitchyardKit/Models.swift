@@ -746,7 +746,7 @@ extension Session {
     /// The agent failed because its program was not found or the path set for it stopped working.
     public var failedForMissingProgram: Bool {
         guard state == .failed, let reason = failureReason else { return false }
-        return reason.hasPrefix("claude was not found") || reason.hasPrefix("codex was not found") || reason.contains("in Settings")
+        return reason.hasPrefix("claude was not found") || reason.hasPrefix("codex was not found") || reason.hasPrefix("opencode was not found") || reason.contains("in Settings")
     }
 }
 

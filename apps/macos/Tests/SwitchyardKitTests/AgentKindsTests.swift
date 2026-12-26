@@ -167,6 +167,11 @@ struct OpenCodeNoticeTests {
         #expect(session(.waitingOnMe, waiting: .terminal, reason: blind).bannerReason == blind)
     }
 
+    @Test func aDoneOrReviewedAgentShowsNoBannerOfThisKind() {
+        #expect(session(.done, reason: blind).bannerReason == nil)
+        #expect(session(.review, reason: blind).bannerReason == nil)
+    }
+
     @Test func aFailedOrInterruptedAgentShowsNoBannerOfThisKind() {
         #expect(session(.failed, reason: blind).bannerReason == nil)
         #expect(session(.waitingOnMe, waiting: .interrupted, reason: blind).bannerReason == nil)
