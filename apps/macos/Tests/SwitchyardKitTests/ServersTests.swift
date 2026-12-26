@@ -1,0 +1,434 @@
+import Foundation
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+
+/// docs/api.md, "Servers", as an agent's panel reads and changes it, against the fake Core.
+@MainActor @Suite(.serialized) struct ServersTests {
+    private func loaded(_ setUp: (FakeCoreState) -> Void = { $0.enableServers() }) async throws -> (FakeCoreServer, AppStore) {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        setUp(server.state)
+        try server.start()
+        let store = makeStore(server: server)
+        store.start()
+        #expect(await waitUntil { store.hasLoaded })
+        _ = await waitUntil { store.servers.supported }
+        return (server, store)
+    }
+
+    /// The agent "s1" with its list read, as the panel on screen has it.
+    private func shown(_ id: String = "s1", _ setUp: (FakeCoreState) -> Void = { $0.enableServers() }) async throws -> (FakeCoreServer, AppStore) {
+        let (server, store) = try await loaded(setUp)
+        store.servers.watch(id, true)
+        await store.servers.load(id)
+        return (server, store)
+    }
+
+    private func row(_ store: AppStore, _ name: String, of id: String = "s1") throws -> AgentServer {
+        try #require(store.servers.of(id)?.servers.first { $0.name == name })
+    }
+
+    // MARK: The entry
+
+    @Test func withoutTheCapabilityThereIsNoEntry() async throws {
+        let (server, store) = try await loaded { _ in }
+        defer { store.stop(); server.stop() }
+        let session = try #require(store.session("s1"))
+        #expect(!store.servers.supported && !store.offers(.servers, session))
+        await store.servers.load("s1")
+        #expect(!server.receivedMethods.contains { $0.hasPrefix("servers.") })
+    }
+
+    @Test func withTheCapabilityTheEntryFollowsEnvironment() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        #expect(store.offers(.servers, try #require(store.session("s1"))))
+        let all = AgentPanel.allCases
+        #expect(all.firstIndex(of: .servers) == all.firstIndex(of: .environment).map { $0 + 1 })
+        #expect(AgentPanel.servers.title == "Servers" && !AgentPanel.servers.symbol.isEmpty)
+    }
+
+    // MARK: The list
+
+    @Test func theListSaysNameProtocolDestinationAndState() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let view = try #require(store.servers.of("s1"))
+        #expect(view.servers.map(\.name) == ["db1", "build", "win-desk", "legacy"])
+        #expect(view.servers.map(\.protocolWord) == ["SSH", "SSH", "RDP", "SSH"])
+        #expect(view.servers.map(\.destination) == ["deploy@db1.example", "192.0.2.17, port 2222", "CORP\\pavel@win1.example", "root@legacy.example"])
+        #expect(try row(store, "db1").stateWords.hasPrefix("Ready · "))
+        #expect(try row(store, "build").stateWords == "Check the server's key.")
+        #expect(try row(store, "legacy").stateWords == "The server refused the password.")
+    }
+
+    @Test func wordsOfANewerCoreAreShownAndCannotBeTriedOrOpened() throws {
+        let json = #"""
+        {"servers":[{"id":"a","name":"mgmt","protocol":"winrm","address":"fe80::1%en0","port":5986,"auth":"token","has_secret":false,
+          "host_key":{"state":"none"},"state":"asleep","revision":1},
+          {"id":"b","name":"x","protocol":"ssh","address":"::1","auth":"own","has_secret":false,"host_key":{"state":"none"},
+          "state":"needs_you","problem":{"kind":"moon_phase","text":"Wait for a full moon."},"worked_at":"2026-12-26T14:02:00.5Z","revision":2}],
+         "protocols":["ssh","rdp","winrm2"],"computer":"this computer","secret_store":"Keychain","usable":true}
+        """#
+        let view = try CoreJSON.decoder.decode(AgentServers.self, from: Data(json.utf8))
+        let newer = view.servers[0]
+        #expect(newer.protocolWord == "winrm" && newer.stateWords == "asleep")
+        #expect(newer.destination == "fe80::1%en0, port 5986")
+        let actions = newer.actions(in: view, finished: false)
+        #expect(!actions.test && !actions.open && actions.edit && actions.remove)
+        #expect(view.servers[1].stateWords == "Wait for a full moon.")
+        #expect(view.servers[1].actions(in: view, finished: false).test)
+    }
+
+    @Test func aFinishedAgentHasNoButtonsAndTheNoteSaysWhy() async throws {
+        let (server, store) = try await shown("s6")
+        defer { store.stop(); server.stop() }
+        let view = try #require(store.servers.of("s6"))
+        #expect(!view.usable && view.note == "This agent is finished. Its passwords are deleted.")
+        #expect(!view.servers.isEmpty)
+        let session = try #require(store.session("s6"))
+        #expect(view.servers.allSatisfy { $0.actions(in: view, finished: session.state == .done) == ServerActions() })
+    }
+
+    @Test func anOldHostCanEditButNotTry() throws {
+        var view = AgentServers(computer: "buildbox", usable: false, note: "Update Switchyard on buildbox to use servers.")
+        view.servers = [AgentServer(id: "a", name: "db1", proto: "ssh", address: "db1.example", auth: "password")]
+        let actions = view.servers[0].actions(in: view, finished: false)
+        #expect(actions.edit && actions.remove && !actions.test && !actions.open)
+    }
+
+    @Test func openIsOnlyForRdpAndNeedsAProgram() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let view = try #require(store.servers.of("s1"))
+        #expect(view.servers.map { $0.actions(in: view, finished: false).open } == [false, false, true, false])
+        #expect(view.servers.allSatisfy { $0.openBlocked(in: view) == nil })
+        store.servers.watch("s2", true)
+        await store.servers.load("s2")
+        let other = try #require(store.servers.of("s2"))
+        let desk = try #require(other.servers.first { $0.proto == "rdp" })
+        #expect(other.rdpProgram == nil)
+        #expect(desk.openBlocked(in: other) == "No RDP program was found. Install FreeRDP.")
+    }
+
+    // MARK: The keys
+
+    @Test func anOfferedKeyIsAcceptedByTheFingerprintShown() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let build = try row(store, "build")
+        let offered = try #require(build.keyToAccept)
+        #expect(!build.keyChanged && offered.typeWord == "ED25519" && offered.fingerprint.hasPrefix("SHA256:"))
+        await store.servers.accept(build.id, fingerprint: offered.fingerprint, of: "s1")
+        #expect(server.state.servers.called("servers.accept_key").last?["fingerprint"]?.stringValue == offered.fingerprint)
+        #expect(try row(store, "build").keyToAccept == nil)
+    }
+
+    @Test func aChangedKeyShowsTheOldAndTheNewOne() async throws {
+        let (server, store) = try await shown("s3")
+        defer { store.stop(); server.stop() }
+        let changed = try row(store, "db2", of: "s3")
+        #expect(changed.keyChanged)
+        #expect(changed.hostKey.accepted?.fingerprint != nil)
+        #expect(changed.keyToAccept?.fingerprint != changed.hostKey.accepted?.fingerprint)
+        #expect(changed.stateWords == "The server's key has changed. Nothing is sent to it until you accept the new key.")
+    }
+
+    @Test func aKeyThatIsAnotherByNowIsSaidAndTheListReadAgain() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let build = try row(store, "build")
+        server.state.servers.change("s1") { $0[1].hostKey.offered = ServerKeyPrint(keyType: "ssh-ed25519", fingerprint: "SHA256:another") }
+        await store.servers.accept(build.id, fingerprint: build.keyToAccept!.fingerprint, of: "s1")
+        #expect(store.servers.problem(of: build.id, in: "s1") == "The server shows another key now.")
+        #expect(try row(store, "build").keyToAccept?.fingerprint == "SHA256:another")
+    }
+
+    @Test func aCertificateIsNamedAsOne() {
+        #expect(ServerKeyPrint(keyType: "x509", fingerprint: "AA").typeWord == "Certificate")
+        #expect(ServerKeyPrint(keyType: "ecdsa-sha2-nistp256", fingerprint: "a").typeWord == "ECDSA")
+        #expect(ServerKeyPrint(keyType: "ssh-rsa", fingerprint: "a").typeWord == "RSA")
+        #expect(ServerKeyPrint(keyType: "sk-new", fingerprint: "a").typeWord == "sk-new")
+    }
+
+    // MARK: The form
+
+    @Test func theFormSendsTheFieldsOfServerInput() {
+        var draft = ServerDraft()
+        draft.name = " db1 "; draft.address = " db1.example "
+        #expect(draft.input == ServerInput(name: "db1", proto: "ssh", address: "db1.example", auth: "password"))
+        #expect(draft.input.params == ["name": "db1", "protocol": "ssh", "address": "db1.example", "auth": "password"])
+        draft.port = "2222"; draft.user = "deploy"; draft.auth = "key_file"; draft.keyFile = "~/.ssh/id_deploy"
+        #expect(draft.input.params == ["name": "db1", "protocol": "ssh", "address": "db1.example", "port": 2222, "user": "deploy",
+                                       "auth": "key_file", "key_file": "~/.ssh/id_deploy"])
+        // A path typed for another way of signing in is not sent.
+        draft.auth = "own"
+        #expect(draft.input.keyFile == nil)
+    }
+
+    @Test func aPortThatIsNoneStopsTheSave() {
+        var draft = ServerDraft()
+        draft.name = "a"; draft.address = "b"
+        #expect(draft.complete)
+        for wrong in ["0", "65536", "ssh", "-1", "22 33"] {
+            draft.port = wrong
+            #expect(draft.portProblem == "A port is a number from 1 to 65535." && !draft.complete, "\(wrong)")
+        }
+        draft.port = " 22 "
+        #expect(draft.portProblem == nil && draft.input.port == 22)
+    }
+
+    @Test func theSecretIsSentOnlyWhenTypedAndWhereOneIsTaken() {
+        var draft = ServerDraft()
+        #expect(draft.secretToSend == nil)
+        draft.secret = " pa ss "
+        #expect(draft.secretToSend == " pa ss ")
+        draft.auth = "own"
+        #expect(draft.secretToSend == nil)
+        // A password typed here does not become a key's passphrase.
+        draft.auth = "key_file"
+        #expect(draft.secretToSend == nil)
+    }
+
+    @Test func aForgottenPasswordCanBeKeptAfterAll() {
+        var draft = ServerDraft(AgentServer(id: "a", name: "db1", proto: "ssh", address: "db1.example", auth: "password", hasSecret: true))
+        draft.forgetSecret()
+        draft.keepSecret()
+        #expect(draft.showsSaved && !draft.forgets)
+    }
+
+    @Test func eachWayOfSigningInHasItsFields() {
+        var draft = ServerDraft()
+        #expect(draft.authChoices.map(\.label) == ["Password", "Key file", "My own SSH setup"])
+        #expect(draft.showsSecretField && !draft.showsKeyFile)
+        draft.auth = "key_file"
+        #expect(draft.showsKeyFile && draft.showsSecretField && draft.secretLabel == "Passphrase")
+        draft.auth = "own"
+        #expect(!draft.showsKeyFile && !draft.showsSecretField)
+        #expect(draft.portPrompt == "Empty: 22, or what your SSH configuration says")
+        draft.auth = "key_file"
+        draft.setProtocol("rdp")
+        #expect(draft.auth == "password" && draft.portPrompt == "Empty: 3389")
+        #expect(draft.authChoices.map(\.label) == ["Password", "The RDP program asks"])
+    }
+
+    @Test func aSavedPasswordIsOnlySaidToBeSaved() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        var draft = ServerDraft(try row(store, "db1"))
+        #expect(draft.secret.isEmpty && draft.showsSaved && !draft.showsSecretField)
+        draft.replaceSecret()
+        #expect(!draft.showsSaved && draft.showsSecretField)
+        draft = ServerDraft(try row(store, "db1"))
+        draft.forgetSecret()
+        #expect(draft.forgets && !draft.showsSaved)
+        // Another way of signing in: what was saved goes by itself, and nothing says "Saved".
+        draft = ServerDraft(try row(store, "db1"))
+        draft.auth = "key_file"
+        #expect(!draft.showsSaved && draft.showsSecretField)
+    }
+
+    @Test func forgettingSendsOnlyThatItIsForgotten() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        store.servers.edit(try row(store, "db1"), of: "s1")
+        let editor = try #require(store.servers.editor)
+        editor.draft.forgetSecret()
+        await store.servers.save(editor)
+        let sent = try #require(server.state.servers.called("servers.save").last)
+        #expect(sent["forget_secret"] == .bool(true) && sent["secret"] == nil)
+        #expect(try !row(store, "db1").hasSecret)
+    }
+
+    @Test func saveAndTrySavesThenTriesAndKeepsNoPassword() async throws {
+        let defaults = RecordingViewState()
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        server.state.enableServers()
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server, viewState: defaults)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.servers.supported })
+        store.open(agent: "s1", panel: .servers)
+        await store.servers.load("s1")
+        store.servers.add(to: "s1")
+        let editor = try #require(store.servers.editor)
+        editor.draft.name = "new1"; editor.draft.address = "192.0.2.40"; editor.draft.secret = "s3cret-Value"
+        await store.servers.save(editor)
+        #expect(store.servers.editor == nil && editor.draft.secret.isEmpty)
+        let calls = server.receivedMethods.filter { $0 == "servers.save" || $0 == "servers.try" }
+        #expect(calls == ["servers.save", "servers.try"])
+        let sent = try #require(server.state.servers.called("servers.save").last)
+        #expect(sent["secret"]?.stringValue == "s3cret-Value")
+        #expect(sent["session_id"]?.stringValue == "s1")
+        #expect(sent["server"] == ["name": "new1", "protocol": "ssh", "address": "192.0.2.40", "auth": "password"])
+        let added = try row(store, "new1")
+        #expect(server.state.servers.called("servers.try").last?["id"]?.stringValue == added.id)
+        #expect(added.hasSecret && added.keyToAccept != nil)
+        // In nothing the app keeps or shows.
+        var all = ""
+        dump(store.servers, to: &all)
+        dump(store.toast, to: &all)
+        all += String(decoding: try JSONEncoder().encode(defaults.load() ?? ViewState()), as: UTF8.self)
+        #expect(!all.contains("s3cret-Value"))
+    }
+
+    @Test func closingTheFormForgetsWhatWasTyped() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        store.servers.add(to: "s1")
+        let editor = try #require(store.servers.editor)
+        editor.draft.secret = "typed"
+        store.servers.closeEditor()
+        #expect(store.servers.editor == nil && editor.draft.secret.isEmpty)
+    }
+
+    @Test func aRefusalIsShownBesideItsFieldAndNothingCloses() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        store.servers.add(to: "s1")
+        let editor = try #require(store.servers.editor)
+        editor.draft.name = "DB1"; editor.draft.address = "a.example"; editor.draft.secret = "x"
+        await store.servers.save(editor)
+        #expect(store.servers.editor === editor && editor.draft.secret == "x")
+        #expect(editor.refusal == "This agent already has a server named db1." && editor.refusedField == .name)
+        editor.draft.name = "other"; editor.draft.address = "u@a.example"
+        await store.servers.save(editor)
+        #expect(editor.refusedField == .address && editor.refusal == "Put the user name and the port into their own fields.")
+        #expect(!server.receivedMethods.contains("servers.try"))
+    }
+
+    @Test func theFieldARefusalNamesIsFound() {
+        let cases: [(String, ServerField?)] = [
+            ("This agent already has a server named user-port.", .name),
+            ("Put the user name and the port into their own fields.", .address),
+            ("the name must be 1 to 40 letters, digits, - _ or .", .name),
+            ("the user name may not begin with -", .user),
+            ("the address may hold letters and digits", .address),
+            ("the port must be 1 to 65535", .port),
+            ("key_file is required with auth key_file", .keyFile),
+            ("The password could not be written to the key store.", .secret),
+            ("the secret is longer than 8192 bytes", .secret),
+            ("an unsupported protocol", .protocolField),
+            ("This agent already has 20 servers.", nil),
+        ]
+        for (message, field) in cases { #expect(ServerField.named(in: message) == field, "\(message)") }
+    }
+
+    // MARK: Try, open, remove
+
+    @Test func whileATryRunsTheRowSaysSoAndItsButtonsWait() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        server.delays["servers.try"] = .milliseconds(400)
+        let id = try row(store, "legacy").id
+        let task = Task { await store.servers.tryServer(id, of: "s1") }
+        #expect(await waitUntil { store.servers.isTrying(id, in: "s1") })
+        #expect(!store.servers.isTrying(try row(store, "db1").id, in: "s1"))
+        await store.servers.tryServer(id, of: "s1")
+        await task.value
+        #expect(!store.servers.isTrying(id, in: "s1"))
+        #expect(server.receivedMethods.filter { $0 == "servers.try" }.count == 1)
+    }
+
+    @Test func aRefusedTryIsSaidOnTheRow() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        server.state.servers.stop("s1")
+        let id = try row(store, "db1").id
+        await store.servers.tryServer(id, of: "s1")
+        #expect(store.servers.problem(of: id, in: "s1") == "Start the agent to try the connection.")
+    }
+
+    @Test func openRunsWhatCoreAnswersAndShowsItsLine() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let ran = Ran()
+        store.servers.runProgram = { await ran.take($0, answer: "win-desk: the certificate is not the accepted one.") }
+        let id = try row(store, "win-desk").id
+        await store.servers.open(id, of: "s1")
+        #expect(await ran.all == [["/usr/local/bin/yard", "servers", "open", "--session", "s1", id]])
+        #expect(store.servers.problem(of: id, in: "s1") == "win-desk: the certificate is not the accepted one.")
+        store.servers.runProgram = { await ran.take($0, answer: nil) }
+        await store.servers.open(id, of: "s1")
+        #expect(store.servers.problem(of: id, in: "s1") == nil)
+    }
+
+    @Test func aProgramThatFailsGivesItsLastLine() async {
+        #expect(await ServerOpener.run(["/bin/sh", "-c", "exit 0"]) == nil)
+        #expect(await ServerOpener.run(["/bin/sh", "-c", "echo first >&2; echo no certificate >&2; echo >&2; exit 2"]) == "no certificate")
+        #expect(await ServerOpener.run(["/bin/sh", "-c", "exit 3"]) == "The RDP program ended with code 3.")
+        // More than a pipe holds.
+        #expect(await ServerOpener.run(["/bin/sh", "-c", "i=0; while [ $i -lt 5000 ]; do echo 0123456789012345678901234567890 >&2; i=$((i+1)); done; echo end >&2; exit 1"]) == "end")
+        #expect(await ServerOpener.run(["yard"]) != nil)
+        #expect(await ServerOpener.run(["/nowhere/yard"]) != nil)
+        #expect(await ServerOpener.run([]) != nil)
+    }
+
+    @Test func removingAsksOnce() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let db1 = try row(store, "db1")
+        store.servers.askToRemove(db1, of: "s1")
+        let question = try #require(store.servers.removal?.question)
+        #expect(question.title == "Remove db1?" && question.message == "Its password is deleted.")
+        #expect(question.buttons.map(\.title) == ["Remove", "Cancel"])
+        question.resolve(.button(1))
+        store.servers.removalEnded()
+        #expect(store.servers.removal == nil && !server.receivedMethods.contains("servers.remove"))
+        store.servers.askToRemove(db1, of: "s1")
+        store.servers.removal?.question.resolve(.button(0))
+        #expect(await waitUntil { store.servers.of("s1")?.servers.contains { $0.name == "db1" } == false })
+        #expect(server.state.servers.called("servers.remove").last?["id"]?.stringValue == db1.id)
+    }
+
+    // MARK: Events
+
+    @Test func aChangeOfThisAgentIsReadAgainAndOfAnotherNot() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        func lists() -> Int { server.receivedMethods.filter { $0 == "servers.list" }.count }
+        let before = lists()
+        server.broadcast(.serversChanged(sessionId: "s3"))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(lists() == before)
+        server.state.servers.change("s1") { $0[0].name = "db9" }
+        server.broadcast(.serversChanged(sessionId: "s1"))
+        #expect(await waitUntil { store.servers.of("s1")?.servers.first?.name == "db9" })
+        #expect(try CoreJSON.decoder.decode(Event.self, from: Data(#"{"type":"servers_changed","data":{"session_id":"s1"}}"#.utf8)) == .serversChanged(sessionId: "s1"))
+    }
+
+    @Test func theNoticeOfAServerOpensItsPanel() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        #expect(try CoreJSON.decoder.decode(NoticeKind.self, from: Data(#""server_needs_you""#.utf8)) == .serverNeedsYou)
+        store.openFromNotice(kind: .serverNeedsYou, sessionId: "s1")
+        #expect(store.onScreenAgent == "s1" && store.panel == .servers)
+    }
+
+    // MARK: Room
+
+    @Test func longNamesAndManyServersAreKeptWhole() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let name = String(repeating: "n", count: 40)
+        server.state.servers.change("s1") { list in
+            list = (0..<20).map { AgentServer(id: "m\($0)", name: $0 == 0 ? name : "s\($0)", proto: "ssh", address: "2001:db8:85a3::8a2e:370:7334", port: 22, auth: "own") }
+        }
+        await store.servers.load("s1")
+        let view = try #require(store.servers.of("s1"))
+        #expect(view.servers.count == 20 && view.servers[0].name == name)
+        #expect(view.servers[0].destination == "2001:db8:85a3::8a2e:370:7334, port 22")
+    }
+}
+
+private actor Ran {
+    private(set) var all: [[String]] = []
+    func take(_ argv: [String], answer: String?) -> String? { all.append(argv); return answer }
+}
+
+private final class RecordingViewState: ViewStateStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: ViewState?
+    func load() -> ViewState? { lock.withLock { state } }
+    func save(_ state: ViewState) { lock.withLock { self.state = state } }
+}

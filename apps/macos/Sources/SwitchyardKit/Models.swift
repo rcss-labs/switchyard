@@ -72,6 +72,7 @@ public enum Capabilities {
     public static let plan = "plan"
     public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
+    public static let servers = "servers"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
@@ -134,6 +135,7 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case agentInCircles = "agent_in_circles", agentsSameFile = "agents_same_file"
     /// An agent opened another one.
     case agentOpened = "agent_opened"
+    case serverNeedsYou = "server_needs_you"
     case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued", limitWaits = "limit_waits"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
@@ -833,6 +835,7 @@ public enum Event: Codable, Sendable, Equatable {
     case collisionsChanged
     case planChanged
     case tunnelsChanged
+    case serversChanged(sessionId: String)
     case logChanged(file: LogFile)
     case logFilterChanged(id: String, filter: LogFilter)
     case copiesChanged(Copies)
@@ -879,6 +882,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "collisions_changed": self = .collisionsChanged
         case "plan_changed": self = .planChanged
         case "tunnels_changed": self = .tunnelsChanged
+        case "servers_changed": self = .serversChanged(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "log_changed": self = .logChanged(file: try c.decode(LogData.self, forKey: .data).file)
         case "log_filter_changed":
             let data = try c.decode(LogFilterData.self, forKey: .data)
@@ -924,6 +928,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .planChanged: try c.encode("plan_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .tunnelsChanged: try c.encode("tunnels_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .serversChanged(let id): try c.encode("servers_changed", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .logChanged(let file): try c.encode("log_changed", forKey: .type); try c.encode(LogData(file: file), forKey: .data)
         case .logFilterChanged(let id, let filter): try c.encode("log_filter_changed", forKey: .type); try c.encode(LogFilterData(id: id, filter: filter), forKey: .data)
         case .branchesChanged: try c.encode("branches_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
