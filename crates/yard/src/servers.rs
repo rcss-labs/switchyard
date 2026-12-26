@@ -6,6 +6,7 @@ use crate::{askpass, paths};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::time::Duration;
+use switchyard_proto::databases::{PROTOCOL_MONGODB, PROTOCOL_POSTGRES};
 use switchyard_proto::{error_code, method, Server, Servers, OUTCOME_OK, STATE_NEW, STATE_READY};
 
 /// The server's revision, for the helpers that `ssh` starts.
@@ -52,13 +53,27 @@ fn destination(server: &Server) -> String {
         Some(port) => format!(", port {port}"),
         None => String::new(),
     };
-    format!("{user}{}{port}", server.address)
+    // Of a database only: Core refuses the field of another server.
+    let database = match &server.database {
+        Some(database) => format!(" / {database}"),
+        None => String::new(),
+    };
+    format!("{user}{}{port}{database}", server.address)
+}
+
+fn protocol(server: &Server) -> &str {
+    match server.protocol.as_str() {
+        PROTOCOL_POSTGRES => "Postgres",
+        PROTOCOL_MONGODB => "MongoDB",
+        other => other,
+    }
 }
 
 fn state(server: &Server) -> &str {
     match (&server.problem, server.state.as_str()) {
         (Some(problem), _) => &problem.text,
         (None, STATE_NEW) => "Not tried yet",
+        (None, STATE_READY) if server.access.as_ref().is_some_and(|a| a.reads_only) => "Reads only",
         (None, STATE_READY) => "Ready",
         (None, other) => other,
     }
@@ -79,7 +94,7 @@ pub fn list(ctx: &Ctx, session: &str, json: bool, out: &mut dyn Write) -> Result
         .map(|s| {
             [
                 plain(&s.name),
-                plain(&s.protocol),
+                plain(protocol(s)),
                 plain(&destination(s)),
                 plain(state(s)),
             ]

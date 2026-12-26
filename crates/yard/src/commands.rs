@@ -70,6 +70,9 @@ pub enum Command {
     /// The plan that the owner sees in Switchyard: state it, and say where a step stands
     #[command(subcommand)]
     Plan(crate::plan::PlanCommand),
+    /// What Switchyard sends about your agents to your collector
+    #[command(subcommand)]
+    Telemetry(crate::telemetry::TelemetryCommand),
     /// List the plugins of the agent CLIs
     #[command(subcommand)]
     Plugins(ExtensionCommand),
@@ -104,6 +107,8 @@ pub enum Command {
     },
     /// Run a command on one of this agent's servers, by its name
     Connect(crate::connect::ConnectArgs),
+    /// Run one read-only statement on one of this agent's databases, by its name
+    Query(crate::query::QueryArgs),
 }
 
 #[derive(Subcommand)]
@@ -443,6 +448,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         }
         Command::Statusline { .. } => Ok(()),
         Command::Plan(command) => crate::plan::run(&ctx.socket, command, require_session, out),
+        Command::Telemetry(command) => crate::telemetry::run(&ctx.socket, command, out),
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
         }
@@ -479,6 +485,10 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         Command::Connect(args) => {
             let _ = out.flush();
             std::process::exit(crate::connect::run(&ctx, args))
+        }
+        Command::Query(args) => {
+            let _ = out.flush();
+            std::process::exit(crate::query::run(&ctx, args))
         }
     }
 }

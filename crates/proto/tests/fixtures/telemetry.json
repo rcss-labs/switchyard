@@ -1,0 +1,47 @@
+{
+  "settings": {
+    "on": true,
+    "endpoint": "http://localhost:4318",
+    "names": {
+      "agents": true,
+      "repositories": false,
+      "hosts": false,
+      "custom_tools": false
+    },
+    "own": {
+      "claude": "auto",
+      "codex": "leave"
+    }
+  },
+  "status": {
+    "state": "waiting",
+    "problem": "The collector does not answer. The figures are kept; next try 14:06.",
+    "last_sent_at": "2026-12-26T14:05:10Z",
+    "last_answer": "200",
+    "figures": 212,
+    "without_names": false,
+    "next_try_at": "2026-12-26T14:06:10Z",
+    "tools": [
+      {
+        "agent": "claude",
+        "sends_itself": true,
+        "why": "settings.json: CLAUDE_CODE_ENABLE_TELEMETRY",
+        "leaves": ["tokens", "cost"]
+      },
+      {
+        "agent": "codex",
+        "sends_itself": false,
+        "why": "config.toml names no exporter in [otel]",
+        "leaves": []
+      }
+    ]
+  },
+  "preview": {
+    "path": "/v1/metrics",
+    "body": "{\"resourceMetrics\":[]}"
+  },
+  "tested": {
+    "ok": true,
+    "answer": "200 {}"
+  }
+}

@@ -2,6 +2,8 @@
 
 #include <QJsonDocument>
 
+FakeServer::Handler fakeTelemetry(const QString &method); // faketelemetry.cpp
+
 FakeServer::FakeServer(const QString &socketPath, QObject *parent) : QObject(parent), m_path(socketPath)
 {
     connect(&m_server, &QLocalServer::newConnection, this, &FakeServer::onConnection);
@@ -67,7 +69,8 @@ void FakeServer::onReadyRead(QLocalSocket *socket)
         const QJsonObject params = request.value("params").toObject();
         const QJsonValue id = request.value("id");
         m_log.append({method, params});
-        const auto handler = m_handlers.value(method);
+        auto handler = m_handlers.value(method);
+        if (!handler) handler = fakeTelemetry(method); // telemetry.*, faketelemetry.cpp
         if (!handler) {
             send(socket, {{"jsonrpc", "2.0"}, {"id", id}, {"error", QJsonObject{{"code", -32601}, {"message", "method not found"}}}});
             continue;

@@ -304,10 +304,9 @@ impl Engine {
             *kept = counts;
             changed
         };
+        // The looks above take time: `sessions` can be old by now.
         for id in changed {
-            if let Some(session) = sessions.get(&id) {
-                self.emit_session(session);
-            }
+            self.publish_stored(&id);
         }
         running
     }

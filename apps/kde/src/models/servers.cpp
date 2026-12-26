@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QTemporaryFile>
 #include <QTimer>
@@ -14,6 +15,8 @@ namespace {
 constexpr int kKeptOutput = 4096, kShownLine = 300;
 /// How long "Open" waits after the program was started: a desktop takes a moment to show.
 constexpr int kOpenHeldMs = 3000;
+/// The most Core takes of a CA file (docs/api.md, "Databases").
+constexpr qint64 kMostCa = 512 * 1024;
 
 QString shown(const QJsonValue &v) { return shownText(v.toString()); }
 
@@ -39,7 +42,8 @@ QString fieldOf(const QJsonValue &data)
 {
     const QString field = data.toObject().value("field").toString();
     if (field == QLatin1String("key_file")) return QStringLiteral("keyFile");
-    static const QStringList known{"name", "protocol", "address", "port", "user", "auth", "secret"};
+    static const QStringList known{"name", "protocol", "address", "port", "user", "auth", "secret",
+                                   "database", "tls", "through", "aws", "limits", "hide"};
     return known.contains(field) ? field : QString();
 }
 
@@ -49,6 +53,44 @@ QString lastLine(const QByteArray &output)
     for (auto it = lines.crbegin(); it != lines.crend(); ++it)
         if (const QString line = shownText(it->simplified()); !line.isEmpty()) return line.left(kShownLine);
     return {};
+}
+
+QVariantMap way(const char *id, const char *label) { return {{"id", id}, {"label", label}}; }
+
+/// Core's text of several lines: each shown as it is.
+QString shownLines(const QString &text)
+{
+    QStringList lines = text.split('\n');
+    for (QString &line : lines) line = shownText(line);
+    return lines.join('\n');
+}
+
+/// What only a database has, for its row and its form. Every row has these, empty where there is nothing.
+QVariantMap databaseOf(const QJsonObject &s, const QHash<QString, QString> &names)
+{
+    const QJsonObject tls = s.value("tls").toObject(), ca = tls.value("ca").toObject(), aws = s.value("aws").toObject(),
+                      limits = s.value("limits").toObject();
+    const int seconds = limits.value("seconds").toInt(30), rows = limits.value("rows").toInt(500);
+    const QString through = s.value("through").toString();
+    QString second = QStringLiteral("%1 s, %2 rows").arg(seconds).arg(rows);
+    if (!through.isEmpty()) second.prepend(QStringLiteral("through ") + names.value(through, shownText(through)) + QStringLiteral(" \u00b7 "));
+
+    QString certificates;
+    if (const int count = ca.value("certificates").toInt(); count > 0)
+        certificates = shown(ca.value("name")) + QStringLiteral(" \u00b7 %1 ").arg(count) + (count == 1 ? QStringLiteral("certificate") : QStringLiteral("certificates"));
+    QStringList hide;
+    for (const auto &pattern : s.value("hide").toArray()) hide << pattern.toString();
+
+    return {{"database", s.value("database").toString()},
+            {"tlsMode", tls.value("mode").toString()},
+            {"ca", certificates},
+            {"through", through},
+            {"awsProfile", aws.value("profile").toString()},
+            {"awsRegion", aws.value("region").toString()},
+            {"seconds", limits.value("seconds").toInt()},
+            {"rowLimit", limits.value("rows").toInt()},
+            {"hide", hide.join(QStringLiteral(", "))},
+            {"second", second}};
 }
 }
 
@@ -69,7 +111,23 @@ QVariantMap ServersController::view() const
     QStringList protocols;
     for (const auto &value : m_answer.value("protocols").toArray()) // what Core can do and this app can fill in
         if (const QString word = value.toString(); word == QLatin1String("ssh") || word == QLatin1String("rdp")) protocols << word;
+    QVariantList sshServers;
+    bool hasDatabase = !databaseProtocols().isEmpty(); // offered, or one in the list
+    for (const auto &value : m_answer.value("servers").toArray()) {
+        const QJsonObject s = value.toObject();
+        const QString protocol = s.value("protocol").toString();
+        hasDatabase = hasDatabase || protocol == QLatin1String("postgres") || protocol == QLatin1String("mongodb");
+        if (protocol == QLatin1String("ssh"))
+            sshServers << QVariantMap{{"id", s.value("id").toString()}, {"name", shown(s.value("name"))}};
+    }
+    QVariantMap howto;
+    for (const QString &word : databaseProtocols())
+        howto.insert(word, shownLines(m_answer.value("database_howto").toObject().value(word).toString()));
     return {{"loaded", m_loaded},
+            {"databaseProtocols", databaseProtocols()},
+            {"hasDatabase", hasDatabase},
+            {"databaseHowto", howto},
+            {"sshServers", sshServers},
             {"error", m_error},
             {"computer", shown(m_answer.value("computer"))},
             {"secretStore", shown(m_answer.value("secret_store"))},
@@ -78,6 +136,60 @@ QVariantMap ServersController::view() const
             {"protocols", protocols},
             {"updateCommand", shown(m_answer.value("update_command"))},
             {"hasRdpProgram", m_answer.contains("rdp_program") && !m_answer.value("rdp_program").isNull()}};
+}
+
+QStringList ServersController::databaseProtocols() const
+{
+    QStringList protocols;
+    if (!m_databases) return protocols;
+    for (const auto &value : m_answer.value("database_protocols").toArray())
+        if (const QString word = value.toString(); word == QLatin1String("postgres") || word == QLatin1String("mongodb")) protocols << word;
+    return protocols;
+}
+
+void ServersController::setDatabases(bool on)
+{
+    if (m_databases == on) return;
+    m_databases = on;
+    rebuild();
+}
+
+bool ServersController::keepsSecret(const QString &id, const QString &protocol, const QString &auth) const
+{
+    const QJsonObject s = byId(id);
+    return s.value("has_secret").toBool() && s.value("protocol").toString() == protocol && s.value("auth").toString() == auth;
+}
+
+QVariantList ServersController::signInWays(const QString &kind) const
+{
+    QVariantList ways{way("password", "Password")};
+    if (kind == QLatin1String("postgres")) ways << way("aws_sso", "AWS login (SSO profile)");
+    return ways;
+}
+
+QVariantList ServersController::certificateWays(const QString &through, const QString &auth) const
+{
+    QVariantList ways{way("public", "Public authority"), way("ca", "A CA file"), way("pinned", "This certificate only")};
+    if (!through.isEmpty() && auth != QLatin1String("aws_sso")) ways << way("none", "None (only through a server)");
+    return ways;
+}
+
+QVariantMap ServersController::readCa(const QString &path) const
+{
+    const QFileInfo info(path);
+    const QString name = info.fileName();
+    const auto unreadable = [&name](const QString &why) {
+        return QVariantMap{{"error", shownText(QStringLiteral("Could not read %1: %2").arg(name, why))}};
+    };
+    // A pipe or a device is not opened at all: opening or reading one may never end.
+    if (info.exists() && !info.isFile()) return unreadable(QStringLiteral("it is not a plain file"));
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return unreadable(file.errorString());
+    const QByteArray bytes = file.read(kMostCa + 1);
+    if (file.error() != QFileDevice::NoError) return unreadable(file.errorString());
+    if (bytes.isEmpty()) return unreadable(QStringLiteral("the file is empty"));
+    if (bytes.size() > kMostCa) return {{"error", QStringLiteral("This file is too big for a CA file.")}};
+    return {{"name", name}, {"text", QString::fromUtf8(bytes)}};
 }
 
 void ServersController::showFor(const QString &agent, bool shown)
@@ -134,19 +246,26 @@ void ServersController::take(const QString &agent, int asked, const QJsonObject 
 void ServersController::rebuild()
 {
     QList<PlanRows::Row> rows;
+    const QStringList offeredDatabases = databaseProtocols();
+    QHash<QString, QString> names;
+    for (const auto &value : m_answer.value("servers").toArray())
+        names.insert(value.toObject().value("id").toString(), shown(value.toObject().value("name")));
     for (const auto &value : m_answer.value("servers").toArray()) {
         const QJsonObject s = value.toObject(), key = s.value("host_key").toObject();
         const QString id = s.value("id").toString(), protocol = s.value("protocol").toString(), state = s.value("state").toString();
-        const bool rdp = protocol == QLatin1String("rdp"), known = rdp || protocol == QLatin1String("ssh");
+        const bool rdp = protocol == QLatin1String("rdp"), database = offeredDatabases.contains(protocol);
+        const bool known = rdp || database || protocol == QLatin1String("ssh");
         const bool trying = m_trying.contains(keyOf(id));
 
         QString target = shown(s.value("address"));
         if (const QString user = shown(s.value("user")); !user.isEmpty()) target.prepend(user + '@');
         if (const int port = s.value("port").toInt()) target += QStringLiteral(", port %1").arg(port);
+        if (const QString named = database ? shown(s.value("database")) : QString(); !named.isEmpty()) target += QStringLiteral(" / ") + named;
 
         QString words = shownText(state), tone;
         if (state == QLatin1String("ready")) {
-            words = QStringLiteral("Ready");
+            const bool readsOnly = database && s.value("access").toObject().value("reads_only").toBool();
+            words = readsOnly ? QStringLiteral("Reads only") : QStringLiteral("Ready");
             tone = QStringLiteral("good");
             words += when(s.value("worked_at"));
         } else if (state == QLatin1String("new") && s.value("problem").toObject().value("kind").toString() == QLatin1String("reached")) {
@@ -171,10 +290,12 @@ void ServersController::rebuild()
         const QString accept = changed ? (certificate ? QStringLiteral("Accept the new certificate") : QStringLiteral("Accept the new key"))
                                        : (certificate ? QStringLiteral("Accept certificate") : QStringLiteral("Accept key"));
 
-        rows << PlanRows::Row{id, {{"id", id},
+        QVariantMap data{{"id", id},
                                    {"name", shown(s.value("name"))},
                                    {"protocol", protocol},
-                                   {"protocolLabel", known ? protocol.toUpper() : shownText(protocol)},
+                                   {"protocolLabel", database ? (protocol == QLatin1String("mongodb") ? QStringLiteral("MongoDB") : QStringLiteral("Postgres"))
+                                                     : known ? protocol.toUpper() : shownText(protocol)},
+                                   {"isDatabase", database},
                                    {"known", known},
                                    {"rdp", rdp},
                                    {"address", s.value("address").toString()},
@@ -196,7 +317,10 @@ void ServersController::rebuild()
                                    {"trying", trying},
                                    {"busy", m_busy.contains(keyOf(id))},
                                    {"opening", m_opening.contains(keyOf(id))},
-                                   {"note", m_problems.value(keyOf(id))}}};
+                                   {"note", m_problems.value(keyOf(id))}};
+        data.insert(databaseOf(database ? s : QJsonObject(), names));
+        if (!database) data.insert(QStringLiteral("second"), QString());
+        rows << PlanRows::Row{id, data};
     }
     m_rows.set(rows);
     bump();
@@ -215,22 +339,63 @@ void ServersController::save(int number, const QVariantMap &form, const QString 
     const QString id = typed("id"), name = typed("name"), auth = typed("auth");
     QJsonObject server{{"name", name}, {"protocol", typed("protocol")}, {"address", typed("address")}, {"auth", auth}};
     if (!id.isEmpty()) server.insert("id", id);
-    if (const QString port = typed("port"); !port.isEmpty()) {
-        bool number = false;
-        const int value = port.toInt(&number);
-        if (!number || value < 1 || value > 65535) {
-            emit refused(number, QStringLiteral("port"), QStringLiteral("A port is a number from 1 to 65535."));
-            return;
-        }
-        server.insert("port", value);
-    }
+    if (!portOf(number, typed("port"), server)) return;
     if (const QString user = typed("user"); !user.isEmpty()) server.insert("user", user);
     const bool takesSecret = auth == QLatin1String("password") || auth == QLatin1String("key_file");
     if (auth == QLatin1String("key_file")) server.insert("key_file", typed("keyFile"));
     QJsonObject params{{"session_id", m_agent}, {"server", server}};
     if (takesSecret && !secret.isEmpty()) params.insert("secret", secret);
     else if (takesSecret && forgetSecret) params.insert("forget_secret", true);
+    submit(number, id, name, params, andTry);
+}
 
+void ServersController::saveDatabase(int number, const QVariantMap &form, const QString &secret, bool forgetSecret, bool andTry)
+{
+    const auto typed = [&form](const char *key) { return form.value(QLatin1String(key)).toString().trimmed(); };
+    const QString id = typed("id"), name = typed("name"), protocol = typed("protocol"), mode = typed("mode");
+    const bool aws = protocol == QLatin1String("postgres") && typed("auth") == QLatin1String("aws_sso");
+    QJsonObject server{{"name", name}, {"protocol", protocol}, {"address", typed("address")}, {"auth", aws ? "aws_sso" : "password"}};
+    if (!id.isEmpty()) server.insert("id", id);
+    if (!portOf(number, typed("port"), server)) return;
+    for (const char *key : {"database", "user", "through"})
+        if (const QString word = typed(key); !word.isEmpty()) server.insert(QLatin1String(key), word);
+    QJsonObject tls{{"mode", mode}};
+    // Without a file chosen now, the stored one stays.
+    if (const QString text = form.value(QStringLiteral("caText")).toString(); mode == QLatin1String("ca") && !text.isEmpty()) {
+        tls.insert("ca", text);
+        server.insert("ca_name", form.value(QStringLiteral("caName")).toString());
+    }
+    server.insert("tls", tls);
+    if (aws) server.insert("aws", QJsonObject{{"profile", typed("profile")}, {"region", typed("region")}});
+    const QString seconds = typed("seconds"), rows = typed("rows");
+    if (!seconds.isEmpty() || !rows.isEmpty()) // empty: what Core takes then; out of its range: Core says so
+        server.insert("limits", QJsonObject{{"seconds", seconds.isEmpty() ? 30 : seconds.toInt()}, {"rows", rows.isEmpty() ? 500 : rows.toInt()}});
+    QJsonArray hide;
+    for (const QString &pattern : typed("hide").split(',', Qt::SkipEmptyParts))
+        if (const QString word = pattern.trimmed(); !word.isEmpty()) hide << word;
+    if (!hide.isEmpty()) server.insert("hide", hide);
+    QJsonObject params{{"session_id", m_agent}, {"server", server}};
+    if (!aws && !secret.isEmpty()) params.insert("secret", secret);
+    else if (!aws && forgetSecret) params.insert("forget_secret", true);
+    submit(number, id, name, params, andTry);
+}
+
+/// An empty port is Core's to choose.
+bool ServersController::portOf(int number, const QString &typed, QJsonObject &server)
+{
+    if (typed.isEmpty()) return true;
+    bool isNumber = false;
+    const int value = typed.toInt(&isNumber);
+    if (!isNumber || value < 1 || value > 65535) {
+        emit refused(number, QStringLiteral("port"), QStringLiteral("A port is a number from 1 to 65535."));
+        return false;
+    }
+    server.insert("port", value);
+    return true;
+}
+
+void ServersController::submit(int number, const QString &id, const QString &name, const QJsonObject &params, bool andTry)
+{
     // One request for a server at a time: a save holds it too, also after its form was closed.
     const QString key = id.isEmpty() ? QString() : keyOf(id);
     if (!key.isEmpty()) {

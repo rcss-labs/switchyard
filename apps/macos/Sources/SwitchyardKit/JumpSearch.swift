@@ -154,7 +154,7 @@ extension AppStore {
         for path in teachProjects {
             act("teach-\(path)", "What agents should know: \(projectTitle(path))", .teach(path))
         }
-        let settingsEntries = SettingsPage.shown(templates: templates.supported == true, disk: copies.supported).map(\.rawValue).map {
+        let settingsEntries = SettingsPage.shown(templates: templates.supported == true, disk: copies.supported, telemetry: settings.telemetry != nil).map(\.rawValue).map {
             JumpEntry(id: "settings-\($0)", group: .settings, title: $0, detail: "Settings", action: .settings(pane: $0), words: "settings \($0.lowercased())")
         }
         return JumpSearch.matches(agents + inboxEntries + acts + settingsEntries, typed)

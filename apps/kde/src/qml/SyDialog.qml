@@ -113,7 +113,10 @@ T.Dialog {
         readonly property Item focused: Window.activeFocusItem
         onFocusedChanged: {
             let up = focused
-            while (up && up !== body) up = up.parent
+            while (up && up !== body) {
+                if (up.scrollsItself === true) return // a long text scrolls itself: bringing its top into view would jump
+                up = up.parent
+            }
             if (!up) return
             const top = focused.mapToItem(flick.contentItem, 0, 0).y - Look.xs
             const bottom = top + focused.height + Look.xs * 2

@@ -1007,6 +1007,7 @@ pub struct Settings {
     pub aws: AwsSettings,
     /// Calendar and held notifications.
     pub calendar: crate::calendar::CalendarSettings,
+    pub telemetry: crate::telemetry::TelemetrySettings,
     pub launcher: crate::launcher::LauncherSettings,
 }
 
@@ -1124,6 +1125,7 @@ impl Default for Settings {
             account_marks: Vec::new(),
             aws: AwsSettings::default(),
             calendar: Default::default(),
+            telemetry: Default::default(),
             launcher: Default::default(),
         }
     }

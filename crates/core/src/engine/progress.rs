@@ -653,7 +653,7 @@ impl Engine {
             wait
         };
         let Some(wait) = wait else {
-            self.publish_progress(id);
+            self.publish_stored(id);
             return;
         };
         let engine = self.arc();
@@ -667,11 +667,13 @@ impl Engine {
                 }
                 gate.told.insert(id.clone(), Instant::now());
             }
-            engine.publish_progress(&id);
+            engine.publish_stored(&id);
         });
     }
 
-    fn publish_progress(&self, id: &str) {
+    /// Tells of a session as it is stored now, for what changed beside it. A copy that was read
+    /// earlier could take back a state that the agent has since left.
+    pub(super) fn publish_stored(&self, id: &str) {
         let _guard = self.session_lock.lock().unwrap();
         if let Ok(session) = self.session(id) {
             self.emit_session(&session);

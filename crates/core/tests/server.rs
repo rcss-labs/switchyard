@@ -1,4 +1,5 @@
 mod common;
+use common::direct;
 use common::*;
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
@@ -268,4 +269,91 @@ async fn a_hosts_link_asks_for_answers_of_its_own_sessions_and_gives_none() {
         *h.api.calls.lock().unwrap(),
         [(host.clone(), "hook.answer".to_string())]
     );
+}
+
+const TELEMETRY: [&str; 3] = ["telemetry.status", "telemetry.preview", "telemetry.test"];
+
+#[tokio::test]
+async fn telemetry_calls_are_known() {
+    let h = start();
+    let mut c = Client::connect(&h.socket).await;
+    for (id, method) in (1..).zip(TELEMETRY) {
+        c.call(id, method, json!({})).await;
+    }
+    let reached: Vec<String> = h
+        .api
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.1.clone())
+        .collect();
+    assert_eq!(reached, TELEMETRY);
+}
+
+#[tokio::test]
+async fn a_host_link_cannot_reach_telemetry() {
+    let h = start();
+    let dispatcher = Dispatcher::new(h.api.clone(), h.bus.clone(), "1".into());
+    let host = Scope::Host("box".into());
+    for method in TELEMETRY {
+        let refused = dispatcher
+            .call(&host, None, method, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, error_code::METHOD_NOT_FOUND, "{method}");
+    }
+    assert!(h.api.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn settings_refuse_an_address_that_is_not_allowed() {
+    let mut r = direct::rig().await;
+    let save = |telemetry: Value| json!({"settings": {"telemetry": telemetry}});
+    for endpoint in [
+        "http://example.com",
+        "https://user:pw@host",
+        "file:///x",
+        "http://localhost.evil.example",
+    ] {
+        let refused = r
+            .err("settings.save", save(json!({"endpoint": endpoint})))
+            .await;
+        assert_eq!(
+            refused,
+            (
+                error_code::INVALID_PARAMS,
+                "Use https, or http to this computer.".to_string()
+            ),
+            "{endpoint}"
+        );
+    }
+    let (code, _) = r
+        .err("settings.save", save(json!({"own": {"codex": "ask"}})))
+        .await;
+    assert_eq!(code, error_code::INVALID_PARAMS);
+    let kept = r.ok("settings.get", Value::Null).await;
+    assert_eq!(kept["telemetry"]["endpoint"], "http://localhost:4318");
+
+    let saved = r
+        .ok(
+            "settings.save",
+            save(json!({"endpoint": "https://otel.example.com", "names": {"agents": true}})),
+        )
+        .await;
+    assert_eq!(saved["telemetry"]["endpoint"], "https://otel.example.com");
+    // The key `telemetry` replaces the whole of it.
+    let saved = r.ok("settings.save", save(json!({"on": false}))).await;
+    assert_eq!(saved["telemetry"]["endpoint"], "http://localhost:4318");
+    assert_eq!(saved["telemetry"]["names"]["agents"], false);
+}
+
+#[tokio::test]
+async fn ping_names_the_capability() {
+    let mut r = direct::rig().await;
+    let ping = r.ok("system.ping", Value::Null).await;
+    let named = ping["capabilities"].as_array().unwrap();
+    assert!(named.contains(&json!("telemetry")), "{ping}");
+    let status = r.ok("telemetry.status", json!({})).await;
+    assert_eq!(status["state"], "off");
 }

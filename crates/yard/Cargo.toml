@@ -21,16 +21,32 @@ clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 base64 = "0.23.1"
 sha2 = "0.10"
+# Databases. No crate of these needs a C compiler. TLS is `rustls` with Graviola, and never the
+# process's default provider: in a workspace build that may be Core's.
+switchyard-secrets.workspace = true
+zeroize = "1"
+chrono.workspace = true
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
+rustls-graviola = "=0.4.6"
+webpki-roots = "1.0.12"
+postgres-protocol = "0.6.13"
+bytes = "1"
+fallible-iterator = "0.2"
+stringprep = "0.1"
+# `serde`: a command's keys keep their order only when the JSON is read into a `Document`.
+bson = { version = "3.1.0", features = ["serde"] }
+hmac = "0.12.1"
+sha1 = "0.10.6"
+pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"] }
+md-5 = "0.10.6"
 
 # the last ones are for tests/with_core.rs, which runs the real Core
 [dev-dependencies]
 tempfile.workspace = true
 async-trait = "0.1"
 tokio.workspace = true
-chrono.workspace = true
 switchyard-core = { path = "../core" }
 switchyard-runner = { path = "../runner" }
 switchyard-intake.workspace = true
-switchyard-secrets.workspace = true
 switchyard-store.workspace = true
 switchyard-workspace.workspace = true

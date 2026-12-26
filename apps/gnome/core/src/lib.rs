@@ -40,6 +40,7 @@ pub mod startplan;
 pub mod state;
 pub mod suggest;
 pub mod teach;
+pub mod telemetry;
 pub mod tell;
 pub mod templates;
 pub mod terminalhost;

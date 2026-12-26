@@ -248,6 +248,9 @@ pub struct ServersHostKeyParams {
     /// Base64, as the server offered it.
     #[serde(default)]
     pub key: Option<String>,
+    /// Databases only: `authority` or `none`.
+    #[serde(default)]
+    pub trust: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServersResultParams {
@@ -259,6 +262,9 @@ pub struct ServersResultParams {
     pub outcome: String,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Databases only: what the check of the login found.
+    #[serde(default)]
+    pub access: Option<switchyard_proto::AccessReport>,
 }
 
 fn servers_save_problem(p: &ServersSaveParams) -> Option<FieldProblem> {
@@ -472,6 +478,9 @@ calls! {
         CalendarNow = "calendar.now",
         HoldGet = "hold.get",
         HoldRelease = "hold.release",
+        TelemetryStatus = "telemetry.status",
+        TelemetryPreview = "telemetry.preview",
+        TelemetryTest = "telemetry.test",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -1061,6 +1070,9 @@ mod tests {
             ),
             ("sessions.tell", json!({"id": "s", "text": "t"})),
             ("tunnels.list", Value::Null),
+            ("telemetry.status", json!({})),
+            ("telemetry.preview", json!({})),
+            ("telemetry.test", json!({})),
             ("tunnels.open", json!({"host": "h", "target_port": 80})),
             ("tunnels.close", id.clone()),
             ("tunnels.forget", id.clone()),
@@ -1296,6 +1308,9 @@ mod tests {
             SERVERS_SECRET,
             SERVERS_HOST_KEY,
             SERVERS_RESULT,
+            TELEMETRY_STATUS,
+            TELEMETRY_PREVIEW,
+            TELEMETRY_TEST,
         ] {
             let err = Call::parse(m, &json!({})).err();
             // Either parses or fails on params, never "unknown method".

@@ -1,14 +1,16 @@
 //! "Try" and "Open", and the RDP program of Core's computer.
 
 use super::super::*;
+use super::book::settle;
+use super::DATABASES_BROUGHT_IN;
 use crate::call::{ServersRefParams, ServersResultParams};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
-    freerdp_folders, unchangeable_program, RdpProgram, Server, Servers, DETAIL_TIMEOUT,
-    OUTCOME_FAILED, OUTCOME_UNREACHABLE, PROTOCOL_RDP,
+    freerdp_folders, is_database, unchangeable_program, RdpProgram, Server, Servers,
+    DETAIL_TIMEOUT, OUTCOME_FAILED, OUTCOME_UNREACHABLE, PROBLEM_CAN_WRITE, PROTOCOL_RDP,
 };
 
 /// How long the RDP program that was found is taken to be there still.
@@ -47,9 +49,7 @@ impl Drop for Trying<'_> {
 impl Engine {
     pub(crate) async fn servers_try(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
         let session = self.session(&p.session_id)?;
-        if let Some(refusal) = self.servers_refusal(&session) {
-            return Err(refusal);
-        }
+        self.try_refusal(&session, &p.id)?;
         let name = self.server_of(&p).await?.name;
         let key = (p.session_id.clone(), p.id.clone());
         {
@@ -61,6 +61,7 @@ impl Engine {
         }
         let trying = Trying(self, key);
         self.servers_clear_refusal(&p.session_id, &p.id)?;
+        self.forget_access(&p.session_id, &p.id)?;
         let before = self.server_of(&p).await?;
         let ws = self.workspace(&session.host)?;
         let ended = ws.server_check(&p.session_id, &name).await;
@@ -73,6 +74,41 @@ impl Engine {
             self.check_broke(&p, before.revision, &why).await?;
         }
         self.servers_list(&p.session_id).await
+    }
+
+    /// Why no try can run now. A database needs a newer Runner than a server does.
+    fn try_refusal(&self, session: &Session, id: &str) -> Result<(), RpcError> {
+        let row = self.server_row(&session.id, id);
+        let database = row.is_ok_and(|row| is_database(&row.stored.server.protocol));
+        let update = || {
+            conflict(format!(
+                "Update Switchyard on {} to use databases.",
+                session.host
+            ))
+        };
+        if let Some(refusal) = self.servers_refusal(session) {
+            let old = self.servers_update_command(session).is_some();
+            return Err(if database && old { update() } else { refusal });
+        }
+        match database && !self.runner_is_new_enough(&session.host, DATABASES_BROUGHT_IN) {
+            true => Err(update()),
+            false => Ok(()),
+        }
+    }
+
+    /// The owner tries: what the last check of the login found is over, as a refusal is.
+    fn forget_access(&self, session_id: &str, id: &str) -> Result<(), RpcError> {
+        self.change_server(session_id, id, |stored| {
+            if !is_database(&stored.server.protocol) || stored.server.access.take().is_none() {
+                return false;
+            }
+            let problem = stored.server.problem.as_ref();
+            if problem.is_some_and(|p| p.kind == PROBLEM_CAN_WRITE) {
+                settle(stored);
+            }
+            true
+        })?;
+        Ok(())
     }
 
     /// A result of the server came in: its try, if one runs, has been answered.
@@ -109,6 +145,7 @@ impl Engine {
             revision,
             outcome: outcome.into(),
             detail: Some(detail),
+            access: None,
         })
         .await?;
         Ok(())

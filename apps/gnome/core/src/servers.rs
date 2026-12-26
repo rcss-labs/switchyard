@@ -8,6 +8,7 @@ use chrono::{DateTime, Local, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use switchyard_proto::databases::{Limits, MAX_ROWS, MAX_SECONDS};
 use switchyard_proto::*;
 
 pub const REACHES: &str = "This agent reaches them by name: yard connect NAME";
@@ -163,15 +164,20 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
+/// RDP servers and databases show a certificate where SSH shows a key.
+fn has_certificate(protocol: &str) -> bool {
+    protocol == PROTOCOL_RDP || is_database(protocol)
+}
+
 /// The word at the top right of a row.
 pub fn state_words(server: &Server, trying: bool, now: DateTime<Utc>) -> (String, Tone) {
     if trying {
         return ("Trying\u{2026}".into(), Tone::Quiet);
     }
     if server.host_key.state == HOST_KEY_CHANGED {
-        let what = match server.protocol.as_str() {
-            PROTOCOL_RDP => "Certificate changed",
-            _ => "Key changed",
+        let what = match has_certificate(&server.protocol) {
+            true => "Certificate changed",
+            false => "Key changed",
         };
         return (what.into(), Tone::Problem);
     }
@@ -267,7 +273,7 @@ pub fn key_to_accept(server: &Server) -> Option<KeyToAccept> {
         ],
         (true, None) => vec![print("The server shows now", offered)],
     };
-    let certificate = server.protocol == PROTOCOL_RDP;
+    let certificate = has_certificate(&server.protocol);
     Some(KeyToAccept {
         prints,
         help: match certificate {
@@ -291,9 +297,9 @@ pub fn accept_question(
     key: &KeyToAccept,
 ) -> (String, String, Vec<(String, String)>) {
     let name = crate::copies::visible(&server.name);
-    let what = match server.protocol.as_str() {
-        PROTOCOL_RDP => "certificate",
-        _ => "key",
+    let what = match has_certificate(&server.protocol) {
+        true => "certificate",
+        false => "key",
     };
     let body = format!(
         "{name} no longer shows what you accepted. That is so after it was set up anew, \
@@ -476,6 +482,13 @@ impl Draft {
             user: given(&self.user),
             auth: self.auth.clone(),
             key_file: given(&self.key_file).filter(|_| self.auth == AUTH_KEY_FILE),
+            database: None,
+            tls: None,
+            ca_name: None,
+            through: None,
+            aws: None,
+            limits: None,
+            hide: Vec::new(),
         })
     }
 
@@ -486,6 +499,383 @@ impl Draft {
         session: &str,
         secret: Option<&Secret>,
     ) -> Result<Value, (Field, String)> {
+        let server = self.input()?;
+        let mut params = json!({"session_id": session, "server": server});
+        match secret.filter(|s| !s.is_empty() && self.shows_secret_field()) {
+            Some(secret) => params["secret"] = secret.expose().into(),
+            None if self.forget && self.has_saved() => params["forget_secret"] = true.into(),
+            None => {}
+        }
+        Ok(params)
+    }
+}
+
+// ----- databases -----
+
+pub const ADD_DATABASE: &str = "Add database";
+pub const EDIT_DATABASE: &str = "Edit database";
+pub const HOWTO: &str = "How to make a login that can only read";
+pub const HIDE_HELP: &str =
+    "Separated by commas. A query can rename a column, so this is no barrier.";
+pub const REPLICA_HELP: &str = "Use a replica if you have one.";
+pub const CA_NONE: &str = "There is no certificate in this file.";
+pub const REACHES_DATABASES: &str =
+    "This agent reaches them by name: yard connect NAME, or yard query NAME for a database";
+pub const CA_TOO_BIG: &str = "This file is too big for a CA file.";
+
+/// The kinds of database the form offers: what this Core, its list and this app know. `capable`:
+/// Core says the capability `databases`. Empty: no database is offered.
+pub fn database_protocols(list: &Servers, capable: bool) -> Vec<String> {
+    let known = list
+        .database_protocols
+        .iter()
+        .filter(|p| capable && is_database(p));
+    known.cloned().collect()
+}
+
+pub fn database_word(protocol: &str) -> String {
+    match protocol {
+        PROTOCOL_POSTGRES => "Postgres".into(),
+        PROTOCOL_MONGODB => "MongoDB".into(),
+        other => crate::copies::visible(other),
+    }
+}
+
+/// `user@address / database`, and the port when one is set.
+pub fn database_target(server: &Server) -> String {
+    match &server.database {
+        Some(database) => format!("{} / {}", target(server), crate::copies::visible(database)),
+        None => target(server),
+    }
+}
+
+/// The word at the top right of a database's row.
+pub fn database_state_words(server: &Server, trying: bool, now: DateTime<Utc>) -> (String, Tone) {
+    let reads = server.access.as_ref().filter(|a| a.reads_only);
+    match reads {
+        Some(access) if !trying && server.state == STATE_READY => (
+            format!("Reads only \u{b7} {}", when(access.checked_at, now)),
+            Tone::Good,
+        ),
+        _ => state_words(server, trying, now),
+    }
+}
+
+/// "through db1 · 30 s, 500 rows"; a direct one has no first part.
+pub fn route_words(server: &Server, list: &Servers) -> String {
+    let limits = server.limits.unwrap_or_default();
+    let limits = format!("{} s, {} rows", limits.seconds, limits.rows);
+    let through = server.through.as_ref();
+    match through.and_then(|id| list.servers.iter().find(|s| &s.id == id)) {
+        Some(by) => format!(
+            "through {} \u{b7} {limits}",
+            crate::copies::visible(&by.name)
+        ),
+        None => limits,
+    }
+}
+
+/// The tab's line: databases are asked, not connected to. `offered`: a database can be added.
+pub fn intro_words(list: Option<&Servers>, offered: bool) -> &'static str {
+    let listed = list.is_some_and(|l| l.servers.iter().any(|s| is_database(&s.protocol)));
+    match offered || listed {
+        true => REACHES_DATABASES,
+        false => REACHES,
+    }
+}
+
+/// The ways a certificate is checked, as the form offers them. "None" only behind a server,
+/// and never with the AWS login, which is not sent without a verified certificate.
+pub fn certificate_ways(through: bool, auth: &str) -> &'static [(&'static str, &'static str)] {
+    const WAYS: &[(&str, &str)] = &[
+        (TLS_PUBLIC, "Public authority"),
+        (TLS_CA, "A CA file"),
+        (TLS_PINNED, "This certificate only"),
+        (TLS_NONE, "None (only through a server)"),
+    ];
+    match through && auth != AUTH_AWS_SSO {
+        true => WAYS,
+        false => &WAYS[..3],
+    }
+}
+
+/// The ways of signing in to a database. The AWS login is Postgres' alone.
+pub fn sign_in_ways(protocol: &str) -> &'static [(&'static str, &'static str)] {
+    const WAYS: &[(&str, &str)] = &[
+        (AUTH_PASSWORD, "Password"),
+        (AUTH_AWS_SSO, "AWS login (SSO profile)"),
+    ];
+    match protocol {
+        PROTOCOL_POSTGRES => WAYS,
+        _ => &WAYS[..1],
+    }
+}
+
+/// "global-bundle.pem · 108 certificates": what is shown of a stored CA file.
+pub fn ca_words(ca: &CaPrint) -> String {
+    let what = match ca.certificates {
+        1 => "certificate",
+        _ => "certificates",
+    };
+    format!(
+        "{} \u{b7} {} {what}",
+        crate::copies::visible(&ca.name),
+        ca.certificates
+    )
+}
+
+/// A CA file the owner chose. Its text goes to Core and nowhere else.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CaFile {
+    pub name: String,
+    text: String,
+}
+
+impl std::fmt::Debug for CaFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaFile").field("name", &self.name).finish()
+    }
+}
+
+impl CaFile {
+    /// Reads at most 512 KB of a plain file. The error is the sentence to show.
+    pub fn read(path: &std::path::Path) -> Result<CaFile, String> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        // Asked first: opening a pipe would wait for a writer.
+        if !std::fs::metadata(path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err(CA_NONE.into());
+        }
+        std::fs::File::open(path)
+            .and_then(|file| file.take(MAX_CA as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_CA {
+            return Err(CA_TOO_BIG.into());
+        }
+        if bytes.is_empty() {
+            return Err(CA_NONE.into());
+        }
+        Ok(CaFile {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        })
+    }
+}
+
+/// A field of the database form, as `data.field` of a refusal names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseField {
+    Name,
+    Protocol,
+    Address,
+    Port,
+    Database,
+    User,
+    Auth,
+    Secret,
+    Aws,
+    Through,
+    Tls,
+    Limits,
+    Hide,
+}
+
+impl DatabaseField {
+    pub const ALL: [(DatabaseField, &'static str); 13] = [
+        (DatabaseField::Name, "name"),
+        (DatabaseField::Protocol, "protocol"),
+        (DatabaseField::Address, "address"),
+        (DatabaseField::Port, "port"),
+        (DatabaseField::Database, "database"),
+        (DatabaseField::User, "user"),
+        (DatabaseField::Auth, "auth"),
+        (DatabaseField::Secret, "secret"),
+        (DatabaseField::Aws, "aws"),
+        (DatabaseField::Through, "through"),
+        (DatabaseField::Tls, "tls"),
+        (DatabaseField::Limits, "limits"),
+        (DatabaseField::Hide, "hide"),
+    ];
+
+    pub fn from_word(word: &str) -> Option<DatabaseField> {
+        DatabaseField::ALL.iter().find(|f| f.1 == word).map(|f| f.0)
+    }
+
+    pub fn word(self) -> &'static str {
+        DatabaseField::ALL
+            .iter()
+            .find(|f| f.0 == self)
+            .map_or("", |f| f.1)
+    }
+}
+
+/// What the database form holds, without the password.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DatabaseDraft {
+    /// None: a new database.
+    pub id: Option<String>,
+    pub name: String,
+    pub protocol: String,
+    pub address: String,
+    pub port: String,
+    pub database: String,
+    pub user: String,
+    pub auth: String,
+    pub profile: String,
+    pub region: String,
+    /// The id of the SSH server it is reached through.
+    pub through: Option<String>,
+    /// `tls.mode`.
+    pub mode: String,
+    /// A CA file chosen now.
+    pub ca: Option<CaFile>,
+    /// What Core says of the stored one.
+    pub saved_ca: Option<CaPrint>,
+    pub seconds: String,
+    pub rows: String,
+    /// Words separated by commas.
+    pub hide: String,
+    /// The kind and the way of signing in that have a stored password.
+    stored_for: Option<(String, String)>,
+    /// The owner asked to type a new password.
+    pub replace: bool,
+    pub forget: bool,
+}
+
+impl DatabaseDraft {
+    pub fn new(protocol: &str) -> DatabaseDraft {
+        let limits = Limits::default();
+        DatabaseDraft {
+            protocol: protocol.into(),
+            auth: AUTH_PASSWORD.into(),
+            mode: TLS_PUBLIC.into(),
+            seconds: limits.seconds.to_string(),
+            rows: limits.rows.to_string(),
+            ..DatabaseDraft::default()
+        }
+    }
+
+    pub fn of(server: &Server) -> DatabaseDraft {
+        let limits = server.limits.unwrap_or_default();
+        let aws = server.aws.clone();
+        DatabaseDraft {
+            id: Some(server.id.clone()),
+            name: server.name.clone(),
+            protocol: server.protocol.clone(),
+            address: server.address.clone(),
+            port: server.port.map(|p| p.to_string()).unwrap_or_default(),
+            database: server.database.clone().unwrap_or_default(),
+            user: server.user.clone().unwrap_or_default(),
+            auth: server.auth.clone(),
+            profile: aws.as_ref().map(|a| a.profile.clone()).unwrap_or_default(),
+            region: aws.map(|a| a.region).unwrap_or_default(),
+            through: server.through.clone(),
+            mode: server
+                .tls
+                .as_ref()
+                .map_or_else(|| TLS_PUBLIC.into(), |t| t.mode.clone()),
+            ca: None,
+            saved_ca: server.tls.as_ref().and_then(|t| t.ca.clone()),
+            seconds: limits.seconds.to_string(),
+            rows: limits.rows.to_string(),
+            hide: server.hide.join(", "),
+            stored_for: server
+                .has_secret
+                .then(|| (server.protocol.clone(), server.auth.clone())),
+            replace: false,
+            forget: false,
+        }
+    }
+
+    pub fn set_protocol(&mut self, protocol: &str) {
+        self.protocol = protocol.to_string();
+        if !sign_in_ways(protocol).iter().any(|w| w.0 == self.auth) {
+            self.auth = AUTH_PASSWORD.into();
+        }
+    }
+
+    pub fn set_auth(&mut self, auth: &str) {
+        self.auth = auth.to_string();
+        if auth == AUTH_AWS_SSO && self.mode == TLS_NONE {
+            self.mode = TLS_PUBLIC.into();
+        }
+    }
+
+    pub fn set_through(&mut self, through: Option<String>) {
+        self.through = through;
+        if self.through.is_none() && self.mode == TLS_NONE {
+            self.mode = TLS_PUBLIC.into();
+        }
+    }
+
+    /// A password is stored for what is chosen. Core deletes it when the kind or the way of
+    /// signing in changes.
+    pub fn has_saved(&self) -> bool {
+        self.auth == AUTH_PASSWORD
+            && self
+                .stored_for
+                .as_ref()
+                .is_some_and(|(kind, auth)| *kind == self.protocol && *auth == self.auth)
+    }
+
+    pub fn shows_secret_field(&self) -> bool {
+        self.auth == AUTH_PASSWORD && (!self.has_saved() || self.replace)
+    }
+
+    fn input(&self) -> Result<ServerInput, (DatabaseField, String)> {
+        let port = match self.port.trim() {
+            "" => None,
+            typed => match typed.parse::<u16>() {
+                Ok(port) if port > 0 => Some(port),
+                _ => return Err((DatabaseField::Port, "The port is 1 to 65535.".into())),
+            },
+        };
+        // The range is Core's to say; what is no number cannot be sent to it.
+        let (Ok(seconds), Ok(rows)) = (self.seconds.trim().parse(), self.rows.trim().parse())
+        else {
+            let why =
+                format!("The limits are 1 to {MAX_SECONDS} seconds and 1 to {MAX_ROWS} rows.");
+            return Err((DatabaseField::Limits, why));
+        };
+        let given = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
+        let ca = self.ca.as_ref().filter(|_| self.mode == TLS_CA);
+        Ok(ServerInput {
+            id: self.id.clone(),
+            name: self.name.trim().to_string(),
+            protocol: self.protocol.clone(),
+            address: self.address.trim().to_string(),
+            port,
+            user: given(&self.user),
+            auth: self.auth.clone(),
+            key_file: None,
+            database: given(&self.database),
+            tls: Some(TlsInput {
+                mode: self.mode.clone(),
+                ca: ca.map(|ca| ca.text.clone()),
+            }),
+            ca_name: ca.map(|ca| ca.name.clone()),
+            through: self.through.clone(),
+            aws: (self.auth == AUTH_AWS_SSO).then(|| AwsLogin {
+                profile: self.profile.trim().to_string(),
+                region: self.region.trim().to_string(),
+            }),
+            limits: Some(Limits { seconds, rows }),
+            hide: self.hide.split(',').filter_map(given).collect(),
+        })
+    }
+
+    /// The parameters of `servers.save`, as `Draft::save_params` makes a server's.
+    pub fn save_params(
+        &self,
+        session: &str,
+        secret: Option<&Secret>,
+    ) -> Result<Value, (DatabaseField, String)> {
         let server = self.input()?;
         let mut params = json!({"session_id": session, "server": server});
         match secret.filter(|s| !s.is_empty() && self.shows_secret_field()) {

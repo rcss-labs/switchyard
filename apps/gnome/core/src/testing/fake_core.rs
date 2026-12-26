@@ -243,6 +243,8 @@ pub struct FakeData {
     pub tickets: super::FakeTickets,
     /// `servers.*`; `None` is an older Core.
     pub servers: Option<super::FakeServers>,
+    /// `telemetry.*`; `None` is an older Core.
+    pub telemetry: Option<super::FakeTelemetry>,
     pub later: super::FakeLater,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
@@ -307,6 +309,7 @@ impl Default for FakeData {
             wanted_on_register: vec![],
             tickets: Default::default(),
             servers: None,
+            telemetry: None,
             later: Default::default(),
             insight: Default::default(),
             workers: BTreeMap::new(),
@@ -1127,6 +1130,7 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
         .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_servers::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_calendar::answer(data, method_name, params, &mut events))
+        .or_else(|| super::fake_telemetry::answer(data, method_name, params))
         .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
     (outcome, events)
 }
@@ -1180,6 +1184,12 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             if data.servers.is_some() {
                 can.push(CAPABILITY_SERVERS);
+            }
+            if data.telemetry.is_some() {
+                can.push(switchyard_proto::CAPABILITY_TELEMETRY);
+            }
+            if data.servers.as_ref().is_some_and(|s| s.databases) {
+                can.push(switchyard_proto::CAPABILITY_DATABASES);
             }
             if data.pulls.is_some() {
                 can.push(CAPABILITY_PULLS);

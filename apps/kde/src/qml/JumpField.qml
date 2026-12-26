@@ -14,6 +14,7 @@ QQC2.Popup {
         { id: "general", label: "General" }, { id: "sources", label: "Sources" }, { id: "agents", label: "Agents" },
         { id: "credentials", label: "Credentials" }, { id: "hosts", label: "Hosts" }, { id: "finish", label: "Finish defaults" }, { id: "templates", label: "Templates" },
         { id: "obsidian", label: "Obsidian export" }].concat(app.copies.supported ? [{ id: "disk", label: "Disk" }] : [])
+            .concat(app.telemetry.supported ? [{ id: "telemetry", label: "Telemetry" }] : [])
 
     function update() {
         results = app.jump(field.text, settingsPages)

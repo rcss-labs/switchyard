@@ -1,0 +1,8 @@
+# Tells the Grafana of compose.yaml where Switchyard's dashboard is.
+apiVersion: 1
+providers:
+  - name: "Switchyard"
+    type: file
+    options:
+      path: /otel-lgtm/switchyard-dashboard.json
+      foldersFromFilesStructure: false

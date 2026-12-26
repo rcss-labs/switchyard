@@ -10,12 +10,14 @@ pub mod install;
 pub mod paths;
 pub mod plan;
 pub mod proc;
+pub mod query;
 pub mod rdp;
 pub mod rdp_open;
 pub mod run;
 pub mod secret_input;
 pub mod servers;
 pub mod statusline;
+pub mod telemetry;
 pub mod tools;
 
 /// Entry point shared by the `yard` binary and the Runner (which runs as `yard` when invoked
