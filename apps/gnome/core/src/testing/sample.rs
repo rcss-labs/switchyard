@@ -53,6 +53,7 @@ fn session(
         pinned: false,
         last_event_at: None,
         other_agents: vec![],
+        opened_by: None,
         created_at: Utc::now() - Duration::minutes(age_minutes),
         ended_at: None,
         usage: TokenUsage {

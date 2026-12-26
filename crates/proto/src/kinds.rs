@@ -53,6 +53,8 @@ pub struct KindInfo {
     /// The tool's own folder, from the home of the computer.
     pub home: &'static str,
     pub abilities: Abilities,
+    /// A sentence for the owner when agents of this kind act without asking by default.
+    pub asks_less: Option<&'static str>,
 }
 
 /// Every kind there is a row for, also one `AgentKind` does not name yet.
@@ -74,6 +76,7 @@ pub const TABLE: &[KindInfo] = &[
             skills: true,
             instructions: Instructions::SystemPrompt,
         },
+        asks_less: None,
     },
     KindInfo {
         wire: "codex",
@@ -92,6 +95,7 @@ pub const TABLE: &[KindInfo] = &[
             skills: true,
             instructions: Instructions::Config,
         },
+        asks_less: None,
     },
     KindInfo {
         wire: "opencode",
@@ -110,6 +114,10 @@ pub const TABLE: &[KindInfo] = &[
             skills: false,
             instructions: Instructions::FirstMessage,
         },
+        asks_less: Some(
+            "OpenCode runs commands and edits files without asking, unless your OpenCode \
+             configuration says otherwise.",
+        ),
     },
 ];
 
@@ -148,6 +156,9 @@ pub struct KindOnWire {
     pub home: String,
     /// Words and booleans by the names of `Abilities`.
     pub abilities: BTreeMap<String, Value>,
+    /// Shown on the page of every agent of this kind, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_less: Option<String>,
 }
 
 impl From<&KindInfo> for KindOnWire {
@@ -162,6 +173,7 @@ impl From<&KindInfo> for KindOnWire {
             rules_file: row.rules_file.into(),
             home: row.home.into(),
             abilities,
+            asks_less: row.asks_less.map(Into::into),
         }
     }
 }
