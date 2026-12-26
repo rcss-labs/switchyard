@@ -1552,7 +1552,7 @@ async fn a_description_is_marked_as_the_agents_word() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_notice_of_a_call_with_more_fields_is_one_line_within_500_characters() {
+async fn a_notice_of_a_call_with_more_fields_begins_with_the_command_within_500_characters() {
     let mut rig = rig().await;
     let id = agent(&mut rig, "claude").await;
     let mut listener = Client::connect(&rig.cfg.socket_path).await;

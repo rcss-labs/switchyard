@@ -310,13 +310,9 @@ pub(super) fn said(shown: &Question) -> String {
     if shown.kind != QuestionKind::Permission {
         return shown.title.clone();
     }
-    // The command or path, on one line: the agent's description is not what runs.
-    let about = shown
-        .detail
-        .as_deref()
-        .map(|detail| detail.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|about| !about.is_empty());
-    match about {
+    // Never the agent's description: it is not what runs. The detail as it is, because two lines
+    // are two commands.
+    match &shown.detail {
         Some(about) => format!("{}: {about}", shown.title),
         None => shown.title.clone(),
     }
