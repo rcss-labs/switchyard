@@ -272,6 +272,8 @@ public actor CoreClient {
                     if let command = e.data?.command { throw CoreError.refusedCommand(message: e.message, command: command) }
                     throw CoreError.refused(field: e.data?.field ?? "", message: e.message)
                 }
+                // Its refusals name a field of the form, with codes of their own.
+                if method == "servers.save", let field = e.data?.field { throw CoreError.refused(field: field, message: e.message) }
                 throw CoreError.rpc(code: e.code, message: e.message)
             }
             if let result = envelope.result { return result }

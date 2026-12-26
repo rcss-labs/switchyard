@@ -128,6 +128,7 @@ private struct PanelCard: View {
         case .pull: PullTab(session: session)
         case .files: FilesTab(session: session)
         case .environment: EnvironmentTab(session: session)
+        case .servers: ServersTab(session: session)
         case .bundles: BundlesTab(session: session)
         }
     }
