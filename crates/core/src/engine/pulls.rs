@@ -792,7 +792,7 @@ impl Engine {
         // An agent that an agent opened here counts toward its limit when it is brought back,
         // as a retry is counted: the lock is held until it runs again.
         let openings = self.openings.of(LOCAL_HOST);
-        let _held = if self.counts_toward_agents_here(&self.session(id)?) {
+        let held = if self.counts_toward_agents_here(&self.session(id)?) {
             Some(openings.lock().await)
         } else {
             None
@@ -808,7 +808,7 @@ impl Engine {
                 "the agent was just continued; send again once it is ready",
             ));
         }
-        if _held.is_some() && is_over(session.state) {
+        if held.is_some() && is_over(session.state) {
             self.check_room_for_agents_here()?;
         }
         self.wanted_again(id);
