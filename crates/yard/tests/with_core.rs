@@ -577,3 +577,45 @@ async fn an_adopted_run_can_still_wait() {
     let did = agent_did(&s).await;
     assert!(did.contains("\"output\""), "{did}");
 }
+
+#[tokio::test]
+async fn an_agent_opened_from_an_agents_process_is_always_told() {
+    let mut rig = rig().await;
+    let (s, _, _y) = running_agent(&mut rig).await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let socket = rig.cfg.socket_path.clone();
+    let by_t = json!({"agent": "t", "host": "local"});
+
+    let asked = json!({"name": "api-fix", "agent": "codex", "workspace": {"kind": "scratch"}});
+    agent_runs(&s, &send_line(&socket, 20, "sessions.create", asked));
+    let answer: Value = serde_json::from_str(&agent_did(&s).await).unwrap();
+    assert_eq!(answer["result"]["opened_by"], by_t, "{answer}");
+    let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
+    assert_eq!(said, ["t opened the Codex agent api-fix"]);
+
+    // The one that asks is the opener, whatever the call names.
+    let asked = json!({"opener": "no-such", "name": "second", "workspace": {"kind": "scratch"}});
+    agent_runs(&s, &send_line(&socket, 20, "agents.open", asked));
+    let answer: Value = serde_json::from_str(&agent_did(&s).await).unwrap();
+    assert_eq!(answer["result"]["opened_by"], by_t, "{answer}");
+    let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
+    assert_eq!(said, ["t opened the Claude Code agent second"]);
+
+    let before = rig.ok("sessions.list", Value::Null).await;
+    let asked = json!({"agent": "opencode", "workspace": {"kind": "scratch"}});
+    agent_runs(&s, &send_line(&socket, 20, "sessions.create", asked));
+    let answer: Value = serde_json::from_str(&agent_did(&s).await).unwrap();
+    assert_eq!(
+        answer["error"]["message"],
+        "An agent cannot open an OpenCode agent. Name another one with --agent, or ask the \
+         owner to open it in Switchyard.",
+        "{answer}"
+    );
+    let after = rig.ok("sessions.list", Value::Null).await;
+    assert_eq!(
+        after.as_array().unwrap().len(),
+        before.as_array().unwrap().len(),
+        "{after}"
+    );
+}

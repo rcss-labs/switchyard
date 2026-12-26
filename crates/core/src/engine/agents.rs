@@ -1,9 +1,14 @@
-//! Agents that open and list agents (`agents.open`, `agents.list`). Over a host's link this is the
-//! only way to Core's sessions, so it gives that computer nothing but agents of itself.
+//! Agents that open and list agents (`agents.open`, `agents.list`), and who opened each new
+//! agent. Over a host's link `agents.*` is the only way to Core's sessions, so it gives that
+//! computer nothing but agents of itself.
 
+use super::askers::Asker;
 use super::*;
+use crate::peer::{self, Peer};
 use chrono::TimeDelta;
-use switchyard_proto::{kinds, AgentKind, CreateSession, NoticeKind, OpenAgent};
+use switchyard_proto::{
+    kinds, AgentKind, CreateSession, NoticeKind, OpenAgent, OpenedBy, LOCAL_HOST,
+};
 
 /// The version that brought the relay of these two methods.
 const BROUGHT_IN: (u32, u32, u32) = (0, 1, 20);
@@ -68,28 +73,83 @@ impl Engine {
 
     pub(super) async fn agents_open(&self, scope: &Scope, asked: OpenAgent) -> ApiResult {
         let OpenAgent {
-            opener,
-            mut session,
+            mut opener,
+            session,
         } = asked;
+        // What a process of an agent asks for, that agent asks for, whatever the call names.
+        if *scope == Scope::Local {
+            if let Asker::Below(below) = self.asker() {
+                opener = below;
+            }
+        }
         let opener = self.opener(scope, &opener)?;
-        match scope {
+        self.open_for_agent(scope, &opener, session, None).await
+    }
+
+    /// A new agent asked for with `sessions.create` or `search.continue`: by an agent when a
+    /// process of one asks, else by the owner in an app, else by some other program.
+    pub(super) async fn create_for_caller(
+        &self,
+        scope: &Scope,
+        session: CreateSession,
+        resume: Option<String>,
+    ) -> ApiResult {
+        let of_an_app = matches!(peer::current(), Peer::Process(pid) if self.is_an_app(pid));
+        let opened_by = match self.asker() {
+            // Also when it registered as an app: any process can do that.
+            Asker::Below(id) => {
+                let opener = self.opener(scope, &id)?;
+                return self.open_for_agent(scope, &opener, session, resume).await;
+            }
+            Asker::Inside => None,
+            _ if of_an_app => None,
+            Asker::Outside | Asker::Run(_) | Asker::Unreadable => Some(OpenedBy {
+                agent: None,
+                host: LOCAL_HOST.to_string(),
+            }),
+        };
+        self.sessions_create_resuming(session, resume, opened_by)
+            .await
+    }
+
+    /// Opens what the agent `opener` asked for, by the same rules however it asked.
+    async fn open_for_agent(
+        &self,
+        scope: &Scope,
+        opener: &Session,
+        mut session: CreateSession,
+        resume: Option<String>,
+    ) -> ApiResult {
+        let asked_from = match scope {
             Scope::Host(host) => {
                 kept_to_host(&session, host)?;
                 session.host = Some(host.clone());
+                host.clone()
             }
             Scope::Local => {
                 session.host.get_or_insert_with(|| opener.host.clone());
+                LOCAL_HOST.to_string()
             }
-        }
+        };
         let kind = self.kind_to_start(&session)?;
         if kind == AgentKind::Opencode {
             return Err(conflict(NO_OPENCODE_FOR_AGENTS));
         }
         // What was checked is what starts, also if a default changes meanwhile.
         session.agent = Some(kind);
+        let opened_by = Some(OpenedBy {
+            agent: Some(opener.name.clone()),
+            host: asked_from,
+        });
         let answer = match scope {
-            Scope::Host(host) => self.open_for_host(scope, host, &opener.id, session).await?,
-            Scope::Local => self.sessions_create(session).await?,
+            Scope::Host(host) => {
+                self.open_for_host(scope, host, &opener.id, session, resume, opened_by)
+                    .await?
+            }
+            Scope::Local => {
+                self.sessions_create_resuming(session, resume, opened_by)
+                    .await?
+            }
         };
         let opened: Session = serde_json::from_value(answer.clone()).map_err(internal)?;
         self.notice(
@@ -113,6 +173,8 @@ impl Engine {
         host: &str,
         opener: &str,
         session: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
     ) -> ApiResult {
         let openings = self.openings.of(host);
         let mut opened = openings.lock().await;
@@ -134,7 +196,9 @@ impl Engine {
                 OPENED_WITHIN.num_minutes()
             )));
         }
-        let answer = self.sessions_create(session).await?;
+        let answer = self
+            .sessions_create_resuming(session, resume, opened_by)
+            .await?;
         opened.push(now);
         Ok(answer)
     }
