@@ -503,6 +503,233 @@ private slots:
         QCOMPARE(e.text("v4", "note"), QString());
     }
 
+    // ---- databases (docs/api.md "Databases") ----
+
+    static void withDatabases(FakeDaemon &d)
+    {
+        d.capabilities << "databases";
+        d.seedServers();
+    }
+    static QVariantMap databaseForm(const QString &name)
+    {
+        return {{"name", name}, {"protocol", "postgres"}, {"address", "pg.example"}, {"port", ""}, {"database", "shop"}, {"user", "agent_ro"},
+                {"auth", "password"}, {"through", ""}, {"mode", "public"}, {"caName", ""}, {"caText", ""}, {"profile", ""}, {"region", ""},
+                {"seconds", "30"}, {"rows", "500"}, {"hide", ""}};
+    }
+    static QStringList ids(const QVariantList &ways)
+    {
+        QStringList out;
+        for (const QVariant &way : ways) out << way.toMap().value("id").toString();
+        return out;
+    }
+
+    void aDatabaseRowShowsReadsOnly()
+    {
+        Env e(withDatabases);
+        e.show(7);
+        QCOMPARE(e.text("d1", "protocolLabel"), QString("Postgres"));
+        QVERIFY(e.row("d1").value("known").toBool() && e.row("d1").value("isDatabase").toBool());
+        QCOMPARE(e.text("d1", "target"), QString("agent_ro@orders.internal / shop"));
+        QVERIFY2(e.text("d1", "words").startsWith("Reads only \u00b7 "), qPrintable(e.text("d1", "words")));
+        QCOMPARE(e.text("d1", "tone"), QString("good"));
+        QCOMPARE(e.text("d1", "second"), QString("through db1 \u00b7 30 s, 500 rows"));
+        // Directly: the first part is left out; a database without a name of its own has none in the row.
+        QCOMPARE(e.text("d3", "second"), QString("600 s, 10000 rows"));
+        QCOMPARE(e.text("d3", "target"), QString("agent_ro@billing.cluster.eu-west-1.rds.amazonaws.com"));
+        QCOMPARE(e.text("d2", "protocolLabel"), QString("MongoDB"));
+        QCOMPARE(e.text("v1", "second"), QString());
+        // Notes beside reads_only are no warning.
+        e.env.daemon.setServer("s3", "d1", {{"access", QJsonObject{{"reads_only", true}, {"findings", QJsonArray{"dblink is installed."}}}}});
+        e.env.daemon.serversChanged("s3");
+        QTest::qWait(150);
+        QCOMPARE(e.text("d1", "problem"), QString());
+        QVERIFY(e.text("d1", "words").startsWith("Reads only"));
+    }
+
+    // Core's text names the findings already: it is shown once, whole, and no list of them beside it.
+    void aLoginThatCanWriteShowsItsFindings()
+    {
+        Env e(withDatabases);
+        e.show(7);
+        QCOMPARE(e.text("d2", "problem"), QString("This login can write: It may insert and remove in \"events\". Use a login that can only read."));
+        QVERIFY(!e.row("d2").contains("findings"));
+        const QString seven = "This login can write: A; B; C; D; E; F; G. Use a login that can only read.";
+        e.env.daemon.setServer("s3", "d2", {{"problem", QJsonObject{{"kind", "can_write"}, {"text", seven}}},
+                                            {"access", QJsonObject{{"reads_only", false}, {"findings", QJsonArray{"A", "B", "C", "D", "E", "F", "G"}}}}});
+        e.env.daemon.serversChanged("s3");
+        QTRY_COMPARE(e.text("d2", "problem"), seven);
+    }
+
+    // Core deletes the saved password when the kind or the way of signing in changes: the form asks for one again.
+    void aChangeOfKindOrSignInDropsTheSavedPassword()
+    {
+        Env e(withDatabases);
+        e.show(7);
+        QVERIFY(e.servers->keepsSecret("d1", "postgres", "password"));
+        QVERIFY(!e.servers->keepsSecret("d1", "mongodb", "password"));
+        QVERIFY(!e.servers->keepsSecret("d1", "postgres", "aws_sso"));
+        QVERIFY(!e.servers->keepsSecret("d3", "postgres", "password")); // none was saved
+        QVERIFY(!e.servers->keepsSecret("", "postgres", "password"));
+    }
+
+    void theFormSendsWhatTheContractNames_data()
+    {
+        QTest::addColumn<QVariantMap>("typed");
+        QTest::addColumn<QString>("secret");
+        QTest::addColumn<QJsonObject>("sent");
+        const QJsonObject plain{{"name", "db"}, {"protocol", "postgres"}, {"address", "pg.example"}, {"database", "shop"}, {"user", "agent_ro"},
+                                {"auth", "password"}, {"tls", QJsonObject{{"mode", "public"}}}, {"limits", QJsonObject{{"seconds", 30}, {"rows", 500}}}};
+        const auto form = [](const QVariantMap &changes) {
+            QVariantMap f = databaseForm("db");
+            f.insert(changes);
+            return f;
+        };
+        const auto with = [&plain](const QJsonObject &changes) {
+            QJsonObject s = plain;
+            for (auto it = changes.begin(); it != changes.end(); ++it) s.insert(it.key(), it.value());
+            return s;
+        };
+        QTest::newRow("public authority") << form({}) << "pw" << plain;
+        const QString pem = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
+        QTest::newRow("a CA file") << form({{"mode", "ca"}, {"caName", "bundle.pem"}, {"caText", pem}}) << "pw"
+                                   << with({{"tls", QJsonObject{{"mode", "ca"}, {"ca", pem}}}, {"ca_name", "bundle.pem"}});
+        QTest::newRow("the stored CA file stays") << form({{"id", "d1"}, {"mode", "ca"}}) << ""
+                                                  << with({{"id", "d1"}, {"tls", QJsonObject{{"mode", "ca"}}}});
+        QTest::newRow("this certificate only") << form({{"mode", "pinned"}}) << "pw" << with({{"tls", QJsonObject{{"mode", "pinned"}}}});
+        QTest::newRow("none, through a server") << form({{"mode", "none"}, {"through", "v1"}, {"port", "6000"}, {"hide", " email, *name* ,,phone "}, {"seconds", "5"}}) << "pw"
+            << with({{"tls", QJsonObject{{"mode", "none"}}}, {"through", "v1"}, {"port", 6000}, {"hide", QJsonArray{"email", "*name*", "phone"}},
+                     {"limits", QJsonObject{{"seconds", 5}, {"rows", 500}}}});
+        QJsonObject aws = with({{"auth", "aws_sso"}, {"aws", QJsonObject{{"profile", "admin"}, {"region", "eu-west-1"}}}});
+        aws.remove("database");
+        QTest::newRow("AWS login") << form({{"auth", "aws_sso"}, {"database", ""}, {"profile", " admin "}, {"region", "eu-west-1"}}) << "typed before" << aws;
+        // What a way that is not chosen holds is not sent.
+        QTest::newRow("no leftovers") << form({{"caText", pem}, {"caName", "bundle.pem"}, {"profile", "admin"}, {"region", "eu-west-1"}}) << "pw" << plain;
+    }
+    void theFormSendsWhatTheContractNames()
+    {
+        QFETCH(QVariantMap, typed);
+        QFETCH(QString, secret);
+        QFETCH(QJsonObject, sent);
+        Env e(withDatabases);
+        e.show(7);
+        QSignalSpy saved(e.servers, &ServersController::saved);
+        e.servers->saveDatabase(e.servers->newSave(), typed, secret, false, false);
+        QTRY_COMPARE(saved.size(), 1);
+        QJsonObject params{{"session_id", "s3"}, {"server", sent}};
+        if (!secret.isEmpty() && typed.value("auth") == "password") params.insert("secret", secret);
+        QCOMPARE(e.env.daemon.serverSaves.last(), params);
+    }
+
+    void noneIsOfferedOnlyThroughAServer()
+    {
+        Env e(withDatabases);
+        e.show(7);
+        QCOMPARE(ids(e.servers->certificateWays("")), (QStringList{"public", "ca", "pinned"}));
+        QCOMPARE(ids(e.servers->certificateWays("v1")), (QStringList{"public", "ca", "pinned", "none"}));
+        // "Reach it" lists the SSH servers only.
+        QStringList ssh;
+        for (const QVariant &server : e.servers->view().value("sshServers").toList()) ssh << server.toMap().value("id").toString();
+        QCOMPARE(ssh, (QStringList{"v1", "v2", "v4"}));
+    }
+
+    void awsLoginIsPostgresOnly()
+    {
+        Env e(withDatabases);
+        e.show(7);
+        QCOMPARE(ids(e.servers->signInWays("postgres")), (QStringList{"password", "aws_sso"}));
+        QCOMPARE(ids(e.servers->signInWays("mongodb")), (QStringList{"password"}));
+        QSignalSpy saved(e.servers, &ServersController::saved);
+        QVariantMap form = databaseForm("db");
+        form.insert({{"protocol", "mongodb"}, {"auth", "aws_sso"}, {"profile", "admin"}, {"region", "eu-west-1"}});
+        e.servers->saveDatabase(e.servers->newSave(), form, "", false, false);
+        QTRY_COMPARE(saved.size(), 1);
+        const QJsonObject server = e.env.daemon.serverSaves.last().value("server").toObject();
+        QCOMPARE(server.value("auth").toString(), QString("password"));
+        QVERIFY(!server.contains("aws"));
+    }
+
+    void aFieldRefusalStandsBesideItsField_data()
+    {
+        QTest::addColumn<QString>("field");
+        for (const char *name : {"database", "tls", "through", "aws", "limits", "hide", "user"}) QTest::newRow(name) << name;
+    }
+    void aFieldRefusalStandsBesideItsField()
+    {
+        QFETCH(QString, field);
+        Env e(withDatabases);
+        e.show(7);
+        e.env.daemon.serverSaveFailure = {-32602, "Core's words."};
+        e.env.daemon.serverSaveField = field;
+        QSignalSpy refused(e.servers, &ServersController::refused);
+        e.servers->saveDatabase(e.servers->newSave(), databaseForm("db"), "pw", false, true);
+        QTRY_COMPARE(refused.size(), 1);
+        QCOMPARE(refused.at(0).at(1).toString(), field);
+        QCOMPARE(refused.at(0).at(2).toString(), QString("Core's words."));
+    }
+
+    void withoutTheCapabilityNothingIsOffered()
+    {
+        // Core does not say it has databases, and one comes anyway.
+        Env e([](FakeDaemon &d) {
+            QJsonObject list = d.serverLists.value("s3");
+            QJsonArray servers = list.value("servers").toArray();
+            servers << QJsonObject{{"id", "d1"}, {"name", "orders"}, {"protocol", "postgres"}, {"address", "orders.internal"}, {"state", "new"}};
+            list.insert("servers", servers);
+            d.serverLists.insert("s3", list);
+        });
+        e.show(5);
+        QVERIFY(e.servers->view().value("databaseProtocols").toStringList().isEmpty());
+        QCOMPARE(e.text("d1", "protocolLabel"), QString("postgres"));
+        QVERIFY(!e.row("d1").value("known").toBool() && !e.row("d1").value("isDatabase").toBool());
+        // With the capability, a Core that lists none (an older Runner) offers none either.
+        Env older([](FakeDaemon &d) {
+            withDatabases(d);
+            QJsonObject list = d.serverLists.value("s3");
+            list.remove("database_protocols");
+            d.serverLists.insert("s3", list);
+        });
+        older.show(7);
+        QVERIFY(older.servers->view().value("databaseProtocols").toStringList().isEmpty());
+        QVERIFY(!older.row("d1").value("known").toBool());
+        Env both(withDatabases);
+        both.show(7);
+        QCOMPARE(both.servers->view().value("databaseProtocols").toStringList(), (QStringList{"postgres", "mongodb"}));
+    }
+
+    void theCaTextIsSentAndNeverShown()
+    {
+        Env e(withDatabases);
+        e.show(7);
+        QTemporaryDir dir;
+        const QByteArray pem = "-----BEGIN CERTIFICATE-----\nU0VDUkVUQ0E=\n-----END CERTIFICATE-----\n";
+        const auto file = [&dir](const QString &name, const QByteArray &bytes) {
+            QFile f(dir.filePath(name));
+            if (f.open(QIODevice::WriteOnly)) f.write(bytes);
+            return f.fileName();
+        };
+        const QVariantMap ca = e.servers->readCa(file("my-ca.pem", pem));
+        QCOMPARE(ca.value("name").toString(), QString("my-ca.pem"));
+        QCOMPARE(ca.value("text").toString(), QString(pem));
+        const QVariantMap big = e.servers->readCa(file("big.pem", QByteArray(512 * 1024 + 1, 'a')));
+        QCOMPARE(big.value("error").toString(), QString("This file is too big for a CA file."));
+        QVERIFY(!big.contains("text"));
+        QVERIFY(e.servers->readCa(file("limit.pem", QByteArray(512 * 1024, 'a'))).contains("text"));
+        QVERIFY(e.servers->readCa(dir.filePath("gone.pem")).contains("error"));
+
+        QSignalSpy saved(e.servers, &ServersController::saved);
+        QVariantMap form = databaseForm("db");
+        form.insert({{"mode", "ca"}, {"caName", ca.value("name")}, {"caText", ca.value("text")}});
+        e.servers->saveDatabase(e.servers->newSave(), form, "pw", false, false);
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(e.env.daemon.serverSaves.last().value("server").toObject().value("tls").toObject().value("ca").toString(), QString(pem));
+        const int last = e.servers->rows()->rowCount() - 1;
+        QCOMPARE(e.servers->rows()->at(last).value("ca").toString(), QString("my-ca.pem \u00b7 1 certificate"));
+        QCOMPARE(e.text("d1", "ca"), QString("global-bundle.pem \u00b7 108 certificates"));
+        for (int i = 0; i <= last; ++i)
+            for (const QVariant &value : e.servers->rows()->at(i).values()) QVERIFY(!value.toString().contains("U0VDUkVUQ0E"));
+        for (const QString &line : std::as_const(g_logged)) QVERIFY(!line.contains("U0VDUkVUQ0E"));
+    }
+
     void aNoticeOfAServerIsKnown()
     {
         const auto notice = Event::fromJson(QJsonObject{{"type", "notice"}, {"data", QJsonObject{{"kind", "server_needs_you"}, {"title", "T"}, {"body", "B"}, {"session_id", "s3"}}}});

@@ -32,6 +32,18 @@ public:
     /// A number for the next save, by which its answer is known.
     Q_INVOKABLE int newSave() { return ++m_saves; }
     Q_INVOKABLE void save(int number, const QVariantMap &form, const QString &secret, bool forgetSecret, bool andTry);
+    /// A database: `form` also has database, through, mode, caName, caText, profile, region, seconds, rows and hide
+    /// (words separated by commas). The same number and answers as `save`.
+    Q_INVOKABLE void saveDatabase(int number, const QVariantMap &form, const QString &secret, bool forgetSecret, bool andTry);
+    /// What the form of a database offers, as [{id, label}].
+    Q_INVOKABLE QVariantList signInWays(const QString &kind) const;
+    Q_INVOKABLE QVariantList certificateWays(const QString &through) const;
+    /// A CA file as chosen: {name, text}, or {error}. The text goes into the save and is never shown.
+    Q_INVOKABLE QVariantMap readCa(const QString &path) const;
+    /// Core has the capability `databases`; without it none is offered.
+    void setDatabases(bool on);
+    /// Core keeps the saved password of a database only while its kind and its way of signing in stay.
+    Q_INVOKABLE bool keepsSecret(const QString &id, const QString &protocol, const QString &auth) const;
     Q_INVOKABLE void tryServer(const QString &id);
     /// The fingerprint that was on screen: Core accepts that one only.
     Q_INVOKABLE void acceptKey(const QString &id, const QString &fingerprint);
@@ -41,19 +53,24 @@ public:
 
 signals:
     void saved(int number);
-    /// `field` is "name", "protocol", "address", "port", "user", "auth", "keyFile", "secret" or "" for none of them.
+    /// `field` is "name", "protocol", "address", "port", "user", "auth", "keyFile", "secret", "database",
+    /// "tls", "through", "aws", "limits", "hide" or "" for none of them.
     void refused(int number, const QString &field, const QString &message);
 
 private:
     QString keyOf(const QString &id) const { return m_agent + '/' + id; }
     QJsonObject byId(const QString &id) const;
+    /// The database protocols that Core offers and this app can fill in.
+    QStringList databaseProtocols() const;
+    bool portOf(int number, const QString &typed, QJsonObject &server);
+    void submit(int number, const QString &id, const QString &name, const QJsonObject &params, bool andTry);
     void send(const QString &method, const QString &id, QJsonObject params);
     void take(const QString &agent, int asked, const QJsonObject &answer);
     void rebuild();
     void run(const QString &key, const QStringList &argv);
 
     QString m_agent, m_error;
-    bool m_shown = false, m_loaded = false;
+    bool m_shown = false, m_loaded = false, m_databases = false;
     int m_asked = 0, m_taken = 0, m_saves = 0;
     QJsonObject m_answer;
     /// By agent/server: a request is out (one at a time), a try is under way, a desktop was just started.

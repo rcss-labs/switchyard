@@ -20,7 +20,7 @@ Item {
     onLookingChanged: watch()
     onAgentChanged: {
         // A form or a question was about the agent that was on screen.
-        if (shownFor !== "" && shownFor !== (agent.id || "")) { form.close(); removal.close(); change.close() }
+        if (shownFor !== "" && shownFor !== (agent.id || "")) { form.close(); databaseForm.close(); removal.close(); change.close() }
         shownFor = agent.id || ""
         watch()
     }
@@ -65,6 +65,14 @@ Item {
                         text: "Add server"
                         icon.name: "list-add"
                         onClicked: form.add()
+                    }
+                    ActionButton {
+                        objectName: "databaseAdd"
+                        visible: !tab.finished && tab.view.loaded === true && (tab.view.databaseProtocols || []).length > 0
+                        Layout.alignment: Qt.AlignTop
+                        text: "Add database"
+                        icon.name: "list-add"
+                        onClicked: databaseForm.add()
                     }
                 }
                 Rectangle {
@@ -125,7 +133,7 @@ Item {
                         finished: tab.finished
                         usable: tab.view.usable === true
                         hasRdpProgram: tab.view.hasRdpProgram === true
-                        onEditAsked: form.edit(row)
+                        onEditAsked: row.isDatabase ? databaseForm.edit(row) : form.edit(row)
                         onRemoveAsked: removal.ask(row)
                         onChangeAsked: (fingerprint) => change.ask(row, fingerprint)
                     }
@@ -138,6 +146,11 @@ Item {
         id: form
         view: tab.view
         onHost: !!tab.agent.host && tab.agent.host !== "local"
+    }
+
+    DatabaseForm {
+        id: databaseForm
+        view: tab.view
     }
 
     // Both keys as they were when it was asked; Core refuses when the server shows yet another one by now.
