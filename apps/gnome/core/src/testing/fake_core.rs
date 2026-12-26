@@ -465,6 +465,13 @@ impl FakeCore {
         self.refusing.store(true, Ordering::SeqCst);
     }
 
+    /// Drops only the connection that was opened last, such as that of a sign-in.
+    pub fn kick_newest_client(&self) {
+        if let Some(client) = self.clients.lock().unwrap().pop() {
+            let _ = client.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
     /// Drops every client connection, as a crashing Core would.
     pub fn kick_clients(&self) {
         self.subscribers.lock().unwrap().clear();

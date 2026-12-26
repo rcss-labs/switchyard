@@ -182,6 +182,25 @@ fn the_row_has_four_forms() {
 }
 
 #[test]
+fn a_meeting_that_is_over_is_not_named_by_the_row() {
+    let now: CalendarNow = serde_json::from_str(NOW).unwrap();
+    let hold: Hold = serde_json::from_str(HOLD).unwrap();
+    let until = now.meeting.as_ref().unwrap().until;
+    let zone = FixedOffset::east_opt(2 * 3600).unwrap();
+    // The hold still says "meeting": Core has not looked again yet.
+    for minutes in [0, 1] {
+        let clock = (until + chrono::Duration::minutes(minutes)).with_timezone(&zone);
+        let said = row_text(Some(&now), Some(&hold), &clock).unwrap();
+        assert!(
+            said.text.starts_with("Notifications are held"),
+            "{}",
+            said.text
+        );
+        assert_eq!(said.button, Some(RowButton::Release));
+    }
+}
+
+#[test]
 fn only_googles_address_is_opened() {
     assert!(may_open("https://accounts.google.com/o/oauth2/v2/auth?x=1"));
     assert!(may_open("http://127.0.0.1:4100/o/oauth2/v2/auth"));
@@ -500,4 +519,145 @@ fn without_the_capability_nothing_is_shown() {
         &at(13, 0, 0),
     );
     assert!(row.is_none());
+}
+
+/// Cuts Core off and waits until the app knows.
+fn lose_core(rig: &Rig) {
+    rig.core.stop_accepting();
+    rig.core.kick_clients();
+    wait_for_state(&rig.controller, "the loss", |s| !s.is_connected());
+}
+
+#[test]
+fn a_client_saved_without_core_is_answered_and_does_not_hang() {
+    let rig = ready(with_calendar());
+    lose_core(&rig);
+    let (tx, rx) = mpsc::channel::<RpcResult<()>>();
+    let controller = rig.controller.clone();
+    // Its own thread: a hang stops that one, not the test.
+    std::thread::spawn(move || {
+        controller.set_calendar_client(
+            "1-new.apps.googleusercontent.com".into(),
+            app_core::Secret::new("made-up-secret"),
+            move |r| {
+                let _ = tx.send(r);
+            },
+        );
+    });
+    let answer = rx.recv_timeout(Duration::from_secs(5)).expect("an answer");
+    assert!(
+        matches!(answer, Err(app_core::RpcError::Disconnected)),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_switch_pressed_as_the_one_before_is_answered_is_sent_once() {
+    let rig = ready(with_calendar());
+    let before = asked(&rig, "settings.save");
+    let (tx, rx) = mpsc::channel::<RpcResult<()>>();
+    let controller = rig.controller.clone();
+    rig.controller
+        .save_calendar(CalendarChange::FocusTime(true), move |_| {
+            controller.save_calendar(CalendarChange::WithoutGuests(true), move |r| {
+                let _ = tx.send(r);
+            });
+        });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    // Whatever was sent before this call is answered before it.
+    wait(|done| rig.controller.hold_release(done));
+    assert_eq!(asked(&rig, "settings.save"), before + 2);
+}
+
+/// A Core that gives the address of a sign-in only after a while.
+fn slow_sign_in() -> Rig {
+    let mut data = with_calendar();
+    data.method_delays
+        .insert("calendar.sign_in".into(), Duration::from_millis(500));
+    ready(data)
+}
+
+fn start_sign_in(rig: &Rig) -> mpsc::Receiver<RpcResult<String>> {
+    let (tx, rx) = mpsc::channel();
+    rig.controller.sign_in(move |r| {
+        let _ = tx.send(r);
+    });
+    rx
+}
+
+#[test]
+fn a_second_sign_in_replaces_one_that_waits_for_its_address() {
+    let rig = slow_sign_in();
+    let open = rig.core.open_connections();
+    let first = start_sign_in(&rig);
+    wait_until("the first", || asked(&rig, "calendar.sign_in") == 1);
+    let second = start_sign_in(&rig);
+    assert!(may_open(
+        &second
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    ));
+    // Dropped unanswered: the first says nothing.
+    assert_eq!(
+        first
+            .recv_timeout(Duration::from_secs(5))
+            .map(|r| r.is_ok()),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    wait_until("one connection for it", || {
+        rig.core.open_connections() == open + 1
+    });
+    let state = rig.controller.snapshot();
+    assert!(state.calendar.signing_in && !state.calendar.lost);
+}
+
+#[test]
+fn core_lost_before_the_address_is_said() {
+    let rig = slow_sign_in();
+    let answer = start_sign_in(&rig);
+    wait_until("the question", || asked(&rig, "calendar.sign_in") == 1);
+    lose_core(&rig);
+    let answer = answer.recv_timeout(Duration::from_secs(5)).expect("said");
+    assert!(
+        matches!(answer, Err(app_core::RpcError::Disconnected)),
+        "{answer:?}"
+    );
+    wait_for_state(&rig.controller, "no sign-in", |s| !s.calendar.signing_in);
+}
+
+#[test]
+fn a_sign_in_whose_own_connection_closed_is_said() {
+    // Before the address.
+    let rig = slow_sign_in();
+    let answer = start_sign_in(&rig);
+    wait_until("the question", || asked(&rig, "calendar.sign_in") == 1);
+    rig.core.kick_newest_client();
+    let answer = answer.recv_timeout(Duration::from_secs(5)).expect("said");
+    assert!(
+        matches!(answer, Err(app_core::RpcError::Disconnected)),
+        "{answer:?}"
+    );
+    assert!(rig.controller.snapshot().is_connected());
+
+    // After it.
+    let rig = ready(with_calendar());
+    sign_in(&rig);
+    rig.core.kick_newest_client();
+    wait_for_state(&rig.controller, "the loss", |s| s.calendar.lost);
+    let state = rig.controller.snapshot();
+    assert!(state.is_connected() && !state.calendar.signing_in);
+}
+
+#[test]
+fn removing_an_account_clears_what_was_lost() {
+    let rig = ready(with_calendar());
+    sign_in(&rig);
+    rig.core.kick_newest_client();
+    wait_for_state(&rig.controller, "the loss", |s| s.calendar.lost);
+    wait(|done| {
+        rig.controller
+            .remove_calendar_account("dana@work.example", done)
+    });
+    assert!(!rig.controller.snapshot().calendar.lost);
 }

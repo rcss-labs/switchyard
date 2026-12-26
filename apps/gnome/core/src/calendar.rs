@@ -270,7 +270,10 @@ where
     };
     let clock = clock.with_timezone(&Utc);
     let row = |text: String, button| Some(Row { text, button });
-    let meeting = now.and_then(|n| n.meeting.as_ref());
+    // A meeting that is over is not named, also while Core still holds for it.
+    let meeting = now
+        .and_then(|n| n.meeting.as_ref())
+        .filter(|m| m.until > clock);
     if let Some(hold) = hold.filter(|h| h.on) {
         let release = Some(RowButton::Release);
         if let (Some(HoldReason::Meeting), Some(meeting)) = (hold.reason, meeting) {
@@ -302,7 +305,7 @@ where
             Some(RowButton::Settings),
         );
     }
-    if let Some(meeting) = meeting.filter(|m| m.until > clock) {
+    if let Some(meeting) = meeting {
         let until = time(meeting.until);
         return row(
             format!("In a meeting until {until}: {}", meeting.title),

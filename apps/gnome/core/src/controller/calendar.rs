@@ -94,8 +94,15 @@ impl Controller {
         };
         if let Some(sign_in) = ended {
             close(sign_in);
-            self.update(|s| s.calendar.signing_in = false);
+            let signing_in = self.signing_in();
+            self.update(|s| s.calendar.signing_in = signing_in);
         }
+    }
+
+    /// Whether a sign-in is held now: another may have started since one was taken out. Read
+    /// before `update`, which holds the state.
+    fn signing_in(&self) -> bool {
+        self.inner.sign_in.lock().unwrap().is_some()
     }
 
     /// `calendar.sign_in` on a connection of its own, which stays open while Core waits. A second
@@ -168,8 +175,9 @@ impl Controller {
                     close(held);
                     // With the address given, nobody else hears that the sign-in is gone.
                     let unheard = done.is_none() && e == RpcError::Disconnected;
+                    let signing_in = self.signing_in();
                     self.update(|s| {
-                        s.calendar.signing_in = false;
+                        s.calendar.signing_in = signing_in;
                         s.calendar.lost |= unheard;
                     });
                     if let Some(done) = done {
@@ -259,6 +267,9 @@ impl Controller {
             "calendar.accounts",
             json!({}),
             move |result: RpcResult<CalendarAccounts>| {
+                if let Err(RpcError::Disconnected) = result {
+                    return done(Err(RpcError::Disconnected));
+                }
                 let waits = result.as_ref().ok().and_then(|a| a.sign_in.as_ref());
                 if waits.is_some_and(|s| s.state == SignInStep::Waiting) && tries < TRIES {
                     return again(this, client_id, secret, done);
@@ -296,6 +307,7 @@ impl Controller {
         if !self.can(CAPABILITY_CALENDAR) {
             return done(Ok(()));
         }
+        self.update(|s| s.calendar.lost = false);
         let (this, ticket) = (self.clone(), self.ticket());
         self.inner.client.call_typed(
             "calendar.remove_account",
@@ -374,7 +386,11 @@ impl Controller {
     }
 
     fn saved_calendar(&self, result: RpcResult<CalendarSettings>) {
-        let front = self.inner.calendar_saves.lock().unwrap().pop_front();
+        // Under the one lock: a switch pressed after it, with nothing left, starts itself.
+        let (front, more) = {
+            let mut saves = self.inner.calendar_saves.lock().unwrap();
+            (saves.pop_front(), !saves.is_empty())
+        };
         let Some((id, _, done)) = front else { return };
         let ticket = self.ticket();
         self.update(|s| match &result {
@@ -393,7 +409,9 @@ impl Controller {
             self.load_calendar_accounts();
         }
         done(result.map(|_| ()));
-        self.next_calendar_save();
+        if more {
+            self.next_calendar_save();
+        }
     }
 
     pub fn hold_start(&self, minutes: u32, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
