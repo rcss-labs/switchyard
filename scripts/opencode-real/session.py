@@ -366,12 +366,14 @@ def check_5(sid):
     screen_ready()
     type_line(f"CASE:child {MARK_E}")
     question = open_question(sid, 90, "the child's question")
+    # The owner's next message is awaited when the turn is over: waiting_reason "question".
+    # A permission open in the terminal is waiting_reason "terminal", which is not that.
     states, end = [], time.time() + 3
     while time.time() < end:
         session = get(sid)
-        states.append(session["state"])
+        states.append((session["state"], session.get("waiting_reason")))
         time.sleep(0.5)
-    waiting_during = "waiting_on_me" in states
+    waiting_during = any(reason == "question" for _, reason in states)
     shown = {"state": session["state"], "waiting_reason": session.get("waiting_reason"),
              "question": {k: (session.get("question") or {}).get(k) for k in ("kind", "title")}}
     rpc("sessions.answer", {"id": sid, "question_id": question["id"], "answer": {"yes": {}}})
@@ -381,8 +383,8 @@ def check_5(sid):
     session, _ = states_until(sid, 90, lambda s: s["state"] == "waiting_on_me")
     if waiting_during:
         return failed("5 child asks, parent keeps working",
-                      f"the parent showed waiting_on_me while the child asks: states {states}; "
-                      f"Core then said {shown}")
+                      f"the parent waited for the owner's next message while the child asks: "
+                      f"(state, waiting_reason) seen {states}; Core then said {shown}")
     if session.get("last_message") != "Finished the case child.":
         return failed("5 child asks, parent keeps working",
                       f"the parent's last text is {session.get('last_message')!r}")
@@ -403,6 +405,7 @@ def check_9():
 
 def check_6(sid, before):
     close_screen()
+    wait("the yard of the closed screen to end", 30, lambda: not named("yard"))
     open_screen(sid)
     screen_ready()
     time.sleep(3)
