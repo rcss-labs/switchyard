@@ -317,6 +317,20 @@ pub(crate) fn marked(session_id: &str, socket: &Path) -> bool {
     is_valid_session_id(session_id) && !scan(&|s| s == session_id, Some(socket)).is_empty()
 }
 
+/// The session whose agent the process was started for by the Switchyard of `socket`, by the
+/// rules of the sweep: the marker whole and well formed, and `SWITCHYARD_SOCKET` resolving to that
+/// very socket. `None` for anything else, also when the environment cannot be read.
+pub fn marker_of(pid: u32, socket: &Path) -> Option<String> {
+    let env = sys::environment(pid)?;
+    let session = marker_value(&env).filter(|id| is_valid_session_id(id))?;
+    let theirs = env_value(&env, "SWITCHYARD_SOCKET").map(PathBuf::from)?;
+    let plain = theirs.is_absolute()
+        && !theirs
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+    (plain && resolve(&theirs)? == resolve(socket)?).then_some(session)
+}
+
 /// One process of this user, signalled only while it is the one that was opened. Whose it is, the
 /// caller has to know.
 pub(crate) struct Handle {
@@ -1068,6 +1082,23 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_marker_counts_only_with_this_socket() {
+        let id = new_id();
+        let mine = own_socket();
+        let ours = start_with("sleep", &id, Some(mine.clone()));
+        let other = start_with("sleep", &id, Some(own_socket()));
+        let no_socket = start_with("sleep", &id, None);
+        let no_marker = start("sleep", None);
+        let malformed = start_with("sleep", "not-an-id", Some(mine.clone()));
+        wait_found(&id, ours.0.id());
+        assert_eq!(marker_of(ours.0.id(), &mine), Some(id));
+        for p in [&other, &no_socket, &no_marker, &malformed] {
+            assert_eq!(marker_of(p.0.id(), &mine), None);
+        }
+        assert_eq!(marker_of(0x3fff_fff0, &mine), None);
     }
 
     /// Core passes the exact socket of one session: a process with that socket is its own, the
