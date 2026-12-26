@@ -885,11 +885,16 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
     let has_source = agent.source_item_id.is_some();
-    // Yumdrake takes no comments: its runs are only read.
-    let of_run = state
+    // Yumdrake and AWS take no comments: their items are only read.
+    let no_comments = state
         .inbox
         .iter()
-        .any(|i| agent.source_item_id.as_ref() == Some(&i.id) && i.source == SourceKind::Yumdrake);
+        .find(|i| agent.source_item_id.as_ref() == Some(&i.id))
+        .and_then(|i| match i.source {
+            SourceKind::Yumdrake => Some("Yumdrake runs take no comments."),
+            SourceKind::Aws => Some("AWS items take no comments."),
+            _ => None,
+        });
     let make = |title: &str, subtitle: &str, active: bool, enabled: bool| {
         let row = adw::SwitchRow::new();
         row.set_title(title);
@@ -907,15 +912,15 @@ pub fn finish(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
     );
     let comment = make(
         "Comment back on the source",
-        if of_run {
-            "Yumdrake runs take no comments."
+        if let Some(why) = no_comments {
+            why
         } else if has_source {
             "Summary and PR link, tagged as via Switchyard"
         } else {
             "Link a ticket first to enable this"
         },
         defaults.comment_back,
-        has_source && !of_run,
+        has_source && no_comments.is_none(),
     );
     let remove = make(
         "Remove the worktree",

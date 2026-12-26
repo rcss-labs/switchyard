@@ -998,6 +998,37 @@ impl MainWindow {
                 if let Some(service) = parts.next().and_then(Service::from_name) {
                     let win = self.clone();
                     later(1500, move || win.handle(UiCommand::OpenConnector(service)));
+                    // `connector:aws:scroll=N[:TEXT]`: the AWS card N pixels below its top, with
+                    // TEXT typed as the amount.
+                    let scroll = parts.next().and_then(|p| p.strip_prefix("scroll="));
+                    if let Some(below) = scroll.and_then(|n| n.parse::<f64>().ok()) {
+                        let amount = parts.next().map(str::to_string);
+                        let window = self.window.clone();
+                        later(2500, move || {
+                            let root = window.upcast_ref::<gtk::Widget>();
+                            let Some(card) = find(root, "sy-aws-card") else {
+                                return;
+                            };
+                            if let (Some(amount), Some(from)) = (
+                                &amount,
+                                find(&card, "sy-aws-from").and_downcast::<adw::EntryRow>(),
+                            ) {
+                                from.set_text(amount);
+                            }
+                            let page = card
+                                .ancestor(gtk::ScrolledWindow::static_type())
+                                .and_downcast::<gtk::ScrolledWindow>();
+                            let Some(content) = page.as_ref().and_then(|p| p.child()) else {
+                                return;
+                            };
+                            if let (Some(page), Some(at)) = (page, card.compute_bounds(&content)) {
+                                // The child is a viewport: the bounds are of what is on screen.
+                                let adjustment = page.vadjustment();
+                                adjustment
+                                    .set_value(adjustment.value() + f64::from(at.y()) + below);
+                            }
+                        });
+                    }
                 }
             }
             // `credential:new|aws|hidden|shown`: the dialog of a credential.

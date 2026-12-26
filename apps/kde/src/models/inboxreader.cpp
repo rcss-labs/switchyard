@@ -312,7 +312,7 @@ void InboxReader::refresh()
     QVariantList chips, facts;
     for (const auto &chip : detail.value("chips").toArray()) chips << chipOf(chip);
     // A Core that lays nothing out still says where the item stands.
-    if (chips.isEmpty() && !item->status.isEmpty() && item->source != SourceKind::Slack)
+    if (chips.isEmpty() && !item->status.isEmpty() && item->source != SourceKind::Slack && item->source != SourceKind::Aws)
         chips << QVariantMap{{"text", item->status}, {"tone", "neutral"}};
     for (const auto &fact : detail.value("facts").toArray()) facts << fact.toObject().toVariantMap();
     m_item = {{"id", item->id}, {"source", toWire(item->source)}, {"externalId", item->externalId}, {"url", item->url},

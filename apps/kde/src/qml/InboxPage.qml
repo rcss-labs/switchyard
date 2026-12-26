@@ -48,6 +48,14 @@ Item {
     // A filter kept from a newer Core would leave the list empty with no button to lift it.
     readonly property bool filterGone: !yumdrake && sourceFilter === "yumdrake" && (app.connectors.cards["github"] || {}).loaded === true
     onFilterGoneChanged: if (filterGone) sourceFilter = ""
+    /// The same for AWS.
+    readonly property bool aws: app.connectors.aws
+    readonly property bool awsSource: app.connectors.awsSource
+    readonly property bool awsFilterGone: app.connectors.awsGone && sourceFilter === "aws"
+    onAwsFilterGoneChanged: if (awsFilterGone) Qt.callLater(() => page.sourceFilter = "")
+    readonly property var logins: app.connectors.awsLogins
+    // Expired logins are one source that needs the owner, however many commands renew them.
+    readonly property int needs: app.connectors.problems.length + (logins.length > 0 ? 1 : 0)
     readonly property bool noSources: !app.settings.enabled_sources || app.settings.enabled_sources.length === 0
 
     function applyFilters() { app.setInboxFilter(sourceFilter, unseenOnly, showDismissed) }
@@ -109,7 +117,7 @@ Item {
     readonly property string context: {
         const count = list.count, again = minute
         if (app.loadErrors.inbox !== undefined) return "The inbox could not be loaded"
-        if (app.connectors.problems.length > 0) return app.connectors.problems.length === 1 ? "A source needs you" : app.connectors.problems.length + " sources need you"
+        if (needs > 0) return needs === 1 ? "A source needs you" : needs + " sources need you"
         if (noSources) return "No source is on"
         const items = count === 1 ? "1 item" : count + " items"
         return refreshedAt ? items + ", checked " + app.formatTime(refreshedAt) : items
@@ -161,7 +169,7 @@ Item {
             Segments {
                 id: sources
                 prefix: "inboxSource-"
-                options: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }].concat(page.yumdrake ? [{ id: "yumdrake", label: "Yumdrake" }] : [])
+                options: [{ id: "", label: "All" }, { id: "jira", label: "Jira" }, { id: "github", label: "GitHub" }, { id: "slack", label: "Slack" }].concat(page.yumdrake ? [{ id: "yumdrake", label: "Yumdrake" }] : [], page.awsSource ? [{ id: "aws", label: "AWS" }] : [])
                 current: page.sourceFilter
                 onPicked: (id) => page.sourceFilter = id
             }
@@ -216,7 +224,7 @@ Item {
             Layout.leftMargin: Look.xl
             Layout.rightMargin: Look.xl
             Layout.topMargin: Look.m
-            visible: app.connectors.problems.length > 0
+            visible: page.needs > 0
             implicitHeight: problemRows.implicitHeight + Look.m * 2
             radius: Look.radius
             color: Look.toneWash("attention")
@@ -224,6 +232,32 @@ Item {
                 id: problemRows
                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: Look.l; rightMargin: Look.m }
                 spacing: Look.s
+                // One row for each command that renews an expired AWS login.
+                Repeater {
+                    model: page.logins.length
+                    RowLayout {
+                        id: login
+                        required property int index
+                        readonly property var info: page.logins[index] || ({ command: "", line: "" })
+                        Layout.fillWidth: true
+                        spacing: Look.m
+                        Words { text: "\u25b2"; color: Look.toneInk("attention"); Accessible.ignored: true }
+                        CommandText {
+                            objectName: "awsLogin-" + login.index
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            // The sentence ends with the command.
+                            before: login.info.line.slice(0, login.info.line.length - login.info.command.length).trim()
+                            command: login.info.command
+                        }
+                        ActionButton {
+                            objectName: "awsLoginCopy-" + login.index
+                            text: "Copy command"
+                            Accessible.name: "Copy command: " + login.info.command
+                            onClicked: app.connectors.copyCommand(login.info.command)
+                        }
+                    }
+                }
                 Repeater {
                     model: app.connectors.problems
                     RowLayout {
@@ -281,7 +315,7 @@ Item {
             Layout.topMargin: Look.m
             implicitHeight: 1
             color: Look.line
-            visible: app.connectors.problems.length > 0 || app.loadErrors.inbox !== undefined || page.actionError !== "" || page.refreshErrors.length > 0
+            visible: page.needs > 0 || app.loadErrors.inbox !== undefined || page.actionError !== "" || page.refreshErrors.length > 0
         }
 
         RowLayout {
@@ -365,7 +399,10 @@ Item {
                 title: page.noSources ? "No sources enabled"
                     : (app.inbox.searchText !== "" || page.sourceFilter !== "" || page.unseenOnly) ? "Nothing matches these filters"
                     : "The inbox is empty"
-                text: page.noSources
+                text: page.aws
+                    ? (page.noSources ? "Enable Jira, GitHub, Slack, Yumdrake or AWS in Settings to see assigned tickets, review requests, marked Slack messages, your failed runs, alarms and unusual costs here."
+                                      : "New Jira tickets, GitHub review requests, marked Slack messages, your failed Yumdrake runs and AWS alarms and unusual costs show up here. Nothing starts until you send an item to an agent.")
+                    : page.noSources
                     ? (page.yumdrake ? "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."
                                      : "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and marked Slack messages here.")
                     : (page.yumdrake ? "New Jira tickets, GitHub review requests, marked Slack messages and your failed Yumdrake runs show up here. Nothing starts until you send an item to an agent."

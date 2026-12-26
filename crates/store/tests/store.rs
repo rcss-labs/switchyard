@@ -1,7 +1,7 @@
 use chrono::{NaiveDate, TimeZone, Utc};
 use std::collections::BTreeMap;
 use switchyard_proto::*;
-use switchyard_store::{Store, StoreError};
+use switchyard_store::{Store, StoreError, StoredAnomaly};
 
 fn ts() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap()
@@ -1372,4 +1372,198 @@ fn a_database_without_the_job_tables_gets_them_on_opening() {
         store.item_job("item-A-1").unwrap().as_deref(),
         Some("deploy")
     );
+}
+
+fn anomaly(id: &str, account: &str, impact_usd: f64, at: chrono::DateTime<Utc>) -> StoredAnomaly {
+    StoredAnomaly {
+        id: id.into(),
+        account: account.into(),
+        impact_usd,
+        impact_seen_usd: None,
+        last_change: at,
+        data: format!("{id} data"),
+    }
+}
+
+#[test]
+fn the_cost_question_is_remembered_after_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yard.db");
+    let asked = Utc.with_ymd_and_hms(2026, 12, 25, 8, 0, 0).unwrap();
+    {
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.cost_asked_at("work").unwrap(), None);
+        store.note_cost_question("work", asked).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.cost_asked_at("work").unwrap(), Some(asked));
+    assert_eq!(store.cost_asked_at("home").unwrap(), None);
+}
+
+#[test]
+fn a_newer_answer_keeps_what_was_seen() {
+    let store = Store::open_in_memory().unwrap();
+    let first = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
+    let second = Utc.with_ymd_and_hms(2026, 12, 21, 0, 0, 0).unwrap();
+    let third = Utc.with_ymd_and_hms(2026, 12, 22, 0, 0, 0).unwrap();
+    let fourth = Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap();
+    store
+        .save_anomalies("111111111111", &[anomaly("A", "111111111111", 10.0, first)])
+        .unwrap();
+    store.note_impact_seen("111111111111", "A").unwrap();
+    assert_eq!(store.anomalies().unwrap()[0].impact_seen_usd, Some(10.0));
+
+    store
+        .save_anomalies(
+            "111111111111",
+            &[anomaly("A", "111111111111", 10.0, second)],
+        )
+        .unwrap();
+    let kept = &store.anomalies().unwrap()[0];
+    assert_eq!(kept.impact_seen_usd, Some(10.0));
+    assert_eq!(kept.last_change, first);
+
+    let other_data = StoredAnomaly {
+        data: "moved to another service".into(),
+        ..anomaly("A", "111111111111", 10.0, third)
+    };
+    store.save_anomalies("111111111111", &[other_data]).unwrap();
+    let rechecked = &store.anomalies().unwrap()[0];
+    assert_eq!(rechecked.impact_seen_usd, Some(10.0));
+    assert_eq!(rechecked.last_change, third);
+
+    store
+        .save_anomalies(
+            "111111111111",
+            &[anomaly("A", "111111111111", 25.0, fourth)],
+        )
+        .unwrap();
+    let raised = &store.anomalies().unwrap()[0];
+    assert_eq!(raised.impact_seen_usd, Some(10.0));
+    assert_eq!(raised.impact_usd, 25.0);
+    assert_eq!(raised.last_change, fourth);
+}
+
+#[test]
+fn the_same_anomaly_from_two_accounts_is_two_entries() {
+    let store = Store::open_in_memory().unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
+    store
+        .save_anomalies("111111111111", &[anomaly("A", "111111111111", 1.0, at)])
+        .unwrap();
+    store
+        .save_anomalies("222222222222", &[anomaly("A", "222222222222", 2.0, at)])
+        .unwrap();
+    assert_eq!(store.anomalies().unwrap().len(), 2);
+
+    store.note_impact_seen("111111111111", "A").unwrap();
+    let seen: Vec<(String, Option<f64>)> = store
+        .anomalies()
+        .unwrap()
+        .into_iter()
+        .map(|a| (a.account, a.impact_seen_usd))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("111111111111".to_string(), Some(1.0)),
+            ("222222222222".to_string(), None),
+        ]
+    );
+}
+
+#[test]
+fn a_repeated_id_does_not_lose_the_answer() {
+    let store = Store::open_in_memory().unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
+    store
+        .save_anomalies(
+            "111111111111",
+            &[
+                anomaly("A", "111111111111", 1.0, at),
+                anomaly("B", "111111111111", 2.0, at),
+                anomaly("A", "111111111111", 5.0, at),
+            ],
+        )
+        .unwrap();
+    let rows = store.anomalies().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().find(|a| a.id == "A").unwrap().impact_usd, 5.0);
+}
+
+#[test]
+fn an_anomaly_that_is_gone_from_the_answer_is_gone() {
+    let store = Store::open_in_memory().unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap();
+    store
+        .save_anomalies(
+            "111111111111",
+            &[
+                anomaly("A", "111111111111", 1.0, at),
+                anomaly("B", "111111111111", 2.0, at),
+            ],
+        )
+        .unwrap();
+    store
+        .save_anomalies("222222222222", &[anomaly("C", "222222222222", 3.0, at)])
+        .unwrap();
+    store
+        .save_anomalies("111111111111", &[anomaly("A", "111111111111", 1.0, at)])
+        .unwrap();
+    let mut ids: Vec<String> = store
+        .anomalies()
+        .unwrap()
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec!["A".to_string(), "C".to_string()]);
+}
+
+#[test]
+fn an_item_is_unlinked_and_the_session_stays() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .upsert_session(&session("s1", SessionState::Running))
+        .unwrap();
+    let linked = SourceItem {
+        seen: true,
+        dismissed: true,
+        changes: vec!["Status changed".into()],
+        session_id: Some("s1".into()),
+        ..item("A-1")
+    };
+    store.upsert_source_item(&linked).unwrap();
+
+    store.unlink_session("item-A-1").unwrap();
+
+    let after = store.get_source_item("item-A-1").unwrap().unwrap();
+    assert_eq!(after.session_id, None);
+    assert!(after.seen);
+    assert!(after.dismissed);
+    assert_eq!(after.changes, vec!["Status changed".to_string()]);
+    assert!(store.get_session("s1").unwrap().is_some());
+}
+
+#[test]
+fn an_older_file_gets_the_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yard.db");
+    let version = {
+        let store = Store::open(&path).unwrap();
+        store.schema_version().unwrap()
+    };
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE cost_questions; DROP TABLE anomalies;")
+        .unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), version);
+    let at = Utc.with_ymd_and_hms(2026, 12, 25, 8, 0, 0).unwrap();
+    store.note_cost_question("work", at).unwrap();
+    store
+        .save_anomalies("111111111111", &[anomaly("A", "111111111111", 1.0, at)])
+        .unwrap();
+    assert_eq!(store.cost_asked_at("work").unwrap(), Some(at));
+    assert_eq!(store.anomalies().unwrap().len(), 1);
 }

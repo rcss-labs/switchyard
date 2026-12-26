@@ -26,6 +26,7 @@ private slots:
         QVERIFY(linkToOpen("http://yum.example.com/runs/1", "", "http://yum.example.com").isEmpty());
         QVERIFY(linkToOpen(local + "/runs/1", "", "https://localhost:18280").isEmpty());
         QCOMPARE(sourceLinkLabel(SourceKind::Yumdrake), QString("Open in Yumdrake"));
+        QCOMPARE(sourceLinkLabel(SourceKind::Aws), QString("Open in AWS"));
     }
 
     void aYumdrakeItemOpensOnlyAtItsOwnServer()

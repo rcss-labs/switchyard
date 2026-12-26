@@ -147,6 +147,10 @@ pub struct FakeData {
     /// How long the check of `connectors.connect` takes. A connection that closes meanwhile saves
     /// nothing.
     pub connect_delay: Duration,
+    /// What `aws.profiles` answers. None: a Core without `aws_inbox`.
+    pub aws: Option<AwsProfiles>,
+    /// The `aws` object of every `settings.save`, as it was sent.
+    pub aws_saved: Vec<Value>,
     /// Methods that are taken and never answered.
     pub silent: Vec<String>,
     pub extensions: Vec<Extension>,
@@ -323,6 +327,8 @@ impl Default for FakeData {
             tools: None,
             method_delays: HashMap::new(),
             list_delay: Duration::ZERO,
+            aws: None,
+            aws_saved: vec![],
             requests: vec![],
             failing_methods: vec![],
             failing_after_first: vec![],
@@ -912,12 +918,26 @@ fn response(id: u64, outcome: Outcome) -> Response {
                     data: Some(json!({"field": field, "reason": reason})),
                 },
             ),
-            _ => Response::err(Some(id), code, message),
+            _ => match message.split_once(COMMAND_MARK) {
+                Some((command, reason)) if code == error_code::CONNECTOR_REFUSED => {
+                    Response::failure(
+                        Some(id),
+                        switchyard_proto::RpcError {
+                            code,
+                            message: reason.into(),
+                            data: Some(json!({"reason": reason, "command": command})),
+                        },
+                    )
+                }
+                _ => Response::err(Some(id), code, message),
+            },
         },
     }
 }
 
 const FIELD_MARK: char = '\u{1}';
+/// The same for what a refusal says to run.
+pub(super) const COMMAND_MARK: char = '\u{2}';
 
 fn refused(field: &str, reason: impl std::fmt::Display) -> (i64, String) {
     (
@@ -1041,6 +1061,7 @@ fn connect(data: &mut FakeData, params: &Value, events: &mut Vec<Event>) -> Outc
             Service::Onepassword => ("service account", "3 vaults".into()),
             Service::Yumdrake => ("Sam Example", yumdrake_host(data)),
             Service::YumdrakeAgents => ("switchyard-agents", yumdrake_host(data)),
+            Service::Aws => unreachable!("aws has a connect of its own"),
         };
         entry.account = Some(account.into());
         entry.place = Some(place);
@@ -1123,6 +1144,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             let mut connectors = data.connectors.iter().flatten();
             if data.direct_terminal && connectors.any(|c| c.name == "yumdrake") {
                 can.push(switchyard_proto::CAPABILITY_YUMDRAKE);
+            }
+            if data.aws.is_some() {
+                can.push(switchyard_proto::CAPABILITY_AWS_INBOX);
             }
             if data.pulls.is_some() {
                 can.push(CAPABILITY_PULLS);
@@ -1679,6 +1703,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 return Err((error_code::INVALID_PARAMS, problem));
             }
             data.settings = new;
+            if let Some(sent) = params.pointer("/settings/aws") {
+                data.aws_saved.push(sent.clone());
+                super::aws_sample::apply_settings(data);
+                events.push(Event::ConnectorsChanged {});
+            }
             ok(json!(data.settings))
         }
         AGENTS_PROGRAMS => {
@@ -2033,7 +2062,14 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         {
             Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
         }
+        "connectors.connect" if params.get("name") == Some(&json!("aws")) => {
+            super::aws_sample::connect(data, params, events)
+        }
         "connectors.connect" => connect(data, params, events),
+        "aws.profiles" => match &data.aws {
+            Some(aws) => ok(json!(aws)),
+            None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        },
         "connectors.check" | "connectors.disconnect" => {
             let n = str_param(params, "name")?.to_string();
             let Some(mut entry) = data

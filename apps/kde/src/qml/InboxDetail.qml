@@ -11,7 +11,7 @@ ColumnLayout {
     signal send(var item)
     signal failed(string message)
     spacing: 0
-    readonly property string sourceName: item.source === "jira" ? "Jira" : item.source === "github" ? "GitHub" : item.source === "yumdrake" ? "Yumdrake" : "Slack"
+    readonly property string sourceName: item.source === "jira" ? "Jira" : item.source === "github" ? "GitHub" : item.source === "yumdrake" ? "Yumdrake" : item.source === "aws" ? "AWS" : "Slack"
     readonly property string linkLabel: { app.settings.yumdrake_url; return has ? app.linkLabel(item.source, item.url) : "" }
     readonly property int step: Look.xs
     property string shownId: ""
@@ -102,7 +102,7 @@ ColumnLayout {
                 topPadding: Look.s
                 spacing: Look.s
                 Glyph {
-                    source: detail.item.source === "slack" ? "dialog-messages" : detail.item.source === "github" ? "vcs-merge-request" : detail.item.source === "yumdrake" ? "run-build" : "view-task"
+                    source: detail.item.source === "slack" ? "dialog-messages" : detail.item.source === "github" ? "vcs-merge-request" : detail.item.source === "yumdrake" ? "run-build" : detail.item.source === "aws" ? "cloudstatus" : "view-task"
                     size: 16
                 }
                 Words {

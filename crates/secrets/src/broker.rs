@@ -129,6 +129,12 @@ impl Broker {
             aws_cache: Mutex::new(HashMap::new()),
         }
     }
+    /// Asks AWS through this broker's command runner, so that a stand-in for the one is a
+    /// stand-in for the other.
+    pub fn aws_cli(&self) -> crate::AwsCli {
+        crate::AwsCli::new(self.runner.clone())
+    }
+
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self

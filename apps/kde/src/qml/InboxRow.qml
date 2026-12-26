@@ -36,7 +36,7 @@ QQC2.ItemDelegate {
         onPressed: (mouse) => mouse.accepted = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
         onClicked: (mouse) => row.pickClicked(mouse.modifiers)
     }
-    readonly property string sourceName: source === "jira" ? "Jira" : source === "github" ? "GitHub" : source === "yumdrake" ? "Yumdrake" : "Slack"
+    readonly property string sourceName: source === "jira" ? "Jira" : source === "github" ? "GitHub" : source === "yumdrake" ? "Yumdrake" : source === "aws" ? "AWS" : "Slack"
     readonly property string linkLabel: { app.settings.yumdrake_url; return app.linkLabel(source, url) }
     opacity: dismissed ? 0.55 : 1
     Accessible.name: title + ", " + sourceName + (seen ? "" : ", new")

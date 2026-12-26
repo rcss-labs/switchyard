@@ -25,7 +25,7 @@ template<class E> struct WireNames;
         }                                                                    \
     };
 
-enum class SourceKind { Jira, Github, Slack, Yumdrake };
+enum class SourceKind { Jira, Github, Slack, Yumdrake, Aws };
 enum class AgentKind { Claude, Codex };
 enum class SuggestConfidence { High, Medium, Low, None };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
@@ -39,7 +39,7 @@ enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, Updat
                         PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged, AgentInCircles, AgentsSameFile, LimitNear, LimitReached, LimitContinued, LimitWaits, AgentOpened };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
-SY_WIRE_ENUM(SourceKind, "jira", "github", "slack", "yumdrake")
+SY_WIRE_ENUM(SourceKind, "jira", "github", "slack", "yumdrake", "aws")
 SY_WIRE_ENUM(AgentKind, "claude", "codex")
 SY_WIRE_ENUM(WorkspaceKind, "worktree", "folder", "scratch")
 SY_WIRE_ENUM(SessionState, "preparing", "waiting_on_me", "running", "review", "done", "failed")
@@ -82,6 +82,7 @@ struct TokenUsage {
 };
 
 /// How an item is named where its id is too long to read: a Yumdrake run is `#4812`, its id being `HOST[:PORT]/USER/NUMBER`.
+/// An AWS item has no name of this kind: its id holds the account.
 QString shortId(SourceKind source, const QString &externalId);
 
 struct SourceItem {
@@ -505,6 +506,7 @@ inline constexpr auto ConnectorsConnect = "connectors.connect";
 inline constexpr auto ConnectorsCheck = "connectors.check";
 inline constexpr auto ConnectorsDisconnect = "connectors.disconnect";
 inline constexpr auto ConnectorsTestQuery = "connectors.test_query";
+inline constexpr auto AwsProfiles = "aws.profiles";
 inline constexpr auto UpdatesStatus = "updates.status";
 inline constexpr auto UpdatesCheck = "updates.check";
 inline constexpr auto UpdatesInstall = "updates.install";

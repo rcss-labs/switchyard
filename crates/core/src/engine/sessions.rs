@@ -160,6 +160,16 @@ impl Engine {
         if let Some(item) = &source {
             let _ = self.store.set_source_item_session(&item.id, Some(&id));
         }
+        let mut req = req;
+        // An app sends an item's title as the name. Of an AWS item that is what AWS said, so
+        // the stored request holds a name only when the owner typed another (`draft_pr_text`).
+        if let Some(item) = source.as_ref().filter(|i| i.source == SourceKind::Aws) {
+            // An app may send it shortened: its beginning is AWS's words as well.
+            req.name.take_if(|n| {
+                let shortened = n.trim().trim_end_matches('…').trim_end_matches("...");
+                item.title.trim().starts_with(shortened.trim_end())
+            });
+        }
         self.persist_request(&id, &req);
         let engine = self.arc();
         tokio::spawn(async move { engine.prepare(id, req).await });
@@ -290,7 +300,13 @@ impl Engine {
         if let Some(item) = source.clone() {
             let text = match item.source {
                 SourceKind::Yumdrake => self.yumdrake_brief(&item).await,
-                SourceKind::Aws => self.aws_brief(&item).await,
+                SourceKind::Aws => {
+                    let brief = self.aws_brief(&item).await;
+                    match session.host == LOCAL_HOST {
+                        true => brief,
+                        false => super::aws::for_a_host(brief),
+                    }
+                }
                 _ => brief::render(&self.item_for_brief(item).await, &[]),
             };
             ws.write_file(&state_path(&session, "brief.md"), &text, 0o600)
@@ -327,6 +343,7 @@ impl Engine {
             (&source, &req.workspace)
         {
             self.remember_repository(item, &session.host, repo_path);
+            self.remember_aws_repository(item, &session.host, repo_path);
         }
         if idle {
             self.last_events.lock().unwrap().remove(id);
@@ -1028,13 +1045,15 @@ impl Engine {
                 false => format!("{} could not push: {why}", session.host),
             }
         })?;
+        let typed = self
+            .load_request(&session.id)
+            .is_some_and(|r| r.name.is_some());
+        let (title, body) = draft_pr_text(&session.name, typed, source);
         let pr = DraftPr {
             // gh is told the repository, which may be on another computer.
             worktree: self.cfg.data_dir.clone(),
-            title: session.name.clone(),
-            body: source
-                .map(|s| format!("Source: {}", s.url))
-                .unwrap_or_default(),
+            title,
+            body,
             // GitHub knows the branch by its name there.
             base_branch: plain_base(&base).to_string(),
             head_branch: branch,
@@ -1149,14 +1168,31 @@ pub(super) fn github_repo(url: &str) -> Option<String> {
 fn branch_key(item: &SourceItem) -> &str {
     match item.source {
         SourceKind::Yumdrake => item.external_id.rsplit('/').next().unwrap_or_default(),
-        // The last part: the name in an alarm's ARN, the anomaly's id in `cost/ACCOUNT ID`.
-        SourceKind::Aws => item
-            .external_id
-            .rsplit([':', ' '])
-            .next()
-            .unwrap_or_default(),
+        // Only the kind: the title says which one.
+        SourceKind::Aws => match item.external_id.starts_with("cost/") {
+            true => "cost",
+            false => "alarm",
+        },
         _ => &item.external_id,
     }
+}
+
+/// The title and body of a draft pull request. They hold nothing that AWS said: an agent is
+/// named after its item unless the owner `typed` a name, and the link names the alarm or the
+/// anomaly.
+fn draft_pr_text(name: &str, typed: bool, source: Option<&SourceItem>) -> (String, String) {
+    let Some(item) = source else {
+        return (name.into(), String::new());
+    };
+    if item.source != SourceKind::Aws {
+        return (name.into(), format!("Source: {}", item.url));
+    }
+    let title = match (typed, item.external_id.starts_with("cost/")) {
+        (true, _) => name,
+        (false, true) => "Fix an unusual AWS cost",
+        (false, false) => "Fix what an AWS alarm reports",
+    };
+    (title.into(), String::new())
 }
 
 /// What a new agent is told first.
@@ -1494,7 +1530,89 @@ impl ResumeFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::github_repo;
+    use super::{branch_key, draft_pr_text, git, github_repo, SourceItem, SourceKind};
+
+    #[test]
+    fn a_branch_of_an_aws_item_names_no_account_and_no_id() {
+        let item = |external_id: &str, title: &str| SourceItem {
+            id: format!("aws:{external_id}"),
+            source: SourceKind::Aws,
+            external_id: external_id.into(),
+            url: String::new(),
+            title: title.into(),
+            body: String::new(),
+            status: String::new(),
+            seen: false,
+            dismissed: false,
+            changes: Vec::new(),
+            session_id: None,
+            updated_at: chrono::DateTime::default(),
+            detail: None,
+        };
+        let branch = |item: &SourceItem| git::branch_name(branch_key(item), &item.title);
+        let alarm = item(
+            "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders 5xx rate",
+            "orders 5xx rate",
+        );
+        assert_eq!(branch(&alarm), "alarm-orders-5xx-rate");
+        let cost = item(
+            "cost/111111111111/abc-123",
+            "Amazon EC2 costs more than usual",
+        );
+        assert_eq!(branch(&cost), "cost-amazon-ec2-costs-more-than-usual");
+    }
+
+    #[test]
+    fn a_pull_request_of_an_aws_item_holds_nothing_that_aws_said() {
+        let item = |source, external_id: &str| SourceItem {
+            id: "x".into(),
+            source,
+            external_id: external_id.into(),
+            url: "https://example.test/the-link".into(),
+            title: "orders 5xx rate".into(),
+            body: String::new(),
+            status: String::new(),
+            seen: false,
+            dismissed: false,
+            changes: Vec::new(),
+            session_id: None,
+            updated_at: chrono::DateTime::default(),
+            detail: None,
+        };
+        let text = |name: &str, item: &SourceItem| draft_pr_text(name, false, Some(item));
+        let alarm = item(
+            SourceKind::Aws,
+            "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a",
+        );
+        let empty = String::new();
+        assert_eq!(
+            text("orders 5xx rate", &alarm),
+            ("Fix what an AWS alarm reports".into(), empty.clone())
+        );
+        assert_eq!(
+            draft_pr_text("Retry the orders call", true, Some(&alarm)),
+            ("Retry the orders call".into(), empty.clone())
+        );
+        // The item was renamed after the agent took its name.
+        assert_eq!(
+            text("orders 4xx rate", &alarm),
+            ("Fix what an AWS alarm reports".into(), empty.clone())
+        );
+        let cost = item(SourceKind::Aws, "cost/111111111111/a1");
+        assert_eq!(
+            text("orders 5xx rate", &cost),
+            ("Fix an unusual AWS cost".into(), empty.clone())
+        );
+        let ticket = item(SourceKind::Jira, "DO-1");
+        assert_eq!(
+            text("orders 5xx rate", &ticket),
+            (
+                "orders 5xx rate".into(),
+                "Source: https://example.test/the-link".into()
+            )
+        );
+        assert_eq!(draft_pr_text("t", false, None), ("t".into(), empty));
+    }
 
     #[test]
     fn github_urls_become_owner_slash_name_and_other_hosts_do_not() {

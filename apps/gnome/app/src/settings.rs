@@ -1,6 +1,7 @@
 //! Settings (design 12.5 screen 5): General, Sources, Agents, Credentials,
 //! Hosts, Finish defaults and Obsidian export. Every page reads and writes through Core's API.
 
+use crate::aws_card::AwsCard;
 use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
 use crate::programs::ProgramsGroup;
@@ -41,6 +42,7 @@ pub struct SettingsView {
     taught: RefCell<Option<Taught>>,
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
+    aws_card: RefCell<Option<Rc<AwsCard>>>,
     sources_live: RefCell<Option<SourcesLive>>,
     limits_live: RefCell<Option<LimitsLive>>,
     /// The Templates page is built once: it has its own two columns and keeps its place.
@@ -368,6 +370,7 @@ impl SettingsView {
             programs_group: RefCell::new(None),
             taught: Default::default(),
             cards: RefCell::new(vec![]),
+            aws_card: RefCell::new(None),
             sources_live: RefCell::new(None),
             limits_live: RefCell::new(None),
             templates,
@@ -409,17 +412,11 @@ impl SettingsView {
     pub fn show_connector(self: &Rc<Self>, service: Service) {
         self.show_page(connector_page(service));
         let weak = Rc::downgrade(self);
-        let index = match service {
-            Service::Github => 1,
-            Service::Slack => 2,
-            Service::Yumdrake => 3,
-            Service::YumdrakeAgents => 4,
-            Service::Jira | Service::Onepassword => 0,
-        };
         // Once the page has its size, so that it can scroll there.
         glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
             if let Some(view) = weak.upgrade() {
-                if let Some(card) = view.cards.borrow().get(index) {
+                let cards = view.cards.borrow();
+                if let Some(card) = cards.iter().find(|c| c.service() == service) {
                     card.focus();
                 }
             }
@@ -475,6 +472,7 @@ impl SettingsView {
         let state = self.ctx.controller.snapshot();
         let page = self.current.get();
         self.cards.borrow_mut().clear();
+        self.aws_card.borrow_mut().take();
         self.sources_live.borrow_mut().take();
         self.limits_live.borrow_mut().take();
         if page == SettingsPage::Templates {
@@ -522,9 +520,11 @@ impl SettingsView {
             }
             // The connector cards follow Core in place: a rebuild would lose what was typed.
             SettingsPage::Credentials => signature(&state.credentials),
-            SettingsPage::Sources => {
-                signature(&(state.settings.is_some(), state.connect_supported))
-            }
+            SettingsPage::Sources => signature(&(
+                state.settings.is_some(),
+                state.connect_supported,
+                state.has(switchyard_proto::CAPABILITY_AWS_INBOX),
+            )),
             SettingsPage::General if app_core::search::supported(&state.capabilities) => {
                 signature(&"search")
             }
@@ -561,6 +561,9 @@ impl SettingsView {
             taught.show(state);
         }
         for card in self.cards.borrow().iter() {
+            card.refresh(state);
+        }
+        if let Some(card) = self.aws_card.borrow().as_ref() {
             card.refresh(state);
         }
         if let Some(live) = self.sources_live.borrow().as_ref() {
@@ -604,27 +607,53 @@ impl SettingsView {
         bar.append(&save);
         column.append(&bar);
         let ctx = self.ctx.clone();
+        let collect = Rc::new(collect);
+        let view = Rc::downgrade(self);
         save.connect_clicked(move |button| {
+            let aws = view.upgrade().and_then(|v| v.aws_card.borrow().clone());
             let before = base.borrow().clone();
             let mut draft = before.clone();
             collect(&mut draft);
             button.set_sensitive(false);
             status.set_text("");
             let (button, status, base) = (button.clone(), status.clone(), base.clone());
-            let (controller, sent) = (ctx.controller.clone(), draft.clone());
-            on_main(
-                move |done| controller.save_settings(sent, before, done),
-                move |result: app_core::RpcResult<()>| {
-                    button.set_sensitive(true);
-                    match result {
-                        Ok(()) => {
-                            *base.borrow_mut() = draft;
-                            status.set_text("Saved");
-                        }
-                        Err(e) => status.set_text(&e.user_message()),
+            let ctx = ctx.clone();
+            if let Some(card) = &aws {
+                let status = status.downgrade();
+                card.set_amount_fixed(move || {
+                    let Some(status) = status.upgrade() else {
+                        return;
+                    };
+                    if status.text() == app_core::aws::AMOUNT_PROBLEM {
+                        status.set_text("");
                     }
-                },
-            );
+                });
+            }
+            // What the AWS card holds goes first: a bad amount there saves nothing.
+            let then = move |aws_saved: app_core::RpcResult<()>| {
+                if let Err(e) = aws_saved {
+                    button.set_sensitive(true);
+                    return status.set_text(&e.user_message());
+                }
+                let (controller, sent) = (ctx.controller.clone(), draft.clone());
+                on_main(
+                    move |done| controller.save_settings(sent, before, done),
+                    move |result: app_core::RpcResult<()>| {
+                        button.set_sensitive(true);
+                        match result {
+                            Ok(()) => {
+                                *base.borrow_mut() = draft;
+                                status.set_text("Saved");
+                            }
+                            Err(e) => status.set_text(&e.user_message()),
+                        }
+                    },
+                );
+            };
+            match aws {
+                Some(card) => card.save(Box::new(then)),
+                None => then(Ok(())),
+            }
         });
     }
 
@@ -939,6 +968,15 @@ impl SettingsView {
             yumdrake.add(&help);
             column.append(&yumdrake);
             switches.push((SourceKind::Yumdrake, runs));
+        }
+
+        // Only for a Core that reads AWS.
+        if state.has(switchyard_proto::CAPABILITY_AWS_INBOX) {
+            let aws = AwsCard::new(&self.ctx, &self.root);
+            aws.refresh(state);
+            column.append(&aws.root);
+            cards.push(aws.status.clone());
+            *self.aws_card.borrow_mut() = Some(aws);
         }
 
         let jql = entry_row("Query (JQL)", &s.jira_jql);
