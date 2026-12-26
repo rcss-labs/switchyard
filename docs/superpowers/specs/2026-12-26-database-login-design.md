@@ -204,7 +204,7 @@ contract come first, side by side; then ten tasks side by side; then the contain
 |---|---|
 | Databases are protocols in the Servers list. | A panel of their own is a new view on the same rows. |
 | A login that can write is refused; there is no "use it anyway". The owner's answer. | The owner makes a second login. |
-| TLS in pure Rust, after a trial of half a day (the owner's answer): `rustls` with `rustls-graviola`, which calls itself "very new" and needs a 64-bit Intel processor with AVX2, ADX and BMI2 (about 2015 or later) or a 64-bit ARM one with AES and SHA-2; else `rustls-rustcrypto`, a pre-release. | **If the trial finds neither good enough** (our call, smaller than approach C): the same code with `ring`, which the tree has for Core already, behind a build feature. The `yard` of this computer and of the Mac is built with it; the Runner's `yard`, which must build without a C compiler, is built without. Agents on hosts then reach only databases with "None, through a server", and read "Switchyard on COMPUTER cannot speak TLS yet." for the others. Approach C stays possible later. |
+| TLS in pure Rust (the owner's answer). The trial's verdict is **A**: `rustls` 0.23.49 with `rustls-graviola` =0.4.6 (see "Facts"). It needs x86_64 with AES, PCLMULQDQ, SSSE3, AVX, AVX2, BMI1, BMI2 and ADX (Intel from Broadwell, about 2015; Haswell lacks ADX) or 64-bit ARM with NEON, AES, PMULL and SHA-2 (not a Raspberry Pi 4 or older). | A computer outside that reads "The processor of COMPUTER is too old for Switchyard's TLS." `rustls-rustcrypto` and the `ring` fallback stay possible later; neither was tried. |
 | DocumentDB's AWS login is left out of this release. The owner's answer. | It is the last task of the old list, unchanged. |
 | The try is `yard connect NAME --check`; no call of its own. | A Runner op of its own, later. |
 | An authority's word is taken from `yard` (`trust`). | Core verifies the chain itself; it has the libraries. |
@@ -214,6 +214,35 @@ contract come first, side by side; then ten tasks side by side; then the contain
 
 Tried on 2026-12-26 with PostgreSQL 19.0 in a throwaway container: every "tried" above; `COMMIT` in a `DO` block
 or procedure fails inside our transaction.
+
+**The trial of TLS, 2026-12-26: verdict A**, with `rustls` 0.23.49 (`std`, `tls12`), `rustls-graviola` 0.4.6
+(`graviola` 0.4.6) and `webpki-roots` 1.0.12. Point by point:
+1. No `cc` in the tree and both musl targets build with `rust-lld`, alone and with the crates added to `yard` in a
+   copy of the workspace (the Runner too); no version that was locked changed. `cargo check` passes for both Apple
+   targets.
+2. TLS 1.2 and 1.3 handshakes and a row read, from PostgreSQL 19.0 and MongoDB 8.0.40.
+3. Chains under RSA 2048/SHA-256, RSA 4096/SHA-384 and ECDSA P-384/SHA-384 roots verify. Amazon's global bundle:
+   114 certificates, all taken, 38 of each of those three kinds. P-521 and RSA 1024 fail; so does an X.509 v1
+   certificate, also with "This certificate only".
+4. Wrong name, wrong IP address, unknown authority, expired, not yet valid: each fails in the handshake and the
+   server gets no byte of ours. So does a certificate with only a CN. A self-signed certificate marked as an
+   authority (what `openssl req -x509` makes by default) fails as a CA file (`CaUsedAsEndEntity`) and passes as
+   "This certificate only".
+5. A verifier of our own that takes one DER certificate and checks the signature with the provider's algorithms
+   works; the same certificate with another key fails (`BadSignature`). It also takes an expired one.
+6. Without what it needs, `graviola` **panics** (an `assert!`, at the first use, not an error). Under `qemu-x86_64`,
+   Nehalem, SandyBridge and Haswell report "too old" when `yard` asks `is_x86_feature_detected!` first. Its own
+   check leaves out BMI2 and SSSE3, so `yard`'s list is the guard. The aarch64 build reads a row under `qemu`.
+7. A static x86_64 program grows from 0.49 MB to 3.76 MB (aarch64: 0.44 to 3.22). All licences are on the list but
+   one: `webpki-roots` is CDLA-Permissive-2.0 (Mozilla's roots as data).
+8. `ssh -W` (OpenSSH 10.2) with every option of `ssh_command` forwards, opens no session, and runs `LocalCommand`:
+   after the login and before the forward is known to work, so also when it fails. The command shares the
+   tunnel's stdin and stdout: it must have `</dev/null >/dev/null`. With `LogLevel=ERROR` a forbidden forward, a
+   closed port and an unknown name all say only `stdio forwarding failed`: "SERVER does not allow forwarding."
+   cannot be told apart from an address the server cannot reach (with `LogLevel=INFO` it can).
+
+Advisories (osv.dev): none for the versions above or for `postgres-protocol` 0.6.13 and `bson` 3.1.0. Do not go
+below `rustls` 0.23.46, `rustls-webpki` 0.103.16, `webpki-roots` 1.0.10, `postgres-protocol` 0.6.12.
 
 Read on 2026-12-26:
 - Read-only is "a high-level notion … that does not prevent all writes to disk": https://www.postgresql.org/docs/current/sql-set-transaction.html
@@ -237,6 +266,8 @@ Read at the review, 2026-12-26:
 - MongoDB: read, not tried. The actions of `read`; that `$out` needs write rights. The container test tries both.
 - DocumentDB (`showPrivileges` there, its SCRAM), Aurora, RDS Proxy, that RDS takes the token: only the owner's first try shows it.
 - `dblink` from a read-only transaction.
-- That `rustls` with either provider builds for the Runner's targets, verifies Amazon's three kinds of roots and speaks to both databases; what Graviola does on an older processor: the trial.
-- That `ssh` runs `LocalCommand` (how a login is reported) with `-W`: the trial tries it; if not, `yard` reports the login itself once the first byte comes back.
+- Of the TLS trial: a Mac build that links and runs; a real 64-bit ARM computer, and one without the
+  cryptographic instructions; a handshake with RDS or Aurora; how the provider takes a hostile server's bytes (not
+  fuzzed or audited here; `graviola` calls itself "very new" and has one maintainer); `rustls-rustcrypto`.
+- `ssh -W` with OpenSSH 8.5 or the Mac's `ssh`.
 - TypeSafe scored neither the approaches nor this review: its calls send text of the design out, and need the owner's leave.
