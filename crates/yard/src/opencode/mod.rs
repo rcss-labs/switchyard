@@ -31,6 +31,8 @@ const TICK: Duration = Duration::from_millis(50);
 /// Before Core, having missed something, is told again; it doubles up to the longest.
 const OWED_PAUSE: Duration = Duration::from_secs(1);
 const OWED_PAUSE_MAX: Duration = Duration::from_secs(5);
+/// Permission requests that wait for the owner at once. The rest are asked when one of these ends.
+const MAX_WAITS: usize = 16;
 /// At the end of a run the reporter has this long to finish what it is sending.
 const LEAVE_LIMIT: Duration = Duration::from_secs(3);
 /// Core waits 10 s for a run to end. The screen, the reporter and the server together are kept
@@ -458,6 +460,10 @@ enum Word {
 struct Pending {
     session: String,
     payload: Value,
+    /// The order in which the server asked: the oldest is asked first.
+    asked: u64,
+    /// Core said that it waits for nothing: the waiting does not ask it again.
+    told: bool,
     wait: Option<Wait>,
     /// Since when Core has had it no more, and how often that has happened.
     lost_since: Option<Instant>,
@@ -484,6 +490,7 @@ struct Reporter {
     owed: Option<Owed>,
     /// The end of a turn did not reach Core.
     end_missed: bool,
+    next_asked: u64,
 }
 
 impl Reporter {
@@ -497,6 +504,7 @@ impl Reporter {
             forms_due: false,
             owed: None,
             end_missed: false,
+            next_asked: 0,
         }
     }
 
@@ -538,6 +546,7 @@ impl Reporter {
             self.tell_forms(&conversation);
             self.catch_up(&conversation);
             self.ask_the_lost();
+            self.ask_the_waiting();
         };
         let open = self.open.into_values().filter_map(|p| p.wait);
         let waits: Vec<Wait> = open.chain(self.ended).chain(self.closing).collect();
@@ -583,9 +592,12 @@ impl Reporter {
                 request,
                 payload,
             } => {
+                self.next_asked += 1;
                 let pending = Pending {
                     session,
                     payload,
+                    asked: self.next_asked,
+                    told: false,
                     wait: None,
                     lost_since: None,
                     lost: 0,
@@ -619,12 +631,25 @@ impl Reporter {
         }
     }
 
+    /// Waits that still hold a question: a finished one holds none.
+    fn waiting(&self) -> usize {
+        let open = self.open.values().filter_map(|p| p.wait.as_ref());
+        open.chain(&self.closing)
+            .chain(&self.ended)
+            .filter(|w| !w.done())
+            .count()
+    }
+
     /// Asks Core about an open request and waits for the owner's answer. False when Core did
-    /// not hear.
+    /// not hear. A request without a wait waits its turn while `MAX_WAITS` are open.
     fn ask(&mut self, request: &str) -> bool {
+        let full = self.waiting() >= MAX_WAITS;
         let Some(pending) = self.open.get_mut(request) else {
             return true;
         };
+        if full && pending.wait.is_none() {
+            return true;
+        }
         pending.lost_since = None;
         let Some(heard) = self
             .core
@@ -641,8 +666,32 @@ impl Reporter {
                 question: question.to_string(),
             };
             pending.wait = Some(Wait::start(self.core.clone(), self.api.clone(), about));
+        } else {
+            pending.told = true;
         }
         true
+    }
+
+    /// Asks the oldest request that has no wait yet, while there is room for another wait.
+    fn ask_the_waiting(&mut self) {
+        self.ended.retain(|wait| !wait.done());
+        if self.owed.is_some() {
+            return;
+        }
+        while self.waiting() < MAX_WAITS {
+            let next = self
+                .open
+                .iter()
+                .filter(|(_, p)| p.wait.is_none() && !p.told)
+                .min_by_key(|(_, p)| p.asked)
+                .map(|(request, _)| request.clone());
+            let Some(request) = next else {
+                break;
+            };
+            if !self.ask(&request) {
+                break;
+            }
+        }
     }
 
     /// Asks again what Core has lost, more slowly each time.
@@ -689,7 +738,13 @@ impl Reporter {
             .filter(|(_, p)| p.wait.is_none())
             .map(|(request, _)| request.clone())
             .collect();
-        heard = heard && unasked.iter().all(|request| self.ask(request));
+        heard = heard
+            && unasked.iter().all(|request| {
+                if let Some(pending) = self.open.get_mut(request) {
+                    pending.told = false;
+                }
+                self.ask(request)
+            });
         self.owed = (!heard).then(|| {
             let pause = (owed.pause * 2).min(OWED_PAUSE_MAX);
             Owed {
