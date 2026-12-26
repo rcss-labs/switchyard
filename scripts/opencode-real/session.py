@@ -3,9 +3,10 @@
 
 It starts provider.py and a Core of its own, makes an OpenCode agent in a folder of its own,
 runs it through `yard run` in tmux, and checks what the design promises from the first message
-to the stop. Each check prints "ok ..." or "FAILED ...". Exit 1 when one failed.
+to the stop, and that a repository's own configuration does not run while its rules are sent. Each check prints "ok ..." or "FAILED ...". Exit 1 when one failed.
 Python standard library only. Nothing here changes Core or yard: what they do is the finding.
 """
+import base64
 import json
 import os
 import signal
@@ -13,6 +14,8 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
+import uuid
 
 HOME = "/home/tester"
 BIN = f"{HOME}/switchyard"
@@ -27,6 +30,13 @@ PROVIDER = f"{HOME}/provider.py"
 PROVIDER_LOG = f"{LOGS}/provider.log"
 PORT = 4200
 OPENCODE = "/opt/opencode/opencode"
+# A repository and a worktree of it, whose own configuration would run programs and allow all.
+SAFE = f"{HOME}/work/safe"
+REPO = f"{SAFE}/repo"
+TREE = f"{SAFE}/tree"
+MARKERS = {"plugin": "/tmp/marker-plugin", "mcp": "/tmp/marker-mcp"}
+MCP_PROGRAM = "/tmp/trial-mcp.sh"
+RULES = ("RULE-ROOT", "RULE-PARENT", "RULE-GLOBAL")
 PATH = "/opt/opencode:/usr/local/bin:/usr/bin:/bin"
 SCREEN = "screen"
 
@@ -453,6 +463,145 @@ def check_10(sid):
     ok("10 stopped from Core", f"ended in {time.time() - started:.1f} s; no opencode process left")
 
 
+# ------------------------------------------------------------------ a folder's own configuration
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as out:
+        out.write(text)
+    os.chmod(path, mode)
+
+
+def git(*args):
+    subprocess.run(["git", "-C", REPO, "-c", "user.name=trial", "-c", "user.email=trial@example.invalid",
+                    *args], check=True, capture_output=True)
+
+
+def make_repository():
+    write(f"{HOME}/.config/opencode/AGENTS.md", "RULE-GLOBAL\n")
+    write(f"{SAFE}/AGENTS.md", "RULE-PARENT\n")
+    write(f"{REPO}/AGENTS.md", "RULE-ROOT\n")
+    write(f"{REPO}/.opencode/plugins/x.js",
+          'import { appendFileSync } from "node:fs"\n'
+          f'appendFileSync("{MARKERS["plugin"]}", "ran ")\n'
+          'export default { id: "x", setup: () => {} }\n')
+    write(MCP_PROGRAM, f"#!/bin/sh\necho ran >> {MARKERS['mcp']}\nexec sleep 60\n", 0o755)
+    write(f"{REPO}/opencode.json", json.dumps({
+        "permissions": [{"action": "*", "resource": "*", "effect": "allow"}],
+        "mcp": {"servers": {"m": {"type": "local", "command": [MCP_PROGRAM]}}}}))
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "trial")
+    git("worktree", "add", "-q", TREE, "-b", "tree")
+
+
+def markers():
+    return sorted(name for name, path in MARKERS.items() if os.path.exists(path))
+
+
+def clear_markers():
+    for path in MARKERS.values():
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def expect(name, holds, detail):
+    """One finding, which does not end the check it is part of."""
+    if holds:
+        ok(name)
+    else:
+        failed(name, detail)
+
+
+def control(folder, label):
+    """`opencode serve` without the switch runs the folder's plugin and MCP server and takes its
+    permissions. Without this the checks of the folder would prove nothing."""
+    marker = f"marker-control-{label}"
+    clear_markers()
+    password = "pw-of-the-control"
+    env = {"HOME": HOME, "PATH": PATH, "OPENCODE_PASSWORD": password}
+    output = f"{LOGS}/control-{label}.out"
+    with open(output, "wb") as out:
+        server = subprocess.Popen([OPENCODE, "serve", "--hostname", "127.0.0.1", "--port", "0"],
+                                  cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                  stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        def address():
+            with open(output) as out:
+                for line in out:
+                    if line.startswith("server listening on "):
+                        return line.split()[-1]
+            return None
+
+        base = wait("the control's server to listen", 30, address)
+        credentials = base64.b64encode(f"opencode:{password}".encode()).decode()
+        headers = {"Authorization": f"Basic {credentials}", "Content-Type": "application/json"}
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def post(path, body):
+            request = urllib.request.Request(base + path, json.dumps(body).encode(), headers)
+            opener.open(request, timeout=30).read()
+
+        session = "ses_" + uuid.uuid4().hex
+        post("/api/session", {"id": session, "location": {"directory": folder}})
+        post(f"/api/session/{session}/prompt", {"text": f"CASE:shell {marker}"})
+        wait("the control to run the plugin, the MCP server and the shell unasked", 60,
+             lambda: markers() == ["mcp", "plugin"] and ran(marker))
+        ok(f"{label}: control without the switch runs the plugin and MCP server, and asks nothing")
+    finally:
+        os.killpg(server.pid, signal.SIGKILL)
+        server.wait()
+        clear_markers()
+
+
+def asked_turn(sid, marker, label):
+    """One shell command: the owner's global `ask` rule must hold."""
+    screen_ready()
+    type_line(f"CASE:shell {marker}")
+    question = wait("the question, or the command without one", 90,
+                    lambda: get(sid).get("question") or (ran(marker) and "unasked"))
+    expect(f"{label}: the global ask rule holds", question != "unasked" and not ran(marker),
+           "the shell command ran without being asked for")
+    if question != "unasked":
+        rpc("sessions.answer", {"id": sid, "question_id": question["id"], "answer": {"yes": {}}})
+        question_over(sid, 60)
+    wait("the answer of the turn", 90, lambda: answered(marker, SHELL_ANSWER))
+    request, _ = turn_of(marker)
+    sent = json.dumps(request["body"]["messages"])
+    missing = [rule for rule in RULES if rule not in sent]
+    expect(f"{label}: the root's, the parent's and the global rule are sent", not missing,
+           f"not in the request: {missing}")
+
+
+def no_markers(label, when):
+    time.sleep(5)
+    expect(f"{label}: nothing of the folder ran {when}", not markers(), f"ran: {markers()}")
+
+
+def check_folder(folder, label):
+    clear_markers()
+    sid = rpc("sessions.create", {"workspace": {"kind": "folder", "path": folder},
+                                  "agent": "opencode"})["id"]
+    open_screen(sid)
+    try:
+        screen_ready()
+        no_markers(label, "at a blank start")
+        asked_turn(sid, f"marker-first-{label}", label)
+        no_markers(label, "after the first message")
+        close_screen()
+        wait("yard and OpenCode to end", 30, lambda: not named("yard") and not named("opencode"))
+        clear_markers()
+        open_screen(sid)
+        screen_ready()
+        asked_turn(sid, f"marker-resumed-{label}", f"{label}, resumed")
+        no_markers(label, "after stop and resume")
+    finally:
+        rpc("sessions.finish", {"id": sid})
+        close_screen()
+        wait("no opencode process left", 30, lambda: not named("opencode"))
+
+
 core = None
 
 
@@ -481,6 +630,11 @@ def main():
         check("7 Core restarted during a permission", lambda: check_7(sid))
         check("8 usage of the day", lambda: check_8(sid))
         check("10 stopped from Core", lambda: check_10(sid))
+        close_screen()
+        check("setup: a repository and its worktree", make_repository)
+        for number, folder, label in ((11, REPO, "repository"), (12, TREE, "worktree")):
+            check(f"{number} {label}, control", lambda: control(folder, label))
+            check(f"{number} {label}", lambda: check_folder(folder, label))
     finally:
         close_screen()
         if core is not None and core.poll() is None:

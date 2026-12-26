@@ -5,6 +5,7 @@
 //! no argument, no error text. The requests take no proxy of the environment and follow no
 //! redirect.
 
+use super::rules;
 use base64::Engine;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -19,6 +20,13 @@ use std::time::{Duration, Instant};
 use switchyard_proto::{Launch, LaunchHelper, HELPER_OPENCODE_SERVER};
 
 pub const PASSWORD_VARIABLE: &str = "OPENCODE_PASSWORD";
+/// Either one, true, keeps OpenCode from the configuration of the folder it works in: its
+/// `opencode.json`, `.opencode/` with plugins and MCP servers, skills and rule files. The second
+/// is the older name. They are set over everything else.
+pub const NO_PROJECT_CONFIG: [(&str, &str); 2] = [
+    ("OPENCODE_CONFIG_PROJECT_DISABLE", "1"),
+    ("OPENCODE_DISABLE_PROJECT_CONFIG", "1"),
+];
 const LOOPBACK: &str = "127.0.0.1";
 /// What the server prints on its stdout, before its port, once it listens.
 const LISTENING: &str = "server listening on http://127.0.0.1:";
@@ -323,19 +331,20 @@ enum Wait {
 }
 
 impl Server {
-    /// Starts the server, waits until it says where it listens and until it answers there. It is tried once more when it
+    /// Starts the server with `content` as its configuration's addition, waits until it says where it listens and until it answers there. It is tried once more when it
     /// ended by itself.
     pub fn start(
         helper: &LaunchHelper,
         launch: &Launch,
         terminal_env: &[(String, String)],
+        content: Option<&str>,
         stop: &mut dyn FnMut() -> bool,
         say: &dyn Fn(&str),
     ) -> Result<Server, ServerFailure> {
         let _lock = Lock::take(stop, say)?;
         let mut second = false;
         loop {
-            let mut server = Server::spawn(helper, launch, terminal_env)
+            let mut server = Server::spawn(helper, launch, terminal_env, content)
                 .map_err(|e| ServerFailure::Failed(format!("could not start it: {e}")))?;
             match server.wait_until_up(stop, say) {
                 Wait::Up => return Ok(server),
@@ -353,6 +362,7 @@ impl Server {
         helper: &LaunchHelper,
         launch: &Launch,
         terminal_env: &[(String, String)],
+        content: Option<&str>,
     ) -> std::io::Result<Server> {
         let password = Secret::random()?;
         let Some((program, args)) = helper.argv.split_first() else {
@@ -363,6 +373,10 @@ impl Server {
         cmd.envs(&launch.env);
         cmd.envs(terminal_env.iter().map(|(k, v)| (k, v)));
         cmd.env(PASSWORD_VARIABLE, password.reveal());
+        cmd.envs(NO_PROJECT_CONFIG);
+        if let Some(content) = content {
+            cmd.env(rules::CONTENT_VARIABLE, content);
+        }
         if !launch.cwd.is_empty() {
             cmd.current_dir(&launch.cwd);
         }
@@ -463,14 +477,15 @@ impl Server {
         argv
     }
 
-    /// Adds what the screen needs to the launch's environment: the password, and where a proxy is
-    /// set, that the server is not to be asked through it.
+    /// Adds what the screen needs to the launch's environment: the password, the switches, and
+    /// where a proxy is set, that the server is not to be asked through it.
     pub fn screen_env(
         &self,
         env: &mut std::collections::BTreeMap<String, String>,
         terminal_env: &[(String, String)],
     ) {
         env.insert(PASSWORD_VARIABLE.into(), self.password.reveal().into());
+        env.extend(NO_PROJECT_CONFIG.map(|(k, v)| (k.to_string(), v.to_string())));
         let set = |name: &str| {
             env.get(name)
                 .cloned()
