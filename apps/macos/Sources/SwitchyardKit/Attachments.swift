@@ -198,6 +198,9 @@ extension AppStore {
     }
 
     /// "Start agent" with files. True when the agent was made.
+    /// Kept per computer: the OpenCode notice of the first start is said once.
+    static let openCodeNoticeKey = "switchyard.openCodeNoticeShown"
+
     public func startAgent(_ request: CreateSession, with files: AttachedFiles, withoutThem: Bool = false) async -> Bool {
         var request = request
         // The form may have been made before Core said what it can.
@@ -210,6 +213,12 @@ extension AppStore {
                 let made = try await client.createSession(request)
                 upsert(made)
                 open(agent: made.id)
+                // OpenCode runs without asking: its notice is said at the first start only.
+                let defaults = UserDefaults.standard
+                if let note = agentKinds.firstStartNotice(for: made.agent, alreadyShown: defaults.bool(forKey: AppStore.openCodeNoticeKey)) {
+                    defaults.set(true, forKey: AppStore.openCodeNoticeKey)
+                    showToast(note, isError: false)
+                }
                 files.discard()
                 return true
             } catch CoreError.rpc(let code, let message) where code == CoreError.conflictCode && request.attachments != nil && message.contains("Update Switchyard") {

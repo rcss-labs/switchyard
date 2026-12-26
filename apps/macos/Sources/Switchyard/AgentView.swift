@@ -134,6 +134,18 @@ struct BannerRow: View {
     private var pane: DirectPaneState { .of(session, in: store, model: model) }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // A reason Core gives for an agent that has not failed (OpenCode waits for its server) is shown as written.
+            if let reason = session.bannerReason {
+                row(tint: .orange, icon: "exclamationmark.triangle.fill") {
+                    Text(verbatim: reason).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                } actions: {}
+            }
+            current
+        }
+    }
+
+    @ViewBuilder private var current: some View {
         if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
             // The terminal area says it itself, with the same button.
             EmptyView()

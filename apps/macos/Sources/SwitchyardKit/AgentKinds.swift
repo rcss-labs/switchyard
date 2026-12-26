@@ -27,9 +27,10 @@ public struct AgentKind: RawRepresentable, Codable, Sendable, Hashable {
 
     public static let claude = AgentKind(word: "claude")
     public static let codex = AgentKind(word: "codex")
+    public static let openCode = AgentKind(word: "opencode")
 
     /// The name before the table of Core is read; a kind the table does not name is shown by its word.
-    public var label: String { ["claude": "Claude Code", "codex": "Codex"][rawValue] ?? rawValue }
+    public var label: String { ["claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"][rawValue] ?? rawValue }
 }
 
 /// How an answer reaches the agent: `hook`, `api` or `keys`. A word this app does not know is `unknown`: nothing is offered for it.
@@ -177,6 +178,11 @@ public struct AgentKinds: Decodable, Sendable, Equatable {
         return notes
     }
 
+    /// The notice of an OpenCode agent's first start: once, so `alreadyShown` is the app's own record.
+    public func firstStartNotice(for kind: AgentKind, alreadyShown: Bool) -> String? {
+        kind.rawValue == Self.openCodeWord && !alreadyShown ? AgentKinds.openCodeAsksLess : nil
+    }
+
     public func offersRemoteControl(_ kind: AgentKind) -> Bool { info(kind)?.abilities.remoteControl == true }
 
     /// OpenCode gets its first message from Switchyard, and no pictures come with it.
@@ -194,5 +200,14 @@ public struct AgentKinds: Decodable, Sendable, Equatable {
     public func typesAnswers(_ kind: AgentKind) -> Bool {
         let way = answerWay(of: kind)
         return way == .hook || way == .keys
+    }
+}
+
+extension Session {
+    /// What a banner says about an agent that has not failed and is not interrupted: Core's reason, as written
+    /// (docs/api.md, "blind in the app"). Nil otherwise: a failed agent has its own block.
+    public var bannerReason: String? {
+        guard state != .failed, waitingReason != .interrupted, let failureReason, !failureReason.isEmpty else { return nil }
+        return failureReason
     }
 }

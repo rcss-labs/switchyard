@@ -122,3 +122,35 @@ struct AgentKindTableTests {
         #expect(store.agentKinds.offered(keeping: nil) == [.claude, .codex])
     }
 }
+
+struct OpenCodeNoticeTests {
+    private let blind = "Switchyard cannot see what this agent does. It runs; answer it in its terminal."
+
+    private func session(_ state: SessionState, waiting: WaitingReason? = nil, reason: String? = nil) -> Session {
+        var s = Session(id: "s", name: "s", agent: openCode, workspaceKind: .scratch, path: "/p", state: state, createdAt: Date())
+        s.waitingReason = waiting
+        s.failureReason = reason
+        return s
+    }
+
+    @Test func aRunningAgentShowsItsFailureReasonAsABanner() {
+        #expect(session(.running, reason: blind).bannerReason == blind)
+    }
+
+    @Test func itStillShowsWhileTheAgentWaits() {
+        #expect(session(.waitingOnMe, waiting: .terminal, reason: blind).bannerReason == blind)
+    }
+
+    @Test func aFailedOrInterruptedAgentShowsNoBannerOfThisKind() {
+        #expect(session(.failed, reason: blind).bannerReason == nil)
+        #expect(session(.waitingOnMe, waiting: .interrupted, reason: blind).bannerReason == nil)
+        #expect(session(.running).bannerReason == nil)
+    }
+
+    @Test func theFirstStartOfOpenCodeSaysItOnce() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.firstStartNotice(for: openCode, alreadyShown: false) == AgentKinds.openCodeAsksLess)
+        #expect(table.firstStartNotice(for: openCode, alreadyShown: true) == nil)
+        #expect(table.firstStartNotice(for: .claude, alreadyShown: false) == nil)
+    }
+}
