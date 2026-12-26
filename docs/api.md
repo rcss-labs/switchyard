@@ -1403,37 +1403,45 @@ A client keeps and shows a kind it does not know, under its `name`, and keeps an
 
 ## OpenCode
 
-OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`. An OpenCode agent cannot be started until Core has the capability `agent_opencode`. What is marked "(trial)" rests on OpenCode's pages alone and may be corrected once the real program was tried.
+OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`. An OpenCode agent cannot be started until Core has the capability `agent_opencode`. The events and fields are those recorded from OpenCode 2.6.7 (`crates/yard/tests/fixtures/opencode/`).
 
-**Two programs.** `yard run` starts the server (`opencode serve --hostname 127.0.0.1 --port N`), then the screen (`opencode --server http://127.0.0.1:N --session ID`, with `--prompt` at a first start). The server's password is made by `yard run` and is only in the environment of the two (`OPENCODE_PASSWORD`): never in a file, a log, a command line or a message to Core. The server listens on loopback only.
+**Two programs.** `yard run` starts the server (`opencode serve --hostname 127.0.0.1 --port N`), then the screen (`opencode --server http://127.0.0.1:N --session ID`). It never uses `--prompt`: tried with the real program, a message given that way did not always reach the configured model. The server's password is made by `yard run` and is only in the environment of the two (`OPENCODE_PASSWORD`): never in a file, a log, a command line or a message to Core. The server listens on loopback only.
 
-**`Launch.helper`** is `{kind: "opencode_server", argv}`: the server's command without the port; `argv` of the launch is the screen's command. `yard run` adds `--port N` to the one and `--server URL` to the other, and refuses a kind it does not know or a `--hostname` other than `127.0.0.1`. The server's program is always the program of the screen: whoever finds the full path of the one, Core or the Runner of a host, writes it into both. A `Launch` without it is written as before. On a host Core offers an OpenCode launch only when the Runner there is new enough: -32005 "Update Switchyard on this computer to use OpenCode."
+**`Launch.helper`** is `{kind: "opencode_server", argv, first_message?}`: the server's command without the port; `argv` of the launch is the screen's command. `yard run` adds `--port N` to the one and `--server URL` to the other, and refuses a kind it does not know or a `--hostname` other than `127.0.0.1`. The server's program is always the program of the screen: whoever finds the full path of the one, Core or the Runner of a host, writes it into both. A `Launch` without it is written as before. On a host Core offers an OpenCode launch only when the Runner there is new enough: -32005 "Update Switchyard on this computer to use OpenCode."
 
-**The conversation.** `Session.conversation_id` is OpenCode's session id, taken from `session_id` of `SessionStart`. A later start continues it with `--session ID`. When OpenCode refuses Switchyard's id at the first start (trial), `yard run` makes a session (`POST /api/session`) before the screen.
+**The first message** is `helper.first_message`: Switchyard's words for the agent, then the owner's message. It is in no `argv`, log or `Debug` output. `yard run` makes the session (`POST /api/session` with the id), reads the events, sends the message (`POST /api/session/ID/prompt`), and then starts the screen. It sends only when the session has no message yet, so a restart does not send it twice.
 
-**Events.** `yard run` reads `GET /api/event` and sends each event as `hook.event`, with the payload fields Core already reads (`session_id`, `tool_name`, `tool_input`, `last_assistant_message`, `error`, `notification_type`, `agent_id`, `agent_type`). The names of OpenCode's events are those of its server page; their fields, and so what fills each payload field, wait for the trial.
+**The conversation.** `Session.conversation_id` is OpenCode's session id. Core makes it at the first launch: `ses_` and 32 hexadecimal digits (OpenCode refuses an id that does not begin with `ses`). A later start continues it with `--session ID`. A session the owner makes on the screen with `/new` is told as the same agent; a later start opens the first one.
 
-| OpenCode | `hook.event` | Waits for the trial |
-|---|---|---|
-| `session.created` without a parent | `SessionStart` | the field of the id and of the parent |
-| `session.execution.started` | `UserPromptSubmit` | |
-| `session.tool.called` | `PreToolUse` | the fields of the tool and its input |
-| `session.tool.success`; `session.tool.failed` | `PostToolUse`; `PostToolUseFailure` | the fields that name the call |
-| `permission.asked` | `PermissionRequest` | the fields of the request and its id |
-| `form.created` | `Notification`, `notification_type` `elicitation_dialog`: it asks in its terminal | the fields |
-| `permission.replied`, `form.replied`, `form.cancelled` | the question is over | the fields that name the request |
-| `session.execution.succeeded`, else `session.idle` | `Stop`, with the last text | which of the two ends every turn; where the text is |
-| `session.execution.failed`; `session.execution.interrupted` | `StopFailure`; `Interrupt` | the field of the error |
-| `session.created` with a parent; that one's end | `SubagentStart`; `SubagentStop` | the field of the parent; which event ends it |
-| `session.usage.updated` | `Usage` | all fields, and how the model is named |
+**Events.** `yard run` reads `GET /api/event` (`types` once for each kind) and sends each event as `hook.event`, with the payload fields Core already reads (`session_id`, `tool_name`, `tool_input`, `last_assistant_message`, `error`, `notification_type`, `agent_id`, `agent_type`). The session of an event is `data.sessionID`.
 
-The stream does not send again what was missed. After each new connection `yard run` asks `GET /api/session/active` and `GET /api/session/ID/permission` and tells Core what changed.
+| OpenCode | `hook.event` |
+|---|---|
+| `session.created` without `data.parentID` | `SessionStart` |
+| `session.execution.started` | `UserPromptSubmit` |
+| `session.tool.called` (`data.id`, `data.input`; the name is in `session.tool.input.started`) | `PreToolUse` |
+| `session.tool.success`; `session.tool.failed` | `PostToolUse`; `PostToolUseFailure` |
+| `permission.asked` (`data.id`) | `PermissionRequest` |
+| `form.created` (`data.form.sessionID`) | `Notification`, `notification_type` `elicitation_dialog`: it asks in its terminal |
+| `permission.replied` (`data.requestID`), `form.replied`, `form.cancelled` (`data.id`) | the question is over |
+| `session.execution.succeeded` | `Stop`, with the text of the last `session.text.ended` |
+| `session.execution.failed` (`data.error`); `session.execution.interrupted` | `StopFailure`; `Interrupt` |
+| `session.created` with `data.parentID`; that session's `session.execution.*` | `SubagentStart`; `SubagentStop` |
+| `session.usage.updated`, with the model of `session.step.started` | `Usage` |
 
-**Answers.** `hook.event` answers `PermissionRequest` with `{question_id}`, and `yard run` waits with `hook.answer`, as Claude's hook does (see "Questions"). For a kind with `answers: api` the answer is `{reply: "once" | "reject"}` in place of `output` (trial: the body OpenCode takes); `yard run` posts it to that request. An answer given on the screen ends the wait with `over: true`. A form is answered in the terminal. Nothing is ever typed into the terminal for it.
+`session.idle` is never sent.
 
-**`Usage`** is an event of `hook.event` with the payload `{conversation_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?}`: the totals of the conversation for that model, not the growth, so one that is lost or sent twice does no harm. Reasoning tokens count as output. `cost_usd` is OpenCode's own figure.
+**All sessions of the server count.** A child works in the background: its parent's turn ends while the child still runs or asks, and then the parent runs again. What a child does carries `agent_id` (the child's session id) and `agent_type`. `yard run` holds the end of the agent's turn back while any session of the server runs, or has an open permission or form; when none does for 1 s, it sends the held `Stop`, `StopFailure` or `Interrupt`. The end of a session's execution ends every question still open for that session, because an interrupt drops a request without an event.
+
+The stream does not send again what was missed. After each new connection `yard run` asks `GET /api/session/active`, for each session it knows its open permissions and forms, `GET /api/session?parentID=` for children and `GET /api/session/ID` for the totals, and tells Core what changed.
+
+**Answers.** `hook.event` answers `PermissionRequest` with `{question_id}`, and `yard run` waits with `hook.answer`, as Claude's hook does (see "Questions"). For a kind with `answers: api` the answer is `{reply: "once" | "reject"}` in place of `output` `yard run` posts it to that request as OpenCode takes it: `{decision: "once"}`, or `{decision: "reject", message: "The owner said no."}` (without a message a refusal would end the whole turn). A 404 means that the question is over. An answer given on the screen ends the wait with `over: true`. A form is answered in the terminal. Nothing is ever typed into the terminal for it.
+
+**`Usage`** is an event of `hook.event` with the payload `{conversation_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?}`. `conversation_id` is the OpenCode session the totals belong to, the agent's or a child's (a parent's totals leave its children out). The numbers are the totals of that session, not the growth, so one that is lost or sent twice does no harm. `model` is `provider/id`, the model used last, or `unknown`: Core gives the growth to it. Totals that went down are a new base and add nothing. Reasoning tokens count as output. `cost_usd` is OpenCode's own figure, 0 for a model without prices.
 
 **The check.** `CliCheck.providers` names the providers that are connected (names only, never a key); `too_old` is true for OpenCode 1. `Settings.opencode_path` and `Host.opencode_path` name the program like the other two; they are left out when empty.
+
+**The model of each step** reaches Core with the events (`model`, `provider/id`). When the provider is `opencode`, OpenCode's own hosted models, and the check did not name it as connected, Core says once for a session: "This turn went to OpenCode's hosted model, not your configured one."
 
 **Failures**
 
@@ -1441,11 +1449,11 @@ The stream does not send again what was missed. After each new connection `yard 
 |---|---|
 | `opencode` is missing | "opencode was not found on this host. Install it, then retry." |
 | Version 1 | "This is OpenCode 1. Switchyard needs OpenCode 2." |
-| The server does not answer within 15 s | The screen starts alone with `--standalone`; `yard run` sends `Notification` with `notification_type` `blind`: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." |
+| The server does not answer within 15 s | The screen starts alone with `--standalone`; `yard run` sends `Notification` with `notification_type` `blind`: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." With `unsent: true`, when there was a first message: "Switchyard cannot see what this agent does. Your first message was not sent: type it in its terminal." |
 | The events stop | Tried again every 5 s; after 30 s the same `blind`. Any later event takes it back |
 | The Runner of a host is older | "Update Switchyard on this computer to use OpenCode." Nothing is started |
-| No provider is connected | The check: "No provider connected. Run `opencode auth login`." Start is still allowed |
-| The server dies | The screen ends; the agent is interrupted and comes back |
+| No stored login | The check: "No stored login. Providers in your OpenCode configuration are not listed." Start is allowed; it is no failure |
+| The server dies | `yard run` ends the open questions and stops the screen, which does not end by itself; the agent is interrupted and comes back |
 | A newer major version | The check: "Tried with OpenCode 2. This is 3; some of its state may be missing." |
 
 **Missing at first:** limits of plans, search, steps, the workers diagram, remote control, the skills and plugins page, Core's short questions, and the pictures of a first message. A form is answered in the terminal.
