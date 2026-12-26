@@ -492,14 +492,23 @@ async fn a_try_runs_the_check_where_the_agent_runs() {
     let dir = rig.root.clone();
     let (id, _yard) = running(&mut rig).await;
     let server_id = save(&mut rig, &id, "db1", "ssh").await;
+    accept_key(&mut rig, &id, &server_id).await;
     let list = rig.ok("servers.list", json!({"session_id": id})).await;
     let mut client = trying(&rig, &dir, &id, &server_id).await;
     assert_eq!(checks(&dir), [format!("connect db1 --check {id}")]);
     // Where `yard` asks: without it the check could not reach Core.
     let socket = std::fs::read_to_string(dir.join("sockets")).unwrap();
     assert_eq!(socket.trim(), rig.cfg.socket_path.display().to_string());
-    rig.ok("servers.result", result(&id, &server_id, &list, "ok"))
-        .await;
+    // What the check's `yard` does: it logs in, and says that it worked.
+    let given = ask(&mut rig, &id, &server_id, ATTEMPT[1]).await;
+    assert!(
+        given.get("error").is_none(),
+        "no password: {}",
+        given["error"]
+    );
+    let mut worked = result(&id, &server_id, &list, "ok");
+    worked["attempt"] = json!(ATTEMPT[1]);
+    rig.ok("servers.result", worked).await;
     std::fs::remove_file(dir.join("hold")).unwrap();
     let answer = client.recv().await.unwrap();
     assert_eq!(
