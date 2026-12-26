@@ -1875,3 +1875,96 @@ async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_o
     let state = std::fs::read_to_string(format!("/proc/{old}/stat"));
     assert!(!alive(old), "{state:?}");
 }
+
+/// Sends one request on `agent.sock` from a process that is not below this test. A shell starts
+/// a perl that waits until the shell has ended, so the perl is no longer this process's child.
+/// `None` when no answer came within three seconds (the call was relayed and is held at Core).
+async fn request_from_outside(dir: &Path, out: &str, method: &str, params: Value) -> Option<Value> {
+    const SCRIPT: &str = r#"perl -e "$0" "$1" "$$" "$2" > "$3" 2>&1 &"#;
+    const PERL: &str = "use IO::Socket::UNIX; select(undef,undef,undef,0.05) while getppid()==$ARGV[1]; my $s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s \"$ARGV[2]\\n\"; print scalar <$s>;";
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let out_path = dir.join(out);
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(SCRIPT)
+        .arg(PERL)
+        .arg(dir.join("agent.sock"))
+        .arg(request.to_string())
+        .arg(&out_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    for _ in 0..60 {
+        if let Ok(text) = std::fs::read_to_string(&out_path) {
+            if text.ends_with('\n') {
+                return serde_json::from_str(&text).ok();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+#[tokio::test]
+async fn a_hosts_run_still_gets_its_answer() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    // Core holds the call until its caller is gone; here it only has to arrive.
+    let dir = f.dir.path().to_path_buf();
+    tokio::spawn(async move {
+        agent_call(
+            &dir,
+            "hook.answer",
+            json!({"session_id": "s1", "question_id": "q1"}),
+        )
+        .await
+    });
+    wait_for("the relayed call", || seen(&f, "hook.answer").len() == 1).await;
+}
+
+#[tokio::test]
+async fn a_process_outside_the_run_cannot_wait_or_close_on_a_host() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    let waiting = json!({"session_id": "s1", "question_id": "q1"});
+    let closing = json!({"session_id": "s1", "question_id": "q1", "over": true});
+    for (out, params) in [("waiting.out", waiting), ("closing.out", closing)] {
+        let answer = request_from_outside(f.dir.path(), out, "hook.answer", params).await;
+        assert!(
+            answer.as_ref().is_some_and(|a| a["error"]["code"] == error_code::CALLER_REFUSED),
+            "not refused: {answer:?}"
+        );
+    }
+    assert!(seen(&f, "hook.answer").is_empty());
+}
+
+#[tokio::test]
+async fn an_adopted_run_keeps_its_check_on_the_new_connection() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut first = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    first.claim("s1").await.unwrap();
+    drop(first);
+    let adopt = json!({"session_id": "s1", "run_id": "r1", "generation": 1, "pid": CLI_PID, "pgid": CLI_PID, "process_start_time": 7});
+    let mut second = FakeRun::connect(f.dir.path()).await;
+    let deadline = tokio::time::Instant::now() + T;
+    while second.call("runs.adopt", adopt.clone()).await.is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "the run was not adopted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let waiting = json!({"session_id": "s1", "question_id": "q1"});
+    let answer = request_from_outside(f.dir.path(), "adopted.out", "hook.answer", waiting).await;
+    assert!(
+        answer.as_ref().is_some_and(|a| a["error"]["code"] == error_code::CALLER_REFUSED),
+        "not refused: {answer:?}"
+    );
+}

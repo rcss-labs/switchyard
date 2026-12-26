@@ -176,6 +176,9 @@ struct State {
     /// Without a Core, until when runs may go on.
     may_wait_until: Option<Instant>,
     next_conn: u64,
+    /// The pid of the process at the other end of each connection that the system named.
+    /// Dropped with its connection, so no entry outlives the process it names.
+    conn_pids: HashMap<u64, u32>,
     next_token: u64,
     first_sweep_done: bool,
 }
@@ -293,6 +296,21 @@ impl Hub {
         st.runs.values().any(|r| r.conn == Some(conn))
     }
 
+    /// Remembers the process at the other end of `conn`, when the system said which one it is.
+    pub fn conn_started_by(&self, conn: u64, pid: Option<u32>) {
+        if let Some(pid) = pid {
+            self.state.lock().unwrap().conn_pids.insert(conn, pid);
+        }
+    }
+
+    /// The `yard run` of this session, when the connection that holds its run is open and its
+    /// pid is known. `None` otherwise.
+    pub fn run_pid(&self, session_id: &str) -> Option<u32> {
+        let st = self.state.lock().unwrap();
+        let run = st.runs.values().find(|r| r.session_id == session_id)?;
+        st.conn_pids.get(&run.conn?).copied()
+    }
+
     // ----- the link -------------------------------------------------------------------------
 
     /// `runner.hello`. `peer` is the connection that said it.
@@ -384,6 +402,7 @@ impl Hub {
         let mut to_finish = Vec::new();
         {
             let mut st = self.state.lock().unwrap();
+            st.conn_pids.remove(&conn);
             if st.controller.as_ref().is_some_and(|c| c.conn == conn) {
                 st.controller = None;
                 {
