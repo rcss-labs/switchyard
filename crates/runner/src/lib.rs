@@ -10,6 +10,7 @@ pub mod bridge;
 mod bundles;
 pub mod caller;
 pub mod check;
+mod check_opencode;
 pub mod codex_config;
 pub mod link;
 pub mod logs;
