@@ -1821,7 +1821,9 @@ private slots:
         const auto y = [&] { auto *row = inboxRow(s, "n22"); return row ? qRound(row->mapToItem(list, QPointF()).y()) : -10000; };
         const int before = y();
         const auto readAnew = [&] {
+            QSignalSpy read(s.controller.inboxModel(), &QAbstractItemModel::dataChanged); // the end of a reading
             s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+            QTRY_VERIFY_WITH_TIMEOUT(!read.isEmpty(), 20000);
             s.settle(500);
         };
         // Marked seen and updated, above and on the chosen one.
@@ -1845,12 +1847,24 @@ private slots:
         QCOMPARE(s.controller.inbox()->get(0).value("itemId").toString(), QString("n24"));
         QCOMPARE(y(), before);
         QCOMPARE(list->property("chosenId").toString(), QString("n22"));
-        // Several at once: every one of them reaches the view as a change of its own.
-        s.daemon.inbox["n23"].updatedAt = now.addMSecs(1200);
-        s.daemon.inbox["n26"].updatedAt = now.addMSecs(1400);
-        s.daemon.inbox["n30"].updatedAt = now.addMSecs(1600);
-        readAnew();
+        // Several at once: every one of them reaches the view as a change of its own. The very next frame has the row
+        // in its place: it is painted here without a turn of the event loop, as a busy app does.
+        const auto move = [&](const QStringList &ids, int ms) {
+            for (const QString &id : ids) s.daemon.inbox[id].updatedAt = now.addMSecs(ms += 100);
+            s.controller.inboxModel()->sync(s.daemon.inbox.values());
+        };
+        const auto paint = [&] { s.window->quickWidget()->grabFramebuffer(); };
+        move({"n23", "n26", "n30"}, 1000);
+        paint();
         QCOMPARE(s.controller.inbox()->get(0).value("itemId").toString(), QString("n30"));
+        QCOMPARE(y(), before);
+        // Two readings before anything is painted.
+        move({"n25"}, 1500);
+        move({"n27"}, 1600);
+        paint();
+        QCOMPARE(s.controller.inbox()->get(0).value("itemId").toString(), QString("n27"));
+        QCOMPARE(y(), before);
+        s.settle(300);
         QCOMPARE(y(), before);
         // At the top of the list what arrives there is seen.
         QMetaObject::invokeMethod(list, "positionViewAtBeginning");
