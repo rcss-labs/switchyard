@@ -310,9 +310,12 @@ pub(super) fn said(shown: &Question) -> String {
     if shown.kind != QuestionKind::Permission {
         return shown.title.clone();
     }
-    let about = (shown.text != shown.title)
-        .then_some(&shown.text)
-        .or(shown.detail.as_ref());
+    // The command or path, on one line: the agent's description is not what runs.
+    let about = shown
+        .detail
+        .as_deref()
+        .map(|detail| detail.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|about| !about.is_empty());
     match about {
         Some(about) => format!("{}: {about}", shown.title),
         None => shown.title.clone(),
@@ -1071,6 +1074,9 @@ fn runs_a_command(tool: &str) -> bool {
     matches!(tool, "Bash" | "shell" | "exec_command" | "local_shell")
 }
 
+/// Marks a permission's description as the agent's word, not the command that runs.
+const AGENT_SAYS: &str = "The agent says: ";
+
 fn dialog_question(
     agent: AgentKind,
     call: &ToolCall,
@@ -1128,10 +1134,13 @@ fn dialog_question(
         } else {
             base
         };
-        let what_for = description.unwrap_or(&title);
-        let mut q = new_question(QuestionKind::Permission, &title, what_for, now);
+        let text = match description {
+            Some(description) => format!("{AGENT_SAYS}{description}"),
+            None => title.clone(),
+        };
+        let mut q = new_question(QuestionKind::Permission, &title, &text, now);
         q.title = shown_cut(&title).0;
-        q.text = shown_cut(what_for).0;
+        q.text = shown_cut(&text).0;
         q.detail = detail;
         q.yes_no = !cut;
         q.incomplete = cut;
