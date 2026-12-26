@@ -6,6 +6,7 @@ use crate::ctx::SettingsPage;
 use crate::notify::{Notifications, Posted, Sink};
 use crate::panel_tests::{all, named};
 use crate::runterm::tests::{pump_until, pump_until_idle, rig_with_agent};
+use crate::util::browser::{BROKEN, OPENED};
 use adw::prelude::*;
 use app_core::calendar::tray_entry;
 use app_core::controller::Controller;
@@ -13,7 +14,7 @@ use app_core::state::Notice;
 use app_core::testing::{enable_calendar, FakeCore, FakeData};
 use std::cell::RefCell;
 use std::rc::Rc;
-use switchyard_proto::{CalendarAccounts, Hold, NoticeKind};
+use switchyard_proto::{CalendarAccounts, Hold, NoticeKind, SignInState, SignInStep};
 
 struct Host {
     core: FakeCore,
@@ -354,7 +355,82 @@ fn without_the_capability_nothing_is_shown() {
     host.close();
 }
 
+fn disconnect_sends_an_empty_client_id() {
+    let host = Host::new(|_| {});
+    let _view = host.sources();
+    host.click("sy-calendar-disconnect");
+    let dialog = host.window.visible_dialog().expect("the question");
+    let said = gtk::glib::Quark::from_str("disconnect");
+    dialog.emit_by_name_with_details::<()>("response", said, &[&"disconnect"]);
+    pump_until("the request", || host.asked("calendar.set_client"));
+    assert_eq!(
+        host.core.last_params("calendar.set_client").unwrap(),
+        serde_json::json!({"client_id": ""})
+    );
+    host.close();
+}
+
+fn an_address_that_is_not_googles_is_not_opened() {
+    let host = Host::new(|data| {
+        let calendar = data.calendar.as_mut().unwrap();
+        calendar.sign_in_url = "https://accounts.google.com.example/auth".into();
+    });
+    let _view = host.sources();
+    OPENED.with_borrow_mut(Vec::clear);
+    host.click("sy-calendar-add");
+    pump_until("the words", || {
+        host.there("sy-calendar-said")
+            && host
+                .text("sy-calendar-said")
+                .ends_with("it was not opened.")
+    });
+    assert_eq!(OPENED.with_borrow(Vec::clone), Vec::<String>::new());
+    assert!(!host.controller.snapshot().calendar.signing_in);
+    host.close();
+}
+
+fn a_browser_that_cannot_be_started_ends_the_sign_in() {
+    let host = Host::new(|_| {});
+    let _view = host.sources();
+    BROKEN.set(true);
+    host.click("sy-calendar-add");
+    pump_until("the sign-in", || host.asked("calendar.sign_in"));
+    pump_until("the words", || {
+        host.there("sy-calendar-said")
+            && host.text("sy-calendar-said") == "The browser could not be opened."
+    });
+    assert!(!host.controller.snapshot().calendar.signing_in);
+    BROKEN.set(false);
+    host.close();
+}
+
+fn another_apps_sign_in_can_be_replaced() {
+    let host = Host::new(|data| {
+        let calendar = data.calendar.as_mut().unwrap();
+        calendar.accounts.sign_in = Some(SignInState {
+            state: SignInStep::Waiting,
+            problem: None,
+        });
+    });
+    let _view = host.sources();
+    assert!(host.there("sy-calendar-waiting") && !host.there("sy-calendar-cancel"));
+    assert!(host.there("sy-calendar-add"), "no Add account");
+    let again = host.widget::<gtk::Button>("sy-calendar-signin-1");
+    assert!(again.is_sensitive());
+    host.click("sy-calendar-add");
+    pump_until("Cancel", || host.there("sy-calendar-cancel"));
+    assert!(!host.there("sy-calendar-add"));
+    assert!(!host
+        .widget::<gtk::Button>("sy-calendar-signin-1")
+        .is_sensitive());
+    host.close();
+}
+
 pub fn the_calendar_screens() {
+    disconnect_sends_an_empty_client_id();
+    an_address_that_is_not_googles_is_not_opened();
+    a_browser_that_cannot_be_started_ends_the_sign_in();
+    another_apps_sign_in_can_be_replaced();
     the_card_without_a_client_shows_the_steps();
     an_expired_account_offers_sign_in();
     a_switch_of_the_card_saves();

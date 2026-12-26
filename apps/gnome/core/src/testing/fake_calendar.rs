@@ -18,6 +18,8 @@ pub struct FakeCalendar {
     pub offers_hold: bool,
     /// How many `calendar.accounts` still say `waiting` after the sign-in's connection closed.
     pub linger: u32,
+    /// What `calendar.sign_in` answers.
+    pub sign_in_url: String,
     closing: Option<u32>,
 }
 
@@ -30,6 +32,7 @@ pub fn enable_calendar(data: &mut FakeData) {
         offers_calendar: true,
         offers_hold: true,
         linger: 0,
+        sign_in_url: "http://127.0.0.1:9/o/oauth2/v2/auth".into(),
         closing: None,
     });
 }
@@ -121,7 +124,7 @@ pub(super) fn answer(
                 problem: None,
             });
             events.push(Event::CalendarChanged {});
-            Ok(json!({"url": "http://127.0.0.1:9/o/oauth2/v2/auth"}))
+            Ok(json!({"url": calendar.sign_in_url}))
         }
         "calendar.remove_account" => {
             let gone = params["account"].as_str().unwrap_or_default();
