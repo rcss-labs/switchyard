@@ -20,6 +20,8 @@ SyDialog {
     property bool replacing: false
     property bool forgetting: false
     property bool busy: false
+    /// The number of the save this form waits for: an answer to any other one is not its own.
+    property int pending: 0
     /// What was refused, by field.
     property var errors: ({})
 
@@ -41,6 +43,7 @@ SyDialog {
         replacing = false
         forgetting = false
         busy = false
+        pending = 0
         errors = ({})
         buttons.error = ""
         nameField.text = row.id ? app.plainText(row.name) : ""
@@ -72,16 +75,18 @@ SyDialog {
         busy = true
         errors = ({})
         buttons.error = ""
-        app.servers.save({ id: serverId, name: nameField.text, protocol: protocol, address: address.text, port: port.text, user: user.text, auth: auth, keyFile: keyFile.text },
+        pending = app.servers.newSave()
+        app.servers.save(pending, { id: serverId, name: nameField.text, protocol: protocol, address: address.text, port: port.text, user: user.text, auth: auth, keyFile: keyFile.text },
                          takesSecret && !showSaved ? secret.text : "", forgetting, tries)
     }
-    onClosed: { secret.clear(); busy = false }
+    onClosed: { secret.clear(); busy = false; pending = 0 }
 
     property Connections answers: Connections {
         target: app.servers
         enabled: form.busy
-        function onSaved() { form.close() }
-        function onRefused(field, message) {
+        function onSaved(number) { if (number === form.pending) form.close() }
+        function onRefused(number, field, message) {
+            if (number !== form.pending) return
             form.busy = false
             const shown = ({ name: true, protocol: true, auth: true, address: true, port: true, user: true, keyFile: form.auth === "key_file", secret: form.takesSecret })
             if (!shown[field]) {
@@ -231,8 +236,11 @@ SyDialog {
             visible: form.takesSecret
             name: "secret"
             label: form.auth === "key_file" ? "Passphrase" : "Password"
-            hint: (form.auth === "key_file" ? "Empty when the key has none, or your ssh-agent holds it. " : "")
-                  + "Kept in " + form.store + ". The agent is not shown it."
+            readonly property bool replacing: form.replacing && form.stored && form.auth === form.storedAuth
+            hintName: replacing ? "serverSecretStays" : ""
+            hint: replacing ? "Left empty, the saved " + (form.auth === "key_file" ? "passphrase" : "password") + " stays."
+                  : (form.auth === "key_file" ? "Empty when the key has none, or your ssh-agent holds it. " : "")
+                    + "Kept in " + form.store + ". The agent is not shown it."
             error: form.errors.secret || ""
             EntryField {
                 id: secret
@@ -244,6 +252,12 @@ SyDialog {
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 Accessible.name: form.auth === "key_file" ? "Passphrase" : "Password"
                 Accessible.description: form.errors.secret || ""
+            }
+            ActionButton {
+                objectName: "serverSecretKeep"
+                visible: secretRow.replacing
+                text: "Keep the saved one"
+                onClicked: { secret.clear(); form.replacing = false }
             }
             Words {
                 objectName: "serverSecretSaved"

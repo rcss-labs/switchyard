@@ -11,10 +11,23 @@ Rectangle {
     property bool hasRdpProgram: false
     signal editAsked()
     signal removeAsked()
+    /// A changed key is accepted only after both were shown again.
+    signal changeAsked(string fingerprint)
+
+    // Accept waits a moment after a key appears or changes: a click meant for what stood there before accepts nothing.
+    readonly property string offered: row.offered
+    property bool settled: false
+    onOfferedChanged: hold()
+    Component.onCompleted: hold()
+    function hold() {
+        settled = false
+        settle.restart()
+    }
+    Timer { id: settle; interval: 1000; onTriggered: card.settled = true }
 
     readonly property bool rdp: row.rdp === true
     readonly property bool certificate: row.offeredType === "Certificate"
-    readonly property bool waiting: row.trying === true
+    readonly property bool waiting: row.busy === true
 
     objectName: "server_" + key
     implicitHeight: column.implicitHeight + Look.m * 2
@@ -88,7 +101,7 @@ Rectangle {
             }
         }
         Line { objectName: "serverTarget-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; quiet: true; text: card.row.target }
-        Line { objectName: "serverProblem-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; text: card.row.problem; visible: !card.finished && text !== "" }
+        Line { objectName: "serverProblem-" + card.key; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; text: card.row.problem; color: card.row.keyChanged ? Look.toneInk("bad") : Look.ink; visible: !card.finished && text !== "" }
 
         ColumnLayout {
             visible: !card.finished && card.row.offered !== ""
@@ -120,6 +133,24 @@ Rectangle {
             color: Look.toneInk("attention")
             text: "No RDP program was found. Install FreeRDP."
         }
+        TextEdit {
+            objectName: "serverInstall-" + card.key
+            visible: card.rdp && !card.finished && !card.hasRdpProgram
+            Layout.fillWidth: true
+            readOnly: true
+            selectByMouse: true
+            activeFocusOnTab: true
+            textFormat: TextEdit.PlainText
+            wrapMode: TextEdit.Wrap
+            text: "sudo apt install freerdp3-x11"
+            color: Look.ink
+            selectionColor: Brand.signalOrange
+            selectedTextColor: Brand.carbon
+            font.family: "monospace"
+            font.pixelSize: Look.size(13)
+            font.underline: activeFocus
+            Accessible.name: "Command to install FreeRDP: " + text
+        }
 
         // At the right, and on a second line where one is too narrow; Tab goes through them as they are read.
         Flow {
@@ -140,10 +171,19 @@ Rectangle {
             ActionButton {
                 objectName: "serverAccept-" + card.key
                 visible: card.row.offered !== ""
-                enabled: !card.waiting
+                enabled: !card.waiting && card.settled
                 text: card.row.accept
                 Accessible.name: text + " of " + card.row.name
-                onClicked: app.servers.acceptKey(card.key, card.row.offered)
+                /// The key that stood there when the button went down.
+                property string seen: ""
+                onPressed: seen = card.row.offered
+                onCanceled: seen = ""
+                onClicked: {
+                    const fingerprint = seen || card.row.offered
+                    seen = ""
+                    if (card.row.keyChanged) card.changeAsked(fingerprint)
+                    else app.servers.acceptKey(card.key, fingerprint)
+                }
             }
             ActionButton {
                 objectName: "serverOpen-" + card.key

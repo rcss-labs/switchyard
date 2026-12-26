@@ -225,7 +225,7 @@ public:
     void seedServers(const QString &session = QStringLiteral("s3"));
     QMap<QString, QJsonObject> serverLists;                             // session id -> Servers
     QList<QJsonObject> serverSaves, serverTries, serverAccepts, serverRemovals, serverOpens; // params
-    bool tryDeferred = false;
+    bool tryDeferred = false, serverSaveDeferred = false, serverAcceptDeferred = false;
     std::optional<QPair<int, QString>> serverSaveFailure, serverTryFailure, serverOpenFailure;
     QString serverSaveField; // `data.field` of the refusal of a save; empty: the refusal names none
     QStringList serverOpenArgv{"true"};

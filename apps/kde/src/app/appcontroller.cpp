@@ -1,3 +1,4 @@
+#include <QRegularExpression>
 #include "appcontroller.h"
 #include <QStandardPaths>
 #include <QDir>
@@ -108,6 +109,16 @@ AppController::AppController(QObject *parent)
       m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); }),
       m_servers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); })
 {
+    // docs/api.md "Hosts": Core sends the command for a host it cannot use. For one that is connected but too old for the
+    // servers it is the same command, put together here when nothing in it needs quoting.
+    m_servers.setHostCommand([this](const QString &name) -> QString {
+        const auto host = m_hosts.find(name);
+        if (!host || (host->status != HostStatus::Connected && host->status != HostStatus::NeedsUpdate)) return {};
+        if (!host->updateCommand.isEmpty()) return host->updateCommand;
+        static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9._@:-]*$"));
+        if (!plain.match(host->name).hasMatch() || !plain.match(host->sshTarget).hasMatch()) return {};
+        return QStringLiteral("yard host add %1 %2").arg(host->name, host->sshTarget);
+    });
     // What was typed for a sign that is over stays; only the note that something was sent goes with it.
     connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
         const QString key = "circles:" + id;

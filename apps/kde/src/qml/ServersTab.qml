@@ -11,6 +11,9 @@ Item {
     readonly property var view: app.servers.revision >= 0 ? app.servers.view : ({})
     /// A finished agent keeps its list, without buttons.
     readonly property bool finished: agent.state === "done"
+    // Nothing can be used although the agent runs and its host is reachable (the command is empty otherwise).
+    readonly property bool outdated: view.loaded === true && view.usable !== true && (view.updateCommand || "") !== ""
+                                     && (agent.state === "running" || agent.state === "waiting_on_me")
 
     readonly property bool looking: app.panel === "servers" && app.windowShown
     property string shownFor: ""
@@ -20,7 +23,7 @@ Item {
     onLookingChanged: watch()
     onAgentChanged: {
         // A form or a question was about the agent that was on screen.
-        if (shownFor !== "" && shownFor !== (agent.id || "")) { form.close(); removal.close() }
+        if (shownFor !== "" && shownFor !== (agent.id || "")) { form.close(); removal.close(); change.close() }
         shownFor = agent.id || ""
         watch()
     }
@@ -57,7 +60,7 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Look.m
-                    Line { quiet: true; text: "This agent reaches them by name: yard connect NAME" }
+                    Line { objectName: "serversReach"; visible: !tab.finished; quiet: true; text: "This agent reaches them by name: yard connect NAME" }
                     ActionButton {
                         objectName: "serverAdd"
                         visible: !tab.finished && tab.view.loaded === true
@@ -83,6 +86,30 @@ Item {
                         text: tab.view.note || ""
                     }
                 }
+                // A Runner too old for servers: what the owner runs, as on the Hosts screen.
+                ColumnLayout {
+                    visible: tab.outdated
+                    Layout.fillWidth: true
+                    spacing: Look.xs
+                    Line { quiet: true; text: "Run this on this computer:" }
+                    TextEdit {
+                        objectName: "serversUpdateCommand"
+                        Layout.fillWidth: true
+                        readOnly: true
+                        selectByMouse: true
+                        activeFocusOnTab: true
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        text: tab.view.updateCommand || ""
+                        color: Look.ink
+                        selectionColor: Brand.signalOrange
+                        selectedTextColor: Brand.carbon
+                        font.family: "monospace"
+                        font.pixelSize: Look.size(13)
+                        font.underline: activeFocus
+                        Accessible.name: "Command that updates Switchyard there: " + text
+                    }
+                }
                 Line { objectName: "serversError"; visible: text !== ""; color: Look.toneInk("bad"); text: tab.view.error || "" }
                 Line { visible: tab.view.loaded !== true && (tab.view.error || "") === ""; quiet: true; text: "Reading\u2026" }
                 EmptyNote {
@@ -103,6 +130,7 @@ Item {
                         hasRdpProgram: tab.view.hasRdpProgram === true
                         onEditAsked: form.edit(row)
                         onRemoveAsked: removal.ask(row)
+                        onChangeAsked: (fingerprint) => change.ask(row, fingerprint)
                     }
                 }
             }
@@ -113,6 +141,60 @@ Item {
         id: form
         view: tab.view
         onHost: !!tab.agent.host && tab.agent.host !== "local"
+    }
+
+    // Both keys as they were when it was asked; Core refuses when the server shows yet another one by now.
+    SyDialog {
+        id: change
+        objectName: "serverKeyChange"
+        property var server: ({})
+        property string fingerprint: ""
+        function ask(row, offered) { server = row; fingerprint = offered; open() }
+        preferredWidth: Look.size(520)
+        title: (server.accept || "Accept the new key") + "?"
+        component Print: ColumnLayout {
+            id: print_
+            property string label
+            property alias value: digits.text
+            property alias valueName: digits.objectName
+            Layout.fillWidth: true
+            spacing: 0
+            Words { Layout.fillWidth: true; wrapMode: Text.Wrap; small: true; quiet: true; text: print_.label }
+            TextEdit {
+                id: digits
+                Layout.fillWidth: true
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnTab: true
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.WrapAnywhere
+                color: Look.ink
+                selectionColor: Brand.signalOrange
+                selectedTextColor: Brand.carbon
+                font.family: "monospace"
+                font.pixelSize: Look.size(13)
+                font.underline: activeFocus
+                Accessible.name: print_.label + ": " + text
+            }
+        }
+        Words {
+            Layout.fillWidth: true
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            color: Look.toneInk("bad")
+            text: (change.server.name || "") + " no longer shows what you accepted. That is so after it was set up anew, and also when another machine answers in its place."
+        }
+        Print { label: "Accepted before \u00b7 " + (change.server.acceptedType || ""); value: change.server.accepted || ""; valueName: "serverKeyOld" }
+        Print { label: "Shown now \u00b7 " + (change.server.offeredType || ""); value: change.fingerprint; valueName: "serverKeyNew" }
+        footer: DialogButtons {
+            objectName: "serverKeyButtons"
+            acceptText: change.server.accept || "Accept the new key"
+            destructive: true
+            onRejected: change.close()
+            onAccepted: {
+                app.servers.acceptKey(change.server.id, change.fingerprint)
+                change.close()
+            }
+        }
     }
 
     SyDialog {

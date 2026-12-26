@@ -72,6 +72,7 @@ void FakeDaemon::installServers()
     m_server.setHandler("servers.list", [listOf](const QJsonObject &p) { return FakeReply::ok(listOf(p)); });
     m_server.setHandler("servers.save", [this, listOf](const QJsonObject &p) {
         serverSaves << p;
+        if (serverSaveDeferred) return FakeReply::defer();
         if (serverSaveFailure) {
             FakeReply refusal = FakeReply::error(serverSaveFailure->first, serverSaveFailure->second);
             if (!serverSaveField.isEmpty()) refusal.errorData = QJsonObject{{"field", serverSaveField}};
@@ -109,6 +110,7 @@ void FakeDaemon::installServers()
     });
     m_server.setHandler("servers.accept_key", [this, listOf](const QJsonObject &p) {
         serverAccepts << p;
+        if (serverAcceptDeferred) return FakeReply::defer();
         const QString session = p.value("session_id").toString(), id = p.value("id").toString();
         for (const auto &value : listOf(p).value("servers").toArray()) {
             const QJsonObject s = value.toObject();

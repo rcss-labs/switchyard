@@ -494,6 +494,15 @@ static void closed(Harness &s, const char *name)
     s.settle(200);
 }
 
+/// db1's key is another one than the accepted one.
+static void changedKey(Harness &s)
+{
+    s.daemon.setServer("s3", "v1", {{"host_key", QJsonObject{{"state", "changed"},
+        {"accepted", QJsonObject{{"key_type", "ssh-ed25519"}, {"fingerprint", "SHA256:old"}}},
+        {"offered", QJsonObject{{"key_type", "ssh-ed25519"}, {"fingerprint", "SHA256:new"}}}}},
+        {"state", "needs_you"}, {"problem", QJsonObject{{"kind", "host_key_changed"}, {"text", "The server's key has changed."}}}});
+}
+
 class TstQml : public QObject {
     Q_OBJECT
 private slots:
@@ -10285,6 +10294,7 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         QVERIFY(!shown(s, "serverAccept-v1") && !shown(s, "serverOpen-v1") && shown(s, "serverOpen-v3"));
         QVERIFY(!shown(s, "serverNoRdp-v3"));
         QCOMPARE(s.itemNamed("serverAccept-v2")->property("text").toString(), QString("Accept key"));
+        QTRY_VERIFY(s.itemNamed("serverAccept-v2")->isEnabled());
         QVERIFY(press(s, "serverAccept-v2"));
         QTRY_VERIFY(!shown(s, "serverAccept-v2"));
         QCOMPARE(s.daemon.serverAccepts.last().value("fingerprint").toString(), QString("SHA256:Bta5dGXHsid8pl8wqy/jg5nNDGLrGsAQqbt5u+yc1w0"));
@@ -10331,10 +10341,10 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         QJsonObject list = s.daemon.serverLists.value("s3");
         list.remove("rdp_program");
         list.insert("usable", false);
-        list.insert("note", "Update Switchyard on build-box to use servers.");
+        list.insert("note", "Update Switchyard on debian-box to use servers.");
         s.daemon.serverLists.insert("s3", list);
         openServers(s);
-        QCOMPARE(wordsOf(s, "serversNote"), QString("Update Switchyard on build-box to use servers."));
+        QCOMPARE(wordsOf(s, "serversNote"), QString("Update Switchyard on debian-box to use servers."));
         QCOMPARE(wordsOf(s, "serverNoRdp-v3"), QString("No RDP program was found. Install FreeRDP."));
         QVERIFY(!s.itemNamed("serverOpen-v3")->isEnabled() && !s.itemNamed("serverTry-v1")->isEnabled());
         QVERIFY(s.itemNamed("serverEdit-v1")->isEnabled() && shown(s, "serverAdd"));
@@ -10350,6 +10360,7 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         QTRY_COMPARE(wordsOf(s, "serversNote"), QString("This agent is finished. Its passwords are deleted."));
         QTRY_VERIFY(shown(s, "serverName-v1"));
         QVERIFY(!shown(s, "serverState-v1") && !shown(s, "serverProblem-v4") && !shown(s, "serverOffered-v2"));
+        QVERIFY(!shown(s, "serversReach"));
         for (const char *button : {"serverAdd", "serverTry-v1", "serverEdit-v1", "serverRemove-v1", "serverOpen-v3", "serverAccept-v2"})
             QVERIFY2(!shown(s, button), button);
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
@@ -10452,7 +10463,7 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         Harness s(false);
         s.daemon.seedDemo();
         s.daemon.seedServers();
-        s.daemon.sessions["s3"].host = "build-box";
+        s.daemon.sessions["s3"].host = "debian-box";
         QJsonObject list = s.daemon.serverLists.value("s3");
         list.insert("computer", "build-box");
         s.daemon.serverLists.insert("s3", list);
@@ -10516,6 +10527,132 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void aKeyIsNotAcceptedBeforeItCouldBeRead()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.seedServers();
+        openServers(s);
+        QTRY_VERIFY(s.itemNamed("serverAccept-v2")->isEnabled());
+        const auto offer = [&s](const char *print) {
+            s.daemon.setServer("s3", "v2", {{"host_key", QJsonObject{{"state", "offered"}, {"offered", QJsonObject{{"key_type", "ssh-ed25519"}, {"fingerprint", print}}}}}});
+            s.daemon.serversChanged("s3");
+            QTRY_COMPARE(wordsOf(s, "serverOffered-v2"), QString(print));
+        };
+        offer("SHA256:second");
+        auto *accept = s.itemNamed("serverAccept-v2");
+        QVERIFY(!accept->isEnabled());
+        QElapsedTimer held;
+        held.start();
+        QTRY_VERIFY(accept->isEnabled());
+        QVERIFY(held.elapsed() > 600);
+        // The key changes between the press and the release: nothing is accepted.
+        const QPoint at = sceneRect(accept).center();
+        QTest::mousePress(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, at);
+        offer("SHA256:third");
+        QTest::mouseRelease(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, at);
+        s.settle(200);
+        QCOMPARE(s.server.countOf("servers.accept_key"), 0);
+        QTRY_VERIFY(accept->isEnabled());
+        click(s, "serverAccept-v2");
+        QTRY_COMPARE(s.server.countOf("servers.accept_key"), 1);
+        QCOMPARE(s.daemon.serverAccepts.last().value("fingerprint").toString(), QString("SHA256:third"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aChangedKeyIsAcceptedOnlyAfterBothWereShownAgain()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.seedServers();
+        changedKey(s);
+        openServers(s);
+        QCOMPARE(wordsOf(s, "serverState-v1"), QString("Key changed"));
+        QCOMPARE(s.itemNamed("serverProblem-v1")->property("color").value<QColor>(), s.itemNamed("serverState-v1")->property("color").value<QColor>());
+        QTRY_VERIFY(s.itemNamed("serverAccept-v1")->isEnabled());
+        QVERIFY(press(s, "serverAccept-v1"));
+        QTRY_VERIFY(isOpen(s, "serverKeyChange"));
+        QCOMPARE(s.server.countOf("servers.accept_key"), 0);
+        QCOMPARE(wordsOf(s, "serverKeyOld"), QString("SHA256:old"));
+        QCOMPARE(wordsOf(s, "serverKeyNew"), QString("SHA256:new"));
+        click(s, "serverKeyButtonsCancel");
+        QTRY_VERIFY(!isOpen(s, "serverKeyChange"));
+        QCOMPARE(s.server.countOf("servers.accept_key"), 0);
+        QVERIFY(press(s, "serverAccept-v1"));
+        QTRY_VERIFY(isOpen(s, "serverKeyChange"));
+        click(s, "serverKeyButtonsAccept");
+        QTRY_COMPARE(s.server.countOf("servers.accept_key"), 1);
+        QCOMPARE(s.daemon.serverAccepts.last().value("fingerprint").toString(), QString("SHA256:new"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aLateAnswerDoesNotLandInAnotherForm()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.seedServers();
+        s.daemon.seedServers("s4");
+        openServers(s);
+        s.daemon.serverSaveDeferred = true;
+        const auto fill = [&s](const QString &name) {
+            QVERIFY(press(s, "serverAdd"));
+            QTRY_VERIFY(isOpen(s, "serverForm"));
+            write(s, "serverFormName", name);
+            write(s, "serverFormAddress", "db2.example");
+        };
+        fill("first");
+        QVERIFY(press(s, "serverFormButtonsAccept"));
+        closed(s, "serverForm"); // cancelled while it is saved
+        fill("second");
+        QVERIFY(press(s, "serverFormButtonsAccept"));
+        QTRY_COMPARE(s.server.countOf("servers.save"), 2);
+        QVERIFY(s.server.release("servers.save", FakeReply::ok(s.daemon.serverLists.value("s3"))));
+        s.settle(300);
+        QVERIFY(isOpen(s, "serverForm"));
+        QCOMPARE(s.itemNamed("serverFormName")->property("text").toString(), QString("second"));
+        closed(s, "serverForm");
+        // Another agent's form hears nothing of this one's save.
+        s.controller.openAgent("s4", "terminal");
+        s.settle(400);
+        if (s.controller.panel() != "servers") s.controller.togglePanel("servers");
+        QTRY_VERIFY(shown(s, "serverAdd"));
+        fill("third");
+        QVERIFY(s.server.release("servers.save", FakeReply::error(-32602, "of another agent")));
+        s.settle(300);
+        QCOMPARE(s.itemNamed("serverFormButtons")->property("error").toString(), QString());
+        QVERIFY(isOpen(s, "serverForm"));
+        closed(s, "serverForm");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theServersPanelGivesTheCommandsAndSaysWhatStaysSaved()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.seedServers();
+        s.daemon.sessions["s3"].host = "debian-box";
+        QJsonObject list = s.daemon.serverLists.value("s3");
+        list.remove("rdp_program");
+        list.insert("usable", false);
+        list.insert("note", "Update Switchyard on debian-box to use servers.");
+        s.daemon.serverLists.insert("s3", list);
+        openServers(s);
+        QVERIFY(wordsOf(s, "serversUpdateCommand").startsWith("yard host add debian-box "));
+        QVERIFY(s.itemNamed("serversUpdateCommand")->property("selectByMouse").toBool());
+        QCOMPARE(wordsOf(s, "serverInstall-v3"), QString("sudo apt install freerdp3-x11"));
+        QVERIFY(s.itemNamed("serverInstall-v3")->property("selectByMouse").toBool());
+        QVERIFY(press(s, "serverEdit-v1"));
+        QTRY_VERIFY(isOpen(s, "serverForm"));
+        QVERIFY(press(s, "serverSecretReplace"));
+        QCOMPARE(wordsOf(s, "serverSecretStays"), QString("Left empty, the saved password stays."));
+        write(s, "serverFormSecret", "typed");
+        QVERIFY(press(s, "serverSecretKeep"));
+        QVERIFY(shown(s, "serverSecretSaved") && !shown(s, "serverFormSecret"));
+        QVERIFY(s.itemNamed("serverFormSecret")->property("text").toString().isEmpty());
+        closed(s, "serverForm");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     /// Pictures of the panel and the form, in SY_SCREENSHOT_DIR.
     void picturesOfTheServers()
     {
@@ -10573,6 +10710,14 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
             form(s, "form-own", [&] { add("own"); });
             form(s, "form-rdp", [&] { add("password", true); });
             form(s, "form-saved", [&] { QVERIFY(press(s, "serverEdit-v1")); });
+            form(s, "form-replace", [&] {
+                QVERIFY(press(s, "serverEdit-v1"));
+                QTRY_VERIFY(isOpen(s, "serverForm"));
+                QVERIFY(press(s, "serverSecretReplace"));
+                s.settle(200);
+                auto *flick = serverDialog(s, "serverForm")->property("flickable").value<QQuickItem *>();
+                flick->setProperty("contentY", qMax(0.0, flick->property("contentHeight").toDouble() - flick->height()));
+            });
             form(s, "form-refused", [&] {
                 s.daemon.serverSaveFailure = {-32602, "Put the user name and the port into their own fields."};
                 s.daemon.serverSaveField = "address";
@@ -10602,6 +10747,15 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
             list(s, {s.daemon.serverLists.value("s3").value("servers").toArray().at(0)});
             openServers(s, 1);
             pictures(s, "servers-changed-key");
+            for (const auto &[size, suffix] : {std::pair{QSize(1360, 860), ""}, std::pair{QSize(960, 640), "-small"}}) {
+                s.window->resize(size);
+                QTRY_VERIFY(s.itemNamed("serverAccept-v1")->isEnabled());
+                QVERIFY(press(s, "serverAccept-v1"));
+                QTRY_VERIFY(isOpen(s, "serverKeyChange"));
+                s.settle(300);
+                s.shot(schemeName() + "-servers-accept-changed" + suffix);
+                closed(s, "serverKeyChange");
+            }
             list(s, {sketch.at(2)});
             QJsonObject l = s.daemon.serverLists.value("s3");
             l.remove("rdp_program");
@@ -10614,12 +10768,23 @@ void theTabsOfSkillsShowTheTabThatIsOpenWhenLeavingIsAsked()
             Harness s(false);
             s.daemon.seedDemo();
             s.daemon.seedServers();
-            s.daemon.sessions["s3"].host = "build-box";
+            s.daemon.sessions["s3"].host = "debian-box";
             QJsonObject l = s.daemon.serverLists.value("s3");
-            l.insert("computer", "build-box");
+            l.insert("computer", "debian-box");
             s.daemon.serverLists.insert("s3", l);
             openServers(s);
             pictures(s, "servers-host");
+            l.insert("usable", false);
+            l.insert("note", "Update Switchyard on debian-box to use servers.");
+            s.daemon.serverLists.insert("s3", l);
+            s.daemon.serversChanged("s3");
+            QTRY_VERIFY(shown(s, "serversUpdateCommand"));
+            pictures(s, "servers-host-update");
+            l.insert("usable", true);
+            l.remove("note");
+            s.daemon.serverLists.insert("s3", l);
+            s.daemon.serversChanged("s3");
+            QTRY_VERIFY(!shown(s, "serversUpdateCommand"));
             form(s, "form-host-key-file", [&] {
                 QVERIFY(press(s, "serverAdd"));
                 QTRY_VERIFY(isOpen(s, "serverForm"));

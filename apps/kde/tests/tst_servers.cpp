@@ -35,6 +35,12 @@ class TstServers : public QObject {
         }
         QVariantMap row(const QString &id) const { return servers->rows()->at(servers->rows()->rowOf(id)); }
         QString text(const QString &id, const char *key) const { return row(id).value(key).toString(); }
+        int save(const QVariantMap &form, const QString &secret, bool forget, bool andTry)
+        {
+            const int number = servers->newSave();
+            servers->save(number, form, secret, forget, andTry);
+            return number;
+        }
         static QVariantMap form(const QString &name, const QString &auth = "password", const QString &protocol = "ssh")
         {
             return {{"name", name}, {"protocol", protocol}, {"address", "db2.example"}, {"port", ""}, {"user", ""}, {"auth", auth}, {"keyFile", "~/.ssh/id_deploy"}};
@@ -129,14 +135,14 @@ private slots:
         QSignalSpy saved(e.servers, &ServersController::saved);
         QVariantMap form = Env::form("  db2  ");
         form["address"] = " db2.example ";
-        e.servers->save(form, "", false, false);
+        e.save(form, "", false, false);
         QTRY_COMPARE(saved.size(), 1);
         QCOMPARE(e.env.daemon.serverSaves.last(),
                  (QJsonObject{{"session_id", "s3"}, {"server", QJsonObject{{"name", "db2"}, {"protocol", "ssh"}, {"address", "db2.example"}, {"auth", "password"}}}}));
         form = Env::form("db3", "key_file");
         form["port"] = " 2200 ";
         form["user"] = "deploy";
-        e.servers->save(form, " pass phrase ", false, false);
+        e.save(form, " pass phrase ", false, false);
         QTRY_COMPARE(saved.size(), 2);
         QCOMPARE(e.env.daemon.serverSaves.last(),
                  (QJsonObject{{"session_id", "s3"}, {"secret", " pass phrase "},
@@ -144,13 +150,13 @@ private slots:
         // A way of signing in that takes no password sends none, and no path of a key.
         form = Env::form("db4", "own");
         form["id"] = "v1";
-        e.servers->save(form, "typed before the choice", true, false);
+        e.save(form, "typed before the choice", true, false);
         QTRY_COMPARE(saved.size(), 3);
         QCOMPARE(e.env.daemon.serverSaves.last(),
                  (QJsonObject{{"session_id", "s3"}, {"server", QJsonObject{{"id", "v1"}, {"name", "db4"}, {"protocol", "ssh"}, {"address", "db2.example"}, {"auth", "own"}}}}));
         form = Env::form("db1");
         form["id"] = "v4";
-        e.servers->save(form, "", true, false);
+        e.save(form, "", true, false);
         QTRY_COMPARE(saved.size(), 4);
         QCOMPARE(e.env.daemon.serverSaves.last().value("forget_secret").toBool(), true);
         QVERIFY(!e.env.daemon.serverSaves.last().contains("secret"));
@@ -169,8 +175,8 @@ private slots:
         for (const QString &port : {"ssh", "0", "65536", "22a"}) {
             QVariantMap form = Env::form("db2");
             form["port"] = port;
-            e.servers->save(form, "", false, false);
-            QCOMPARE(refused.takeFirst().at(0).toString(), QString("port"));
+            e.save(form, "", false, false);
+            QCOMPARE(refused.takeFirst().at(1).toString(), QString("port"));
         }
         QCOMPARE(e.env.server.countOf("servers.save"), 0);
     }
@@ -195,10 +201,10 @@ private slots:
         e.env.daemon.serverSaveFailure = {-32602, message};
         e.env.daemon.serverSaveField = named;
         QSignalSpy refused(e.servers, &ServersController::refused), saved(e.servers, &ServersController::saved);
-        e.servers->save(Env::form("db2"), "", false, true);
+        e.save(Env::form("db2"), "", false, true);
         QTRY_COMPARE(refused.size(), 1);
-        QCOMPARE(refused.at(0).at(0).toString(), field);
-        QCOMPARE(refused.at(0).at(1).toString(), message);
+        QCOMPARE(refused.at(0).at(1).toString(), field);
+        QCOMPARE(refused.at(0).at(2).toString(), message);
         QCOMPARE(saved.size(), 0);
         QCOMPARE(e.env.server.countOf("servers.try"), 0);
     }
@@ -207,7 +213,7 @@ private slots:
     {
         Env e([](FakeDaemon &d) { d.tryDeferred = true; });
         e.show();
-        e.servers->save(Env::form("db2"), "x", false, true);
+        e.save(Env::form("db2"), "x", false, true);
         QTRY_COMPARE(e.env.server.countOf("servers.try"), 1);
         const QString id = e.env.daemon.serverTries.last().value("id").toString();
         QTRY_VERIFY(e.row(id).value("trying").toBool());
@@ -283,6 +289,7 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QByteArray("a b; c")); // one argument, no shell of ours
         QCOMPARE(e.text("v3", "note"), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(!e.row("v3").value("opening").toBool(), 5000);
         e.env.daemon.serverOpenArgv = {"sh", "-c", "echo chatter >&2; echo 'yard: the certificate has changed.' >&2; exit 1"};
         e.servers->open("v3");
         QTRY_COMPARE(e.text("v3", "note"), QString("yard: the certificate has changed."));
@@ -306,6 +313,135 @@ private slots:
         time.start();
         delete e; // the desktop stays open; quitting does not wait for it
         QVERIFY(time.elapsed() < 2000);
+    }
+
+    void anAnswerNamesItsSaveAndAnotherAgentsIsNotHeard()
+    {
+        Env e([](FakeDaemon &d) { d.serverSaveDeferred = true; });
+        e.show();
+        QSignalSpy saved(e.servers, &ServersController::saved), refused(e.servers, &ServersController::refused);
+        const int first = e.save(Env::form("db2"), "", false, false);
+        const int second = e.save(Env::form("db3"), "", false, false);
+        QVERIFY(first != second);
+        QTRY_COMPARE(e.env.server.countOf("servers.save"), 2);
+        QVERIFY(e.env.server.release("servers.save", FakeReply::error(-32602, "no")));
+        QTRY_COMPARE(refused.size(), 1);
+        QCOMPARE(refused.at(0).at(0).toInt(), first);
+        QVERIFY(e.env.server.release("servers.save", FakeReply::ok(e.env.daemon.serverLists.value("s3"))));
+        QTRY_COMPARE(saved.size(), 1);
+        QCOMPARE(saved.at(0).at(0).toInt(), second);
+        // Late answers about the agent that was on screen say nothing.
+        e.save(Env::form("db4"), "", false, true);
+        e.save(Env::form("db5"), "", false, true);
+        QTRY_COMPARE(e.env.server.countOf("servers.save"), 4);
+        e.servers->showFor("s4", true);
+        QVERIFY(e.env.server.release("servers.save", FakeReply::error(-32602, "no")));
+        QVERIFY(e.env.server.release("servers.save", FakeReply::ok(e.env.daemon.serverLists.value("s3"))));
+        QTest::qWait(200);
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(refused.size(), 1);
+        QCOMPARE(e.env.server.countOf("servers.try"), 0);
+    }
+
+    void oneRequestForAServerAtATime()
+    {
+        Env e([](FakeDaemon &d) { d.serverAcceptDeferred = true; });
+        e.show();
+        e.servers->acceptKey("v2", "SHA256:x");
+        e.servers->acceptKey("v2", "SHA256:x");
+        e.servers->remove("v2");
+        e.servers->tryServer("v2");
+        QTRY_VERIFY(e.row("v2").value("busy").toBool());
+        QTest::qWait(150);
+        QCOMPARE(e.env.server.countOf("servers.accept_key"), 1);
+        QCOMPARE(e.env.server.countOf("servers.remove"), 0);
+        QCOMPARE(e.env.server.countOf("servers.try"), 0);
+        e.servers->tryServer("v1"); // another server is not held
+        QTRY_COMPARE(e.env.server.countOf("servers.try"), 1);
+        QVERIFY(e.env.server.release("servers.accept_key", FakeReply::ok(e.env.daemon.serverLists.value("s3"))));
+        QTRY_VERIFY(!e.row("v2").value("busy").toBool());
+    }
+
+    void aSecondClickDoesNotOpenASecondDesktop()
+    {
+        Env e;
+        e.show();
+        e.env.daemon.serverOpenArgv = {"sleep", "1"};
+        e.servers->open("v3");
+        QTRY_COMPARE(e.env.server.countOf("servers.open"), 1);
+        QTest::qWait(400); // the answer is in and the program runs
+        e.servers->open("v3");
+        QVERIFY(e.row("v3").value("opening").toBool());
+        QTest::qWait(200);
+        QCOMPARE(e.env.server.countOf("servers.open"), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!e.row("v3").value("opening").toBool(), 5000);
+        e.servers->open("v3");
+        QTRY_COMPARE(e.env.server.countOf("servers.open"), 2);
+    }
+
+    void aDesktopOutlivesTheAppAndItsWordsGoIntoNoPipe()
+    {
+        QTemporaryDir dir;
+        const QString ran = dir.filePath("ran");
+        auto *e = new Env;
+        e->show();
+        e->env.daemon.serverOpenArgv = {"sh", "-c",
+            "sleep 1; echo chatter >&2; { test -p /proc/self/fd/2 && echo pipe || echo file; ps -o sid= $$ | tr -d ' '; echo $$; } > \"$1.part\"; mv \"$1.part\" \"$1\"", "yard", ran};
+        e->servers->open("v3");
+        QTRY_COMPARE(e->env.server.countOf("servers.open"), 1);
+        QTest::qWait(300);
+        delete e;
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(ran), 5000);
+        QFile file(ran);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QList<QByteArray> said = file.readAll().trimmed().split('\n');
+        QCOMPARE(said.value(0), QByteArray("file"));
+        QCOMPARE(said.value(1), said.value(2)); // a session of its own: what ends the app's does not end it
+    }
+
+    void anOldRefusalGoesWhenTheServersStateChanges()
+    {
+        Env e([](FakeDaemon &d) { d.serverTryFailure = {-32005, "Start the agent to try the connection."}; });
+        e.show();
+        e.servers->tryServer("v4");
+        QTRY_VERIFY(!e.text("v4", "note").isEmpty());
+        e.env.daemon.setServer("s3", "v4", {{"name", "older"}});
+        e.env.daemon.serversChanged("s3");
+        QTRY_COMPARE(e.text("v4", "name"), QString("older"));
+        QVERIFY(!e.text("v4", "note").isEmpty());
+        e.env.daemon.setServer("s3", "v4", {{"state", "ready"}});
+        e.env.daemon.serversChanged("s3");
+        QTRY_COMPARE(e.text("v4", "note"), QString());
+    }
+
+    void onlyProtocolsThatBothKnowAreOffered()
+    {
+        Env e([](FakeDaemon &d) {
+            QJsonObject list = d.serverLists.value("s3");
+            list.insert("protocols", QJsonArray{"ssh", "winrm", "rdp"});
+            d.serverLists.insert("s3", list);
+        });
+        e.show();
+        QCOMPARE(e.servers->view().value("protocols").toStringList(), (QStringList{"ssh", "rdp"}));
+    }
+
+    void aChangedKeyDoesNotReadAsANewOne()
+    {
+        Env e([](FakeDaemon &d) {
+            d.setServer("s3", "v1", {{"host_key", QJsonObject{{"state", "changed"}, {"accepted", QJsonObject{{"fingerprint", "SHA256:old"}}}, {"offered", QJsonObject{{"fingerprint", "SHA256:new"}}}}}, {"state", "needs_you"}});
+        });
+        e.show();
+        QCOMPARE(e.text("v1", "words"), QString("Key changed"));
+        QCOMPARE(e.text("v1", "tone"), QString("bad"));
+        QCOMPARE(e.text("v2", "words"), QString("Needs you"));
+    }
+
+    // docs/api.md "Servers": a Runner too old for them is updated by the command that adds its host again.
+    void theCommandThatUpdatesAHostIsGiven()
+    {
+        Env e([](FakeDaemon &d) { d.sessions["s3"].host = "debian-box"; });
+        e.show();
+        QTRY_COMPARE(e.servers->view().value("updateCommand").toString(), QString("yard host add debian-box sam@debian-box.lan"));
     }
 
     void aNoticeOfAServerIsKnown()

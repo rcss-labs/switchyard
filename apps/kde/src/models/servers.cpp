@@ -1,13 +1,19 @@
 #include "models/servers.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QJsonArray>
+#include <QTemporaryFile>
+#include <QTimer>
+#include <unistd.h>
 
 namespace sy {
 
 namespace {
 /// How much of what a program said is kept: an RDP program may talk for as long as the desktop is open.
 constexpr int kKeptOutput = 4096, kShownLine = 300;
+/// How long "Open" waits after the program was started: a desktop takes a moment to show.
+constexpr int kOpenHeldMs = 3000;
 
 QString shown(const QJsonValue &v) { return shownText(v.toString()); }
 
@@ -53,7 +59,10 @@ ServersController::~ServersController()
 QVariantMap ServersController::view() const
 {
     QStringList protocols;
-    for (const auto &word : m_answer.value("protocols").toArray()) protocols << word.toString();
+    for (const auto &value : m_answer.value("protocols").toArray()) // what Core can do and this app can fill in
+        if (const QString word = value.toString(); word == QLatin1String("ssh") || word == QLatin1String("rdp")) protocols << word;
+    const auto session = m_session(m_agent);
+    const bool away = session && !session->host.isEmpty() && session->host != QLatin1String("local");
     return {{"loaded", m_loaded},
             {"error", m_error},
             {"computer", shown(m_answer.value("computer"))},
@@ -61,6 +70,7 @@ QVariantMap ServersController::view() const
             {"usable", m_answer.value("usable").toBool()},
             {"note", shown(m_answer.value("note"))},
             {"protocols", protocols},
+            {"updateCommand", away && m_hostCommand ? m_hostCommand(session->host) : QString()},
             {"hasRdpProgram", m_answer.contains("rdp_program") && !m_answer.value("rdp_program").isNull()}};
 }
 
@@ -102,6 +112,11 @@ void ServersController::take(const QString &agent, int asked, const QJsonObject 
     if (agent != m_agent) return;
     if (asked <= m_taken) return reload();
     m_taken = asked;
+    // What was refused was about the server as it was.
+    for (const auto &value : answer.value("servers").toArray()) {
+        const QJsonObject now = value.toObject(), before = byId(now.value("id").toString());
+        if (!before.isEmpty() && before.value("state") != now.value("state")) m_problems.remove(keyOf(now.value("id").toString()));
+    }
     m_answer = answer;
     m_error.clear();
     m_loaded = true;
@@ -136,9 +151,10 @@ void ServersController::rebuild()
             words = QStringLiteral("Not reachable");
             tone = QStringLiteral("attention");
         }
+        const bool changed = key.value("state").toString() == QLatin1String("changed");
+        if (changed) words = QStringLiteral("Key changed"), tone = QStringLiteral("bad");
         if (trying) words = QStringLiteral("Trying\u2026"), tone.clear();
 
-        const bool changed = key.value("state").toString() == QLatin1String("changed");
         const QJsonObject offered = changed || key.value("state").toString() == QLatin1String("offered") ? key.value("offered").toObject() : QJsonObject();
         const QJsonObject accepted = changed ? key.value("accepted").toObject() : QJsonObject();
         const bool certificate = offered.value("key_type").toString() == QLatin1String("x509");
@@ -168,6 +184,7 @@ void ServersController::rebuild()
                                    {"acceptedType", keyType(accepted.value("key_type").toString())},
                                    {"accept", accept},
                                    {"trying", trying},
+                                   {"busy", m_busy.contains(keyOf(id))},
                                    {"opening", m_opening.contains(keyOf(id))},
                                    {"note", m_problems.value(keyOf(id))}}};
     }
@@ -182,7 +199,7 @@ QJsonObject ServersController::byId(const QString &id) const
     return {};
 }
 
-void ServersController::save(const QVariantMap &form, const QString &secret, bool forgetSecret, bool andTry)
+void ServersController::save(int number, const QVariantMap &form, const QString &secret, bool forgetSecret, bool andTry)
 {
     const auto typed = [&form](const char *key) { return form.value(QLatin1String(key)).toString().trimmed(); };
     const QString id = typed("id"), name = typed("name"), auth = typed("auth");
@@ -192,7 +209,7 @@ void ServersController::save(const QVariantMap &form, const QString &secret, boo
         bool number = false;
         const int value = port.toInt(&number);
         if (!number || value < 1 || value > 65535) {
-            emit refused(QStringLiteral("port"), QStringLiteral("A port is a number from 1 to 65535."));
+            emit refused(number, QStringLiteral("port"), QStringLiteral("A port is a number from 1 to 65535."));
             return;
         }
         server.insert("port", value);
@@ -205,15 +222,15 @@ void ServersController::save(const QVariantMap &form, const QString &secret, boo
     else if (takesSecret && forgetSecret) params.insert("forget_secret", true);
 
     const int asked = ++m_asked;
-    m_rpc(QStringLiteral("servers.save"), params, [this, agent = m_agent, asked, id, name, andTry](const RpcResult &r) {
+    m_rpc(QStringLiteral("servers.save"), params, [this, number, agent = m_agent, asked, id, name, andTry](const RpcResult &r) {
+        if (agent != m_agent) return; // the form it came from is gone
         if (!r.ok) {
-            emit refused(fieldOf(r.errorData), shownText(r.errorMessage));
+            emit refused(number, fieldOf(r.errorData), shownText(r.errorMessage));
             return;
         }
-        if (agent != m_agent) return;
         m_problems.remove(keyOf(id));
         take(agent, asked, r.result.toObject());
-        emit saved();
+        emit saved(number);
         if (!andTry || !r.result.toObject().value("usable").toBool()) return;
         for (const auto &value : r.result.toObject().value("servers").toArray()) {
             const QJsonObject s = value.toObject();
@@ -227,13 +244,15 @@ void ServersController::save(const QVariantMap &form, const QString &secret, boo
 void ServersController::tryServer(const QString &id)
 {
     const QString key = keyOf(id);
-    if (m_agent.isEmpty() || m_trying.contains(key)) return;
+    if (m_agent.isEmpty() || m_busy.contains(key)) return;
+    m_busy.insert(key);
     m_trying.insert(key);
     m_problems.remove(key);
     rebuild();
     const int asked = ++m_asked;
     m_rpc(QStringLiteral("servers.try"), {{"session_id", m_agent}, {"id", id}}, [this, agent = m_agent, key, asked](const RpcResult &r) {
         m_trying.remove(key);
+        m_busy.remove(key);
         if (!r.ok) m_problems.insert(key, shownText(r.errorMessage));
         if (agent != m_agent) return;
         rebuild();
@@ -244,16 +263,22 @@ void ServersController::tryServer(const QString &id)
 
 void ServersController::send(const QString &method, const QString &id, QJsonObject params)
 {
+    const QString key = keyOf(id);
+    if (m_busy.contains(key)) return;
+    m_busy.insert(key);
     params.insert("session_id", m_agent);
     params.insert("id", id);
-    const QString key = keyOf(id);
     m_problems.remove(key);
     rebuild();
     const int asked = ++m_asked;
     m_rpc(method, params, [this, agent = m_agent, key, asked](const RpcResult &r) {
+        m_busy.remove(key);
         if (!r.ok) m_problems.insert(key, shownText(r.errorMessage));
         if (agent != m_agent) return;
-        if (r.ok) return take(agent, asked, r.result.toObject());
+        if (r.ok) {
+            take(agent, asked, r.result.toObject());
+            return rebuild(); // also when the answer was overtaken: the buttons are free again
+        }
         rebuild();
         reload(); // the list may hold why: another key, a server that is gone
     });
@@ -269,45 +294,59 @@ void ServersController::remove(const QString &id) { send(QStringLiteral("servers
 void ServersController::open(const QString &id)
 {
     const QString key = keyOf(id);
-    if (byId(id).isEmpty() || m_opening.contains(key)) return;
-    m_opening.insert(key);
+    if (byId(id).isEmpty() || m_busy.contains(key) || m_opening.contains(key)) return;
+    m_busy.insert(key);
+    m_opening.insert(key, ++m_openings);
     m_problems.remove(key);
     rebuild();
     m_rpc(QStringLiteral("servers.open"), {{"session_id", m_agent}, {"id", id}}, [this, key](const RpcResult &r) {
-        m_opening.remove(key);
+        m_busy.remove(key);
         QStringList argv;
         for (const auto &word : r.result.toObject().value("argv").toArray()) argv << word.toString();
         if (!r.ok) m_problems.insert(key, shownText(r.errorMessage));
-        else if (!argv.isEmpty()) run(key, argv);
+        if (r.ok && !argv.isEmpty()) run(key, argv);
+        else m_opening.remove(key);
         rebuild();
     });
 }
 
-/// Starts it here, with its arguments as they are. What it says on stderr is shown only when it fails.
+/// Starts it here, with its arguments as they are, in a session of its own: it lives on when Switchyard ends. What it
+/// says on stderr goes to a file, not to a pipe that would end it then, and is shown only when it fails.
 void ServersController::run(const QString &key, const QStringList &argv)
 {
     auto *program = new QProcess(this);
     m_programs << program;
     program->setStandardInputFile(QProcess::nullDevice());
     program->setStandardOutputFile(QProcess::nullDevice());
-    const auto output = std::make_shared<QByteArray>();
-    connect(program, &QProcess::readyReadStandardError, this, [program, output] {
-        *output = (*output + program->readAllStandardError()).right(kKeptOutput);
-    });
+    program->setChildProcessModifier([] { ::setsid(); });
+    const auto output = std::make_shared<QTemporaryFile>(QDir::tempPath() + QStringLiteral("/switchyard-open-XXXXXX"));
+    program->setStandardErrorFile(output->open() ? output->fileName() : QProcess::nullDevice());
     const auto done = [this, key, program](const QString &problem) {
         m_programs.removeOne(program);
         program->deleteLater();
         if (problem.isEmpty()) return;
+        m_opening.remove(key); // it failed: it can be tried again at once
         m_problems.insert(key, problem);
         rebuild();
     };
-    connect(program, &QProcess::finished, this, [program, output, done](int code, QProcess::ExitStatus status) {
+    connect(program, &QProcess::started, this, [this, key, output] {
+        // Both ends are open: the name can go, and nothing stays behind on the disk.
+        if (output->isOpen() && QFile::remove(output->fileName())) output->setAutoRemove(false);
+        QTimer::singleShot(kOpenHeldMs, this, [this, key, number = m_opening.value(key)] {
+            if (m_opening.value(key) != number) return;
+            m_opening.remove(key);
+            rebuild();
+        });
+    });
+    connect(program, &QProcess::finished, this, [output, done](int code, QProcess::ExitStatus status) {
         if (status == QProcess::NormalExit && code == 0) return done({});
-        const QString line = lastLine(*output + program->readAllStandardError());
+        output->seek(std::max<qint64>(0, output->size() - kKeptOutput));
+        const QString line = lastLine(output->read(kKeptOutput));
         done(line.isEmpty() ? QStringLiteral("The program ended with code %1.").arg(code) : line);
     });
     connect(program, &QProcess::errorOccurred, this, [program, done](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) done(shownText(QStringLiteral("Could not run %1: %2").arg(program->program(), program->errorString())));
+        if (error != QProcess::FailedToStart) return;
+        done(shownText(QStringLiteral("Could not run %1: %2").arg(program->program(), program->errorString())));
     });
     program->start(argv.first(), argv.mid(1));
 }
