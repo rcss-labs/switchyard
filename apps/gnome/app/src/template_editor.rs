@@ -2,6 +2,7 @@
 //! is set from code, also a list that is filled when the repositories arrive, is not an edit.
 
 use crate::ctx::Ctx;
+use crate::kind_notes::with_kind;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::agent_kinds::{self, Kind};
@@ -80,9 +81,13 @@ pub fn message_label() -> gtk::Label {
     l
 }
 
-fn agent_choices(state: &AppState) -> Vec<Option<Kind>> {
-    let kinds = agent_kinds::offered(state).into_iter().map(Some);
-    std::iter::once(None).chain(kinds).collect()
+/// The default agent, then the kinds a template may have; the template's own kind is always one of them.
+fn agent_choices(state: &AppState, current: Option<Kind>) -> Vec<Option<Kind>> {
+    let kinds = agent_kinds::offered(state);
+    let kinds = current.map_or(kinds.clone(), |kind| with_kind(kinds, kind));
+    std::iter::once(None)
+        .chain(kinds.into_iter().map(Some))
+        .collect()
 }
 
 /// "Claude Code", "Default agent" and the like need no words of their own.
@@ -466,7 +471,7 @@ impl Editor {
         self.computer.set_model(Some(&string_list(&shown)));
         self.computer.set_selected(at as u32);
         self.fill_repos(t, &known);
-        let agents = agent_choices(state);
+        let agents = agent_choices(state, t.agent);
         let names: Vec<&str> = agents.iter().map(|a| agent_choice(*a)).collect();
         self.agent.set_model(Some(&string_list(&names)));
         let at = agents.iter().position(|a| *a == t.agent).unwrap_or(0);
@@ -484,7 +489,7 @@ impl Editor {
             && self.known_repos().iter().take(known.len()).eq(known.iter())
             && hosts_known >= state.hosts.len().max(1)
             && self.remote_known.get() == state.remote_control_known
-            && *self.agents.borrow() == agent_choices(state);
+            && *self.agents.borrow() == agent_choices(state, t.agent);
         if same {
             return;
         }

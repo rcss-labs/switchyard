@@ -4,7 +4,7 @@
 use crate::account_marks::StartAccounts;
 use crate::attach_ui::FilesPart;
 use crate::ctx::{on_main, Ctx};
-use crate::kind_notes::{chosen, names as kind_names, position};
+use crate::kind_notes::{chosen, names as kind_names, position, with_kind};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::agent_kinds::{self, Kind};
@@ -121,8 +121,21 @@ pub fn open(
     let settings = state.settings.clone().unwrap_or_default();
     let mut plan = Plan::new(items, settings, state.repos.to_vec());
     plan.defaults = state.kind_defaults.clone();
-    let choices = agent_kinds::offered(&state);
     let templates = ctx.templates.borrow().list().to_vec();
+    // Every agent a line can get is listed: the defaults, a repository's, a template's and a line's own.
+    let mut choices = agent_kinds::offered(&state);
+    choices = with_kind(choices, state.default_agent());
+    for repo in state.repos.iter() {
+        choices = with_kind(choices, state.kind_defaults.of_repo(repo));
+    }
+    for template in &templates {
+        if let Some(kind) = template.agent {
+            choices = with_kind(choices, kind);
+        }
+    }
+    for at in 0..plan.lines.len() {
+        choices = with_kind(choices, plan.view(at).agent);
+    }
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
     content.set_margin_top(12);

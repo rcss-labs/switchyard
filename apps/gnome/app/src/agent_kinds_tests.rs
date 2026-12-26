@@ -136,9 +136,50 @@ fn a_blind_agent_has_a_banner() {
     page.close();
 }
 
+/// Settings sends the default agent only when the owner changed it: with the kinds not loaded
+/// (the list has no OpenCode), another setting saved must not send `default_agent`.
+fn default_agent_is_sent_only_when_the_owner_changed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, controller, ctx, _) = rig_with_agent(dir.path(), |data| {
+        data.kinds.default_agent = Some("opencode".into());
+    });
+    pump_until("the settings", || controller.snapshot().settings.is_some());
+    let view = crate::settings::SettingsView::new(ctx);
+    let window = gtk::Window::new();
+    window.set_default_size(900, 800);
+    window.set_child(Some(&view.root));
+    window.present();
+    view.show_page(crate::ctx::SettingsPage::General);
+    pump_until_idle();
+    let poll = all(view.root.upcast_ref(), &|w| {
+        w.downcast_ref::<adw::SpinRow>()
+            .is_some_and(|r| r.title() == "Check sources every")
+    })
+    .into_iter()
+    .next()
+    .and_then(|w| w.downcast::<adw::SpinRow>().ok())
+    .expect("the poll row");
+    poll.set_value(poll.value() + 30.0);
+    pump_until_idle();
+    named(view.root.upcast_ref(), "sy-settings-save")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    pump_until("the save", || core.last_params("settings.save").is_some());
+    let sent = core.last_params("settings.save").unwrap();
+    assert!(
+        sent["settings"].get("poll_interval_seconds").is_some(),
+        "{sent}"
+    );
+    assert!(sent["settings"].get("default_agent").is_none(), "{sent}");
+    window.destroy();
+    controller.stop();
+}
+
 pub(crate) fn the_kinds_of_agents() {
     the_start_form(3, enable_kinds);
     the_start_form(2, |_| {});
     settings_show_the_third_program();
     a_blind_agent_has_a_banner();
+    default_agent_is_sent_only_when_the_owner_changed_it();
 }

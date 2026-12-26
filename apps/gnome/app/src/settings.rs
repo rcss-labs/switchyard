@@ -4,7 +4,7 @@
 use crate::aws_card::AwsCard;
 use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
-use crate::kind_notes::{chosen, names as kind_names, position};
+use crate::kind_notes::{chosen, names as kind_names, position, with_kind};
 use crate::programs::ProgramsGroup;
 use crate::updates::UpdateGroup;
 use crate::util::*;
@@ -518,6 +518,7 @@ impl SettingsView {
                 &state.capabilities,
                 &state.agent_kinds,
                 format!("{:?}", state.kind_defaults),
+                state.default_agent(),
             )),
             // The connector cards follow Core in place: a rebuild would lose what was typed.
             SettingsPage::Credentials => signature(&state.credentials),
@@ -764,8 +765,8 @@ impl SettingsView {
             "Defaults",
             "Used for new agents unless the repository says otherwise.",
         );
-        let choices = agent_kinds::offered(state);
         let shown = state.default_agent();
+        let choices = with_kind(agent_kinds::offered(state), shown);
         let agent = combo_row("Agent", &kind_names(&choices), position(&choices, shown));
         let poll = spin_row(
             "Check sources every",
@@ -885,9 +886,14 @@ impl SettingsView {
                 base: base.clone(),
             });
         let said = self.ctx.clone();
+        // Sent only when the owner changed it, against the last saved agent (not the one this page
+        // was built with).
         let picked = {
-            let (agent, choices) = (agent.clone(), choices.clone());
-            move || Some(chosen(&choices, agent.selected())).filter(|k| *k != shown)
+            let (agent, choices, ctx) = (agent.clone(), choices.clone(), self.ctx.clone());
+            move || {
+                let now = chosen(&choices, agent.selected());
+                Some(now).filter(|k| *k != ctx.controller.snapshot().default_agent())
+            }
         };
         self.save_settings_bar_with_agent(&column, base, picked, move |s| {
             if let Some(row) = &tool_names {
@@ -1309,8 +1315,8 @@ fn repo_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&RepoConfig>) 
             .unwrap_or("main"),
     );
     let state = ctx.controller.snapshot();
-    let choices = agent_kinds::offered(&state);
     let shown = existing.map_or(Kind::CLAUDE, |r| state.kind_defaults.of_repo(r));
+    let choices = with_kind(agent_kinds::offered(&state), shown);
     let agent = combo_row(
         "Default agent",
         &kind_names(&choices),

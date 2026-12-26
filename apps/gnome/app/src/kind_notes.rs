@@ -12,6 +12,15 @@ pub fn chosen(choices: &[Kind], selected: u32) -> Kind {
     choices.get(at).copied().unwrap_or(Kind::CLAUDE)
 }
 
+/// `choices`, with `kind` at the end when the list does not have it: a value on show is never
+/// left out of its own list, so its position is always found.
+pub fn with_kind(mut choices: Vec<Kind>, kind: Kind) -> Vec<Kind> {
+    if !choices.contains(&kind) {
+        choices.push(kind);
+    }
+    choices
+}
+
 /// Where the list of `choices` has `kind`; the first when it is not offered.
 pub fn position(choices: &[Kind], kind: Kind) -> u32 {
     choices.iter().position(|k| *k == kind).unwrap_or(0) as u32

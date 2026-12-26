@@ -357,8 +357,15 @@ fn a_kind_whose_way_of_answering_is_not_known_is_answered_in_its_terminal() {
         };
         let controls = AnswerControls::of(&ask, mute(), true, false, false, &Default::default());
         assert!(controls.buttons.is_empty(), "{kind:?}");
-        assert!(controls.field.is_none() && controls.send.is_none(), "{kind:?}");
-        assert_eq!(controls.reason, Some("Answer it in its terminal."), "{kind:?}");
+        assert!(
+            controls.field.is_none() && controls.send.is_none(),
+            "{kind:?}"
+        );
+        assert_eq!(
+            controls.reason,
+            Some("Answer it in its terminal."),
+            "{kind:?}"
+        );
     }
 }
 
