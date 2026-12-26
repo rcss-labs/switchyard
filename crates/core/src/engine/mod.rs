@@ -27,6 +27,7 @@ pub use hold::MeetingHold;
 mod hooks;
 mod inbox;
 mod kinds;
+mod launcher;
 mod limits;
 mod logs;
 mod machine;
@@ -562,6 +563,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_SERVERS,
             switchyard_proto::CAPABILITY_CALENDAR,
             switchyard_proto::CAPABILITY_HOLD,
+            switchyard_proto::CAPABILITY_LAUNCHER,
         ]
         .map(str::to_string)
         .to_vec()
@@ -782,6 +784,7 @@ impl Api for Engine {
             Call::SearchQuery(p) => self.search_query(p).await,
             Call::SearchConversation(p) => self.search_conversation(p).await,
             Call::SearchContinue(p) => self.search_continue(p).await,
+            Call::LauncherQuery(p) => self.launcher_query(p).await,
             Call::SearchStatus => self.search_status().await,
             Call::SearchRebuild => self.search_rebuild().await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),

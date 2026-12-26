@@ -1007,6 +1007,7 @@ pub struct Settings {
     pub aws: AwsSettings,
     /// Calendar and held notifications.
     pub calendar: crate::calendar::CalendarSettings,
+    pub launcher: crate::launcher::LauncherSettings,
 }
 
 /// `Settings.aws`. `settings.save` replaces the whole of it.
@@ -1123,6 +1124,7 @@ impl Default for Settings {
             account_marks: Vec::new(),
             aws: AwsSettings::default(),
             calendar: Default::default(),
+            launcher: Default::default(),
         }
     }
 }

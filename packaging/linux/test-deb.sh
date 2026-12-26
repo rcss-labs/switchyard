@@ -46,10 +46,51 @@ if grep -E '^(Protect|Private|LockPersonality|NoNewPrivileges|Restrict|SystemCal
     echo "test-deb.sh: the service has sandboxing options that a user service cannot use" >&2
     exit 1
 fi
+# The desktop search helper: one file of this desktop, and the other desktop's file absent.
+launcher=/usr/lib/switchyard/switchyard-launcher
+service=/usr/share/dbus-1/services/com.rcsslabs.switchyard.Launcher.service
+test -x "$launcher"
+if ldd "$launcher" | grep "not found"; then
+    echo "test-deb.sh: switchyard-launcher has missing libraries" >&2
+    exit 1
+fi
+test -f "$service"
+test -x "$(sed -n 's/^Exec=//p' "$service")"
+bus_name="$(sed -n 's/^Name=//p' "$service")"
+test "$bus_name" = com.rcsslabs.switchyard.Launcher
+apt-get install -y -q --no-install-recommends desktop-file-utils
+krunner=/usr/share/krunner/dbusplugins/com.rcsslabs.switchyard.desktop
+provider=/usr/share/gnome-shell/search-providers/com.rcsslabs.switchyard.search-provider.ini
+case "$(cat /usr/lib/switchyard/desktop)" in
+    kde)
+        test -f "$krunner"
+        test ! -e "$provider"
+        desktop-file-validate "$krunner"
+        test "$(sed -n 's/^X-Plasma-DBusRunner-Service=//p' "$krunner")" = "$bus_name"
+        ;;
+    gnome)
+        test -f "$provider"
+        test ! -e "$krunner"
+        grep -qx '\[Shell Search Provider\]' "$provider"
+        grep -qx 'DesktopId=com.rcsslabs.switchyard.desktop' "$provider"
+        grep -qx "BusName=$bus_name" "$provider"
+        grep -qx 'ObjectPath=/search' "$provider"
+        grep -qx 'Version=2' "$provider"
+        ;;
+esac
+# The app's own desktop file stays as it is: no MimeType and no %u.
+if grep -qE 'MimeType|%u' /usr/share/applications/com.rcsslabs.switchyard.desktop; then
+    echo "test-deb.sh: the app's desktop file must not declare MimeType or %u" >&2
+    exit 1
+fi
 
 apt-get remove -y -q "$name"
 if [[ -e /usr/bin/switchyard-core || -e /usr/lib/systemd/user/switchyard-core.service || -e /usr/lib/switchyard ]]; then
     echo "test-deb.sh: files left behind after removal" >&2
+    exit 1
+fi
+if [[ -e $service || -e $krunner || -e $provider ]]; then
+    echo "test-deb.sh: search helper files left behind after removal" >&2
     exit 1
 fi
 echo "test-deb.sh: passed"

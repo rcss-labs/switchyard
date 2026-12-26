@@ -74,6 +74,7 @@ public enum Capabilities {
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let servers = "servers"
     public static let calendar = "calendar", hold = "hold"
+    public static let launcher = "launcher"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
@@ -597,6 +598,19 @@ public struct FinishSteps: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// `Settings.launcher`: what of Switchyard the desktop's search may show. A missing field means its default.
+public struct LauncherSettings: Codable, Sendable, Equatable, Hashable {
+    public var agents = true
+    public var inbox = false
+    public init(agents: Bool = true, inbox: Bool = false) { self.agents = agents; self.inbox = inbox }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        agents = try c.decodeIfPresent(Bool.self, forKey: .agents) ?? true
+        inbox = try c.decodeIfPresent(Bool.self, forKey: .inbox) ?? false
+    }
+    enum CodingKeys: String, CodingKey { case agents, inbox }
+}
+
 public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var pollIntervalSeconds: UInt64 = 120
     public var jiraBaseUrl = ""
@@ -650,6 +664,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var aws: AwsSettings?
     /// Calendar and held notifications. nil from an older Core: the defaults of docs/api.md.
     public var calendar: CalendarSettings?
+    public var launcher = LauncherSettings()
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -663,7 +678,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
-        case aws, calendar
+        case aws, calendar, launcher
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -699,6 +714,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
         aws = (try? c.decodeIfPresent(AwsSettings.self, forKey: .aws)) ?? nil
         calendar = (try? c.decodeIfPresent(CalendarSettings.self, forKey: .calendar)) ?? nil
+        launcher = try c.decodeIfPresent(LauncherSettings.self, forKey: .launcher) ?? def.launcher
     }
 }
 

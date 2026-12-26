@@ -128,6 +128,20 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     });
     // Every other way out, a window hidden in the tray when the desktop ends the session included.
     connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::closeNotices);
+    // A place from the desktop's search waits for the lists it needs. Queued: looked at when the reply that brought a
+    // list has been dealt with, the restored view included, which would otherwise take the screen back.
+    const auto look = [this] { QMetaObject::invokeMethod(this, &MainWindow::openPendingPlace, Qt::QueuedConnection); };
+    connect(controller->agents()->sourceModel(), &QAbstractItemModel::modelReset, this, [this, look] { m_agentsRead = true; look(); });
+    connect(controller->inboxModel(), &QAbstractItemModel::modelReset, this, [this, look] { m_inboxRead = true; look(); });
+    connect(controller, &AppController::settingsChanged, this, [this, look] { m_settingsRead = true; look(); });
+    connect(controller, &AppController::connectionStateChanged, this, [this, look] {
+        // The agents are read anew after every connect; the list of before may miss one.
+        if (m_controller->connectionState() != QLatin1String("connected")) m_agentsRead = false;
+        look();
+    });
+    m_placeTimer.setSingleShot(true);
+    m_placeTimer.setInterval(60000);
+    connect(&m_placeTimer, &QTimer::timeout, this, [this] { m_place.reset(); });
     updateTray();
 }
 
@@ -207,9 +221,32 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     placeTerminal();
 }
 
+bool MainWindow::dropAfterPlace(const QKeyEvent *event)
+{
+    const int key = event->key();
+    if (event->isAutoRepeat()) return !m_pressedSincePlace->contains(key);
+    if (event->type() == QEvent::KeyRelease) return false;
+    const bool answers = key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space || key == Qt::Key_Y
+                         || key == Qt::Key_N || (key >= Qt::Key_0 && key <= Qt::Key_9);
+    if (answers && !m_arming.hasExpired()) {
+        m_pressedSincePlace->remove(key);
+        return true;
+    }
+    if (event->type() == QEvent::KeyPress) m_pressedSincePlace->insert(key);
+    return false;
+}
+
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     const auto type = event->type();
+    // Installed after the terminal's filter, so this runs first: a key dropped here counts for nothing there.
+    if (m_pressedSincePlace && (type == QEvent::ShortcutOverride || type == QEvent::KeyPress || type == QEvent::KeyRelease)) {
+        const auto *widget = qobject_cast<QWidget *>(watched);
+        if (widget && widget->window() == this && dropAfterPlace(static_cast<QKeyEvent *>(event))) {
+            event->accept();
+            return true;
+        }
+    }
     // Ctrl+Shift+K opens the jump field wherever the keyboard is, the terminal included (which would clear itself).
     if (type == QEvent::ShortcutOverride || type == QEvent::KeyPress) {
         const auto *key = static_cast<QKeyEvent *>(event);
@@ -303,6 +340,80 @@ void MainWindow::showMainWindow()
     if (KWindowSystem::isPlatformWayland()) KWindowSystem::activateWindow(windowHandle());
 }
 
+void MainWindow::openPlace(const Place &place, const QString &text)
+{
+    m_pressedSincePlace.emplace();
+    showMainWindow();
+    m_place.reset(); // the last one asked for wins
+    if (place.kind == Place::Show) return;
+    m_place = std::make_pair(place, text);
+    m_placeTimer.start();
+    openPendingPlace();
+}
+
+void MainWindow::openPendingPlace()
+{
+    if (!m_place || m_controller->connectionState() != QLatin1String("connected") || !m_agentsRead) return;
+    const Place::Kind kind = m_place->first.kind;
+    if ((kind == Place::Item && !m_inboxRead) || (kind == Place::New && !m_settingsRead)) return;
+    const auto [place, text] = *std::exchange(m_place, std::nullopt);
+    m_placeTimer.stop();
+    auto *view = m_quick->rootObject() ? m_quick->rootObject()->findChild<QObject *>(QStringLiteral("mainView")) : nullptr;
+    if (!view) return;
+    const auto jumpTo = [view](const char *what, const QString &id) {
+        QMetaObject::invokeMethod(view, "jumpTo", Q_ARG(QVariant, (QVariantMap{{"kind", what}, {"id", id}})));
+    };
+    switch (place.kind) {
+    case Place::Agent:
+    case Place::Ask: {
+        const auto session = m_controller->session(place.id);
+        if (!session) Q_EMIT m_controller->errorMessage(QStringLiteral("That agent is not there any more."));
+        else if (place.kind == Place::Ask || session->state == sy::SessionState::WaitingOnMe) {
+            m_arming.setRemainingTime(500);
+            openAsked(place.id);
+        } else showAgent(place.id, QStringLiteral("terminal"));
+        break;
+    }
+    case Place::Item:
+        if (m_controller->inboxItem(place.id).isEmpty()) QMetaObject::invokeMethod(view, "openInbox");
+        else jumpTo("item", place.id);
+        break;
+    case Place::New: openNewAgent(view, text); break;
+    case Place::Questions: jumpTo("questions", {}); break;
+    case Place::Show: break;
+    }
+}
+
+/// The form keeps nothing once closed, so the only draft is in an open one, and that is never written over.
+void MainWindow::openNewAgent(QObject *view, const QString &text)
+{
+    auto *sheet = view->findChild<QObject *>(QStringLiteral("agentSheet"));
+    if (!sheet) return;
+    // Not as the jump field does it: these words came from outside, and `give` keeps them in the form.
+    const auto give = [sheet, &text] { QMetaObject::invokeMethod(sheet, "give", Q_ARG(QVariant, text)); };
+    if (!sheet->property("visible").toBool()) {
+        QMetaObject::invokeMethod(view, "jumpTo", Q_ARG(QVariant, (QVariantMap{{"kind", "new"}, {"id", QString()}})));
+        give();
+        return;
+    }
+    const QString draft = sheet->property("task").toString();
+    if (text.isEmpty() || text == draft) return;
+    const bool blank = draft.isEmpty() && !sheet->property("sourced").toBool() && sheet->property("templateKey").toString().isEmpty();
+    if (blank) {
+        give();
+        return;
+    }
+    const QString shown = text.size() > 200 ? text.left(200) + QChar(0x2026) : text;
+    // The messages wait their turn in the bar: only the last of these is worth reading.
+    auto *message = view->findChild<QQuickItem *>(QStringLiteral("errorBar"));
+    if (auto *bar = message ? message->parentItem() : nullptr) {
+        QStringList waiting = bar->property("waiting").value<QJSValue>().toVariant().toStringList();
+        if (waiting.removeAll(m_draftSaid) > 0) bar->setProperty("waiting", waiting);
+    }
+    m_draftSaid = QStringLiteral("Your draft in the New agent form was kept. Not put in: \u201C%1\u201D").arg(shown);
+    Q_EMIT m_controller->errorMessage(m_draftSaid);
+}
+
 void MainWindow::setInstance(SingleInstance *instance)
 {
     m_instance = instance;
@@ -311,13 +422,23 @@ void MainWindow::setInstance(SingleInstance *instance)
         if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toLatin1());
         showMainWindow();
     });
+    connect(instance, &SingleInstance::openRequested, this, [this](const Place &place, const QString &text, const QString &token) {
+        if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toLatin1());
+        openPlace(place, text);
+    });
 }
 
 void MainWindow::toggleFromTray()
 {
     // As Plasma does: a click on the icon of the window in front puts it away, provided there is a tray to bring it back.
-    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hide();
+    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hideToTray();
     else showMainWindow();
+}
+
+void MainWindow::hideToTray()
+{
+    m_place.reset(); // the owner put the window away: what still waits must not turn the page later
+    hide();
 }
 
 void MainWindow::relaunch(const QString &version)
@@ -380,7 +501,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     // Closing the window keeps the app (and every agent terminal) alive in the tray.
     if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false && m_trayAvailable()) {
-        hide();
+        hideToTray();
         event->ignore();
         return;
     }

@@ -161,6 +161,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var clearOldQuestions: (@MainActor () -> Void)?
     var withdrawQuestions: (@MainActor () -> Void)?
 
+    /// A `switchyard://` address or an item of Spotlight.
+    var openPlace: (@MainActor (OpenPlace) -> Void)?
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated { for url in urls { openPlace?(OpenPlace(address: url)) } }
+    }
+
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        guard let place = SpotlightIndex.place(of: userActivity) else { return false }
+        MainActor.assumeIsolated { openPlace?(place) }
+        return true
+    }
+
     /// Stops the agents and closes the terminals before the app goes away, so that their programs can end properly.
     var stopAgents: (@MainActor (QuitCause) async -> Void)?
     /// Agents are working, so the owner is asked.
@@ -173,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor func connect(to model: AppModel) {
         AppDelegate.current = self
+        openPlace = { model.places.open($0) }
         clearOldQuestions = { model.notifier.withdrawLeftOver() }
         withdrawQuestions = { model.notifier.withdrawAll() }
         mustAsk = { model.store.quitQuestion(reason: .quit) != nil }

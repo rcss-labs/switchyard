@@ -17,5 +17,10 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHumanReadableCopyright</key><string>MIT License</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>@BUNDLE_ID@</string>
+        <key>CFBundleURLSchemes</key><array><string>switchyard</string></array>
+    </dict></array>
 </dict>
 </plist>

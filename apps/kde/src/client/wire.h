@@ -249,6 +249,12 @@ struct FinishSteps {
     QJsonObject toJson() const;
 };
 
+/// "Desktop search" in docs/api.md: what reaches the desktop's own search.
+struct LauncherSettings {
+    bool agents = true;
+    bool inbox = false;
+};
+
 struct Settings {
     quint64 pollIntervalSeconds = 120;
     QString jiraBaseUrl, jiraEmail;
@@ -271,6 +277,8 @@ struct Settings {
     QString yumdrakeUrl;
     /// "Tell agents how to open other agents". None: this Core does not have the setting.
     std::optional<bool> teachOpenAgents;
+    /// None: this Core has no desktop search.
+    std::optional<LauncherSettings> launcher;
     static Settings fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };

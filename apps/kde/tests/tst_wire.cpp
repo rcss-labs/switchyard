@@ -270,6 +270,29 @@ private slots:
         QVERIFY(Settings::fromJson(off.toJson()).checkForUpdates == false);
     }
 
+    void settings_carry_the_two_switches()
+    {
+        const auto stored = Settings::fromJson(obj(R"({"launcher":{"agents":false,"inbox":true,"later":1}})"));
+        QVERIFY(stored.launcher.has_value());
+        QVERIFY(!stored.launcher->agents);
+        QVERIFY(stored.launcher->inbox);
+        QCOMPARE(stored.toJson().value("launcher").toObject(), obj(R"({"agents":false,"inbox":true,"later":1})"));
+        auto changed = stored;
+        changed.launcher->agents = true;
+        changed.launcher->inbox = false;
+        QCOMPARE(changed.toJson().value("launcher").toObject(), obj(R"({"agents":true,"inbox":false,"later":1})"));
+        // A field that is not there is read as Core means it: names on, Inbox titles off.
+        const auto bare = Settings::fromJson(obj(R"({"launcher":{}})"));
+        QVERIFY(bare.launcher && bare.launcher->agents && !bare.launcher->inbox);
+    }
+
+    void settings_of_an_older_core_have_none()
+    {
+        const auto older = Settings::fromJson(obj(R"({"poll_interval_seconds":60})"));
+        QVERIFY(!older.launcher.has_value());
+        QVERIFY(!older.toJson().contains("launcher"));
+    }
+
     void yumdrakeSettingsAndItsSourceAreReadAndSaved()
     {
         const auto stored = Settings::fromJson({{"yumdrake_url", "https://yum.example.com"}, {"teach_open_agents", false},

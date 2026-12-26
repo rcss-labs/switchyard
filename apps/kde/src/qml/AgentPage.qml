@@ -217,5 +217,6 @@ Rectangle {
             AgentPanelStrip { Layout.fillHeight: true; panels: page.panels }
         }
     }
-    DiscardDialog { id: failedDiscard; agent: page.agent }
+    DiscardDialog { id: failedDiscard }
+    Binding { target: failedDiscard; property: "agent"; value: page.agent; when: !failedDiscard.visible; restoreMode: Binding.RestoreNone }
 }

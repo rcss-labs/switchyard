@@ -487,6 +487,11 @@ impl AgentView {
         self.question.open();
     }
 
+    /// The same for the desktop's search, whose Return may still be held.
+    pub fn open_question_from_search(&self) {
+        self.question.open_from_search();
+    }
+
     /// For screenshots: the first answer of the open dropdown.
     pub fn answer_question(&self) {
         self.question.answer_first();
