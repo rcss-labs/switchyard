@@ -4,7 +4,8 @@ use crate::error::IntakeError;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use switchyard_proto::model::{AgentKind, Note, NoteKind, Session, SourceItem};
+use switchyard_proto::kinds;
+use switchyard_proto::model::{Note, NoteKind, Session, SourceItem};
 
 const MAX_NAME_CHARS: usize = 80;
 
@@ -80,10 +81,7 @@ fn yaml(value: &str) -> String {
 }
 
 fn render(session: &Session, notes: &[Note], source: Option<&SourceItem>) -> String {
-    let agent = match session.agent {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-    };
+    let agent = kinds::of(session.agent).wire;
     let mut out = String::from("---\n");
     let mut field = |key: &str, value: Option<&str>| {
         if let Some(value) = value {
@@ -159,7 +157,7 @@ fn sanitize_heading(name: &str) -> String {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
-    use switchyard_proto::model::{SessionState, TokenUsage, WorkspaceKind};
+    use switchyard_proto::model::{AgentKind, SessionState, TokenUsage, WorkspaceKind};
 
     fn session(name: &str) -> Session {
         Session {

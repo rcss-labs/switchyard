@@ -1,0 +1,58 @@
+{
+  "kinds": [
+    {
+      "wire": "claude",
+      "name": "Claude Code",
+      "program": "claude",
+      "rules_file": "CLAUDE.md",
+      "home": "~/.claude",
+      "abilities": {
+        "answers": "hook",
+        "steps": true,
+        "limits": true,
+        "search": true,
+        "reads_known": true,
+        "remote_control": true,
+        "short_questions": true,
+        "skills": true,
+        "instructions": "system_prompt"
+      }
+    },
+    {
+      "wire": "codex",
+      "name": "Codex",
+      "program": "codex",
+      "rules_file": "AGENTS.md",
+      "home": "~/.codex",
+      "abilities": {
+        "answers": "keys",
+        "steps": true,
+        "limits": true,
+        "search": true,
+        "reads_known": false,
+        "remote_control": false,
+        "short_questions": true,
+        "skills": true,
+        "instructions": "config"
+      }
+    },
+    {
+      "wire": "opencode",
+      "name": "OpenCode",
+      "program": "opencode",
+      "rules_file": "AGENTS.md",
+      "home": "~/.config/opencode",
+      "abilities": {
+        "answers": "api",
+        "steps": false,
+        "limits": false,
+        "search": false,
+        "reads_known": false,
+        "remote_control": false,
+        "short_questions": false,
+        "skills": false,
+        "instructions": "first_message"
+      }
+    }
+  ]
+}

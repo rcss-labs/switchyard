@@ -549,6 +549,7 @@ echo THE-LAST-LINE
                 env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(),
                 cwd: dir.path().display().to_string(),
                 stop: switchyard_proto::StopPlan::default(),
+                helper: None,
             },
         );
         let socket = dir.path().join("core.sock");
