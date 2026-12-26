@@ -567,12 +567,12 @@ async fn a_codex_that_asks_in_its_terminal_says_what_it_wants_to_run() {
     ] {
         rig.event(&id, event, payload).await;
     }
-    let asked = asked_until(&mut listener, "Wants to run a command: Download x?").await;
+    let asked = asked_until(&mut listener, "Wants to run a command: curl x").await;
     let expected = [
         "Wants to run a command: make test",
         // It moved up when the call before it ended.
         "Wants to run a command: make lint",
-        "Wants to run a command: Download x?",
+        "Wants to run a command: curl x",
     ]
     .map(|body| ("Tests".to_string(), body.to_string()));
     assert_eq!(asked, expected);

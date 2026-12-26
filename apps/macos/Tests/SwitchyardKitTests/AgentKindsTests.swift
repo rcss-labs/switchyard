@@ -241,3 +241,42 @@ struct UsageBucketTests {
         #expect(UsageBucket(nil) == .deleted && UsageBucket(nil).label == "Deleted agents")
     }
 }
+
+struct AgentNotesTests {
+    private static let sentence = "OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise."
+    private static let json = #""id":"s","name":"n","agent":"opencode","host":"local","workspace_kind":"scratch","path":"/p","state":"running","created_at":"2026-01-01T00:00:00Z""#
+
+    private func session(_ agent: AgentKind, openedBy: OpenedBy? = nil) -> Session {
+        var s = Session(id: "s", name: "n", agent: agent, workspaceKind: .scratch, path: "/p", state: .running, createdAt: Date())
+        s.openedBy = openedBy
+        return s
+    }
+
+    @Test func everyOpenCodeAgentSaysThatItDoesNotAsk() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.info(openCode)?.asksLess == Self.sentence)
+        #expect(table.info(.claude)?.asksLess == nil && table.info(.codex)?.asksLess == nil)
+        #expect(AgentNotes.lines(for: session(openCode), kinds: table) == [Self.sentence])
+        #expect(AgentNotes.lines(for: session(.claude), kinds: table).isEmpty)
+    }
+
+    @Test func anAgentSaysWhoOpenedIt() throws {
+        let table = AgentKinds.builtIn
+        #expect(AgentNotes.lines(for: session(.claude, openedBy: OpenedBy(agent: "Planner\n  one", host: "local")), kinds: table)
+            == ["Opened by the agent Planner one"])
+        #expect(AgentNotes.lines(for: session(.claude, openedBy: OpenedBy(agent: nil, host: "local")), kinds: table)
+            == ["Not opened in the app"])
+        #expect(AgentNotes.lines(for: session(.claude), kinds: table).isEmpty)
+        let threeKinds = try FakeKinds.threeKinds
+        #expect(AgentNotes.lines(for: session(openCode, openedBy: OpenedBy(agent: nil, host: "local")), kinds: threeKinds)
+            == [Self.sentence, "Not opened in the app"])
+    }
+
+    @Test func anOlderCoreShowsNoNotes() throws {
+        let olderTable = try CoreJSON.decoder.decode(AgentKinds.self, from: Data(#"{"kinds":[{"wire":"opencode","name":"OpenCode"}]}"#.utf8))
+        #expect(AgentNotes.lines(for: session(openCode), kinds: olderTable).isEmpty)
+        let unreadable = try CoreJSON.decoder.decode(Session.self, from: Data("{\(Self.json),\"opened_by\":\"planner\"}".utf8))
+        #expect(unreadable.openedBy == nil)
+        #expect(AgentNotes.lines(for: unreadable, kinds: olderTable).isEmpty)
+    }
+}

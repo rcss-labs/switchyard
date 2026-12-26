@@ -1,0 +1,13 @@
+{"tool": "edit", "fields": ["path", "oldString", "newString", "replaceAll"]}
+{"tool": "glob", "fields": ["pattern", "path", "hidden", "limit"]}
+{"tool": "grep", "fields": ["pattern", "path", "include", "literal", "caseSensitive", "limit"]}
+{"tool": "question", "fields": ["questions"]}
+{"tool": "read", "fields": ["path", "offset", "limit"]}
+{"tool": "shell", "fields": ["command", "workdir", "timeout", "background"]}
+{"tool": "skill", "fields": ["id"]}
+{"tool": "subagent", "fields": ["agent", "description", "prompt", "model", "sessionID"]}
+{"tool": "webfetch", "fields": ["url", "format", "timeout"]}
+{"tool": "websearch", "fields": ["query"]}
+{"tool": "write", "fields": ["path", "content"]}
+{"tool": "execute", "fields": ["code"]}
+{"tool": "patch", "fields": ["patchText"]}
