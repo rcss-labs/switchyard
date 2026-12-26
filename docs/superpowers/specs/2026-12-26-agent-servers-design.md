@@ -126,7 +126,7 @@ yard connect NAME                  with a terminal: a session; without: a shell 
 - **No terminal.** A tool call of an agent has none, so nothing can ask: no password prompt of `sudo`, no editor. The agent is told to use commands that ask nothing (`sudo -n`). With a real terminal (the owner types `yard connect db1` themselves) it is an ordinary SSH session.
 - **Exit code.** That of the command, 0 to 254. 255 means that it did not run or the connection broke, as with `ssh`; a line on stderr beginning with `yard connect:` says why.
 - **Output is not cut** by `yard`. The agent's own tool cuts what it reads. Cutting here would break `> file`.
-- **Time.** 10 seconds to connect. A dead connection is noticed after about 45 seconds. Without a terminal a command is stopped after 10 minutes, or after `--timeout SECONDS` (0: never, at most a day), with exit code 255. What it started on the server may go on there.
+- **Time.** 10 seconds to connect. A dead connection is noticed after about 45 seconds. Without a terminal a command is stopped after 10 minutes, or after `--timeout SECONDS` (0: never, at most a day), with exit code 255. As with plain `ssh`, the command may still run on the server, also after Ctrl-C, TERM or KILL (Ruling 20): we keep that and say so; `timeout 60 COMMAND` on the server ends it there.
 - **A banner** of the server is not shown (`LogLevel=ERROR`).
 - **Needs OpenSSH 8.5 or newer** (2021) on the agent's computer, for the two options used below.
 

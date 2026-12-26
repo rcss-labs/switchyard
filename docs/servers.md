@@ -110,7 +110,9 @@ yard connect NAME < script.sh     # several commands
 ```
 
 - There is no terminal. A command that asks something, such as a `sudo` password, does not work. The agent is told to use commands that ask nothing (`sudo -n`).
-- A command without a terminal is stopped after 10 minutes. `--timeout SECONDS` changes that (0 means never, at most a day). What it started on the server may go on there.
+- A command without a terminal is stopped after 10 minutes. `--timeout SECONDS` changes that (0 means never, at most a day).
+- Stopping `yard connect` does not stop the command on the server: after the time limit, Ctrl-C or a kill it may still run there, as with plain `ssh`. To limit it on the server, run it as `timeout 60 COMMAND` (Linux).
+- Windows: 5 MB of input into PowerShell hangs, with plain `ssh` too. The Windows shell loses characters outside ASCII.
 - Exit code 255 means that the command did not run or the connection broke. A line that begins with `yard connect:` says why.
 - There is no copy command. Files go through input and output: `yard connect NAME -- 'cat > /tmp/f' < f`.
 - For RDP, `yard connect NAME` says whether the server answers and, where it can try, whether the login works. The login is tried when the way to sign in is Password, a user name and password are set, the server has Network Level Authentication, and FreeRDP is installed where the agent runs. FreeRDP 2 also needs a display there.
