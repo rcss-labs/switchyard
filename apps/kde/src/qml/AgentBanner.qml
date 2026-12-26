@@ -13,7 +13,7 @@ Rectangle {
         if (!a || a.state === undefined) return ""
         // Core keeps a reason at an agent that has not failed when it cannot see it; the next event takes it back.
         // It is shown while the agent waits too: the open question, if any, is on the same row.
-        if (a.state !== "failed" && a.waitingReason !== "interrupted" && a.failureReason) return "blind"
+        if ((a.state === "running" || a.state === "waiting_on_me") && a.waitingReason !== "interrupted" && a.failureReason) return "blind"
         if (app.directTerminal && a.waitingReason === "interrupted") return "interrupted"
         if (app.directTerminal && a.waitingReason === "terminal") return "terminal"
         if (a.waitingReason === "question") return "question"

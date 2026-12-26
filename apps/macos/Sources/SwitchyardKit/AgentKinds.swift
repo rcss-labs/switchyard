@@ -245,7 +245,7 @@ extension Session {
     /// What a banner says about an agent that has not failed and is not interrupted: Core's reason, as written
     /// (docs/api.md, "blind in the app"). Nil otherwise: a failed agent has its own block.
     public var bannerReason: String? {
-        guard state != .failed, waitingReason != .interrupted, let failureReason, !failureReason.isEmpty else { return nil }
+        guard state == .running || state == .waitingOnMe, waitingReason != .interrupted, let failureReason, !failureReason.isEmpty else { return nil }
         return failureReason
     }
 }

@@ -61,8 +61,7 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
         return plan;
     }
     if (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")) {
-        plan.buttons = {{api ? QStringLiteral("Allow") : QStringLiteral("Yes"), answer::yes()},
-                        {api ? QStringLiteral("Deny") : QStringLiteral("No"), answer::no()}};
+        plan.buttons = {{QStringLiteral("Yes"), answer::yes()}, {QStringLiteral("No"), answer::no()}};
         plan.reply = canType && !api;
     } else if (q->kind == QLatin1String("message")) {
         plan.reply = true;

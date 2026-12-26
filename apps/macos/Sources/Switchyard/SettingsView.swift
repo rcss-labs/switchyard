@@ -265,7 +265,7 @@ private struct RepositoriesPane: View {
                         Image(systemName: "folder").foregroundStyle(Brand.quietInk).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(repo.path).font(.system(.body, design: .monospaced)).lineLimit(1).truncationMode(.middle).help(repo.path)
-                            Text("Base \(repo.defaultBaseBranch), \(repo.defaultAgent.label), worktrees in \(repo.worktreeRoot)")
+                            Text(verbatim: "Base \(repo.defaultBaseBranch), \(repo.defaultAgent.label), worktrees in \(repo.worktreeRoot)")
                                 .font(.caption).foregroundStyle(Brand.quietInk).lineLimit(1).truncationMode(.middle).help(repo.worktreeRoot)
                         }
                         Spacer(minLength: 8)
@@ -303,11 +303,11 @@ private struct ProgramRow: View {
     }
 
     @ViewBuilder private func checkLines(_ view: AgentCheckView) -> some View {
-        if let version = view.version { Text("Version \(version)").foregroundStyle(.secondary) }
+        if let version = view.version { Text(verbatim: "Version \(version)").foregroundStyle(.secondary) }
         if let providers = view.providers { Text(providers).foregroundStyle(.secondary) }
         if let command = view.command {
             Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                .accessibilityLabel("Command: \(command)")
+                .accessibilityLabel(Text(verbatim: "Command: \(command)"))
         }
         if let problem = view.problem { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
     }
@@ -625,7 +625,7 @@ private struct HostCheckSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Check of \(host.name)").font(.headline)
+            Text(verbatim: "Check of \(host.name)").font(.headline)
             if let words = store.hostCheckErrors[host.name] {
                 Label(words, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
                 HStack { Button("Try again") { Task { await store.checkHost(host.name) } } ; Spacer() }
