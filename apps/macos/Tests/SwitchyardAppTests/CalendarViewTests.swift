@@ -37,10 +37,11 @@ import FakeCoreKit
 
     @Test(arguments: [FakeCalendar.Scene.noClient, .twoAccounts, .signInWaiting, .signInFailed])
     func theCardInEveryState(scene: FakeCalendar.Scene) async throws {
-        try await shown(Form { CalendarCardSection() }.formStyle(.grouped), scene, name: "card", height: 800) { host, _ in
-            let empty = NSHostingController(rootView: AnyView(Form { EmptyView() }.formStyle(.grouped).frame(width: 640)))
-            let measure = NSSize(width: 640, height: 2000)
-            #expect(host.sizeThatFits(in: measure).height > empty.sizeThatFits(in: measure).height)
+        try await shown(Form { CalendarCardSection() }.formStyle(.grouped), scene, name: "card", height: 800) { _, store in
+            // A grouped Form scrolls and takes every height it is offered, so the card is measured without one.
+            let card = NSHostingController(rootView: AnyView(VStack { CalendarCardSection() }.environment(store).frame(width: 640)))
+            let height = card.sizeThatFits(in: NSSize(width: 640, height: 2000)).height
+            #expect(height > 200 && height < 2000)
         }
     }
 
