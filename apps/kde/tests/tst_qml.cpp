@@ -28,6 +28,7 @@
 #include <QQuickStyle>
 #include <QTemporaryDir>
 #include <QTextDocument>
+#include <QTextOption>
 #include <QClipboard>
 #include <QtQuickTest/quicktest.h>
 #include <QMimeData>
