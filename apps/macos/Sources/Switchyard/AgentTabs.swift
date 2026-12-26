@@ -139,7 +139,7 @@ struct RulesTab: View {
             } else {
                 TabScroll {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text("Global, then repo, then folder. \(session.agent.label) reads \(session.agent == .claude ? "CLAUDE.md" : "AGENTS.md"); the other tool's file is alongside so drift is easy to see.")
+                        Text(store.agentKinds.rulesIntro(for: session.agent))
                             .font(.callout).foregroundStyle(.secondary)
                         ForEach(RuleScope.allCases, id: \.self) { scope in
                             let inScope = files.filter { $0.scope == scope }

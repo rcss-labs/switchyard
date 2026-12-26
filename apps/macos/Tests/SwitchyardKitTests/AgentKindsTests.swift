@@ -154,3 +154,16 @@ struct OpenCodeNoticeTests {
         #expect(table.firstStartNotice(for: .claude, alreadyShown: false) == nil)
     }
 }
+
+struct RulesFileTests {
+    @Test func theRulesTabNamesTheFileTheKindsRulesFileNames() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.rulesIntro(for: .claude).hasPrefix("Global, then repo, then folder. Claude Code reads CLAUDE.md; "))
+        #expect(table.rulesIntro(for: .codex).contains("Codex reads AGENTS.md; "))
+        #expect(table.rulesIntro(for: AgentKind.openCode).contains("OpenCode reads AGENTS.md; "))
+        let kiro = AgentKind(rawValue: "kiro")!
+        let json = #"{"kinds": [{"wire": "kiro", "name": "Kiro", "rules_file": "KIRO.md"}]}"#
+        let other = try CoreJSON.decoder.decode(AgentKinds.self, from: Data(json.utf8))
+        #expect(other.rulesIntro(for: kiro).contains("Kiro reads KIRO.md; "))
+    }
+}

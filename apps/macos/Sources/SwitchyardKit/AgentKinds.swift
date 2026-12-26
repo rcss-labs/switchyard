@@ -183,6 +183,15 @@ public struct AgentKinds: Decodable, Sendable, Equatable {
         kind.rawValue == Self.openCodeWord && !alreadyShown ? AgentKinds.openCodeAsksLess : nil
     }
 
+    /// The first line of the Rules tab: the file the kind reads, as its `rules_file` names it.
+    public func rulesIntro(for kind: AgentKind) -> String {
+        let name = name(of: kind)
+        guard let file = info(kind)?.rulesFile, !file.isEmpty else {
+            return "Global, then repo, then folder. \(name) reads the rules file of its own; the other tool's file is alongside so drift is easy to see."
+        }
+        return "Global, then repo, then folder. \(name) reads \(file); the other tool's file is alongside so drift is easy to see."
+    }
+
     public func offersRemoteControl(_ kind: AgentKind) -> Bool { info(kind)?.abilities.remoteControl == true }
 
     /// OpenCode gets its first message from Switchyard, and no pictures come with it.
