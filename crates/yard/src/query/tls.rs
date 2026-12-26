@@ -398,8 +398,8 @@ mod tests {
             panic!("TLS on an old processor");
         };
         assert_eq!(
-            why.sentence("thinkpad"),
-            "The processor of thinkpad is too old for Switchyard's TLS."
+            why.sentence("laptop"),
+            "The processor of laptop is too old for Switchyard's TLS."
         );
     }
 }
