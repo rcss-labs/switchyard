@@ -58,8 +58,10 @@ import FakeCoreKit
         #expect(view.servers.map(\.protocolWord) == ["SSH", "SSH", "RDP", "SSH"])
         #expect(view.servers.map(\.destination) == ["deploy@db1.example", "192.0.2.17, port 2222", "CORP\\pavel@win1.example", "root@legacy.example"])
         #expect(try row(store, "db1").stateWords.hasPrefix("Ready · "))
-        #expect(try row(store, "build").stateWords == "Check the server's key.")
-        #expect(try row(store, "legacy").stateWords == "The server refused the password.")
+        #expect(try row(store, "db1").stateTone == .good && row(store, "db1").detail == nil)
+        let build = try row(store, "build"), legacy = try row(store, "legacy")
+        #expect(build.stateWords == "Needs you" && build.stateTone == .attention && build.detail == "Check the server's key.")
+        #expect(legacy.stateWords == "Needs you" && legacy.detail == "The server refused the password.")
     }
 
     @Test func wordsOfANewerCoreAreShownAndCannotBeTriedOrOpened() throws {
@@ -76,8 +78,18 @@ import FakeCoreKit
         #expect(newer.destination == "fe80::1%en0, port 5986")
         let actions = newer.actions(in: view, finished: false)
         #expect(!actions.test && !actions.open && actions.edit && actions.remove)
-        #expect(view.servers[1].stateWords == "Wait for a full moon.")
+        #expect(view.servers[1].stateWords == "Needs you" && view.servers[1].detail == "Wait for a full moon.")
         #expect(view.servers[1].actions(in: view, finished: false).test)
+    }
+
+    @Test func aServerThatAnswersWithoutATryOfThePasswordIsSaidQuietly() throws {
+        let json = #"""
+        {"id":"a","name":"win","protocol":"rdp","address":"w","auth":"password","has_secret":true,"host_key":{"state":"accepted"},
+         "state":"new","problem":{"kind":"reached","text":"It answers. The password was not tried."}}
+        """#
+        let server = try CoreJSON.decoder.decode(AgentServer.self, from: Data(json.utf8))
+        #expect(server.stateWords == "Not tried yet" && server.stateTone == nil && server.detail == "It answers. The password was not tried.")
+        #expect(AgentServer(id: "b", name: "b", proto: "ssh", address: "b", auth: "own", state: "unreachable").stateWords == "Not reachable")
     }
 
     @Test func aFinishedAgentHasNoButtonsAndTheNoteSaysWhy() async throws {
@@ -141,8 +153,8 @@ import FakeCoreKit
         #expect(changed.keyChanged)
         #expect(changed.hostKey.accepted?.fingerprint != nil)
         #expect(changed.keyToAccept?.fingerprint != changed.hostKey.accepted?.fingerprint)
-        #expect(changed.stateWords == "Key changed")
-        #expect(changed.warning == "The server's key has changed. Nothing is sent to it until you accept the new key.")
+        #expect(changed.stateWords == "Key changed" && changed.stateTone == .bad)
+        #expect(changed.detail == "The server's key has changed. Nothing is sent to it until you accept the new key.")
     }
 
     @Test func aChangedKeyIsAcceptedOnlyAfterAQuestionWithBothFingerprints() async throws {
@@ -154,7 +166,13 @@ import FakeCoreKit
         await store.servers.holdKey(changed.id, fingerprint: new, of: "s3")
         await store.servers.acceptShown(changed, of: "s3")
         let question = try #require(store.servers.question?.question)
-        #expect(question.title == "Accept the new key of db2?" && question.message.contains(old) && question.message.contains(new))
+        // Broken by the app into lines that fit the sheet: else it breaks them itself, with a hyphen in the fingerprint.
+        let lines = question.message.split(separator: "\n").map(String.init)
+        #expect(lines.filter { !$0.contains(" ") }.allSatisfy { $0.count <= 24 })
+        let whole = lines.joined()
+        #expect(question.title == "Accept the new key?" && whole.contains(old) && whole.contains(new))
+        #expect(lines.first == "db2 no longer shows what you accepted. That is so after it was set up anew, and also when another machine answers in its place.")
+        #expect(lines.contains("Accepted before · ED25519") && lines.contains("Shown now · ED25519"))
         // Return presses nothing that accepts.
         #expect(question.buttons.map(\.role) == [.cancel, .destructive] && question.buttons.map(\.title) == ["Cancel", "Accept the new key"])
         question.resolve(.button(0))
@@ -293,6 +311,8 @@ import FakeCoreKit
         #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "ci@b; x", status: .connected)) == "yard host add buildbox 'ci@b; x'")
         #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "c", status: .needsUpdate, updateCommand: "yard host add buildbox c")) == "yard host add buildbox c")
         #expect(old.updateCommand(for: nil) == nil)
+        // This computer is in the list of hosts too, with no target.
+        #expect(old.updateCommand(for: AgentHost(name: "local", sshTarget: "", status: .connected)) == nil)
         #expect(AgentServers(computer: "buildbox").updateCommand(for: host) == nil)
     }
 
@@ -304,10 +324,10 @@ import FakeCoreKit
         #expect(draft.showsKeyFile && draft.showsSecretField && draft.secretLabel == "Passphrase")
         draft.auth = "own"
         #expect(!draft.showsKeyFile && !draft.showsSecretField)
-        #expect(draft.portPrompt == "Empty: 22, or what your SSH configuration says")
+        #expect(draft.portHint == "Empty: 22, or what your SSH configuration says.")
         draft.auth = "key_file"
         draft.setProtocol("rdp")
-        #expect(draft.auth == "password" && draft.portPrompt == "Empty: 3389")
+        #expect(draft.auth == "password" && draft.portHint == "Empty: 3389")
         #expect(draft.authChoices.map(\.label) == ["Password", "The RDP program asks"])
     }
 
@@ -466,11 +486,11 @@ import FakeCoreKit
         store.servers.openHold = .milliseconds(300)
         let id = try row(store, "win-desk").id
         let task = Task { await store.servers.open(id, of: "s1") }
-        #expect(await waitUntil { store.servers.isBusy(id, in: "s1") })
+        #expect(await waitUntil { store.servers.isOpening(id, in: "s1") })
         await store.servers.open(id, of: "s1")
         await store.servers.tryServer(id, of: "s1")
         await task.value
-        #expect(!store.servers.isBusy(id, in: "s1"))
+        #expect(!store.servers.isBusy(id, in: "s1") && !store.servers.isOpening(id, in: "s1"))
         #expect(await ran.all.count == 1 && !server.receivedMethods.contains("servers.try"))
     }
 

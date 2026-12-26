@@ -27,8 +27,13 @@ struct ServersTab: View {
                         Text(verbatim: CopyText.visible(note)).font(.callout).foregroundStyle(ItemTone.attention.ink)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
-                    if let command = view.updateCommand(for: store.hosts.first { $0.name == session.host }) { CommandLine(command: command) }
-                    if view.servers.isEmpty { Text("No server yet.").foregroundStyle(.secondary) }
+                    if !finished, let command = view.updateCommand(for: store.hosts.first { $0.name == session.host }) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Run this on this computer:").font(.caption).foregroundStyle(.secondary)
+                            CommandLine(command: command)
+                        }
+                    }
+                    if view.servers.isEmpty { empty(finished) }
                     ForEach(view.servers) { server in
                         ServerRow(session: session, server: server, view: view)
                         Divider()
@@ -50,6 +55,15 @@ struct ServersTab: View {
             ServerForm(editor: editor, session: session)
         }
         .confirmation(model.question?.session == id ? model.question?.question : nil, onEnded: { model.questionEnded() })
+    }
+
+    private func empty(_ finished: Bool) -> some View {
+        VStack(spacing: 6) {
+            Text("No servers").font(.headline)
+            Text(finished ? "This agent was given none." : "Add a server, and this agent reaches it by its name, without seeing the password.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity).padding(.top, 28).padding(.horizontal, 12)
     }
 }
 
@@ -79,71 +93,54 @@ private struct ServerRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: name).fontWeight(.semibold).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: server.protocolWord).font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
-                Spacer(minLength: 0)
+                Spacer(minLength: 8)
+                // A finished agent reaches nothing: its list is only what it had.
+                if !finished {
+                    let trying = model.isTrying(server.id, in: session.id)
+                    if trying { ProgressView().controlSize(.small) }
+                    Text(verbatim: trying ? "Trying…" : server.stateWords).font(.callout.weight(.medium))
+                        .foregroundStyle(trying ? Color.secondary : server.stateTone?.ink ?? Color.secondary).fixedSize()
+                }
             }
             Text(verbatim: server.destination).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if model.isTrying(server.id, in: session.id) {
-                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Trying…").font(.callout).foregroundStyle(.secondary) }
-            } else {
-                Text(verbatim: server.stateWords).font(.callout).foregroundStyle(ink)
+            if !finished, let detail = server.detail {
+                Text(verbatim: detail).font(.callout).foregroundStyle(server.keyChanged ? ItemTone.bad.ink : Color.primary)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if let warning = server.warning {
-                    Text(verbatim: warning).font(.callout).foregroundStyle(ItemTone.bad.ink)
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                }
             }
-            if !finished, let key = server.keyToAccept { offered(key, name: name, busy: busy) }
+            if !finished, let key = server.keyToAccept { offered(key) }
             if actions.open, let why = server.openBlocked(in: view) {
                 Text(verbatim: why).font(.caption).foregroundStyle(ItemTone.attention.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 CommandLine(command: AgentServers.installFreeRDP)
             }
             if let problem = model.problem(of: server.id, in: session.id) { ProblemLine(text: CopyText.visible(problem)) }
-            if actions != ServerActions() { buttons(actions, name: name, busy: busy) }
+            if actions != ServerActions() || (!finished && server.keyToAccept != nil) { buttons(actions, name: name, busy: busy) }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var ink: Color {
-        if server.keyChanged { return ItemTone.bad.ink }
-        return switch server.state {
-        case "needs_you": ItemTone.attention.ink
-        case "unreachable": ItemTone.bad.ink
-        default: Color.secondary
-        }
-    }
-
-    /// The key or certificate the server showed, whole, and the button that accepts that one.
-    private func offered(_ key: ServerKeyPrint, name: String, busy: Bool) -> some View {
-        let what = key.keyType == "x509" ? "certificate" : "key"
-        let title = server.keyChanged ? "Accept the new key" : "Accept key"
+    /// The key or certificate the server showed, whole. Its button stands with the others.
+    private func offered(_ key: ServerKeyPrint) -> some View {
+        let what = key.keyType == "x509" ? "server's certificate" : "key on the server"
         return VStack(alignment: .leading, spacing: 5) {
             if server.keyChanged, let old = server.hostKey.accepted {
                 keyLines("Accepted before", old)
                 keyLines("The server shows now", key)
             } else {
-                keyLines(nil, key)
+                keyLines("The server shows", key)
             }
-            Text(verbatim: "Compare it with the \(what) on the server, then accept it.").font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: "Compare it with the \(what), then accept it.").font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer(minLength: 0)
-                Button(server.keyChanged ? "\(title)…" : title) { Task { await store.servers.acceptShown(server, of: session.id) } }
-                    .controlSize(.small).fixedSize()
-                    .disabled(busy || !store.servers.isArmed(server.id, fingerprint: key.fingerprint, in: session.id))
-                    .accessibilityLabel("\(title), \(name)")
-            }
         }
         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quinary))
         .task(id: key.fingerprint) { await store.servers.holdKey(server.id, fingerprint: key.fingerprint, of: session.id) }
     }
 
-    private func keyLines(_ heading: String?, _ key: ServerKeyPrint) -> some View {
+    private func keyLines(_ heading: String, _ key: ServerKeyPrint) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            if let heading { Text(heading).font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
-            Text(verbatim: key.typeWord).font(.caption.weight(.semibold))
+            Text(verbatim: "\(heading) · \(key.typeWord)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(verbatim: CopyText.visible(key.fingerprint)).font(.system(size: 11, design: .monospaced))
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
@@ -154,8 +151,15 @@ private struct ServerRow: View {
         let program = view.rdpProgram
         return HStack(spacing: 8) {
             Spacer(minLength: 0)
+            if session.state != .done, let key = server.keyToAccept {
+                let what = key.keyType == "x509" ? "certificate" : "key"
+                let title = server.keyChanged ? "Accept the new \(what)" : "Accept \(what)"
+                Button(title) { Task { await model.acceptShown(server, of: id) } }
+                    .disabled(busy || !model.isArmed(server.id, fingerprint: key.fingerprint, in: id))
+                    .accessibilityLabel("\(title), \(name)")
+            }
             if actions.open {
-                Button("Open") { Task { await model.open(server.id, of: id) } }
+                Button(model.isOpening(server.id, in: id) ? "Opening…" : "Open") { Task { await model.open(server.id, of: id) } }
                     .disabled(busy || server.openBlocked(in: view) != nil)
                     .help(program.map { $0.takesPassword ? "Opens the desktop with \($0.name)" : "Opens the desktop with \($0.name), which asks for the password itself" } ?? "Opens the desktop")
                     .accessibilityLabel("Open, \(name)")

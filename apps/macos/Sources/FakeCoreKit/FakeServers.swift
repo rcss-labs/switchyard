@@ -73,7 +73,6 @@ public final class FakeServers: @unchecked Sendable {
                 server.id = old.id
                 server.hasSecret = old.hasSecret && old.auth == auth
                 if old.address == address && old.port == port { server.hostKey = old.hostKey; server.state = old.state; server.problem = old.problem; server.workedAt = old.workedAt }
-                server.revision = old.revision + 1
             }
             if text("secret")?.isEmpty == false { server.hasSecret = true }
             if params["forget_secret"] == .bool(true) { server.hasSecret = false }

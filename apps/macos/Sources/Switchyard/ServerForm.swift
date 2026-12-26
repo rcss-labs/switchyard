@@ -17,20 +17,22 @@ struct ServerForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(editor.draft.id == nil ? "Add server" : "Edit server").font(.headline).accessibilityAddTraits(.isHeader)
-            BoxedField(label: "Name", value: $editor.draft.name, key: ServerField.name, focus: $focused, error: refusal(.name)) {
-                hint("The agent uses this name.")
-            }
             HStack(alignment: .top, spacing: 16) {
+                BoxedField(label: "Name", value: $editor.draft.name, key: ServerField.name, focus: $focused, error: refusal(.name)) {
+                    hint("The agent uses this name.")
+                }
                 protocolPicker
-                BoxedField(label: "Port", value: $editor.draft.port, prompt: editor.draft.portPrompt, key: ServerField.port, focus: $focused,
-                           error: editor.draft.portProblem ?? refusal(.port))
             }
             BoxedField(label: "Address", value: $editor.draft.address, prompt: "db1.example", key: ServerField.address, focus: $focused,
                        error: refusal(.address), monospaced: true) {
-                hint(rdp ? "A host name or an IP address" : "A host name, an IP address, or a Host of your SSH configuration")
+                hint(rdp ? "A host name or an IP address." : "A host name, an IP address, or a Host of your SSH configuration.")
+            }
+            BoxedField(label: "Port", value: $editor.draft.port, key: ServerField.port, focus: $focused,
+                       error: editor.draft.portProblem ?? refusal(.port)) {
+                hint(editor.draft.portHint)
             }
             BoxedField(label: "User name", value: $editor.draft.user, key: ServerField.user, focus: $focused, error: refusal(.user)) {
-                hint(rdp ? "May be DOMAIN\\name" : "Empty: what your SSH configuration says, else your own")
+                hint(rdp ? "May be DOMAIN\\name." : "Empty: what your SSH configuration says, else your own.")
             }
             signIn
             if editor.draft.showsKeyFile { keyFile }
@@ -69,11 +71,15 @@ struct ServerForm: View {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             if let error = refusal(.auth) { ProblemLine(text: CopyText.visible(error)) }
+            if editor.draft.auth == "own" {
+                hint(rdp ? "The RDP program asks for the password itself when you open the desktop."
+                         : "The agent's computer logs in as ssh does in a terminal there: your configuration and ssh-agent.")
+            }
         }
     }
 
     private var keyFile: some View {
-        BoxedField(label: "Key file", value: $editor.draft.keyFile, prompt: "~/.ssh/id_deploy", key: ServerField.keyFile, focus: $focused,
+        BoxedField(label: "Key file", value: $editor.draft.keyFile, prompt: "~/.ssh/id_ed25519", key: ServerField.keyFile, focus: $focused,
                    error: refusal(.keyFile), monospaced: true) {
             // A file of another computer cannot be chosen here.
             if remote {
@@ -89,7 +95,7 @@ struct ServerForm: View {
     @ViewBuilder private var secret: some View {
         let label = editor.draft.secretLabel
         if editor.draft.showsSaved {
-            saved(label, "Saved") {
+            saved(label, "Saved", note: keptIn) {
                 Button("Replace") { editor.draft.replaceSecret() }.accessibilityLabel("Replace the \(label.lowercased())")
                 Button("Forget") { editor.draft.forgetSecret() }.accessibilityLabel("Forget the \(label.lowercased())")
             }
@@ -97,26 +103,25 @@ struct ServerForm: View {
             BoxedField(label: label, value: $editor.draft.secret, key: ServerField.secret, focus: $focused, revealed: $revealed,
                        error: refusal(.secret)) {
                 VStack(alignment: .leading, spacing: 3) {
-                    if editor.draft.auth == "key_file" { hint("Empty when the key has none, or your ssh-agent holds it.") }
-                    if editor.draft.isReplacing && editor.draft.secret.isEmpty {
-                        HStack(spacing: 8) {
-                            hint("Left empty, the saved \(label.lowercased()) stays.")
-                            Button("Keep it") { editor.draft.keepSecret() }.controlSize(.small)
-                                .accessibilityLabel("Keep the saved \(label.lowercased())")
-                        }
+                    if editor.draft.isReplacing {
+                        hint("Left empty, the saved \(label.lowercased()) stays.")
+                        Button("Keep the saved one") { editor.draft.keepSecret() }.controlSize(.small)
+                    } else {
+                        hint((editor.draft.auth == "key_file" ? "Empty when the key has none, or your ssh-agent holds it. " : "") + keptIn)
                     }
-                    hint("Kept in \(CopyText.visible(view.secretStore)). The agent is not shown it.")
                     if rdp, let program = view.rdpProgram, !program.takesPassword { hint("\(program.name) asks for the password itself.") }
                 }
             }
         } else if editor.draft.forgets {
-            saved(label, "Forgotten when you save") {
-                Button("Keep it") { editor.draft.keepSecret() }.accessibilityLabel("Keep the \(label.lowercased())")
+            saved(label, "Forgotten when you save.") {
+                Button("Keep") { editor.draft.keepSecret() }.accessibilityLabel("Keep the \(label.lowercased())")
             }
         }
     }
 
-    private func saved(_ label: String, _ words: String, @ViewBuilder buttons: () -> some View) -> some View {
+    private var keptIn: String { "Kept in \(CopyText.visible(view.secretStore)). The agent is not shown it." }
+
+    private func saved(_ label: String, _ words: String, note: String? = nil, @ViewBuilder buttons: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.callout.weight(.medium))
             HStack(spacing: 8) {
@@ -125,6 +130,7 @@ struct ServerForm: View {
                 buttons()
             }
             .controlSize(.small)
+            if let note { hint(note) }
         }
     }
 
