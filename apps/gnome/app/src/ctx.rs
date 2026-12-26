@@ -126,6 +126,9 @@ pub enum UiCommand {
     UsageSplit(app_core::modelusage::Split),
     MachinePeriod(switchyard_proto::MachinePeriod),
     NewAgent,
+    /// The agent at its question, asked for by the desktop's search: the keys that brought the
+    /// app up may still be held.
+    AskFromSearch(String),
     /// The Inbox on this item.
     OpenItem(String),
     /// The new agent sheet with these words as its first prompt.

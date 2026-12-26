@@ -499,13 +499,8 @@ impl MainWindow {
             }
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
             UiCommand::OpenQuestions => self.select(Selection::Questions, None),
-            UiCommand::AskAgent(id) => {
-                self.window.present();
-                self.select(Selection::Agent(id), None);
-                // Once the page is on show.
-                let agent = self.agent.clone();
-                glib::idle_add_local_once(move || agent.open_question());
-            }
+            UiCommand::AskAgent(id) => self.ask(id, false),
+            UiCommand::AskFromSearch(id) => self.ask(id, true),
             UiCommand::OpenAgent(id, panel) => {
                 self.window.present();
                 self.select(Selection::Agent(id), panel)
@@ -1557,6 +1552,18 @@ impl MainWindow {
                     .toast(&format!("Could not restart Switchyard: {message}"));
             }
         }
+    }
+
+    /// The agent's page, at its question.
+    fn ask(self: &Rc<Self>, id: String, from_search: bool) {
+        self.window.present();
+        self.select(Selection::Agent(id), None);
+        // Once the page is on show.
+        let agent = self.agent.clone();
+        glib::idle_add_local_once(move || match from_search {
+            true => agent.open_question_from_search(),
+            false => agent.open_question(),
+        });
     }
 
     pub fn command(&self, command: UiCommand) {

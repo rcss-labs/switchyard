@@ -160,7 +160,7 @@ fn every_place_of_the_fixture_gives_its_command() {
         let id = id.unwrap_or_default().to_string();
         let expected = match case["kind"].as_str().unwrap() {
             "agent" => vec![UiCommand::OpenAgent(id, None)],
-            "ask" => vec![UiCommand::AskAgent(id)],
+            "ask" => vec![UiCommand::AskFromSearch(id)],
             "item" => vec![UiCommand::OpenItem(id)],
             "new" => vec![UiCommand::NewAgentWith("fix it".into())],
             "questions" => vec![UiCommand::OpenQuestions],
@@ -526,5 +526,302 @@ fn the_activation_token_is_read_although_gtk_takes_it() {
     let name = "the_activation_token_is_read_although_gtk_takes_it";
     alone(name, &[("XDG_ACTIVATION_TOKEN", "abc")], || {
         assert_eq!(place_open::activation_token().as_deref(), Some("abc"));
+    });
+}
+
+#[test]
+fn a_blank_added_to_the_given_text_sends_nothing() {
+    let name = "a_blank_added_to_the_given_text_sends_nothing";
+    alone(name, &[], || {
+        let app = App::new(|_| {});
+        app.open("new", "please fix the login page of the shop", true);
+        pump_until("the form", || app.win.window.visible_dialog().is_some());
+        let words = prompt(&app.win.window.visible_dialog().unwrap());
+        words.insert(&mut words.end_iter(), " ");
+        words.insert(&mut words.end_iter(), "\n");
+        pump_for(Duration::from_millis(2500));
+        assert_eq!(app.asked("workspace.suggest"), 0);
+        words.insert(&mut words.end_iter(), "now");
+        pump_until("the suggestion", || app.asked("workspace.suggest") == 1);
+        app.controller.stop();
+    });
+}
+
+#[test]
+fn places_do_not_pile_up_forms() {
+    alone("places_do_not_pile_up_forms", &[], || {
+        let app = App::new(|_| {});
+        pump_until("Core", || app.controller.snapshot().loaded_once);
+        pump_until("the settings", || {
+            app.controller.snapshot().settings.is_some()
+        });
+        let forms = || app.win.window.dialogs().n_items();
+        let shown = || prompt(&app.win.window.visible_dialog().unwrap());
+        for text in ["one", "two", "three"] {
+            app.open("new", text, false);
+        }
+        pump_until("one form", || forms() == 1);
+        pump_for(Duration::from_secs(1));
+        assert_eq!((forms(), words(&shown())), (1, "three".to_string()));
+        // What the owner touched stays, whichever field it was.
+        let edited = app.win.window.visible_dialog().unwrap();
+        named(edited.upcast_ref(), "sy-new-name")
+            .downcast::<adw::EntryRow>()
+            .unwrap()
+            .set_text("mine");
+        app.open("new", "four", false);
+        pump_until("a second form", || forms() == 2);
+        pump_for(Duration::from_secs(1));
+        assert_eq!((forms(), words(&shown())), (2, "four".to_string()));
+        assert_eq!(words(&prompt(&edited)), "three");
+        app.controller.stop();
+    });
+}
+
+#[test]
+fn one_question_about_unsaved_files_at_a_time() {
+    alone("one_question_about_unsaved_files_at_a_time", &[], || {
+        let ids: Vec<String> = sample_data()
+            .sessions
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let app = App::new(|data| data.tool_files = app_core::testing::sample_tool_files());
+        pump_until("Core", || app.controller.snapshot().loaded_once);
+        app.win.command(UiCommand::OpenGlobalFiles);
+        let rows = || {
+            app.widgets(|w| {
+                w.is::<gtk::ListBoxRow>() && w.is_mapped() && {
+                    let name = w.widget_name();
+                    app_core::testing::sample_tool_files()
+                        .iter()
+                        .any(|f| f.file.id == name)
+                }
+            })
+        };
+        pump_until("the files", || !rows().is_empty());
+        let row = rows()[0].clone().downcast::<gtk::ListBoxRow>().unwrap();
+        row.parent()
+            .and_downcast::<gtk::ListBox>()
+            .unwrap()
+            .emit_by_name::<()>("row-activated", &[&row]);
+        let editor = || {
+            app.widgets(|w| {
+                w.is_mapped()
+                    && w.downcast_ref::<gtk::TextView>()
+                        .is_some_and(|t| t.is_editable() && t.accepts_tab())
+            })
+        };
+        let text = || {
+            editor()[0]
+                .downcast_ref::<gtk::TextView>()
+                .unwrap()
+                .buffer()
+        };
+        pump_until("the file", || {
+            !editor().is_empty() && !words(&text()).is_empty()
+        });
+        text().insert(&mut text().end_iter(), "mine");
+        app.open(&format!("agent:{}", ids[0]), "", false);
+        app.open("questions", "", false);
+        pump_for(Duration::from_secs(1));
+        assert_eq!(app.win.window.dialogs().n_items(), 1);
+        let question = app.win.window.visible_dialog().unwrap();
+        question.emit_by_name::<()>("response", &[&"discard"]);
+        pump_until("the newer place", || {
+            !app.widgets(|w| {
+                w.downcast_ref::<gtk::Stack>()
+                    .and_then(|s| s.visible_child_name())
+                    .is_some_and(|name| name == "questions")
+            })
+            .is_empty()
+        });
+        app.controller.stop();
+    });
+}
+
+#[test]
+fn a_return_held_from_the_search_answers_nothing() {
+    alone("a_return_held_from_the_search_answers_nothing", &[], || {
+        let app = App::new(app_core::testing::enable_questions);
+        pump_until("the answers to be offered", || {
+            app.controller.snapshot().answers_supported
+        });
+        app.open("ask:q-message", "", true);
+        let field = || {
+            app.widgets(|w| w.widget_name() == "sy-ask-field" && w.is_mapped())
+                .into_iter()
+                .next()
+                .and_then(|w| w.downcast::<gtk::TextView>().ok())
+        };
+        pump_until("the question", || field().is_some());
+        let field = field().unwrap();
+        field.buffer().set_text("a saved draft");
+        press_return(&field);
+        pump_for(Duration::from_millis(200));
+        assert!(app.core.data().answers.is_empty());
+        pump_for(Duration::from_millis(600));
+        press_return(&field);
+        pump_until("the answer", || !app.core.data().answers.is_empty());
+        app.controller.stop();
+    });
+}
+
+fn press_return(widget: &impl IsA<gtk::Widget>) {
+    let controllers = widget.observe_controllers();
+    for keys in (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+    {
+        keys.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &gtk::glib::translate::IntoGlib::into_glib(gtk::gdk::Key::Return),
+                &0u32,
+                &gtk::gdk::ModifierType::empty(),
+            ],
+        );
+    }
+}
+
+#[test]
+fn general_scrolls_in_a_small_window() {
+    alone("general_scrolls_in_a_small_window", &[], || {
+        let state = std::env::var("XDG_STATE_HOME").unwrap();
+        let dir = std::path::Path::new(&state).join("switchyard");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("gnome-view.json"),
+            r#"{"window_width":360,"window_height":400}"#,
+        )
+        .unwrap();
+        let app = App::new(|_| {});
+        pump_until("the settings", || {
+            app.controller.snapshot().settings.is_some()
+        });
+        app.win
+            .command(UiCommand::OpenSettings(crate::ctx::SettingsPage::General));
+        let save = || app.widgets(|w| w.widget_name() == "sy-settings-save" && w.is_mapped());
+        pump_until("the page", || !save().is_empty());
+        pump_for(Duration::from_secs(1));
+        assert!(app.win.window.width() <= 400, "{}", app.win.window.width());
+        let above = save()[0]
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .expect("the page scrolls");
+        let range = above.vadjustment();
+        assert!(
+            range.upper() > range.page_size() + 100.0,
+            "upper {} page {}",
+            range.upper(),
+            range.page_size()
+        );
+        app.controller.stop();
+    });
+}
+
+#[test]
+fn a_refused_save_puts_the_switch_back() {
+    alone("a_refused_save_puts_the_switch_back", &[], || {
+        let (core, controller, group, _window, _dir) = group_of(
+            |data| data.failing_methods = vec!["settings.save".into()],
+            true,
+        );
+        let inbox = switch(&group, "sy-setting-search-inbox");
+        inbox.set_active(true);
+        pump_until("the refusal", || {
+            core.methods_called().iter().any(|m| m == "settings.save") && !inbox.is_active()
+        });
+        assert!(switch(&group, "sy-setting-search-agents").is_active());
+        controller.stop();
+    });
+}
+
+/// As `alone`, on a session bus of its own, where a second start can be another process.
+fn alone_on_a_bus(name: &str, body: impl FnOnce()) {
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return body();
+    }
+    let home = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new("dbus-run-session")
+        .arg("--")
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("place_tests::{name}")])
+        .args(["--test-threads=1", "--nocapture"])
+        .env(CHILD, name)
+        .env("HOME", home.path())
+        .output()
+        .expect("dbus-run-session");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+const SECOND: &str = "second";
+const TEST_ID: &str = "com.rcsslabs.switchyard.test";
+
+/// What the second process of `name` does: it hands a place to the first and ends.
+fn second_start() {
+    let app = adw::Application::builder().application_id(TEST_ID).build();
+    let place = Place::Item("jira:DO-1".into());
+    let ended = place_open::to_running(&app, &place, "words");
+    assert_eq!(ended, Some(gtk::glib::ExitCode::SUCCESS));
+}
+
+/// Runs the first app, with or without `open-place`, and a second start against it. Returns what
+/// reached the first: "activate", or the action's place and words.
+fn two_starts(name: &str, with_action: bool) -> Vec<String> {
+    gtk_here();
+    let got: Rc<RefCell<Vec<String>>> = Rc::default();
+    let app = adw::Application::builder().application_id(TEST_ID).build();
+    let record = got.clone();
+    app.connect_activate(move |_| record.borrow_mut().push("activate".into()));
+    if with_action {
+        let record = got.clone();
+        app.add_action(&place_open::action(move |place, text| {
+            record.borrow_mut().push(format!("{place} {text}"));
+        }));
+    }
+    app.register(gio::Cancellable::NONE).unwrap();
+    assert!(!app.is_remote());
+    let _held = app.hold();
+    let mut second = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("place_tests::{name}")])
+        .args(["--test-threads=1", "--nocapture"])
+        .env(CHILD, SECOND)
+        .spawn()
+        .unwrap();
+    pump_until("the second start to end", || {
+        second.try_wait().unwrap().is_some()
+    });
+    assert!(second.wait().unwrap().success());
+    pump_until("the first to hear it", || !got.borrow().is_empty());
+    pump_until_idle();
+    let got = got.borrow().clone();
+    got
+}
+
+#[test]
+fn two_starts_hand_the_place_over() {
+    let name = "two_starts_hand_the_place_over";
+    if std::env::var(CHILD).as_deref() == Ok(SECOND) {
+        return second_start();
+    }
+    alone_on_a_bus(name, || {
+        assert_eq!(two_starts(name, true), ["item:jira:DO-1 words"]);
+    });
+}
+
+#[test]
+fn an_older_running_app_is_only_brought_up() {
+    let name = "an_older_running_app_is_only_brought_up";
+    if std::env::var(CHILD).as_deref() == Ok(SECOND) {
+        return second_start();
+    }
+    alone_on_a_bus(name, || {
+        assert_eq!(two_starts(name, false), ["activate"]);
     });
 }

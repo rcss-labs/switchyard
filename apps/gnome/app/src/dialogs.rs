@@ -14,6 +14,7 @@ use app_core::suggest::SuggestionField;
 use app_core::templates::{needs_folder, workspace};
 use app_core::viewmodel::item_name;
 use app_core::viewmodel::*;
+use gtk::glib;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -158,13 +159,106 @@ pub fn new_agent(
     task: &str,
     template: Option<&str>,
 ) -> adw::Dialog {
-    new_agent_form(ctx, parent, task, template, false)
+    new_agent_form(ctx, parent, task, template, None)
 }
 
-/// The form with words that came from outside the app, as a place of the desktop's search brings
-/// them: they reach no program until the owner edits them or presses a button.
+/// The form for a text that came from outside the window. One that the owner has not touched takes the
+/// next such text, so callers cannot pile forms up.
 pub fn new_agent_held(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) -> adw::Dialog {
-    new_agent_form(ctx, parent, task, None, true)
+    if let Some(form) = HELD_FORM.take() {
+        if let Some(dialog) = form.dialog.upgrade() {
+            let field = find_text_view(dialog.upcast_ref());
+            if let Some(field) = field.filter(|_| entered(dialog.upcast_ref()) == form.as_opened) {
+                *form.given.borrow_mut() = task.to_string();
+                field.buffer().set_text(task);
+                keep_held(&dialog, form.given);
+                return dialog;
+            }
+        }
+    }
+    let given = Rc::new(RefCell::new(task.to_string()));
+    let dialog = new_agent_form(ctx, parent, task, None, Some(given.clone()));
+    dialog.connect_closed(|closed| {
+        if let Some(form) = HELD_FORM.take() {
+            if form.dialog.upgrade().as_ref() != Some(closed) {
+                HELD_FORM.set(Some(form));
+            }
+        }
+    });
+    keep_held(&dialog, given);
+    dialog
+}
+
+struct HeldForm {
+    dialog: glib::WeakRef<adw::Dialog>,
+    given: Rc<RefCell<String>>,
+    /// What the form held when the outside text was put in.
+    as_opened: String,
+}
+
+thread_local! {
+    /// The last form opened for an outside text.
+    static HELD_FORM: std::cell::Cell<Option<HeldForm>> = const { std::cell::Cell::new(None) };
+}
+
+fn keep_held(dialog: &adw::Dialog, given: Rc<RefCell<String>>) {
+    HELD_FORM.set(Some(HeldForm {
+        dialog: dialog.downgrade(),
+        given,
+        as_opened: entered(dialog.upcast_ref()),
+    }));
+}
+
+/// The first field of several lines: the prompt.
+fn find_text_view(widget: &gtk::Widget) -> Option<gtk::TextView> {
+    if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+        return Some(view.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        if let Some(found) = find_text_view(&next) {
+            return Some(found);
+        }
+        child = next.next_sibling();
+    }
+    None
+}
+
+/// Everything the owner can change in a form, as one string.
+fn entered(widget: &gtk::Widget) -> String {
+    let mut own = if let Some(field) = widget.downcast_ref::<gtk::Editable>() {
+        format!("t{}\n", field.text())
+    } else if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+        format!("v{}\n", text_of(view))
+    } else if let Some(row) = widget.downcast_ref::<adw::ComboRow>() {
+        format!("c{}\n", row.selected())
+    } else if let Some(drop) = widget.downcast_ref::<gtk::DropDown>() {
+        format!("d{}\n", drop.selected())
+    } else if let Some(row) = widget.downcast_ref::<adw::SwitchRow>() {
+        format!("s{}\n", row.is_active())
+    } else if let Some(toggle) = widget.downcast_ref::<gtk::ToggleButton>() {
+        format!("b{}\n", toggle.is_active())
+    } else if let Some(check) = widget.downcast_ref::<gtk::CheckButton>() {
+        format!("k{}\n", check.is_active())
+    } else if widget.is::<gtk::ListBoxRow>() {
+        // An attached file adds a row.
+        "r\n".to_string()
+    } else if widget.widget_name() == "sy-start" {
+        // Pressed: the agent is on its way.
+        format!("p{}\n", widget.is_sensitive())
+    } else {
+        String::new()
+    };
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        own.push_str(&entered(&next));
+        child = next.next_sibling();
+    }
+    own
+}
+
+fn blankless(text: &str) -> String {
+    text.split_whitespace().collect()
 }
 
 fn new_agent_form(
@@ -172,7 +266,7 @@ fn new_agent_form(
     parent: &impl IsA<gtk::Widget>,
     task: &str,
     template: Option<&str>,
-    held: bool,
+    held: Option<Rc<RefCell<String>>>,
 ) -> adw::Dialog {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
@@ -283,10 +377,20 @@ fn new_agent_form(
     suggest.set_agent_source(&agent);
     // Typing that pauses is sent for a suggestion; the owner's own choices always win.
     // The words as they were given; any change of them ends this.
-    let held = Rc::new(std::cell::Cell::new(held));
+    // A blank added to the given text is not the owner's word to use it.
+    let given = held;
+    let held = Rc::new(std::cell::Cell::new(given.is_some()));
     prompt.buffer().connect_changed({
         let (suggest, prompt, held) = (suggest.clone(), prompt.clone(), held.clone());
         move |_| {
+            let text = blankless(&text_of(&prompt));
+            // Empty on the way to the next given text, too.
+            let as_given = given
+                .as_ref()
+                .is_some_and(|g| text.is_empty() || text == blankless(&g.borrow()));
+            if held.get() && as_given {
+                return;
+            }
             held.set(false);
             suggest.text_changed(&text_of(&prompt))
         }

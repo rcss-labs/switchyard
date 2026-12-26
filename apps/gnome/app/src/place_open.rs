@@ -53,7 +53,7 @@ pub fn read(place: &str, text: &str) -> Option<(Place, String)> {
 pub fn command(place: &Place, text: &str) -> Vec<UiCommand> {
     match place {
         Place::Agent(id) => vec![UiCommand::OpenAgent(id.clone(), None)],
-        Place::Ask(id) => vec![UiCommand::AskAgent(id.clone())],
+        Place::Ask(id) => vec![UiCommand::AskFromSearch(id.clone())],
         Place::Item(id) => vec![UiCommand::OpenItem(id.clone())],
         Place::New => vec![UiCommand::NewAgentWith(text.to_string())],
         Place::Questions => vec![UiCommand::OpenQuestions],
@@ -80,13 +80,63 @@ pub fn activation_token() -> Option<String> {
 /// the `token` that lets the window come to the front. GTK 4.14 sends none for a second start, so
 /// the call is made here and not by `GApplication`.
 pub fn hand_over(place: &Place, text: &str, token: Option<String>) -> glib::Variant {
+    (ACTION, vec![parameter(place, text)], platform_data(token)).to_variant()
+}
+
+/// `org.gtk.Application.Activate`, with the same token.
+fn activate(token: Option<String>) -> glib::Variant {
+    (platform_data(token),).to_variant()
+}
+
+fn platform_data(token: Option<String>) -> HashMap<String, glib::Variant> {
     let mut data: HashMap<String, glib::Variant> = HashMap::new();
     if let Some(token) = token.filter(|t| !t.is_empty()) {
         for key in ["activation-token", "desktop-startup-id"] {
             data.insert(key.into(), token.to_variant());
         }
     }
-    (ACTION, vec![parameter(place, text)], data).to_variant()
+    data
+}
+
+/// Hands the place to the app that already runs; `None` when this process is the first.
+pub fn to_running(app: &adw::Application, place: &Place, text: &str) -> Option<glib::ExitCode> {
+    if app.register(gio::Cancellable::NONE).is_err() || !app.is_remote() {
+        return None;
+    }
+    // An app from before `open-place` is still brought up.
+    let (interface, call) = if app.has_action(ACTION) {
+        let call = hand_over(place, text, activation_token());
+        ("org.gtk.Actions", call)
+    } else {
+        ("org.gtk.Application", activate(activation_token()))
+    };
+    let sent = app
+        .dbus_connection()
+        .zip(app.dbus_object_path())
+        .zip(app.application_id())
+        .map(|((bus, path), id)| {
+            bus.call_sync(
+                Some(&id),
+                &path,
+                interface,
+                "Activate",
+                Some(&call),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+                gio::Cancellable::NONE,
+            )
+        });
+    // GLib warns about a registered application that ends without `run`.
+    std::mem::forget(app.clone());
+    Some(match sent {
+        Some(Ok(_)) => glib::ExitCode::SUCCESS,
+        // The error names the bus, never the words.
+        _ => {
+            eprintln!("Could not reach the running Switchyard.");
+            glib::ExitCode::FAILURE
+        }
+    })
 }
 
 /// `open-place` with `(ss)`. Anyone on the session bus can send it, so it is read as the

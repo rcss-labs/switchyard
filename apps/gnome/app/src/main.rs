@@ -224,34 +224,8 @@ fn main() -> glib::ExitCode {
     });
     // A second start with a place hands it to the app that runs, and ends.
     if let Some((place, text)) = &place {
-        if app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
-            let call = place_open::hand_over(place, text, place_open::activation_token());
-            let sent = app
-                .dbus_connection()
-                .zip(app.dbus_object_path())
-                .map(|(bus, path)| {
-                    bus.call_sync(
-                        Some(APP_ID),
-                        &path,
-                        "org.gtk.Actions",
-                        "Activate",
-                        Some(&call),
-                        None,
-                        gio::DBusCallFlags::NONE,
-                        -1,
-                        gio::Cancellable::NONE,
-                    )
-                });
-            // GLib warns about a registered application that ends without `run`.
-            std::mem::forget(app);
-            return match sent {
-                Some(Ok(_)) => glib::ExitCode::SUCCESS,
-                // The error names the bus, never the words.
-                _ => {
-                    eprintln!("Could not reach the running Switchyard.");
-                    glib::ExitCode::FAILURE
-                }
-            };
+        if let Some(ended) = place_open::to_running(&app, place, text) {
+            return ended;
         }
     }
     // Pictures from the clipboard are this app's own files.

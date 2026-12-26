@@ -34,6 +34,8 @@ pub struct SettingsView {
     stack: gtk::Stack,
     current: Cell<SettingsPage>,
     page_signature: Cell<u64>,
+    /// General's two columns go by the width of the whole page: the bin around its scroller.
+    columns_breakpoint: RefCell<Option<adw::Breakpoint>>,
     /// The updates group of the General page, kept so it follows the updater without a rebuild.
     update_group: RefCell<Option<Rc<UpdateGroup>>>,
     /// The programs group of the Agents page; its lines follow Core without a rebuild, which would
@@ -366,6 +368,7 @@ impl SettingsView {
             stack,
             current: Cell::new(SettingsPage::General),
             page_signature: Cell::new(0),
+            columns_breakpoint: RefCell::new(None),
             update_group: RefCell::new(None),
             programs_group: RefCell::new(None),
             taught: Default::default(),
@@ -506,7 +509,12 @@ impl SettingsView {
                 860
             },
         ));
-        self.stack.add_named(&holder, Some("page"));
+        match self.columns_breakpoint.borrow_mut().take() {
+            Some(breakpoint) => self
+                .stack
+                .add_named(&breakpoint_bin(&holder, breakpoint), Some("page")),
+            None => self.stack.add_named(&holder, Some("page")),
+        };
         self.stack.set_visible_child_name("page");
         self.page_signature.set(self.live_signature(&state));
     }
@@ -865,7 +873,10 @@ impl SettingsView {
         folders.add(&graduate);
         side.append(&folders);
         side.append(&crate::desktop_search::group(&self.ctx, state));
-        column.append(&two_columns(&main, &side, 900.0, 440));
+        // 900 for the columns, and the margins around them.
+        let (columns, breakpoint) = two_columns_box(&main, &side, 924.0, 440);
+        column.append(&columns);
+        *self.columns_breakpoint.borrow_mut() = Some(breakpoint);
 
         let base = Rc::new(RefCell::new(s.clone()));
         *self.limits_live.borrow_mut() =
