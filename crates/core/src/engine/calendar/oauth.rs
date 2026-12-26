@@ -5,7 +5,7 @@ use crate::config::GoogleAddresses;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
-use serde::Deserialize;
+use serde_json::Value;
 use switchyard_intake::http::{HttpRequest, Method};
 use switchyard_secrets::Secret;
 
@@ -176,41 +176,84 @@ pub(super) struct Tokens {
     pub(super) scopes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TokenError {
     /// The code or the login is not taken any more.
     Ended,
-    /// The client ID or its secret is wrong.
+    /// Google does not take the request of this client: its ID, its secret or its kind.
     BadClient,
+    /// An administrator does not allow the app. Google's own words, not yet fit to be shown:
+    /// see [`sentence`].
+    Blocked(String),
+    /// Worth another try; 429 also stands for a usage limit.
     Other(u16),
 }
 
-/// What the token address answered. No text of the answer is kept.
+/// What the token address answered. Of a refusal only an administrator's sentence is kept.
 pub(super) fn token_answer(status: u16, body: &[u8]) -> Result<Tokens, TokenError> {
-    #[derive(Default, Deserialize)]
-    #[serde(default)]
-    struct Body {
-        access_token: String,
-        expires_in: u64,
-        refresh_token: Option<String>,
-        scope: String,
-        error: String,
+    let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    let text = |name: &str| body[name].as_str().unwrap_or_default();
+    // A string from the token address; an object from Google's API in front of it.
+    let error = text("error");
+    let says = text("error_description");
+    if error == "invalid_grant" {
+        return Err(TokenError::Ended);
     }
-    let body: Body = serde_json::from_slice(body).unwrap_or_default();
-    match body.error.as_str() {
-        "invalid_grant" => return Err(TokenError::Ended),
-        "invalid_client" | "unauthorized_client" => return Err(TokenError::BadClient),
-        _ => {}
+    let of_admin = {
+        let says = says.to_ascii_lowercase();
+        says.contains("admin") || says.contains("policy")
+    };
+    if error == "admin_policy_enforced" || (error == "access_denied" && of_admin) {
+        return Err(TokenError::Blocked(says.to_string()));
     }
-    if !(200..300).contains(&status) || body.access_token.is_empty() {
+    let all = body["error"].to_string().to_ascii_lowercase();
+    let limited = ["usagelimits", "ratelimitexceeded", "rate_limit_exceeded"]
+        .iter()
+        .any(|limit| all.contains(limit));
+    if status == 429 || (status == 403 && limited) {
+        return Err(TokenError::Other(429));
+    }
+    if matches!(error, "invalid_client" | "unauthorized_client")
+        || matches!(status, 400 | 401 | 403)
+    {
+        return Err(TokenError::BadClient);
+    }
+    let access = text("access_token");
+    if !(200..300).contains(&status) || access.is_empty() {
         return Err(TokenError::Other(status));
     }
     Ok(Tokens {
-        access: Secret::new(body.access_token),
-        expires_in: body.expires_in,
-        refresh: body.refresh_token.map(Secret::new),
-        scopes: body.scope.split_whitespace().map(str::to_string).collect(),
+        access: Secret::new(access.to_string()),
+        expires_in: body["expires_in"].as_u64().unwrap_or_default(),
+        refresh: body["refresh_token"]
+            .as_str()
+            .map(|token| Secret::new(token.to_string())),
+        scopes: text("scope")
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
     })
+}
+
+/// Google's words about a block, to be shown: without anything that was sent to Google, plain
+/// and short.
+pub(super) fn sentence(said: &str, sent: &[&Secret]) -> String {
+    let mut said = said.to_string();
+    for secret in sent.iter().filter(|s| !s.is_empty()) {
+        // As it is, and as a form writes it.
+        let mut form = reqwest::Url::parse("http://form.invalid/").expect("an address");
+        form.query_pairs_mut().append_pair("", secret.expose());
+        let encoded = form.query().and_then(|q| q.strip_prefix('='));
+        for text in [Some(secret.expose()), encoded].into_iter().flatten() {
+            said = said.replace(text, "…");
+        }
+    }
+    let plain = said.replace(char::is_control, " ");
+    let short: String = plain.trim().chars().take(200).collect();
+    match short.is_empty() {
+        true => "Google blocks this app.".into(),
+        false => short,
+    }
 }
 
 /// The owner may untick a permission; without both nothing is saved.
@@ -381,6 +424,56 @@ mod tests {
         );
         // A success without a token is none.
         assert_eq!(token_answer(200, b"{}").err(), Some(TokenError::Other(200)));
+    }
+
+    #[test]
+    fn a_refusal_of_the_token_address_is_told_apart() {
+        let answer = |status, body: serde_json::Value| {
+            token_answer(status, body.to_string().as_bytes()).err()
+        };
+        let error = |status, name: &str| answer(status, serde_json::json!({"error": name}));
+        // A request that Google will never take is the client's fault.
+        for (status, name) in [
+            (400, "unsupported_grant_type"),
+            (400, "invalid_request"),
+            (401, ""),
+            (403, "access_denied"),
+        ] {
+            assert_eq!(error(status, name), Some(TokenError::BadClient), "{name}");
+        }
+        // Too many requests and a broken Google pass.
+        assert_eq!(
+            error(403, "rate_limit_exceeded"),
+            Some(TokenError::Other(429))
+        );
+        let limit = serde_json::json!({"error": {"errors": [{"domain": "usageLimits"}]}});
+        assert_eq!(answer(403, limit), Some(TokenError::Other(429)));
+        assert_eq!(error(500, "internal_failure"), Some(TokenError::Other(500)));
+        for (status, name, says) in [
+            (400, "admin_policy_enforced", "Blocked."),
+            (
+                403,
+                "access_denied",
+                "Your administrator does not allow it.",
+            ),
+        ] {
+            let body = serde_json::json!({"error": name, "error_description": says});
+            assert_eq!(answer(status, body), Some(TokenError::Blocked(says.into())));
+        }
+    }
+
+    #[test]
+    fn googles_sentence_is_short_plain_and_without_what_was_sent() {
+        let (token, key) = (secret("1//a+b"), secret("GOCSPX-marker"));
+        let said = "No.\n refresh_token=1//a+b form=1%2F%2Fa%2Bb key=GOCSPX-marker";
+        let shown = sentence(said, &[&token, &key]);
+        assert_eq!(shown, "No.  refresh_token=… form=… key=…");
+        // Cut after the secrets are gone, so that no part of one is left.
+        let long = format!("{}GOCSPX-marker", "x".repeat(195));
+        let shown = sentence(&long, &[&key]);
+        assert_eq!(shown.chars().count(), 196);
+        assert!(!shown.contains("GOC"), "{shown}");
+        assert_eq!(sentence("  ", &[]), "Google blocks this app.");
     }
 
     #[test]

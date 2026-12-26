@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::direct::Rig;
+use common::direct::{until, Rig};
 use common::google::{rig, Stand, CLIENT, CLIENT_SECRET};
 use common::Client;
 use serde_json::{json, Value};
@@ -36,11 +36,23 @@ async fn set_client(rig: &mut Rig) -> Value {
 /// A login of `account` as a sign-in would leave it; gives its refresh token.
 async fn sign_in(rig: &Rig, stand: &Stand, account: &str) -> String {
     let refresh = stand.google.refresh_token(CLIENT, account);
-    engine(rig)
-        .calendar_add_account(account, Secret::new(refresh.clone()))
-        .await
-        .unwrap();
+    add(rig, account, CLIENT, &refresh).await.unwrap();
     refresh
+}
+
+/// What the sign-in does with the tokens of a code that `client` exchanged.
+async fn add(rig: &Rig, account: &str, client: &str, refresh: &str) -> Result<(), CalendarError> {
+    let refresh = Secret::new(refresh.to_string());
+    engine(rig)
+        .calendar_add_account(account, client, refresh)
+        .await
+}
+
+/// Ends the login that is there now.
+async fn ended(rig: &Rig, account: &str, why: LoginEnd) {
+    let engine = engine(rig);
+    let login = engine.calendar_login(account).unwrap();
+    engine.calendar_login_ended(account, login, why).await;
 }
 
 async fn accounts(rig: &mut Rig) -> Value {
@@ -176,9 +188,8 @@ async fn what_google_answers_is_told_apart() {
     let engine = engine(&rig);
     let ask = || engine.calendar_access_token(DANA);
     assert_eq!(ask().await.err(), Some(CalendarError::NoClient));
-    let refresh = Secret::new("refresh-marker".into());
     assert_eq!(
-        engine.calendar_add_account(DANA, refresh).await,
+        add(&rig, DANA, CLIENT, "refresh-marker").await,
         Err(CalendarError::NoClient)
     );
     set_client(&mut rig).await;
@@ -208,9 +219,7 @@ async fn a_login_that_ended_is_told_once() {
     stand.google.end(&refresh);
     expired(&rig, DANA).await;
     assert!(engine(&rig).calendar_access_token(DANA).await.is_err());
-    engine(&rig)
-        .calendar_login_ended(DANA, LoginEnd::Expired)
-        .await;
+    ended(&rig, DANA, LoginEnd::Expired).await;
     let seen = events(&mut watcher).await;
     let told = notices(&seen);
     assert_eq!(told.len(), 1, "{told:?}");
@@ -231,9 +240,7 @@ async fn a_login_that_ended_is_told_once() {
     rig.stop_core().await;
     rig.start_core().await;
     let mut watcher = self::watcher(&rig).await;
-    engine(&rig)
-        .calendar_login_ended(DANA, LoginEnd::Expired)
-        .await;
+    ended(&rig, DANA, LoginEnd::Expired).await;
     assert!(notices(&events(&mut watcher).await).is_empty());
     assert_eq!(accounts(&mut rig).await["accounts"][0]["state"], "refused");
 
@@ -279,8 +286,7 @@ async fn a_young_login_that_ends_names_testing() {
     let refresh = stand
         .google
         .refresh_token("2-new.apps.googleusercontent.com", DANA);
-    engine(&rig)
-        .calendar_add_account(DANA, Secret::new(refresh.clone()))
+    add(&rig, DANA, "2-new.apps.googleusercontent.com", &refresh)
         .await
         .unwrap();
     days(&rig, 30);
@@ -298,7 +304,7 @@ async fn an_admin_who_blocks_is_said_with_googles_sentence() {
     sign_in(&rig, &stand, WORK).await;
     let mut watcher = watcher(&rig).await;
     let why = LoginEnd::Blocked("Access blocked by your administrator.".into());
-    engine(&rig).calendar_login_ended(WORK, why).await;
+    ended(&rig, WORK, why).await;
     let account = accounts(&mut rig).await["accounts"][0].clone();
     assert_eq!(account["state"], "refused");
     assert_eq!(
@@ -456,9 +462,7 @@ async fn a_key_store_that_cannot_be_read_is_said_and_holds_nothing() {
         assert_eq!(rig.err(method, params).await.0, -32004, "{method}");
     }
     assert!(matches!(
-        engine(&rig)
-            .calendar_add_account(WORK, Secret::new("refresh-marker".into()))
-            .await,
+        add(&rig, WORK, CLIENT, "refresh-marker").await,
         Err(CalendarError::KeyStore(_))
     ));
     assert_eq!(
@@ -474,6 +478,225 @@ async fn a_key_store_that_cannot_be_read_is_said_and_holds_nothing() {
         accounts(&mut rig).await["accounts"][0]["state"],
         "connected"
     );
+}
+
+const BAD_CLIENT: &str = "Google does not accept the client ID and secret. Change the client.";
+
+async fn first_account(rig: &mut Rig) -> Value {
+    accounts(rig).await["accounts"][0].clone()
+}
+
+/// A save of `calendar.json` fails while this folder is where its new text goes.
+fn block_the_file(rig: &Rig) -> std::path::PathBuf {
+    let folder = rig.cfg.data_dir.join("calendar.json.new");
+    std::fs::create_dir(&folder).unwrap();
+    folder
+}
+
+#[tokio::test]
+async fn a_client_google_does_not_accept_is_said_until_it_works() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    sign_in(&rig, &stand, DANA).await;
+    let file = file_text(&rig);
+    stand.google.client(CLIENT, Some("another-secret"));
+    let mut watcher = watcher(&rig).await;
+    assert_eq!(
+        engine(&rig).calendar_access_token(DANA).await.err(),
+        Some(CalendarError::Refused(BAD_CLIENT.into()))
+    );
+    let account = first_account(&mut rig).await;
+    assert_eq!(account["state"], "unreachable");
+    assert_eq!(account["problem"], BAD_CLIENT);
+    let seen = events(&mut watcher).await;
+    assert!(notices(&seen).is_empty());
+    assert_eq!(changes(&seen), 1);
+    assert_eq!(file_text(&rig), file, "nothing is stored");
+    // Cleared by a refresh that works.
+    stand.google.client(CLIENT, Some(CLIENT_SECRET));
+    engine(&rig).calendar_access_token(DANA).await.unwrap();
+    assert_eq!(first_account(&mut rig).await["state"], "connected");
+    // And by saving a client, also the same one.
+    stand.google.client(CLIENT, Some("another-secret"));
+    set_client(&mut rig).await;
+    assert!(engine(&rig).calendar_access_token(DANA).await.is_err());
+    assert_eq!(first_account(&mut rig).await["state"], "unreachable");
+    set_client(&mut rig).await;
+    let account = first_account(&mut rig).await;
+    assert_eq!(account["state"], "connected");
+    assert_eq!(account.get("problem"), None);
+}
+
+#[tokio::test]
+async fn google_that_cannot_be_reached_ends_nothing() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    sign_in(&rig, &stand, DANA).await;
+    stand.google.unreachable(true);
+    assert_eq!(
+        engine(&rig).calendar_access_token(DANA).await.err(),
+        Some(CalendarError::Unreachable(
+            "Google cannot be reached.".into()
+        ))
+    );
+    assert_eq!(first_account(&mut rig).await["state"], "connected");
+    stand.google.unreachable(false);
+    engine(&rig).calendar_access_token(DANA).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_admins_block_at_the_token_address_needs_the_owner() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    let refresh = sign_in(&rig, &stand, WORK).await;
+    let mut watcher = watcher(&rig).await;
+    let says = "Access blocked by your administrator.";
+    stand.google.fail_saying(400, "admin_policy_enforced", says);
+    let asked = engine(&rig).calendar_access_token(WORK).await;
+    assert!(matches!(asked, Err(CalendarError::Refused(_))), "{asked:?}");
+    let account = first_account(&mut rig).await;
+    assert_eq!(account["state"], "refused");
+    let problem = account["problem"].as_str().unwrap();
+    assert!(problem.starts_with(says), "{problem}");
+    assert!(
+        problem.ends_with("Your administrator must allow this app."),
+        "{problem}"
+    );
+    let seen = events(&mut watcher).await;
+    let told = notices(&seen);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["title"], "A Google account is blocked");
+    // Google's answer repeated what was sent; none of it is shown on.
+    let mut shown: Vec<String> = seen.iter().map(Value::to_string).collect();
+    shown.extend([account.to_string(), file_text(&rig), format!("{asked:?}")]);
+    for text in shown {
+        assert!(!text.contains(&refresh), "{text}");
+        assert!(!text.contains(CLIENT_SECRET), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_for_an_earlier_login_does_not_end_the_new_one() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    let old = sign_in(&rig, &stand, DANA).await;
+    let earlier = engine(&rig).calendar_login(DANA).unwrap();
+    days(&rig, 30);
+    let mut watcher = watcher(&rig).await;
+    stand.google.end(&old);
+    stand.google.hold();
+    let asking = engine(&rig);
+    let asking = tokio::spawn(async move { asking.calendar_access_token(DANA).await });
+    until("Google was asked", || stand.google.held() == 1).await;
+    sign_in(&rig, &stand, DANA).await;
+    stand.google.release();
+    assert!(asking.await.unwrap().is_err());
+    // The same for an answer of the calendar that names the earlier login.
+    engine(&rig)
+        .calendar_login_ended(DANA, earlier, LoginEnd::Expired)
+        .await;
+    assert!(notices(&events(&mut watcher).await).is_empty());
+    assert_eq!(first_account(&mut rig).await["state"], "connected");
+    engine(&rig).calendar_access_token(DANA).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refresh_for_what_is_gone_gives_no_token() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    for gone in [
+        ("calendar.remove_account", json!({"account": DANA})),
+        (
+            "calendar.set_client",
+            json!({"client_id": "2-new.apps.googleusercontent.com"}),
+        ),
+    ] {
+        set_client(&mut rig).await;
+        sign_in(&rig, &stand, DANA).await;
+        stand.google.hold();
+        let asking = engine(&rig);
+        let asking = tokio::spawn(async move { asking.calendar_access_token(DANA).await });
+        until("Google was asked", || stand.google.held() == 1).await;
+        rig.ok(gone.0, gone.1).await;
+        stand.google.release();
+        let answer = asking.await.unwrap();
+        assert_eq!(answer.err(), Some(CalendarError::Expired), "{}", gone.0);
+    }
+}
+
+#[tokio::test]
+async fn a_login_of_another_client_is_not_saved() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    let answer = add(
+        &rig,
+        DANA,
+        "2-new.apps.googleusercontent.com",
+        "refresh-marker",
+    )
+    .await;
+    assert_eq!(
+        answer,
+        Err(CalendarError::Refused(
+            "Sign in again: the client changed.".into()
+        ))
+    );
+    assert_eq!(accounts(&mut rig).await["accounts"], json!([]));
+    assert_eq!(stand.keychain.calendar_entries(), [CALENDAR_CLIENT_KEY]);
+}
+
+#[tokio::test]
+async fn a_new_account_that_cannot_be_saved_leaves_no_token() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    block_the_file(&rig);
+    assert!(add(&rig, DANA, CLIENT, "refresh-marker").await.is_err());
+    assert_eq!(stand.keychain.calendar_entries(), [CALENDAR_CLIENT_KEY]);
+}
+
+#[tokio::test]
+async fn an_end_that_cannot_be_saved_is_still_told_once() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    let refresh = sign_in(&rig, &stand, DANA).await;
+    days(&rig, 30);
+    let mut watcher = watcher(&rig).await;
+    block_the_file(&rig);
+    stand.google.end(&refresh);
+    expired(&rig, DANA).await;
+    expired(&rig, DANA).await;
+    assert_eq!(notices(&events(&mut watcher).await).len(), 1);
+    assert_eq!(first_account(&mut rig).await["state"], "refused");
+}
+
+#[tokio::test]
+async fn a_missing_token_does_not_name_testing() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    sign_in(&rig, &stand, DANA).await;
+    stand.keychain.forget(&calendar_key(DANA));
+    let mut watcher = watcher(&rig).await;
+    expired(&rig, DANA).await;
+    let told = notices(&events(&mut watcher).await);
+    assert_eq!(told[0]["body"], format!("Sign in again. {DANA}"));
+    assert_eq!(stand.google.requests(), 0);
+}
+
+#[tokio::test]
+async fn a_disconnect_that_takes_too_long_is_still_told() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    sign_in(&rig, &stand, DANA).await;
+    let mut watcher = watcher(&rig).await;
+    // Longer than the 800 ms the key store is waited for.
+    *stand.keychain.slow_delete.lock().unwrap() = Some(Duration::from_millis(1500));
+    let (code, _) = rig
+        .err("calendar.set_client", json!({"client_id": ""}))
+        .await;
+    assert_eq!(code, -32004);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(changes(&events(&mut watcher).await), 1);
+    assert_eq!(accounts(&mut rig).await, json!({"accounts": []}));
 }
 
 #[derive(Clone, Default)]
@@ -544,6 +767,10 @@ async fn no_secret_is_in_a_log_an_event_or_an_answer() {
         engine(&rig).calendar_access_token(DANA).await
     ));
     said.push(accounts(&mut rig).await.to_string());
+    // With the client and the account still there.
+    let kept = files(&rig.cfg.data_dir);
+    assert!(kept.contains(DANA), "the file was read");
+    said.push(kept);
     let answer = rig
         .ok("calendar.remove_account", json!({"account": DANA}))
         .await;

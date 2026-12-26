@@ -11,8 +11,9 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use switchyard_core::config::CoreConfig;
 use switchyard_intake::{FakeHttp, HttpClient, HttpRequest, HttpResponse, IntakeError};
 use switchyard_secrets::{
@@ -44,6 +45,8 @@ struct State {
     /// `None`: both.
     scopes: Option<Vec<String>>,
     failure: Option<(u16, String)>,
+    /// The sentence of a refusal, in place of the error's name.
+    says: Option<String>,
     lasts: Option<u64>,
     requests: usize,
     /// The form of every request.
@@ -61,6 +64,10 @@ impl State {
 #[derive(Default)]
 pub struct Google {
     state: Mutex<State>,
+    unreachable: AtomicBool,
+    /// `true`: answers are kept back.
+    holding: tokio::sync::watch::Sender<bool>,
+    waiting: AtomicUsize,
 }
 
 fn refused(status: u16, error: &str) -> HttpResponse {
@@ -121,7 +128,36 @@ impl Google {
 
     /// Every request is answered with this until it is `None` again.
     pub fn fail_with(&self, failure: Option<(u16, &str)>) {
-        self.state.lock().unwrap().failure = failure.map(|(s, e)| (s, e.to_string()));
+        let mut state = self.state.lock().unwrap();
+        state.failure = failure.map(|(s, e)| (s, e.to_string()));
+        state.says = None;
+    }
+
+    /// Like `fail_with`, with a sentence of Google's.
+    pub fn fail_saying(&self, status: u16, error: &str, says: &str) {
+        self.fail_with(Some((status, error)));
+        self.state.lock().unwrap().says = Some(says.to_string());
+    }
+
+    /// Nothing answers at the token address. Only in a Core of [`rig_with`]; such a request is
+    /// not counted.
+    pub fn unreachable(&self, down: bool) {
+        self.unreachable.store(down, Ordering::SeqCst);
+    }
+
+    /// Answers of the token address are made when asked and given only after `release`. Only in
+    /// a Core of [`rig_with`].
+    pub fn hold(&self) {
+        self.holding.send_replace(true);
+    }
+
+    pub fn release(&self) {
+        self.holding.send_replace(false);
+    }
+
+    /// How many answers are kept back now.
+    pub fn held(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
     }
 
     /// How long an access token lasts, in seconds; 3599 unless said.
@@ -154,7 +190,17 @@ impl Google {
         let mut state = self.state.lock().unwrap();
         state.requests += 1;
         state.forms.push(form.clone());
-        Some(Self::token(&mut state, &form))
+        let mut response = Self::token(&mut state, &form);
+        // A refusal repeats what was sent, secrets and all: nothing of it may be shown on.
+        if response.status != 200 {
+            let mut body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            let sent: Vec<String> = form.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let says = state.says.clone();
+            let says = says.unwrap_or_else(|| body["error"].as_str().unwrap().to_string());
+            body["error_description"] = json!(format!("{says} sent: {}", sent.join(" ")));
+            response.body = body.to_string().into_bytes();
+        }
+        Some(response)
     }
 
     fn token(state: &mut State, form: &BTreeMap<String, String>) -> HttpResponse {
@@ -232,6 +278,8 @@ pub struct Keychain {
     items: Mutex<HashMap<(String, String), Secret>>,
     /// Nothing can be read or written.
     pub broken: AtomicBool,
+    /// The next removal takes this long.
+    pub slow_delete: Mutex<Option<Duration>>,
 }
 
 impl Keychain {
@@ -246,6 +294,12 @@ impl Keychain {
         let key = ("switchyard-connector".to_string(), account.to_string());
         let items = self.items.lock().unwrap();
         items.get(&key).map(|s| s.expose().to_string())
+    }
+
+    /// Takes an entry away behind Core's back.
+    pub fn forget(&self, account: &str) {
+        let key = ("switchyard-connector".to_string(), account.to_string());
+        self.items.lock().unwrap().remove(&key);
     }
 
     /// The calendar's entries, by name.
@@ -278,6 +332,10 @@ impl KeychainBackend for Keychain {
     }
     fn delete(&self, service: &str, account: &str) -> Result<(), KeychainError> {
         self.open()?;
+        let slow = self.slow_delete.lock().unwrap().take();
+        if let Some(slow) = slow {
+            std::thread::sleep(slow);
+        }
         let key = (service.to_string(), account.to_string());
         self.items.lock().unwrap().remove(&key);
         Ok(())
@@ -295,13 +353,25 @@ impl CommandRunner for NoCommands {
     }
 }
 
-/// `FakeHttp` behind a handle, so that a test keeps none of its own.
-struct Net(FakeHttp);
+/// `FakeHttp`, with what it cannot do: fail to answer, and answer late.
+struct Net(FakeHttp, Arc<Google>);
 
 #[async_trait]
 impl HttpClient for Net {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
-        self.0.send(request).await
+        let token = request.url.ends_with("/token");
+        let google = &self.1;
+        if token && google.unreachable.load(Ordering::SeqCst) {
+            return Err(IntakeError::Transport("connection refused".into()));
+        }
+        let response = self.0.send(request).await;
+        if token && *google.holding.borrow() {
+            let mut holding = google.holding.subscribe();
+            google.waiting.fetch_add(1, Ordering::SeqCst);
+            let _ = holding.wait_for(|held| !held).await;
+            google.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
+        response
     }
 }
 
@@ -322,7 +392,8 @@ pub async fn rig_with(
     let broker = Broker::new(Arc::new(NoCommands))
         .with_platform(Platform::MacOs)
         .with_keychain(stand.keychain.clone());
-    let http = Arc::new(Net(stand.google.http(other)));
+    let net = Net(stand.google.http(other), stand.google.clone());
+    let http = Arc::new(net);
     let services: Services = (Arc::new(broker), http);
     (rig_on(tweak, Some(services)).await, stand)
 }

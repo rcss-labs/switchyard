@@ -20,8 +20,9 @@ const FILE: &str = "calendar.json";
 const EXPIRED: &str = "A Google login has expired. Sign in again.";
 const CLIENT_CHANGED: &str = "Sign in again: the client changed.";
 const NO_KEY_STORE: &str = "The key store cannot be read.";
-const BAD_CLIENT: &str = "Google does not accept the client ID and secret.";
+const BAD_CLIENT: &str = "Google does not accept the client ID and secret. Change the client.";
 const UNREACHABLE: &str = "Google cannot be reached.";
+const CHANGED_MEANWHILE: &str = "The login changed while Google was asked.";
 const TESTING: &str =
     "Your Google project is in Testing, so logins end after 7 days. Set it to In production.";
 /// A login that ends younger than this says that the project is in Testing.
@@ -148,7 +149,7 @@ impl Engine {
         .map_err(|e| e.to_string())
     }
 
-    fn calendar_forget_token(&self, account: &str) {
+    pub(super) fn calendar_forget_token(&self, account: &str) {
         let mut tokens = self.calendar.accounts.tokens.lock().unwrap();
         tokens.remove(&account.to_lowercase());
     }
@@ -156,8 +157,7 @@ impl Engine {
     pub(crate) async fn calendar_set_client(&self, params: SetClientParams) -> ApiResult {
         let client_id = params.client_id;
         let secret = params.secret.filter(|s| !s.is_empty()).map(Secret::new);
-        let disconnect = client_id.is_empty();
-        self.calendar_change(move |engine| {
+        self.calendar_change(move |engine| -> Result<(), RpcError> {
             let waiting = engine
                 .calendar
                 .seen
@@ -169,19 +169,16 @@ impl Engine {
             if waiting {
                 return Err(conflict("A sign-in is waiting. Finish or cancel it first."));
             }
-            match client_id.is_empty() {
-                true => engine.calendar_disconnect()?,
-                false => engine.calendar_save_client(client_id, secret)?,
+            if client_id.is_empty() {
+                return engine.calendar_disconnect();
             }
+            engine.calendar_save_client(client_id, secret)?;
             engine.calendar_changed();
             engine.calendar.wanted.notify_one();
             Ok(())
         })
         .await
         .map_err(key_store)??;
-        if disconnect {
-            self.hold_set_meeting(None);
-        }
         to_value(&self.calendar_card())
     }
 
@@ -208,18 +205,22 @@ impl Engine {
         }
         file.save(&self.cfg.data_dir)?;
         self.calendar.accounts.tokens.lock().unwrap().clear();
-        if changed {
-            let mut seen = self.calendar.seen.lock().unwrap();
-            for account in seen.accounts.values_mut() {
+        let mut seen = self.calendar.seen.lock().unwrap();
+        for account in seen.accounts.values_mut() {
+            if changed {
                 account.state = ConnectorState::Refused;
                 account.problem = Some(CLIENT_CHANGED.into());
+            } else if account.problem.as_deref() == Some(BAD_CLIENT) {
+                account.state = ConnectorState::Connected;
+                account.problem = None;
             }
         }
         Ok(())
     }
 
-    /// Removes the client, every account and every token. The file stays until the key store
-    /// gave all of them up.
+    /// Removes the client, every account and every token, ends the hold by the calendar and
+    /// tells the apps. The file stays until the key store gave all of them up; from then on a
+    /// step that fails stops none of the others.
     fn calendar_disconnect(&self) -> Result<(), RpcError> {
         for stored in CalendarFile::load(&self.cfg.data_dir).accounts {
             self.broker
@@ -229,10 +230,10 @@ impl Engine {
         self.broker
             .delete_calendar_secret(CALENDAR_CLIENT_KEY)
             .map_err(key_store)?;
-        match std::fs::remove_file(self.cfg.data_dir.join(FILE)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(internal(e)),
-            _ => {}
-        }
+        let removed = match std::fs::remove_file(self.cfg.data_dir.join(FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(internal(e)),
+            _ => Ok(()),
+        };
         self.calendar.accounts.tokens.lock().unwrap().clear();
         {
             let mut seen = self.calendar.seen.lock().unwrap();
@@ -240,7 +241,11 @@ impl Engine {
             seen.checked_at = None;
             seen.sign_in = None;
         }
-        self.calendar_forget_choices(None)
+        let forgotten = self.calendar_forget_choices(None);
+        self.hold_set_meeting(None);
+        self.calendar_changed();
+        self.calendar.wanted.notify_one();
+        removed.and(forgotten)
     }
 
     /// The owner's choices of one account's calendars, or of all.
@@ -296,7 +301,7 @@ impl Engine {
     }
 
     pub(crate) async fn calendar_remove_account(&self, params: RemoveAccountParams) -> ApiResult {
-        self.calendar_change(move |engine| {
+        self.calendar_change(move |engine| -> Result<(), RpcError> {
             let mut file = CalendarFile::load(&engine.cfg.data_dir);
             let at = file
                 .position(&params.account)
@@ -307,7 +312,8 @@ impl Engine {
                 .delete_calendar_secret(&calendar_key(&account))
                 .map_err(key_store)?;
             file.accounts.remove(at);
-            file.save(&engine.cfg.data_dir)?;
+            // The token is gone: a step that fails from here on stops none of the others.
+            let saved = file.save(&engine.cfg.data_dir);
             engine.calendar_forget_token(&account);
             engine
                 .calendar
@@ -316,10 +322,10 @@ impl Engine {
                 .unwrap()
                 .accounts
                 .remove(&account);
-            engine.calendar_forget_choices(Some(&account))?;
+            let forgotten = engine.calendar_forget_choices(Some(&account));
             engine.calendar_changed();
             engine.calendar.wanted.notify_one();
-            Ok::<_, RpcError>(())
+            saved.and(forgotten)
         })
         .await
         .map_err(key_store)??;
@@ -380,10 +386,10 @@ impl Engine {
             return Err(CalendarError::NoClient);
         }
         // One that has to sign in again is not sent to Google.
-        match file.position(account) {
-            Some(at) if file.accounts[at].ended.is_none() => {}
+        let login = match file.position(account) {
+            Some(at) if file.accounts[at].ended.is_none() => file.accounts[at].since,
             _ => return Err(CalendarError::Expired),
-        }
+        };
         let (broker, key) = (self.broker.clone(), calendar_key(account));
         let stored = super::super::blocking(self.cfg.secret_timeout, move || {
             let secret = broker.calendar_secret(CALENDAR_CLIENT_KEY)?;
@@ -392,79 +398,135 @@ impl Engine {
         .await
         .map_err(|e| e.to_string())
         .and_then(|read| read.map_err(|e| e.to_string()));
-        self.calendar_key_store(account, stored.is_ok());
+        match &stored {
+            Ok(_) => self.calendar_trouble_over(account, NO_KEY_STORE),
+            Err(_) => self.calendar_trouble(account, NO_KEY_STORE),
+        }
         let (secret, refresh) = stored.map_err(CalendarError::KeyStore)?;
-        let answer = match refresh {
-            Some(refresh) => {
-                let request = oauth::refresh_request(
-                    &self.cfg.google,
-                    &file.client_id,
-                    secret.as_ref(),
-                    &refresh,
-                );
-                let response = self.http.send(request).await;
-                let response =
-                    response.map_err(|_| CalendarError::Unreachable(UNREACHABLE.into()))?;
-                oauth::token_answer(response.status, &response.body)
-            }
-            // A login without its token is over.
-            None => Err(oauth::TokenError::Ended),
+        // A login without its token is over, and says nothing about the project.
+        let Some(refresh) = refresh else {
+            self.calendar_end(account, login, LoginEnd::Expired, false)
+                .await;
+            return Err(CalendarError::Expired);
         };
+        let request =
+            oauth::refresh_request(&self.cfg.google, &file.client_id, secret.as_ref(), &refresh);
+        let response = self.http.send(request).await;
+        let response = response.map_err(|_| CalendarError::Unreachable(UNREACHABLE.into()))?;
+        let answer = oauth::token_answer(response.status, &response.body);
+        // The end of a login names the login it is about, so that a newer one stays.
+        match &answer {
+            Err(oauth::TokenError::Ended) => {
+                self.calendar_login_ended(account, login, LoginEnd::Expired)
+                    .await;
+                return Err(CalendarError::Expired);
+            }
+            Err(oauth::TokenError::Blocked(said)) => {
+                let mut sent = vec![&refresh];
+                sent.extend(secret.as_ref());
+                let said = oauth::sentence(said, &sent);
+                self.calendar_login_ended(account, login, LoginEnd::Blocked(said.clone()))
+                    .await;
+                return Err(CalendarError::Refused(said));
+            }
+            _ => {}
+        }
+        // What was asked for an account or a client that is gone meanwhile is nothing.
+        if !self.calendar_slot(account, id, |_| {}) {
+            return Err(self.calendar_gone(account));
+        }
         match answer {
             Ok(tokens) => {
                 let lasts = tokens.expires_in.min(86_400) as i64;
                 let until = self.now() + chrono::TimeDelta::seconds(lasts);
                 let access = tokens.access.clone();
-                self.calendar_slot(account, id, |slot| slot.access = Some((access, until)));
+                if !self.calendar_slot(account, id, |slot| slot.access = Some((access, until))) {
+                    return Err(self.calendar_gone(account));
+                }
+                self.calendar_trouble_over(account, BAD_CLIENT);
                 Ok(tokens.access)
             }
-            Err(oauth::TokenError::Ended) => {
-                // Not when the owner signed in again while this was asked.
-                if self.calendar_slot(account, id, |_| {}) {
-                    self.calendar_login_ended(account, LoginEnd::Expired).await;
-                }
-                Err(CalendarError::Expired)
+            Err(oauth::TokenError::BadClient) => {
+                self.calendar_trouble(account, BAD_CLIENT);
+                Err(CalendarError::Refused(BAD_CLIENT.into()))
             }
-            Err(oauth::TokenError::BadClient) => Err(CalendarError::Refused(BAD_CLIENT.into())),
             Err(oauth::TokenError::Other(429)) => Err(CalendarError::Limited),
             Err(oauth::TokenError::Other(status)) => Err(CalendarError::Unreachable(format!(
                 "Google answered with status {status}."
             ))),
+            Err(oauth::TokenError::Ended | oauth::TokenError::Blocked(_)) => {
+                unreachable!("answered above")
+            }
         }
     }
 
-    /// An account whose token cannot be read says so, until it can.
-    fn calendar_key_store(&self, account: &str, read: bool) {
+    /// Why a request whose login is no longer there gives nothing.
+    fn calendar_gone(&self, account: &str) -> CalendarError {
+        let file = CalendarFile::load(&self.cfg.data_dir);
+        if file.client_id.is_empty() {
+            return CalendarError::NoClient;
+        }
+        match file.position(account) {
+            Some(at) if file.accounts[at].ended.is_none() => {
+                CalendarError::Unreachable(CHANGED_MEANWHILE.into())
+            }
+            _ => CalendarError::Expired,
+        }
+    }
+
+    /// An account that cannot be asked for now says why. Not one that is gone, and not over a
+    /// `refused`.
+    fn calendar_trouble(&self, account: &str, problem: &str) {
         {
             let mut seen = self.calendar.seen.lock().unwrap();
-            let entry = seen.accounts.entry(account.to_string()).or_default();
-            let said = entry.problem.as_deref() == Some(NO_KEY_STORE);
-            match read {
-                true if said => {
-                    entry.state = ConnectorState::Connected;
-                    entry.problem = None;
-                }
-                false if !said => {
-                    entry.state = ConnectorState::Unreachable;
-                    entry.problem = Some(NO_KEY_STORE.into());
-                }
-                _ => return,
+            // Under the lock: a removal saves the file before it forgets what was seen.
+            if CalendarFile::load(&self.cfg.data_dir)
+                .position(account)
+                .is_none()
+            {
+                return;
             }
+            let entry = seen.accounts.entry(account.to_string()).or_default();
+            if entry.state == ConnectorState::Refused || entry.problem.as_deref() == Some(problem) {
+                return;
+            }
+            entry.state = ConnectorState::Unreachable;
+            entry.problem = Some(problem.into());
         }
         self.calendar_changed();
     }
 
-    /// A new account, or a new refresh token for one that is there.
+    /// Takes `problem` back, when it is what the account says.
+    fn calendar_trouble_over(&self, account: &str, problem: &str) {
+        {
+            let mut seen = self.calendar.seen.lock().unwrap();
+            let entry = seen.accounts.get_mut(account);
+            let Some(entry) = entry.filter(|e| e.problem.as_deref() == Some(problem)) else {
+                return;
+            };
+            entry.state = ConnectorState::Connected;
+            entry.problem = None;
+        }
+        self.calendar_changed();
+    }
+
+    /// A new account, or a new refresh token for one that is there. `client_id` is the client
+    /// that the code was exchanged with: a login of another one than the file names now is not
+    /// saved.
     pub async fn calendar_add_account(
         &self,
         account: &str,
+        client_id: &str,
         refresh: Secret,
     ) -> Result<(), CalendarError> {
-        let account = account.to_string();
+        let (account, client_id) = (account.to_string(), client_id.to_string());
         self.calendar_change(move |engine| {
             let mut file = CalendarFile::load(&engine.cfg.data_dir);
             if file.client_id.is_empty() {
                 return Err(CalendarError::NoClient);
+            }
+            if file.client_id != client_id {
+                return Err(CalendarError::Refused(CLIENT_CHANGED.into()));
             }
             engine
                 .broker
@@ -482,17 +544,24 @@ impl Engine {
                     None
                 }
             };
-            file.save(&engine.cfg.data_dir)
-                .map_err(|e| CalendarError::KeyStore(e.message))?;
+            if let Err(e) = file.save(&engine.cfg.data_dir) {
+                // No key for an account that no file names.
+                if old.is_none() {
+                    let key = calendar_key(&account);
+                    if let Err(e) = engine.broker.delete_calendar_secret(&key) {
+                        tracing::warn!("a Google login is left in the key store: {e}");
+                    }
+                }
+                return Err(CalendarError::KeyStore(e.message));
+            }
             engine.calendar_forget_token(&account);
             {
                 let mut seen = engine.calendar.seen.lock().unwrap();
-                let mut known = old
-                    .and_then(|old| seen.accounts.remove(&old))
-                    .unwrap_or_default();
-                known.state = ConnectorState::Connected;
-                known.problem = None;
-                seen.accounts.insert(account, known);
+                if let Some(mut known) = old.and_then(|old| seen.accounts.remove(&old)) {
+                    known.state = ConnectorState::Connected;
+                    known.problem = None;
+                    seen.accounts.insert(account, known);
+                }
             }
             engine.calendar_changed();
             engine.calendar.wanted.notify_one();
@@ -502,35 +571,72 @@ impl Engine {
         .map_err(CalendarError::KeyStore)?
     }
 
-    /// Marks the account refused and tells the owner once.
-    pub async fn calendar_login_ended(&self, account: &str, why: LoginEnd) {
+    /// Which login an account has now: what [`Engine::calendar_login_ended`] is given, taken
+    /// before Google is asked.
+    pub fn calendar_login(&self, account: &str) -> Option<DateTime<Utc>> {
+        let file = CalendarFile::load(&self.cfg.data_dir);
+        file.position(account).map(|at| file.accounts[at].since)
+    }
+
+    /// Marks the account refused and tells the owner once. Does nothing when the owner signed
+    /// in again since `login`.
+    pub async fn calendar_login_ended(&self, account: &str, login: DateTime<Utc>, why: LoginEnd) {
+        self.calendar_end(account, login, why, true).await;
+    }
+
+    async fn calendar_end(
+        &self,
+        account: &str,
+        login: DateTime<Utc>,
+        why: LoginEnd,
+        may_be_testing: bool,
+    ) {
         let account = account.to_string();
-        let ended = self.calendar_change(move |engine| engine.calendar_refuse(&account, why));
+        let ended = self.calendar_change(move |engine| {
+            engine.calendar_refuse(&account, login, why, may_be_testing)
+        });
         if let Err(e) = ended.await {
             tracing::warn!("the end of a Google login is not kept: {e}");
         }
     }
 
-    fn calendar_refuse(&self, account: &str, why: LoginEnd) {
+    fn calendar_refuse(
+        &self,
+        account: &str,
+        login: DateTime<Utc>,
+        why: LoginEnd,
+        may_be_testing: bool,
+    ) {
         let mut file = CalendarFile::load(&self.cfg.data_dir);
         let Some(at) = file.position(account) else {
             return;
         };
+        if file.accounts[at].since != login {
+            return;
+        }
+        // Also what was only seen counts: a file that could not be saved says nothing.
+        let seen_refused = {
+            let seen = self.calendar.seen.lock().unwrap();
+            let known = seen.accounts.get(&file.accounts[at].account);
+            known
+                .filter(|k| k.state == ConnectorState::Refused)
+                .and_then(|k| k.problem.clone())
+        };
         let now = self.now();
         let stored = &mut file.accounts[at];
-        let told = stored.ended.is_some();
+        let told = stored.ended.is_some() || seen_refused.is_some();
         let young = now - stored.since < YOUNG;
-        let problem = stored
-            .ended
-            .get_or_insert_with(|| match &why {
-                LoginEnd::Expired => EXPIRED.into(),
-                LoginEnd::Blocked(said) => {
-                    format!("{said} Your administrator must allow this app.")
-                }
-            })
-            .clone();
+        let problem = stored.ended.clone().or(seen_refused);
+        let problem = problem.unwrap_or_else(|| match &why {
+            LoginEnd::Expired => EXPIRED.into(),
+            LoginEnd::Blocked(said) => format!("{said} Your administrator must allow this app."),
+        });
+        if !told {
+            stored.ended = Some(problem.clone());
+        }
         let name = stored.account.clone();
-        let testing = !told && why == LoginEnd::Expired && young && !file.testing_said;
+        let testing =
+            may_be_testing && !told && why == LoginEnd::Expired && young && !file.testing_said;
         file.testing_said |= testing;
         if !told {
             if let Err(e) = file.save(&self.cfg.data_dir) {
