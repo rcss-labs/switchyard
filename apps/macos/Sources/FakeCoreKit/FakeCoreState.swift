@@ -220,7 +220,7 @@ public final class FakeCoreState: @unchecked Sendable {
 
     func programs() -> [AgentProgram] {
         lock.withLock {
-            AgentKind.allCases.map { agent in
+            [AgentKind.claude, AgentKind.codex].map { agent in
                 let set = agent == .claude ? settings.claudePath : settings.codexPath
                 if !set.isEmpty {
                     let full = expanded(set)

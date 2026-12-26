@@ -80,9 +80,9 @@ struct AgentKindTableTests {
         #expect(table.offersRemoteControl(.claude) && table.offersPictures(.claude))
     }
 
-    @Test func openCodePermissionsAreAllowAndDenyAndTakeNoTyping() throws {
+    @Test func openCodePermissionsAreYesAndNoAndTakeNoTyping() throws {
         let table = try FakeKinds.threeKinds
-        #expect(table.permissionWords(for: openCode) == PermissionWords(yes: "Allow", no: "Deny"))
+        #expect(table.permissionWords(for: openCode) == PermissionWords(yes: "Yes", no: "No"))
         #expect(!table.typesAnswers(openCode))
         #expect(table.permissionWords(for: .claude) == PermissionWords(yes: "Yes", no: "No") && table.typesAnswers(.claude))
         #expect(table.permissionWords(for: .codex) == PermissionWords(yes: "Yes", no: "No") && table.typesAnswers(.codex))

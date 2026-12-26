@@ -27,8 +27,6 @@ public struct AgentKind: RawRepresentable, Codable, Sendable, Hashable {
 
     public static let claude = AgentKind(word: "claude")
     public static let codex = AgentKind(word: "codex")
-    /// The two kinds of a Core without `agent_opencode`.
-    public static var allCases: [AgentKind] { [.claude, .codex] }
 
     /// The name before the table of Core is read; a kind the table does not name is shown by its word.
     public var label: String { ["claude": "Claude Code", "codex": "Codex"][rawValue] ?? rawValue }
@@ -184,11 +182,10 @@ public struct AgentKinds: Decodable, Sendable, Equatable {
     /// OpenCode gets its first message from Switchyard, and no pictures come with it.
     public func offersPictures(_ kind: AgentKind) -> Bool { kind.rawValue != Self.openCodeWord }
 
-    /// The words of a permission's answers: Allow and Deny where the answer goes by API. Nil when the way is unknown.
+    /// The words of a permission's answers: Yes and No, whichever way the answer goes. Nil when the way is unknown.
     public func permissionWords(for kind: AgentKind) -> PermissionWords? {
         switch answerWay(of: kind) {
-        case .api: PermissionWords(yes: "Allow", no: "Deny")
-        case .hook, .keys: PermissionWords(yes: "Yes", no: "No")
+        case .api, .hook, .keys: PermissionWords(yes: "Yes", no: "No")
         case .unknown: nil
         }
     }

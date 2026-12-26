@@ -51,7 +51,7 @@ struct ExtensionsView: View {
             HStack(spacing: 10) {
                 Picker("CLI", selection: $store.extensionFilter.agent) {
                     Text("All CLIs").tag(AgentKind?.none)
-                    ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag(AgentKind?.some($0)) }
+                    ForEach([AgentKind.claude, AgentKind.codex], id: \.self) { Text($0.label).tag(AgentKind?.some($0)) }
                 }.frame(width: 140)
                 Picker("Kind", selection: $store.extensionFilter.kind) {
                     Text("Plugins and skills").tag(ExtensionKind?.none)
@@ -251,7 +251,7 @@ struct InstallPluginSheet: View {
             HStack {
                 Picker("CLI", selection: $agent) {
                     Text("All CLIs").tag(AgentKind?.none)
-                    ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag(AgentKind?.some($0)) }
+                    ForEach([AgentKind.claude, AgentKind.codex], id: \.self) { Text($0.label).tag(AgentKind?.some($0)) }
                 }.labelsHidden().frame(width: 140)
                 TextField("Search marketplaces", text: $query).textFieldStyle(.roundedBorder)
             }
@@ -327,7 +327,7 @@ struct MarketplacesSheet: View {
                 }.frame(height: 180)
             }
             HStack {
-                Picker("CLI", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }.labelsHidden().frame(width: 130)
+                Picker("CLI", selection: $agent) { ForEach([AgentKind.claude, AgentKind.codex], id: \.self) { Text($0.label).tag($0) } }.labelsHidden().frame(width: 130)
                 TextField("owner/repo or URL", text: $source).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
                 Button("Add") { Task { adding = true; if await store.addMarketplace(agent: agent, source: source) { source = "" }; adding = false } }
                     .disabled(source.trimmingCharacters(in: .whitespaces).isEmpty || adding)

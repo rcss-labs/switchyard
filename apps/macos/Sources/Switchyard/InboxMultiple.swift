@@ -198,7 +198,7 @@ struct StartAgentsSheet: View {
             Group {
                 if plan.needsRepo { repoPicker(id).frame(width: Self.widths.repo, alignment: .leading) }
                 Picker("Agent", selection: Binding(get: { plan.agent(of: id) }, set: { plan.setAgent($0, for: id) })) {
-                    ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) }
+                    ForEach(store.agentKinds.offered(keeping: plan.agent(of: id)), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) }
                 }.labelsHidden().frame(width: Self.widths.agent, alignment: .leading)
                 Picker("Computer", selection: Binding(get: { plan.host(of: id) }, set: { plan.setHost($0, for: id) })) {
                     ForEach(AgentHost.choices(store.hosts, including: plan.host(of: id)), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) }
