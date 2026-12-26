@@ -341,6 +341,8 @@ struct Book {
     server: Server,
     /// Core does not give the password.
     withholds: bool,
+    /// How long the key store takes for the password.
+    slow_secret: Duration,
 }
 
 fn core(dir: &Path, book: Book) -> Core {
@@ -373,6 +375,9 @@ fn core(dir: &Path, book: Book) -> Core {
                 _ => json!({}),
             };
             let mut answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+            if method == "servers.secret" {
+                std::thread::sleep(book.slow_secret);
+            }
             if book.withholds && method == "servers.secret" {
                 answer = json!({"jsonrpc": "2.0", "id": request["id"],
                     "error": {"code": -32004, "message": "not now"}});
@@ -436,6 +441,7 @@ fn world_of(answers: Answers, change: impl FnOnce(&mut Book)) -> World {
         accepted: Some(key),
         server: server(port),
         withholds: false,
+        slow_secret: Duration::ZERO,
     };
     change(&mut book);
     let bin = dir.path().join("bin");
@@ -664,6 +670,17 @@ fn a_refused_login_is_reported_and_nothing_else_is() {
 }
 
 #[test]
+fn a_key_store_that_core_still_waits_for_is_waited_for() {
+    // Core gives its key store 20 seconds
+    let slow = Duration::from_secs(12);
+    let w = world_of(nla(), |book| book.slow_secret = slow);
+    let freerdp = w.program("xfreerdp3");
+    let (code, out, err) = w.check();
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(beside(&freerdp, "stdin").unwrap(), format!("{PASSWORD}\n"));
+}
+
+#[test]
 fn a_password_that_core_withholds_starts_no_program() {
     let w = world_of(nla(), |book| book.withholds = true);
     let freerdp = w.program("xfreerdp3");
@@ -677,7 +694,7 @@ fn a_password_that_core_withholds_starts_no_program() {
     assert_eq!(w.outcome(), "refused");
     let (code, err) = w.open();
     assert_eq!(code, 1);
-    assert!(err.contains("password could not be read"), "{err}");
+    assert!(err.contains("did not give the password"), "{err}");
     assert!(beside(&freerdp, "args").is_none());
 }
 
@@ -909,6 +926,26 @@ fn every_open_that_got_the_password_says_how_the_login_went() {
             !outcomes.is_empty() && outcomes.iter().all(|o| o.0 == outcome),
             "{nla_server} {line} {exit}: {outcomes:?}"
         );
+    }
+}
+
+#[test]
+fn without_nla_a_connection_that_breaks_after_the_desktop_is_no_refusal() {
+    for code in [131, 147] {
+        let w = world_of(plain(), |_| {});
+        let freerdp = w.program("xfreerdp");
+        answer_with(
+            &freerdp,
+            "version",
+            "This is FreeRDP version 2.11.7 (2.11.7)\n",
+        );
+        answer_with(&freerdp, "exit", &code.to_string());
+        answer_with(&freerdp, "out", DESKTOP);
+        let (got, err) = w.open();
+        assert_eq!(got, 1, "{err}");
+        assert!(err.contains(&format!("code {code}")), "{err}");
+        let outcomes: Vec<String> = w.outcomes().into_iter().map(|o| o.0).collect();
+        assert_eq!(outcomes, ["reached", "failed"]);
     }
 }
 
