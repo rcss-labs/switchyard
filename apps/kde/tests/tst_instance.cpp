@@ -8,6 +8,16 @@
 #include "app/singleinstance.h"
 #include "privatebus.h"
 
+/// The running app of a version before `Open`: it knows `Show` only.
+class OlderApp : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "com.rcsslabs.switchyard.Instance")
+public:
+    QStringList tokens;
+public Q_SLOTS:
+    Q_SCRIPTABLE void Show(const QString &token) { tokens << token; }
+};
+
 /// One Switchyard per Core socket, over a private session bus.
 class TstInstance : public QObject {
     Q_OBJECT
@@ -112,6 +122,67 @@ private Q_SLOTS:
         for (const char *member : {"release", "reclaim", "deleteLater", "setWaitMs"})
             QCOMPARE(send(from, name, member, {}).type(), QDBusMessage::ErrorMessage);
         QCOMPARE(asked.size(), 0);
+    }
+
+    void a_second_start_hands_its_place_over()
+    {
+        PrivateBus bus;
+        QVERIFY(bus.running());
+        SingleInstance first(bus.connection(), "/tmp/a.sock");
+        QSignalSpy opened(&first, &SingleInstance::openRequested);
+        QSignalSpy shown(&first, &SingleInstance::showRequested);
+        QVERIFY(first.start({}));
+        SingleInstance second(bus.connection(), "/tmp/a.sock");
+        QVERIFY2(!second.start("kwin-42", "new", "fix the login"), "a second copy would run");
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.at(0).at(0).value<Place>().kind, Place::New);
+        QCOMPARE(opened.at(0).at(1).toString(), QString("fix the login"));
+        QCOMPARE(opened.at(0).at(2).toString(), QString("kwin-42"));
+        QCOMPARE(shown.size(), 0);
+    }
+
+    void a_second_start_without_a_place_asks_show()
+    {
+        PrivateBus bus;
+        SingleInstance first(bus.connection(), "/tmp/a.sock");
+        QSignalSpy opened(&first, &SingleInstance::openRequested);
+        QSignalSpy shown(&first, &SingleInstance::showRequested);
+        QVERIFY(first.start({}));
+        SingleInstance second(bus.connection(), "/tmp/a.sock");
+        QVERIFY(!second.start("kwin-42", {}, "words without a place"));
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(opened.size(), 0);
+    }
+
+    void an_older_running_app_is_asked_show()
+    {
+        PrivateBus bus;
+        auto holder = bus.connection();
+        OlderApp older;
+        QVERIFY(holder.registerObject(SingleInstance::objectPath(), &older, QDBusConnection::ExportScriptableSlots));
+        QVERIFY(holder.registerService(SingleInstance::serviceName("/tmp/a.sock")));
+        SingleInstance next(bus.connection(), "/tmp/a.sock");
+        next.setWaitMs(1000);
+        QVERIFY2(!next.start("kwin-7", "agent:s1", {}), "a second copy would run");
+        QCOMPARE(older.tokens, QStringList{"kwin-7"});
+    }
+
+    void a_place_from_the_bus_is_cleaned()
+    {
+        PrivateBus bus;
+        const QString name = SingleInstance::serviceName("/tmp/a.sock");
+        SingleInstance running(bus.connection(), "/tmp/a.sock");
+        QSignalSpy opened(&running, &SingleInstance::openRequested);
+        QVERIFY(running.start({}));
+        const auto from = bus.connection();
+        QCOMPARE(send(from, name, "Open", {"agent:../x", "a\nb\x1b" + QString(5000, 'x'), "a b"}).type(), QDBusMessage::ReplyMessage);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.at(0).at(0).value<Place>().kind, Place::Show);
+        const QString text = opened.at(0).at(1).toString();
+        QCOMPARE(text.size(), 2000);
+        QVERIFY(text.startsWith("a bxxx"));
+        QCOMPARE(opened.at(0).at(2).toString(), QString());
+        QCOMPARE(send(from, name, "Open", {"agent:s1"}).type(), QDBusMessage::ErrorMessage);
     }
 };
 

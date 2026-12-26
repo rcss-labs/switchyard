@@ -17,6 +17,7 @@ use switchyard_proto::{FieldProblem, ServerInput, AUTH_KEY_FILE, AUTH_PASSWORD, 
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
 use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsReady, PullsSend, PullsSetUrl};
 use switchyard_proto::{SearchContinue, SearchConversation, SearchQuery};
+use switchyard_proto::{LAUNCHER_LIMIT_MOST, LAUNCHER_WORDS_MOST};
 use switchyard_secrets::Secret;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -586,6 +587,7 @@ calls! {
         SearchQuery(SearchQuery) = "search.query",
         SearchConversation(SearchConversation) = "search.conversation",
         SearchContinue(SearchContinue) = "search.continue",
+        LauncherQuery(switchyard_proto::LauncherQuery) = "launcher.query",
         PlanGet(switchyard_proto::PlanGet) = "plan.get",
         PlanReport(switchyard_proto::PlanReport) = "plan.report",
         TimelineGet(switchyard_proto::TimelineGet) = "timeline.get",
@@ -684,6 +686,13 @@ impl Call {
             }
         }
         match self {
+            Call::LauncherQuery(q)
+                if q.words.chars().count() > LAUNCHER_WORDS_MOST
+                    || q.limit
+                        .is_some_and(|n| !(1..=LAUNCHER_LIMIT_MOST).contains(&n)) =>
+            {
+                bad("words is at most 200 characters and limit 1 to 20")
+            }
             Call::ServersRemove(p) | Call::ServersTry(p) | Call::ServersOpen(p)
                 if !id_ok(&p.id) =>
             {
@@ -1126,6 +1135,7 @@ mod tests {
             ("search.continue", json!({"key": "claude:a"})),
             ("search.status", Value::Null),
             ("search.rebuild", Value::Null),
+            ("launcher.query", json!({"words": "w"})),
         ];
         let server = json!({"name": "db1", "protocol": "ssh", "address": "h", "auth": "own"});
         let mut cases = cases;
@@ -1524,6 +1534,22 @@ mod tests {
         let call = Call::parse("connectors.set_token", &params).unwrap();
         call.validate().unwrap();
         assert_eq!(bare_token(pasted), "ATATT-abcdef=12");
+    }
+
+    #[test]
+    fn words_and_limit_have_bounds() {
+        let check = |params: Value| {
+            Call::parse("launcher.query", &params)
+                .unwrap()
+                .validate()
+                .map_err(|e| e.code)
+        };
+        assert_eq!(check(json!({"words": "é".repeat(200), "limit": 1})), Ok(()));
+        assert_eq!(check(json!({"words": "", "limit": 20})), Ok(()));
+        let refused = Err(error_code::INVALID_PARAMS);
+        assert_eq!(check(json!({"words": "é".repeat(201)})), refused);
+        assert_eq!(check(json!({"words": "w", "limit": 0})), refused);
+        assert_eq!(check(json!({"words": "w", "limit": 21})), refused);
     }
 
     #[test]

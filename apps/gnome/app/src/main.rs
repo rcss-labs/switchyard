@@ -18,6 +18,7 @@ mod copies;
 #[cfg(test)]
 mod copies_tests;
 mod ctx;
+mod desktop_search;
 mod dialogs;
 mod disconnected;
 mod environment_tab;
@@ -56,6 +57,9 @@ mod notify_tests;
 mod panel;
 #[cfg(test)]
 mod panel_tests;
+mod place_open;
+#[cfg(test)]
+mod place_tests;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
@@ -127,6 +131,8 @@ use std::rc::Rc;
 const APP_ID: &str = "com.rcsslabs.switchyard";
 
 fn main() -> glib::ExitCode {
+    // First, while this process has only one thread: changing the environment is safe only then.
+    let place = place_open::from_env();
     // Before anything can replace the file this process runs from.
     updates::remember_executable();
     let app = adw::Application::builder().application_id(APP_ID).build();
@@ -155,6 +161,22 @@ fn main() -> glib::ExitCode {
 
     let window: Rc<RefCell<Option<Rc<window::MainWindow>>>> = Rc::default();
     let controller_slot: Rc<RefCell<Option<Controller>>> = Rc::default();
+    // The place asked of this start, which is opened once the window is there.
+    let asked = Rc::new(RefCell::new(place.clone()));
+    let (running, core) = (window.clone(), controller_slot.clone());
+    let weak = app.downgrade();
+    app.add_action(&place_open::action(move |place, text| {
+        if running.borrow().is_none() {
+            if let Some(app) = weak.upgrade() {
+                app.activate();
+            }
+        }
+        let win = running.borrow().clone();
+        let controller = core.borrow().clone();
+        if let (Some(win), Some(controller)) = (win, controller) {
+            place_open::open(&win, &controller, place, text, false);
+        }
+    }));
     app.connect_activate(move |app| {
         if let Some(existing) = window.borrow().as_ref() {
             existing.present();
@@ -164,7 +186,15 @@ fn main() -> glib::ExitCode {
         let win = window::MainWindow::new(app, controller.clone());
         install_actions(app, &win);
         win.present();
-        win.start_selection(screen.borrow().as_deref());
+        // Without `--screen` the place also picks the page the app starts with.
+        let asked = asked.borrow_mut().take();
+        let by_place = asked.is_some() && screen.borrow().is_none();
+        if !by_place {
+            win.start_selection(screen.borrow().as_deref());
+        }
+        if let Some((place, text)) = asked {
+            place_open::open(&win, &controller, place, text, by_place);
+        }
 
         // Tray: optional, silent when no host exists.
         let (command_tx, command_rx) = async_channel::unbounded();
@@ -192,6 +222,12 @@ fn main() -> glib::ExitCode {
         *controller_slot.borrow_mut() = Some(controller);
         *window.borrow_mut() = Some(win);
     });
+    // A second start with a place hands it to the app that runs, and ends.
+    if let Some((place, text)) = &place {
+        if let Some(ended) = place_open::to_running(&app, place, text) {
+            return ended;
+        }
+    }
     // Pictures from the clipboard are this app's own files.
     attach_ui::sweep();
     app.connect_shutdown(|_| attach_ui::sweep());
