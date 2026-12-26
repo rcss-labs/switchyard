@@ -1969,6 +1969,55 @@ async fn a_process_outside_the_run_cannot_wait_or_close_on_a_host() {
 }
 
 #[tokio::test]
+async fn only_the_run_of_a_host_says_that_it_sees() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    for kind in ["blind", "seeing"] {
+        let notice = json!({"session_id": "s1", "event": "Notification", "payload": {"notification_type": kind}});
+        let outside = format!("{kind}-outside.out");
+        let relayed_before = seen(&f, "hook.event").len();
+        let answer =
+            request_from_outside(f.dir.path(), &outside, "hook.event", notice.clone()).await;
+        assert!(
+            answer.as_ref().is_some_and(|a| a["result"] == json!({})),
+            "{kind} from outside not answered with {{}}: {answer:?}"
+        );
+        assert_eq!(
+            seen(&f, "hook.event").len(),
+            relayed_before,
+            "{kind} relayed from outside"
+        );
+        let from_run = agent_call(f.dir.path(), "hook.event", notice)
+            .await
+            .unwrap();
+        assert_eq!(from_run["heard"], true, "{kind} from the run not relayed");
+    }
+    assert_eq!(seen(&f, "hook.event").len(), 2);
+}
+
+#[tokio::test]
+async fn other_events_are_relayed_from_any_process_of_the_agent() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    let tool =
+        json!({"session_id": "s1", "event": "PostToolUse", "payload": {"tool_name": "Bash"}});
+    let answer = request_from_outside(f.dir.path(), "tool-outside.out", "hook.event", tool).await;
+    assert!(
+        answer
+            .as_ref()
+            .is_some_and(|a| a["result"]["heard"] == true),
+        "PostToolUse not relayed: {answer:?}"
+    );
+    assert_eq!(seen(&f, "hook.event").len(), 1);
+}
+
+#[tokio::test]
 async fn an_adopted_run_keeps_its_check_on_the_new_connection() {
     let f = start_runner_with(fast());
     let link = linked(&f, CORE_A).await;
