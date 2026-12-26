@@ -64,6 +64,11 @@ impl Wait {
             .compare_exchange(WAITING, LEFT, Ordering::SeqCst, Ordering::SeqCst);
     }
 
+    /// Nothing more is told to Core or to the server about this request.
+    pub fn done(&self) -> bool {
+        self.thread.is_finished()
+    }
+
     pub fn join(self) {
         let _ = self.thread.join();
     }

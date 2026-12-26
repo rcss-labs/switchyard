@@ -982,6 +982,61 @@ fn an_answer_on_the_screen_ends_the_wait_and_posts_nothing() {
     rig.all_gone();
 }
 
+fn form_notices(rig: &Rig) -> usize {
+    let events = rig.events();
+    let asks = |p: &Value| p["notification_type"] == "elicitation_dialog";
+    events
+        .iter()
+        .filter(|(name, payload)| name == "Notification" && asks(payload))
+        .count()
+}
+
+/// A form that stays open while a permission is asked and ends.
+#[test]
+fn an_open_form_is_told_again_when_a_request_is_over() {
+    let of_form = event(
+        "form.created",
+        json!({"form": {"id": "frm_1", "sessionID": "ses_root"}}),
+    );
+    let replied = event(
+        "permission.replied",
+        json!({"requestID": "per_1", "sessionID": "ses_root", "reply": "once"}),
+    );
+    for on_screen in [false, true] {
+        let rig = Rig::new();
+        let lines = [
+            of_root("session.execution.started"),
+            of_form.clone(),
+            asked("per_1", "ses_root"),
+            replied.clone(),
+        ];
+        let case = rig.case(&lines);
+        let mut yard = rig.play(&case, &[]);
+        rig.wait_event("PermissionRequest", 1);
+        wait_until("the form", 10, || form_notices(&rig) == 1);
+        wait_until("the wait", 10, || !rig.all("hook.answer").is_empty());
+        match on_screen {
+            true => yard.type_line("answer"),
+            false => rig.answer("q1", "once"),
+        }
+        if on_screen {
+            // The recording's own reply follows the screen's.
+            wait_until("over", 15, || rig.over() == ["q1"]);
+        }
+        wait_until("the form again", 15, || form_notices(&rig) >= 2);
+        if on_screen {
+            let requests = rig.core.requests.lock().unwrap();
+            let over = requests.iter().position(|(_, p, _)| p["over"] == true);
+            let told = requests.iter().rposition(|(_, p, _)| {
+                p["payload"]["notification_type"] == "elicitation_dialog"
+            });
+            assert!(over < told, "Core drops a form while a question is open");
+        }
+        yard.end();
+        rig.all_gone();
+    }
+}
+
 #[test]
 fn a_cut_stream_is_joined_again_and_the_state_is_asked() {
     // A turn that ended while the stream was cut is told as ended.

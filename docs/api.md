@@ -1422,7 +1422,7 @@ OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`.
 | `session.tool.called` (`data.id`, `data.input`; the name is in `session.tool.input.started`) | `PreToolUse` |
 | `session.tool.success`; `session.tool.failed` | `PostToolUse`; `PostToolUseFailure` |
 | `permission.asked` (`data.id`) | `PermissionRequest` |
-| `form.created` (`data.form.sessionID`) | `Notification`, `notification_type` `elicitation_dialog`: it asks in its terminal |
+| `form.created` (`data.form.sessionID`) | `Notification`, `notification_type` `elicitation_dialog`: it asks in its terminal; told again after each permission request that is over, while the form is open |
 | `permission.replied` (`data.requestID`), `form.replied`, `form.cancelled` (`data.id`) | the question is over |
 | `session.execution.succeeded` | `Stop`, with the text of the last `session.text.ended` |
 | `session.execution.failed` (`data.error`); `session.execution.interrupted` | `StopFailure`; `Interrupt` |

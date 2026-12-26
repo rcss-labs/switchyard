@@ -466,6 +466,13 @@ impl Conversation {
         Some(())
     }
 
+    /// Every form that is open. Core drops the word of one while a permission is open, and
+    /// takes its wait to be over when the permission is.
+    pub fn open_forms(&self) -> Vec<Step> {
+        let asking = self.sessions.iter().filter(|(_, n)| !n.forms.is_empty());
+        asking.map(|(sid, _)| self.form_notice(sid)).collect()
+    }
+
     fn blind_notice(&self) -> Step {
         self.tell(
             &self.root,

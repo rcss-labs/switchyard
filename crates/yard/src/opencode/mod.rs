@@ -464,6 +464,10 @@ struct Reporter {
     open: HashMap<String, Pending>,
     /// Waits of requests that are over.
     ended: Vec<Wait>,
+    /// Those that have not yet said all of it.
+    closing: Vec<Wait>,
+    /// A request is over: the open forms are to be told again.
+    forms_due: bool,
     owed: Option<Owed>,
     /// The end of a turn did not reach Core.
     end_missed: bool,
@@ -476,6 +480,8 @@ impl Reporter {
             api,
             open: HashMap::new(),
             ended: Vec::new(),
+            closing: Vec::new(),
+            forms_due: false,
             owed: None,
             end_missed: false,
         }
@@ -516,11 +522,12 @@ impl Reporter {
             for step in steps {
                 self.take(step);
             }
+            self.tell_forms(&conversation);
             self.catch_up(&conversation);
             self.ask_the_lost();
         };
         let open = self.open.into_values().filter_map(|p| p.wait);
-        let waits: Vec<Wait> = open.chain(self.ended).collect();
+        let waits: Vec<Wait> = open.chain(self.ended).chain(self.closing).collect();
         for wait in &waits {
             if over {
                 wait.over();
@@ -573,11 +580,28 @@ impl Reporter {
                 self.open.insert(request.clone(), pending);
                 self.ask(&request);
             }
-            Step::Over { request } => {
-                if let Some(wait) = self.open.remove(&request).and_then(|p| p.wait) {
+            Step::Over { request } => match self.open.remove(&request).and_then(|p| p.wait) {
+                Some(wait) => {
                     wait.over();
-                    self.ended.push(wait);
+                    self.closing.push(wait);
                 }
+                None => self.forms_due = true,
+            },
+        }
+    }
+
+    /// Core is to have closed the question first: the word of a form says nothing while one is
+    /// open. So each wait is let to end.
+    fn tell_forms(&mut self, conversation: &Conversation) {
+        let (done, closing) = std::mem::take(&mut self.closing)
+            .into_iter()
+            .partition::<Vec<_>, _>(Wait::done);
+        self.closing = closing;
+        self.forms_due |= !done.is_empty();
+        self.ended.extend(done);
+        if std::mem::take(&mut self.forms_due) {
+            for step in conversation.open_forms() {
+                self.take(step);
             }
         }
     }
