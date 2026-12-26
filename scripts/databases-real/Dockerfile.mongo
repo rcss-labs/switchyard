@@ -1,0 +1,16 @@
+# The MongoDB of scripts/databases-real.sh: a replica set of one, with access control and TLS.
+FROM mongo:8.0.40-noble@sha256:6fe1fa3359df93c70add59458a3b799dfb9bed3354909ce77d8026227986248e
+RUN mkdir -p /opt/sy /certs /run/sy
+COPY mongo-init.js /opt/sy/
+# The keys have to belong to the server's user, which `docker cp` does not give them.
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
+      'chown mongodb:mongodb /certs/server.pem /certs/keyfile' \
+      'chmod 600 /certs/server.pem /certs/keyfile' \
+      'exec docker-entrypoint.sh "$@"' >/opt/sy/start.sh \
+ && chmod 755 /opt/sy/start.sh && chmod 644 /opt/sy/mongo-init.js
+HEALTHCHECK --interval=5s --timeout=10s --retries=30 \
+  CMD mongosh --quiet --tls --tlsCAFile /certs/ca.pem --eval 'db.adminCommand({ping: 1})' mongodb://localhost:27017
+ENTRYPOINT ["/opt/sy/start.sh"]
+CMD ["mongod", "--bind_ip_all", "--replSet", "rs0", "--keyFile", "/certs/keyfile", \
+     "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", "/certs/server.pem", \
+     "--tlsCAFile", "/certs/ca.pem", "--tlsAllowConnectionsWithoutCertificates"]
