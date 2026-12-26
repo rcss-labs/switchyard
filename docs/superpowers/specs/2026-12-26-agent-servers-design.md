@@ -304,6 +304,7 @@ Tried on 2026-12-26 with OpenSSH 10.3 as client and server, inside one throwaway
 - The exit code of the command comes through (7). A key readable by others: "UNPROTECTED PRIVATE KEY FILE", exit 255. Nothing listening: `connect to host 127.0.0.1 port 2299: Connection refused`. An unknown name: `Could not resolve hostname`.
 - `LogLevel=ERROR` hides the server's banner, but not a jump host's.
 - With OpenSSH 10.0 and a `~/.ssh/config` that sets the opposite, the fixed options win; a server with several host keys and a host certificate is asked for the accepted plain key; `LocalCommand` runs for a command, not only for a session.
+- With `IgnoreUnknown=*` and a configuration that sets the opposite of each fixed option (also `IgnoreUnknown UseKeychain,Foo` with both used), OpenSSH 8.6, 8.7, 9.9 and 10.0 log in; 8.4 is told it is too old; 8.5 was not tried. Without a `KnownHostsCommand` that `ssh` knows, no key is known, the check fails and no password is asked for.
 - `ProxyJump` works with `KnownHostsCommand`, which is asked for the destination only, `%H` being its `HostName`.
 
 FreeRDP, tried on 2026-12-26 with 2.11.7 (Debian bookworm) and 3.15.0 (trixie) against its own shadow server with NLA, and xrdp:

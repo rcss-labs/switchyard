@@ -9,6 +9,7 @@ use crate::servers::{self, plain};
 use crate::{askpass, client, paths, rdp, tools};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
+use std::net::ToSocketAddrs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -121,12 +122,14 @@ pub fn ssh_command(
     };
     let known = format!(
         "KnownHostsCommand=\"{}\" servers host-key {id} {attempt} %H %t %K",
-        yard.replace('%', "%%")
+        yard
     );
     for value in [
-        // Before the three that OpenSSH 8.5 and 8.6 do not know. It takes the place of the
-        // configuration's own, so it names what portable configurations list too.
-        "IgnoreUnknown=ForkAfterAuthentication,SessionType,StdinNull,UseKeychain",
+        // First: OpenSSH 8.5 and 8.6 do not know three of these, and a configuration may name
+        // what another computer's ssh knows. It replaces the configuration's own list, hence
+        // all. An option ssh does not know is one it cannot honour, and without
+        // KnownHostsCommand it knows no key and stops.
+        "IgnoreUnknown=*",
         "StrictHostKeyChecking=yes",
         "UserKnownHostsFile=/dev/null",
         "GlobalKnownHostsFile=/dev/null",
@@ -233,36 +236,56 @@ fn denied(line: &str) -> bool {
     line.contains(": Permission denied (") && line.ends_with(").")
 }
 
+/// Whether "Too many authentication failures" was said of our server: then the line that ended
+/// the connection is about it. A jump host says it too, but the line of the connection to the
+/// server follows. Through a jump host `ssh` has no address of the server, and says `UNKNOWN`.
+fn too_many_of(tail: &str, last: &str, names: &[String]) -> bool {
+    let Some(from) = last
+        .strip_prefix("Disconnected from ")
+        .or_else(|| last.strip_prefix("Received disconnect from "))
+        .and_then(|rest| rest.split_once(" port "))
+        .map(|(from, _)| from)
+    else {
+        return false;
+    };
+    tail.contains("Too many authentication failures")
+        && (names.is_empty()
+            || from == "UNKNOWN"
+            || names.iter().any(|name| {
+                name.rsplit_once('@')
+                    .is_some_and(|(_, host)| host.eq_ignore_ascii_case(from))
+            }))
+}
+
 /// `(outcome, detail)` of `servers.result`, from how an `ssh` that did not log in ended.
-/// `server` is the `user@host` that `ssh` would name; a refusal of another one is not the
-/// server's. `None`: not known, and then any refusal counts.
+/// `names` are the `user@host` under which `ssh` may name the server; a refusal of another one is
+/// not the server's. Empty: not known, and then any refusal counts.
 ///
 /// The last line decides: a jump host has an `ssh` of its own, whose refusal or unknown key is
 /// followed by the line with which the connection to the server itself closed.
 pub fn outcome(
     exit: i32,
     stderr_tail: &str,
-    server: Option<&str>,
+    names: &[String],
 ) -> (&'static str, Option<&'static str>) {
     if exit != NOT_RUN {
         return (OUTCOME_OK, None);
     }
-    // Nothing from `ssh` itself: the command ended with 255.
+    // At LogLevel=ERROR `ssh` says nothing when the server closes the connection.
     let Some(last) = last_line(stderr_tail) else {
-        return (OUTCOME_OK, None);
+        return (OUTCOME_FAILED, Some(DETAIL_UNKNOWN));
     };
     let unreachable = |detail| (OUTCOME_UNREACHABLE, detail);
     if last == "Host key verification failed." {
         return (OUTCOME_HOST_KEY, None);
     }
     let by_the_server = || {
-        server.is_none_or(|server| {
-            last.split_once(": ")
-                .is_some_and(|(who, _)| who.eq_ignore_ascii_case(server))
-        })
+        names.is_empty()
+            || last
+                .split_once(": ")
+                .is_some_and(|(who, _)| names.iter().any(|name| who.eq_ignore_ascii_case(name)))
     };
-    if (denied(last) && by_the_server()) || stderr_tail.contains("Too many authentication failures")
-    {
+    if (denied(last) && by_the_server()) || too_many_of(stderr_tail, last, names) {
         return (OUTCOME_REFUSED, None);
     }
     if last.starts_with("ssh: Could not resolve hostname") {
@@ -291,23 +314,32 @@ pub fn outcome(
     (OUTCOME_FAILED, Some(detail))
 }
 
-/// The `user@host` that `ssh` names in its messages, with the owner's configuration applied.
-/// Asked of `ssh` itself, which connects to nothing for it.
-fn names_itself(program: &Path, args: &[String]) -> Option<String> {
+/// The `user@host` under which `ssh` may name the server in its messages, with the owner's
+/// configuration applied: by its host name and by each address of it. Asked of `ssh` itself,
+/// which connects to nothing for it.
+fn names_itself(program: &Path, args: &[String]) -> Vec<String> {
     let said = Command::new(program)
         .arg("-G")
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+        .output();
+    let Some(said) = said.ok().filter(|o| o.status.success()) else {
+        return Vec::new();
+    };
     let said = String::from_utf8_lossy(&said.stdout);
     let value = |key: &str| {
         said.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
     };
-    Some(format!("{}@{}", value("user")?, value("hostname")?))
+    let (Some(user), Some(host)) = (value("user"), value("hostname")) else {
+        return Vec::new();
+    };
+    let addresses = (host, 0).to_socket_addrs().into_iter().flatten();
+    std::iter::once(host.to_string())
+        .chain(addresses.map(|a| a.ip().to_string()))
+        .map(|host| format!("{user}@{host}"))
+        .collect()
 }
 
 fn say(message: &str) {
@@ -451,7 +483,7 @@ fn report(
 /// that what ends `yard`'s group leaves it.
 fn supervise(target: libc::pid_t) -> std::io::Result<Child> {
     const SCRIPT: &str = "read -r word || \
-        { kill -s TERM -- \"$1\"; sleep 5; kill -s KILL -- \"$1\"; }";
+        { kill -s TERM -- \"$1\" && { sleep 5; kill -s KILL -- \"$1\"; }; }";
     Command::new("/bin/sh")
         .args(["-c", SCRIPT, "yard-supervisor", &target.to_string()])
         .stdin(Stdio::piped())
@@ -814,13 +846,15 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     let code = ended.code.unwrap_or(NOT_RUN);
     let mut said = said.lock().unwrap();
     let tail = String::from_utf8_lossy(&said.tail).into_owned();
-    let server_itself = (code == NOT_RUN && last_line(&tail).is_some_and(denied))
-        .then(|| names_itself(&program, &ssh.args))
-        .flatten();
-    let (mut result, mut detail) = outcome(code, &tail, server_itself.as_deref());
-    if result != OUTCOME_HOST_KEY {
-        said.release();
-    }
+    let refusal = code == NOT_RUN
+        && (last_line(&tail).is_some_and(denied)
+            || tail.contains("Too many authentication failures"));
+    let names = if refusal {
+        names_itself(&program, &ssh.args)
+    } else {
+        Vec::new()
+    };
+    let (mut result, mut detail) = outcome(code, &tail, &names);
     // A refusal is reported however `ssh` was ended: it keeps the password back.
     let by_us = ended.stopped.map(|why| match why {
         Stopped::Time => DETAIL_TIME_LIMIT,
@@ -832,6 +866,10 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
         (result, detail) = (OUTCOME_FAILED, Some(why));
     }
     let logged_in = report(ctx, &session, server, &attempt, result, detail);
+    // What looks like `ssh` on a host key is, after a login, the command's own.
+    if logged_in || result != OUTCOME_HOST_KEY {
+        said.release();
+    }
     match ended.stopped {
         Some(Stopped::Time) => {
             say(&format!(
