@@ -211,3 +211,18 @@ public struct OpenedItem: Decodable, Sendable {
         detailError = try d.container(keyedBy: Keys.self).decodeIfPresent(String.self, forKey: .detailError)
     }
 }
+
+extension ItemFact {
+    /// A description or a rule, which needs the whole width.
+    public var isLong: Bool { text.count > 40 }
+
+    /// The facts in Core's order: short neighbours share a line, a long one has its own.
+    public static func lines(_ facts: [ItemFact]) -> [[ItemFact]] {
+        var lines: [[ItemFact]] = []
+        for fact in facts {
+            if !fact.isLong, lines.last?.last?.isLong == false { lines[lines.count - 1].append(fact) }
+            else { lines.append([fact]) }
+        }
+        return lines
+    }
+}

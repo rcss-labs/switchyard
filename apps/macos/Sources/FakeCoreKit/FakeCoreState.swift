@@ -38,6 +38,7 @@ public final class FakeCoreState: @unchecked Sendable {
     /// The server each Yumdrake token was given for, as Core ties them.
     var tokenServers: [String: String] = [:]
     public var connectorsEnabled = true
+    public var aws = FakeAws()
     public var connectEnabled = true
     public var silentConnectors = false
     public var savedSettingsKeys: [[String]] = []
@@ -396,6 +397,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if teachEnabled { capabilities.append(.string(Capabilities.teach)) }
             if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
             if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
+            if lock.withLock({ aws.offered }) { capabilities.append(.string(Capabilities.awsInbox)) }
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
@@ -571,6 +573,7 @@ public final class FakeCoreState: @unchecked Sendable {
             guard case .object(let stored) = try enc(old) else { throw RPCFailure(-32603, "settings") }
             let merged = JSONValue.object(connectEnabled ? stored.merging(sent) { $1 } : sent)
             let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
+            if let amount = s.aws?.costMinUsd, amount < 0 { throw RPCFailure(-32602, "cost_min_usd must be 0 or more") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             lock.withLock { settings = s; savedSettingsKeys.append(Array(sent.keys)) }
@@ -603,6 +606,7 @@ public final class FakeCoreState: @unchecked Sendable {
             let n = try str("name")
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
+        case "aws.profiles": return try handleAwsProfiles()
         case "connectors.list", "connectors.set_token", "connectors.connect", "connectors.check", "connectors.disconnect", "connectors.test_query":
             return try handleConnectors(method: method, params: params)
         case "extensions.list", "extensions.get", "extensions.set_enabled", "extensions.available", "extensions.install",

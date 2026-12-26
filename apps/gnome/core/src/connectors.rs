@@ -25,6 +25,8 @@ pub enum Service {
     Yumdrake,
     /// Yumdrake's login of agents.
     YumdrakeAgents,
+    /// AWS alarms and costs: no token, the SSO profiles of the owner.
+    Aws,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,13 +49,14 @@ pub const ADDRESS_PROBLEM: &str = "Use an https address. http works only for loc
 const SLACK_MANIFEST: &str = "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - chat:write\n";
 
 impl Service {
-    pub const ALL: [Service; 6] = [
+    pub const ALL: [Service; 7] = [
         Service::Jira,
         Service::Github,
         Service::Slack,
         Service::Onepassword,
         Service::Yumdrake,
         Service::YumdrakeAgents,
+        Service::Aws,
     ];
 
     pub fn name(self) -> &'static str {
@@ -64,6 +67,7 @@ impl Service {
             Service::Onepassword => "onepassword",
             Service::Yumdrake => "yumdrake",
             Service::YumdrakeAgents => "yumdrake_agents",
+            Service::Aws => "aws",
         }
     }
 
@@ -78,6 +82,7 @@ impl Service {
             Service::Slack => "Slack",
             Service::Onepassword => "1Password",
             Service::Yumdrake | Service::YumdrakeAgents => "Yumdrake",
+            Service::Aws => "AWS",
         }
     }
 
@@ -102,6 +107,7 @@ impl Service {
             Service::Slack => Some(SourceKind::Slack),
             Service::Onepassword | Service::YumdrakeAgents => None,
             Service::Yumdrake => Some(SourceKind::Yumdrake),
+            Service::Aws => Some(SourceKind::Aws),
         }
     }
 
@@ -112,6 +118,7 @@ impl Service {
             Service::Yumdrake | Service::YumdrakeAgents => {
                 &[Field::Site, Field::Token, Field::AgentsToken]
             }
+            Service::Aws => &[],
             _ => &[Field::Token],
         }
     }
@@ -154,7 +161,7 @@ impl Service {
             Service::Onepassword => {
                 "https://developer.1password.com/docs/service-accounts/get-started".into()
             }
-            Service::Yumdrake | Service::YumdrakeAgents => String::new(),
+            Service::Yumdrake | Service::YumdrakeAgents | Service::Aws => String::new(),
         }
     }
 
@@ -165,6 +172,7 @@ impl Service {
             Service::Slack => "Create the Slack app",
             Service::Onepassword => "How to create a service account",
             Service::Yumdrake | Service::YumdrakeAgents => "Open the token page",
+            Service::Aws => "",
         }
     }
 
@@ -176,6 +184,7 @@ impl Service {
             Service::Onepassword => "A service account that may read the vaults your credentials are in.",
             Service::Yumdrake => "Your own read-only token. Allow view_logs, so that an agent you start on a run gets its log.",
             Service::YumdrakeAgents => "A token of a service user. A global admin of Yumdrake creates it. Start with read-only.",
+            Service::Aws => "",
         }
     }
 }
@@ -271,6 +280,19 @@ where
     Z::Offset: fmt::Display,
 {
     let mut card = state_card(service, status, checks, now);
+    if service == Service::Aws {
+        // There is no token to edit, and the command to run is Core's to say.
+        card.actions.retain(|a| *a != Action::Edit);
+        // Asking again is how a login that was renewed, or a new permission, is seen at once.
+        if status.state == ConnectorState::Connected {
+            card.actions.insert(0, Action::CheckNow);
+        }
+        // The card says the command itself, once for all the profiles of a login.
+        card.note = None;
+        if status.state == ConnectorState::Unchecked && status.is_set {
+            card.words = "Connected, not checked yet".into();
+        }
+    }
     let Some(label) = service.label() else {
         return card;
     };
@@ -353,10 +375,16 @@ where
         }
         ConnectorState::Refused => {
             let words = filled(&status.problem).map_or_else(
-                || format!("{} no longer accepts this token.", service.title()),
+                || match service {
+                    Service::Aws => "AWS refuses every login.".into(),
+                    _ => format!("{} no longer accepts this token.", service.title()),
+                },
                 str::to_string,
             );
-            made(Shape::Warning, words, &[ReplaceToken, Disconnect])
+            match service {
+                Service::Aws => made(Shape::Warning, words, &[CheckAgain, Disconnect]),
+                _ => made(Shape::Warning, words, &[ReplaceToken, Disconnect]),
+            }
         }
         ConnectorState::Incomplete => {
             let who = filled(&status.account)
@@ -568,6 +596,7 @@ pub fn disconnect_message(service: Service) -> String {
         ),
         Service::Onepassword => "The token is deleted.".into(),
         Service::Yumdrake => "Your token is deleted and failed runs leave the Inbox. Agents keep their own login.".into(),
+        Service::Aws => "AWS is turned off. Nothing is deleted, and your AWS configuration is not changed.".into(),
         Service::YumdrakeAgents => "The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays.".into(),
     }
 }
@@ -1090,6 +1119,10 @@ where
                 && status.state == ConnectorState::Incomplete
                 && status.missing == ["view_logs"]
             {
+                return None;
+            }
+            // An expired login has its own row, with the command to copy.
+            if service == Service::Aws && status.command.is_some() {
                 return None;
             }
             let card = state_card(service, status, true, now);

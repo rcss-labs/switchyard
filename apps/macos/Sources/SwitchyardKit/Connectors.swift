@@ -4,7 +4,7 @@ import Foundation
 // docs/superpowers/specs/2026-12-23-connectors-design.md. GNOME and KDE follow these and their tests.
 
 public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
-    case jira, github, slack, yumdrake, yumdrakeAgents = "yumdrake_agents", onepassword
+    case jira, github, slack, yumdrake, yumdrakeAgents = "yumdrake_agents", onepassword, aws
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -13,6 +13,7 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
         case .slack: return "Slack"
         case .yumdrake, .yumdrakeAgents: return "Yumdrake"
         case .onepassword: return "1Password"
+        case .aws: return "AWS"
         }
     }
     /// Yumdrake has two logins on one server, with one card and one form.
@@ -22,13 +23,15 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .yumdrake: return "Yumdrake (Inbox)"
         case .yumdrakeAgents: return "Yumdrake (Agents)"
-        case .jira, .github, .slack, .onepassword: return title
+        case .jira, .github, .slack, .onepassword, .aws: return title
         }
     }
     /// The Inbox source it feeds; 1Password and the agents' Yumdrake login feed none.
     public var source: SourceKind? { SourceKind(rawValue: rawValue) }
     /// What the form asks for, in this order.
     public var fields: [ConnectorField] {
+        // AWS has no token and no form.
+        if self == .aws { return [] }
         if isYumdrake { return [.site, .token, .agentsToken] }
         return self == .jira ? [.site, .email, .token] : [.token]
     }
@@ -40,7 +43,7 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
     /// Where the token is made. nil for Yumdrake, whose page is on the owner's own server.
     public var tokenPage: URL? {
         switch self {
-        case .yumdrake, .yumdrakeAgents: return nil
+        case .yumdrake, .yumdrakeAgents, .aws: return nil
         case .jira: return URL(string: "https://id.atlassian.com/manage-profile/security/api-tokens")!
         case .github: return URL(string: "https://github.com/settings/tokens/new?description=Switchyard&scopes=repo")!
         case .slack:
@@ -80,6 +83,7 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
         case .slack: return "Create the Slack app"
         case .yumdrake, .yumdrakeAgents: return "Open the token page"
         case .onepassword: return "How to create a service account"
+        case .aws: return ""
         }
     }
 
@@ -91,6 +95,7 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
         case .yumdrake: return "Your own read-only token. Allow view_logs, so that an agent you start on a run gets its log."
         case .yumdrakeAgents: return "A token of a service user. A global admin of Yumdrake creates it. Start with read-only."
         case .onepassword: return "A service account that may read the vaults your credentials are in."
+        case .aws: return ""
         }
     }
 }
@@ -126,17 +131,19 @@ public struct ConnectorStatus: Codable, Sendable, Equatable, Identifiable, Hasha
     public var note: String?
     /// The `yumdrake` command is not installed where Core runs.
     public var cliMissing: Bool
+    /// AWS only: what the owner runs when the login is expired.
+    public var command: String?
     public var id: String { name }
     enum CodingKeys: String, CodingKey {
         case name, configured = "is_set", state, account, place, problem, missing, checkedAt = "checked_at", workedAt = "worked_at"
-        case access, note, cliMissing = "cli_missing"
+        case access, note, cliMissing = "cli_missing", command
     }
     public init(name: String, configured: Bool, state: ConnectorState? = nil, account: String? = nil, place: String? = nil,
                 problem: String? = nil, missing: [String] = [], checkedAt: Date? = nil, workedAt: Date? = nil,
-                access: ConnectorAccess? = nil, note: String? = nil, cliMissing: Bool = false) {
+                access: ConnectorAccess? = nil, note: String? = nil, cliMissing: Bool = false, command: String? = nil) {
         self.name = name; self.configured = configured; self.state = state; self.account = account; self.place = place
         self.problem = problem; self.missing = missing; self.checkedAt = checkedAt; self.workedAt = workedAt
-        self.access = access; self.note = note; self.cliMissing = cliMissing
+        self.access = access; self.note = note; self.cliMissing = cliMissing; self.command = command
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -153,14 +160,17 @@ public struct ConnectorStatus: Codable, Sendable, Equatable, Identifiable, Hasha
         access = (try? c.decodeIfPresent(ConnectorAccess.self, forKey: .access)) ?? nil
         note = try c.decodeIfPresent(String.self, forKey: .note)
         cliMissing = try c.decodeIfPresent(Bool.self, forKey: .cliMissing) ?? false
+        command = try c.decodeIfPresent(String.self, forKey: .command)
     }
 }
 
 public enum ConnectorCardAction: Sendable, Equatable {
-    case connect, edit, disconnect, replaceToken, checkAgain, checkNow
+    case connect, connectNow, edit, disconnect, replaceToken, checkAgain, checkNow
     public var title: String {
         switch self {
         case .connect: return "Connect…"
+        // No form follows.
+        case .connectNow: return "Connect"
         case .edit: return "Edit"
         case .disconnect: return "Disconnect"
         case .replaceToken: return "Replace token"
@@ -219,6 +229,19 @@ public struct ConnectorCard: Equatable, Sendable {
         case .unchecked:
             // Without a state Core cannot check either.
             (shape, words, actions) = status.state == nil ? (.empty, "Saved, not checked", [.edit]) : (.empty, "Saved, not checked yet", [.checkNow, .edit, .disconnect])
+        }
+        // AWS has no token: nothing to edit or to replace. A login is renewed outside the app, so a connected source
+        // can be asked again.
+        if service == .aws {
+            if status.state == .connected { actions.insert(.checkNow, at: 0) }
+            actions = actions.compactMap { action in
+                switch action {
+                case .connect: return .connectNow
+                case .edit: return nil
+                case .replaceToken: return .checkAgain
+                default: return action
+                }
+            }
         }
         // Core keeps a token it does not send, one given for another server for instance, and says why.
         if service.isYumdrake, status.state == .unchecked, let problem = status.problem.nonEmpty { (shape, note) = (.warning, problem) }
@@ -588,7 +611,11 @@ extension CoreSettings {
             return mine == was ? new.enabledSources.contains($0) : mine
         }
         let ordered = new.enabledSources.filter(sources.contains) + sources.filter { !new.enabledSources.contains($0) }
-        merged["enabled_sources"] = .array(ordered.map { .string($0.rawValue) })
+        merged["enabled_sources"] = .array((ordered.map(\.rawValue) + new.unknownSources).map(JSONValue.string))
+        // AWS is one object with much in it: what was edited goes into what is stored, field by field.
+        if aws != old.aws, let value = try? JSONValue(encoding: (aws ?? AwsSettings()).rebased(from: old.aws ?? AwsSettings(), onto: new.aws ?? AwsSettings())) {
+            merged["aws"] = value
+        }
         guard let data = try? CoreJSON.encoder.encode(JSONValue.object(merged)),
               let result = try? CoreJSON.decoder.decode(CoreSettings.self, from: data) else { return self }
         return result

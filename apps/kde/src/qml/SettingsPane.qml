@@ -18,6 +18,9 @@ Item {
     property var collect: null
     /// Why this cannot be stored; empty when it can.
     property var problem: (draft) => ""
+    /// Why nothing can be saved as the fields are now, said beside the button without pressing it.
+    property string blocked: ""
+    onBlockedChanged: if (blocked === "") error = ""
     property var clean: (patch) => patch
     /// Runs just before the fields are stored.
     property var prepare: () => {}
@@ -29,6 +32,8 @@ Item {
     default property alias content: inner.data
     signal saveRequested()
     signal discardRequested()
+    /// Core has stored what Save sent.
+    signal saved()
 
     function stable(value) {
         return JSON.stringify(value, (key, v) => v && typeof v === "object" && !Array.isArray(v)
@@ -54,6 +59,7 @@ Item {
             pane.saving = false
             pane.error = ok ? "" : message
             if (!ok) return
+            pane.saved()
             // What was typed while it was on its way stays; the rest shows what Core stored.
             pane.shownAs = sent
             pane.load()
@@ -102,7 +108,7 @@ Item {
         }
         Rectangle {
             objectName: pane.saveName + "Bar"
-            visible: pane.dirty || pane.saving
+            visible: pane.dirty || pane.saving || pane.blocked !== ""
             Layout.fillWidth: true
             implicitHeight: bar.implicitHeight + Look.m * 2
             color: Look.side
@@ -115,13 +121,14 @@ Item {
                     objectName: pane.saveName + "State"
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    color: pane.error !== "" ? Look.toneInk("bad") : Look.ink
-                    text: pane.saving ? "Saving\u2026" : pane.error !== "" ? pane.error : "You have unsaved changes"
-                    Accessible.role: pane.error !== "" ? Accessible.AlertMessage : Accessible.StaticText
+                    readonly property string wrong: pane.blocked !== "" ? pane.blocked : pane.error
+                    color: wrong !== "" ? Look.toneInk("bad") : Look.ink
+                    text: pane.saving ? "Saving\u2026" : wrong !== "" ? wrong : "You have unsaved changes"
+                    Accessible.role: wrong !== "" ? Accessible.AlertMessage : Accessible.StaticText
                     Accessible.name: text
                 }
                 ActionButton { objectName: pane.discardName; text: "Discard"; enabled: !pane.saving; onClicked: pane.discardRequested() }
-                ActionButton { objectName: pane.saveName; kind: "primary"; text: pane.saving ? "Saving\u2026" : "Save"; enabled: !pane.saving; onClicked: pane.saveRequested() }
+                ActionButton { objectName: pane.saveName; kind: "primary"; text: pane.saving ? "Saving\u2026" : "Save"; enabled: !pane.saving && pane.blocked === ""; onClicked: pane.saveRequested() }
             }
         }
     }

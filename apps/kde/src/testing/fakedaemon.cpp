@@ -112,6 +112,12 @@ void FakeDaemon::finishTurn(const QString &id, const QString &saying)
 QJsonObject FakeDaemon::connectorEntry(const QString &name, const QString &state)
 {
     QJsonObject e{{"name", name}, {"is_set", state != "not_set"}, {"state", state}};
+    // AWS has no account, place or permissions of its own.
+    if (name == "aws") {
+        if (state == "refused") e["problem"] = "The SSO login is expired.";
+        if (state == "unreachable") e["problem"] = "AWS cannot be reached.";
+        return e;
+    }
     const QDateTime now = QDateTime::currentDateTimeUtc();
     const bool yumdrake = name.startsWith("yumdrake");
     const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : yumdrake ? "Yumdrake" : "1Password";
@@ -941,6 +947,22 @@ void FakeDaemon::install()
         if (!connectorsMethod || !connectMethod) return missing("connectors.connect");
         const QString name = p.value("name").toString(), token = p.value("token").toString(), site = p.value("site").toString();
         if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
+        // There is no token for AWS: the profiles are asked.
+        if (name == "aws") {
+            awsConnects << p;
+            if (p.contains("token")) return FakeReply::error(error_code::InvalidParams, "AWS takes no token");
+            if (!awsRefusal.first.isEmpty()) {
+                FakeReply r = FakeReply::error(error_code::ConnectorRefused, awsRefusal.first);
+                QJsonObject data{{"reason", awsRefusal.first}};
+                if (!awsRefusal.second.isEmpty()) data.insert("command", awsRefusal.second);
+                r.errorData = data;
+                return r;
+            }
+            const QJsonObject entry = connectorEntry(name, "connected");
+            turn(name, true);
+            setConnector(entry);
+            return FakeReply::ok(entry);
+        }
         const bool unchecked = p.value("unchecked").toBool();
         const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack"
             : name.startsWith("yumdrake") ? "Yumdrake" : "1Password";
@@ -980,6 +1002,10 @@ void FakeDaemon::install()
         return FakeReply::ok(entry);
     };
     reinstallConnect();
+    s.setHandler("aws.profiles", [this](const QJsonObject &) {
+        if (!capabilities.contains("aws_inbox")) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        return FakeReply::ok(awsProfiles());
+    });
     s.setHandler("connectors.check", [this, missing](const QJsonObject &p) {
         if (!connectorsMethod || !connectMethod) return missing("connectors.check");
         const QString name = p.value("name").toString(), state = connectors.value(name).value("state").toString();

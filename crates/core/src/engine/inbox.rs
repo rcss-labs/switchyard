@@ -12,12 +12,15 @@ use switchyard_intake::{IntakeError, Source, Token};
 use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
 
+/// How long "Refresh" waits for the alarm round of AWS.
+const AWS_REFRESH_LIMIT: Duration = Duration::from_secs(20);
+
 pub(super) async fn poll_loop(engine: Arc<Engine>) {
     tokio::time::sleep(Duration::from_secs(5)).await;
     loop {
         let settings = engine.settings();
         if !settings.enabled_sources.is_empty() {
-            let _ = engine.inbox_refresh().await;
+            let _ = engine.poll_sources().await;
         }
         tokio::time::sleep(Duration::from_secs(settings.poll_interval_seconds.max(30))).await;
     }
@@ -29,6 +32,7 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
         SourceKind::Yumdrake => "yumdrake",
+        SourceKind::Aws => "aws",
     }
 }
 
@@ -83,6 +87,9 @@ impl Engine {
         &self,
         kind: SourceKind,
     ) -> Result<(Box<dyn Source>, Secret), String> {
+        if kind == SourceKind::Aws {
+            return Err("AWS is only read: nothing can be written to it.".into());
+        }
         if kind == SourceKind::Yumdrake {
             let (source, token) = self.yumdrake_source().await?;
             return Ok((Box::new(source), token));
@@ -104,7 +111,7 @@ impl Engine {
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
             SourceKind::Slack => Box::new(self.slack_source(&secret)),
-            SourceKind::Yumdrake => unreachable!("made above"),
+            SourceKind::Yumdrake | SourceKind::Aws => unreachable!("handled above"),
         };
         Ok((source, secret))
     }
@@ -141,6 +148,9 @@ impl Engine {
 
     pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
         let service = service_name(kind_name(kind));
+        if kind == SourceKind::Aws {
+            return Err(format!("{service}: it has no token"));
+        }
         // Its stored value holds the server, too: only `yumdrake_login` takes it apart.
         if kind == SourceKind::Yumdrake {
             return Err(format!("{service}: its token is not read this way"));
@@ -188,9 +198,14 @@ impl Engine {
                 .map_err(store_err)?;
             self.publish_unseen();
         }
+        self.aws_seen(id);
         // A Slack item is made by its summary, not on opening.
         if item.source == SourceKind::Slack {
             return to_value(&self.with_slack_actions(item));
+        }
+        // An AWS item is stored whole: a round writes it.
+        if item.source == SourceKind::Aws {
+            return to_value(&item);
         }
         match self.read_whole(&item, OPEN_LIMIT).await {
             Ok(read) => to_value(&read),
@@ -260,12 +275,18 @@ impl Engine {
             .store
             .set_source_item_flags(id, seen, dismissed)
             .map_err(store_err)?;
+        if seen == Some(true) || dismissed == Some(true) {
+            self.aws_seen(id);
+        }
         self.publish_unseen();
         to_value(&item)
     }
 
     pub(crate) fn inbox_dismiss_many(&self, ids: &[String]) -> ApiResult {
         let dismissed = self.store.dismiss_source_items(ids).map_err(store_err)?;
+        for id in ids {
+            self.aws_seen(id);
+        }
         self.publish_unseen();
         Ok(json!({"dismissed": dismissed}))
     }
@@ -303,10 +324,27 @@ impl Engine {
         Ok(())
     }
 
-    /// Each poll also says whether its connection works.
+    /// What the owner asks for with "Refresh": AWS too, whose own rounds keep other times. It
+    /// never asks about costs.
     pub(crate) async fn inbox_refresh(&self) -> ApiResult {
+        let aws = async {
+            if self.settings().enabled_sources.contains(&SourceKind::Aws) {
+                // The round goes on; what it finds later comes by the usual events.
+                let _ = tokio::time::timeout(AWS_REFRESH_LIMIT, self.aws_alarm_round()).await;
+            }
+        };
+        let (polled, ()) = tokio::join!(self.poll_sources(), aws);
+        polled
+    }
+
+    /// Each poll also says whether its connection works.
+    async fn poll_sources(&self) -> ApiResult {
         let mut errors = Vec::new();
         for kind in self.settings().enabled_sources {
+            // Has rounds of its own, at other times.
+            if kind == SourceKind::Aws {
+                continue;
+            }
             let name = kind_name(kind);
             let generation = self.connector_generation(name);
             if kind == SourceKind::Jira {

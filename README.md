@@ -16,7 +16,7 @@
 
 A native desktop control room for Claude Code and Codex on macOS and Linux (KDE and GNOME).
 
-Run several coding agents in one window, each with its own workspace and terminal. Start from a Jira ticket, GitHub issue, Slack message, failed Yumdrake run or a blank agent, then see who is working, who needs your answer and what is ready to review.
+Run several coding agents in one window, each with its own workspace and terminal. Start from a Jira ticket, GitHub issue, Slack message, failed Yumdrake run, AWS alarm or a blank agent, then see who is working, who needs your answer and what is ready to review.
 
 Switchyard takes its name from a railway switchyard, where trains are coordinated, routed and dispatched.
 
@@ -27,6 +27,7 @@ Switchyard takes its name from a railway switchyard, where trains are coordinate
 - **Find what needs you.** See agents waiting for an answer and use the timeline to understand when they worked or waited.
 - **Work across machines.** Run agents on remote hosts over SSH and open tunnels to services on those hosts.
 - **See your failed deploys.** Your own failed Yumdrake runs come to the Inbox, and agents can look at deploys with a login of their own.
+- **See what breaks or gets expensive.** Tagged CloudWatch alarms and unusual AWS costs come to the Inbox, read with your own SSO profiles.
 - **Inspect logs and usage.** Search large local or remote logs and track agent usage.
 
 ## Get started
@@ -36,7 +37,7 @@ Switchyard takes its name from a railway switchyard, where trains are coordinate
 3. Open **Switchyard** and choose **New agent**. Select Claude Code or Codex, choose a repository, existing folder or scratch workspace, and describe the task.
 4. Work with the agent in its terminal. Switch between agents to answer questions and review their changes.
 
-Jira, GitHub, Slack and Yumdrake connections are optional. You can start with a blank agent and add sources in Settings later.
+Jira, GitHub, Slack, Yumdrake and AWS connections are optional. You can start with a blank agent and add sources in Settings later.
 
 ## Components
 
@@ -55,7 +56,7 @@ An agent runs as if you had started `claude` or `codex` yourself in a terminal: 
 
 Early version, in testing: see the [releases](https://github.com/rcss-labs/switchyard/releases). Not yet recommended for important accounts or repositories.
 
-Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, and resuming the conversation after Core and the agent were killed. Not yet tested: the Jira, GitHub and Slack connectors with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked). The macOS package is not signed or notarized with an Apple Developer ID.
+Real Claude Code and Codex sessions have been run through Core on macOS (arm64): folder trust, and resuming the conversation after Core and the agent were killed. Not yet tested: the Jira, GitHub and Slack connectors and the AWS alarms and costs with real accounts, AWS role credentials, 1Password and KWallet, a Runner on a real remote host, the packages on real desktops (the Linux ones were installed in clean containers, x86-64 under emulation; the macOS one was unpacked and its signature checked). The macOS package is not signed or notarized with an Apple Developer ID.
 
 The Yumdrake connection is tested on Linux against a real Yumdrake running its demo on Floci, a local stand-in for AWS (`scripts/yumdrake-real.sh`), not against a real deployment.
 
@@ -96,6 +97,7 @@ Desktop clients have separate build requirements and checks:
 - [How agents run in the app's terminals](docs/direct-terminal.md)
 - [Slack setup](docs/slack.md)
 - [Yumdrake setup](docs/yumdrake.md)
+- [AWS alarms and unusual costs](docs/aws.md)
 - [Releasing](docs/releasing.md)
 - [Design document](docs/design.md) and [build plan](docs/plan.md)
 - [Branding](branding/README.md)

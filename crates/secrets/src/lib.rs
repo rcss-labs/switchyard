@@ -6,6 +6,7 @@
 
 mod asm;
 mod aws;
+mod aws_profiles;
 mod broker;
 mod error;
 mod git;
@@ -16,6 +17,7 @@ mod secret;
 mod stores;
 
 pub use aws::{aws_config_file, AwsProcessCredentials, SsoStatus};
+pub use aws_profiles::{sso_profiles, AwsCli, AwsError, SsoLogin, SsoProfile};
 pub use broker::{Broker, GitHostGrant, Platform};
 pub use error::SecretsError;
 pub use keychain::{KeychainBackend, KeychainError, SystemKeychain, UnavailableKeychain};

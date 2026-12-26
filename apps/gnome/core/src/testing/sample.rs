@@ -90,6 +90,7 @@ fn item(
             SourceKind::Jira => format!("https://example.atlassian.net/browse/{external}"),
             SourceKind::Github => format!("https://github.com/rcss-labs/infra/pull/{}", external.trim_start_matches('#')),
             SourceKind::Slack => "https://example.slack.com/archives/C01/p1700000000".into(),
+            SourceKind::Aws => "https://eu-west-1.console.aws.amazon.com/cloudwatch/home".into(),
             SourceKind::Yumdrake => format!(
                 "https://yum.acme.example/runs/{}",
                 external.rsplit('/').next().unwrap_or_default()

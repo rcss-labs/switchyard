@@ -57,6 +57,15 @@ pub fn branch_for_item(item: &SourceItem) -> String {
             .join("-")
     };
     let mut name = slug(&number(item).unwrap_or_default());
+    if item.source == SourceKind::Aws {
+        // The id is an ARN or holds an account: the branch says only which of the two it is.
+        let what = if item.external_id.starts_with("cost/") {
+            "cost"
+        } else {
+            "alarm"
+        };
+        name = what.to_string();
+    }
     if item.source == SourceKind::Yumdrake {
         // A bare number names nothing.
         name = format!("run-{name}");
@@ -80,6 +89,8 @@ pub struct Fill {
     /// What the owner types, by blank.
     pub values: BTreeMap<String, String>,
     ticket: BTreeMap<String, String>,
+    /// `{ticket}` is a title, not a number.
+    titled: bool,
 }
 
 impl Fill {
@@ -94,8 +105,18 @@ impl Fill {
                 .and_then(|s| s.markdown.clone())
                 .unwrap_or_else(|| item.body.clone());
             ticket.insert("title".to_string(), item.title.clone());
+            // What AWS wrote is not the owner's and would stand in the first prompt unfenced.
+            let description = match item.source {
+                SourceKind::Aws => String::new(),
+                _ => description,
+            };
             ticket.insert("description".to_string(), description);
-            if let Some(number) = number(item) {
+            // An alarm or a cost has no number: its title names it.
+            let named = match item.source {
+                SourceKind::Aws => Some(item.title.clone()),
+                _ => number(item),
+            };
+            if let Some(number) = named {
                 ticket.insert("ticket".to_string(), number);
             }
             if !item.url.is_empty() {
@@ -109,6 +130,7 @@ impl Fill {
             template: template.clone(),
             values: keeping.map(|f| f.values.clone()).unwrap_or_default(),
             ticket,
+            titled: item.is_some_and(|i| i.source == SourceKind::Aws),
         }
     }
 
@@ -147,7 +169,8 @@ impl Fill {
             .map(|part| match part {
                 Part::Text(t) => safe(&t, "/._-"),
                 Part::Filled(t) => {
-                    let number = values.get("ticket") == Some(&t);
+                    // A number keeps its case. An alarm's title is a title.
+                    let number = values.get("ticket") == Some(&t) && !self.titled;
                     let value = if number { t } else { t.to_lowercase() };
                     safe(&value, "._").chars().take(50).collect()
                 }
@@ -267,8 +290,8 @@ fn split(text: &str) -> Vec<(&str, Option<&str>)> {
 
 /// "DEMO-142", "acme/infra#57", "#4812"; a Slack message has an address, not a number.
 fn number(item: &SourceItem) -> Option<String> {
-    (item.source != SourceKind::Slack && !item.external_id.is_empty())
-        .then(|| crate::viewmodel::readable_id(item))
+    let numbered = !matches!(item.source, SourceKind::Slack | SourceKind::Aws);
+    (numbered && !item.external_id.is_empty()).then(|| crate::viewmodel::readable_id(item))
 }
 
 fn safe(text: &str, keeping: &str) -> String {

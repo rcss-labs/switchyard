@@ -289,6 +289,7 @@ echo THE-LAST-LINE
         crate::panel_tests::the_workers_panel();
         crate::question_tests::the_orange_bar_and_its_dropdown();
         crate::connectors_tests::the_connector_screens();
+        crate::aws_tests::the_aws_screens();
 
         // 12. The inbox and the page of an item.
         crate::item_view_tests::the_inbox_page();

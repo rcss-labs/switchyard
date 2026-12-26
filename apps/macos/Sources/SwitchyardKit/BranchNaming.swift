@@ -19,6 +19,8 @@ public enum BranchNaming {
     }
 
     public static func suggest(for item: SourceItem) -> String {
+        // Never the ARN, the account or the anomaly's id.
+        if item.source == .aws { return suggest(externalId: item.awsKind.lowercased(), title: item.title) }
         let number = item.number ?? ""
         // "#4812" alone does not say what is numbered.
         return suggest(externalId: item.source == .yumdrake ? "run-" + number : number, title: item.title)

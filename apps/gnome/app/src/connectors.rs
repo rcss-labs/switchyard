@@ -4,10 +4,11 @@
 use crate::ctx::Ctx;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::aws::{CHECKING, COPY_COMMAND};
 use app_core::connectors::*;
 use app_core::controller::ConnectHandle;
 use app_core::state::{AppState, Area, Connectors};
-use app_core::RpcResult;
+use app_core::{RpcError, RpcResult};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -29,6 +30,50 @@ fn shape_glyph(shape: Shape) -> (&'static str, &'static str) {
     }
 }
 
+/// Saves what the card holds and answers, before Core is asked to ask the service.
+type BeforeAsking = Rc<dyn Fn(Box<dyn FnOnce(RpcResult<()>)>)>;
+
+/// The words with their commands, written in backticks, in the monospace font.
+pub fn set_code(label: &gtk::Label, words: &str) {
+    let (text, spans) = app_core::aws::code_spans(words);
+    set_mono(label, &text, &spans);
+}
+
+pub fn set_mono(label: &gtk::Label, text: &str, spans: &[std::ops::Range<usize>]) {
+    let attributes = gtk::pango::AttrList::new();
+    for span in spans {
+        let mut mono = gtk::pango::AttrString::new_family("monospace");
+        mono.set_start_index(span.start as u32);
+        mono.set_end_index(span.end as u32);
+        attributes.insert(mono);
+    }
+    label.set_text(text);
+    label.set_attributes(Some(&attributes));
+}
+
+pub const RUN: &str = "Run ";
+
+/// "Run COMMAND", the command in the monospace font and with no line broken inside an option.
+pub fn show_command(label: &gtk::Label, command: Option<&str>) {
+    let text = command.map_or_else(String::new, |c| format!("{RUN}{c}"));
+    let attributes = gtk::pango::AttrList::new();
+    if !text.is_empty() {
+        let mut mono = gtk::pango::AttrString::new_family("monospace");
+        mono.set_start_index(RUN.len() as u32);
+        mono.set_end_index(text.len() as u32);
+        attributes.insert(mono);
+    }
+    for word in text.split(' ').filter(|w| w.starts_with('-')) {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let mut whole = gtk::pango::AttrInt::new_allow_breaks(false);
+        whole.set_start_index(start as u32);
+        whole.set_end_index((start + word.len()) as u32);
+        attributes.insert(whole);
+    }
+    label.set_text(&text);
+    label.set_attributes(Some(&attributes));
+}
+
 /// The state of one connector with what can be done about it: the first row of its card.
 pub struct CardView {
     ctx: Rc<Ctx>,
@@ -42,6 +87,20 @@ pub struct CardView {
     buttons: gtk::Box,
     parent: gtk::Widget,
     checking: Cell<bool>,
+    /// AWS has no form: its "Connect" runs from the card, which says what came of it.
+    connecting: RefCell<Option<ConnectHandle>>,
+    failed: gtk::Label,
+    /// What a refused connect says to run, with the button that copies it.
+    to_run: gtk::Box,
+    to_run_line: gtk::Label,
+    command: Rc<RefCell<Option<String>>>,
+    /// Commands the card says elsewhere.
+    said_commands: RefCell<Vec<String>>,
+    before_asking: RefCell<Option<BeforeAsking>>,
+    /// The message is of a save that failed, which a later save can put right.
+    failed_to_save: Cell<bool>,
+    /// AWS without a profile has nothing to connect.
+    no_connect: Cell<bool>,
     last: Cell<u64>,
 }
 
@@ -68,6 +127,27 @@ impl CardView {
         info.add_css_class("dim-label");
         info.set_widget_name(&format!("sy-conn-info-{name}"));
         info.set_visible(false);
+        let failed = plain("");
+        failed.add_css_class("sy-conn-problem");
+        failed.set_widget_name(&format!("sy-conn-failed-{name}"));
+        failed.set_visible(false);
+        let command = Rc::<RefCell<Option<String>>>::default();
+        let to_run = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let to_run_line = plain("");
+        to_run_line.set_widget_name(&format!("sy-conn-command-{name}"));
+        let copy = gtk::Button::with_label(COPY_COMMAND);
+        copy.set_halign(gtk::Align::Start);
+        copy.set_widget_name(&format!("sy-conn-copy-{name}"));
+        let (toasts, said) = (ctx.clone(), command.clone());
+        copy.connect_clicked(move |button| {
+            if let Some(command) = said.borrow().as_ref() {
+                button.clipboard().set_text(command);
+                toasts.toast("Command copied");
+            }
+        });
+        to_run.append(&to_run_line);
+        to_run.append(&copy);
+        to_run.set_visible(false);
         let cli_missing = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let missing = plain(CLI_MISSING);
         missing.set_widget_name(&format!("sy-conn-cli-{name}"));
@@ -84,6 +164,15 @@ impl CardView {
         column.append(&line);
         column.append(&note);
         column.append(&info);
+        column.append(&failed);
+        column.append(&to_run);
+        // It goes where the refusal above it goes.
+        let hidden = to_run.clone();
+        failed.connect_visible_notify(move |failed| {
+            if !failed.is_visible() {
+                hidden.set_visible(false);
+            }
+        });
         column.append(&cli_missing);
         column.append(&buttons);
         let row = adw::PreferencesRow::new();
@@ -102,6 +191,15 @@ impl CardView {
             buttons,
             parent: parent.clone().upcast(),
             checking: Cell::new(false),
+            connecting: RefCell::default(),
+            failed,
+            to_run,
+            to_run_line,
+            command,
+            said_commands: RefCell::default(),
+            before_asking: RefCell::default(),
+            failed_to_save: Cell::new(false),
+            no_connect: Cell::new(false),
             last: Cell::new(0),
         })
     }
@@ -110,8 +208,8 @@ impl CardView {
         let (glyph, css) = shape_glyph(shape);
         self.glyph.set_text(glyph);
         self.glyph.set_css_classes(&[css]);
-        self.words.set_text(words);
-        self.note.set_text(note.unwrap_or_default());
+        set_code(&self.words, words);
+        set_code(&self.note, note.unwrap_or_default());
         self.note.set_visible(note.is_some());
         self.info.set_visible(false);
         self.cli_missing.set_visible(false);
@@ -126,6 +224,8 @@ impl CardView {
             state.connectors == Connectors::Unsupported,
             error,
             self.checking.get(),
+            self.connecting.borrow().is_some(),
+            self.no_connect.get(),
         ));
         if sig == self.last.replace(sig) {
             return;
@@ -147,14 +247,43 @@ impl CardView {
         let now = chrono::Local::now();
         let card = card(self.service, &status, state.connect_supported, &now);
         self.say(card.shape, &card.words, card.note.as_deref());
+        if status.is_set && status.state == ConnectorState::Connected {
+            self.failed.set_visible(false);
+        }
         self.info.set_text(card.info.as_deref().unwrap_or_default());
         self.info.set_visible(card.info.is_some());
         self.cli_missing.set_visible(card.cli_missing);
+        let aws = self.service == Service::Aws;
+        if aws && self.checking.get() {
+            self.words.set_text(CHECKING);
+        }
+        if self.connecting.borrow().is_some() {
+            self.words.set_text(CHECKING);
+            let cancel = gtk::Button::with_label("Cancel");
+            cancel.set_widget_name(&format!("sy-conn-cancel-{}", self.service.name()));
+            let weak = Rc::downgrade(self);
+            cancel.connect_clicked(move |_| {
+                if let Some(card) = weak.upgrade() {
+                    if let Some(handle) = card.connecting.take() {
+                        handle.cancel();
+                    }
+                    card.redraw();
+                }
+            });
+            self.buttons.append(&cancel);
+            return;
+        }
         for action in card.actions {
+            if action == Action::Connect && self.no_connect.get() {
+                continue;
+            }
             let checking =
                 self.checking.get() && matches!(action, Action::CheckAgain | Action::CheckNow);
             let button = gtk::Button::with_label(if checking {
                 "Checking…"
+            } else if action == Action::Connect && self.service == Service::Aws {
+                // No dialog follows, so no dots.
+                "Connect"
             } else {
                 action.title()
             });
@@ -180,15 +309,22 @@ impl CardView {
                     return;
                 };
                 match action {
+                    Action::Connect if card.service == Service::Aws => {
+                        card.after_saving(CardView::connect_aws)
+                    }
                     Action::Connect | Action::Edit | Action::ReplaceToken => {
                         open_form(&card.ctx, &card.parent, card.service)
                     }
                     Action::Disconnect => card.confirm_disconnect(),
-                    Action::CheckAgain | Action::CheckNow => card.check(),
+                    Action::CheckAgain | Action::CheckNow => card.after_saving(CardView::check),
                 }
             });
             self.buttons.append(&button);
         }
+    }
+
+    pub fn service(&self) -> Service {
+        self.service
     }
 
     /// Gives the keyboard to the card, which also scrolls it into view.
@@ -196,6 +332,110 @@ impl CardView {
         if let Some(button) = self.buttons.first_child() {
             button.grab_focus();
         }
+    }
+
+    pub fn set_no_connect(&self, none: bool) {
+        self.no_connect.set(none);
+    }
+
+    /// What a save could not do is done now.
+    pub fn clear_save_failure(&self) {
+        if self.failed_to_save.replace(false) {
+            self.failed.set_visible(false);
+        }
+    }
+
+    pub fn set_before_asking(&self, save: impl Fn(Box<dyn FnOnce(RpcResult<()>)>) + 'static) {
+        *self.before_asking.borrow_mut() = Some(Rc::new(save));
+    }
+
+    /// Under the refusal, unless the card says the command already.
+    fn show_to_run(&self) {
+        let command = self.command.borrow();
+        let said = |c: &String| self.said_commands.borrow().contains(c);
+        let command = command.as_ref().filter(|c| !said(c));
+        show_command(&self.to_run_line, command.map(String::as_str));
+        self.to_run
+            .set_visible(self.failed.get_visible() && command.is_some());
+    }
+
+    pub fn set_said_commands(&self, commands: Vec<String>) {
+        *self.said_commands.borrow_mut() = commands;
+        self.show_to_run();
+    }
+
+    /// Runs `then` once what the card holds is saved; when it cannot be, the card says why.
+    fn after_saving(self: &Rc<Self>, then: fn(&Rc<Self>)) {
+        self.failed.set_visible(false);
+        self.failed_to_save.set(false);
+        self.command.take();
+        let Some(save) = self.before_asking.borrow().clone() else {
+            return then(self);
+        };
+        self.buttons.set_sensitive(false);
+        let card = self.clone();
+        save(Box::new(move |result| {
+            card.buttons.set_sensitive(true);
+            match result {
+                Ok(()) => then(&card),
+                Err(error) => {
+                    set_code(&card.failed, &error.user_message());
+                    card.failed.set_visible(true);
+                    card.failed_to_save.set(true);
+                }
+            }
+        }));
+    }
+
+    fn redraw(self: &Rc<Self>) {
+        self.refresh(&self.ctx.controller.snapshot());
+    }
+
+    /// `connectors.connect` without a token: Core asks AWS with the owner's SSO profiles.
+    fn connect_aws(self: &Rc<Self>) {
+        self.failed.set_visible(false);
+        let request = ConnectRequest {
+            service: self.service,
+            token: None,
+            site: None,
+            email: None,
+            unchecked: false,
+        };
+        let (tx, rx) = async_channel::bounded::<RpcResult<()>>(1);
+        let handle = self.ctx.controller.connect(request, move |result| {
+            let _ = tx.send_blocking(result);
+        });
+        *self.connecting.borrow_mut() = Some(handle);
+        self.redraw();
+        let weak = Rc::downgrade(self);
+        // A cancelled check drops the sender, which ends this without an answer.
+        glib::spawn_future_local(async move {
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let Some(card) = weak.upgrade() else {
+                return;
+            };
+            card.connecting.take();
+            *card.command.borrow_mut() = match &result {
+                Err(RpcError::RefusedCommand { command, .. }) => Some(command.clone()),
+                _ => None,
+            };
+            if let Some(command) = card.command.borrow().as_ref() {
+                let spoken = format!("{COPY_COMMAND}: {command}");
+                if let Some(copy) = card.to_run.last_child() {
+                    copy.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+                }
+            }
+            if let Err(error) = result {
+                set_code(&card.failed, &format!("▲ {}", error.user_message()));
+                card.failed.set_visible(true);
+                // The profiles say which login it is about, and what to run.
+                card.ctx.controller.load_aws();
+            }
+            card.show_to_run();
+            card.redraw();
+        });
     }
 
     fn check(self: &Rc<Self>) {

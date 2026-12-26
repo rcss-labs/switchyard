@@ -38,6 +38,7 @@ public enum ExternalLinks {
         case .github: return "Open in GitHub"
         case .slack: return "Open in Slack"
         case .yumdrake: return "Open in Yumdrake"
+        case .aws: return "Open in AWS"
         }
     }
 

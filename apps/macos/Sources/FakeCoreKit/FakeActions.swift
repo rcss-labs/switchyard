@@ -17,6 +17,8 @@ extension FakeCoreState {
         guard lock.withLock({ actionsSupported }) else { throw RPCFailure(-32601, "method not found: \(method)") }
         guard let id = params["id"]?.stringValue else { throw RPCFailure(-32602, "missing id") }
         guard let item = lock.withLock({ inbox.first { $0.id == id } }) else { throw RPCFailure(CoreError.notFoundCode, "no such item") }
+        // No action and no comment, and no text of an AWS item to an AI.
+        if item.source == .aws { throw RPCFailure(-32602, "an AWS item takes no action") }
         switch method {
         case "inbox.people":
             let query = params["query"]?.stringValue ?? ""

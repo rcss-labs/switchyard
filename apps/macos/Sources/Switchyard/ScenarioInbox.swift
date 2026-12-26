@@ -72,6 +72,28 @@ enum InboxTour {
             window.setContentSize(NSSize(width: 1440, height: 900))
             await show(item.id, item.id, scrolled: [700, 5000])
         }
+        // AWS: an alarm and a cost, opened, and the row for an expired login.
+        window.setContentSize(NSSize(width: 1440, height: 900))
+        await show("i14", "aws-alarm")
+        await show("i15", "aws-cost")
+        // The picker of sources, all of them, at the narrowest window.
+        window.setContentSize(NSSize(width: 960, height: 640))
+        await show("i14", "narrow-sources-picker")
+        window.setContentSize(NSSize(width: 1440, height: 900))
+        if let healthy = store.aws.profiles {
+            var expired = healthy
+            for i in expired.profiles.indices where expired.profiles[i].name == "staging" {
+                expired.profiles[i].problem = "The SSO login is expired."
+                expired.profiles[i].command = "aws sso login --profile staging"
+            }
+            store.aws.preview(expired)
+            await show("i14", "aws-expired-login-alarm")
+            await show("i15", "aws-expired-login-cost")
+            window.setContentSize(NSSize(width: 960, height: 640))
+            await show("i14", "narrow-aws-alarm")
+            await show("i15", "narrow-aws-cost")
+            store.aws.preview(healthy)
+        }
         // The other places that show Markdown.
         window.setContentSize(NSSize(width: 1440, height: 900))
         store.open(agent: "s1", panel: .brief)

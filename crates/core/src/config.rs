@@ -31,6 +31,8 @@ pub struct CoreConfig {
     /// socket. Another one only in tests: no process there outlives SIGKILL.
     pub sweep: Sweep,
     pub home: PathBuf,
+    /// The owner's AWS configuration, which the `aws` command reads too. Read, never written.
+    pub aws_config_file: PathBuf,
     /// Database, per-session state and request files.
     pub data_dir: PathBuf,
     pub socket_path: PathBuf,
@@ -51,6 +53,9 @@ pub struct CoreConfig {
     pub monitor_interval: Duration,
     /// How often the Yumdrake token that agents get is checked.
     pub yumdrake_check_every: Duration,
+    /// A round of AWS checks this often, and no look in between; `Duration::MAX`: no round at
+    /// all. `None` but in tests: the rounds then keep their own times.
+    pub aws_round_every: Option<Duration>,
     /// How long one old copy is measured before it shows as "more than".
     pub copy_measure_limit: Duration,
     /// How long the removal of a copy on a host is waited for before its outcome counts as
@@ -135,7 +140,16 @@ impl CoreConfig {
             .or_else(|_| std::env::var("LOGNAME"))
             .unwrap_or_else(|_| "user".into());
         let locate = switchyard_runner::tools::locate;
+        // As the `aws` command does, which gets Core's environment.
+        let aws_config_file = match std::env::var("AWS_CONFIG_FILE") {
+            Ok(path) if !path.is_empty() => match path.strip_prefix("~/") {
+                Some(rest) => home.join(rest),
+                None => PathBuf::from(path),
+            },
+            _ => home.join(".aws/config"),
+        };
         Ok(Self {
+            aws_config_file,
             adopt_window: Duration::from_secs(5),
             offer_fresh: Duration::from_secs(30),
             clock_ahead: Default::default(),
@@ -164,6 +178,7 @@ impl CoreConfig {
             connector_check_timeout: Duration::from_secs(20),
             monitor_interval: Duration::from_secs(2),
             yumdrake_check_every: Duration::from_secs(3600),
+            aws_round_every: None,
             copy_measure_limit: Duration::from_secs(60),
             copy_remove_limit: Duration::from_secs(1800),
             progress_interval: Duration::from_secs(2),

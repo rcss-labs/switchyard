@@ -9,6 +9,8 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     case cancelledByUser
     /// -32011: a service (or Jira's query) refused what was sent. `message` is the sentence to show.
     case refused(field: String, message: String)
+    /// -32011 with something the owner can run, as for an expired AWS login.
+    case refusedCommand(message: String, command: String)
     /// -32602 about one of the attached files: which one, and why.
     case fileRefused(path: String, reason: String)
 
@@ -42,6 +44,7 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
         case .decoding(let m): return "Unexpected reply from Core: \(m)"
         case .cancelledByUser: return "Cancelled."
         case .refused(_, let message): return message
+        case .refusedCommand(let message, _): return message
         case .fileRefused(let path, let reason): return "\((path as NSString).lastPathComponent): \(reason)"
         }
     }
@@ -63,6 +66,8 @@ public struct ReconnectPolicy: Sendable {
     public var draftTimeout: Duration = .seconds(100)
     /// Core looks into every copy of the code before it answers `copies.*`.
     public var copiesTimeout: Duration = .seconds(120)
+    /// `connectors.connect` and `connectors.check` of AWS, which asks every profile in turn.
+    public var awsTimeout: Duration = .seconds(90)
     public init(initialDelay: Duration = .milliseconds(500), maxDelay: Duration = .seconds(10), requestTimeout: Duration = .seconds(30)) {
         self.initialDelay = initialDelay; self.maxDelay = maxDelay; self.requestTimeout = requestTimeout
     }
@@ -78,7 +83,7 @@ public actor CoreClient {
     private nonisolated let eventContinuation: AsyncStream<Event>.Continuation
 
     public nonisolated let socketPath: String
-    private let policy: ReconnectPolicy
+    nonisolated let policy: ReconnectPolicy
     private var connection: SocketConnection?
     private var ready = false
     private var nextId: UInt64 = 1
@@ -186,11 +191,11 @@ public actor CoreClient {
 
     /// One call on a connection of its own, which cancelling the task closes: that is how Core is told to stop
     /// `connectors.connect` and to save nothing (docs/api.md, "Connectors"). A call that takes too long ends the same way.
-    public nonisolated func callAlone<R: Decodable & Sendable>(_ method: String, params: JSONValue?) async throws -> R {
+    public nonisolated func callAlone<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout limit: Duration? = nil) async throws -> R {
         let connection = try SocketConnection.connect(path: socketPath)
         defer { connection.close() }
         let frame = try CoreJSON.encoder.encode(RequestEnvelope(id: 1, method: method, params: params))
-        let timeout = policy.requestTimeout
+        let timeout = limit ?? policy.requestTimeout
         let late = OnceFlag()
         let timer = Task {
             try await Task.sleep(for: timeout)
@@ -218,7 +223,7 @@ public actor CoreClient {
         let params: JSONValue?
     }
     private struct ErrorBody: Decodable {
-        struct Details: Decodable { let field: String?; let path: String?; let reason: String? }
+        struct Details: Decodable { let field: String?; let path: String?; let reason: String?; let command: String? }
         let code: Int
         let message: String
         let data: Details?
@@ -263,7 +268,10 @@ public actor CoreClient {
             let envelope = try CoreJSON.decoder.decode(ResponseEnvelope<R>.self, from: data)
             if let e = envelope.error {
                 if e.code == -32602, let path = e.data?.path, let reason = e.data?.reason { throw CoreError.fileRefused(path: path, reason: reason) }
-                if e.code == CoreError.refusedCode { throw CoreError.refused(field: e.data?.field ?? "", message: e.message) }
+                if e.code == CoreError.refusedCode {
+                    if let command = e.data?.command { throw CoreError.refusedCommand(message: e.message, command: command) }
+                    throw CoreError.refused(field: e.data?.field ?? "", message: e.message)
+                }
                 throw CoreError.rpc(code: e.code, message: e.message)
             }
             if let result = envelope.result { return result }

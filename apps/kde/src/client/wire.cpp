@@ -406,6 +406,7 @@ QJsonObject FinishSteps::toJson() const
 
 QString shortId(SourceKind source, const QString &externalId)
 {
+    if (source == SourceKind::Aws) return {};
     if (source != SourceKind::Yumdrake) return externalId;
     return '#' + externalId.section('/', -1);
 }

@@ -58,9 +58,18 @@ QVariantMap ConnectorsController::cards() const
                                                                                               : label + " " + named;
                 actions << QVariantMap{{"id", a}, {"title", label}, {"name", name}};
             }
+            if (service == QLatin1String("aws")) {
+                actions.clear();
+                for (const QString &a : awsConnecting() ? QStringList{"cancel"} : c.actions) {
+                    // Without a profile there is nothing to connect.
+                    if (a == QLatin1String("connect") && m_aws.loaded && m_aws.list.isEmpty()) continue;
+                    const QString label = a == QLatin1String("connect") ? QStringLiteral("Connect") : connectors::actionTitle(a);
+                    actions << QVariantMap{{"id", a}, {"title", label}, {"name", a == QLatin1String("again") || a == QLatin1String("now") ? label + ": AWS" : label + " AWS"}};
+                }
+            }
             card.insert("loaded", true);
             card.insert("shape", c.shape);
-            card.insert("words", c.words);
+            card.insert("words", service == QLatin1String("aws") && awsConnecting() ? QStringLiteral("Checking your profiles...") : c.words);
             card.insert("note", c.note);
             card.insert("about", c.about);
             card.insert("cliMissing", s->cliMissing);
@@ -113,9 +122,20 @@ void ConnectorsController::refresh()
         m_supported = true;
         m_statuses.clear();
         for (const auto &x : r.result.toArray()) m_statuses << Status::fromJson(x.toObject());
+        forgetAwsFailure();
         emit loadFailed({});
         emit changed();
+        // A login that expires or works again changes the profiles with it.
+        refreshAws();
     });
+}
+
+void ConnectorsController::forgetAwsFailure()
+{
+    const Status *entry = status(QStringLiteral("aws"));
+    if (!entry || entry->state != connectors::State::Connected) return;
+    m_awsFailure.clear();
+    m_awsCommand.clear();
 }
 
 void ConnectorsController::apply(const QJsonObject &entry)
@@ -127,6 +147,7 @@ void ConnectorsController::apply(const QJsonObject &entry)
     for (Status &s : m_statuses)
         if (s.name == status.name) { s = status; found = true; }
     if (!found) m_statuses << status;
+    forgetAwsFailure();
     emit changed();
 }
 
@@ -177,6 +198,8 @@ bool ConnectorsController::offersUnchecked() const { return m_unreachable && m_f
 void ConnectorsController::open(const QString &login)
 {
     close();
+    // AWS has no form: there is no token to type.
+    if (login == QLatin1String("aws")) { connectAws(); return; }
     const QString service = login == QLatin1String("yumdrake_agents") ? QStringLiteral("yumdrake") : login;
     const Status *s = status(login);
     Form form;
@@ -487,6 +510,160 @@ void ConnectorsController::connectOnOlderCore(const QJsonObject &params, const R
     else step(method::ConnectorsSetToken, {{"name", name}, {"token", token}}, [settings](const QJsonValue &) { settings(); });
 }
 
+// ---- AWS ----------------------------------------------------------------------------------------------
+
+void ConnectorsController::setAwsSupported(bool supported)
+{
+    if (supported == m_awsSupported) return;
+    m_awsSupported = supported;
+    m_awsSending.reset();
+    m_aws = {};
+    m_awsError.clear();
+    m_awsFailure.clear();
+    m_awsCommand.clear();
+    m_awsAt = m_awsAsked;
+    emit changed();
+    refreshAws();
+}
+
+void ConnectorsController::awsSaved(const QJsonObject &before)
+{
+    const QJsonArray was = before.value("profiles").toArray(), now = m_settings.value("aws").toObject().value("profiles").toArray();
+    for (const auto &x : now) {
+        if (was.contains(x)) continue;
+        const QJsonObject choice = x.toObject();
+        for (auto &p : m_aws.list)
+            if (p.name == choice.value("name").toString()) p.on = choice.value("on").toBool();
+    }
+    m_awsAt = m_awsAsked; // an answer that was asked for before the save says nothing of it
+    emit changed();
+    refreshAws();
+}
+
+void ConnectorsController::refreshAws()
+{
+    if (!m_awsSupported) return;
+    const quint64 mine = ++m_awsAsked;
+    m_rpc(QLatin1String(method::AwsProfiles), {}, [this, mine](const RpcResult &r) {
+        if (mine <= m_awsAt || !m_awsSupported) return;
+        m_awsAt = mine;
+        if (r.ok) {
+            m_aws = connectors::AwsProfiles::fromJson(r.result.toObject());
+            m_awsError.clear();
+        } else {
+            // What was known stays on screen.
+            m_awsError = QStringLiteral("Core did not answer.");
+        }
+        emit changed();
+    });
+}
+
+void ConnectorsController::connectAws()
+{
+    if (m_awsSending) return;
+    m_awsFailure.clear();
+    m_awsCommand.clear();
+    // Each profile that is on is asked, one after the other: longer than one service takes.
+    m_awsSending = std::make_unique<OneShotCall>(m_socketPath(), QLatin1String(method::ConnectorsConnect),
+                                                 QJsonObject{{"name", "aws"}}, m_timeout * 4);
+    connect(m_awsSending.get(), &OneShotCall::done, this, [this](const RpcResult &r) {
+        m_awsSending.release()->deleteLater();
+        if (r.ok) {
+            apply(r.result.toObject());
+            emit settingsStale();
+            refreshAws();
+            return;
+        }
+        m_awsFailure = r.errorMessage;
+        m_awsCommand = str(r.errorData.toObject(), "command");
+        emit changed();
+    });
+    emit changed();
+}
+
+void ConnectorsController::cancelAws()
+{
+    if (!m_awsSending) return;
+    m_awsSending.reset(); // closing its connection tells Core to drop the check
+    emit changed();
+}
+
+QVariantMap ConnectorsController::awsState() const
+{
+    const connectors::Status *entry = status(QStringLiteral("aws"));
+    return {{"connected", entry && entry->state == connectors::State::Connected}, {"loaded", m_aws.loaded}, {"none", m_aws.loaded && m_aws.list.isEmpty()}, {"error", m_awsError},
+            {"interval", connectors::awsRoundSentence(m_aws.roundSeconds)},
+            {"schedule", m_aws.list.isEmpty() ? QString()
+                 : connectors::awsCostSentence(m_aws, m_settings.value("aws").toObject().value("costs").toBool(true),
+                                               QDateTime::currentDateTimeUtc(), QTimeZone::systemTimeZone())}};
+}
+
+bool ConnectorsController::awsSource() const
+{
+    return m_awsSupported && sourcesOf(m_settings).contains(QStringLiteral("aws"));
+}
+
+QVariantList ConnectorsController::awsLogins() const
+{
+    QVariantList out;
+    if (!awsSource()) return out;
+    for (const QString &command : connectors::awsCommands(m_aws, status(QStringLiteral("aws"))))
+        out << QVariantMap{{"command", command}, {"line", connectors::awsLoginLine(command)}};
+    return out;
+}
+
+QVariantMap ConnectorsController::awsSetting(const QVariantMap &stored) const
+{
+    return connectors::awsSetting(QJsonObject::fromVariantMap(stored)).toVariantMap();
+}
+
+QVariantMap ConnectorsController::awsView(const QVariantMap &draft, const QVariantMap &stored) const
+{
+    const QJsonObject mine = connectors::awsSetting(QJsonObject::fromVariantMap(draft)),
+                      theirs = connectors::awsSetting(QJsonObject::fromVariantMap(stored));
+    QVariantList profiles, costs;
+    for (const auto &row : connectors::awsRows(m_aws, mine, theirs))
+        profiles << QVariantMap{{"name", row.name}, {"account", row.account}, {"on", row.on},
+                                {"lines", row.sameAs.isEmpty() ? row.account : row.account + '\n' + row.sameAs},
+                                {"problem", row.problem}, {"command", row.command}};
+    for (const auto &row : connectors::awsCostRows(m_aws, mine, theirs))
+        costs << QVariantMap{{"name", row.name}, {"checked", row.checked}, {"last", row.last}};
+    QStringList commands;
+    for (const auto &p : m_aws.list)
+        if (!p.command.isEmpty()) commands << p.command;
+    return {{"profiles", profiles}, {"costs", costs}, {"commands", commands}, {"costsIdle", connectors::awsCostsIdle(m_aws, mine, theirs)}, {"regions", connectors::awsRegionsText(mine, theirs, m_aws)},
+            {"tagMissing", mine.value("alarms").toBool() && mine.value("tag_key").toString().isEmpty()}};
+}
+
+QVariantMap ConnectorsController::awsWith(const QVariantMap &draft, const QString &key, const QVariant &value) const
+{
+    QJsonObject out = QJsonObject::fromVariantMap(draft);
+    // A pasted space would be a tag that no alarm has.
+    out.insert(key, value.typeId() == QMetaType::QString ? QJsonValue(value.toString().trimmed()) : QJsonValue::fromVariant(value));
+    return out.toVariantMap();
+}
+
+QVariantMap ConnectorsController::awsWithProfile(const QVariantMap &draft, const QVariantMap &stored, const QString &name, bool on) const
+{
+    return connectors::awsWithProfile(QJsonObject::fromVariantMap(draft), QJsonObject::fromVariantMap(stored), m_aws, name, on).toVariantMap();
+}
+
+QVariantMap ConnectorsController::awsWithCostProfile(const QVariantMap &draft, const QVariantMap &stored, const QString &name, bool on) const
+{
+    return connectors::awsWithCostProfile(QJsonObject::fromVariantMap(draft), QJsonObject::fromVariantMap(stored), m_aws, name, on).toVariantMap();
+}
+
+QVariantMap ConnectorsController::awsWithRegions(const QVariantMap &draft, const QVariantMap &stored, const QString &text) const
+{
+    return connectors::awsWithRegions(QJsonObject::fromVariantMap(draft), QJsonObject::fromVariantMap(stored), m_aws, text).toVariantMap();
+}
+
+QVariant ConnectorsController::awsAmount(const QString &text) const
+{
+    const auto amount = connectors::awsAmount(text, QLocale());
+    return amount ? QVariant(*amount) : QVariant();
+}
+
 // ---- the cards ----------------------------------------------------------------------------------------
 
 void ConnectorsController::check(const QString &service)
@@ -517,6 +694,7 @@ QString ConnectorsController::disconnectMessage(const QString &service) const
         return QStringLiteral("Your token is deleted and failed runs leave the Inbox. Agents keep their own login.");
     if (service == QLatin1String("yumdrake_agents"))
         return QStringLiteral("The agents' token is deleted. Agents that are started or resumed from now on do not get it. The Inbox stays.");
+    if (service == QLatin1String("aws")) return QStringLiteral("AWS is turned off. Nothing is deleted, and your AWS configuration is not changed.");
     if (service == QLatin1String("onepassword")) return QStringLiteral("The token is deleted. Credentials stored in 1Password cannot be read until you connect again.");
     return "The token is deleted and " + connectors::title(service) + " is turned off. Items in the Inbox stay.";
 }
