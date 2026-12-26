@@ -21,4 +21,12 @@ printf '#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.300 (Claude Code)"; exit 
 chmod 700 "$HOME/bin/busctl" "$HOME/bin/kwallet-query" "$HOME/bin/fake-agent"
 printf '[user]\n\tname = e2e\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n' >"$HOME/.gitconfig"
 
-exec /opt/sy/switchyard-core
+# Started again when the script asks for it, in the same container: the key store is in its memory.
+while :; do
+  /opt/sy/switchyard-core &
+  echo $! >"$HOME/core.pid"
+  code=0
+  wait $! || code=$?
+  [[ -e $HOME/restart ]] || exit "$code"
+  rm "$HOME/restart"
+done
