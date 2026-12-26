@@ -118,6 +118,7 @@ pub fn of(kind: AgentKind) -> &'static KindInfo {
     match kind {
         AgentKind::Claude => &TABLE[0],
         AgentKind::Codex => &TABLE[1],
+        AgentKind::Opencode => &TABLE[2],
     }
 }
 

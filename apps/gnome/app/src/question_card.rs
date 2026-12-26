@@ -4,6 +4,7 @@
 use crate::answering::Answering;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, Answers};
 use app_core::questions::*;
 use gtk::{gdk, glib, pango};
 use std::cell::Cell;
@@ -407,12 +408,15 @@ impl Card {
         let can_type = self.answering.can_type(&self.session);
         let terminal_only = matches!(phase, Phase::TerminalOnly(_));
         // On the page, what needs a terminal that is not here is not shown at all.
-        let claude = session.agent == switchyard_proto::AgentKind::Claude;
-        let hook_takes = claude
-            && matches!(
+        // What needs no terminal: a waiting hook takes these, a server only a permission.
+        let hook_takes = match agent_kinds::answers(agent_kinds::kind_of(&session)) {
+            Answers::Hook => matches!(
                 self.ask.kind,
                 AskKind::Permission | AskKind::Plan | AskKind::Choice
-            );
+            ),
+            Answers::Api => self.ask.kind == AskKind::Permission,
+            Answers::Keys | Answers::Unknown => false,
+        };
         let unreachable = self.open_here.is_some()
             && (terminal_only || self.ask.kind == AskKind::Terminal || (!can_type && !hook_takes));
         let typing_off = self.open_here.is_some() && !can_type;

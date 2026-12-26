@@ -385,7 +385,7 @@ impl Engine {
             // Codex takes a comma for the end of one path.
             let name = match session.agent {
                 AgentKind::Codex if kind == AttachmentKind::Image => file.name.replace(',', "_"),
-                AgentKind::Codex | AgentKind::Claude => file.name,
+                AgentKind::Codex | AgentKind::Claude | AgentKind::Opencode => file.name,
             };
             let name = free_name(&name, &taken);
             taken.insert(folded(&name));
@@ -439,7 +439,7 @@ impl Engine {
             let image = match session.agent {
                 AgentKind::Codex => !copy.path.contains(','),
                 // It opens a picture by its path, which its first message names.
-                AgentKind::Claude => false,
+                AgentKind::Claude | AgentKind::Opencode => false,
             };
             if image && copy.kind == AttachmentKind::Image {
                 files.images.push(copy.path.clone());

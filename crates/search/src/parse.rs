@@ -26,6 +26,8 @@ pub fn line(agent: AgentKind, bytes: &[u8]) -> Option<Line> {
     let mut out = match agent {
         AgentKind::Claude => claude(&value)?,
         AgentKind::Codex => codex(&value)?,
+        // Its conversations are not searched.
+        AgentKind::Opencode => return None,
     };
     out.at = at;
     Some(out)

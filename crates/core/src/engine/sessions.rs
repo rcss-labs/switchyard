@@ -16,6 +16,7 @@ use switchyard_runner::ops::CodexConversation;
 use switchyard_runner::programs::YUMDRAKE_PAIR;
 use switchyard_runner::workers::WorkersAsk;
 use switchyard_workspace::branch::plain_base;
+use switchyard_workspace::launch::OPENCODE_CANNOT_START;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git, reporting};
 
@@ -93,6 +94,11 @@ impl Engine {
             .agent
             .or(repo_cfg.as_ref().map(|r| r.default_agent))
             .unwrap_or(settings.default_agent);
+        // Before a workspace is made for an agent that could not run in it.
+        match agent {
+            AgentKind::Claude | AgentKind::Codex => {}
+            AgentKind::Opencode => return Err(conflict(OPENCODE_CANNOT_START)),
+        }
         // Told to the owner, never refused.
         let other_agents = match &req.workspace {
             WorkspaceRequest::Folder { path } => self.other_agents_in(&host, path).await,
@@ -139,7 +145,8 @@ impl Engine {
             conversation_id: resume.or(match agent {
                 // Claude takes the id it is given; Codex names its own.
                 AgentKind::Claude => Some(id.clone()),
-                AgentKind::Codex => None,
+                // Refused above; Core will make this id itself.
+                AgentKind::Codex | AgentKind::Opencode => None,
             }),
             remote_control: can(agent).remote_control
                 && req.remote_control.unwrap_or(settings.remote_control),
@@ -474,6 +481,7 @@ impl Engine {
                     )
                     .await
                 }
+                AgentKind::Opencode => false,
             };
         let private = self.private_dir(session, ws).await?;
         match session.agent {
@@ -485,8 +493,8 @@ impl Engine {
                     .map_err(|e| e.0)?;
                 spec.claude_settings_path = Some(path.into());
             }
-            // Its hooks are in its arguments.
-            AgentKind::Codex => {}
+            // Codex has its hooks in its arguments; OpenCode has none.
+            AgentKind::Codex | AgentKind::Opencode => {}
         }
         spec.env = self.credentials_env(session, ws, &yard, &private).await;
         // An older Runner does not know some of the commands: its agents are not told of those.
@@ -1286,6 +1294,8 @@ impl Engine {
                     None => None,
                 }
             }
+            // `launch::build` says why it cannot be started.
+            (Some(conv), AgentKind::Opencode) => Some(conv.clone()),
             (None, _) => None,
         };
         let mut options = match conversation {
@@ -1375,7 +1385,7 @@ impl Engine {
         let _ = self.update_session(id, |s| {
             match s.agent {
                 AgentKind::Codex => {}
-                AgentKind::Claude => return false,
+                AgentKind::Claude | AgentKind::Opencode => return false,
             }
             let earlier = s.conversation_id.take();
             let had = earlier.is_some();
