@@ -2,6 +2,7 @@
 //! answer, no answer at all, a redirect. It listens on this computer only.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -27,6 +28,8 @@ struct Seen {
     requests: Vec<Received>,
     /// None: it never answers.
     reply: Option<Reply>,
+    /// How long it takes to answer.
+    delay: Duration,
 }
 
 pub struct Collector {
@@ -74,6 +77,10 @@ impl Collector {
         });
     }
 
+    pub fn answer_after(&self, delay: Duration) {
+        self.seen.lock().unwrap().delay = delay;
+    }
+
     pub fn never_answer(&self) {
         self.seen.lock().unwrap().reply = None;
     }
@@ -99,15 +106,16 @@ async fn serve(mut stream: TcpStream, seen: Arc<Mutex<Seen>>) {
             Ok(n) => read.extend_from_slice(&chunk[..n]),
         }
     };
-    let reply = {
+    let (reply, delay) = {
         let mut seen = seen.lock().unwrap();
         seen.requests.push(request);
-        seen.reply.clone()
+        (seen.reply.clone(), seen.delay)
     };
     let Some(reply) = reply else {
         std::future::pending::<()>().await;
         return;
     };
+    tokio::time::sleep(delay).await;
     let mut answer = format!(
         "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n",
         reply.status,

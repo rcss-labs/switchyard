@@ -197,9 +197,8 @@ fn asked_wait(value: &str, now: DateTime<Utc>) -> Option<Duration> {
             (at.with_timezone(&Utc) - now).to_std().unwrap_or_default()
         }
     };
-    // "At once" would be a send for every tick.
-    let wait = if wait.is_zero() { PERIOD } else { wait };
-    Some(wait.min(SLOWEST))
+    // Never sooner than a send that was taken would be followed by the next.
+    Some(wait.clamp(PERIOD, SLOWEST))
 }
 
 /// The pace after `failures` failures in a row, the first being 1.
@@ -556,7 +555,7 @@ impl Sender {
         }
         if !settings.on {
             state.was_off.store(true, Ordering::SeqCst);
-            self.fold(engine, now);
+            self.fold(engine, now).await;
             return;
         }
         // Also due when the clock was set back by more than any wait.
@@ -569,14 +568,16 @@ impl Sender {
     }
 
     /// While off: the recorder still folds removed agents, so that its memory does not grow.
-    fn fold(&mut self, engine: &Engine, now: DateTime<Utc>) {
+    async fn fold(&mut self, engine: &Engine, now: DateTime<Utc>) {
         if self
             .folded_at
             .is_some_and(|at| (now - at).to_std().is_ok_and(|past| past < FOLD_EVERY))
         {
             return;
         }
-        if copy_now(engine).is_ok() {
+        let engine = engine.arc();
+        let folded = off_thread(move || copy_now(&engine).is_ok()).await;
+        if folded.unwrap_or(false) {
             self.folded_at = Some(now);
         }
     }
@@ -639,6 +640,9 @@ impl Sender {
         let current = setting(engine);
         let state = &engine.telemetry.sender;
         // Off writes no file.
+        // A request that the collector took and answered too late counts as not taken: its
+        // growth stays unsaved, and if Core stops before a later send is taken, it is counted
+        // again after the start.
         if outcome.state == STATE_OK && current.as_ref().is_some_and(|s| s.on) {
             let rows = built.tokens;
             let engine = engine.clone();
@@ -683,9 +687,8 @@ fn setting(engine: &Engine) -> Option<TelemetrySettings> {
     Some(stored.unwrap_or_default().telemetry)
 }
 
-/// Sends while the switch is on. The recorder only knows what `emit_session` told it, so this
-/// also has to tell it of the stored agents once, at the start.
-pub(in crate::engine) async fn send_loop(engine: Arc<Engine>) {
+/// Tells the recorder of the stored agents.
+fn observe_stored(engine: &Engine) {
     match engine.store.list_sessions() {
         Ok(sessions) => {
             for listed in sessions {
@@ -698,6 +701,25 @@ pub(in crate::engine) async fn send_loop(engine: Arc<Engine>) {
             }
         }
         Err(e) => tracing::warn!("telemetry: the agents were not read: {e}"),
+    }
+}
+
+/// Sends while the switch is on. The recorder only knows what `emit_session` told it, so this
+/// also has to tell it of the stored agents once, at the start.
+pub(in crate::engine) async fn send_loop(engine: Arc<Engine>) {
+    // Before anything is awaited: a switch that is on again by the first tick was off at this
+    // start all the same.
+    if setting(&engine).is_some_and(|s| !s.on) {
+        engine
+            .telemetry
+            .sender
+            .was_off
+            .store(true, Ordering::SeqCst);
+    }
+    let observer = engine.clone();
+    // A panic in it must not end the sender.
+    if let Err(e) = off_thread(move || observe_stored(&observer)).await {
+        tracing::warn!("telemetry: the agents were not observed: {}", e.message);
     }
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -869,7 +891,10 @@ mod tests {
     #[test]
     fn retry_after_is_seconds_or_a_date_and_at_most_ten_minutes() {
         let wait = |value| answered(429, Some(value), "").wait.map(|w| w.as_secs());
-        assert_eq!(wait("30"), Some(30));
+        assert_eq!(wait("90"), Some(90));
+        // Never sooner than the sender would send anyway.
+        assert_eq!(wait("1"), Some(60));
+        assert_eq!(wait("Sat, 26 Dec 2026 14:05:01 GMT"), Some(60));
         assert_eq!(wait("86400"), Some(600));
         assert_eq!(wait("Sat, 26 Dec 2026 14:08:00 GMT"), Some(180));
         // Never at once again, however the collector asks.
@@ -932,6 +957,7 @@ mod tests {
         sender.tick(&engine).await;
         assert_eq!(collector.requests().len(), 1);
         let id = engine.telemetry.sender.book().counted().installation_id();
+        used(&engine, 100);
 
         sender.next = None;
         while_building(&engine, |_| panic!("made by the test"));
@@ -950,6 +976,64 @@ mod tests {
         assert_eq!(
             engine.telemetry.sender.book().counted().installation_id(),
             id
+        );
+        // What was counted before and during the panic is still there.
+        let body = &collector.requests()[1].body;
+        assert!(body.contains(r#""asInt":"100""#), "{body}");
+    }
+
+    /// An agent of the store that has used `input` tokens by now.
+    fn used(engine: &Engine, input: u64) {
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": "s", "name": "n", "agent": "claude", "host": "local",
+            "workspace_kind": "scratch", "path": "/tmp/x", "tmux_target": "t",
+            "state": "running", "created_at": "2026-12-26T10:00:00Z",
+        }))
+        .unwrap();
+        engine.store.upsert_session(&session).unwrap();
+        let usage = switchyard_proto::TokenUsage {
+            input_tokens: input,
+            output_tokens: 1,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            estimated_cost_usd: 0.5,
+            unpriced_models: Vec::new(),
+        };
+        engine
+            .store
+            .set_usage_total("s", engine.now().date_naive(), &usage)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn switched_off_during_the_post_nothing_is_saved_or_told() {
+        let collector = collector::Collector::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), &collector.url);
+        used(&engine, 7);
+        let mut sender = Sender::default();
+        sender.tick(&engine).await;
+        let file = || std::fs::read_to_string(dir.path().join("telemetry.json")).unwrap();
+        let (saved, told) = (file(), status(&engine).await.unwrap());
+
+        used(&engine, 107);
+        collector.answer_after(Duration::from_secs(1));
+        sender.next = None;
+        let switching_off = async {
+            while collector.requests().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut settings = engine.settings();
+            settings.telemetry.on = false;
+            engine.store.put_settings(&settings).unwrap();
+        };
+        tokio::join!(sender.tick(&engine), switching_off);
+        assert_eq!(file(), saved);
+        let after = status(&engine).await.unwrap();
+        assert_eq!(after.state, STATE_OFF);
+        assert_eq!(
+            (after.last_sent_at, after.figures),
+            (told.last_sent_at, told.figures)
         );
     }
 
