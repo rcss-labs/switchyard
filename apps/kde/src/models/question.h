@@ -26,6 +26,7 @@ struct AgentAsk {
     QList<ChoiceQuestion> questions;
     bool yesNo = false;
     bool incomplete = false; // only parts are known: no Yes anywhere, the terminal gives it
+    bool brief = false; // a permission of one short line shown whole: only then a Yes away from the card
     QString asker; // which subagent asks
     QString place; // "1 of 3"
 };

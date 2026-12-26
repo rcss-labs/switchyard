@@ -257,6 +257,17 @@ private slots:
         QVERIFY(whole && !whole->incomplete);
     }
 
+    /// A permission that is one short line shown whole says so; a question without the flag is not brief.
+    void aMissingBriefFlagDecodesAsFalse()
+    {
+        const auto brief = Question::fromJson(obj(R"({"id":"p","kind":"permission","title":"t","detail":"cargo test","brief":true})"));
+        QVERIFY(brief && brief->brief);
+        QVERIFY(brief->toJson().value("brief").toBool());
+        const auto plain = Question::fromJson(obj(R"({"id":"p","kind":"permission","title":"t","detail":"cargo test"})"));
+        QVERIFY(plain && !plain->brief);
+        QVERIFY(!plain->toJson().contains("brief"));
+    }
+
     void connectorEventsAndNoticesAreRead()
     {
         const auto changed = Event::fromJson(obj(R"({"type":"connectors_changed","data":{}})"));

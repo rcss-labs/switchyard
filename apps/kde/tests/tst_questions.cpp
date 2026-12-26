@@ -21,7 +21,7 @@ static Session waitingSession(const std::optional<Question> &question, WaitingRe
 static Question permission(const QString &id = "p1")
 {
     Question q;
-    q.id = id; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "Lists the files"; q.detail = "ls -la"; q.yesNo = true;
+    q.id = id; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "Lists the files"; q.detail = "ls -la"; q.yesNo = true; q.brief = true;
     return q;
 }
 static Question plan() { Question q; q.id = "q2"; q.kind = "plan"; q.title = "Has a plan for you"; q.text = "1. Do it"; return q; }
@@ -1355,6 +1355,19 @@ private slots:
         QVERIFY(labels.contains("No"));
         QVERIFY(!labels.contains("Yes"));
         QVERIFY(plan.body.contains("Answer Yes in the terminal."));
+    }
+
+    void aNotificationOfAPermissionThatIsNotBriefHasNoYes()
+    {
+        Question wide = permission();
+        wide.detail = QString(300, QChar('x'));
+        wide.brief = false;
+        const NoticePlan plan = noticePlan(waitingSession(wide), "p1", "body", true);
+        QStringList labels;
+        for (const auto &b : plan.buttons) labels << b.label;
+        QCOMPARE(labels, (QStringList{"No", "Open"}));
+        QVERIFY(!plan.reply);
+        QVERIFY(plan.body.endsWith("\nOpen Switchyard to answer Yes."));
     }
 
     void aNotificationOffersWhatTheQuestionCanBeAnsweredWith()
