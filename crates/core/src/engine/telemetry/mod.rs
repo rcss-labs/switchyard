@@ -98,6 +98,7 @@ impl Histogram {
     // The recorder's and the renderer's tasks remove this.
     #[allow(dead_code)]
     pub(crate) fn merge(&mut self, other: &Histogram) {
+        debug_assert_eq!(self.buckets.len(), other.buckets.len());
         self.since = self.since.min(other.since);
         for (bucket, more) in self.buckets.iter_mut().zip(&other.buckets) {
             *bucket += more;
@@ -149,7 +150,7 @@ pub(crate) enum FailureKind {
     Agent,
 }
 
-/// What may be shown of an agent, each only by its switch.
+/// Which agent it is. This part of a [`Key`] goes when the agent is removed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 // The recorder's and the renderer's tasks remove this.
 #[allow(dead_code)]
@@ -159,11 +160,6 @@ pub(crate) struct SessionFacts {
     pub id: String,
     /// `agent_name`, with the switch `agents`.
     pub name: String,
-    /// `local` or the host's name; without the switch `hosts` it leaves as `local` or `host`.
-    pub host: String,
-    /// The last part of the repository's path, never more of it; `repository`, with the switch
-    /// `repositories`. None for an agent without one.
-    pub repository: Option<String>,
 }
 
 /// Whose figure it is.
@@ -172,7 +168,16 @@ pub(crate) struct SessionFacts {
 #[allow(dead_code)]
 pub(crate) struct Key {
     pub agent: AgentKind,
-    /// None: what agents that no longer exist added, folded together without their names.
+    /// `local` or the host's name; without the switch `hosts` it leaves as `local` or `host`.
+    pub host: String,
+    /// The last part of the repository's path, never more of it; `repository`, with the switch
+    /// `repositories`. None for an agent without one.
+    pub repository: Option<String>,
+    /// None: what agents that no longer exist added, folded together without their names. Host
+    /// and repository stay in the key, so that no series falls when an agent is removed: a total
+    /// that falls is a restart to Prometheus, which then counts it twice. For the same reason
+    /// rendering with the switch `agents` leaves a key without a session out: the removed agent's
+    /// own series ends, and no nameless one takes its figures over.
     pub session: Option<SessionFacts>,
 }
 
@@ -213,8 +218,10 @@ pub(crate) struct Copy {
 pub(crate) struct Leaves {
     pub tokens: bool,
     pub cost: bool,
-    /// Tool calls and subagents. Not the histogram of tool calls in a turn, which no tool has.
+    /// Not the histogram of tool calls in a turn, which no tool has.
     pub tool_calls: bool,
+    /// Claude Code only: Codex sends none.
+    pub subagents: bool,
 }
 
 /// What the sender reads beside the recorder.
@@ -234,7 +241,8 @@ pub(crate) struct Extra {
 pub(crate) struct TokenRow {
     /// Where these totals' series begin: the time of the previous look, or one second before
     /// `now` at the first growth after a start of Core. Set when the row first has growth and
-    /// kept from then on.
+    /// kept from then on. It holds for all four types and the cost, so rendering sends them all
+    /// from the row's first send, zeros too: a type that came later would lose its first value.
     pub since: DateTime<Utc>,
     pub agent: AgentKind,
     pub model: String,
@@ -257,17 +265,26 @@ pub(crate) struct LimitRow {
     pub host: Option<String>,
     /// `window`: the wire word of this id.
     pub window: LimitWindowId,
+    /// Tells apart two windows that are `Other`.
+    pub minutes: u32,
     /// 0 to 1.
     pub used: f64,
 }
 
-/// Why `Settings.telemetry` is not saved.
-pub(super) fn settings_problem(now: &TelemetrySettings) -> Option<String> {
-    if let Some(problem) = endpoint_problem(&now.endpoint) {
+/// Why `Settings.telemetry` is not saved. What is stored already never stands in the way of
+/// switching telemetry off, nor does a word that a newer version stored.
+pub(super) fn settings_problem(
+    now: &TelemetrySettings,
+    stored: &TelemetrySettings,
+) -> Option<String> {
+    let kept_while_off = !now.on && now.endpoint == stored.endpoint;
+    if let Some(problem) = endpoint_problem(&now.endpoint).filter(|_| !kept_while_off) {
         return Some(problem.into());
     }
-    let known = |word: &str| [OWN_AUTO, OWN_SEND, OWN_LEAVE].contains(&word);
-    (!known(&now.own.claude) || !known(&now.own.codex))
+    let known = |word: &str, stored: &str| {
+        word == stored || [OWN_AUTO, OWN_SEND, OWN_LEAVE].contains(&word)
+    };
+    (!known(&now.own.claude, &stored.own.claude) || !known(&now.own.codex, &stored.own.codex))
         .then(|| format!("a tool's own telemetry is {OWN_AUTO}, {OWN_SEND} or {OWN_LEAVE}"))
 }
 
@@ -295,6 +312,32 @@ mod tests {
 
     fn at(second: u32) -> DateTime<Utc> {
         format!("2026-12-26T10:00:{second:02}Z").parse().unwrap()
+    }
+
+    #[test]
+    fn what_is_stored_already_does_not_block_switching_off() {
+        let mut stored = TelemetrySettings {
+            on: true,
+            endpoint: "http://collector.example".into(),
+            ..Default::default()
+        };
+        stored.own.claude = "ask".into();
+        let off = TelemetrySettings {
+            on: false,
+            ..stored.clone()
+        };
+        assert_eq!(settings_problem(&off, &stored), None);
+        // Switched on, the address has to be allowed.
+        assert!(settings_problem(&stored, &stored).is_some());
+        // Another unknown word, and another address that is not allowed, are refused.
+        let mut other = off.clone();
+        other.own.claude = "never".into();
+        assert!(settings_problem(&other, &stored).is_some());
+        let other = TelemetrySettings {
+            endpoint: "http://other.example".into(),
+            ..off
+        };
+        assert!(settings_problem(&other, &stored).is_some());
     }
 
     #[test]

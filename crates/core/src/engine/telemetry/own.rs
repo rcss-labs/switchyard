@@ -6,6 +6,7 @@
 use super::Leaves;
 use std::collections::BTreeMap;
 use std::path::Path;
+use switchyard_proto::AgentKind;
 use switchyard_runner::programs::ProgramFinder;
 
 /// What was found about one tool.
@@ -29,8 +30,9 @@ pub(crate) fn codex(_config_toml: Option<&str>) -> Finding {
     Finding::default()
 }
 
-/// The finding after the owner's overrule, a word of `TelemetryOwn`.
-pub(crate) fn decide(found: Finding, _overrule: &str) -> Finding {
+/// The finding after the owner's overrule, a word of `TelemetryOwn`. `agent` says what "leave"
+/// means: cost and subagents only for Claude Code.
+pub(crate) fn decide(_agent: AgentKind, found: Finding, _overrule: &str) -> Finding {
     // Not built yet.
     found
 }
