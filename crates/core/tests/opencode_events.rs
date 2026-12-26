@@ -903,3 +903,98 @@ async fn a_yes_on_the_screen_leaves_an_interruption_to_be_told() {
     let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
     assert_eq!(said, ["Interrupted."]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_something_else_whose_resources_are_unknown_takes_no_yes() {
+    let mut rig = rig().await;
+    // What is known of the resources is shown: the text ones, one `For:` line each.
+    let unknown = [
+        (json!({"action": "external_directory"}), "make"),
+        (
+            json!({"action": "external_directory", "resources": []}),
+            "make",
+        ),
+        (
+            json!({"action": "external_directory", "resources": "/outside/*"}),
+            "make",
+        ),
+        (
+            json!({"action": "external_directory", "resources": ["/outside/*", 5]}),
+            "For: /outside/*\n\nmake",
+        ),
+    ];
+    for (permission, detail) in unknown {
+        let id = agent(&mut rig).await;
+        let payload = json!({"tool_name": "shell", "tool_input": {"command": "make"},
+            "session_id": "ses_1", "permission": permission});
+        ask(&mut rig, &id, payload).await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(
+            shown["title"], "Wants permission: external_directory; not all of it is known",
+            "{shown}"
+        );
+        assert_eq!(shown["yes_no"], false, "{shown}");
+        assert_eq!(shown["incomplete"], true, "{shown}");
+        assert_eq!(shown["detail"], detail, "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_something_else_whose_title_is_cut_takes_no_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let action = "x".repeat(17 << 10);
+    ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            &action,
+            json!(["/o/*"]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false, "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_known_in_parts_for_something_else_names_it_first() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let mut payload = in_parts("shell");
+    payload["permission"] = json!({"action": "external_directory", "resources": ["/outside/*"]});
+    ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(
+        shown["title"], "Wants permission: external_directory; not all of it is known",
+        "{shown}"
+    );
+    assert_eq!(
+        shown["detail"], "For: /outside/*\n\ntest -n x\necho A\necho B",
+        "{shown}"
+    );
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false, "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_break_in_a_resource_is_written_out() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            "external_directory",
+            json!(["/out\nside/*"]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["detail"], "For: /out\\nside/*\n\nmake", "{shown}");
+}

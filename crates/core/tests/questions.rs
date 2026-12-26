@@ -1318,6 +1318,11 @@ async fn fields_beside_the_named_one_are_shown_too() {
             ),
             and_more("http://h", json!({"prompt": "p"})),
         ),
+        (
+            "codex",
+            call_of("apply_patch", json!({"command": "*** Begin Patch", "x": 1})),
+            and_more("*** Begin Patch", json!({"x": 1})),
+        ),
         // `prompt` and `format` say nothing only when a page is fetched.
         (
             "claude",
@@ -1382,7 +1387,7 @@ async fn fields_beside_the_named_one_are_shown_too() {
         ),
         (
             "codex",
-            call_of("apply_patch", json!({"command": "*** Begin Patch", "x": 1})),
+            call_of("apply_patch", json!({"command": "*** Begin Patch"})),
             "*** Begin Patch",
         ),
     ];
@@ -1742,4 +1747,80 @@ async fn a_notice_of_a_call_with_more_fields_begins_with_the_command_within_500_
     );
     assert!(!body.contains('\n'), "{body}");
     assert!(body.chars().count() <= 500 + "...".len(), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_shows_the_patch_beside_its_named_field() {
+    let mut rig = rig().await;
+    let patch = "*** Delete File: src/main.rs";
+    let cases = [
+        (
+            "opencode",
+            call_of("patch", json!({"path": "README.md", "patchText": patch})),
+            and_more("README.md", json!({"patchText": patch})),
+        ),
+        (
+            "opencode",
+            call_of(
+                "apply_patch",
+                json!({"path": "README.md", "patchText": patch}),
+            ),
+            and_more("README.md", json!({"patchText": patch})),
+        ),
+        (
+            "opencode",
+            call_of("apply_patch", json!({"command": "ls", "patchText": patch})),
+            and_more("ls", json!({"patchText": patch})),
+        ),
+    ];
+    for (kind, payload, detail) in cases {
+        let shown = shown_for(&mut rig, kind, payload).await;
+        assert_eq!(shown["detail"], detail.as_str(), "{shown}");
+        assert!(shown.get("brief").is_none(), "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_cut_only_with_its_agent_says_prefix_takes_no_yes() {
+    let mut rig = rig().await;
+    // The description fits in 16 KB; with "The agent says: " in front it does not.
+    let description = "d".repeat(16 * 1024 - 10);
+    let payload = call_of(
+        "Bash",
+        json!({"command": "make", "description": description}),
+    );
+    let shown = shown_for(&mut rig, "claude", payload).await;
+    assert_eq!(shown["yes_no"], false, "{shown}");
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(
+        shown["title"], "Wants to run a command; it is too long to show whole",
+        "{shown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_description_that_is_no_text_is_shown_with_the_other_fields() {
+    let mut rig = rig().await;
+    let payload = call_of(
+        "Bash",
+        json!({"command": "ls", "description": {"text": "why"}}),
+    );
+    let shown = shown_for(&mut rig, "claude", payload).await;
+    assert_eq!(
+        shown["detail"],
+        and_more("ls", json!({"description": {"text": "why"}})).as_str(),
+        "{shown}"
+    );
+    assert!(shown.get("brief").is_none(), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_break_in_the_path_of_an_edit_is_written_out() {
+    let mut rig = rig().await;
+    let payload = call_of("write", json!({"path": "/a\nb", "content": "x"}));
+    let shown = shown_for(&mut rig, "opencode", payload).await;
+    assert_eq!(
+        shown["detail"], "/a\\nb\n\ncontent: (1 characters, not shown here)",
+        "{shown}"
+    );
 }

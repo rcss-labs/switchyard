@@ -945,7 +945,8 @@ fn is_harmless(tool: &str, field: &str, input: &Value) -> bool {
         _ if input[field].is_null() => true,
         // Said although it is so anyway.
         "dangerouslyDisableSandbox" => input[field] == false,
-        "description" | "timeout" | "run_in_background" | "offset" | "limit" => true,
+        "description" => input[field].is_string(),
+        "timeout" | "run_in_background" | "offset" | "limit" => true,
         // An edit that does not replace every match, in either tool's spelling.
         "replace_all" | "replaceAll" => input[field] == false,
         // What the agent wants to know of the page, and how it is given to it.
@@ -1017,22 +1018,24 @@ fn edit_detail(tool: &str, key: &str, named: String, input: &Value) -> String {
     detail
 }
 
+/// A resource, a path or a part on one line: each line break is written as `\n`.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", "\\n").replace('\n', "\\n")
+}
+
 /// The command or the path of a call and, below it, its other fields that change what runs; else
 /// the whole input, as the agent sent it.
 fn raw_detail(tool: &str, input: &Value) -> Option<String> {
     let named = match &input["command"] {
         Value::Null => ["file_path", "notebook_path", "path", "url"]
             .iter()
-            .find_map(|key| Some((*key, text_of(input, key)?.to_string()))),
+            .find_map(|key| Some((*key, one_line(text_of(input, key)?)))),
         command => command_of(command).map(|c| ("command", c)),
     };
     let Some((key, named)) = named else {
         let empty = input.is_null() || input.as_object().is_some_and(|o| o.is_empty());
         return (!empty).then(|| format!("{input:#}"));
     };
-    if matches!(tool, "apply_patch" | "patch") {
-        return Some(named);
-    }
     if edits_a_file(tool) {
         return Some(edit_detail(tool, key, named, input));
     }
@@ -1043,11 +1046,13 @@ fn raw_detail(tool: &str, input: &Value) -> Option<String> {
     })
 }
 
-/// The resources of a permission for something else than the call, one `For:` line each, then
-/// what [`raw_detail`] gives. What is shown is cut once, so the resources are never cut off alone.
-fn detail_of(tool: &str, input: &Value, resources: &[String]) -> Option<(String, bool)> {
-    let lines: Vec<String> = resources.iter().map(|r| format!("For: {r}")).collect();
-    let body = raw_detail(tool, input);
+/// The resources of a permission for something else than the call, one `For:` line each, then the
+/// body. What is shown is cut once, so the resources are never cut off alone.
+fn shown_with(resources: &[String], body: Option<String>) -> Option<(String, bool)> {
+    let lines: Vec<String> = resources
+        .iter()
+        .map(|r| format!("For: {}", one_line(r)))
+        .collect();
     let whole = match (lines.is_empty(), body) {
         (true, body) => body?,
         (false, None) => lines.join("\n"),
@@ -1056,21 +1061,33 @@ fn detail_of(tool: &str, input: &Value, resources: &[String]) -> Option<(String,
     Some(shown_cut(&whole))
 }
 
-/// The action and resources of a request that asks for something else than the call's own action.
-fn asked_for(tool: &str, payload: &Value) -> Option<(String, Vec<String>)> {
+/// What a request asks for, other than the call's own action. `known` is false when its resources
+/// are missing, empty, not a list, or hold something that is no text.
+struct Requested {
+    action: String,
+    resources: Vec<String>,
+    known: bool,
+}
+
+fn asked_for(tool: &str, payload: &Value) -> Option<Requested> {
     let permission = payload.get("permission")?;
     let action = permission["action"].as_str()?;
     if own_action(tool, action) {
         return None;
     }
-    let resources = permission["resources"]
-        .as_array()
+    let list = permission["resources"].as_array();
+    let known = list.is_some_and(|l| !l.is_empty() && l.iter().all(Value::is_string));
+    let resources = list
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
-    Some((action.to_string(), resources))
+    Some(Requested {
+        action: action.to_string(),
+        resources,
+        known,
+    })
 }
 
 /// Whether `action` is what the tool itself does: a command runs, a file is edited.
@@ -1084,11 +1101,15 @@ fn own_action(tool: &str, action: &str) -> bool {
     }
 }
 
-/// The known parts of a call that is not known whole, one per line, and whether they were cut.
-fn parts_of(input: &Value) -> Option<(String, bool)> {
+/// The known parts of a call that is not known whole, one per line.
+fn parts_of(input: &Value) -> Option<String> {
     let parts = input["resources"].as_array()?;
-    let lines: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
-    (!lines.is_empty()).then(|| shown_cut(&lines.join("\n")))
+    let lines: Vec<String> = parts
+        .iter()
+        .filter_map(Value::as_str)
+        .map(one_line)
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// A permission's text is brief when Core shows it whole: one line of at most this many characters.
@@ -1118,23 +1139,26 @@ fn dialog_question(
     // Only Claude Code asks a choice or shows a plan; elsewhere such a name is any other tool.
     let claude = agent == AgentKind::Claude;
     let incomplete = payload["incomplete"].as_bool() == Some(true);
+    let asked = asked_for(&call.tool, payload);
+    let resources: &[String] = asked.as_ref().map_or(&[][..], |a| a.resources.as_slice());
     let choices = if claude && call.tool == "AskUserQuestion" && !incomplete {
         asked_questions(&call.input)
     } else {
         Vec::new()
     };
     let mut question = if incomplete {
-        let title = if runs_a_command(&call.tool) {
-            "Wants to run a command; only its parts are known".into()
-        } else {
-            format!("Wants to use {}; not all of it is known", call.tool)
+        let title = match &asked {
+            Some(asked) => format!("Wants permission: {}; not all of it is known", asked.action),
+            None if runs_a_command(&call.tool) => {
+                "Wants to run a command; only its parts are known".into()
+            }
+            None => format!("Wants to use {}; not all of it is known", call.tool),
         };
         let mut q = new_question(QuestionKind::Permission, &title, &title, now);
         q.title = shown_cut(&title).0;
         q.text = shown_cut(&title).0;
-        q.detail = parts_of(&call.input)
-            .or_else(|| detail_of(&call.tool, &call.input, &[]))
-            .map(|(detail, _)| detail);
+        let body = parts_of(&call.input).or_else(|| raw_detail(&call.tool, &call.input));
+        q.detail = shown_with(resources, body).map(|(detail, _)| detail);
         q.incomplete = true;
         q
     } else if let Some(first) = choices.first() {
@@ -1149,22 +1173,24 @@ fn dialog_question(
         q.text = shown_cut(plan).0;
         q
     } else {
-        let other = asked_for(&call.tool, payload);
-        let base = match (&other, call.tool.as_str()) {
-            (Some((action, _)), _) => format!("Wants permission: {action}"),
+        let base = match (&asked, call.tool.as_str()) {
+            (Some(asked), _) => format!("Wants permission: {}", asked.action),
             (None, tool) if runs_a_command(tool) => "Wants to run a command".into(),
             (None, "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch") => {
                 "Wants to edit a file".into()
             }
             (None, other) => format!("Wants to use {other}"),
         };
-        let resources = other.as_ref().map_or(&[][..], |(_, r)| r.as_slice());
-        // A cut detail or description is not shown whole: no Yes, in any form.
+        let unknown = asked.as_ref().is_some_and(|a| !a.known);
         let description = text_of(&call.input, "description");
-        let (detail, detail_cut) = detail_of(&call.tool, &call.input, resources)
+        // A cut title, detail or description (with its prefix, as shown) is not shown whole.
+        let said_cut = description.is_some_and(|d| shown_cut(&format!("{AGENT_SAYS}{d}")).1);
+        let (detail, detail_cut) = shown_with(resources, raw_detail(&call.tool, &call.input))
             .map_or((None, false), |(d, cut)| (Some(d), cut));
-        let cut = detail_cut || description.is_some_and(|d| shown_cut(d).1);
-        let title = if cut {
+        let cut = detail_cut || said_cut || shown_cut(&base).1;
+        let title = if unknown {
+            format!("{base}; not all of it is known")
+        } else if cut {
             format!("{base}; it is too long to show whole")
         } else {
             base
@@ -1177,10 +1203,10 @@ fn dialog_question(
         q.title = shown_cut(&title).0;
         q.text = shown_cut(&text).0;
         q.detail = detail;
-        q.yes_no = !cut;
-        q.incomplete = cut;
+        q.yes_no = !cut && !unknown;
+        q.incomplete = cut || unknown;
         q.brief = !cut
-            && other.is_none()
+            && asked.is_none()
             && raw_detail(&call.tool, &call.input).is_some_and(|d| is_brief(&d));
         q
     };
