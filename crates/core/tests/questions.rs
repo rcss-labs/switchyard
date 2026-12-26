@@ -1381,45 +1381,6 @@ async fn fields_beside_the_named_one_are_shown_too() {
             "http://h",
         ),
         (
-            "claude",
-            call_of(
-                "Edit",
-                json!({"file_path": "/a", "old_string": "x", "new_string": "y"}),
-            ),
-            "/a",
-        ),
-        (
-            "claude",
-            call_of("Write", json!({"file_path": "/a", "content": "x"})),
-            "/a",
-        ),
-        (
-            "claude",
-            call_of("MultiEdit", json!({"file_path": "/a", "edits": []})),
-            "/a",
-        ),
-        (
-            "claude",
-            call_of(
-                "NotebookEdit",
-                json!({"notebook_path": "/a", "new_source": "x"}),
-            ),
-            "/a",
-        ),
-        (
-            "opencode",
-            call_of(
-                "edit",
-                json!({"path": "/a", "oldString": "x", "newString": "y"}),
-            ),
-            "/a",
-        ),
-        (
-            "opencode",
-            call_of("write", json!({"path": "/a", "content": "x"})),
-            "/a",
-        ),
-        (
             "codex",
             call_of("apply_patch", json!({"command": "*** Begin Patch", "x": 1})),
             "*** Begin Patch",
@@ -1508,6 +1469,201 @@ async fn only_claude_asks_a_choice_or_shows_a_plan() {
             assert!(detail.contains(part), "{kind} {tool}: {detail}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_text_of_an_edit_is_named_with_its_size() {
+    let mut rig = rig().await;
+    let content = "x".repeat(3214);
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of("Write", json!({"file_path": "/a", "content": content})),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\ncontent: (3214 characters, not shown here)"
+    );
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+    assert!(shown.get("brief").is_none(), "{shown}");
+
+    let accents = "é".repeat(3214);
+    let shown = shown_for(
+        &mut rig,
+        "opencode",
+        call_of("write", json!({"path": "/a", "content": accents})),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\ncontent: (3214 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "opencode",
+        call_of(
+            "write",
+            json!({"path": "/a", "content": "x".repeat(65_536)}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\ncontent: (at least 65536 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Edit",
+            json!({"file_path": "/a", "old_string": "x", "new_string": "yy"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\nold_string: (1 characters, not shown here)\nnew_string: (2 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "opencode",
+        call_of(
+            "edit",
+            json!({"path": "/a", "oldString": "x", "newString": "y", "replaceAll": false}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\noldString: (1 characters, not shown here)\nnewString: (1 characters, not shown here)"
+    );
+
+    let edits = json!([{"old_string": "a", "new_string": "b"}]);
+    let size = serde_json::to_string(&edits).unwrap().chars().count();
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of("MultiEdit", json!({"file_path": "/a", "edits": edits})),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        format!("/a\n\nedits: ({size} characters, not shown here)").as_str()
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "NotebookEdit",
+            json!({"notebook_path": "/n", "new_source": "x"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/n\n\nnew_source: (1 characters, not shown here)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_other_fields_of_an_edit_are_shown() {
+    let mut rig = rig().await;
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Edit",
+            json!({"file_path": "/a", "old_string": "x", "new_string": "y",
+                "replace_all": true}),
+        ),
+    )
+    .await;
+    let other = format!("{:#}", json!({"replace_all": true}));
+    assert_eq!(
+        shown["detail"],
+        format!(
+            "/a\n\nold_string: (1 characters, not shown here)\nnew_string: (1 characters, not shown here)\n\n{other}"
+        )
+        .as_str()
+    );
+    assert!(shown.get("brief").is_none(), "{shown}");
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Write",
+            json!({"file_path": "/a", "content": "x", "zzz": 1, "description": "Save"}),
+        ),
+    )
+    .await;
+    let other = format!("{:#}", json!({"zzz": 1}));
+    assert_eq!(
+        shown["detail"],
+        format!("/a\n\ncontent: (1 characters, not shown here)\n\n{other}").as_str()
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Edit",
+            json!({"file_path": "/a", "old_string": "x", "new_string": "y",
+                "replace_all": false}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\nold_string: (1 characters, not shown here)\nnew_string: (1 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Bash",
+            json!({"command": "cargo test", "content": "x".repeat(300)}),
+        ),
+    )
+    .await;
+    let other = format!("{:#}", json!({"content": "x".repeat(300)}));
+    assert_eq!(shown["detail"], format!("cargo test\n\n{other}").as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_unknown_field_of_an_edit_takes_no_yes() {
+    let mut rig = rig().await;
+    let long_field = call_of(
+        "Write",
+        json!({"file_path": "notes.txt", "content": "x", "extra": "y".repeat(16 * 1024)}),
+    );
+    let title = "Wants to edit a file; it is too long to show whole";
+    for kind in ["claude", "opencode", "codex"] {
+        let (id, question) = cut_permission(&mut rig, kind, long_field.clone(), title).await;
+        every_yes_is_refused(&mut rig, &id, &question).await;
+        answer(&mut rig, &id, &question, json!({"in_terminal": {}})).await;
+    }
+
+    let id = agent(&mut rig, "claude").await;
+    rig.event(
+        &id,
+        "PermissionRequest",
+        call_of(
+            "Write",
+            json!({"file_path": "notes.txt", "content": "x".repeat(20 * 1024)}),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
