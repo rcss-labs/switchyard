@@ -266,6 +266,9 @@ echo THE-LAST-LINE
             *answers.borrow(),
             vec![app_core::terminalhost::QuitAnswer::Quit]
         );
+        // The emitted signals close neither question.
+        window_for_dialog.destroy();
+        window.destroy();
 
         // 5. An agent that slept: its page has Start, and only Start opens a terminal for it.
         selecting_a_sleeping_agent_shows_start_and_start_opens_its_terminal();

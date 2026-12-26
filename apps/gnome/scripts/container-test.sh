@@ -31,4 +31,6 @@ yard_target="${CARGO_TARGET_DIR:-$PWD/target}-yard"
 export SWITCHYARD_YARD="$yard_target/debug/yard"
 # The app's terminal tests use a real VTE and real windows, so they need a display. A virtual one is enough.
 export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+# The test of the windows runs for about ten minutes, mostly waiting. A wait that hangs fails by itself
+# after two minutes and says what it waited for, so a limit around this is only for an endless loop: 15 minutes, not less.
 xvfb-run -a -s "-screen 0 1280x800x24" cargo test --workspace

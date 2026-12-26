@@ -65,19 +65,29 @@ fn until(page: &Page, what: &str, mut done: impl FnMut(&Page) -> bool) {
     pump_until_idle();
 }
 
-/// The widgets on screen, in the page's window and in the dialogs, which open as windows of their
-/// own here.
-fn on_screen(wanted: &dyn Fn(&gtk::Widget) -> bool) -> Vec<gtk::Widget> {
+/// The page's window and its dialogs, which open as windows of their own here. Not those that an
+/// earlier test left open.
+fn windows(page: &Page) -> Vec<gtk::Window> {
+    let of_the_page = |window: &gtk::Window| {
+        std::iter::successors(Some(window.clone()), |w| w.transient_for()).any(|w| w == page.window)
+    };
     let windows = gtk::Window::toplevels();
     (0..windows.n_items())
-        .filter_map(|at| windows.item(at).and_downcast::<gtk::Widget>())
-        .filter(|window| window.is_mapped())
-        .flat_map(|window| all(&window, &|w| w.is_mapped() && wanted(w)))
+        .filter_map(|at| windows.item(at).and_downcast::<gtk::Window>())
+        .filter(|window| window.is_mapped() && of_the_page(window))
         .collect()
 }
 
-fn mapped(_page: &Page, name: &str) -> Vec<gtk::Widget> {
-    on_screen(&|w| w.widget_name() == name)
+/// The widgets on screen, in the page's window and in its dialogs.
+fn on_screen(page: &Page, wanted: &dyn Fn(&gtk::Widget) -> bool) -> Vec<gtk::Widget> {
+    windows(page)
+        .into_iter()
+        .flat_map(|window| all(window.upcast_ref(), &|w| w.is_mapped() && wanted(w)))
+        .collect()
+}
+
+fn mapped(page: &Page, name: &str) -> Vec<gtk::Widget> {
+    on_screen(page, &|w| w.widget_name() == name)
 }
 
 fn there(page: &Page, name: &str) -> bool {
@@ -148,8 +158,8 @@ fn sensitive(page: &Page, name: &str) -> bool {
     get::<gtk::Widget>(page, name).is_sensitive()
 }
 
-fn question(_page: &Page) -> adw::AlertDialog {
-    let asked = || on_screen(&|w| w.is::<adw::AlertDialog>());
+fn question(page: &Page) -> adw::AlertDialog {
+    let asked = || on_screen(page, &|w| w.is::<adw::AlertDialog>());
     pump_until("the question", || !asked().is_empty());
     asked().remove(0).downcast().unwrap()
 }
@@ -160,11 +170,24 @@ fn answer(dialog: &adw::AlertDialog, response: &str) {
     pump_until_idle();
 }
 
+/// Every case ends here: a dialog it opened must be gone by itself, not with the window.
+#[track_caller]
+fn close(page: Page) {
+    pump_until_idle();
+    let left: Vec<_> = windows(&page)
+        .iter()
+        .filter(|w| **w != page.window)
+        .map(|w| words(w.upcast_ref()))
+        .collect();
+    assert!(left.is_empty(), "still open: {left:?}");
+    page.close();
+}
+
 fn an_older_core_has_no_entry() {
     let page = Page::new(1000, |_| {});
     let button = named(&page.root(), "sy-panel-servers");
     assert!(!button.is_visible());
-    page.close();
+    close(page);
     let page = open(1000, |_| {});
     let strip = named(&page.root(), "sy-panel-strip");
     let names: Vec<String> = all(&strip, &|w| w.is::<gtk::ToggleButton>() && w.is_visible())
@@ -176,7 +199,7 @@ fn an_older_core_has_no_entry() {
     // After "Environment", which this Core does not have.
     assert_eq!(Panel::ALL[8], Panel::Servers);
     assert_eq!(Panel::ALL[7], Panel::Environment);
-    page.close();
+    close(page);
 }
 
 fn the_list_shows_each_server_and_its_buttons() {
@@ -228,7 +251,7 @@ fn the_list_shows_each_server_and_its_buttons() {
     );
     assert!(!there(&page, "sy-server-try:s5") && !there(&page, "sy-server-open:s5"));
     assert!(there(&page, "sy-server-edit:s5") && there(&page, "sy-server-remove:s5"));
-    page.close();
+    close(page);
 }
 
 fn a_new_and_a_changed_key_are_accepted_as_shown() {
@@ -308,7 +331,7 @@ fn a_new_and_a_changed_key_are_accepted_as_shown() {
     });
     let params = sent(&page, method::SERVERS_ACCEPT_KEY).unwrap();
     assert_eq!(params["fingerprint"], OTHER_FINGERPRINT);
-    page.close();
+    close(page);
 }
 
 fn the_form_sends_what_it_shows_and_then_tries() {
@@ -356,14 +379,14 @@ fn the_form_sends_what_it_shows_and_then_tries() {
     let field = secret.dynamic_cast::<gtk::Editable>().unwrap();
     assert_eq!(field.text(), "", "the password does not stay in the app");
     // It is nowhere on screen or in a tooltip.
-    let kept = on_screen(&|w| {
+    let kept = on_screen(&page, &|w| {
         w.tooltip_text().is_some_and(|t| t.contains("horse"))
             || w.downcast_ref::<gtk::Label>()
                 .is_some_and(|l| l.text().contains("horse"))
     });
     assert!(kept.is_empty());
     until(&page, "ready", |p| row(p, "n1").contains("Ready"));
-    page.close();
+    close(page);
 }
 
 fn a_refusal_stays_beside_its_field() {
@@ -400,7 +423,7 @@ fn a_refusal_stays_beside_its_field() {
     assert_eq!(called(&page, method::SERVERS_TRY), 0);
     click(&page, "sy-server-form-cancel");
     pump_until("the form to go", || !there(&page, "sy-server-form-save"));
-    page.close();
+    close(page);
 }
 
 fn a_saved_password_is_replaced_or_forgotten() {
@@ -431,7 +454,7 @@ fn a_saved_password_is_replaced_or_forgotten() {
     assert_eq!(params["forget_secret"], true);
     assert_eq!(params["server"]["id"], "s1");
     assert!(params.get("secret").is_none());
-    page.close();
+    close(page);
 }
 
 fn a_password_and_a_late_answer_do_not_outlive_their_form() {
@@ -491,7 +514,7 @@ fn a_password_and_a_late_answer_do_not_outlive_their_form() {
     // (A closed dialog of this display may still be fading; this field's one must be gone.)
     pump_until("the form to go", || !field.is_mapped());
     assert_eq!(text(&field), "");
-    page.close();
+    close(page);
 }
 
 fn what_is_not_offered_and_an_update_for_a_host() {
@@ -527,7 +550,7 @@ fn what_is_not_offered_and_an_update_for_a_host() {
         "Save"
     );
     click(&page, "sy-server-form-cancel");
-    page.close();
+    close(page);
 }
 
 fn a_passphrase_does_not_become_a_password() {
@@ -539,7 +562,7 @@ fn a_passphrase_does_not_become_a_password() {
     pump_until_idle();
     assert_eq!(text_of(&page, "sy-server-form-secret"), "");
     click(&page, "sy-server-form-cancel");
-    page.close();
+    close(page);
 }
 
 /// A save that Core is slow to take: its form is cancelled, or another agent is looked at.
@@ -583,7 +606,7 @@ fn a_save_that_answers_late_changes_nothing_else() {
         "another agent: not tried"
     );
     assert!(page.said().is_empty());
-    page.close();
+    close(page);
 }
 
 fn a_key_that_arrives_during_the_question_is_not_accepted() {
@@ -620,7 +643,7 @@ fn a_key_that_arrives_during_the_question_is_not_accepted() {
         OTHER_FINGERPRINT,
         "what the question showed"
     );
-    page.close();
+    close(page);
 }
 
 fn on_a_host_the_key_file_is_typed() {
@@ -640,7 +663,8 @@ fn on_a_host_the_key_file_is_typed() {
         text_of(&page, "sy-server-form-there"),
         "The file is on build-box, where this agent runs."
     );
-    page.close();
+    click(&page, "sy-server-form-cancel");
+    close(page);
 }
 
 fn a_try_is_waited_for_and_remove_asks_once() {
@@ -679,7 +703,7 @@ fn a_try_is_waited_for_and_remove_asks_once() {
         sent(&page, method::SERVERS_REMOVE).unwrap(),
         json!({"session_id": page.id, "id": "s1"})
     );
-    page.close();
+    close(page);
 }
 
 fn open_runs_what_core_answers() {
@@ -713,7 +737,7 @@ fn open_runs_what_core_answers() {
         sensitive(p, "sy-server-open:s3")
     });
     assert!(started.elapsed() > Duration::from_secs(1));
-    page.close();
+    close(page);
 }
 
 /// The program is not tied to the app: no shell between, a process group of its own, and no pipe.
@@ -762,7 +786,7 @@ fn nothing_to_use_and_a_finished_agent() {
     assert!(!get::<gtk::Button>(&page, "sy-server-open:s3").is_sensitive());
     assert!(get::<gtk::Button>(&page, "sy-server-edit:s1").is_sensitive());
     assert!(there(&page, "sy-servers-add"));
-    page.close();
+    close(page);
 
     let note = "This agent is finished. Its passwords are deleted.";
     let page = open(1000, |data| {
@@ -775,13 +799,13 @@ fn nothing_to_use_and_a_finished_agent() {
     assert_eq!(text_of(&page, "sy-servers-note"), note);
     assert!(there(&page, "sy-server:s1"), "the list stays");
     assert!(!there(&page, "sy-servers-intro"), "it reaches nothing now");
-    let buttons = on_screen(&|w| {
+    let buttons = on_screen(&page, &|w| {
         let name = w.widget_name();
         let of_a_row = name.starts_with("sy-server-") && name.contains(':');
         w.is::<gtk::Button>() && (of_a_row || name == "sy-servers-add")
     });
     assert!(buttons.is_empty(), "no buttons");
-    page.close();
+    close(page);
 }
 
 fn twenty_long_names_fit_a_narrow_panel() {
@@ -804,7 +828,7 @@ fn twenty_long_names_fit_a_narrow_panel() {
     assert!(least <= 300, "{least} pixels wide at the least");
     let card = page.card();
     let edge = card.width();
-    let rows = on_screen(&|w| w.widget_name().starts_with("sy-server:"));
+    let rows = on_screen(&page, &|w| w.widget_name().starts_with("sy-server:"));
     assert_eq!(rows.len(), 20);
     let mut bottom = f32::MIN;
     for row in &rows {
@@ -838,5 +862,5 @@ fn twenty_long_names_fit_a_narrow_panel() {
         let button = button.downcast::<gtk::Button>().unwrap();
         assert!(button.is_focusable() && button.label().is_some());
     }
-    page.close();
+    close(page);
 }

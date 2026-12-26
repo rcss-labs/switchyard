@@ -272,9 +272,10 @@ fn merge_ready_follow_and_stop() {
     pump_until_idle();
     open(&page);
     page.click("sy-pull-merge");
-    pane.confirmation()
-        .expect("asked")
-        .emit_by_name::<()>("response", &[&"confirm"]);
+    let dialog = pane.confirmation().expect("asked");
+    dialog.emit_by_name::<()>("response", &[&"confirm"]);
+    // A click closes it too; an emitted response does not.
+    dialog.force_close();
     until(&page, "merged", || says(&page, "Merged"));
     let sent = page._core.last_params(method::PULLS_MERGE).unwrap();
     assert_eq!(
