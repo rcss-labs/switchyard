@@ -260,7 +260,13 @@ impl QuestionsPage {
                 let session = state.agents.get(&q.session_id);
                 signature(&(
                     &q.ask,
-                    session.map(|s| (agent_title(s, state), s.agent, self.color(state, s))),
+                    session.map(|s| {
+                        (
+                            agent_title(s, state),
+                            app_core::agent_kinds::kind_of(s),
+                            self.color(state, s),
+                        )
+                    }),
                     state.answers_supported,
                 ))
             })
