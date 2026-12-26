@@ -1487,6 +1487,7 @@ impl UsageView {
                 match share.tool {
                     Some(AgentKind::Claude) => "sy-claude",
                     Some(AgentKind::Codex) => "sy-codex",
+                    Some(AgentKind::Opencode) => "sy-neutral",
                     None => "sy-neutral",
                 }
             });

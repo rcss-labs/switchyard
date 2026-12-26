@@ -144,7 +144,7 @@ pub struct NewArgs {
     /// Empty scratch folder (the default when no workspace is given)
     #[arg(long)]
     pub scratch: bool,
-    /// Agent: claude or codex
+    /// Agent: claude, codex or opencode
     #[arg(long, value_parser = parse_agent)]
     pub agent: Option<AgentKind>,
     /// Remote host name (default: local; inside an agent, the host of that agent)
@@ -172,14 +172,14 @@ fn parse_agent(s: &str) -> Result<AgentKind, String> {
         .iter()
         .copied()
         .find(|&kind| kinds::of(kind).wire == s)
-        .ok_or_else(|| "expected claude or codex".into())
+        .ok_or_else(|| "expected claude, codex or opencode".into())
 }
 
 #[derive(Subcommand)]
 pub enum ExtensionCommand {
     /// List what is installed
     List {
-        /// claude or codex (default: both)
+        /// claude, codex or opencode (default: all that have skills)
         #[arg(long, value_parser = parse_agent)]
         agent: Option<AgentKind>,
         /// Print the raw JSON
@@ -937,6 +937,9 @@ mod tests {
             let kind = parse_agent(row.wire).unwrap();
             assert_eq!(kinds::of(kind).wire, row.wire);
         }
-        assert_eq!(parse_agent("aider"), Err("expected claude or codex".into()));
+        assert_eq!(
+            parse_agent("aider"),
+            Err("expected claude, codex or opencode".into())
+        );
     }
 }

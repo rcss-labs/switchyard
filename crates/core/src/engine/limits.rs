@@ -2,7 +2,7 @@
 //! line, Codex in its logs. Nothing is estimated from tokens. Only when the owner switched it on,
 //! an app types one line into an agent that a limit had stopped.
 
-use super::kinds::limit_kinds;
+use super::kinds::{can, limit_kinds};
 use super::questions::agent_of;
 use super::*;
 use chrono::{Local, TimeDelta};
@@ -341,7 +341,7 @@ fn delay(stop: &Stop) -> TimeDelta {
     match stop.stop.agent {
         // Claude can go on by itself, so it is given longer before Switchyard does it.
         AgentKind::Claude if !stop.own_refused => CLAUDE_FIRST,
-        AgentKind::Claude | AgentKind::Codex => CONTINUE_AFTER,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::Opencode => CONTINUE_AFTER,
     }
 }
 
@@ -370,6 +370,9 @@ impl Engine {
     /// `hook.status_line`.
     pub(super) fn limits_status_line(&self, report: StatusLineReport) -> ApiResult {
         let session = self.session(&report.session_id)?;
+        if !can(session.agent).limits {
+            return empty();
+        }
         let now = self.now();
         let hosts = self.limit_hosts();
         self.limits.change(|state| {
@@ -419,7 +422,7 @@ impl Engine {
 
     /// What one hook event of an agent says about limits.
     pub(super) fn watch_limits(&self, session: &Session, event: &HookEvent) {
-        if agent_of(&event.payload).is_some() {
+        if !can(session.agent).limits || agent_of(&event.payload).is_some() {
             return;
         }
         let id = session.id.as_str();
@@ -771,7 +774,7 @@ impl Engine {
                 // Claude's figures come with its status line.
                 let in_logs = match s.agent {
                     AgentKind::Codex => true,
-                    AgentKind::Claude => false,
+                    AgentKind::Claude | AgentKind::Opencode => false,
                 };
                 in_logs && !is_over(s.state)
             })

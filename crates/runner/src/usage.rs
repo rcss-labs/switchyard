@@ -105,6 +105,8 @@ fn session_logs(
             files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
             files
         }
+        // It tells its usage itself: there is no log to read.
+        AgentKind::Opencode => Vec::new(),
     }
 }
 
@@ -142,6 +144,7 @@ pub fn read(
     let parsed = match ask.agent {
         AgentKind::Claude => parse_claude_days(&text, days, &prices),
         AgentKind::Codex => parse_codex_days(&text, days, &prices),
+        AgentKind::Opencode => return None,
     };
     let days = parsed.into_iter().map(|(day, report)| {
         let mut usage = report.usage;

@@ -32,6 +32,7 @@ pub fn agent_kind_label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
         AgentKind::Codex => "Codex",
+        AgentKind::Opencode => switchyard_proto::kinds::of(kind).name,
     }
 }
 

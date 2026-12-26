@@ -90,6 +90,7 @@ impl ProgramsGroup {
                 let text = match agent {
                     AgentKind::Claude => &settings.claude_path,
                     AgentKind::Codex => &settings.codex_path,
+                    AgentKind::Opencode => &settings.opencode_path,
                 };
                 let entry = entry_row(&title_for(agent, text), text);
 
@@ -171,6 +172,7 @@ impl ProgramsGroup {
             match row.agent {
                 AgentKind::Claude => settings.claude_path = text,
                 AgentKind::Codex => settings.codex_path = text,
+                AgentKind::Opencode => settings.opencode_path = text,
             }
         }
     }

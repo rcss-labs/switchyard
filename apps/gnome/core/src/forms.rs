@@ -115,6 +115,8 @@ pub fn remote_control_note(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => REMOTE_CONTROL_NOTE,
         AgentKind::Codex => REMOTE_CONTROL_CODEX,
+        // Nothing is said of it yet.
+        AgentKind::Opencode => "",
     }
 }
 
@@ -122,7 +124,7 @@ pub fn remote_control_note(agent: AgentKind) -> &'static str {
 fn remote_control_for(agent: AgentKind, chosen: Option<bool>) -> Option<bool> {
     match agent {
         AgentKind::Claude => chosen,
-        AgentKind::Codex => None,
+        AgentKind::Codex | AgentKind::Opencode => None,
     }
 }
 
