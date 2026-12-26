@@ -23,6 +23,15 @@ WITH RECURSIVE reach(oid) AS (
     SELECT m.roleid FROM pg_catalog.pg_auth_members m
     JOIN reach x ON m.member OPERATOR(pg_catalog.=) x.oid
 ),
+-- What is reached and is no reading role.
+other(oid, name) AS (
+    SELECT r.oid, r.rolname::pg_catalog.text
+    FROM pg_catalog.pg_roles r
+    JOIN reach x ON r.oid OPERATOR(pg_catalog.=) x.oid
+    WHERE r.rolname::pg_catalog.text OPERATOR(pg_catalog.<>) ALL
+          (ARRAY['pg_read_all_data', 'pg_read_all_settings', 'pg_read_all_stats',
+                 'pg_stat_scan_tables', 'pg_monitor', 'rds_iam']::pg_catalog.text[])
+),
 relation AS (
     SELECT c.oid, c.relkind::pg_catalog.text AS relkind,
         CASE WHEN n.nspname OPERATOR(pg_catalog.=) 'public' THEN c.relname::pg_catalog.text
@@ -47,15 +56,11 @@ found(kind, name) AS (
         ('bypassrls', r.rolbypassrls)) v(kind, has)
     WHERE v.has
   UNION ALL
-    SELECT 'role', r.rolname::pg_catalog.text
-    FROM pg_catalog.pg_roles r
-    JOIN reach x ON r.oid OPERATOR(pg_catalog.=) x.oid
-    WHERE (pg_catalog.starts_with(r.rolname::pg_catalog.text, 'pg_')
-           OR r.rolname::pg_catalog.text OPERATOR(pg_catalog.=) ANY
-              (ARRAY['rds_superuser', 'rdsadmin', 'rds_replication']::pg_catalog.text[]))
-      AND r.rolname::pg_catalog.text OPERATOR(pg_catalog.<>) ALL
-          (ARRAY['pg_read_all_data', 'pg_read_all_settings', 'pg_read_all_stats',
-                 'pg_stat_scan_tables', 'pg_monitor', 'rds_iam']::pg_catalog.text[])
+    SELECT 'role', o.name
+    FROM other o
+    WHERE pg_catalog.starts_with(o.name, 'pg_')
+       OR o.name OPERATOR(pg_catalog.=) ANY
+          (ARRAY['rds_superuser', 'rdsadmin', 'rds_replication']::pg_catalog.text[])
   UNION ALL
     SELECT v.kind, t.name
     FROM table_ t
@@ -94,9 +99,41 @@ found(kind, name) AS (
       AND NOT pg_catalog.starts_with(n.nspname::pg_catalog.text, 'pg_toast_temp_')
       AND pg_catalog.has_schema_privilege(x.oid, n.oid, 'CREATE')
   UNION ALL
-    SELECT 'create_database', pg_catalog.current_database()::pg_catalog.text
-    FROM reach x
-    WHERE pg_catalog.has_database_privilege(x.oid, pg_catalog.current_database(), 'CREATE')
+    SELECT 'create_database', d.datname::pg_catalog.text
+    FROM pg_catalog.pg_database d
+    CROSS JOIN reach x
+    WHERE pg_catalog.has_database_privilege(x.oid, d.oid, 'CREATE')
+  UNION ALL
+    SELECT 'fdw', f.fdwname::pg_catalog.text
+    FROM pg_catalog.pg_foreign_data_wrapper f
+    CROSS JOIN reach x
+    WHERE pg_catalog.has_foreign_data_wrapper_privilege(x.oid, f.oid, 'USAGE')
+  UNION ALL
+    SELECT 'server', f.srvname::pg_catalog.text
+    FROM pg_catalog.pg_foreign_server f
+    CROSS JOIN reach x
+    WHERE pg_catalog.has_server_privilege(x.oid, f.oid, 'USAGE')
+  UNION ALL
+    SELECT 'grant', t.name
+    FROM table_ t
+    CROSS JOIN reach x
+    WHERE pg_catalog.has_any_column_privilege(x.oid, t.oid, 'SELECT WITH GRANT OPTION')
+  UNION ALL
+    -- PostgreSQL 14 has no `pg_parameter_acl`: the query is a text that only 15 and newer run.
+    SELECT 'alter_system', q.names
+    FROM (SELECT CASE
+        WHEN pg_catalog.current_setting('server_version_num')::pg_catalog.int4
+             OPERATOR(pg_catalog.>=) 150000
+        THEN pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.query_to_xml('
+            SELECT pg_catalog.string_agg(DISTINCT p.parname, '', '') AS names
+            FROM pg_catalog.pg_parameter_acl p
+            CROSS JOIN LATERAL pg_catalog.aclexplode(p.paracl) a
+            WHERE a.privilege_type OPERATOR(pg_catalog.=) ''ALTER SYSTEM''
+              AND CASE WHEN a.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN true
+                  ELSE pg_catalog.pg_has_role(session_user, a.grantee, ''MEMBER'') END',
+            false, true, '')::pg_catalog.text, '<[^>]*>', '', 'g'), E' \t\r\n')
+        ELSE '' END AS names) q
+    WHERE q.names OPERATOR(pg_catalog.<>) ''
   UNION ALL
     -- Every kind of object of this database, and databases and tablespaces.
     SELECT 'owner', pg_catalog.concat(i.type, ': ', i.identity)
@@ -110,6 +147,16 @@ found(kind, name) AS (
               (SELECT d.oid FROM pg_catalog.pg_database d
                WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()))
   UNION ALL
+    -- In another database an object has no name here, only the database has.
+    SELECT CASE WHEN s.deptype OPERATOR(pg_catalog.=) 'o' THEN 'owner_elsewhere'
+                ELSE 'grants_elsewhere' END, d.datname::pg_catalog.text
+    FROM pg_catalog.pg_shdepend s
+    JOIN reach x ON s.refobjid OPERATOR(pg_catalog.=) x.oid
+    JOIN pg_catalog.pg_database d ON d.oid OPERATOR(pg_catalog.=) s.dbid
+    WHERE s.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_authid'::pg_catalog.regclass
+      AND (s.deptype OPERATOR(pg_catalog.=) 'o' OR s.deptype OPERATOR(pg_catalog.=) 'a')
+      AND d.datname OPERATOR(pg_catalog.<>) pg_catalog.current_database()
+  UNION ALL
     SELECT 'large_object', l.oid::pg_catalog.text
     FROM pg_catalog.pg_largeobject_metadata l
     CROSS JOIN LATERAL pg_catalog.aclexplode(l.lomacl) a
@@ -117,12 +164,13 @@ found(kind, name) AS (
       AND (a.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid
            OR EXISTS (SELECT 1 FROM reach x WHERE x.oid OPERATOR(pg_catalog.=) a.grantee))
   UNION ALL
-    SELECT 'server_file', p.proname::pg_catalog.text
+    -- A function of the server that was granted by name: not everybody's by default.
+    SELECT 'function', p.proname::pg_catalog.text
     FROM pg_catalog.pg_proc p
-    CROSS JOIN reach x
+    CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+    JOIN other o ON a.grantee OPERATOR(pg_catalog.=) o.oid
     WHERE p.pronamespace OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace
-      AND p.proname OPERATOR(pg_catalog.=) 'lo_export'
-      AND pg_catalog.has_function_privilege(x.oid, p.oid, 'EXECUTE')
+      AND a.privilege_type OPERATOR(pg_catalog.=) 'EXECUTE'
   UNION ALL
     SELECT 'definer',
         CASE WHEN n.nspname OPERATOR(pg_catalog.=) 'public' THEN p.proname::pg_catalog.text
@@ -211,14 +259,19 @@ const KINDS: &[&str] = &[
     "createdb",
     "replication",
     "bypassrls",
-    "server_file",
+    "alter_system",
+    "function",
     "owner",
+    "owner_elsewhere",
     "insert",
     "update",
     "delete",
     "truncate",
     "column",
     "large_object",
+    "grant",
+    "server",
+    "fdw",
     "sequence",
     "maintain",
     "trigger",
@@ -323,9 +376,11 @@ fn sentence(kind: &str, name: &str, more: u64) -> Option<String> {
             plain(name),
             and("schema")
         ),
-        "create_database" => {
-            format!("It may create schemas in the database \"{}\".", plain(name))
-        }
+        "create_database" => format!(
+            "It may create schemas in the database \"{}\"{}.",
+            plain(name),
+            and("database")
+        ),
         "owner" => {
             let (object, identity) = name.split_once(": ")?;
             format!(
@@ -340,7 +395,31 @@ fn sentence(kind: &str, name: &str, more: u64) -> Option<String> {
             plain(name),
             and("one")
         ),
-        "server_file" => format!("It may write files on the server with \"{}\".", plain(name)),
+        "function" => format!(
+            "It was granted the server's function \"{}\"{}.",
+            plain(name),
+            and("function")
+        ),
+        "alter_system" => format!(
+            "It may change the server's settings with ALTER SYSTEM: \"{}\".",
+            plain(name)
+        ),
+        "owner_elsewhere" => format!(
+            "It owns objects in the database \"{}\"{}.",
+            plain(name),
+            and("database")
+        ),
+        "fdw" => format!(
+            "It may create foreign servers with \"{}\"{}.",
+            plain(name),
+            and("wrapper")
+        ),
+        "server" => format!(
+            "It may use the foreign server \"{}\"{}.",
+            plain(name),
+            and("server")
+        ),
+        "grant" => tables("let others read"),
         _ => return None,
     })
 }
@@ -354,6 +433,14 @@ fn note(kind: &str, name: &str, more: u64) -> Option<String> {
         ),
         "definer" => format!(
             "It may call \"{}\" and {more} more that run with their owner's rights.",
+            plain(name)
+        ),
+        "grants_elsewhere" if more == 0 => format!(
+            "It has rights in the database \"{}\", which this check does not see.",
+            plain(name)
+        ),
+        "grants_elsewhere" => format!(
+            "It has rights in \"{}\" and {more} more databases, which this check does not see.",
             plain(name)
         ),
         "extension" => format!(
@@ -466,6 +553,10 @@ fn may(actions: &[String], place: &str) -> String {
 }
 
 /// The findings of the answer of [`super::mongo::privileges`].
+///
+/// A login shows its own roles also where access control is off and everybody may write. That is
+/// caught because [`super::mongo::start`] first asks without a login, and skips the login when
+/// it is answered: the answer then names no user. This check rests on that.
 pub fn of_mongo(status: &bson::Document) -> AccessReport {
     let mut report = Report::default();
     let Ok(auth) = status.get_document("authInfo") else {
@@ -514,12 +605,13 @@ pub fn of_mongo(status: &bson::Document) -> AccessReport {
     report.done()
 }
 
-/// Whether the login is to be checked again: never checked, or a day ago. A time in the future is
-/// taken as it is for the few minutes by which two clocks differ.
+/// Whether the login is to be checked again: never checked, found to write (the owner may have
+/// changed it), or a day ago. A time in the future is taken as it is for the few minutes by which
+/// two clocks differ.
 pub fn due(access: Option<&Access>, now: DateTime<Utc>) -> bool {
     access.is_none_or(|access| {
         let ago = now - access.checked_at;
-        ago >= Duration::days(1) || ago < Duration::minutes(-5)
+        !access.reads_only || ago >= Duration::days(1) || ago < Duration::minutes(-5)
     })
 }
 
@@ -571,7 +663,10 @@ mod tests {
             vec![vec![text("ran"), text("0")]],
             vec![vec![text("ran"), None]],
             vec![vec![text("ran"), text("1")], vec![text("ran")]],
-            vec![vec![text("ran"), text("1")], vec![text("grant"), text("x")]],
+            vec![
+                vec![text("ran"), text("1")],
+                vec![text("something"), text("x")],
+            ],
             vec![vec![text("ran"), text("1")], vec![None, text("x")]],
             vec![
                 vec![text("ran"), text("1")],
@@ -634,10 +729,27 @@ mod tests {
                 "It may write the large object \"16400\".",
             ),
             (
-                "server_file",
-                "lo_export",
-                "It may write files on the server with \"lo_export\".",
+                "function",
+                "pg_reload_conf",
+                "It was granted the server's function \"pg_reload_conf\".",
             ),
+            (
+                "alter_system",
+                "work_mem",
+                "It may change the server's settings with ALTER SYSTEM: \"work_mem\".",
+            ),
+            (
+                "owner_elsewhere",
+                "hers",
+                "It owns objects in the database \"hers\".",
+            ),
+            (
+                "fdw",
+                "postgres_fdw",
+                "It may create foreign servers with \"postgres_fdw\".",
+            ),
+            ("server", "far", "It may use the foreign server \"far\"."),
+            ("grant", "orders", "It may let others read \"orders\"."),
         ] {
             refused(&postgres(&[(kind, name)]), sentence);
         }
@@ -691,6 +803,16 @@ mod tests {
                 "It may call \"add_order\", which runs with its owner's rights.",
                 "The extension \"dblink\" is installed: with a login of its own it can write.",
             ]
+        );
+    }
+
+    #[test]
+    fn rights_in_another_database_are_a_note() {
+        let report = postgres(&[("grants_elsewhere", "other")]);
+        assert!(report.reads_only, "{report:?}");
+        assert_eq!(
+            report.findings,
+            ["It has rights in the database \"other\", which this check does not see."]
         );
     }
 
@@ -793,5 +915,11 @@ mod tests {
         // Core's clock may be a little ahead of this computer's, not a day.
         assert!(!due(Some(&at(Duration::seconds(-30))), now));
         assert!(due(Some(&at(Duration::hours(-25))), now));
+        // A login that could write is asked about again: the owner may have changed it.
+        let writes = Access {
+            reads_only: false,
+            ..at(Duration::seconds(1))
+        };
+        assert!(due(Some(&writes), now));
     }
 }
