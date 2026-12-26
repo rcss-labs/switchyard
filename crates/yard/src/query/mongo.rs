@@ -1,8 +1,8 @@
 //! MongoDB over any [`Stream`]: the reading commands only, the login, and one command.
 
 use super::transport::Stream;
+pub use super::Refusal;
 use super::{AskSecret, Ended, Failed, Limits, Login, RowSink};
-use std::fmt;
 
 /// A command that only reads, as it is sent. [`command`] alone makes one.
 #[derive(Debug, Clone)]
@@ -13,27 +13,6 @@ pub struct Command {
 impl Command {
     pub fn document(&self) -> &bson::Document {
         &self.document
-    }
-}
-
-/// Why the agent's text is not sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refusal {
-    /// Not a reading command.
-    NotAllowed(String),
-    /// A key that writes, such as `$out`.
-    Writes(String),
-    /// A key that runs JavaScript.
-    Script(String),
-    /// A key of the command itself that is not the agent's to set.
-    Key(String),
-    /// No JSON object, too large or too deep: the sentence.
-    Invalid(String),
-}
-
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("yard query only reads")
     }
 }
 

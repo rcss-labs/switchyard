@@ -212,7 +212,8 @@ pub fn ssh_command(
 }
 
 /// The `ssh` of a database that is reached through `server`: `ssh_command` with `-W` to the
-/// target and no command.
+/// target and no command. Its `LocalCommand` ends in `</dev/null >/dev/null`: it shares the
+/// stdin and stdout of `ssh`, which are the tunnel.
 pub fn forward_command(
     _server: &Server,
     _attempt: &str,

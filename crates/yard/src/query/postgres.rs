@@ -1,6 +1,7 @@
 //! Postgres over any [`Stream`]: the login, and one statement inside a read-only transaction.
 
 use super::transport::Stream;
+pub use super::Refusal;
 use super::{AskSecret, Ended, Failed, Limits, Login, RowSink};
 
 /// A logged-in connection.
@@ -31,6 +32,12 @@ pub fn start(
     _limits: &Limits,
 ) -> Result<Session, Failed> {
     Err(Failed::Unsupported("Postgres is not built yet"))
+}
+
+/// Whether the first word of a statement, after white space, comments and `(`, is `SELECT`,
+/// `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`. [`read_only`] calls it before a byte is sent.
+pub fn reads(_statement: &str) -> Result<(), Refusal> {
+    Err(Refusal::Invalid("Postgres is not built yet".into()))
 }
 
 /// Runs the agent's statement, at most `rows` rows of it, and ends the connection's use.

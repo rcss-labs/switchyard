@@ -1072,10 +1072,13 @@ ServerInput {…, database?, tls?: {mode, ca?}, ca_name?, through?, aws?: {profi
 **`yard query NAME [STATEMENT] [--rows N] [--timeout SECONDS] [--json] [--session ID]`**
 
 - One statement, from the argument or, left out, from stdin (at most 1 MB). For `postgres` SQL; for `mongodb` one command as JSON, of `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `collStats`, `dbStats`, or `explain` of one; `$out`, `$merge`, `$where`, `$function`, `$accumulator` are refused anywhere in it.
+- For `postgres` the first word, after white space, `--` and `/* */` comments and `(`, is `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN` (case ignored); anything else is refused before anything is sent. This stands beside the read-only transaction, never in its place.
 - It is run so that it cannot write: Postgres inside `BEGIN READ ONLY` through the extended protocol, which takes one statement, then `ROLLBACK`. The login is checked at every try and when the last check is older than a day; a login that can write runs nothing.
 - `--rows` and `--timeout` only lower the owner's limits. An answer is also cut at 1 MB, a value at 2 000 characters.
 - Output: a header line and rows separated by tabs; in a value a tab, a line end and `\` are written `\t`, `\n`, `\\`; no value is `\N`; other control characters are dropped. `--json`: one object a line. stderr says how it ended ("500 rows shown; there are more.").
 - Exit code 0; 1 when the database refused the statement, with "CODE: MESSAGE" of the database on stderr; 255 with `yard query: NAME: SENTENCE` when nothing ran.
+- A database behind a server: when the forward fails, "SERVER did not forward to ADDRESS:PORT. It does not allow forwarding, or cannot reach it." A failure of the server itself is that server's own sentence, after "NAME goes through SERVER: ".
+- A certificate that is itself an authority (a self-signed one marked CA) passes no CA file; the sentence tells the owner to use "This certificate only".
 - A removed or revised database, SIGINT, SIGTERM and the time limit end it.
 - **The try** is `yard connect NAME --check`, as `servers.try` starts it: it logs in and checks the login. Without `--check`, `yard connect` of a database answers "NAME is a database. Use `yard query NAME`."; `yard query` of a server answers "NAME is a server. Use `yard connect NAME`."
 

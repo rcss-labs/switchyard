@@ -1,7 +1,9 @@
 //! TLS to a database, and the four ways of its certificate. Nothing of ours is sent before the
 //! certificate is accepted.
 //!
-//! No TLS provider is a dependency yet: it comes with this module's build.
+//! The provider is `rustls_graviola::default_provider()`, always given to the builder
+//! (`builder_with_provider`), never installed or taken as the process's default. It panics on a
+//! processor without what it needs, so [`usable`] is asked before it is touched.
 
 use super::transport::Stream;
 use crate::commands::Failure;
@@ -49,6 +51,9 @@ pub enum TlsFailed {
     UnknownAuthority,
     WrongName,
     Expired,
+    /// The server's certificate is itself marked as an authority, so no CA file passes it: the
+    /// sentence tells the owner to use "This certificate only".
+    CaUsedAsEndEntity,
     NotAccepted(Shown),
     /// `show` itself failed.
     NotShown(Failure),
