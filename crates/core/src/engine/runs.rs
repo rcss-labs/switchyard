@@ -272,6 +272,21 @@ impl Engine {
         self.runs.inner.lock().unwrap()
     }
 
+    /// The `yard run` of every live run, by session id, with its pid.
+    pub(super) fn run_yards(&self) -> Vec<(String, u32)> {
+        let yards: Vec<(String, ProcId)> = self
+            .runs()
+            .slots
+            .iter()
+            .filter_map(|(id, s)| Some((id.clone(), s.run.as_ref()?.record.yard?)))
+            .collect();
+        yards
+            .into_iter()
+            .filter(|(_, yard)| yard.alive())
+            .map(|(id, yard)| (id, yard.pid))
+            .collect()
+    }
+
     /// The CLI of every local run, for the machine screen.
     pub(crate) fn live_local_runs(&self) -> Vec<(String, u32)> {
         let found: Vec<(String, u32)> = self

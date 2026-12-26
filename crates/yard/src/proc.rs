@@ -1,9 +1,10 @@
 //! Process tables, and the tracker that finds what an agent CLI leaves behind.
 //!
 //! A CLI can leave processes running when it is stopped (Codex leaves its running command; Claude
-//! does after SIGKILL). Linux: `yard run` is a child subreaper, so every orphan becomes its child
-//! and is found. macOS has no subreaper: the descendants are recorded every couple of seconds and
-//! once more at stop, and each is signalled only while its pid still has the recorded start time.
+//! does after SIGKILL). Everything below `yard run` is recorded as it goes and once more at stop,
+//! and each is signalled only while its pid still has the recorded start time. Linux: `yard run`
+//! is a child subreaper, so every orphan becomes its child and is found. macOS has no subreaper: a
+//! process whose parent ended before a look saw it is not found.
 
 use std::collections::{HashMap, HashSet};
 
@@ -190,28 +191,47 @@ struct Seen {
     pgid: Pid,
 }
 
-/// Remembers descendants by looking at the process table. Used on macOS, and on Linux next to the
-/// subreaper (a descendant that changed its session is still found by its parent).
+/// Remembers what is below this process by looking at the process table: the CLI's descendants,
+/// and whatever else this process started with all that is below it.
 pub struct SnapshotTracker {
+    /// The CLI: its descendants are recorded, it is not.
     root: Pid,
-    /// With a subreaper, orphans of the CLI become children of this process.
-    adopted_by: Option<Pid>,
+    /// This process. Never recorded.
+    me: Pid,
     seen: HashMap<Pid, Seen>,
 }
 
-impl SnapshotTracker {
-    pub fn new(root: Pid) -> Self {
-        Self {
-            root,
-            adopted_by: None,
-            seen: HashMap::new(),
+/// The rows below `me`, apart from `root` itself. A process cannot be older than its parent: one
+/// that is, names a pid that another process had before.
+fn below(rows: &[ProcRow], me: Pid, root: Pid) -> Vec<&ProcRow> {
+    let mut children: HashMap<Pid, Vec<&ProcRow>> = HashMap::new();
+    for r in rows {
+        children.entry(r.ppid).or_default().push(r);
+    }
+    let mut visited = HashSet::from([me]);
+    let mut found = Vec::new();
+    // Our own pid is not reused while we run, so our children need no look at their age.
+    let mut queue = vec![(me, 0)];
+    while let Some((parent, parent_start)) = queue.pop() {
+        for child in children.get(&parent).into_iter().flatten() {
+            if child.pid > 1 && child.start_micros >= parent_start && visited.insert(child.pid) {
+                queue.push((child.pid, child.start_micros));
+                if child.pid != root {
+                    found.push(*child);
+                }
+            }
         }
     }
+    found
+}
 
-    pub fn with_subreaper(root: Pid, subreaper: Pid) -> Self {
+impl SnapshotTracker {
+    pub fn below_us(root: Pid) -> Self {
         Self {
-            adopted_by: Some(subreaper),
-            ..Self::new(root)
+            root,
+            // SAFETY: getpid has no preconditions.
+            me: unsafe { libc::getpid() },
+            seen: HashMap::new(),
         }
     }
 
@@ -223,13 +243,11 @@ impl SnapshotTracker {
 
 impl Tracker for SnapshotTracker {
     fn refresh(&mut self) {
-        if let Some(me) = self.adopted_by {
-            for zombie in sys::zombie_children(me)
-                .into_iter()
-                .filter(|p| *p != self.root)
-            {
-                reap(zombie);
-            }
+        for zombie in sys::zombie_children(self.me)
+            .into_iter()
+            .filter(|p| *p != self.root)
+        {
+            reap(zombie);
         }
         // Forget what ended, so the record does not grow all session long; collect our zombies.
         self.seen.retain(|pid, seen| {
@@ -237,42 +255,12 @@ impl Tracker for SnapshotTracker {
             row(*pid).is_some_and(|r| same_start(r.start_micros, seen.start))
         });
         let rows = table();
-        let mut children: HashMap<Pid, Vec<&ProcRow>> = HashMap::new();
-        for r in &rows {
-            children.entry(r.ppid).or_default().push(r);
-        }
-        let mut queue: Vec<Pid> = vec![self.root];
-        if let Some(me) = self.adopted_by {
-            // Everything that became our child, except the CLI, came from the CLI's tree.
-            queue.extend(
-                children
-                    .get(&me)
-                    .into_iter()
-                    .flatten()
-                    .map(|r| r.pid)
-                    .filter(|p| *p != self.root),
-            );
-        }
-        let mut visited: HashSet<Pid> = HashSet::new();
-        while let Some(pid) = queue.pop() {
-            if !visited.insert(pid) {
-                continue;
-            }
-            for child in children.get(&pid).into_iter().flatten() {
-                queue.push(child.pid);
-            }
-            if pid == self.root {
-                continue;
-            }
-            if let Some(r) = rows.iter().find(|r| r.pid == pid) {
-                self.seen.insert(
-                    pid,
-                    Seen {
-                        start: r.start_micros,
-                        pgid: r.pgid,
-                    },
-                );
-            }
+        for r in below(&rows, self.me, self.root) {
+            let seen = Seen {
+                start: r.start_micros,
+                pgid: r.pgid,
+            };
+            self.seen.insert(r.pid, seen);
         }
     }
 
@@ -312,23 +300,18 @@ pub fn become_subreaper() {
     }
 }
 
-/// The tracker for this platform (`become_subreaper` was called before the CLI started).
+/// The tracker of a CLI that this process started (`become_subreaper` was called before).
 pub fn tracker_for(root: Pid) -> Box<dyn Tracker> {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: getpid has no preconditions.
-        Box::new(SnapshotTracker::with_subreaper(root, unsafe {
-            libc::getpid()
-        }))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Box::new(SnapshotTracker::new(root))
-    }
+    Box::new(SnapshotTracker::below_us(root))
 }
 
 /// Signals one process, only while it is still the process that was recorded.
 pub fn signal_verified(pid: Pid, start: u64, sig: i32) -> bool {
+    // Never the first process, a whole group, or this process.
+    // SAFETY: getpid has no preconditions.
+    if pid <= 1 || pid == unsafe { libc::getpid() } {
+        return false;
+    }
     match row(pid) {
         Some(r) if same_start(r.start_micros, start) => {
             // SAFETY: plain kill(2) of a pid whose identity was just checked.
@@ -363,5 +346,82 @@ mod tests {
         assert_eq!((r.ppid, r.pgid), (1, 77));
         assert_eq!(r.start_micros, 1_000 * 1_000_000 + 50 * 1_000_000);
         assert!(sys::parse_stat(123, &stat.replace(" S ", " Z "), 1_000, 100).is_none());
+    }
+
+    #[test]
+    fn only_what_this_process_started_counts_as_below_it() {
+        let row = |pid, ppid, start_micros| ProcRow {
+            pid,
+            ppid,
+            pgid: pid,
+            start_micros,
+        };
+        let rows = [
+            // older than its parent: that pid was another process when this one got it
+            row(5, 30, 50),
+            row(10, 1, 100),
+            // this process, the CLI and what is below it, a second child and its child
+            row(20, 10, 200),
+            row(30, 20, 300),
+            row(31, 30, 310),
+            row(40, 20, 199),
+            row(41, 40, 400),
+            // a table that is read while pids are reused may name a circle
+            row(10, 41, 100),
+            row(20, 41, 200),
+            row(1, 41, 900),
+            row(60, 1, 500),
+        ];
+        let mut found: Vec<Pid> = below(&rows, 20, 30).iter().map(|r| r.pid).collect();
+        found.sort_unstable();
+        assert_eq!(found, [31, 40, 41]);
+    }
+
+    #[test]
+    fn this_process_and_the_first_one_are_never_signalled() {
+        let me = std::process::id() as Pid;
+        assert!(!signal_verified(me, start_time(me).unwrap(), 0));
+        assert!(!signal_verified(1, start_time(1).unwrap_or(0), 0));
+    }
+
+    #[test]
+    fn a_tracker_below_us_records_a_grandchild_under_another_child() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        // A look collects finished children and takes in every child, those of other tests too:
+        // this one runs in a process of its own.
+        const ALONE: &str = "SWITCHYARD_TEST_TRACKER_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "proc::tests::a_tracker_below_us_records_a_grandchild_under_another_child",
+                ])
+                .env(ALONE, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let mut first = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut second = Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(second.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: Pid = line.trim().parse().unwrap();
+        let mut tracker = SnapshotTracker::below_us(first.id() as Pid);
+        tracker.refresh();
+        let mut found = tracker.survivors();
+        found.sort_unstable();
+        let mut expected = vec![second.id() as Pid, grandchild];
+        expected.sort_unstable();
+        tracker.signal(libc::SIGKILL);
+        let _ = (first.kill(), first.wait(), second.wait());
+        assert_eq!(found, expected);
     }
 }

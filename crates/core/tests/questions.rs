@@ -817,3 +817,294 @@ async fn tell_is_refused_while_a_dialog_is_open() {
     rig.event(&id, "Notification", notice).await;
     assert_eq!(rig.err("sessions.tell", words).await.0, -32005);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn direction_and_invisible_marks_are_spelled_on_a_permission() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let payload = call_of(
+        "Shell\u{2066}",
+        json!({"command": "echo \u{202e}dcba", "description": "Show \u{2066}x\u{2069} and \u{200b}y\u{feff}"}),
+    );
+    ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["title"], "Wants to use Shell\\u{2066}");
+    assert_eq!(
+        shown["text"],
+        "Show \\u{2066}x\\u{2069} and \\u{200b}y\\u{feff}"
+    );
+    assert_eq!(shown["detail"], "echo \\u{202e}dcba");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_shows_its_marks_spelled_too() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    ask(
+        &mut rig,
+        &id,
+        call_of("ExitPlanMode", json!({"plan": "Step \u{202e}one"})),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["kind"], "plan");
+    assert_eq!(shown["text"], "Step \\u{202e}one");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letters_of_right_to_left_scripts_stay() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let payload = call_of(
+        "Bash",
+        json!({"command": "echo שלום", "description": "שלום"}),
+    );
+    ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["detail"], "echo שלום");
+    assert_eq!(shown["text"], "שלום");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_with_a_mark_in_its_label_is_answered_with_that_label() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let label = "Post\u{200b}gres";
+    let input = json!({"questions": [
+        {"question": "Which database?", "header": "DB", "multiSelect": false,
+         "options": [{"label": "SQLite"}, {"label": label}]},
+    ]});
+    let q = ask(&mut rig, &id, call_of("AskUserQuestion", input.clone())).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["questions"][0]["options"][1]["label"], label);
+    let hook = Hook::wait(&rig, &id, &q).await;
+    let chosen = json!({"Which database?": label});
+    answer(&mut rig, &id, &q, json!({"choices": chosen})).await;
+    let mut updated = input;
+    updated["answers"] = chosen;
+    assert_eq!(
+        decision(&hook.told().await),
+        json!({"behavior": "allow", "updatedInput": updated})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_dialog_command_is_not_spelled() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    rig.event(
+        &id,
+        "PermissionRequest",
+        call_of("shell", json!({"command": "echo \u{202e}x"})),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["dialog_command"], "echo \u{202e}x");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_with_a_joiner_is_unchanged() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let message = "I changed the parser.\n\nShould I push\u{200d} it?";
+    rig.event(&id, "Stop", json!({"last_assistant_message": message}))
+        .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["text"], "Should I push\u{200d} it?");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_grows_past_16_kb_by_spelling_takes_no_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    // 6 300 bytes as sent, 16 800 once each mark is written out.
+    let command = "\u{202e}".repeat(2100);
+    let q = ask(&mut rig, &id, bash(&command)).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false);
+    assert!(shown["detail"].as_str().unwrap().ends_with('…'));
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32602
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_never_leaves_part_of_a_mark_on_screen() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    // The cut would fall inside the mark that starts at byte 16 377 of the spelled command.
+    let command = format!("{}\u{202e}{}", "a".repeat(16377), "b".repeat(10));
+    let q = ask(&mut rig, &id, bash(&command)).await;
+    let shown = rig.session(&id).await["question"].clone();
+    let detail = shown["detail"].as_str().unwrap();
+    assert!(detail.len() <= 16 << 10, "{}", detail.len());
+    assert!(detail.ends_with('…'), "{detail}");
+    assert!(detail.trim_end_matches('…').ends_with('a'), "{detail}");
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32602
+    );
+}
+
+/// A permission is brief when Core has its whole text: one line of at most 80 characters.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_short_command_of_one_line_is_brief() {
+    let mut rig = rig().await;
+    let long = format!("echo {}", "a".repeat(76));
+    let mut incomplete = bash("ls");
+    incomplete["incomplete"] = json!(true);
+    let cases = [
+        ("claude", bash("cargo test"), true),
+        (
+            "codex",
+            call_of("shell", json!({"command": "cargo test"})),
+            true,
+        ),
+        ("opencode", bash("cargo test"), true),
+        (
+            "claude",
+            call_of("Read", json!({"file_path": "/src/main.rs"})),
+            true,
+        ),
+        ("claude", bash(&long), false),
+        ("claude", bash("ls\nrm x"), false),
+        ("claude", bash("a\rb"), false),
+        ("claude", call_of("Bash", json!({})), false),
+        ("claude", incomplete, false),
+        (
+            "claude",
+            call_of("ExitPlanMode", json!({"plan": "Do it."})),
+            false,
+        ),
+        (
+            "claude",
+            call_of(
+                "AskUserQuestion",
+                json!({"questions": [{"question": "Which?", "options": [{"label": "a"}]}]}),
+            ),
+            false,
+        ),
+    ];
+    for (kind, payload, expected) in cases {
+        let id = agent(&mut rig, kind).await;
+        rig.event(&id, "PermissionRequest", payload.clone()).await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(
+            shown["brief"] == true,
+            expected,
+            "{kind} {payload}: {shown}"
+        );
+    }
+}
+
+/// A permission that Core shows cut: `incomplete`, no `yes_no`, and the given title.
+async fn cut_permission(
+    rig: &mut Rig,
+    kind: &str,
+    payload: Value,
+    title: &str,
+) -> (String, String) {
+    let id = agent(rig, kind).await;
+    rig.event(&id, "PermissionRequest", payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["title"], title, "{kind}: {shown}");
+    assert_eq!(shown["incomplete"], true, "{kind}: {shown}");
+    assert_eq!(shown["yes_no"], false, "{kind}: {shown}");
+    let question = shown["id"].as_str().expect("a question").to_string();
+    (id, question)
+}
+
+/// Every form of Yes is refused, and the question stays open with the same id.
+async fn every_yes_is_refused(rig: &mut Rig, id: &str, question: &str) {
+    for yes in [json!({"yes": {}}), json!({"yes": {"mode": "auto"}})] {
+        let params = json!({"id": id, "question_id": question, "answer": yes});
+        let (code, why) = rig.err("sessions.answer", params).await;
+        assert_eq!(code, -32602, "{yes}: {why}");
+        assert_eq!(
+            why,
+            "Switchyard does not show all of what is asked. Answer Yes in the terminal."
+        );
+    }
+    assert_eq!(rig.session(id).await["question"]["id"], question);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_was_cut_takes_no_yes() {
+    let mut rig = rig().await;
+    let long = bash(&format!("echo a; {}; echo end", "x".repeat(16 * 1024)));
+    let title = "Wants to run a command; it is too long to show whole";
+    for kind in ["claude", "opencode", "codex"] {
+        let (id, question) = cut_permission(&mut rig, kind, long.clone(), title).await;
+        let detail = rig.session(&id).await["question"]["detail"].clone();
+        assert!(detail.as_str().unwrap().ends_with('…'), "{kind}: {detail}");
+        every_yes_is_refused(&mut rig, &id, &question).await;
+        if kind == "codex" {
+            answer(&mut rig, &id, &question, json!({"no": {}})).await;
+        } else {
+            let waiting = Hook::wait(&rig, &id, &question).await;
+            answer(&mut rig, &id, &question, json!({"no": {}})).await;
+            let told = waiting.told().await.to_string();
+            assert!(!told.contains("allow"), "{kind}: {told}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_just_under_the_limit_can_be_approved() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    rig.event(&id, "PermissionRequest", bash(&"x".repeat(16 * 1024)))
+        .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+    let question = shown["id"].as_str().expect("a question").to_string();
+    let waiting = Hook::wait(&rig, &id, &question).await;
+    assert_eq!(
+        answer(&mut rig, &id, &question, json!({"yes": {}})).await,
+        json!([])
+    );
+    assert!(waiting.told().await.to_string().contains("allow"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_plan_keeps_its_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let plan = call_of("ExitPlanMode", json!({"plan": "1. ".repeat(10_000)}));
+    rig.event(&id, "PermissionRequest", plan).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["kind"], "plan", "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+    let question = shown["id"].as_str().expect("a question").to_string();
+    let waiting = Hook::wait(&rig, &id, &question).await;
+    answer(&mut rig, &id, &question, json!({"yes": {}})).await;
+    assert!(waiting.told().await.to_string().contains("allow"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_or_edit_that_was_cut_takes_no_yes() {
+    let mut rig = rig().await;
+    let other = call_of("mcp__notes__save", json!({"body": "x".repeat(16 * 1024)}));
+    let edit = call_of(
+        "Edit",
+        json!({"file_path": "notes.txt", "description": "y".repeat(16 * 1024 + 1)}),
+    );
+    let cases = [
+        (
+            other,
+            "Wants to use mcp__notes__save; it is too long to show whole",
+        ),
+        (edit, "Wants to edit a file; it is too long to show whole"),
+    ];
+    for (payload, title) in cases {
+        for kind in ["claude", "opencode", "codex"] {
+            let (id, question) = cut_permission(&mut rig, kind, payload.clone(), title).await;
+            every_yes_is_refused(&mut rig, &id, &question).await;
+            answer(&mut rig, &id, &question, json!({"in_terminal": {}})).await;
+        }
+    }
+}

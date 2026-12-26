@@ -220,6 +220,7 @@ class State:
         self.next_turn = 0
         self.sent = 0
         self.cut_done, self.down_until = False, 0.0
+        self.asked_many = False  # FAKE_OPENCODE_REQUESTS is sent once, after the first prompt
 
     def keep(self):
         if switch("RECORD"):
@@ -344,6 +345,11 @@ class State:
                 {"id": "msg_" + os.urandom(8).hex(), "type": "user", "text": text}
             )
             self.keep()
+            if switch("REQUESTS") and not self.asked_many:
+                self.asked_many = True
+                for n in range(1, int(switch("REQUESTS")) + 1):
+                    request = {"id": "per_%d" % n, "sessionID": sid, "action": "shell", "resources": ["per_%d" % n]}
+                    self.send(json.dumps({"id": "evt", "type": "permission.asked", "data": request}))
         self.turns.put(None)
 
 
@@ -536,6 +542,20 @@ def start_child(kind):
     record("processes.jsonl", {"face": "child", "pid": child.pid, "at": time.time()})
 
 
+def start_apart(pid_file):
+    """A program in a session of its own, with an empty environment, that nobody waits for."""
+    helper = subprocess.Popen(
+        ["/bin/sleep", str(int(float(switch("MAX_AGE") or 120)))],
+        env={},
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    Path(pid_file + ".tmp").write_text(str(helper.pid))
+    os.replace(pid_file + ".tmp", pid_file)
+
+
 def serve():
     started("serve")
     if (value_of("--hostname") or "127.0.0.1") != "127.0.0.1":
@@ -551,6 +571,8 @@ def serve():
         time.sleep(3600)
     if switch("CHILD"):
         start_child(switch("CHILD"))
+    if switch("DETACH"):
+        start_apart(switch("DETACH"))
     time.sleep(float(switch("LISTEN_AFTER") or 0))
     Handler.state = State()
     server = Server(("127.0.0.1", int(value_of("--port") or 0)), Handler)

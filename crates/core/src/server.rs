@@ -195,7 +195,10 @@ async fn serve_connection(
                                     (out.clone(), conn.clone(), dispatcher.clone());
                                 let gone = here.subscribe();
                                 tokio::spawn(async move {
-                                    let serve = dispatcher.handle(&Scope::Local, Some(&conn), req);
+                                    let serve = crate::peer::serve(
+                                        conn.peer_pid,
+                                        dispatcher.handle(&Scope::Local, Some(&conn), req),
+                                    );
                                     let resp = caller::serve(gone, serve).await;
                                     let _ = out.send(encode(&resp)).await;
                                     drop(permit);

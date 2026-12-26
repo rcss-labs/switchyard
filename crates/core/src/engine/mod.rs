@@ -7,6 +7,7 @@ mod admin;
 mod agent_env;
 mod agent_usage;
 mod agents;
+mod askers;
 mod attach;
 mod aws;
 mod branches;

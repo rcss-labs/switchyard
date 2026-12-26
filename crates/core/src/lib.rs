@@ -11,5 +11,6 @@ pub mod config;
 pub mod dispatch;
 pub mod engine;
 pub mod paths;
+pub mod peer;
 pub mod remote;
 pub mod server;
