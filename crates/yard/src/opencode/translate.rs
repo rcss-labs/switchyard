@@ -551,9 +551,14 @@ impl Conversation {
         let note = self.note(sid);
         note.running = false;
         note.calls.clear();
-        note.forms.clear();
+        let forms = std::mem::take(&mut note.forms);
+        let requests = std::mem::take(&mut note.requests);
+        // A late event for one of these comes after the end, so it is asked again.
+        for id in forms.iter().chain(&requests) {
+            self.seen.remove(id);
+        }
         // An interrupt drops a request without an event.
-        for request in std::mem::take(&mut note.requests) {
+        for request in requests {
             steps.push(Step::Over { request });
         }
         self.usage(sid, true, steps);
@@ -1070,5 +1075,38 @@ mod tests {
             panic!("{steps:?}");
         };
         assert_eq!(payload["notification_type"], "permission_prompt");
+    }
+
+    #[test]
+    fn a_request_closed_by_a_late_end_is_asked_again_when_its_event_comes() {
+        let mut sum = Sum::new();
+        sum.of(ROOT, "started");
+        let asked = json!({"sessionID": ROOT, "id": "per_1"});
+        assert_eq!(sum.see("permission.asked", asked.clone()), ["ask per_1"]);
+        // The end of the turn before arrives late, after the snapshot listed the request.
+        assert_eq!(sum.of(ROOT, "succeeded"), ["over per_1"]);
+        assert_eq!(sum.of(ROOT, "started"), ["UserPromptSubmit"]);
+        assert_eq!(sum.see("permission.asked", asked.clone()), ["ask per_1"]);
+        let replied = json!({"sessionID": ROOT, "requestID": "per_1"});
+        assert_eq!(sum.see("permission.replied", replied), ["over per_1"]);
+        assert_eq!(
+            sum.see("permission.asked", asked),
+            none(),
+            "answered, so not asked twice"
+        );
+
+        let mut sum = Sum::new();
+        sum.of(ROOT, "started");
+        let form = json!({"form": {"id": "frm_1", "sessionID": ROOT}});
+        assert_eq!(sum.see("form.created", form.clone()), ["Notification"]);
+        assert_eq!(sum.of(ROOT, "succeeded"), none());
+        assert_eq!(sum.of(ROOT, "started"), ["UserPromptSubmit"]);
+        assert_eq!(sum.see("form.created", form.clone()), ["Notification"]);
+        sum.see("form.replied", json!({"id": "frm_1"}));
+        assert_eq!(
+            sum.see("form.created", form),
+            none(),
+            "answered, so not asked twice"
+        );
     }
 }
