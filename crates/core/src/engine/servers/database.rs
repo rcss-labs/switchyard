@@ -106,7 +106,8 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 const MONGODB_HOWTO: &str = "\
 // Run in mongosh as an administrator. Replace LOGIN and DATABASE; it asks for the password.
-db.getSiblingDB(\"DATABASE\").createUser({
+// The user belongs in admin: Switchyard logs in there.
+db.getSiblingDB(\"admin\").createUser({
   user: \"LOGIN\",
   pwd: passwordPrompt(),
   roles: [{ role: \"read\", db: \"DATABASE\" }]

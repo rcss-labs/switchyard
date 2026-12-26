@@ -295,7 +295,9 @@ async fn a_database_is_saved_and_listed_with_its_fields() {
     assert_eq!(list["database_protocols"], json!(["postgres", "mongodb"]));
     let howto = |of: &str| list["database_howto"][of].as_str().unwrap().to_string();
     assert!(howto("postgres").contains("REVOKE CREATE ON SCHEMA public FROM PUBLIC"));
-    assert!(howto("mongodb").contains("role: \"read\""));
+    assert!(howto("mongodb").contains("role: \"read\", db: \"DATABASE\""));
+    // `yard` logs in against `admin`, wherever the data is.
+    assert!(howto("mongodb").contains("getSiblingDB(\"admin\").createUser"));
     // Neither the text of the CA file nor its certificates are in any answer.
     let answer = list.to_string();
     assert!(!answer.contains("AQID"), "{answer}");
