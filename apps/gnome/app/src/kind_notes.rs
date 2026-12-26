@@ -26,6 +26,7 @@ pub fn label() -> gtk::Label {
     let note = dim_label("");
     note.set_widget_name("sy-kind-notes");
     note.add_css_class("caption");
+    note.add_css_class("sy-kind-note");
     note.set_wrap(true);
     note.set_xalign(0.0);
     note.set_visible(false);

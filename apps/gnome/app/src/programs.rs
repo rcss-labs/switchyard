@@ -158,6 +158,7 @@ impl ProgramsGroup {
                 line.set_widget_name(&format!("sy-program-line-{}", agent.word()));
                 line.set_subtitle_selectable(true);
                 line.set_subtitle_lines(0);
+                line.add_css_class("sy-kind-line");
 
                 group.add(&line);
                 ProgramRow {

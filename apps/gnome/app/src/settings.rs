@@ -1729,6 +1729,7 @@ fn host_check(ctx: &Rc<Ctx>, host: &str, kinds: Vec<Kind>) -> adw::PreferencesGr
             row.set_title(agent_kinds::name(kind));
             row.set_subtitle("Looking for it...");
             row.set_subtitle_selectable(true);
+            row.add_css_class("sy-kind-line");
             row.set_widget_name(&format!("sy-host-check-{}", kind.word()));
             found.add(&row);
             (kind, row)
