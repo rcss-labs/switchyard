@@ -84,13 +84,15 @@ wait
 APP
 root_do chmod 755 /usr/bin/switchyard /usr/lib/switchyard/switchyard-launcher
 root_do loginctl enable-linger owner
-[ "$bus" = daemon ] || root_do systemctl --global enable dbus-broker.service >/dev/null 2>&1
+# the dbus-broker package may have enabled itself already
+if [ "$bus" = broker ]; then change=enable; else change=disable; fi
+root_do systemctl --global "$change" dbus-broker.service >/dev/null 2>&1
 
-fresh() { # a new user manager and bus, with a helper that idles out after 3 s
+fresh() { # a new user manager and bus, with a helper that idles out after 8 s
     root_do rm -f /tmp/app.pid /tmp/agent.pid /tmp/app.cgroup-at-start
     root_do systemctl restart user@1000.service
     wait_for 20 owner_do systemctl --user show-environment || exit 2
-    owner_do systemctl --user set-environment SWITCHYARD_LAUNCHER_IDLE_MS=3000
+    owner_do systemctl --user set-environment SWITCHYARD_LAUNCHER_IDLE_MS=8000
 }
 helper_pid() {
     owner_do gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
@@ -100,6 +102,8 @@ helper_pid() {
 cgroup_of() { root_do cat "/proc/$1/cgroup" 2>/dev/null | sed 's/^0:://' || true; }
 alive() { root_do sh -c "grep -q '^State:.[^ZX]' /proc/$1/status" 2>/dev/null; }
 state() { alive "$1" && echo lives || echo ended; }
+
+gone() { ! alive "$1"; }
 
 failed=0
 check() { # check DESCRIPTION COMMAND...
@@ -111,10 +115,13 @@ check() { # check DESCRIPTION COMMAND...
 start_app() {
     owner_do gdbus call --session --dest "$name" --object-path /krunner \
         --method org.kde.krunner1.Run show '' >/dev/null
-    wait_for 10 root_do test -s /tmp/app.pid || { echo "  the app did not start" >&2; exit 1; }
-    app=$(root_do cat /tmp/app.pid)
+    # asked at once: an ended helper's unit is forgotten and would show default values
     helper_is=$(helper_pid)
     helper_cgroup=$(cgroup_of "$helper_is")
+    [ -n "$helper_cgroup" ] || { echo "  the helper is gone too soon to look at" >&2; exit 2; }
+    kill_mode=$(owner_do systemctl --user show -p KillMode "${helper_cgroup##*/}")
+    wait_for 10 root_do test -s /tmp/app.pid || { echo "  the app did not start" >&2; exit 1; }
+    app=$(root_do cat /tmp/app.pid)
     wait_for 10 root_do test -s /tmp/agent.pid || { echo "  no agent started" >&2; exit 1; }
     agent=$(root_do cat /tmp/agent.pid)
     echo "  helper  pid $helper_is in $helper_cgroup"
@@ -123,23 +130,23 @@ start_app() {
     echo "  agent   pid $agent in $(cgroup_of "$agent")"
 }
 after_idle() {
-    sleep 10
-    echo "  after 10 s idle: helper $(state "$helper_is"), app $(state "$app"), agent $(state "$agent")"
+    sleep 14
+    echo "  after 14 s idle: helper $(state "$helper_is"), app $(state "$app"), agent $(state "$agent")"
 }
 in_own_scope() { [[ $(cgroup_of "$1") == */app-com.rcsslabs.switchyard-"$app".scope ]]; }
 
 fresh
-echo "session bus: $(owner_do systemctl --user show -p ExecStart --value dbus.service |
-    sed 's/.*argv\[\]=\([^;]*\);.*/\1/')"
-owner_do busctl --user list --no-pager --no-legend |
-    awk '$3 ~ /^dbus-(broker|daemon)/ { print "bus process: " $3; exit }'
+runs=$(owner_do systemctl --user show -p ExecStart --value dbus.service |
+    sed 's/.*argv\[\]=\([^;]*\);.*/\1/')
+echo "session bus: $runs"
+[[ $runs == */dbus-"$bus"* ]] || { echo "the session bus is not dbus-$bus" >&2; exit 2; }
 
 own_scope_case() {
     echo "case 1: Return, then the helper idles out"
     fresh
     start_app
     local unit=${helper_cgroup##*/}
-    echo "  helper unit: $unit $(owner_do systemctl --user show -p KillMode "$unit" 2>/dev/null)"
+    echo "  helper unit: $unit $kill_mode"
     check "the app is in a scope of its own" in_own_scope "$app"
     check "so is its agent" in_own_scope "$agent"
     after_idle
@@ -156,14 +163,13 @@ refused_case() { # two ways: the job is queued and then fails; the request itsel
         printf '[Unit]\n%s\n' "$refusal" | root_do tee "$drop_in/refuse.conf" >/dev/null
         fresh
         start_app
-        check "the app has no scope" test "$(cgroup_of "$app")" = "$(cgroup_of "$helper_is")"
+        check "the app has no scope" test "$(cgroup_of "$app")" = "$helper_cgroup"
         after_idle
         check "the helper stays" alive "$helper_is"
         check "the app lives" alive "$app"
         check "the agent lives" alive "$agent"
         root_do sh -c "kill $agent $app" 2>/dev/null || true
-        sleep 5
-        check "the helper ends once the app has ended" test "$(state "$helper_is")" = ended
+        check "the helper ends once the app has ended" wait_for 20 gone "$helper_is"
         root_do rm -r "$drop_in"
     done
 }
