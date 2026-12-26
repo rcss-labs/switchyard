@@ -157,7 +157,8 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
             lock.withLock { _ = kept.insert(id) }
             deliver(content, id: id, stays: true)
         } else {
-            deliver(content, id: UUID().uuidString, stays: false)
+            // The summary of a hold is the one word of what was held: it stays.
+            deliver(content, id: UUID().uuidString, stays: kind == .holdSummary)
         }
     }
 

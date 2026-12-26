@@ -60,6 +60,22 @@ extension CoreClient {
         return raw.compactMap(\.value)
     }
 
+    // Calendar and held notifications. `calendar.sign_in` has a connection of its own, in `CalendarModel`.
+    public func calendarAccounts() async throws -> CalendarAccounts { try await call("calendar.accounts", params: [:]) }
+    public func calendarNow() async throws -> CalendarNow { try await call("calendar.now", params: [:]) }
+    /// The secret is only ever sent, never logged or kept.
+    public func setCalendarClient(id: String, secret: String?) async throws -> CalendarAccounts {
+        var params: [String: JSONValue] = ["client_id": .string(id)]
+        if let secret { params["secret"] = .string(secret) }
+        return try await call("calendar.set_client", params: .object(params))
+    }
+    public func removeCalendarAccount(_ account: String) async throws -> CalendarAccounts {
+        try await call("calendar.remove_account", params: ["account": .string(account)])
+    }
+    public func hold() async throws -> Hold { try await call("hold.get", params: [:]) }
+    public func startHold(minutes: Int) async throws -> Hold { try await call("hold.start", params: ["minutes": .number(Double(minutes))]) }
+    public func releaseHold() async throws -> Hold { try await call("hold.release", params: [:]) }
+
     public func awsProfiles() async throws -> AwsProfiles { try await call("aws.profiles", params: [:]) }
     public func listConnectors() async throws -> [ConnectorStatus] { try await lossyList("connectors.list") }
     /// The token is only ever sent, never logged or kept.
