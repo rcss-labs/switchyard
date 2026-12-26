@@ -250,6 +250,7 @@ mod tests {
             "http://localhost:4318",
             "http://127.0.0.1:4318/",
             "http://[::1]:4318",
+            "HTTP://LOCALHOST:4318",
             "https://otel.example.com",
             "https://otel.example.com/otlp",
         ] {
@@ -274,6 +275,13 @@ mod tests {
             "https://",
             "http://localhost:port",
             "http://[::1",
+            "http://[::ffff:127.0.0.1]:4318",
+            "http://127.1",
+            "http://2130706433",
+            "http://0x7f.0.0.1",
+            "http://%6cocalhost",
+            "https:///host",
+            "https://host:",
             &long,
         ] {
             assert_eq!(

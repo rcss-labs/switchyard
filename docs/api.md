@@ -1487,7 +1487,7 @@ With the capability `telemetry` Core can send figures about its agents (never th
 
 - `settings.save` with the key `telemetry` replaces the whole of it: what is left out takes the value above. Without the key it stays.
 - `names`: which names may leave; `repositories` is the last part of a repository's path, `custom_tools` the names of tools and subagent types that are not built in.
-- `own`: the overrule for a tool that may send its own telemetry. `auto`: Core's finding decides; `send`: nothing is left out; `leave`: what the tool could send is left out. A word of a newer version is kept when read; `settings.save` takes only these three.
+- `own`: the overrule for a tool that may send its own telemetry. `auto`: Core's finding decides; `send`: nothing is left out; `leave`: what the tool could send is left out. A word of a newer version is kept when read; `settings.save` takes these three and the word that is stored already. An address that is stored already is not refused while `on` is false, so that telemetry can always be switched off.
 - `endpoint` is `https`, or `http` to `localhost` or a loopback address (`127.0.0.1`, `[::1]`). No user name or password, no `?` or `#`, no spaces or line breaks, no `\`, at most 2048 bytes. A path may precede `/v1`; a trailing `/` and a trailing `/v1/metrics` are not doubled. Another address is refused with -32602 and the message "Use https, or http to this computer.", and nothing is saved. Redirects are not followed and no proxy is used.
 
 ### The methods
