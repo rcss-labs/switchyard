@@ -5,8 +5,11 @@ use crate::rdp::{self, Attempt, Certificate, Login, Setup, PORT};
 use crate::tools;
 use serde_json::json;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -102,19 +105,54 @@ pub fn search_folders(path: Option<&OsStr>, home: Option<&Path>, system: System)
     folders
 }
 
-/// FreeRDP first, then the desktop's own, looked for in the folders of `path`.
-pub fn programs(path: &[PathBuf], system: System) -> Option<Found> {
-    freerdp(path, system).or_else(|| desktops_own(path, system))
+/// Where FreeRDP is looked for. It is given the password, so a folder that any program can put
+/// on the `PATH` does not count.
+pub fn freerdp_folders(system: System) -> Vec<PathBuf> {
+    let folders: [&str; 3] = match system {
+        System::MacOs => ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+        _ => ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"],
+    };
+    folders.map(PathBuf::from).into()
+}
+
+/// FreeRDP first, looked for in the folders of `trusted`, then the desktop's own, looked for in
+/// those of `path`.
+pub fn programs(trusted: &[PathBuf], path: &[PathBuf], system: System) -> Option<Found> {
+    freerdp(trusted, system).or_else(|| desktops_own(path, system))
+}
+
+/// Owned by root or by the user, and writable by nobody else: not by others, and by a group only
+/// by root's, or the administrators' of a Mac (Homebrew).
+fn owners_only(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    let administrators = |gid| gid == 0 || (cfg!(target_os = "macos") && gid == 80);
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    (meta.uid() == 0 || meta.uid() == user)
+        && meta.mode() & 0o002 == 0
+        && (meta.mode() & 0o020 == 0 || administrators(meta.gid()))
+}
+
+/// The file, its folder, and where a link leads to.
+fn unchangeable(program: &Path) -> bool {
+    let Ok(real) = program.canonicalize() else {
+        return false;
+    };
+    let folders = [program.parent(), real.parent()];
+    owners_only(&real) && folders.into_iter().all(|f| f.is_some_and(owners_only))
 }
 
 fn absolute(path: &[PathBuf]) -> impl Iterator<Item = &PathBuf> {
     path.iter().filter(|folder| folder.is_absolute())
 }
 
-fn first(path: &[PathBuf], names: &[(&str, Kind)]) -> Option<Found> {
+fn first(path: &[PathBuf], names: &[(&str, Kind)], fits: fn(&Path) -> bool) -> Option<Found> {
     names.iter().find_map(|&(name, kind)| {
-        let mut runnable =
-            absolute(path).filter_map(|folder| tools::locate_in(name, Some(folder), None));
+        let mut runnable = absolute(path)
+            .filter_map(|folder| tools::locate_in(name, Some(folder), None))
+            .filter(|program| fits(program));
         runnable.next().map(|path| Found { kind, path })
     })
 }
@@ -137,7 +175,7 @@ fn freerdp(path: &[PathBuf], system: System) -> Option<Found> {
             ("sdl-freerdp", FreeRdp2),
         ]
     };
-    first(path, &names)
+    first(path, &names, unchangeable)
 }
 
 fn desktops_own(path: &[PathBuf], system: System) -> Option<Found> {
@@ -151,13 +189,14 @@ fn desktops_own(path: &[PathBuf], system: System) -> Option<Found> {
                     path: found,
                 })
             }),
-        System::Kde => first(path, &[("krdc", Kind::Krdc)]),
+        System::Kde => first(path, &[("krdc", Kind::Krdc)], |_| true),
         System::Gnome => first(
             path,
             &[
                 ("gnome-connections", Kind::Connections),
                 ("remmina", Kind::Remmina),
             ],
+            |_| true,
         ),
     }
 }
@@ -217,6 +256,10 @@ pub fn open_with(ctx: &Ctx, session: &str, id: &str, setup: &Setup, err: &mut dy
 }
 
 fn opened(ctx: &Ctx, session: &str, id: &str, setup: &Setup) -> Result<(), String> {
+    // A rule of conduct for agents, not a barrier: a program can unset the variable.
+    if setup.in_agent {
+        return Err("Only the owner opens a desktop.".into());
+    }
     let answer = rdp::ask_core(ctx, method::SERVERS_LIST, json!({"session_id": session}))
         .map_err(rdp::core_says)?;
     let list: Servers =
@@ -255,7 +298,7 @@ fn opened(ctx: &Ctx, session: &str, id: &str, setup: &Setup) -> Result<(), Strin
     };
 
     let logs_in = server.auth == proto::AUTH_PASSWORD && server.user.is_some() && server.has_secret;
-    let freerdp = freerdp(&setup.folders, setup.system);
+    let freerdp = freerdp(&setup.trusted, setup.system);
     let own = desktops_own(&setup.folders, setup.system);
     // Without a password to give, a program has to ask for it: xfreerdp asks on a terminal,
     // which an app does not have. The desktop's own ask in a window, and so does sdl-freerdp.
@@ -272,16 +315,23 @@ fn opened(ctx: &Ctx, session: &str, id: &str, setup: &Setup) -> Result<(), Strin
                 })?;
                 stdin.fill(secret);
             }
+            let desktop = Desktop {
+                program: &found.path,
+                input: stdin.bytes(),
+                attempt: logs_in.then_some(&attempt),
+                nla: shown.nla,
+                setup,
+                since: Instant::now(),
+            };
             // the security the certificate was read with: never the old one without TLS
             args.push(if shown.nla { "/sec:nla" } else { "/sec:tls" }.into());
+            // FreeRDP 2 tries a wrong password twice when it opens a desktop, and once when it
+            // only logs in
+            if logs_in && shown.nla && rdp::version(&found.path) != Some(3) {
+                desktop.try_login_first(&args)?;
+            }
             args.push("/dynamic-resolution".into());
-            run_desktop(
-                &found,
-                &args,
-                &stdin.bytes(),
-                logs_in.then_some(&attempt),
-                setup,
-            )
+            desktop.run(&args)
         }
         (_, Some(own)) => open_own(&own, &server, setup),
         (Some(_), None) => Err(format!(
@@ -298,79 +348,161 @@ fn opened(ctx: &Ctx, session: &str, id: &str, setup: &Setup) -> Result<(), Strin
     }
 }
 
-/// FreeRDP with a desktop, until it ends. With `attempt` it got the password, and Core is told
-/// how the login went: `ok` as soon as it is known to have worked, and once more at the end.
-fn run_desktop(
-    found: &Found,
-    args: &[String],
-    input: &[u8],
-    attempt: Option<&Attempt>,
-    setup: &Setup,
-) -> Result<(), String> {
-    let tell = |outcome: &str, detail: &str| {
-        if let Some(attempt) = attempt {
+/// One FreeRDP that opens a desktop.
+struct Desktop<'a> {
+    program: &'a Path,
+    input: Vec<u8>,
+    /// With it FreeRDP got the password, and Core is told how the login went.
+    attempt: Option<&'a Attempt<'a>>,
+    nla: bool,
+    setup: &'a Setup,
+    /// When the password was fetched.
+    since: Instant,
+}
+
+impl Desktop<'_> {
+    fn tell(&self, outcome: &str, detail: &str) {
+        if let Some(attempt) = self.attempt {
             attempt.report(outcome, detail);
         }
-    };
-    let cannot = |e| {
-        let sentence = format!("{} could not be started: {e}", found.path.display());
-        tell(proto::OUTCOME_FAILED, &sentence);
-        sentence
-    };
-    let mut child = Command::new(&found.path)
-        .args(args)
-        .stdin(Stdio::piped())
-        // read for one line only: what it prints holds text of the server
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(cannot)?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input);
     }
-    let (tx, desktop) = mpsc::channel();
-    watch(child.stdout.take(), tx.clone());
-    watch(child.stderr.take(), tx);
 
-    let started = Instant::now();
-    let mut worked = false;
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(cannot)? {
-            break status;
-        }
-        if !worked && (desktop.try_recv().is_ok() || started.elapsed() >= setup.settle) {
-            worked = true;
-            tell(proto::OUTCOME_OK, "");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    // The line may be held back until the program ends.
-    let shown = worked || desktop.recv_timeout(Duration::from_millis(500)).is_ok();
-    let code = status.code().unwrap_or(-1);
-    // closed by the user, or ended by the server; 1 is also "no display"
-    let closed = matches!(code, 0..=5 | 11 | 12) && (code != 1 || setup.display);
-    // 145: the window was closed, when there was a desktop to close
-    if closed || (shown && code == 145) {
-        tell(proto::OUTCOME_OK, "");
-        return Ok(());
+    fn old(&self) -> bool {
+        rdp::version(self.program) == Some(2)
     }
-    let sentence = format!("FreeRDP ended with code {code}.");
-    match rdp::login_of(code, || rdp::version(&found.path) == Some(2)) {
-        Login::Refused if attempt.is_some() && !shown => {
-            tell(proto::OUTCOME_REFUSED, "");
-            Err("The server refused the password.".into())
+
+    /// The login alone. Anything but success is told and ends it here.
+    fn try_login_first(&self, args: &[String]) -> Result<(), String> {
+        let mut args = args.to_vec();
+        args.push("+auth-only".into());
+        let limit = self.setup.login_limit;
+        let code = rdp::try_login(self.program, &args, &self.input, limit);
+        let code = code.map_err(|e| self.cannot_start(e))?;
+        match code.map(|code| rdp::login_of(code, || self.old())) {
+            Some(Login::Works) => Ok(()),
+            Some(Login::Refused) => Err(self.refused()),
+            _ => {
+                let sentence = match code {
+                    Some(code) => format!("FreeRDP could not log in (code {code})."),
+                    None => "FreeRDP did not finish the login.".into(),
+                };
+                self.tell(proto::OUTCOME_FAILED, &sentence);
+                Err(sentence)
+            }
         }
-        _ => {
-            // after an `ok` this changes nothing
-            tell(proto::OUTCOME_FAILED, &sentence);
-            Err(sentence)
+    }
+
+    fn cannot_start(&self, error: std::io::Error) -> String {
+        let sentence = format!("{} could not be started: {error}", self.program.display());
+        self.tell(proto::OUTCOME_FAILED, &sentence);
+        sentence
+    }
+
+    fn refused(&self) -> String {
+        self.tell(proto::OUTCOME_REFUSED, "");
+        "The server refused the password.".into()
+    }
+
+    /// Until the desktop ends. Core is told `ok` only when FreeRDP says that the desktop is
+    /// there and the server asked for the login before it (NLA); without NLA it is `reached`.
+    /// A desktop that says nothing for `line_limit` is `reached` too, and `ok` if it does later.
+    fn run(&self, args: &[String]) -> Result<(), String> {
+        let cannot = |e| self.cannot_start(e);
+        // A terminal of its own for what it says: it writes each line at once there, and a
+        // `yard` that is killed leaves the desktop open, where a closed pipe would end it.
+        let (output, terminal) = terminal().map_err(cannot)?;
+        let mut child = rdp::freerdp_program(self.program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(terminal.try_clone().map_err(cannot)?)
+            .stderr(terminal)
+            .process_group(0)
+            .spawn()
+            .map_err(cannot)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&self.input);
+        }
+        let (tx, desktop) = mpsc::channel();
+        watch(output, tx);
+
+        let (mut shown, mut told) = (false, false);
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(cannot)? {
+                break status;
+            }
+            if !shown && desktop.try_recv().is_ok() {
+                shown = true;
+                told = true;
+                self.tell(self.reached_or_ok(), "");
+            }
+            if !told && self.since.elapsed() >= self.setup.line_limit {
+                told = true;
+                self.tell(proto::OUTCOME_REACHED, "");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // the last lines may still be on their way
+        if !shown && desktop.recv_timeout(Duration::from_millis(500)).is_ok() {
+            shown = true;
+            self.tell(self.reached_or_ok(), "");
+        }
+        let code = status.code().unwrap_or(-1);
+        // Closed by the user, or ended by the server. With the line, so are 1, 4 and 145 (the
+        // window was closed); without it they say that there was no desktop.
+        let closed =
+            matches!(code, 0 | 2 | 3 | 5 | 11 | 12) || (shown && matches!(code, 1 | 4 | 145));
+        if closed {
+            if !shown {
+                self.tell(proto::OUTCOME_REACHED, "");
+            }
+            return Ok(());
+        }
+        match rdp::login_of(code, || self.old()) {
+            Login::Refused if self.attempt.is_some() && !(shown && self.nla) => Err(self.refused()),
+            _ => {
+                let sentence = format!("FreeRDP ended with code {code}.");
+                // after an `ok` this changes nothing
+                self.tell(proto::OUTCOME_FAILED, &sentence);
+                Err(sentence)
+            }
+        }
+    }
+
+    fn reached_or_ok(&self) -> &'static str {
+        match self.nla {
+            true => proto::OUTCOME_OK,
+            false => proto::OUTCOME_REACHED,
         }
     }
 }
 
+/// A pseudo-terminal: the end that is read, and the end a program writes to.
+fn terminal() -> std::io::Result<(File, OwnedFd)> {
+    let (mut read, mut write) = (-1, -1);
+    // SAFETY: openpty fills the two descriptors; no name, attributes or size are asked for.
+    let opened = unsafe {
+        libc::openpty(
+            &mut read,
+            &mut write,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if opened != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both were just opened and belong to nothing else.
+    let ends = unsafe { (File::from_raw_fd(read), OwnedFd::from_raw_fd(write)) };
+    for fd in [read, write] {
+        // SAFETY: an open descriptor. The program gets the writing end as its output only.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    Ok(ends)
+}
+
 /// Says once that FreeRDP has a desktop: it writes this when the login is over.
-fn watch(output: Option<impl Read + Send + 'static>, desktop: mpsc::Sender<()>) {
-    let Some(output) = output else { return };
+fn watch(output: impl Read + Send + 'static, desktop: mpsc::Sender<()>) {
     std::thread::spawn(move || {
         let mut lines = BufReader::new(output);
         let mut line = Vec::new();
