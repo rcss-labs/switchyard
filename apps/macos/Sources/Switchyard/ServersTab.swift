@@ -15,11 +15,17 @@ struct ServersTab: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     // A finished agent reaches nothing.
                     if !finished {
-                        Text(verbatim: "This agent reaches them by name: yard connect NAME").font(.caption).foregroundStyle(Brand.quietInk)
+                        Text(verbatim: AgentServers.reach(model.of(id))).font(.caption).foregroundStyle(Brand.quietInk)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    if !finished { Button("Add server") { model.add(to: id) }.controlSize(.small).fixedSize().disabled(model.of(id) == nil) }
+                    if !finished {
+                        Button("Add server") { model.add(to: id) }.controlSize(.small).fixedSize().disabled(model.of(id) == nil)
+                        // Offered only where a database can be used.
+                        if model.of(id)?.offeredDatabaseProtocols.isEmpty == false {
+                            Button("Add database") { model.addDatabase(to: id) }.controlSize(.small).fixedSize()
+                        }
+                    }
                 }
                 if let error = model.error(of: id) { ProblemLine(text: CopyText.visible(error)) }
                 if let view = model.of(id) {
@@ -53,6 +59,10 @@ struct ServersTab: View {
         }
         .sheet(item: Binding(get: { model.editor?.session == id ? model.editor : nil }, set: { if $0 == nil { model.closeEditor() } })) { editor in
             ServerForm(editor: editor, session: session)
+        }
+        .sheet(item: Binding(get: { model.databaseEditor?.session == id ? model.databaseEditor : nil },
+                             set: { if $0 == nil { model.closeEditor() } })) { editor in
+            DatabaseForm(editor: editor)
         }
         .confirmation(model.question?.session == id ? model.question?.question : nil, onEnded: { model.questionEnded() })
     }
@@ -104,6 +114,10 @@ private struct ServerRow: View {
             }
             Text(verbatim: server.destination).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Brand.quietInk)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let route = server.route(in: view) {
+                Text(verbatim: route).font(.caption).foregroundStyle(Brand.quietInk)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
             if !finished, let detail = server.detail {
                 Text(verbatim: detail).font(.callout).foregroundStyle(server.keyChanged ? ItemTone.bad.ink : Color.primary)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

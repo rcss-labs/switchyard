@@ -17,6 +17,8 @@ pub(in crate::engine) struct Taught {
     pub yumdrake: Option<SignedIn>,
     /// That the user can give it servers, and how one is reached.
     pub servers: bool,
+    /// How a database is read.
+    pub databases: bool,
 }
 
 /// Where the agent with a signed-in `yumdrake` runs.
@@ -38,6 +40,9 @@ pub(in crate::engine) fn taught_text(parts: &Taught, yard: &str) -> Option<Strin
         parts
             .servers
             .then(|| super::servers::told::servers_text(yard)),
+        parts
+            .databases
+            .then(|| super::servers::told::databases_text(yard)),
     ];
     let told: Vec<String> = told.into_iter().flatten().collect();
     (!told.is_empty()).then(|| told.join("\n\n"))
@@ -132,6 +137,7 @@ impl Engine {
             open_agents: settings.teach_open_agents && self.runner_opens_agents(host),
             yumdrake,
             servers: self.runner_is_new_enough(host, super::servers::SERVERS_BROUGHT_IN),
+            databases: self.runner_is_new_enough(host, super::servers::DATABASES_BROUGHT_IN),
         }
     }
 
