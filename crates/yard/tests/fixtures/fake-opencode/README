@@ -1,0 +1,38 @@
+fake-opencode.py stands in for OpenCode 2.6.7 in the tests of `yard run`. One program, two faces.
+Give its path as the program of both; it finds the recordings in ../opencode/.
+
+Server: fake-opencode.py serve --hostname 127.0.0.1 --port N
+  Prints "server listening on http://H:PORT" (port 0 picks one). Basic auth: opencode and
+  OPENCODE_PASSWORD. Serves /api/info, /api/session (POST with an id; GET ?parentID=),
+  /api/session/active, /api/session/ID, .../message, .../prompt, .../permission,
+  .../permission/REQ/reply, .../form and /api/event?types=a&types=b (chunked SSE, server.connected
+  first; nothing is sent again).
+  Each prompt plays the next turn of the recording. It waits at a permission or form that the
+  recording later shows answered, until a reply is posted or the screen says "answer".
+  The recording's own session id is replaced by the first id the server is given. As with the real
+  one, session.created of that session goes only to who listens when the session is made.
+  SIGTERM ends it with no last event.
+
+Screen: fake-opencode.py --server URL --session ID, or --standalone (--prompt fails it)
+  Prints "fake-opencode screen ID" and waits. Lines it reads: "prompt" (the owner types a
+  message), "answer" (the owner answers what is open), "exit".
+
+Switches (environment):
+  FAKE_OPENCODE_CASE               a recording's name, or the path of a .jsonl of the test's own
+                                   (a line that is not JSON is sent as it is)
+  FAKE_OPENCODE_RECORD             a folder. processes.jsonl {face, pid, at, argv, env},
+                                   requests.jsonl {method, path, body, status, at},
+                                   signals.jsonl {face, pid, at} for SIGTERM, db.json (sessions and
+                                   messages, read by the next server of the same folder)
+  FAKE_OPENCODE_STEP=SECS          a pause before each event
+  FAKE_OPENCODE_NEVER_LISTENS=1
+  FAKE_OPENCODE_LISTEN_AFTER=SECS
+  FAKE_OPENCODE_CUT_AFTER=K        cuts, once, the stream that has carried K events
+  FAKE_OPENCODE_STREAM_DOWN=SECS   after the cut, /api/event answers 503 for this long
+  FAKE_OPENCODE_EXIT_AFTER=K       exit 1 after K events of the turns
+  FAKE_OPENCODE_FIRST_START_FAILS=1  exit 1 at the first start in the RECORD folder
+  FAKE_OPENCODE_401=1              every request is refused
+  FAKE_OPENCODE_IGNORE_TERM=serve|screen|both
+
+Not as recorded, because the trial did not show it: the bodies of /api/info, of the answer to
+prompt, and the error tags other than SessionNotFoundError and InvalidRequestError.
