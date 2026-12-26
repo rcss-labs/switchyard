@@ -208,7 +208,7 @@ struct InboxWriting: View {
     private var words: [ItemAction] { actions.filter { $0.input == .text || $0.input == .optionalText } }
     /// The one Command-Return sends and that is orange.
     private var main: ItemAction? { words.first { $0.id == "comment" || $0.id == "reply" } }
-    private var drafter: String { (store.settings.defaultAgent ?? .claude) == .codex ? "Codex" : "Claude" }
+    private var drafter: String { store.agentKinds.drafterName(defaultAgent: store.settings.defaultAgent) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

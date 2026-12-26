@@ -201,10 +201,16 @@ public final class FakeCoreState: @unchecked Sendable {
     // MARK: Agent programs (docs/api.md, "Finding the agent programs")
 
     public var programsEnabled = true
+    /// The table `agents.kinds` answers; `kindsEnabled` false is a Core without `agent_opencode`.
+    public var kindsEnabled = true
+    public var kinds: [AgentKindInfo] = (try? FakeKinds.threeKinds.rows) ?? []
     /// What the owner's shell finds. Remove an entry to picture the "missing" case.
-    public var installedPrograms: [AgentKind: String] = [.claude: "/Users/me/.local/bin/claude", .codex: "/opt/homebrew/bin/codex"]
+    public var installedPrograms: [AgentKind: String] = [.claude: "/Users/me/.local/bin/claude", .codex: "/opt/homebrew/bin/codex", .openCode: "/opt/homebrew/bin/opencode"]
     /// Paths that are executable files; `settings.save` refuses any other new path.
-    public var executableFiles: Set<String> = ["/Users/me/.local/bin/claude", "/opt/homebrew/bin/codex", "/usr/local/bin/claude", "/usr/local/bin/codex"]
+    public var executableFiles: Set<String> = ["/Users/me/.local/bin/claude", "/opt/homebrew/bin/codex", "/opt/homebrew/bin/opencode",
+                                               "/usr/local/bin/claude", "/usr/local/bin/codex"]
+    /// Core's words for a `hosts.check` that fails (a host that is not connected, say). Nil: the check answers.
+    public var hostCheckFailure: String?
 
     private func expanded(_ path: String) -> String { path.hasPrefix("~/") ? "/Users/me/" + path.dropFirst(2) : path }
 
@@ -217,8 +223,8 @@ public final class FakeCoreState: @unchecked Sendable {
 
     func programs() -> [AgentProgram] {
         lock.withLock {
-            AgentKind.allCases.map { agent in
-                let set = agent == .claude ? settings.claudePath : settings.codexPath
+            (kindsEnabled ? [AgentKind.claude, AgentKind.codex, AgentKind.openCode] : [AgentKind.claude, AgentKind.codex]).map { agent in
+                let set = agent == .claude ? settings.claudePath : agent == .codex ? settings.codexPath : settings.opencodePath ?? ""
                 if !set.isEmpty {
                     let full = expanded(set)
                     return AgentProgram(agent: agent, source: .setting, path: full,
@@ -583,8 +589,16 @@ public final class FakeCoreState: @unchecked Sendable {
             if let amount = s.aws?.costMinUsd, amount < 0 { throw RPCFailure(-32602, "cost_min_usd must be 0 or more") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
+            try checkProgramPath(.openCode, s.opencodePath ?? "", was: old.opencodePath ?? "")
             lock.withLock { settings = s; savedSettingsKeys.append(Array(sent.keys)) }
             return try enc(s)
+        case "agents.kinds":
+            guard kindsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try enc(["kinds": kinds])
+        case "hosts.check":
+            if let hostCheckFailure { throw RPCFailure(-32005, hostCheckFailure) }
+            let json = #"{"host": "local", "connected": true, "clis": [{"agent": "claude", "found": true, "path": "/usr/local/bin/claude", "version": "2.1.0", "logged_in": true}, {"agent": "codex", "found": true, "path": "/usr/local/bin/codex", "version": "0.9.0"}, {"agent": "opencode", "found": true, "path": "/opt/homebrew/bin/opencode", "version": "2.6.7", "providers": ["anthropic", "openrouter"]}]}"#
+            return try CoreJSON.decoder.decode(JSONValue.self, from: Data(json.utf8))
         case "agents.programs":
             guard programsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(programs())
@@ -606,6 +620,7 @@ public final class FakeCoreState: @unchecked Sendable {
                 ?? AgentHost(name: name, sshTarget: try str("ssh_target"), daemonVersion: nil, status: .connecting, claudePath: "", codexPath: "")
             if let path = try? str("claude_path") { h.claudePath = path }
             if let path = try? str("codex_path") { h.codexPath = path }
+            if let path = try? str("opencode_path") { h.opencodePath = path }
             lock.withLock { if let i = hosts.firstIndex(where: { $0.name == name }) { hosts[i] = h } else { hosts.append(h) } }
             emit?(.hostChanged(h))
             return try enc(h)

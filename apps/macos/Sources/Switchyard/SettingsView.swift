@@ -187,7 +187,7 @@ private struct AgentsPane: View {
         SettingsDraft(page: .agents) { draft in
             SettingsColumn {
                 Section("Defaults") {
-                    Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                    Picker("Agent", selection: draft.defaultAgent) { ForEach(store.agentKinds.offered(keeping: draft.wrappedValue.defaultAgent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
                     if draft.wrappedValue.stepLists != nil {
                         Toggle("Let agents keep a list of their steps", isOn: Binding(get: { draft.wrappedValue.stepLists ?? true }, set: { draft.wrappedValue.stepLists = $0 }))
                         Text("Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
@@ -227,11 +227,15 @@ private struct AgentsPane: View {
                 Section("Programs") {
                     ProgramRow(agent: .claude, path: draft.claudePath)
                     ProgramRow(agent: .codex, path: draft.codexPath)
+                    if store.agentKinds.info(.openCode) != nil {
+                        ProgramRow(agent: .openCode, path: Binding(get: { draft.wrappedValue.opencodePath ?? "" },
+                                                                   set: { draft.wrappedValue.opencodePath = $0 }))
+                    }
                     if let note = OtherComputers.pageNote(store.hosts) { Text(note).font(.caption).foregroundStyle(.secondary) }
                 }
             }
         }
-        .task { await store.loadPrograms() }
+        .task { await store.loadPrograms(); await store.checkHost(localHostName) }
         // What agents are told is read at once only while it can be seen.
         .onAppear { store.plan.taughtShown(true) }
         .onDisappear { store.plan.taughtShown(false) }
@@ -288,7 +292,20 @@ private struct ProgramRow: View {
                 Button("Automatic") { path = "" }.disabled(path.isEmpty)
             }
             status
+            if agent == .openCode, let cli = store.hostChecks[localHostName]?.clis.first(where: { $0.agent == agent }) {
+                checkLines(AgentCheckView(cli: cli, name: store.agentKinds.name(of: agent)))
+            }
         }
+    }
+
+    @ViewBuilder private func checkLines(_ view: AgentCheckView) -> some View {
+        if let version = view.version { Text("Version \(version)").foregroundStyle(.secondary) }
+        if let providers = view.providers { Text(providers).foregroundStyle(.secondary) }
+        if let command = view.command {
+            Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                .accessibilityLabel("Command: \(command)")
+        }
+        if let problem = view.problem { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
     }
 
     @ViewBuilder private var status: some View {
@@ -321,7 +338,7 @@ private struct RepoEditor: View {
             Form {
                 LabeledContent("Path") { Text(repo.path).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
                 TextField("Default base branch", text: $repo.defaultBaseBranch)
-                Picker("Default agent", selection: $repo.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Default agent", selection: $repo.defaultAgent) { ForEach(store.agentKinds.offered(keeping: repo.defaultAgent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
                 HStack {
                     TextField("Worktree root", text: $repo.worktreeRoot).font(.system(.body, design: .monospaced))
                     Button("Choose…") { if let p = pickFolder(message: "Worktree root") { repo.worktreeRoot = p } }
@@ -520,6 +537,7 @@ struct HostsView: View {
     @State private var showAdd = false
     @State private var removing: AgentHost?
     @State private var choosing: AgentHost?
+    @State private var checking: AgentHost?
 
     var body: some View {
         Group {
@@ -539,6 +557,7 @@ struct HostsView: View {
         .navigationTitle(embedded ? "Settings" : "Hosts")
         .sheet(isPresented: $showAdd) { AddHostSheet() }
         .sheet(item: $choosing) { HostProgramsSheet(host: $0) }
+        .sheet(item: $checking) { HostCheckSheet(host: $0) }
         .confirmation(isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), title: "Remove host \(removing?.name ?? "")?",
                       message: "Agents already running on it are not stopped.") {
             let name = removing?.name
@@ -585,12 +604,43 @@ struct HostsView: View {
             if let v = host.daemonVersion { Badge(text: "v\(v)") }
             // An older Core does not send the paths and could not save them.
             if host.name != localHostName, host.claudePath != nil { Button("Programs…") { choosing = host } }
+            Button("Check…") { checking = host }
             if host.name != localHostName { Button("Remove", role: .destructive) { removing = host } }
         }
         .accessibilityElement(children: .combine)
     }
 
     private func color(_ s: HostStatus) -> Color { s == .connected ? .green : s == .connecting || s == .needsUpdate ? .yellow : .red }
+}
+
+/// What each program of a computer answers: one row for each kind of agent the table knows.
+private struct HostCheckSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let host: AgentHost
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Check of \(host.name)").font(.headline)
+            if let words = store.hostCheckErrors[host.name] {
+                Label(words, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
+                HStack { Button("Try again") { Task { await store.checkHost(host.name) } } ; Spacer() }
+            } else if let check = store.hostChecks[host.name] {
+                ForEach(HostCheckRow.rows(for: check, kinds: store.agentKinds), id: \.agent) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name).fontWeight(.medium)
+                        Text(row.text).foregroundStyle(row.answered ? .secondary : .orange).textSelection(.enabled)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            } else {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(.secondary) }
+            }
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(20).frame(minWidth: 380, alignment: .leading)
+        .task { await store.checkHost(host.name) }
+    }
 }
 
 /// Which `claude` and `codex` start on another computer. Core asks that computer before it saves.
@@ -606,6 +656,9 @@ private struct HostProgramsSheet: View {
             Form {
                 TextField(AgentKind.claude.label, text: Binding(get: { host.claudePath ?? "" }, set: { host.claudePath = $0 }), prompt: Text("Found automatically"))
                 TextField(AgentKind.codex.label, text: Binding(get: { host.codexPath ?? "" }, set: { host.codexPath = $0 }), prompt: Text("Found automatically"))
+                if store.agentKinds.info(.openCode) != nil {
+                    TextField(store.agentKinds.name(of: .openCode), text: Binding(get: { host.opencodePath ?? "" }, set: { host.opencodePath = $0 }), prompt: Text("Found automatically"))
+                }
             }.formStyle(.grouped).font(.system(.body, design: .monospaced))
             Text("Full paths on that computer. Used from the next start of an agent.").font(.caption).foregroundStyle(.secondary)
             HStack {

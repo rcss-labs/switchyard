@@ -55,7 +55,7 @@ struct AgentProgramModelTests {
         let (server, store) = try started(); defer { store.stop(); server.stop() }
         #expect(await waitUntil { store.hasLoaded })
         await store.loadPrograms()
-        #expect(store.programs.map(\.agent) == [.claude, .codex])
+        #expect(store.programs.map(\.agent) == [.claude, .codex, .openCode])
         #expect(store.programs.allSatisfy { $0.source == .found && $0.path != nil })
         #expect(store.programsSupported == true)
         #expect(!store.programsLoading)

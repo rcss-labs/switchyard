@@ -141,6 +141,12 @@ struct InboxView: View {
     }
 }
 
+/// The caption under the attachments of a start form: OpenCode gets no pictures from Switchyard.
+func startFormAttachmentsCaption(_ kinds: AgentKinds, _ agent: AgentKind) -> String {
+    kinds.offersPictures(agent) ? "Drop files here, paste a picture, or use the paper clip."
+        : "Drop files here or use the paper clip. Pictures are not passed to \(kinds.name(of: agent))."
+}
+
 /// A click into the list or the item says that the owner looks at what is selected, also when it changes
 /// no selection. It takes nothing away from what is clicked.
 private struct ClickWatcher: NSViewRepresentable {
@@ -321,7 +327,8 @@ struct SendToAgentSheet: View {
                         Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
                     }
                 }
-                Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Agent", selection: $agent) { ForEach(store.agentKinds.offered(keeping: agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
+                ForEach(store.agentKinds.startNotes(for: agent), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                 Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
@@ -346,7 +353,7 @@ struct SendToAgentSheet: View {
             }
             }
             if store.attachmentsSupported {
-                AttachmentsField(files: files)
+                AttachmentsField(files: files, caption: startFormAttachmentsCaption(store.agentKinds, agent))
                 if let message = files.askWithoutFiles { WithoutFilesNote(message: message) { Task { await create(withoutFiles: true) } } }
             }
             AccountPreviewLine(repo: needsRepo ? (repoPath.isEmpty ? nil : repoPath) : (folder.isEmpty ? nil : folder), host: host)
@@ -499,7 +506,7 @@ struct NewAgentSheet: View {
                 Text("Leave it empty to start at a blank terminal.").font(.caption).foregroundStyle(.secondary)
             }
             }
-            if store.attachmentsSupported { AttachmentsField(files: files) }
+            if store.attachmentsSupported { AttachmentsField(files: files, caption: startFormAttachmentsCaption(store.agentKinds, agent)) }
             Form {
                 TextField("Name", text: $name, prompt: Text("Untitled agent"))
                 Picker("Workspace", selection: Binding(get: { kind }, set: { chose(kind: $0) })) { ForEach(Kind.allCases) { Text($0.rawValue).tag($0) } }
@@ -525,7 +532,8 @@ struct NewAgentSheet: View {
                 case .scratch:
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
-                Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Agent", selection: $agent) { ForEach(store.agentKinds.offered(keeping: agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
+                ForEach(store.agentKinds.startNotes(for: agent), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                 if agent == suggestedByLimits { Text("\(agent.label) has more left").font(.caption).foregroundStyle(.secondary) }
                 Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
