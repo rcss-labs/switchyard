@@ -6,7 +6,7 @@ use crate::panel_tests::{all, named};
 use crate::runterm::tests::{pump_until, pump_until_idle, rig_with_agent};
 use adw::prelude::*;
 use app_core::controller::Controller;
-use app_core::testing::{enable_telemetry, FakeCore, FakeData};
+use app_core::testing::{enable_copies, enable_telemetry, FakeCore, FakeData};
 use serde_json::json;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,6 +28,181 @@ pub fn the_telemetry_page() {
     test_shows_the_answer();
     the_preview_is_shown_as_it_came();
     status_is_not_asked_while_the_page_is_hidden();
+    a_late_save_answer_keeps_what_was_edited_since();
+    the_tabs_make_room_for_every_page_there_is();
+    a_test_answer_does_not_outlive_a_save();
+    what_was_said_of_the_address_and_the_cursor_stay();
+    an_older_status_never_replaces_a_newer_one();
+    the_preview_is_asked_once_and_not_shown_on_another_page();
+    what_a_newer_core_put_in_the_setting_survives_a_save();
+}
+
+fn pause(milliseconds: u64) {
+    let until = Instant::now() + Duration::from_millis(milliseconds);
+    pump_until("a while", || Instant::now() > until);
+}
+
+/// The next call of `method` is answered this much later, with what is true when it is asked.
+fn later(host: &Host, method: &str, milliseconds: u64) {
+    let delay = Duration::from_millis(milliseconds);
+    host.core.data().later.late.insert(method.into(), delay);
+}
+
+fn a_late_save_answer_keeps_what_was_edited_since() {
+    // The plain save, and the second try with the saved address.
+    for refused in [false, true] {
+        let host = Host::open(move |data| data.settings.telemetry.on = refused);
+        let on: adw::SwitchRow = host.widget("sy-telemetry-on");
+        let agents: adw::SwitchRow = host.widget("sy-telemetry-name-agents");
+        let hosts: adw::SwitchRow = host.widget("sy-telemetry-name-hosts");
+        if refused {
+            on.set_active(false);
+            host.widget::<adw::EntryRow>("sy-telemetry-address")
+                .set_text("http://example.com");
+        } else {
+            on.set_active(true);
+        }
+        agents.set_active(true);
+        later(&host, method::SETTINGS_SAVE, 600);
+        host.click("sy-settings-save");
+        pump_until("the save is under way", || {
+            host.asked(method::SETTINGS_SAVE) == 1
+        });
+        on.set_active(refused);
+        hosts.set_active(true);
+        pump_until("saved", || host.text("sy-telemetry-saved") == "Saved");
+        assert_eq!(on.is_active(), refused, "the newer edit stays");
+        assert!(agents.is_active() && hosts.is_active());
+        assert_eq!(
+            host.text("sy-telemetry-unsaved"),
+            "Test and the preview use what is saved."
+        );
+        host.close();
+    }
+}
+
+fn the_tabs_make_room_for_every_page_there_is() {
+    let host = Host::new(|data| {
+        enable_telemetry(data);
+        enable_copies(data);
+    });
+    pump_until("the disk page", || {
+        SettingsPage::offered(&host.controller.snapshot()).contains(&SettingsPage::Disk)
+    });
+    host.view.show_page(SettingsPage::Telemetry);
+    let strip = || {
+        all(&host.root(), &|w| {
+            w.downcast_ref::<gtk::ToggleButton>()
+                .is_some_and(|b| b.label().as_deref() == Some("Telemetry"))
+        })
+        .remove(0)
+        .parent()
+        .unwrap()
+    };
+    let at = |width: i32| {
+        host.window.set_default_size(width, 800);
+        pump_until("the width", || host.view.root.width() == width);
+        pump_until_idle();
+        pause(300);
+        strip()
+    };
+    // The ten tabs are about 969 px wide.
+    assert!(!at(980).is_mapped(), "a drop-down where they would not fit");
+    let wide = at(1100);
+    assert!(wide.is_mapped(), "tabs where they fit");
+    assert!(wide.width() + 16 <= 1100, "{}", wide.width());
+    host.close();
+}
+
+fn a_test_answer_does_not_outlive_a_save() {
+    let host = Host::open(|_| {});
+    host.click("sy-telemetry-test");
+    pump_until("the answer", || !host.text("sy-telemetry-tested").is_empty()
+        && host.text("sy-telemetry-tested") != "Testing\u{2026}");
+    host.widget::<adw::SwitchRow>("sy-telemetry-name-agents")
+        .set_active(true);
+    host.click("sy-settings-save");
+    pump_until("saved", || host.text("sy-telemetry-saved") == "Saved");
+    assert_eq!(host.text("sy-telemetry-tested"), "");
+    // One that is still under way is dropped.
+    later(&host, method::TELEMETRY_TEST, 800);
+    host.click("sy-telemetry-test");
+    host.widget::<adw::SwitchRow>("sy-telemetry-name-hosts")
+        .set_active(true);
+    host.click("sy-settings-save");
+    pump_until("saved", || host.text("sy-telemetry-saved") == "Saved");
+    let test: gtk::Button = host.widget("sy-telemetry-test");
+    pump_until("the late answer", || test.is_sensitive());
+    assert_eq!(host.text("sy-telemetry-tested"), "");
+    host.close();
+}
+
+fn what_was_said_of_the_address_and_the_cursor_stay() {
+    let host = Host::open(|data| data.settings.telemetry.on = true);
+    let address: adw::EntryRow = host.widget("sy-telemetry-address");
+    address.set_text("http://example.com");
+    host.click("sy-settings-save");
+    pump_until("the refusal", || {
+        !host.text("sy-telemetry-address-error").is_empty()
+    });
+    address.set_position(4);
+    host.core.data().settings.telemetry.names.hosts = true;
+    host.controller.load_settings();
+    pump_until("the new settings", || {
+        host.controller.snapshot().settings.unwrap().telemetry.names.hosts
+    });
+    host.view.refresh(&host.controller.snapshot());
+    pump_until_idle();
+    assert_eq!(address.position(), 4);
+    assert_eq!(
+        host.text("sy-telemetry-address-error"),
+        "Use https, or http to this computer."
+    );
+    host.close();
+}
+
+fn an_older_status_never_replaces_a_newer_one() {
+    let host = Host::open(|_| {});
+    let asked = host.asked(method::TELEMETRY_STATUS);
+    later(&host, method::TELEMETRY_STATUS, 1500);
+    pump_until("the slow look", || {
+        host.asked(method::TELEMETRY_STATUS) > asked
+    });
+    host.status(json!({"state": "paused", "figures": 0, "without_names": false, "tools": []}));
+    pump_until("the newer one", || host.text("sy-telemetry-status") == "paused");
+    pause(2000);
+    assert_eq!(host.text("sy-telemetry-status"), "paused");
+    host.close();
+}
+
+fn the_preview_is_asked_once_and_not_shown_on_another_page() {
+    let host = Host::open(|_| {});
+    let show: gtk::Button = host.widget("sy-telemetry-show");
+    later(&host, method::TELEMETRY_PREVIEW, 800);
+    host.click("sy-telemetry-show");
+    assert!(!show.is_sensitive());
+    host.view.show_page(SettingsPage::General);
+    pause(1200);
+    assert!(show.is_sensitive());
+    assert!(all(&host.root(), &|w| w.widget_name() == "sy-telemetry-preview-text").is_empty());
+    host.close();
+}
+
+fn what_a_newer_core_put_in_the_setting_survives_a_save() {
+    let host = Host::open(|data| {
+        data.telemetry.as_mut().unwrap().newer =
+            json!({"header": "x", "names": {"branches": true}});
+    });
+    host.widget::<adw::SwitchRow>("sy-telemetry-name-agents")
+        .set_active(true);
+    host.click("sy-settings-save");
+    pump_until("saved", || host.text("sy-telemetry-saved") == "Saved");
+    let sent = host.core.last_params(method::SETTINGS_SAVE).unwrap();
+    let sent = &sent["settings"]["telemetry"];
+    assert_eq!(sent["header"], json!("x"));
+    assert_eq!(sent["names"]["branches"], json!(true));
+    assert_eq!(sent["names"]["agents"], json!(true));
+    host.close();
 }
 
 struct Host {
@@ -238,7 +413,7 @@ fn a_preview_of_a_megabyte_does_not_freeze() {
     pump_until_idle();
     eprintln!("a preview of 1 MB: {:?}", started.elapsed());
     assert!(
-        started.elapsed() < Duration::from_secs(20),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
@@ -430,7 +605,7 @@ fn test_shows_the_answer() {
         .set_text("https://otel.example.com");
     host.click("sy-telemetry-test");
     pump_until("the second answer", || {
-        host.text("sy-telemetry-tested") == "Test of what is saved: <i>no"
+        host.text("sy-telemetry-tested") == "The test failed: <i>no"
     });
     host.close();
 }

@@ -336,6 +336,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_test_is_said_to_have_failed() {
+        let failed = TelemetryTested {
+            ok: false,
+            answer: "404 gone".into(),
+        };
+        assert_eq!(
+            tested_line(&failed, true),
+            "The test failed: the collector said 404 gone"
+        );
+    }
+
+    #[test]
     fn a_refused_address_is_said_beside_the_field() {
         let refused = RpcError::Rpc {
             code: error_code::INVALID_PARAMS,
@@ -462,7 +474,7 @@ mod tests {
         );
         assert_eq!(
             tested_line(&tested(false, "Connection refused"), false),
-            "Test: Connection refused"
+            "The test failed: Connection refused"
         );
         assert_eq!(
             tested_line(&tested(true, "200"), true),
