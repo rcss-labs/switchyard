@@ -39,6 +39,7 @@ mod remove;
 mod running;
 pub(crate) mod runs;
 mod search;
+pub(crate) mod servers;
 mod sessions;
 mod slack_marks;
 mod suggest;
@@ -134,6 +135,8 @@ pub struct Engine {
     running: running::RunningState,
     timeline: timeline_log::TimelineLog,
     tunnels: tunnels::TunnelsState,
+    #[allow(dead_code)] // read by the servers tasks
+    servers: servers::State,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -276,6 +279,7 @@ impl Engine {
             direct_watch: Mutex::new(Default::default()),
             resuming: Mutex::new(Default::default()),
             old_tmux: Mutex::new(switchyard_proto::oldtmux::OldServer::None),
+            servers: Default::default(),
             runs: runs::RunTable::new(),
             told_credentials: Mutex::default(),
             recovered: tokio::sync::watch::channel(false).0,
@@ -529,6 +533,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_LOGS,
             switchyard_proto::CAPABILITY_YUMDRAKE,
             switchyard_proto::CAPABILITY_AWS_INBOX,
+            switchyard_proto::CAPABILITY_SERVERS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -549,6 +554,15 @@ impl Api for Engine {
         // A remote link only reaches its own methods (the dispatcher sees to it).
         match call {
             Call::SessionsList => self.sessions_list(None),
+            Call::ServersList(p) => to_value(&self.servers_list(&p.session_id).await?),
+            Call::ServersSave(p) => to_value(&self.servers_save(p).await?),
+            Call::ServersRemove(p) => to_value(&self.servers_remove(p).await?),
+            Call::ServersAccept(p) => to_value(&self.servers_accept_key(p).await?),
+            Call::ServersTry(p) => to_value(&self.servers_try(p).await?),
+            Call::ServersOpen(p) => self.servers_open(p).await,
+            Call::ServersSecret(p) => self.servers_secret(p).await,
+            Call::ServersHostKey(p) => self.servers_host_key(p).await,
+            Call::ServersResult(p) => self.servers_result(p).await,
             Call::AgentsOpen(p) => self.agents_open(scope, p).await,
             Call::AgentsList(p) => self.agents_list(scope, &p.opener),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),

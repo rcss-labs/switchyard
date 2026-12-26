@@ -702,6 +702,8 @@ impl AppState {
             }
             // The controller lists the tunnels again.
             Event::TunnelsChanged {} => None,
+            // The controller lists the servers again.
+            Event::ServersChanged { .. } => None,
             Event::LogChanged { file } => {
                 self.take_log(*file);
                 None

@@ -135,6 +135,11 @@ pub enum Event {
         steps: Vec<Step>,
         reason: String,
     },
+    /// The servers of an agent, or the state or key of one, changed; clients that show them
+    /// call `servers.list` again.
+    ServersChanged {
+        session_id: String,
+    },
     /// An entry of `connectors.list` changed; clients re-list.
     ConnectorsChanged {},
     /// Skills, plugins or marketplaces changed; clients re-list.
@@ -231,6 +236,8 @@ pub enum NoticeKind {
     LimitWaits,
     /// An agent opened another one: the title names both, the session is the new one.
     AgentOpened,
+    /// An agent's own connection to a server needs the owner: the title is the session's name.
+    ServerNeedsYou,
 }
 
 /// Core watches for circles: `Session.circles`, `sessions.circles`, `sessions.tell`.
@@ -286,8 +293,21 @@ pub const CAPABILITY_LOGS: &str = "logs";
 pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 /// The connector `aws`, `aws.profiles` and the setting `aws`.
 pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
+/// `servers.*`, the event `servers_changed` and the notice `server_needs_you`.
+pub const CAPABILITY_SERVERS: &str = "servers";
 
 pub mod method {
+    pub const SERVERS_LIST: &str = "servers.list";
+    pub const SERVERS_SAVE: &str = "servers.save";
+    pub const SERVERS_REMOVE: &str = "servers.remove";
+    pub const SERVERS_ACCEPT_KEY: &str = "servers.accept_key";
+    pub const SERVERS_TRY: &str = "servers.try";
+    pub const SERVERS_OPEN: &str = "servers.open";
+    /// The last three, with `servers.list`, are what `yard` asks.
+    pub const SERVERS_SECRET: &str = "servers.secret";
+    pub const SERVERS_HOST_KEY: &str = "servers.host_key";
+    pub const SERVERS_RESULT: &str = "servers.result";
+
     pub const TIMELINE_GET: &str = "timeline.get";
 
     pub const TUNNELS_LIST: &str = "tunnels.list";

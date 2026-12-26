@@ -43,6 +43,10 @@ pub const AGENT_METHODS: &[&str] = &[
     "agents.list",
     "creds.aws",
     "creds.git",
+    "servers.list",
+    "servers.secret",
+    "servers.host_key",
+    "servers.result",
 ];
 
 /// What `yard run --host` reports and the Runner relays up the link.

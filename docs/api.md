@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -142,7 +142,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -153,6 +153,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
 | `connector_refused` | Jira, GitHub, Slack, AWS or one of the two Yumdrake logins ("Yumdrake's Inbox login", "Yumdrake's agents' login") no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem`. AWS while another login still works: "An AWS login has expired" (see "AWS") |
+| `server_needs_you` | An agent's own connection to a server needs the owner (see "Servers") | The session's name; the server's name and why |
 
 | `pull_request_checks` | Checks of a pull request failed; once for each commit | The session's name and "checks failed"; which failed |
 | `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
@@ -914,9 +915,9 @@ servers.accept_key {session_id, id, fingerprint} -> Servers
 servers.try        {session_id, id} -> Servers                (answers when the try is over, at most 30 s)
 servers.open       {session_id, id} -> {argv: string[]}       (RDP only: what the app runs to open the desktop)
 
-servers.secret     {session_id, id, prompt} -> {secret}       (for `yard`)
-servers.host_key   {session_id, id, asked, key_type?, key?} -> {lines: string[]}
-servers.result     {session_id, id, revision, outcome, detail?} -> {}
+servers.secret     {session_id, id, attempt, prompt} -> {secret}       (for `yard`)
+servers.host_key   {session_id, id, attempt, asked, key_type?, key?} -> {lines: string[]}
+servers.result     {session_id, id, attempt, revision, outcome, detail?} -> {logged_in: bool}
 
 Servers     {servers: Server[], protocols: string[], computer, secret_store, usable, note?, rdp_program?: {name, takes_password}}
 Server      {id, name, protocol, address, port?, user?, auth, key_file?, has_secret, host_key: HostKey,
@@ -953,9 +954,10 @@ KeyPrint    {key_type, fingerprint, at}
 - `name`: 1 to 40 of `A-Z a-z 0-9 - _ .`, beginning with a letter or digit. Upper and lower case do not tell two names of one session apart: -32005 "This agent already has a server named NAME."
 - `address`: letters, digits, `.`, `-`, `_`, `:` and `%`, 1 to 253, not beginning with `-`. With `@`, with `://`, or as `host:port` (one `:` followed by digits only): -32602 "Put the user name and the port into their own fields."
 - `port`: 1 to 65535. `user`: at most 64 of letters, digits, `.`, `_`, `-`, not beginning with `-`; for `rdp` also one `\` or one `@`.
-- `key_file`: required with `auth: key_file`. A full path or one beginning with `~/`, at most 1024, no control character, not beginning with `-`. The file is not looked at here; a try does.
+- `key_file`: required with `auth: key_file`. A full path or one beginning with `~/`, at most 1024, no control character, not beginning with `-`, and without `%` and `${` (`ssh` expands them in `-i` and would open another file than the one checked). The file is not looked at here; a try does.
 - `secret`, when not empty, is written to the key store first (service `switchyard-server`, account `SESSION.ID`); when that fails nothing is saved (-32004). At most 8192 bytes, one line. Without `secret` the stored one stays. `forget_secret: true` deletes it. It is deleted by itself when `auth` changes. Only `password` and `key_file` take one (-32602 otherwise).
 - A change of `address` or `port` forgets the accepted and the offered key and makes the state `new`. Any change that raises `revision` clears a `refused` problem.
+- A refusal that belongs to a field carries `data: {field}`, one of `name`, `protocol`, `address`, `port`, `user`, `auth`, `key_file` or `secret`, so that an app shows the sentence beside it; so does the -32005 for a second server of the same name (`name`).
 - -32602 for a protocol not in `protocols`, an `auth` the protocol does not have, or a field out of its rules; the message says which. -32005 for the 21st server, and for a session that is `done`. -32001 for an unknown session or id.
 
 **`servers.remove`** deletes the server, its accepted key and its secret. An entry of the key store that cannot be deleted is deleted at Core's next start; the call still succeeds.
@@ -968,9 +970,12 @@ KeyPrint    {key_type, fingerprint, at}
 
 **For `yard`.** These three, and `servers.list`, are also served over a host's link, for sessions of that host (docs/remote.md, "Who may call what"). The six others are unknown there (-32601).
 
-- `servers.secret` answers the stored secret. -32004 unless all of this holds: the session is `running` or `waiting_on_me`; the server's `host_key.state` is `accepted`; it has no `refused` problem; `prompt` is the question the login expects. For `ssh` with `password`: a prompt that ends in `password:` (case ignored, spaces at the end ignored) and holds no `passphrase`. With `key_file`: one that begins with `Enter passphrase for key`. For `rdp`: exactly `rdp`. A `key_file` server without a stored secret answers -32004 and is remembered as "asked for a passphrase" until the next `servers.result`. A key store that cannot be read is -32004 and a `credential_unavailable` notice. -32001 for an unknown server. `prompt` has at most 300 characters and is neither stored, logged nor shown.
+- `servers.secret` answers the stored secret. -32004 unless all of this holds: the session is `running` or `waiting_on_me`; the server's `host_key.state` is `accepted`; it has no `refused` problem; the accepted key was offered for this server in this `attempt` (below); `prompt` is the question the login expects. For `ssh` with `password`: a prompt that ends in `password:` (case ignored, spaces at the end ignored) and holds no `passphrase`. With `key_file`: one that begins with `Enter passphrase for key`. For `rdp`: exactly `rdp`. A `key_file` server without a stored secret answers -32004 and is remembered as "asked for a passphrase" until the next `servers.result`. A key store that cannot be read is -32004 and a `credential_unavailable` notice. -32001 for an unknown server. `prompt` has at most 300 characters and is neither stored, logged nor shown.
+- `attempt` (these two methods and `servers.result`, required, 32 lower-case hex digits): each `yard connect`, check or open makes one at random and sends it with all of them. `servers.secret` answers only when, in that same attempt, `servers.host_key` for that server carried the accepted key (for `rdp` the accepted certificate), only once for each attempt, and only within 60 seconds of that key; else -32004. A jump host logs in before the server's key is seen, so it gets no secret.
 - `servers.host_key`: `asked` is the name the program looks up (`%H` of `KnownHostsCommand`, such as `[10.0.4.17]:2222`; for `rdp` the address): at most 300 of letters, digits, `.`, `-`, `_`, `:`, `%`, `[`, `]`. `key_type` and `key` (base64, at most 16 384 characters) are what the server offered, absent when the program only asks. Core works out the fingerprint itself. An offered key that is not the accepted one makes `host_key.state` `offered` or `changed` and the server `needs_you`; the accepted one, offered again, ends `changed`. `lines` are known_hosts lines, `ASKED KEY_TYPE KEY`, for the accepted key: none or one. The session need not be running.
-- `servers.result`: how a login ended. `outcome`: `ok`, `refused`, `host_key`, `unreachable`, `key_file`, `no_program`, `old_program`, `failed`. `detail`: for `unreachable` one of `refused`, `timeout`, `name` or absent; for `key_file` `missing` or `open`; for `failed` the program's own last line, at most 200 plain characters. A `revision` older than the server's is ignored. `ok` makes the server `ready` and clears its problem. `refused` makes it `needs_you`; after a question for a passphrase that had none, the kind is `passphrase`. `unreachable` and `failed` never keep the secret back. The texts of `problem` are Core's own, in the table of the design.
+- `servers.result`: how a login ended. `outcome`: `ok`, `refused`, `host_key`, `unreachable`, `key_file`, `no_program`, `old_program`, `failed`; one that Core does not know counts as `failed`. `detail`: for `unreachable` one of `refused`, `timeout`, `name` or absent; for `key_file` `missing` or `open`; for `failed` a sentence of `yard` (never the command's stderr), at most 200 plain characters. A `revision` older than the server's is ignored. `ok` makes the server `ready` and clears its problem. `refused` makes it `needs_you` when the secret was given in that `attempt`, or the way of signing in takes none; after a question for a passphrase that had none, the kind is `passphrase`. When Core withheld the secret in that `attempt` (the key store could not be read, the attempt rule, a question that is not expected, no stored password), the login program says "refused" all the same: the server is not marked as refused, Core's reason stays or becomes the problem (key store: "The password could not be read from KWallet."; else `failed`), and nothing is held back afterwards. `unreachable` and `failed` never keep the secret back.
+  `yard` sends `ok` with the attempt at the moment the login works (`ssh` says so through `LocalCommand`), and another result when the connection ends. The answer's `logged_in` is true when this attempt already had an `ok` (an `ok` that is that first one answers false). After an `ok`, a later `refused`, `host_key`, `unreachable` or `failed` of the same attempt changes nothing: it says how the connection ended, not how the login did.
+  Logins that never report are counted: the attempts of a server that got the secret and ended without `ok`, or are older than 60 seconds without any result, since the last `ok` or the owner's last action. An attempt that still runs does not count, so several connections at once are fine. At three the secret is held back as after a refusal, with the problem "Three logins in a row did not finish.". The texts of `problem` are Core's own, in the table of the design.
 
 **The secret is never** in a log, a notice, an event, a command line, an environment variable, a file, or an answer other than that of `servers.secret`.
 
@@ -987,17 +992,28 @@ KeyPrint    {key_type, fingerprint, at}
 - For `ssh` it runs the `ssh` beside itself or on `PATH` (`SWITCHYARD_SSH` for tests), OpenSSH 8.5 or newer, with these and nothing from the server's fields but `-p`, `-l`, `-i` and the address after `--`:
 
   ```
+  -o IgnoreUnknown=ForkAfterAuthentication,SessionType,StdinNull,UseKeychain      (first)
   -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null
-  -o KnownHostsCommand="<yard>" servers host-key <id> %H %t %K      -o UpdateHostKeys=no
+  -o KnownHostsCommand="<yard>" servers host-key <id> <attempt> %H %t %K      -o UpdateHostKeys=no
+  -o VerifyHostKeyDNS=no -o NoHostAuthenticationForLocalhost=no
   -o NumberOfPasswordPrompts=1 -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3
   -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o Tunnel=no
-  -o ControlMaster=no -o ControlPath=none -o PermitLocalCommand=no -o RemoteCommand=none -o LogLevel=ERROR
-  password:  -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive
-  key_file:  -i PATH -o IdentitiesOnly=yes -o PreferredAuthentications=publickey
+  -o ControlMaster=no -o ControlPath=none -o RemoteCommand=none -o LogLevel=ERROR
+  -o PermitLocalCommand=yes -o LocalCommand='<yard>' servers logged-in <id> <attempt>
+  -o AddKeysToAgent=no      (macOS also -o UseKeychain=no)
+  -o ForkAfterAuthentication=no -o SessionType=default -o StdinNull=no
+  -o HostKeyAlgorithms=-*-cert-v01@openssh.com
+  password:  -o BatchMode=no -o PasswordAuthentication=yes -o KbdInteractiveAuthentication=yes
+             -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive
+  key_file:  -i PATH -o IdentitiesOnly=yes -o BatchMode=no -o PubkeyAuthentication=yes
+             -o PreferredAuthentications=publickey
   own:       -o BatchMode=yes
   ```
 
-  With `password` and `key_file` the environment of `ssh` gets `SSH_ASKPASS=<yard>`, `SSH_ASKPASS_REQUIRE=force` and `SWITCHYARD_ASKPASS=<id>`. A `yard` that finds `SWITCHYARD_ASKPASS` and has exactly one argument is the helper: it sends that argument as `prompt`, writes the secret and a line end to stdout, and ends with 1 and no output when Core refuses. `-t` with a terminal on stdin and stdout, else `-T`. Standard input and output are the caller's own; stderr is passed on, and a failed host key check is replaced by `yard`'s one line.
+  The environment of `ssh` gets `SHELL=/bin/sh`, which runs `LocalCommand`, and `SWITCHYARD_SERVERS_REVISION`. With `password` and `key_file` it also gets `SSH_ASKPASS=<yard>`, `SSH_ASKPASS_REQUIRE=force` and `SWITCHYARD_ASKPASS=<id>:<attempt>` (the server's id and the attempt of this connection). A `yard` that finds `SWITCHYARD_ASKPASS` and has exactly one argument is the helper: it sends that argument as `prompt`, writes the secret and a line end to stdout, and ends with 1 and no output when Core refuses. A yes/no question (such as the one about an unknown jump host key) it answers with `no`, without asking Core. `-t` with a terminal on stdin and stdout, else `-T`. Standard input and output are the caller's own; stderr is passed on, and a failed host key check is replaced by `yard`'s one line.
+- `yard servers logged-in <id> <attempt>` is what `ssh` runs at the moment of the login. It sends `servers.result` with `ok`, prints nothing and ends with 0, also when Core cannot be asked. When `ssh` ends, `yard` reports again; with `logged_in: true` in the answer, an exit code of 255 and whatever is on stderr are the command's own, and `yard` says at most that the connection broke.
+- Without a login, how it ended is read from the last line of `ssh`. A refusal counts when it names the `user@host` that `ssh -G` gives for the same options. A `detail` of `failed` is a sentence of `yard`, never a line of stderr.
+- What `yard` itself ends (the time limit, a removed server, a signal) is reported as `failed`. `ssh` does not outlive `yard`: a small shell that holds a pipe from `yard` ends `ssh`'s group when the pipe closes without a word.
 - While `ssh` runs, `yard` asks `servers.list` every 15 seconds and ends `ssh` when the server is gone or its `revision` is another. An answer that does not come ends nothing.
 - `--timeout`: seconds until `ssh` is ended (SIGTERM, then SIGKILL after 5 s); 600 without a terminal and none with one; 0 is none; at most 86 400.
 - For `rdp`, `yard connect` reads the certificate and reports it with `servers.host_key`, then, when a FreeRDP is there and the key is accepted, tries the login with it (`/auth-only`, the password on its standard input). It writes one sentence to stdout and ends with 0 when the server answers with the accepted certificate and the login was not refused. A command after `--` is refused with 255.

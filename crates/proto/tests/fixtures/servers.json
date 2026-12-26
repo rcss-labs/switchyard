@@ -1,0 +1,107 @@
+{
+  "servers": [
+    {
+      "id": "s1",
+      "name": "db1",
+      "protocol": "ssh",
+      "address": "db1.example",
+      "user": "deploy",
+      "auth": "password",
+      "has_secret": true,
+      "host_key": {
+        "state": "accepted",
+        "accepted": {
+          "key_type": "ssh-ed25519",
+          "fingerprint": "SHA256:Bta5dGXHsid8pl8wqy/jg5nNDGLrGsAQqbt5u+yc1w0",
+          "at": "2026-12-26T13:58:00Z"
+        }
+      },
+      "state": "ready",
+      "worked_at": "2026-12-26T14:02:00Z",
+      "revision": 2
+    },
+    {
+      "id": "s2",
+      "name": "build",
+      "protocol": "ssh",
+      "address": "192.0.2.17",
+      "port": 2222,
+      "auth": "key_file",
+      "key_file": "~/.ssh/id_deploy",
+      "has_secret": false,
+      "host_key": {
+        "state": "offered",
+        "offered": {
+          "key_type": "ssh-ed25519",
+          "fingerprint": "SHA256:Bta5dGXHsid8pl8wqy/jg5nNDGLrGsAQqbt5u+yc1w0",
+          "at": "2026-12-26T14:05:00Z"
+        }
+      },
+      "state": "needs_you",
+      "problem": { "kind": "host_key_new", "text": "Check the server's key." },
+      "revision": 1
+    },
+    {
+      "id": "s3",
+      "name": "legacy",
+      "protocol": "ssh",
+      "address": "legacy",
+      "auth": "own",
+      "has_secret": false,
+      "host_key": {
+        "state": "changed",
+        "accepted": {
+          "key_type": "ssh-ed25519",
+          "fingerprint": "SHA256:Bta5dGXHsid8pl8wqy/jg5nNDGLrGsAQqbt5u+yc1w0",
+          "at": "2026-12-25T09:00:00Z"
+        },
+        "offered": {
+          "key_type": "ssh-rsa",
+          "fingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+          "at": "2026-12-26T14:10:00Z"
+        }
+      },
+      "state": "needs_you",
+      "problem": {
+        "kind": "host_key_changed",
+        "text": "The server's key has changed. Nothing is sent to it until you accept the new key."
+      },
+      "revision": 1
+    },
+    {
+      "id": "s4",
+      "name": "win-desk",
+      "protocol": "rdp",
+      "address": "win1.example",
+      "user": "CORP\\pavel",
+      "auth": "password",
+      "has_secret": true,
+      "host_key": {
+        "state": "accepted",
+        "accepted": {
+          "key_type": "x509",
+          "fingerprint": "e3:b0:c4:42:98:fc:1c:14:9a:fb:f4:c8:99:6f:b9:24:27:ae:41:e4:64:9b:93:4c:a4:95:99:1b:78:52:b8:55",
+          "at": "2026-12-26T12:00:00Z"
+        }
+      },
+      "state": "new",
+      "revision": 1
+    },
+    {
+      "id": "s5",
+      "name": "shell",
+      "protocol": "winrm",
+      "address": "2001:db8::17",
+      "auth": "password",
+      "has_secret": false,
+      "host_key": { "state": "none" },
+      "state": "new",
+      "revision": 1
+    }
+  ],
+  "protocols": ["ssh", "rdp"],
+  "computer": "this computer",
+  "secret_store": "KWallet",
+  "usable": true,
+  "rdp_program": { "name": "FreeRDP", "takes_password": true }
+}
