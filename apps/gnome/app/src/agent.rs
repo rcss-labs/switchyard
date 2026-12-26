@@ -638,7 +638,7 @@ impl AgentView {
         }
         self.banner_sig.set(sig);
         clear_box(&self.banner);
-        for class in ["info", "error"] {
+        for class in ["info", "warning", "error"] {
             self.banner.remove_css_class(class);
         }
         let Some(banner) = banner else {
