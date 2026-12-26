@@ -2,7 +2,7 @@
 
 use super::super::*;
 use crate::call::{ServersRefParams, ServersResultParams};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,6 +30,8 @@ struct Rdp {
     found: Mutex<Option<(Instant, Option<RdpProgram>)>>,
     /// Held while it is looked for.
     looking: Arc<tokio::sync::Mutex<()>>,
+    /// The sessions whose list went out while the answer was old.
+    early: Mutex<HashSet<String>>,
 }
 
 /// Holds a server as being tried until it is dropped.
@@ -136,13 +138,32 @@ impl Engine {
     }
 
     /// `Servers.rdp_program`: what `yard servers open` would start on Core's computer, as last
-    /// found. Looking asks the owner's shell, which can take seconds, so that goes on beside.
-    pub(crate) async fn servers_rdp_program(&self) -> Option<RdpProgram> {
-        let kept = self.servers.check.rdp.found.lock().unwrap().clone();
+    /// found. Looking asks the owner's shell, which can take seconds, so that goes on beside;
+    /// the list of `session_id` is told of when the answer turns out another one.
+    pub(crate) async fn servers_rdp_program(&self, session_id: Option<&str>) -> Option<RdpProgram> {
+        let rdp = &self.servers.check.rdp;
+        let kept = rdp.found.lock().unwrap().clone();
+        let given = kept.as_ref().and_then(|(_, found)| found.clone());
         if !matches!(&kept, Some((at, _)) if at.elapsed() < RDP_KEPT) {
-            tokio::spawn(look_for_rdp(self.rdp_lookup()));
+            if let Some(id) = session_id {
+                rdp.early.lock().unwrap().insert(id.to_string());
+            }
+            let (engine, lookup, before) = (self.arc(), self.rdp_lookup(), given.clone());
+            let for_a_list = session_id.is_some();
+            tokio::spawn(async move {
+                let rdp = lookup.0.clone();
+                let found = look_for_rdp(lookup).await;
+                if for_a_list {
+                    let early = std::mem::take(&mut *rdp.early.lock().unwrap());
+                    if found != before {
+                        for id in early {
+                            engine.server_changed(&id);
+                        }
+                    }
+                }
+            });
         }
-        kept.and_then(|(_, found)| found)
+        given
     }
 
     fn rdp_lookup(&self) -> RdpLookup {

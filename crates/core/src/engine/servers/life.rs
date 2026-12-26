@@ -83,7 +83,8 @@ impl Engine {
         let _turn = self.servers.life.turn.lock().await;
         // The rows name the entries, so the entries go first, and the rows stay for the next
         // start when they could not.
-        if self.end_secrets(session_id).await {
+        // Rows that a newer version wrote stay for it: only they say what their entries are.
+        if self.end_secrets(session_id).await && !self.server_rows_unread(session_id) {
             if let Err(e) = self.store.delete_servers_of(session_id) {
                 tracing::warn!(session = %session_id, "servers not deleted: {e}");
             }
@@ -94,7 +95,7 @@ impl Engine {
     /// At Core's start: leftovers, then what belongs to no session or to a finished one.
     pub(crate) async fn servers_sweep(&self) {
         // Looked for now, so that the first list shows it.
-        self.servers_rdp_program().await;
+        self.servers_rdp_program(None).await;
         {
             let _turn = self.servers.life.turn.lock().await;
             self.delete_leftovers().await;

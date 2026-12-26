@@ -323,7 +323,6 @@ impl Engine {
     pub(crate) async fn servers_result(&self, p: ServersResultParams) -> ApiResult {
         let session = self.session(&p.session_id)?;
         let stored = self.server_row(&p.session_id, &p.id)?.stored;
-        self.servers_check_reported(&p.session_id, &p.id);
         let server = &stored.server;
         if p.revision != server.revision {
             return Err(changed_since());
@@ -333,6 +332,30 @@ impl Engine {
         let now = self.now();
         if outcome == OUTCOME_REACHED {
             return self.server_reached(&p, &stored, now);
+        }
+        if outcome == OUTCOME_OK && server.auth == AUTH_PASSWORD && stored.refused.is_none() {
+            // An `ok` of a login that never asked: the server wants no password of this user.
+            let unasked = {
+                let mut memory = self.memory();
+                let attempt = memory.attempt(which.clone(), &p.attempt, now);
+                let unasked = !attempt.ok
+                    && !attempt.ended
+                    && !attempt.other_key
+                    && !attempt.asked
+                    && attempt.key.as_ref().is_some_and(|(key, _, revision)| {
+                        stored.accepted.as_ref() == Some(key) && *revision == server.revision
+                    });
+                if unasked {
+                    attempt.ok = true;
+                    attempt.settled = true;
+                }
+                unasked
+            };
+            if unasked {
+                let text = "It let this user in without asking for the password.";
+                self.server_answered(&p, now, text)?;
+                return to_value(&ServerResult { logged_in: false });
+            }
         }
         // Whether "refused" is the server's word on a login it was given, and why not.
         let (logged_in, counts, no_passphrase, withheld) = {
@@ -395,6 +418,7 @@ impl Engine {
         }
         let computer = computer_of(&session);
         let detail = p.detail.as_deref();
+        let mut applied = false;
         let stored = self.change_server(&p.session_id, &p.id, |stored| {
             if stored.server.revision != p.revision {
                 return false;
@@ -406,6 +430,7 @@ impl Engine {
             {
                 return false;
             }
+            applied = true;
             let before = stored.clone();
             let server = &stored.server;
             let waiting =
@@ -468,6 +493,9 @@ impl Engine {
             }
             stored.server != before.server || stored.refused != before.refused
         })?;
+        if applied {
+            self.servers_check_reported(&p.session_id, &p.id);
+        }
         if outcome == OUTCOME_OK && stored.refused.is_none() {
             self.server_told_forget(&p.session_id, &p.id);
         } else if outcome != OUTCOME_OK {
@@ -499,25 +527,41 @@ impl Engine {
             (seen, attempt.ok)
         };
         if seen && !logged_in {
-            self.change_server(&p.session_id, &p.id, |stored| {
-                // A key that waits for the owner stays what the row says.
-                if stored.refused.is_some()
-                    || stored.server.revision != p.revision
-                    || stored.server.host_key.state != HOST_KEY_ACCEPTED
-                {
-                    return false;
-                }
-                stored.server.state = STATE_NEW.into();
-                stored.server.problem = Some(ServerProblem {
-                    kind: PROBLEM_REACHED.into(),
-                    text: "It answers. The password was not tried.".into(),
-                });
-                stored.server.worked_at = Some(now);
-                true
-            })?;
-            self.memory().tried.remove(&which);
+            self.server_answered(p, now, "It answers. The password was not tried.")?;
         }
         to_value(&ServerResult { logged_in })
+    }
+
+    /// Notes on a row that the server answered, without a password having been tried.
+    fn server_answered(
+        &self,
+        p: &ServersResultParams,
+        now: DateTime<Utc>,
+        text: &str,
+    ) -> Result<(), RpcError> {
+        let mut applied = false;
+        self.change_server(&p.session_id, &p.id, |stored| {
+            // A key that waits for the owner stays what the row says.
+            if stored.refused.is_some()
+                || stored.server.revision != p.revision
+                || stored.server.host_key.state != HOST_KEY_ACCEPTED
+            {
+                return false;
+            }
+            stored.server.state = STATE_NEW.into();
+            stored.server.problem = Some(ServerProblem {
+                kind: PROBLEM_REACHED.into(),
+                text: text.into(),
+            });
+            stored.server.worked_at = Some(now);
+            applied = true;
+            true
+        })?;
+        if applied {
+            self.servers_check_reported(&p.session_id, &p.id);
+            self.memory().tried.remove(&of(&p.session_id, &p.id));
+        }
+        Ok(())
     }
 
     /// Tells the owner once that an agent cannot go on with a server without them.

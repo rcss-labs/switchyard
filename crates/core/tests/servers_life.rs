@@ -858,3 +858,86 @@ async fn open_without_a_program_says_so() {
         "{message}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_whose_only_result_is_ignored_still_says_something() {
+    let (mut rig, _keychain) = rig_with(yard_in).await;
+    let dir = rig.root.clone();
+    let (id, _yard) = running(&mut rig).await;
+    let server_id = save(&mut rig, &id, "db1", "ssh").await;
+    // Of an older revision, and an `ok` of a connection that showed no key.
+    for (older, outcome) in [(1, "unreachable"), (0, "ok")] {
+        let mut client = trying(&rig, &dir, &id, &server_id).await;
+        let list = rig.ok("servers.list", json!({"session_id": id})).await;
+        let mut said = result(&id, &server_id, &list, outcome);
+        if older == 1 {
+            said["revision"] = json!(said["revision"].as_u64().unwrap() - 1);
+            rig.err("servers.result", said).await;
+        } else {
+            rig.ok("servers.result", said).await;
+        }
+        std::fs::remove_file(dir.join("hold")).unwrap();
+        let answer = client.recv().await.unwrap();
+        let tried = server(&answer["result"], &server_id);
+        assert_eq!(tried["problem"]["kind"], "failed", "{outcome}: {answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_was_early_hears_of_the_rdp_program() {
+    let (mut rig, _keychain) = rig_with(|c| {
+        let bin = c.home.parent().unwrap().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        script(&bin.join("remmina"), "exit 0");
+        let shell = c.home.parent().unwrap().join("slow-shell");
+        script(&shell, "/bin/sleep 1");
+        c.programs = Arc::new(
+            switchyard_runner::programs::ProgramFinder::new(
+                c.home.clone(),
+                Some(shell),
+                bin.into(),
+            )
+            .with_timeout(Duration::from_secs(8)),
+        );
+    })
+    .await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let session = json!({"id": "s1", "name": "n", "source_item_id": null, "host": "local",
+        "workspace_kind": "folder", "repo_path": null, "path": "/nowhere", "branch": null,
+        "base_branch": null, "agent": "claude", "state": "failed", "waiting_reason": null,
+        "pr_url": null, "created_at": "2026-12-20T00:00:00Z",
+        "updated_at": "2026-12-20T00:00:00Z", "ended_at": null, "tmux_target": ""});
+    let session = serde_json::from_value(session).unwrap();
+    rig.store().upsert_session(&session).unwrap();
+    let list = rig.ok("servers.list", json!({"session_id": "s1"})).await;
+    assert!(list.get("rdp_program").is_none_or(Value::is_null), "{list}");
+    loop {
+        let event = listener.recv().await.unwrap();
+        if event["params"]["type"] == "servers_changed" {
+            break;
+        }
+    }
+    let list = rig.ok("servers.list", json!({"session_id": "s1"})).await;
+    assert!(list["rdp_program"]["name"].is_string(), "{list}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_of_a_newer_version_stay_when_their_agent_is_removed() {
+    let (mut rig, keychain) = rig().await;
+    let id = agent(&mut rig).await;
+    two_servers(&mut rig, &id).await;
+    rig.store()
+        .put_server(&switchyard_store::StoredServer {
+            session_id: id.clone(),
+            id: "newer".into(),
+            position: 9,
+            data: r#"{"server": {"shape": 2}, "entries": ["x"]}"#.into(),
+        })
+        .unwrap();
+    set_state(&rig, &id, "failed");
+    rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    // Only they say which entries of the key store are theirs.
+    assert!(rows(&rig, &id) > 0);
+    gone("the entries this version knows are deleted", &keychain).await;
+}
