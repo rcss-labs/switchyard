@@ -179,6 +179,8 @@ pub struct AppState {
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<Credential>,
     pub connectors: Connectors,
+    // Calendar and held notifications
+    pub calendar: crate::calendar::CalendarState,
     /// What `aws.profiles` last answered; only a Core with `aws_inbox` is asked.
     pub aws: Option<AwsProfiles>,
     /// Why it could not be read the last time.
@@ -296,6 +298,7 @@ impl Default for AppState {
             repos: vec![],
             credentials: vec![],
             connectors: Connectors::Unknown,
+            calendar: Default::default(),
             aws: None,
             aws_error: None,
             aws_at: 0,
@@ -531,6 +534,13 @@ impl AppState {
 
     /// Losing the connection while Core installs is a restart, not a failure.
     pub fn connection_lost(&mut self, now: Instant) {
+        // A hold that was read before may be over: nothing of the calendar is kept.
+        let lost = self.calendar.lost
+            || self.calendar.signing_in
+            || self.calendar.saving_client
+            || self.calendar.edits.iter().any(|e| e.saved_at.is_none());
+        self.calendar = Default::default();
+        self.calendar.lost = lost;
         let installing = self
             .update
             .as_ref()
@@ -683,6 +693,8 @@ impl AppState {
                 self.pulls.remove(&id);
                 None
             }
+            // Calendar and held notifications: the controller asks again.
+            Event::CalendarChanged {} | Event::HoldChanged {} => None,
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.

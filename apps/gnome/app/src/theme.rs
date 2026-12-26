@@ -248,6 +248,7 @@ progressbar.sy-limit-high > trough > progress {{ background: @error_bg_color; }}
 #sy-servers button, .sy-servers-form .linked button {{ padding-left: 8px; padding-right: 8px; }}
 #sy-aws-card .dim-label {{ color: {quiet_ink}; opacity: 1; }}
 #sy-aws-card row .subtitle {{ color: {quiet_ink}; opacity: 1; }}
+#sy-calendar-card .dim-label, #sy-calendar-card row .subtitle {{ color: {quiet_ink}; opacity: 1; }}
 #sy-aws-card row.error .subtitle, #sy-aws-card row.sy-conn-problem .subtitle {{ color: {problem}; }}
 entry.sy-field, .sy-field-box {{ border: 1px solid alpha(currentColor, 0.3); border-radius: 6px; }}
 entry.sy-field {{ min-height: 34px; }}

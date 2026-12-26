@@ -149,6 +149,8 @@ pub struct FakeData {
     pub connect_delay: Duration,
     /// What `aws.profiles` answers. None: a Core without `aws_inbox`.
     pub aws: Option<AwsProfiles>,
+    /// `calendar.*` and `hold.*`. None: a Core without `calendar` and `hold`.
+    pub calendar: Option<super::FakeCalendar>,
     /// The `aws` object of every `settings.save`, as it was sent.
     pub aws_saved: Vec<Value>,
     /// Methods that are taken and never answered.
@@ -331,6 +333,7 @@ impl Default for FakeData {
             method_delays: HashMap::new(),
             list_delay: Duration::ZERO,
             aws: None,
+            calendar: None,
             aws_saved: vec![],
             requests: vec![],
             failing_methods: vec![],
@@ -575,6 +578,8 @@ fn serve_connection(
     };
     let mut writer = stream;
     let gone = Arc::new(AtomicBool::new(false));
+    // Closing the connection of a sign-in cancels it.
+    let mut signs_in = false;
     for line in BufReader::new(read_half).lines() {
         let Ok(line) = line else { break };
         let Ok(request) = serde_json::from_str::<Request>(&line) else {
@@ -582,6 +587,7 @@ fn serve_connection(
             let _ = writeln!(writer, "{}", serde_json::to_string(&reply).unwrap());
             continue;
         };
+        signs_in |= request.method == "calendar.sign_in";
         // Real runs (a `yard run` that claimed a launch) are told to stop on their own connection,
         // and the answer waits until they have reported, as Core's does.
         let mut stopped_runs = None;
@@ -772,6 +778,9 @@ fn serve_connection(
         }
     }
     gone.store(true, Ordering::SeqCst);
+    if signs_in && super::fake_calendar::sign_in_closed(&mut data.lock().unwrap()) {
+        broadcast(&subscribers, &Event::CalendarChanged {});
+    }
 }
 
 pub(crate) type Outcome = Result<Value, (i64, String)>;
@@ -1109,6 +1118,7 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
     let outcome = super::fake_plan::answer(data, method_name, params)
         .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_servers::answer(data, method_name, params, &mut events))
+        .or_else(|| super::fake_calendar::answer(data, method_name, params, &mut events))
         .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
     (outcome, events)
 }
@@ -1151,6 +1161,14 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             if data.aws.is_some() {
                 can.push(switchyard_proto::CAPABILITY_AWS_INBOX);
+            }
+            if let Some(calendar) = &data.calendar {
+                if calendar.offers_calendar {
+                    can.push(switchyard_proto::CAPABILITY_CALENDAR);
+                }
+                if calendar.offers_hold {
+                    can.push(switchyard_proto::CAPABILITY_HOLD);
+                }
             }
             if data.servers.is_some() {
                 can.push(CAPABILITY_SERVERS);
@@ -1714,6 +1732,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 data.aws_saved.push(sent.clone());
                 super::aws_sample::apply_settings(data);
                 events.push(Event::ConnectorsChanged {});
+            }
+            if params.pointer("/settings/calendar").is_some() {
+                super::fake_calendar::apply_settings(data);
+                events.push(Event::CalendarChanged {});
             }
             ok(json!(data.settings))
         }

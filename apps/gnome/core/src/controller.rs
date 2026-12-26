@@ -137,6 +137,12 @@ struct Inner {
     plan_taken: AtomicU64,
     /// The `terminal_type` requests that were taken up; a repeated one is ignored.
     typed_ids: Mutex<HashSet<String>>,
+    // Calendar and held notifications
+    sign_in: Mutex<Option<Arc<calendar::SignIn>>>,
+    /// The switches of the calendar, stored one at a time.
+    calendar_saves: Mutex<calendar::Saves>,
+    /// Between two looks at a sign-in that was closed.
+    sign_in_step: Mutex<Duration>,
 }
 
 type Done = Box<dyn FnOnce(RpcResult<()>) + Send>;
@@ -152,6 +158,7 @@ fn close(attempt: Arc<Attempt>) {
     std::thread::spawn(move || attempt.client.stop());
 }
 
+mod calendar;
 mod copies;
 mod insight;
 mod plan;
@@ -212,6 +219,9 @@ impl Controller {
                 plan_asked: AtomicU64::new(0),
                 plan_taken: AtomicU64::new(0),
                 typed_ids: Mutex::default(),
+                sign_in: Mutex::default(),
+                calendar_saves: Mutex::default(),
+                sign_in_step: Mutex::new(Duration::from_millis(100)),
             }
         });
         Controller { inner }
@@ -376,6 +386,9 @@ impl Controller {
                 self.register_terminals();
                 self.load_all();
                 self.load_aws();
+                // Calendar and held notifications
+                self.load_calendar();
+                self.load_hold();
                 self.load_servers();
                 self.read_copies_again();
                 self.read_insight_again();
@@ -389,6 +402,8 @@ impl Controller {
                     s.disk.connection_lost();
                     s.connection = Connection::Disconnected { error };
                 });
+                // Calendar: the sign-in's connection goes with Core.
+                self.lose_sign_in();
             }
             ClientEvent::Event(event) => {
                 if let Event::TerminalWanted { session_id } = &event {
@@ -435,6 +450,9 @@ impl Controller {
                 };
                 let reload_collisions = matches!(event, Event::CollisionsChanged {});
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
+                // Calendar and held notifications
+                let reload_calendar = matches!(event, Event::CalendarChanged {});
+                let reload_hold = matches!(event, Event::HoldChanged {});
                 // A project that was opened is listed again.
                 let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_tunnels = matches!(event, Event::TunnelsChanged {});
@@ -464,6 +482,16 @@ impl Controller {
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if reload_calendar {
+                    self.load_calendar();
+                    // Another app may have switched something.
+                    if self.snapshot().has(CAPABILITY_CALENDAR) {
+                        self.load_settings();
+                    }
+                }
+                if reload_hold {
+                    self.load_hold();
                 }
                 if let Some(session) = tell_of {
                     self.tell_waiting(&session);
@@ -800,7 +828,9 @@ impl Controller {
                     Ok(read) => read,
                     Err(e) => return done(Err(e)),
                 };
-                let changes = settings_to_save(&draft, &base, &fresh);
+                let mut changes = settings_to_save(&draft, &base, &fresh);
+                // Only the calendar's switches store `calendar`.
+                changes.remove("calendar");
                 if changes.is_empty() {
                     this.load_settings();
                     return done(Ok(()));
@@ -810,6 +840,7 @@ impl Controller {
                 let settings = match stored.as_object_mut() {
                     Some(all) if !this.snapshot().connect_supported => {
                         all.extend(changes);
+                        all.remove("calendar");
                         stored
                     }
                     _ => Value::Object(changes),
