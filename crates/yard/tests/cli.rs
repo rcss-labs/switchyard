@@ -868,6 +868,62 @@ fn host_set_sends_only_the_named_programs_and_notices_a_core_that_ignores_them()
 }
 
 #[test]
+fn host_set_sends_the_opencode_path_beside_the_others() {
+    for core_knows in [true, false] {
+        let core = fake_core(move |req| match req["method"].as_str().unwrap() {
+            "hosts.list" => Reply::Result(json!([{"name": "dev", "ssh_target": "me@dev"}])),
+            "hosts.add" => {
+                let mut host = json!({"name": "dev", "ssh_target": "me@dev"});
+                if core_knows {
+                    for key in ["claude_path", "codex_path", "opencode_path"] {
+                        host[key] = req["params"][key].clone();
+                    }
+                }
+                Reply::Result(host)
+            }
+            _ => Reply::Error(-32603, "unexpected"),
+        });
+        let args = ["host", "set", "dev", "--opencode", "~/bin/opencode"];
+        let out = yard(&core.socket, &args, "", &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), core_knows, "{said}");
+        assert_eq!(said.contains("older"), !core_knows, "{said}");
+        let sent = core.requests.lock().unwrap().last().unwrap()["params"].clone();
+        assert_eq!(
+            sent,
+            json!({"name": "dev", "ssh_target": "me@dev", "opencode_path": "~/bin/opencode"})
+        );
+    }
+    let core = fake_core(|req| match req["method"].as_str().unwrap() {
+        "hosts.list" => Reply::Result(json!([{"name": "dev", "ssh_target": "me@dev"}])),
+        "hosts.add" => Reply::Result(json!({
+            "name": "dev",
+            "ssh_target": "me@dev",
+            "claude_path": req["params"]["claude_path"].clone(),
+            "codex_path": req["params"]["codex_path"].clone(),
+            "opencode_path": req["params"]["opencode_path"].clone(),
+        })),
+        _ => Reply::Error(-32603, "unexpected"),
+    });
+    let all = [
+        "host",
+        "set",
+        "dev",
+        "--claude",
+        "~/bin/claude",
+        "--codex",
+        "~/bin/codex",
+        "--opencode",
+        "~/bin/opencode",
+    ];
+    assert!(yard(&core.socket, &all, "", &[]).status.success());
+    let sent = core.requests.lock().unwrap().last().unwrap()["params"].clone();
+    assert_eq!(sent["claude_path"], json!("~/bin/claude"));
+    assert_eq!(sent["codex_path"], json!("~/bin/codex"));
+    assert_eq!(sent["opencode_path"], json!("~/bin/opencode"));
+}
+
+#[test]
 fn host_remove_drops_the_agents_only_when_asked_to() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();

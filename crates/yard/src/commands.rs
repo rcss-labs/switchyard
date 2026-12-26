@@ -216,15 +216,18 @@ pub enum HostCommand {
         #[arg(long)]
         no_install: bool,
     },
-    /// Choose the claude or codex that agents start with on a connected remote host
+    /// Choose the claude, codex or opencode that agents start with on a connected remote host
     Set {
         name: String,
         /// Full path on that host, for example ~/tools/claude; "" finds it automatically
-        #[arg(long, value_name = "PATH", required_unless_present = "codex")]
+        #[arg(long, value_name = "PATH", required_unless_present_any = ["codex", "opencode"])]
         claude: Option<String>,
         /// The same for codex
         #[arg(long, value_name = "PATH")]
         codex: Option<String>,
+        /// The same for opencode
+        #[arg(long, value_name = "PATH")]
+        opencode: Option<String>,
     },
     /// List remote hosts
     List {
@@ -667,6 +670,7 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             name,
             claude,
             codex,
+            opencode,
         } => {
             let known = ctx.call(method::HOSTS_LIST, Value::Null)?;
             let target = known
@@ -677,13 +681,21 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 .and_then(|h| h.get("ssh_target").and_then(Value::as_str))
                 .ok_or_else(|| Failure::new(format!("there is no host {name}")))?;
             let mut params = json!({"name": name, "ssh_target": target});
-            for (key, path) in [("claude_path", claude), ("codex_path", codex)] {
+            let chosen = [
+                ("claude_path", claude),
+                ("codex_path", codex),
+                ("opencode_path", opencode),
+            ];
+            for (key, path) in &chosen {
                 if let Some(path) = path {
-                    params[key] = json!(path);
+                    params[*key] = json!(path);
                 }
             }
             let host = ctx.call(method::HOSTS_ADD, params)?;
-            if host.get("claude_path").and_then(Value::as_str).is_none() {
+            let ignored = chosen.iter().any(|(key, path)| {
+                path.is_some() && host.get(*key).and_then(Value::as_str).is_none()
+            });
+            if ignored {
                 return Err(Failure::new(
                     "nothing was changed: the Switchyard that runs here is older than this yard \
                      and cannot choose programs for a host. Update it first",
