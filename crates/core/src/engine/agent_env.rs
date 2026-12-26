@@ -3,7 +3,7 @@
 
 use super::*;
 use std::collections::BTreeMap;
-use switchyard_proto::{AgentKind, CredentialKind, LOCAL_HOST};
+use switchyard_proto::{CredentialKind, LOCAL_HOST};
 use switchyard_runner::ask::AskEnv;
 use switchyard_runner::programs::{YUMDRAKE_PAIR, YUMDRAKE_VARIABLES};
 
@@ -159,11 +159,9 @@ impl Engine {
                 .collect(),
             false => Vec::new(),
         };
-        let program = match session.agent {
-            AgentKind::Claude => self.cfg.claude_executable.clone(),
-            AgentKind::Codex => self.cfg.codex_executable.clone(),
-        }
-        .unwrap_or_else(|| super::programs::name(session.agent).into());
+        let program = self
+            .kind_executable(session.agent)
+            .unwrap_or_else(|| super::programs::name(session.agent).into());
         Ok(Environment {
             env: AskEnv {
                 whole: given.whole,

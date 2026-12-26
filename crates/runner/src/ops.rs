@@ -1033,9 +1033,9 @@ impl LocalBackend {
             Op::CheckProgram { path } => json!(crate::programs::check_typed(&path, &self.home)),
             Op::CheckClis { claude, codex } => {
                 json!(crate::check::check_clis(
-                    [
-                        claude.as_deref().map(Path::new),
-                        codex.as_deref().map(Path::new)
+                    &[
+                        (AgentKind::Claude, claude.as_deref().map(Path::new)),
+                        (AgentKind::Codex, codex.as_deref().map(Path::new)),
                     ],
                     &self.programs,
                     std::time::Duration::from_secs(8)
