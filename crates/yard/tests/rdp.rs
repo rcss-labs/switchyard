@@ -692,7 +692,7 @@ fn without_freerdp_the_login_is_not_tried_and_the_code_is_0() {
         "win-desk answers over RDP. The login was not tried: there is no FreeRDP on this \
          computer.\n"
     );
-    assert_eq!(w.outcome(), "ok");
+    assert_eq!(w.outcome(), "reached");
     assert_eq!(w.core.of("servers.secret"), Vec::<Value>::new());
 }
 
