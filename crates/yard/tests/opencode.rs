@@ -1376,6 +1376,20 @@ fn a_core_that_adopts_the_run_hears_where_the_agent_stands() {
 }
 
 #[test]
+fn an_answer_of_core_that_cannot_be_read_is_not_asked_for_in_a_loop() {
+    let rig = Rig::new();
+    let mut yard = rig.play("permission_api", &[]);
+    rig.wait_event("PermissionRequest", 1);
+    rig.answer("q1", "perhaps");
+    std::thread::sleep(Duration::from_secs(3));
+    let asked = rig.all("hook.answer").len();
+    assert!((2..=6).contains(&asked), "{asked}");
+    assert!(rig.replies().is_empty());
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
 fn a_dead_server_stops_the_screen() {
     let rig = Rig::new();
     let case = rig.case(&[

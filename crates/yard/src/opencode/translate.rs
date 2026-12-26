@@ -404,10 +404,16 @@ impl Conversation {
                     "PostToolUseFailure"
                 };
                 steps.push(self.tell(&sid, event, more));
-                // Core takes a tool's end for the end of a wait; a form still waits.
-                let asking = self.sessions.iter().find(|(_, n)| !n.forms.is_empty());
-                if let Some(asking) = asking.map(|(sid, _)| sid.clone()) {
+                // Core takes a tool's end for the end of a wait; what is open still waits.
+                let asking = |open: fn(&Note) -> bool| {
+                    let found = self.sessions.iter().find(|(_, n)| open(n));
+                    found.map(|(sid, _)| sid.clone())
+                };
+                if let Some(asking) = asking(|n| !n.forms.is_empty()) {
                     steps.push(self.form_notice(&asking));
+                } else if let Some(asking) = asking(|n| !n.requests.is_empty()) {
+                    let more = json!({"notification_type": "permission_prompt"});
+                    steps.push(self.tell(&asking, "Notification", more));
                 }
             }
             "permission.asked" => {
@@ -673,7 +679,7 @@ impl Conversation {
                 self.usage(sid, idle, steps);
             }
         }
-        // What ran and no longer does has ended. How, is not told reliably: it is told as ended.
+        // What ran and no longer does has ended: as `outcome` says, when it is there.
         let over: Vec<String> = self
             .sessions
             .iter()
@@ -684,8 +690,18 @@ impl Conversation {
             .map(|(sid, _)| sid.clone())
             .collect();
         for sid in over {
+            let outcome = snapshot
+                .sessions
+                .iter()
+                .find(|s| s.id == sid)
+                .and_then(|s| s.info.as_ref()?["outcome"].as_str());
+            let end = match outcome {
+                Some("failed") => End::Failed(&Value::Null),
+                Some("interrupted") => End::Interrupted,
+                _ => End::Succeeded,
+            };
             self.note(&sid).text = None;
-            self.ended(&sid, End::Succeeded, steps);
+            self.ended(&sid, end, steps);
         }
         // Core takes "blind" back at the next event it hears.
         let told = steps[first..]
@@ -847,7 +863,8 @@ mod tests {
         assert_eq!(payload["tool_input"]["command"], "ls");
         let done = json!({"type": "session.tool.success", "data": {"sessionID": ROOT, "id": id}});
         let steps = sum.conversation.to_hook(&Seen::Event(done), sum.now);
-        let [Step::Tell { payload, .. }] = &steps[..] else {
+        // the second says that the request is open still
+        let [Step::Tell { payload, .. }, _] = &steps[..] else {
             panic!("{steps:?}");
         };
         assert_eq!(payload["tool_use_id"], id);
@@ -952,24 +969,54 @@ mod tests {
 
     #[test]
     fn a_turn_that_ended_while_away_is_told_as_ended() {
+        for (info, told) in [
+            (None, "Stop"),
+            (Some(json!({})), "Stop"),
+            (Some(json!({"outcome": "succeeded"})), "Stop"),
+            (Some(json!({"outcome": "failed"})), "StopFailure"),
+            (Some(json!({"outcome": "interrupted"})), "Interrupt"),
+        ] {
+            let mut sum = Sum::new();
+            sum.of(ROOT, "started");
+            sum.see(
+                "permission.asked",
+                json!({"sessionID": ROOT, "id": "per_1"}),
+            );
+            let snapshot = Snapshot {
+                sessions: vec![SessionNow {
+                    id: ROOT.into(),
+                    info,
+                    permissions: Some(Vec::new()),
+                    forms: None,
+                }],
+                ..Snapshot::default()
+            };
+            let steps = sum.conversation.to_hook(&Seen::Resync(snapshot), sum.now);
+            assert_eq!(names(&steps), ["over per_1"]);
+            sum.after(0);
+            assert_eq!(sum.after(1000), [told]);
+        }
+    }
+
+    #[test]
+    fn a_tools_end_leaves_an_open_permission_asking() {
         let mut sum = Sum::new();
         sum.of(ROOT, "started");
+        sum.child();
+        sum.of(CHILD, "started");
         sum.see(
             "permission.asked",
             json!({"sessionID": ROOT, "id": "per_1"}),
         );
-        let snapshot = Snapshot {
-            sessions: vec![SessionNow {
-                id: ROOT.into(),
-                info: Some(json!({"outcome": "failed"})),
-                permissions: Some(Vec::new()),
-                forms: None,
-            }],
-            ..Snapshot::default()
+        let done = json!({"sessionID": CHILD, "id": "c"});
+        let steps = sum.conversation.to_hook(
+            &Seen::Event(json!({"type": "session.tool.success", "data": done})),
+            sum.now,
+        );
+        assert_eq!(names(&steps), ["PostToolUse", "Notification"]);
+        let Step::Tell { payload, .. } = &steps[1] else {
+            panic!("{steps:?}");
         };
-        let steps = sum.conversation.to_hook(&Seen::Resync(snapshot), sum.now);
-        assert_eq!(names(&steps), ["over per_1"]);
-        sum.after(0);
-        assert_eq!(sum.after(1000), ["Stop"], "not by the outcome");
+        assert_eq!(payload["notification_type"], "permission_prompt");
     }
 }
