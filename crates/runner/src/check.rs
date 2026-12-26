@@ -161,6 +161,8 @@ pub fn check_cli(
                 }
             })
         }
+        // Its logins are not asked about yet.
+        AgentKind::Opencode => None,
     };
     let problem = match (version.is_some(), login) {
         (false, _) => Some(format!("{name} did not answer --version.")),

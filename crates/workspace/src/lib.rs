@@ -36,6 +36,9 @@ pub enum WorkspaceError {
     Dirty(PathBuf),
     #[error("destination {0} already exists")]
     DestinationExists(PathBuf),
+    /// Something Switchyard cannot do yet, said as it is.
+    #[error("{0}")]
+    NotYet(&'static str),
     #[error("invalid {what}: {reason}")]
     Invalid { what: &'static str, reason: String },
 }

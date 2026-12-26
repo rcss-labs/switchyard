@@ -496,10 +496,16 @@ async fn what_was_not_typed_is_the_owners_to_do() {
 }
 
 /// The agent's log, written `seconds` from now, as far as the file system says.
-fn transcript(rig: &Rig, id: &str, seconds: u64) {
-    let dir = rig.conversation_files().join("-w");
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = std::fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
+/// Dates the conversation file that the fake CLI leaves. A second file of the same name would
+/// not do: which of the two Core finds is up to the order in which the file system lists them.
+async fn transcript(rig: &Rig, id: &str, seconds: u64) {
+    let file = rig.conversation_files().join(format!("fake/{id}.jsonl"));
+    // Not before the CLI has written it: that would date it anew.
+    common::direct::until("the conversation file", || {
+        std::fs::metadata(&file).is_ok_and(|m| m.len() > 0)
+    })
+    .await;
+    let file = std::fs::File::options().write(true).open(file).unwrap();
     let at = std::time::SystemTime::now() + Duration::from_secs(seconds);
     file.set_modified(at).unwrap();
 }
@@ -512,7 +518,7 @@ async fn after_a_restart_core_looks_before_it_types() {
         switch_on(&mut rig).await;
         let (id, _app, yard, resets) = stopped(&mut rig).await;
         let launch = yard.launch();
-        transcript(&rig, &id, if went_on { 600 } else { 0 });
+        transcript(&rig, &id, if went_on { 600 } else { 0 }).await;
         let cli = yard.vanish().await;
         rig.stop_core().await;
         rig.start_core().await;

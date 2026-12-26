@@ -58,6 +58,8 @@ fn a_helper_shows_no_argument_in_debug() {
     let helper = LaunchHelper {
         kind: switchyard_proto::HELPER_OPENCODE_SERVER.into(),
         argv: vec!["/bin/opencode".into(), "private-argument".into()],
+        first_message: None,
+        next_message: None,
     };
     let with = Launch {
         helper: Some(helper.clone()),
@@ -118,4 +120,34 @@ fn the_answer_to_an_agent_answered_by_api_and_the_usage_totals_read() {
     let totals: UsageTotals = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(totals.cost_usd, None);
     assert_eq!(serde_json::to_value(&totals).unwrap(), wire);
+}
+
+#[test]
+fn opencode_is_a_word_on_the_wire() {
+    let kind: switchyard_proto::AgentKind = serde_json::from_value(json!("opencode")).unwrap();
+    assert_eq!(serde_json::to_value(kind).unwrap(), "opencode");
+    assert_eq!(switchyard_proto::kinds::of(kind).name, "OpenCode");
+}
+
+#[test]
+fn the_messages_are_written_only_when_there_are_any_and_never_shown() {
+    let bare = json!({"kind": "opencode_server", "argv": ["opencode", "serve"]});
+    let read: LaunchHelper = serde_json::from_value(bare.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), bare);
+
+    let mut told = bare;
+    told["first_message"] = json!("private words of the owner");
+    told["next_message"] = json!("more private words");
+    let helper: LaunchHelper = serde_json::from_value(told.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&helper).unwrap(), told);
+    let with = Launch {
+        helper: Some(helper.clone()),
+        ..launch()
+    };
+    for shown in [
+        format!("{helper:?} {helper:#?}"),
+        format!("{with:?} {with:#?}"),
+    ] {
+        assert!(!shown.contains("private"), "{shown}");
+    }
 }

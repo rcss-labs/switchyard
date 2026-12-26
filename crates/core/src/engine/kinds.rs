@@ -29,6 +29,7 @@ pub(super) fn settings_path(settings: &Settings, kind: AgentKind) -> &str {
     match kind {
         AgentKind::Claude => &settings.claude_path,
         AgentKind::Codex => &settings.codex_path,
+        AgentKind::Opencode => &settings.opencode_path,
     }
 }
 
@@ -37,6 +38,7 @@ pub(super) fn host_kind_setting(host: &Host, kind: AgentKind) -> Option<String> 
     match kind {
         AgentKind::Claude => host.claude_path.clone(),
         AgentKind::Codex => host.codex_path.clone(),
+        AgentKind::Opencode => host.opencode_path.clone(),
     }
 }
 
@@ -46,6 +48,8 @@ impl Engine {
         match kind {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
+            // The configuration of Core cannot name one yet.
+            AgentKind::Opencode => None,
         }
     }
 
@@ -70,6 +74,7 @@ mod tests {
         let settings = Settings {
             claude_path: "/s/claude".into(),
             codex_path: "/s/codex".into(),
+            opencode_path: "/s/opencode".into(),
             ..Default::default()
         };
         let host = Host {
@@ -80,7 +85,7 @@ mod tests {
             update_command: None,
             claude_path: Some("/h/claude".into()),
             codex_path: Some("/h/codex".into()),
-            opencode_path: None,
+            opencode_path: Some("/h/opencode".into()),
         };
         for &kind in AgentKind::ALL {
             let program = kinds::of(kind).program;

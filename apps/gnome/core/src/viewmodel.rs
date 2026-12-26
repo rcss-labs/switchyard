@@ -32,6 +32,7 @@ pub fn agent_kind_label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
         AgentKind::Codex => "Codex",
+        AgentKind::Opencode => switchyard_proto::kinds::of(kind).name,
     }
 }
 
@@ -804,6 +805,7 @@ mod tests {
             update_command: Some("yard host add dev me@dev".into()),
             claude_path: None,
             codex_path: None,
+            opencode_path: None,
         };
         assert_eq!(
             host_update_text(&host).as_deref(),

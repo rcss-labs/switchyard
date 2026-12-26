@@ -283,6 +283,8 @@ fn files(roots: &Roots) -> Vec<Found> {
                     rollouts(root, 0, &mut out);
                 }
             }
+            // It has no conversation files to search.
+            AgentKind::Opencode => {}
         }
     }
     out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
@@ -584,6 +586,7 @@ impl Index {
                             .file_stem()
                             .map(|s| s.to_string_lossy().into_owned()),
                         AgentKind::Codex => parsed.conversation.clone(),
+                        AgentKind::Opencode => None,
                     };
                     if let Some(id) = id {
                         let id = conversation_row(&tx, file.agent, &id)?;

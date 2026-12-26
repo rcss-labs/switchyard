@@ -34,6 +34,16 @@ fn read(scope: RuleScope, agent: AgentKind, path: PathBuf) -> Option<RuleFile> {
     })
 }
 
+/// A file that two kinds read is listed once, for the first of them.
+fn add(found: &mut Vec<RuleFile>, scope: RuleScope, agent: AgentKind, path: PathBuf) {
+    if !found
+        .iter()
+        .any(|f| f.scope == scope && Path::new(&f.path) == path)
+    {
+        found.extend(read(scope, agent, path));
+    }
+}
+
 /// Rule files for the `agent` CLI, ordered global, repo, then each folder from the
 /// repo root down to `cwd`. Within a layer the agent's own file comes first and the
 /// other CLI's file follows, so drift between CLAUDE.md and AGENTS.md is visible;
@@ -48,7 +58,12 @@ pub fn discover(agent: AgentKind, home: &Path, repo: &Path, cwd: &Path) -> Vec<R
         found.extend(read(RuleScope::Global, kind, global_path(kind, home)));
     }
     for &kind in &order {
-        found.extend(read(RuleScope::Repo, kind, repo.join(file_name(kind))));
+        add(
+            &mut found,
+            RuleScope::Repo,
+            kind,
+            repo.join(file_name(kind)),
+        );
     }
 
     let repo_canon = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
@@ -58,7 +73,12 @@ pub fn discover(agent: AgentKind, home: &Path, repo: &Path, cwd: &Path) -> Vec<R
         for component in relative.components() {
             dir.push(component);
             for &kind in &order {
-                found.extend(read(RuleScope::Folder, kind, dir.join(file_name(kind))));
+                add(
+                    &mut found,
+                    RuleScope::Folder,
+                    kind,
+                    dir.join(file_name(kind)),
+                );
             }
         }
     }
@@ -124,6 +144,19 @@ mod tests {
     }
 
     #[test]
+    fn a_tools_own_folder_as_the_repository_is_listed_in_both_scopes() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let repo = home.join(".codex");
+        write(&repo.join("AGENTS.md"), "both");
+        let scopes: Vec<_> = discover(AgentKind::Codex, &home, &repo, &repo)
+            .iter()
+            .map(|file| file.scope)
+            .collect();
+        assert_eq!(scopes, [RuleScope::Global, RuleScope::Repo]);
+    }
+
+    #[test]
     fn the_rules_file_of_a_kind_is_the_tables() {
         let tmp = TempDir::new().unwrap();
         let (home, repo) = (tmp.path().join("home"), tmp.path().join("repo"));
@@ -137,16 +170,24 @@ mod tests {
             write(&global(kind), "global");
             write(&project(kind), "repo");
         }
-        for &kind in AgentKind::ALL {
-            let other = AgentKind::ALL.iter().copied().find(|&k| k != kind).unwrap();
-            let paths: Vec<PathBuf> = discover(kind, &home, &repo, &repo)
+        use AgentKind::{Claude, Codex, Opencode};
+        // Codex and OpenCode read the same project file: it is listed once.
+        for (kind, globals, projects) in [
+            (Claude, [Claude, Codex, Opencode], [Claude, Codex]),
+            (Codex, [Codex, Claude, Opencode], [Codex, Claude]),
+            (Opencode, [Opencode, Claude, Codex], [Opencode, Claude]),
+        ] {
+            let found = discover(kind, &home, &repo, &repo);
+            let listed: Vec<(AgentKind, PathBuf)> = found
                 .iter()
-                .map(|f| PathBuf::from(&f.path))
+                .map(|f| (f.agent, PathBuf::from(&f.path)))
                 .collect();
-            assert_eq!(
-                paths,
-                vec![global(kind), global(other), project(kind), project(other)]
-            );
+            let expected: Vec<(AgentKind, PathBuf)> = globals
+                .iter()
+                .map(|&k| (k, global(k)))
+                .chain(projects.iter().map(|&k| (k, project(k))))
+                .collect();
+            assert_eq!(listed, expected, "{kind:?}");
         }
     }
 
