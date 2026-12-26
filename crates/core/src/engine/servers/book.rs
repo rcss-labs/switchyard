@@ -356,7 +356,8 @@ impl Engine {
             None => None,
         };
         let written = writing.is_some();
-        let dropped = !written && had && (p.forget_secret || auth_changed || other_kind || !takes_one);
+        let dropped =
+            !written && had && (p.forget_secret || auth_changed || other_kind || !takes_one);
 
         let saved = {
             let _rows = self.servers.book.rows.lock().unwrap();
