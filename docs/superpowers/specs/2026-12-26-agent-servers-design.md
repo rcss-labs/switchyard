@@ -314,7 +314,9 @@ FreeRDP, tried on 2026-12-26 with 2.11.7 (Debian bookworm) and 3.15.0 (trixie) a
 - `/cert:fingerprint` alone, also with `deny`, still accepts a certificate that a system CA signed or that `known_hosts2` holds. `/cert:name:switchyard.invalid,deny,fingerprint:sha256:HEX` accepts that one certificate and no other.
 - `+auth-only`: 0 when the login works. A wrong password: 132 with version 3, 147 with version 2 (the code of a broken connection too). A certificate that is not the pinned one: 143. An unknown name: 140.
 - Version 2 needs a display even for `+auth-only`, and prints no version without one; version 3 needs none.
-- A desktop that is logged in writes `[com.freerdp.gdi] … framebuffer format`; through a pipe the line may arrive only when the program ends.
+- A desktop that is logged in writes `[com.freerdp.gdi] … framebuffer format`; through a pipe the line may arrive only when the program ends. Without NLA it is written before any login.
+- FreeRDP 2 sends a wrong password twice when it opens a desktop and once with `+auth-only`, so it tries the login alone first. Through a pseudo-terminal the framebuffer line comes at once, and the desktop outlives a killed `yard`.
+- FreeRDP is looked for in fixed folders only, never on the `PATH`, and must be changeable by root or the user alone.
 
 **Not verified**, and the first thing the virtual machines are for: password login through `keyboard-interactive` (PAM); a Windows OpenSSH server; FreeRDP against a Windows server (the exit codes of a wrong password and a locked account, `/dynamic-resolution`, the code when its window is closed); how Windows App, KRDC, Connections and Remmina take an address; xrdp without NLA.
 TypeSafe was not asked to score the approaches: its live calls need the owner's leave and a budget.
