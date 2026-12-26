@@ -22,8 +22,10 @@ use switchyard_proto::*;
 
 mod history;
 mod schema;
+mod servers;
 mod timeline;
 
+pub use servers::StoredServer;
 pub use timeline::{Recorded, RecordedLane, StateSpan};
 
 #[derive(Debug, thiserror::Error)]
@@ -239,7 +241,11 @@ impl Store {
              CREATE TABLE IF NOT EXISTS anomalies (
                 id TEXT NOT NULL, account TEXT NOT NULL, impact_usd REAL NOT NULL,
                 impact_seen_usd REAL, last_change TEXT NOT NULL, data TEXT NOT NULL,
-                PRIMARY KEY (account, id));",
+                PRIMARY KEY (account, id));
+             CREATE TABLE IF NOT EXISTS session_servers (
+                session_id TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL,
+                data TEXT NOT NULL, PRIMARY KEY (session_id, id));
+             CREATE TABLE IF NOT EXISTS server_secret_leftovers (account TEXT PRIMARY KEY);",
         )?;
         let store = Self {
             conn: Mutex::new(conn),
