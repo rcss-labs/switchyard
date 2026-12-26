@@ -204,6 +204,16 @@ pub fn tolerate(value: &mut Value) {
                 }
                 map.insert("agent".into(), json!(AgentKind::Claude));
             }
+            // The limit of a session is of its own kind: the same placeholder, as for the session.
+            if let Some(Value::Object(stop)) = map.get_mut("limit_stop") {
+                let unknown = stop
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .is_some_and(|word| shared(word).is_none());
+                if unknown {
+                    stop.insert("agent".into(), json!(AgentKind::Claude));
+                }
+            }
             map.values_mut().for_each(tolerate);
         }
         Value::Array(list) => list.iter_mut().for_each(tolerate),
