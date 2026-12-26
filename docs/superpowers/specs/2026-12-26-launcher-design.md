@@ -134,7 +134,7 @@ The helper never starts Core and never starts an agent.
 - `/search` speaks `org.gnome.Shell.SearchProvider2`: `GetInitialResultSet`, `GetSubsearchResultSet`, `GetResultMetas`, `ActivateResult`, `LaunchSearch`.
 - Each call is one `launcher.query` on Core's socket, held open while the helper lives, with 300 ms to answer.
 - Return starts `switchyard` with the place in the environment (`SWITCHYARD_OPEN`: `agent:ID`, `ask:ID`, `new`, `questions`, `item:ID`, `show`; `SWITCHYARD_OPEN_TEXT`) and KRunner's activation token. The helper starts nothing for an id that is not one of these places.
-- KRunner's `Run` carries only the id of the line, not what was typed. So the helper keeps, in memory and until `Teardown`, the text of the one "New agent" line it last offered. GNOME sends the words again with `ActivateResult`. Beyond that it stores nothing, and it writes no typed words to a log.
+- KRunner's `Run` carries only the id of the line, not what was typed. So the helper keeps, in memory, the text of the one "New agent" line it last offered, until a few seconds after `Teardown`: on Wayland KRunner sends `Teardown` before `Run`. It does not end while it keeps one, for 10 minutes at most. GNOME sends the words again with `ActivateResult`. Beyond that it stores nothing, and it writes no typed words to a log.
 - D-Bus through `zbus` (MIT; the GNOME app already ships 5.19.0 through its tray).
 
 **The Linux apps** read `SWITCHYARD_OPEN` at start. A second start hands the place to the running app and ends: KDE through a new method `Open(place, text, token)` beside `Show`, GNOME through one new app action. A place of an unknown kind only shows the window.
@@ -221,7 +221,7 @@ Reviewed on 2026-12-26 by a reader who did not write this, against the code, `do
 
 - **The Mac's order is turned round.** The design built plain Core Spotlight first and tried App Intents later. A report says plain items are not shown on macOS 27, so the trial comes first and has three outcomes.
 - **No address scheme on Linux.** The design added `MimeType=x-scheme-handler/switchyard` to desktop files whose `Exec` takes no address, so it could not have worked; made to work, it would have put text on a command line, which "Must not happen" forbids.
-- **KRunner's `Run` does not carry the typed words.** "It stores nothing" could not be kept for "New agent: TEXT": the helper remembers that one text until `Teardown`.
+- **KRunner's `Run` does not carry the typed words.** "It stores nothing" could not be kept for "New agent: TEXT": the helper remembers that one text until a few seconds after `Teardown` (corrected while building: KRunner 6.24 on Wayland sends `Teardown` before `Run`).
 - **The Mac's items carry no state.** Agents stop when the app quits, so "running" in a closed app's index would be false.
 - **A form filled in by an address says so.** A link on a web page can put words there; the owner should know before pressing Start.
 - **KRunner starts the helper by itself**: moved from "Not verified" to "Facts".
