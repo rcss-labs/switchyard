@@ -4,6 +4,7 @@ mod pg_script;
 use pg_script::{serve, Script};
 use std::cell::Cell;
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 use yard::query::postgres::{self, Refusal, Session};
 use yard::query::{Ended, Failed, Go, Limits, Login, RowSink, Secret};
 
@@ -609,4 +610,195 @@ fn cancel_sends_the_request_on_a_connection_of_its_own() {
     };
     postgres::cancel(&key, &|| Ok(Box::new(stream.take().unwrap())));
     server.join().unwrap();
+}
+
+#[test]
+fn explain_takes_only_a_reading_statement() {
+    for text in [
+        "EXPLAIN SELECT 1",
+        "explain analyze SELECT 1",
+        "EXPLAIN ANALYSE VERBOSE WITH a AS (SELECT 1) SELECT * FROM a",
+        "EXPLAIN VERBOSE VALUES (1)",
+        "EXPLAIN /* x */ ANALYZE -- y\n TABLE orders",
+        "EXPLAIN (SELECT 1)",
+        "EXPLAIN ((SELECT 1) UNION (SELECT 2))",
+        "EXPLAIN (ANALYZE, BUFFERS) (SELECT 1)",
+        "EXPLAIN (/* x */ ANALYZE true, FORMAT 'json', COSTS off) SELECT 1",
+        "EXPLAIN ANALYZE (SELECT 1)",
+        "EXPLAIN (VALUES (1))",
+    ] {
+        assert_eq!(postgres::reads(text), Ok(()), "{text:?}");
+    }
+    for (text, word) in [
+        ("EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1", "CREATE"),
+        ("EXPLAIN (ANALYZE) CREATE TABLE x AS SELECT 1", "CREATE"),
+        (
+            "EXPLAIN /*(*/ (ANALYZE) /*)*/ CREATE TABLE x AS SELECT 1",
+            "CREATE",
+        ),
+        ("EXPLAIN (ANALYZE) (ANALYZE) SELECT 1", "ANALYZE"),
+        ("EXPLAIN EXECUTE x", "EXECUTE"),
+        ("EXPLAIN DECLARE c CURSOR FOR SELECT 1", "DECLARE"),
+        ("EXPLAIN ANALYZE REFRESH MATERIALIZED VIEW v", "REFRESH"),
+        ("EXPLAIN SHOW all", "SHOW"),
+        ("EXPLAIN", ""),
+        ("EXPLAIN (ANALYZE)", ""),
+        ("EXPLAIN (values) CREATE TABLE x AS SELECT 1", "CREATE"),
+    ] {
+        assert_eq!(
+            postgres::reads(text),
+            Err(Refusal::Word(word.into())),
+            "{text:?}"
+        );
+    }
+    // `SELECT … INTO` makes a table, and `EXPLAIN ANALYZE` runs it even read only.
+    for text in [
+        "EXPLAIN ANALYZE SELECT 1 INTO x",
+        "EXPLAIN ANALYZE WITH w AS (SELECT 1) SELECT * InTo x FROM w",
+        "EXPLAIN ANALYZE SELECT 1INTO x",
+        "EXPLAIN (ANALYZE, FORMAT $$json$$) SELECT 1",
+        "EXPLAIN (ANALYZE, (x)) SELECT 1",
+        "EXPLAIN (ANALYZE, FORMAT 'a)' ) SELECT 1",
+        "EXPLAIN (ANALYZE",
+    ] {
+        assert!(
+            matches!(postgres::reads(text), Err(Refusal::Invalid(_))),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn an_error_is_cut() {
+    let long = "x".repeat(5000);
+    let (ended, _) = query(&mut Rows::default(), move |s| {
+        s.extended();
+        s.error(&long, &long);
+        s.ready(b'E');
+    });
+    let Err(Failed::Database { code, message }) = ended else {
+        panic!("{ended:?}");
+    };
+    assert_eq!((code.len(), message.len()), (5, 2000));
+}
+
+#[test]
+fn no_seconds_is_not_no_timeout() {
+    let (stream, server) = serve(|s| {
+        assert!(holds(&s.startup(), b"statement_timeout\x001000\0"));
+        s.welcome();
+    });
+    let login = Login {
+        user: "agent_ro".into(),
+        database: "shop".into(),
+    };
+    let limits = Limits {
+        seconds: 0,
+        rows: 1,
+    };
+    let mut ask = || Err(Failed::NoSecret);
+    postgres::start(Box::new(stream), &login, &mut ask, false, &limits).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn without_our_transaction_nothing_of_the_agents_is_sent() {
+    for refused in [true, false] {
+        let (mut session, server) = open(move |s| {
+            s.expect(b'Q');
+            if refused {
+                s.error("42501", "no");
+                s.ready(b'I');
+            } else {
+                s.send(b'C', b"BEGIN\0");
+                s.ready(b'I');
+            }
+        });
+        let ended = postgres::read_only(&mut session, "SELECT agents", 1, &mut Rows::default());
+        assert!(ended.is_err(), "{ended:?}");
+        drop(session);
+        assert!(!holds(&server.join().unwrap(), b"SELECT agents"));
+    }
+}
+
+#[test]
+fn an_answer_outside_our_transaction_is_a_protocol_error() {
+    for status in [b'I', b'E'] {
+        let (ended, _) = query(&mut Rows::default(), move |s| {
+            s.extended();
+            s.parsed();
+            s.row_description(&["id"]);
+            s.send(b'C', b"SELECT 0\0");
+            s.ready(status);
+        });
+        assert_eq!(ended, Err(Failed::Protocol));
+    }
+}
+
+#[test]
+fn a_fatal_error_is_said_though_the_server_leaves() {
+    let fatal = Err(Failed::Database {
+        code: "57P01".into(),
+        message: "terminating connection".into(),
+    });
+    let (ended, _) = query(&mut Rows::default(), |s| {
+        s.extended();
+        s.error("57P01", "terminating connection");
+        s.close();
+    });
+    assert_eq!(ended, fatal);
+    // It left before the statement could be written.
+    let (gone, left) = std::sync::mpsc::channel();
+    let (mut session, server) = open(move |s| {
+        s.begin();
+        s.extended();
+        s.parsed();
+        s.row_description(&["id"]);
+        s.send(b'C', b"SELECT 0\0");
+        s.ready(b'T');
+        s.error("57P01", "terminating connection");
+        s.close();
+        gone.send(()).unwrap();
+    });
+    postgres::fixed(&mut session, "SELECT 2").unwrap();
+    left.recv().unwrap();
+    let ended = postgres::read_only(&mut session, "SELECT 1", 1, &mut Rows::default());
+    assert_eq!(ended, fatal);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_server_that_trickles_is_left_in_time() {
+    let (mut session, server) = open(|s| {
+        s.begin();
+        s.extended();
+        s.trickle();
+    });
+    session.set_patience(Duration::from_millis(200));
+    let started = Instant::now();
+    let ended = postgres::read_only(&mut session, "SELECT 1", 1, &mut Rows::default());
+    assert_eq!(ended, Err(Failed::Timeout));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    server.join().unwrap();
+}
+
+#[test]
+fn a_complete_answer_is_not_held_back() {
+    for trickles in [true, false] {
+        let mut sink = Rows::default();
+        let started = Instant::now();
+        let (ended, _) = query(&mut sink, move |s| {
+            s.extended();
+            s.parsed();
+            s.row_description(&["id"]);
+            s.data_row(&[Some("1")]);
+            s.send(b'C', b"SELECT 1\0");
+            // No `ReadyForQuery`.
+            if trickles {
+                s.trickle();
+            }
+        });
+        assert_eq!(ended, Ok(Ended { more: false }));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
 }

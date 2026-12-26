@@ -1,8 +1,9 @@
 //! Postgres over any [`Stream`]: the login, and one statement inside a read-only transaction.
 //!
 //! The messages are read and written here, so that every length from the server is checked and
-//! the buffers that hold the password are ours to wipe. `postgres-protocol` does SCRAM and MD5;
-//! the copy of the password that its SCRAM keeps is not wiped.
+//! our buffers that hold the password are wiped. `postgres-protocol` does SCRAM and MD5 and
+//! wipes nothing: SCRAM's prepared copy of the password, the salted password and the keys made
+//! of it, and the states of its hashes stay in freed memory, as do TLS's buffers below this file.
 
 use super::transport::Stream;
 pub use super::Refusal;
@@ -23,6 +24,11 @@ const MAX_FIXED_ANSWER: usize = 16 * 1024 * 1024;
 const LOGIN_TIME: Duration = Duration::from_secs(30);
 /// What the server gets on top of the statement's limit to say that it stopped, and to end.
 const GRACE: Duration = Duration::from_secs(5);
+/// How long the server's last words are waited for once the answer is had.
+const LAST_WAIT: Duration = Duration::from_secs(1);
+/// The most that is kept of an error's code and message: a server quotes a bad value whole.
+const MOST_CODE: usize = 5;
+const MOST_MESSAGE: usize = 2000;
 /// RFC 7677's least iteration count, asked of a server whose certificate is not verified: it
 /// could be anybody, and a cheap proof is a cheap guess at the password.
 const LEAST_UNVERIFIED_ITERATIONS: u32 = 4096;
@@ -36,7 +42,7 @@ pub struct Session {
     /// `None` once the connection is used up or broken.
     wire: Option<Wire>,
     key: Option<CancelKey>,
-    limit: Duration,
+    patience: Duration,
     /// Our read-only transaction is open.
     begun: bool,
 }
@@ -45,6 +51,11 @@ impl Session {
     /// What a `CancelRequest` for this connection needs, if the server gave it.
     pub fn cancel_key(&self) -> Option<CancelKey> {
         self.key
+    }
+
+    /// How long a statement may take here, instead of its limit and a few seconds more.
+    pub fn set_patience(&mut self, patience: Duration) {
+        self.patience = patience;
     }
 }
 
@@ -72,7 +83,9 @@ pub fn start(
         stream,
         deadline: Instant::now() + LOGIN_TIME,
     };
-    let timeout = (u64::from(limits.seconds) * 1000).to_string();
+    // 0 would be no timeout at all.
+    let seconds = u64::from(limits.seconds.max(1));
+    let timeout = (seconds * 1000).to_string();
     let mut startup = PROTOCOL_3.to_be_bytes().to_vec();
     for (name, value) in [
         ("user", login.user.as_str()),
@@ -110,7 +123,7 @@ pub fn start(
     Ok(Session {
         wire: Some(wire),
         key,
-        limit: Duration::from_secs(limits.seconds.into()),
+        patience: Duration::from_secs(seconds) + GRACE,
         begun: false,
     })
 }
@@ -204,20 +217,109 @@ fn scram(wire: &mut Wire, ask: AskSecret, verified_tls: bool) -> Result<(), Fail
 }
 
 /// Whether the first word of a statement, after white space, comments and `(`, is `SELECT`,
-/// `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`. [`read_only`] calls it before a byte is sent.
+/// `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`, and whether an `EXPLAIN` explains one of the
+/// first four. [`read_only`] calls it before a byte is sent.
 ///
 /// White space and comments are what PostgreSQL's scanner takes as such, and nothing else: any
 /// other character, such as a no-break space, is part of a word to it and so to us.
 pub fn reads(statement: &str) -> Result<(), Refusal> {
-    let invalid = |sentence: &str| Err(Refusal::Invalid(sentence.into()));
     if statement.contains('\0') {
-        return invalid("The statement has a zero byte.");
+        return Err(unclear("The statement has a zero byte."));
     }
-    let bytes = statement.as_bytes();
-    let mut at = 0;
+    let start = blank(statement, 0, true)?;
+    let first = word(statement, start);
+    if first.eq_ignore_ascii_case("EXPLAIN") {
+        explains(statement, start + first.len())
+    } else if is_one_of(first, &["SELECT", "WITH", "VALUES", "TABLE", "SHOW"]) {
+        Ok(())
+    } else {
+        Err(not_reading(first))
+    }
+}
+
+/// What follows `EXPLAIN`: with `ANALYZE` it runs, and `CREATE TABLE … AS` and `SELECT … INTO`
+/// make their table even in a read-only transaction.
+fn explains(text: &str, mut at: usize) -> Result<(), Refusal> {
+    // Looked for as a word anywhere, strings and comments too: over-refusing is cheaper than
+    // reading them as PostgreSQL does. Digits in front, as PostgreSQL 14 reads `1INTO`.
+    let into = |part: &str| {
+        part.trim_start_matches(|c: char| c.is_ascii_digit())
+            .eq_ignore_ascii_case("INTO")
+    };
+    if text[at..]
+        .split(|c: char| c.is_ascii() && !is_word(c as u8))
+        .any(into)
+    {
+        return Err(unclear(
+            "yard query only reads: EXPLAIN with INTO would make a table.",
+        ));
+    }
+    at = blank(text, at, false)?;
+    if text[at..].starts_with('(') && !holds_a_statement(text, at + 1)? {
+        at = after_options(text, at + 1)?;
+    } else {
+        loop {
+            let option = word(text, at);
+            if !is_one_of(option, &["ANALYZE", "ANALYSE", "VERBOSE"]) {
+                break;
+            }
+            at = blank(text, at + option.len(), false)?;
+        }
+    }
+    let explained = word(text, blank(text, at, true)?);
+    if is_one_of(explained, &["SELECT", "WITH", "VALUES", "TABLE"]) {
+        Ok(())
+    } else {
+        Err(not_reading(explained))
+    }
+}
+
+/// Whether the bracket that was opened before `at` is around a statement, and not around the
+/// options of an `EXPLAIN`.
+fn holds_a_statement(text: &str, at: usize) -> Result<bool, Refusal> {
+    let at = blank(text, at, true)?;
+    let first = word(text, at);
+    Ok(if first.eq_ignore_ascii_case("VALUES") {
+        text[blank(text, at + first.len(), false)?..].starts_with('(')
+    } else {
+        is_one_of(first, &["SELECT", "WITH", "TABLE"])
+    })
+}
+
+/// The place after the `)` of a list of options: words, commas, comments and plain quoted words.
+fn after_options(text: &str, mut at: usize) -> Result<usize, Refusal> {
+    let not_read = || unclear("yard query cannot read these options of EXPLAIN.");
+    loop {
+        at = blank(text, at, false)?;
+        match text.as_bytes().get(at) {
+            Some(b')') => return Ok(at + 1),
+            Some(b',') => at += 1,
+            Some(b'\'') => {
+                let quoted = &text[at + 1..];
+                let end = quoted.find('\'').ok_or_else(not_read)?;
+                if !quoted[..end].bytes().all(of_option) {
+                    return Err(not_read());
+                }
+                at += end + 2;
+            }
+            Some(&b) if of_option(b) => at += 1,
+            _ => return Err(not_read()),
+        }
+    }
+}
+
+/// A byte of an option's name or value. No `$`, which would start a string.
+fn of_option(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// The place after the white space and comments at `at`, and after `(` if asked to.
+fn blank(text: &str, mut at: usize, brackets: bool) -> Result<usize, Refusal> {
+    let bytes = text.as_bytes();
     loop {
         match &bytes[at..] {
-            [b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c | b'(', ..] => at += 1,
+            [b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c, ..] => at += 1,
+            [b'(', ..] if brackets => at += 1,
             [b'-', b'-', ..] => {
                 while bytes.get(at).is_some_and(|&b| b != b'\n' && b != b'\r') {
                     at += 1;
@@ -230,28 +332,40 @@ pub fn reads(statement: &str) -> Result<(), Refusal> {
                         [b'/', b'*', ..] => (depth, at) = (depth + 1, at + 2),
                         [b'*', b'/', ..] => (depth, at) = (depth - 1, at + 2),
                         [_, ..] => at += 1,
-                        [] => return invalid("The statement has an unclosed comment."),
+                        [] => return Err(unclear("The statement has an unclosed comment.")),
                     }
                     if depth == 0 {
                         break;
                     }
                 }
             }
-            _ => break,
+            _ => return Ok(at),
         }
     }
-    let rest = &statement[at..];
-    let end = rest
-        .bytes()
-        .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii()))
-        .unwrap_or(rest.len());
-    let word = &rest[..end];
-    let reading = ["SELECT", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN"];
-    if reading.iter().any(|w| word.eq_ignore_ascii_case(w)) {
-        Ok(())
-    } else {
-        Err(Refusal::Word(word.chars().take(32).collect()))
-    }
+}
+
+/// A byte of a word of ASCII, or of any other character: PostgreSQL takes those as letters.
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || !byte.is_ascii()
+}
+
+/// The word at `at`; empty when there is none.
+fn word(text: &str, at: usize) -> &str {
+    let rest = &text[at..];
+    let end = rest.bytes().position(|b| !is_word(b)).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn is_one_of(word: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| word.eq_ignore_ascii_case(w))
+}
+
+fn unclear(sentence: &str) -> Refusal {
+    Refusal::Invalid(sentence.into())
+}
+
+fn not_reading(word: &str) -> Refusal {
+    Refusal::Word(word.chars().take(32).collect())
 }
 
 /// Runs the agent's statement, at most `rows` rows of it, and ends the connection's use.
@@ -267,23 +381,12 @@ pub fn read_only(
     let Some(mut wire) = session.wire.take() else {
         return Err(Failed::Closed);
     };
-    wire.deadline = Instant::now() + GRACE;
+    // The rest of a stopped answer is not read.
+    wire.end();
     match answer {
-        Answer::Stopped => {
-            // The rest is not read: what is sent here may not arrive, and the end of the
-            // connection rolls back anyway.
-            let _ = wire.send(Some(b'Q'), b"ROLLBACK\0");
-            let _ = wire.send(Some(b'X'), b"");
-            Ok(Ended { more: true })
-        }
-        Answer::Complete { more } => {
-            wire.end();
-            Ok(Ended { more })
-        }
-        Answer::Error(failed) => {
-            wire.end();
-            Err(failed)
-        }
+        Answer::Stopped => Ok(Ended { more: true }),
+        Answer::Complete { more, .. } => Ok(Ended { more }),
+        Answer::Error(failed) => Err(failed),
     }
 }
 
@@ -295,7 +398,17 @@ pub fn fixed(
 ) -> Result<Vec<Vec<Option<String>>>, Failed> {
     let mut kept = Kept::default();
     match session.run(statement, 0, &mut kept)? {
-        Answer::Complete { .. } => Ok(kept.rows),
+        Answer::Complete {
+            unsettled: None, ..
+        } => Ok(kept.rows),
+        // What is not known to be in our transaction is not used for another statement.
+        Answer::Complete {
+            unsettled: Some(failed),
+            ..
+        } => {
+            session.wire = None;
+            Err(failed)
+        }
         Answer::Stopped => {
             session.wire = None;
             Err(Failed::Protocol)
@@ -331,6 +444,8 @@ pub fn cancel(target: &CancelKey, connect: &dyn Fn() -> Result<Box<dyn Stream>, 
 enum Answer {
     Complete {
         more: bool,
+        /// Why the `ReadyForQuery` after the whole answer did not come.
+        unsettled: Option<Failed>,
     },
     /// The sink had enough; the rest is still on its way.
     Stopped,
@@ -348,7 +463,7 @@ impl Session {
         sink: &mut dyn RowSink,
     ) -> Result<Answer, Failed> {
         let mut wire = self.wire.take().ok_or(Failed::Closed)?;
-        wire.deadline = Instant::now() + self.limit + GRACE;
+        wire.deadline = Instant::now() + self.patience;
         if !self.begun {
             wire.own("BEGIN READ ONLY\0")?;
             // With a query run, the transaction can no longer be switched to writing.
@@ -486,7 +601,9 @@ impl Wire {
         self.send(Some(b'Q'), statement.as_bytes())?;
         let mut failed = None;
         loop {
-            let (tag, body) = self.receive(MAX_LOGIN_MESSAGE)?;
+            let (tag, body) = self
+                .receive(MAX_LOGIN_MESSAGE)
+                .map_err(|broken| failed.take().unwrap_or(broken))?;
             match tag {
                 b'T' | b'D' | b'C' => {}
                 b'E' => failed = Some(statement_error(&body)?),
@@ -526,7 +643,13 @@ impl Wire {
         ] {
             append(&mut messages, Some(tag), body)?;
         }
-        self.write(&mut messages)?;
+        if let Err(broken) = self.write(&mut messages) {
+            // A server that has left may have said why.
+            return match self.receive(MAX_LOGIN_MESSAGE) {
+                Ok((b'E', body)) => Ok(Answer::Error(statement_error(&body)?)),
+                _ => Err(broken),
+            };
+        }
 
         #[derive(PartialEq)]
         enum Next {
@@ -542,7 +665,21 @@ impl Wire {
         let mut more = false;
         let mut failed = None;
         loop {
-            let (tag, body) = self.receive(MAX_MESSAGE)?;
+            let (tag, body) = match self.receive(MAX_MESSAGE) {
+                Ok(message) => message,
+                // An answer or an error that is had is not lost with the connection.
+                Err(broken @ (Failed::Closed | Failed::Timeout)) => {
+                    return match failed {
+                        Some(failed) => Ok(Answer::Error(failed)),
+                        None if next == Next::Ready => Ok(Answer::Complete {
+                            more,
+                            unsettled: Some(broken),
+                        }),
+                        None => Err(broken),
+                    }
+                }
+                Err(other) => return Err(other),
+            };
             match tag {
                 b'1' if next == Next::Parsed => next = Next::Bound,
                 b'2' if next == Next::Bound => next = Next::Described,
@@ -569,38 +706,39 @@ impl Wire {
                 b'C' | b's' | b'I' if next == Next::Rows => {
                     more = tag == b's';
                     next = Next::Ready;
+                    self.last_words();
                 }
                 b'G' | b'H' | b'W' => return Err(Failed::Copy),
                 b'E' if failed.is_none() => {
                     failed = Some(statement_error(&body)?);
                     next = Next::Ready;
+                    self.last_words();
                 }
                 b'Z' if next == Next::Ready => {
-                    return Ok(match failed {
-                        Some(failed) => Answer::Error(failed),
-                        None => Answer::Complete { more },
-                    })
+                    return match failed {
+                        Some(failed) => Ok(Answer::Error(failed)),
+                        None if body == b"T" => Ok(Answer::Complete {
+                            more,
+                            unsettled: None,
+                        }),
+                        None => Err(Failed::Protocol),
+                    }
                 }
                 _ => return Err(Failed::Protocol),
             }
         }
     }
 
-    /// `ROLLBACK` and `Terminate`. The answer is had already, so a failure here changes
-    /// nothing: the end of the connection rolls back too.
+    fn last_words(&mut self) {
+        self.deadline = self.deadline.min(Instant::now() + LAST_WAIT);
+    }
+
+    /// `ROLLBACK` and `Terminate`. Nothing is waited for: the answer is had already, and the
+    /// end of the connection rolls back too.
     fn end(&mut self) {
-        self.deadline = Instant::now() + GRACE;
-        if self.send(Some(b'Q'), b"ROLLBACK\0").is_err() {
-            return;
+        if self.send(Some(b'Q'), b"ROLLBACK\0").is_ok() {
+            let _ = self.send(Some(b'X'), b"");
         }
-        loop {
-            match self.receive(MAX_LOGIN_MESSAGE) {
-                Ok((b'Z', _)) => break,
-                Ok(_) => {}
-                Err(_) => return,
-            }
-        }
-        let _ = self.send(Some(b'X'), b"");
     }
 }
 
@@ -695,7 +833,8 @@ fn error_fields(body: &[u8]) -> Result<(String, String), Failed> {
         }
     }
     body.end()?;
-    Ok((code, message))
+    let cut = |text: String, most| text.chars().take(most).collect();
+    Ok((cut(code, MOST_CODE), cut(message, MOST_MESSAGE)))
 }
 
 /// An error of a statement. 57014 (`query_canceled`) is how the time limit ends one.

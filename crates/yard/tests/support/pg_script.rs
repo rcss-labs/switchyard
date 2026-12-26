@@ -66,6 +66,22 @@ impl Script {
         let _ = self.stream.write_all(bytes);
     }
 
+    /// The server leaves; what it has sent can still be read.
+    pub fn close(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// Notices, one after another, until the client leaves or the time is up.
+    pub fn trickle(&mut self) {
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(8) {
+            if self.stream.write_all(b"N\0\0\0\x05\0").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn send(&mut self, tag: u8, body: &[u8]) {
         let mut message = vec![tag];
         message.extend((body.len() as u32 + 4).to_be_bytes());
