@@ -122,6 +122,7 @@ pub(crate) fn the_orange_bar_and_its_dropdown() {
     a_codex_key_is_not_sent_for_the_question_that_took_its_place();
     an_own_answer_has_a_field_to_type_in();
     a_short_dropdown_shows_all_it_says();
+    the_card_starts_right_below_the_bar();
     the_field_below_the_question_grows_with_its_lines();
     what_is_clicked_and_typed_reaches_core_and_the_terminal();
     nothing_is_typed_into_another_terminal();
@@ -936,13 +937,7 @@ fn return_sends_and_shift_return_does_not() {
     page.close();
 }
 
-#[test]
 fn the_card_starts_right_below_the_bar() {
-    gtk::init().expect("this test needs a display: run it under xvfb-run");
-    adw::init().unwrap();
-    gtk::Settings::default()
-        .unwrap()
-        .set_gtk_enable_animations(false);
     let page = page("q-command", 1200, |_| {});
     running_terminal(&page);
     open(&page);
