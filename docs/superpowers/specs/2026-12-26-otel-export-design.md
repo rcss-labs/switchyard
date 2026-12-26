@@ -76,11 +76,13 @@ The conventions for generative AI are in `open-telemetry/semantic-conventions-ge
 | `switchyard.limit.stops` | sum | `agent` |
 | `switchyard.limit.used` | gauge, 0 to 1 | `agent`, `window` |
 
+The collector's Prometheus writes these names with `_` for a dot and adds `_total`, `_seconds` or `_ratio` by kind and unit (`switchyard_agent_time_seconds_total`): the unit is part of the name. `docs/telemetry/collector-notes.md` has the unit to send and the name for each.
+
 `agent` is the AI tool: `claude` or `codex`, or the word of a later kind. A turn is from the owner's message (`UserPromptSubmit`) to the agent's stop (`Stop`, `StopFailure`, `Interrupt`), of the agent itself and not of a subagent.
 
 With "Names of agents" on, the figures of an agent carry `agent_name`; with "Repositories" `repository` (the last part of its path); with "Computers" `host`. Without the switch a computer is `local` or `host`, and there is neither of the other two.
 
-A total never goes down while Core runs: what a removed agent added stays in it. After a restart of Core the totals begin again with a new start time, as OTLP says; a dashboard reads them with `increase()`.
+A total never goes down while Core runs: what a removed agent added stays in it. After a restart of Core the totals begin again with a new start time, as OTLP says; a dashboard reads them with `increase()`. Prometheus ignores the start time unless it runs with `created-timestamp-zero-ingestion`; the collector of `compose.yaml` needs that flag, and a series' start time is the moment it appeared (see the notes).
 
 ## Not twice
 
@@ -164,7 +166,7 @@ Time, waits, turns, limits and failures are always sent: the tools do not have t
 - Names off is not secrecy. Times, models and the number of agents tell much about a working day to whoever runs the collector.
 - Switchyard cannot tell who is behind the address. A program running as the owner, an agent too, can change the setting, as it can change every other setting.
 - The preview shows what Switchyard sends, not what Claude Code or Codex send themselves.
-- The collector of `docs/telemetry/compose.yaml` listens on this computer only and has Grafana's standard login.
+- The collector of `docs/telemetry/compose.yaml` listens on this computer only and its Grafana lets whoever reaches it in as Admin, with no login.
 
 ## Failures
 
@@ -210,10 +212,7 @@ Checked on 2026-12-26 (the review read the pages again):
 
 ## Not verified
 
-The first task of the plan, a trial of one hour against the container, settles the first three.
+The trial of 2026-12-26 (`docs/telemetry/collector-notes.md`) settled: Prometheus names the metrics with underscores and suffixes by unit; a request without data is answered 200; the newest tag of `grafana/otel-lgtm` is 0.44.0 and it serves Prometheus on 9090. It also found that a 200 does not mean stored, and that its Grafana needs no login.
 
-- How the collector's Prometheus names the metrics (`switchyard_agent_time_seconds_total` or with dots), which the dashboard's queries depend on.
-- That a request without data is answered with 200.
-- The newest tag of `grafana/otel-lgtm` and that it serves Prometheus on port 9090.
 - That Claude Code started from an app's terminal sees the same environment as Core. Where it does not, the finding is wrong and the overrule is the remedy.
 - No size was measured: "no new crate" is from the lock file, not a build.
