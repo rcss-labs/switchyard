@@ -494,6 +494,51 @@ import FakeCoreKit
         #expect(await ran.all.count == 1 && !server.receivedMethods.contains("servers.try"))
     }
 
+    @Test func aRowThatIsBusyIsNotRemovedAndARemovalHoldsIt() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        server.delays["servers.try"] = .milliseconds(300)
+        let id = try row(store, "db1").id
+        let trying = Task { await store.servers.tryServer(id, of: "s1") }
+        #expect(await waitUntil { store.servers.isBusy(id, in: "s1") })
+        await store.servers.remove(id, of: "s1")
+        #expect(!server.receivedMethods.contains("servers.remove"))
+        await trying.value
+        server.delays["servers.remove"] = .milliseconds(300)
+        let removing = Task { await store.servers.remove(id, of: "s1") }
+        #expect(await waitUntil { store.servers.isBusy(id, in: "s1") })
+        await store.servers.tryServer(id, of: "s1")
+        await removing.value
+        #expect(server.receivedMethods.filter { $0 == "servers.try" }.count == 1)
+    }
+
+    @Test func anAnswerThatWasOvertakenIsReadAgainInsteadOfShown() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        server.delays["servers.try"] = .milliseconds(300)
+        server.override = { method, _ in
+            method == "servers.try" ? .success(["servers": [], "protocols": ["ssh"], "computer": "this computer", "secret_store": "Keychain", "usable": true]) : nil
+        }
+        let id = try row(store, "db1").id
+        let trying = Task { await store.servers.tryServer(id, of: "s1") }
+        #expect(await waitUntil { server.receivedMethods.contains("servers.try") })
+        await store.servers.load("s1")
+        let lists = server.receivedMethods.filter { $0 == "servers.list" }.count
+        await trying.value
+        #expect(store.servers.of("s1")?.servers.count == 4)
+        #expect(server.receivedMethods.filter { $0 == "servers.list" }.count == lists + 1)
+    }
+
+    @Test func thePasswordIsInNoDumpOrDebugText() {
+        var draft = ServerDraft()
+        draft.name = "db1"; draft.secret = "hunter2-invented"
+        var dumped = ""
+        dump(draft, to: &dumped)
+        for text in [dumped, "\(draft)", String(reflecting: draft), String(describing: Optional(draft))] {
+            #expect(!text.contains("hunter2") && text.contains("db1"))
+        }
+    }
+
     @Test func anOldNoteGoesWhenTheServerChanges() async throws {
         let (server, store) = try await shown()
         defer { store.stop(); server.stop() }

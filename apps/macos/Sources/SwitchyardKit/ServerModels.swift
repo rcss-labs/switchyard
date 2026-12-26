@@ -306,3 +306,12 @@ public struct ServerDraft: Equatable, Sendable {
                            user: who.isEmpty ? nil : who, auth: auth, keyFile: showsKeyFile && !file.isEmpty ? file : nil)
     }
 }
+
+/// The typed password is in no description, debug text or dump of a draft.
+extension ServerDraft: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public var description: String { "ServerDraft(\(name), \(proto) \(address), \(auth), secret \(secret.isEmpty ? "empty" : "typed"))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror {
+        Mirror(self, children: ["name": name, "protocol": proto, "address": address, "auth": auth, "secret": secret.isEmpty ? "" : "<hidden>"])
+    }
+}

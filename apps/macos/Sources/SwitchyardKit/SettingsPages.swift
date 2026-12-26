@@ -110,7 +110,12 @@ public struct SaveBarState: Equatable, Sendable {
         errors[page] = nil
         let sent = draft(page, stored: stored), typed = (amount: awsAmount, regions: awsRegions)
         let answer = await send(sent)
-        if let refusal = answer.refusal { errors[page] = refusal; return }
+        if let refusal = answer.refusal {
+            errors[page] = refusal
+            // What changed while it was on its way was not followed: else the next save sends the old value back.
+            if let edit = edits[page] { edits[page] = Edit(draft: edit.draft.rebased(from: edit.base, onto: answer.stored), base: answer.stored) }
+            return
+        }
         // What was typed while it was on its way is still to be saved.
         if let later = edits[page]?.draft, later != sent {
             edits[page] = Edit(draft: later.rebased(from: sent, onto: answer.stored), base: answer.stored)

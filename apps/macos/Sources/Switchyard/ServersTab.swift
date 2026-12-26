@@ -15,7 +15,7 @@ struct ServersTab: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     // A finished agent reaches nothing.
                     if !finished {
-                        Text(verbatim: "This agent reaches them by name: yard connect NAME").font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: "This agent reaches them by name: yard connect NAME").font(.caption).foregroundStyle(Brand.quietInk)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
@@ -29,7 +29,7 @@ struct ServersTab: View {
                     }
                     if !finished, let command = view.updateCommand(for: store.hosts.first { $0.name == session.host }) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Run this on this computer:").font(.caption).foregroundStyle(.secondary)
+                            Text("Run this on this computer:").font(.caption).foregroundStyle(Brand.quietInk)
                             CommandLine(command: command)
                         }
                     }
@@ -61,7 +61,7 @@ struct ServersTab: View {
         VStack(spacing: 6) {
             Text("No servers").font(.headline)
             Text(finished ? "This agent was given none." : "Add a server, and this agent reaches it by its name, without seeing the password.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .font(.callout).foregroundStyle(Brand.quietInk).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity).padding(.top, 28).padding(.horizontal, 12)
     }
@@ -92,17 +92,17 @@ private struct ServerRow: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: name).fontWeight(.semibold).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                Text(verbatim: server.protocolWord).font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
+                Text(verbatim: server.protocolWord).font(.caption.weight(.semibold)).foregroundStyle(Brand.quietInk).fixedSize()
                 Spacer(minLength: 8)
                 // A finished agent reaches nothing: its list is only what it had.
                 if !finished {
                     let trying = model.isTrying(server.id, in: session.id)
                     if trying { ProgressView().controlSize(.small) }
                     Text(verbatim: trying ? "Trying…" : server.stateWords).font(.callout.weight(.medium))
-                        .foregroundStyle(trying ? Color.secondary : server.stateTone?.ink ?? Color.secondary).fixedSize()
+                        .foregroundStyle(trying ? Brand.quietInk : server.stateTone?.ink ?? Brand.quietInk).fixedSize()
                 }
             }
-            Text(verbatim: server.destination).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
+            Text(verbatim: server.destination).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Brand.quietInk)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if !finished, let detail = server.detail {
                 Text(verbatim: detail).font(.callout).foregroundStyle(server.keyChanged ? ItemTone.bad.ink : Color.primary)
@@ -130,7 +130,7 @@ private struct ServerRow: View {
             } else {
                 keyLines("The server shows", key)
             }
-            Text(verbatim: "Compare it with the \(what), then accept it.").font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: "Compare it with the \(what), then accept it.").font(.caption).foregroundStyle(Brand.quietInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
@@ -140,7 +140,7 @@ private struct ServerRow: View {
 
     private func keyLines(_ heading: String, _ key: ServerKeyPrint) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: "\(heading) · \(key.typeWord)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(verbatim: "\(heading) · \(key.typeWord)").font(.caption.weight(.semibold)).foregroundStyle(Brand.quietInk)
             Text(verbatim: CopyText.visible(key.fingerprint)).font(.system(size: 11, design: .monospaced))
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
