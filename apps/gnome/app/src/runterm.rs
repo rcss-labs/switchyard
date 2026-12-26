@@ -308,6 +308,7 @@ echo THE-LAST-LINE
         crate::later_tests::progress_tickets_lessons_and_files();
         crate::copies_tests::freeing_the_disk();
         crate::insight_tests::the_instruments_on_agents();
+        crate::servers_tests::the_servers_panel();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

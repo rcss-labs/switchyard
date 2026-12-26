@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions] [--plan-busy] [--taught] [--no-taught]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions] [--plan-busy] [--taught] [--no-taught] [--servers sketch|none|changed|no-rdp|host|host-ok|finished]
 
 use app_core::testing::{
     enable_copies, enable_projects, enable_questions, enable_tickets, sample_data,
@@ -108,6 +108,52 @@ fn connectors(data: &mut FakeData, set: &str) {
     ];
 }
 
+/// "Servers" of every agent: `sketch`, `none`, `changed`, `no-rdp`, `host` or `finished`.
+fn servers(data: &mut FakeData, set: &str) {
+    use app_core::testing::{changed_key_server, no_servers, sample_servers};
+    app_core::testing::enable_servers(data);
+    let mut list = match set {
+        "none" => no_servers(),
+        _ => sample_servers(),
+    };
+    match set {
+        "changed" => {
+            list.servers = vec![changed_key_server(), list.servers.remove(0)];
+        }
+        "no-rdp" => {
+            list.rdp_program = None;
+            list.servers = vec![list.servers.remove(2)];
+        }
+        "host" => {
+            list.computer = "build-box".into();
+            list.usable = false;
+            list.note = Some("Update Switchyard on build-box to use servers.".into());
+            list.update_command = Some("yard host add build-box dev@build-box.internal".into());
+            for session in &mut data.sessions {
+                session.host = "build-box".into();
+            }
+        }
+        "host-ok" => {
+            list.computer = "build-box".into();
+            for session in &mut data.sessions {
+                session.host = "build-box".into();
+            }
+        }
+        "finished" => {
+            list.usable = false;
+            list.note = Some("This agent is finished. Its passwords are deleted.".into());
+            for session in &mut data.sessions {
+                session.state = switchyard_proto::SessionState::Done;
+            }
+        }
+        _ => {}
+    }
+    let fake = data.servers.as_mut().expect("just made");
+    for session in &data.sessions {
+        fake.lists.insert(session.id.clone(), list.clone());
+    }
+}
+
 /// The states of the AWS card. `expired` is the contract's fixture, with one login expired.
 fn aws(data: &mut FakeData, set: &str) {
     app_core::testing::enable_aws(data);
@@ -174,7 +220,7 @@ fn aws(data: &mut FakeData, set: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer] [--servers sketch|none|changed|no-rdp|host|host-ok|finished]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -208,6 +254,9 @@ fn main() {
         let at = flags.iter().position(|f| f == flag)?;
         flags.get(at + 1).map(String::as_str)
     };
+    if let Some(set) = value_of("--servers") {
+        servers(&mut data, set);
+    }
     if let Some(set) = value_of("--connectors") {
         connectors(&mut data, set);
     }

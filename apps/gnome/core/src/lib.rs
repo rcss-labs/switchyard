@@ -33,6 +33,7 @@ pub mod questions;
 pub mod ready;
 pub mod search;
 pub mod secret;
+pub mod servers;
 pub mod startplan;
 pub mod state;
 pub mod suggest;

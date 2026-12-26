@@ -155,6 +155,7 @@ fn close(attempt: Arc<Attempt>) {
 mod copies;
 mod insight;
 mod plan;
+mod servers;
 mod tickets;
 mod tools;
 
@@ -375,6 +376,7 @@ impl Controller {
                 self.register_terminals();
                 self.load_all();
                 self.load_aws();
+                self.load_servers();
                 self.read_copies_again();
                 self.read_insight_again();
                 self.probe_answer_support();
@@ -436,6 +438,10 @@ impl Controller {
                 // A project that was opened is listed again.
                 let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_tunnels = matches!(event, Event::TunnelsChanged {});
+                let servers_of = match &event {
+                    Event::ServersChanged { session_id } => Some(session_id.clone()),
+                    _ => None,
+                };
                 let reload_teach = match &event {
                     Event::TeachChanged { project, .. } => {
                         Some(project.clone()).filter(|p| self.snapshot().teach.contains_key(p))
@@ -481,6 +487,9 @@ impl Controller {
                 }
                 if reload_tunnels {
                     self.load_tunnels();
+                }
+                if servers_of.is_some() && self.snapshot().servers.shown == servers_of {
+                    self.load_servers();
                 }
                 if let Some(project) = reload_teach {
                     self.load_teach(&project, false);
