@@ -1,7 +1,8 @@
 //! Answering from the notification: what a notification about one question says and offers.
 
+use crate::agent_kinds::{self, Answers};
 use crate::questions::{AgentAsk, AskKind};
-use switchyard_proto::{AgentKind, Answer, Session};
+use switchyard_proto::{Answer, Session};
 
 pub const ALREADY_ANSWERED: &str = "That question is already answered.";
 
@@ -43,11 +44,15 @@ impl AskNotice {
             (_, Some(what)) => format!("{}: {what}", ask.title),
             (_, None) => ask.title.clone(),
         };
-        let hook_takes = session.agent == AgentKind::Claude
-            && matches!(
+        // What needs no typing: a waiting hook takes these, a server only a permission.
+        let hook_takes = match agent_kinds::answers(agent_kinds::kind_of(session)) {
+            Answers::Hook => matches!(
                 ask.kind,
                 AskKind::Permission | AskKind::Plan | AskKind::Choice
-            );
+            ),
+            Answers::Api => ask.kind == AskKind::Permission,
+            Answers::Keys | Answers::Unknown => false,
+        };
         let answerable = can_type || hook_takes;
         let yes_no = || {
             vec![

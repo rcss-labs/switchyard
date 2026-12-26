@@ -1,6 +1,8 @@
 //! Starting several agents (docs/api.md, "Starting several agents"): which tickets are picked, one
 //! line per ticket with what its agent gets, and what became of each. No GTK and no I/O.
 
+use crate::agent_kinds::{self, Defaults, Kind};
+use crate::api_types::Template;
 use crate::templates::{branch_for_item, needs_folder, workspace, Fill};
 use crate::RpcError;
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,7 +89,7 @@ pub enum LineState {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Choices {
     pub repo: Option<String>,
-    pub agent: Option<AgentKind>,
+    pub agent: Option<Kind>,
     pub host: Option<String>,
     pub branch: Option<String>,
 }
@@ -126,7 +128,7 @@ impl Line {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineView {
     pub repo: String,
-    pub agent: AgentKind,
+    pub agent: Kind,
     pub host: String,
     pub branch: String,
 }
@@ -136,6 +138,8 @@ pub struct Work {
     pub item: String,
     pub retry: Option<String>,
     pub request: CreateSession,
+    /// The kind of `request`, which the request itself may not be able to name.
+    pub agent: Kind,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +153,8 @@ pub struct Plan {
     pub folder: String,
     settings: Settings,
     repos: Vec<RepoConfig>,
+    /// The default agents `settings` and `repos` cannot name.
+    pub defaults: Defaults,
 }
 
 /// How many repositories are asked for at once.
@@ -178,6 +184,7 @@ impl Plan {
             folder: String::new(),
             settings,
             repos,
+            defaults: Defaults::default(),
         }
     }
 
@@ -227,9 +234,9 @@ impl Plan {
             .or(template.and_then(|t| t.agent))
             .or_else(|| {
                 let known = self.repos.iter().find(|r| r.path == repo);
-                known.map(|r| r.default_agent)
+                known.map(|r| self.defaults.of_repo(r))
             })
-            .unwrap_or(self.settings.default_agent);
+            .unwrap_or_else(|| self.defaults.of_settings(&self.settings));
         let host = line
             .choices
             .host
@@ -361,17 +368,18 @@ impl Plan {
                     &self.folder,
                 ),
                 source_item_id: Some(item.id.clone()),
-                agent: Some(view.agent),
+                agent: view.agent.shared(),
                 host: Some(view.host.clone()),
                 first_prompt: fill.map(|f| f.message()).filter(|m| !m.trim().is_empty()),
                 remote_control: template
                     .and_then(|t| t.remote_control)
-                    .filter(|_| view.agent == AgentKind::Claude),
+                    .filter(|_| agent_kinds::can(view.agent, "remote_control")),
             };
             work.push(Work {
                 item: item.id.clone(),
                 retry: line.retry.clone(),
                 request,
+                agent: view.agent,
             });
         }
         for w in &work {
@@ -549,16 +557,16 @@ mod tests {
         assert_eq!(plan.view(0).repo, "/code/suggested");
         let mut t = template("x");
         t.repo_path = Some("/code/template".into());
-        t.agent = Some(AgentKind::Codex);
+        t.agent = Some(Kind::CODEX);
         t.host = Some("gone".into());
         plan.template = Some(t);
         assert_eq!(plan.view(0).repo, "/code/template");
         assert_eq!(plan.view(0).host, "gone");
         plan.lines[0].choices.repo = Some("/code/mine".into());
-        plan.lines[0].choices.agent = Some(AgentKind::Claude);
+        plan.lines[0].choices.agent = Some(Kind::CLAUDE);
         assert_eq!(plan.view(0).repo, "/code/mine");
-        assert_eq!(plan.view(0).agent, AgentKind::Claude);
-        assert_eq!(plan.view(1).agent, AgentKind::Codex);
+        assert_eq!(plan.view(0).agent, Kind::CLAUDE);
+        assert_eq!(plan.view(1).agent, Kind::CODEX);
         // What is shown is what is sent; a late answer changes nothing.
         let sent = plan.launch(&[]);
         plan.suggested("item-gh-231", Some("/code/late".into()));

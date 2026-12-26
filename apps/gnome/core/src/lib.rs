@@ -1,6 +1,7 @@
 //! GTK-free half of the Switchyard GNOME app: the socket client, the state, the view models and
 //! the form rules. Everything here is tested against a fake Core, without a display.
 
+pub mod agent_kinds;
 pub mod api_types;
 pub mod asknotice;
 pub mod attach;

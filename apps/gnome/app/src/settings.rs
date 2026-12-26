@@ -4,15 +4,18 @@
 use crate::aws_card::AwsCard;
 use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
+use crate::kind_notes::{chosen, names as kind_names, position};
 use crate::programs::ProgramsGroup;
 use crate::updates::UpdateGroup;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, Kind};
 use app_core::api_types::Credential;
 use app_core::connectors::{query_or_default, Service, YUMDRAKE_HELP};
 use app_core::forms::*;
 use app_core::markdown::escape;
 use app_core::state::{AppState, Area, Connection, Connectors};
+use app_core::viewmodel::ProgramLine;
 use app_core::viewmodel::*;
 use app_core::viewstate::Theme;
 use app_core::Secret;
@@ -22,8 +25,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use switchyard_proto::*;
-
-const AGENTS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
 
 pub struct SettingsView {
     pub root: gtk::Box,
@@ -131,10 +132,6 @@ fn names<T>(items: &[T], f: impl Fn(&T) -> String) -> Vec<String> {
 
 fn refs(items: &[String]) -> Vec<&str> {
     items.iter().map(String::as_str).collect()
-}
-
-fn agent_index(kind: AgentKind) -> u32 {
-    AGENTS.iter().position(|a| *a == kind).unwrap_or(0) as u32
 }
 
 /// The switches of what a newer Core can do; none for a Core that does not know the setting.
@@ -515,9 +512,13 @@ impl SettingsView {
     fn live_signature(&self, state: &AppState) -> u64 {
         match self.current.get() {
             SettingsPage::Hosts => signature(&state.hosts),
-            SettingsPage::Agents => {
-                signature(&(&state.repos, state.settings.is_some(), &state.capabilities))
-            }
+            SettingsPage::Agents => signature(&(
+                &state.repos,
+                state.settings.is_some(),
+                &state.capabilities,
+                &state.agent_kinds,
+                format!("{:?}", state.kind_defaults),
+            )),
             // The connector cards follow Core in place: a rebuild would lose what was typed.
             SettingsPage::Credentials => signature(&state.credentials),
             SettingsPage::Sources => signature(&(
@@ -553,7 +554,7 @@ impl SettingsView {
         }
         if self.current.get() == SettingsPage::Agents {
             if let Some(group) = self.programs_group.borrow().as_ref() {
-                group.refresh(&state.programs);
+                group.refresh(&state.programs, state.local_check.as_deref());
             }
         }
         let taught = self.taught.borrow().clone();
@@ -592,6 +593,17 @@ impl SettingsView {
         base: Rc<RefCell<Settings>>,
         collect: impl Fn(&mut Settings) + 'static,
     ) {
+        self.save_settings_bar_with_agent(column, base, || None, collect);
+    }
+
+    /// The same, for a page where a default agent is chosen: `picked` is the choice that changed.
+    fn save_settings_bar_with_agent(
+        self: &Rc<Self>,
+        column: &gtk::Box,
+        base: Rc<RefCell<Settings>>,
+        picked: impl Fn() -> Option<Kind> + 'static,
+        collect: impl Fn(&mut Settings) + 'static,
+    ) {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         bar.set_halign(gtk::Align::End);
         let status = dim_label("");
@@ -614,6 +626,7 @@ impl SettingsView {
             let before = base.borrow().clone();
             let mut draft = before.clone();
             collect(&mut draft);
+            let kind = picked();
             button.set_sensitive(false);
             status.set_text("");
             let (button, status, base) = (button.clone(), status.clone(), base.clone());
@@ -637,7 +650,7 @@ impl SettingsView {
                 }
                 let (controller, sent) = (ctx.controller.clone(), draft.clone());
                 on_main(
-                    move |done| controller.save_settings(sent, before, done),
+                    move |done| controller.save_settings_with_agent(sent, before, kind, done),
                     move |result: app_core::RpcResult<()>| {
                         button.set_sensitive(true);
                         match result {
@@ -751,11 +764,9 @@ impl SettingsView {
             "Defaults",
             "Used for new agents unless the repository says otherwise.",
         );
-        let agent = combo_row(
-            "Agent",
-            &AGENTS.map(agent_kind_label),
-            agent_index(s.default_agent),
-        );
+        let choices = agent_kinds::offered(state);
+        let shown = state.default_agent();
+        let agent = combo_row("Agent", &kind_names(&choices), position(&choices, shown));
         let poll = spin_row(
             "Check sources every",
             if state.has(switchyard_proto::CAPABILITY_YUMDRAKE) {
@@ -874,7 +885,11 @@ impl SettingsView {
                 base: base.clone(),
             });
         let said = self.ctx.clone();
-        self.save_settings_bar(&column, base, move |s| {
+        let picked = {
+            let (agent, choices) = (agent.clone(), choices.clone());
+            move || Some(chosen(&choices, agent.selected())).filter(|k| *k != shown)
+        };
+        self.save_settings_bar_with_agent(&column, base, picked, move |s| {
             if let Some(row) = &tool_names {
                 s.toolbox_names = row
                     .text()
@@ -898,7 +913,10 @@ impl SettingsView {
                 s.continue_after_limit = keep_going.is_active();
                 s.suggest_agent_by_limits = suggest.is_active();
             }
-            s.default_agent = AGENTS[agent.selected() as usize % 2];
+            // A kind the shared types cannot name is sent by its word, beside the settings.
+            if let Some(kind) = chosen(&choices, agent.selected()).shared() {
+                s.default_agent = kind;
+            }
             s.poll_interval_seconds = poll.value() as u64;
             if let Some(row) = &remote_control {
                 s.remote_control = row.is_active();
@@ -989,9 +1007,11 @@ impl SettingsView {
 
         let emoji = entry_row("Trigger emoji", &s.slack_trigger_emoji);
         slack.add(&emoji);
-        let writer = match s.default_agent {
-            AgentKind::Claude => "Claude Code",
-            AgentKind::Codex => "Codex",
+        // Core asks another agent when the default one takes no such question.
+        let writer = state.default_agent();
+        let writer = match agent_kinds::can(writer, "short_questions") {
+            true => agent_kinds::name(writer),
+            false => agent_kinds::name(Kind::CLAUDE),
         };
         let marking = dim_label(&format!(
             "React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that {writer} writes. Messages you marked before Slack was connected, or before you changed the emoji, stay out."
@@ -1046,7 +1066,7 @@ impl SettingsView {
             row.set_title(&escape(&repo.path));
             row.set_subtitle(&escape(&format!(
                 "{} from {}, worktrees in {}",
-                agent_kind_label(repo.default_agent),
+                agent_kind_label(state.kind_defaults.of_repo(repo)),
                 repo.default_base_branch,
                 repo.worktree_root
             )));
@@ -1060,7 +1080,7 @@ impl SettingsView {
         column.append(&repos);
 
         if let Some(settings) = &state.settings {
-            let programs = ProgramsGroup::new(settings, &state.programs, &state.hosts);
+            let programs = ProgramsGroup::new(state, settings);
             column.append(&programs.group);
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);
@@ -1288,10 +1308,13 @@ fn repo_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&RepoConfig>) 
             .map(|r| r.default_base_branch.as_str())
             .unwrap_or("main"),
     );
+    let state = ctx.controller.snapshot();
+    let choices = agent_kinds::offered(&state);
+    let shown = existing.map_or(Kind::CLAUDE, |r| state.kind_defaults.of_repo(r));
     let agent = combo_row(
         "Default agent",
-        &AGENTS.map(agent_kind_label),
-        existing.map(|r| agent_index(r.default_agent)).unwrap_or(0),
+        &kind_names(&choices),
+        position(&choices, shown),
     );
     let root = entry_row(
         "Worktree folder",
@@ -1311,7 +1334,7 @@ fn repo_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&RepoConfig>) 
         let repo = RepoConfig {
             path: path.text().trim().to_string(),
             default_base_branch: base.text().trim().to_string(),
-            default_agent: AGENTS[agent.selected() as usize % 2],
+            default_agent: AgentKind::Claude,
             worktree_root: root.text().trim().to_string(),
         };
         if let Err(message) = validate_repo(&repo) {
@@ -1321,7 +1344,10 @@ fn repo_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&RepoConfig>) 
         }
         button.set_sensitive(false);
         let (dlg, error, button) = (dlg.clone(), error.clone(), button.clone());
-        ctx.call::<RepoConfig>(method::REPOS_SAVE, json!({"repo": repo}), move |r| {
+        // By its word, which `RepoConfig` may not be able to name.
+        let mut params = json!({"repo": repo});
+        params["repo"]["default_agent"] = json!(chosen(&choices, agent.selected()));
+        ctx.call::<Value>(method::REPOS_SAVE, params, move |r| {
             button.set_sensitive(true);
             match r {
                 Ok(_) => {
@@ -1636,7 +1662,8 @@ fn host_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
     dialog.dialog.present(Some(parent));
 }
 
-/// Which `claude` and `codex` start on another computer. Core asks that computer before it saves.
+/// Which programs start on another computer, and what a check of that computer finds. Core asks
+/// that computer before it saves.
 fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) {
     let content = pref_page_box();
     let g = group(
@@ -1644,17 +1671,32 @@ fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) {
         "Full paths on that computer. Leave a path empty to find it automatically. Used from the \
          next start of an agent.",
     );
+    let state = ctx.controller.snapshot();
     let claude = entry_row("Claude Code", host.claude_path.as_deref().unwrap_or(""));
     let codex = entry_row("Codex", host.codex_path.as_deref().unwrap_or(""));
     g.add(&claude);
     g.add(&codex);
+    let kinds = agent_kinds::offered(&state);
+    let opencode = kinds.contains(&Kind::OPENCODE).then(|| {
+        let path = host.opencode_path.as_deref().unwrap_or("");
+        let row = entry_row(agent_kinds::name(Kind::OPENCODE), path);
+        row.set_widget_name("sy-host-opencode");
+        g.add(&row);
+        row
+    });
     content.append(&g);
+    // Only a Core with OpenCode says versions and providers.
+    if state.has(switchyard_proto::CAPABILITY_AGENT_OPENCODE) {
+        content.append(&host_check(ctx, &host.name, kinds));
+    }
     let title = format!("Programs on {}", host.name);
-    let dialog = form_dialog(&title, "Save", &content, 460, 360);
+    let dialog = form_dialog(&title, "Save", &content, 460, 560);
     let (dlg, error) = (dialog.dialog.clone(), dialog.error.clone());
     let (ctx, host) = (ctx.clone(), host.clone());
     dialog.primary.connect_clicked(move |button| {
-        let Some(params) = host_programs(&host, &claude.text(), &codex.text()) else {
+        let open = opencode.as_ref().map(|row| row.text());
+        let Some(params) = host_programs(&host, &claude.text(), &codex.text(), open.as_deref())
+        else {
             return;
         };
         button.set_sensitive(false);
@@ -1673,6 +1715,48 @@ fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) {
         });
     });
     dialog.dialog.present(Some(parent));
+}
+
+/// One row for each kind with what `hosts.check` found there.
+fn host_check(ctx: &Rc<Ctx>, host: &str, kinds: Vec<Kind>) -> adw::PreferencesGroup {
+    let found = group("Found there", "");
+    found.set_widget_name("sy-host-check");
+    let rows: Vec<(Kind, adw::ActionRow)> = kinds
+        .into_iter()
+        .map(|kind| {
+            let row = adw::ActionRow::new();
+            row.set_use_markup(false);
+            row.set_title(agent_kinds::name(kind));
+            row.set_subtitle("Looking for it...");
+            row.set_subtitle_selectable(true);
+            row.set_widget_name(&format!("sy-host-check-{}", kind.word()));
+            found.add(&row);
+            (kind, row)
+        })
+        .collect();
+    let (controller, name) = (ctx.controller.clone(), host.to_string());
+    on_main(
+        move |done| controller.check_host(&name, done),
+        move |result| {
+            for (kind, row) in &rows {
+                let words = match &result {
+                    Err(e) => e.user_message(),
+                    Ok(check) if !check.connected && check.clis.is_empty() => {
+                        "Not connected.".into()
+                    }
+                    Ok(check) => {
+                        let cli = agent_kinds::check_row(Some(&check.clis), *kind);
+                        match agent_kinds::check_line(*kind, cli) {
+                            Some(ProgramLine::Fine(words) | ProgramLine::Problem(words)) => words,
+                            _ => "Found.".into(),
+                        }
+                    }
+                };
+                row.set_subtitle(&words);
+            }
+        },
+    );
+    found
 }
 
 #[allow(dead_code)]

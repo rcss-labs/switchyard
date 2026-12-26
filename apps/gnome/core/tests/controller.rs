@@ -500,7 +500,7 @@ fn program(
     }
 }
 
-fn loaded_programs(c: &app_core::controller::Controller) -> Vec<AgentProgram> {
+fn loaded_programs(c: &app_core::controller::Controller) -> Vec<app_core::agent_kinds::ProgramRow> {
     wait_for_state(c, "programs answered", |s| {
         matches!(s.programs, Programs::Loaded(_))
     });
@@ -581,9 +581,9 @@ fn the_programs_of_a_host_are_saved_and_an_older_core_is_not_asked() {
     start_and_load(&r);
     let mut host = r.controller.snapshot().hosts[1].clone();
     host.claude_path = None;
-    assert_eq!(app_core::forms::host_programs(&host, "", ""), None);
+    assert_eq!(app_core::forms::host_programs(&host, "", "", None), None);
     host.claude_path = Some(String::new());
-    let params = app_core::forms::host_programs(&host, " ~/bin/claude ", "").unwrap();
+    let params = app_core::forms::host_programs(&host, " ~/bin/claude ", "", None).unwrap();
     blocking::<Host>(|d| r.controller.request(method::HOSTS_ADD, params, d)).unwrap();
     let saved = |h: &&Host| h.name == host.name;
     let hosts = r.core.data().hosts.clone();
@@ -636,8 +636,12 @@ fn suggesting_a_repository_sends_the_item_or_the_text_and_the_agent() {
     let r = rig(data);
     start_and_load(&r);
     let answer = blocking::<WorkspaceSuggestion>(|d| {
-        r.controller
-            .suggest_workspace(Some("item-1".into()), None, Some(AgentKind::Codex), d)
+        r.controller.suggest_workspace(
+            Some("item-1".into()),
+            None,
+            Some(AgentKind::Codex.into()),
+            d,
+        )
     })
     .unwrap();
     assert_eq!(answer.primary.unwrap().name, "billing");

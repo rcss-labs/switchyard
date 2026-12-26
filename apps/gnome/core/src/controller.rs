@@ -3,6 +3,8 @@
 //!
 //! Callbacks and the listener run on the connection thread. The GTK app hops them onto the main loop.
 
+use crate::agent_kinds::{self, HostRows, Kind, ProgramRow};
+use crate::api_types::Template;
 use crate::api_types::{
     Credential, FinishResult, ToolFile, ToolFileContent, UsageHistory, CONNECTOR_NAMES,
 };
@@ -20,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use std::time::Instant;
+use switchyard_proto::kinds::AgentKinds;
 use switchyard_proto::*;
 
 /// What changed, for whoever renders.
@@ -58,7 +61,8 @@ const MAX_HISTORY_DAYS: u32 = 366;
 /// such setting, and decoding fills the default in.
 fn apply_settings(state: &mut AppState, answer: Value) -> Result<(), String> {
     let known = answer.get("remote_control").is_some();
-    let settings: Settings = serde_json::from_value(answer).map_err(|e| e.to_string())?;
+    let (settings, unnamed) = agent_kinds::settings(answer).map_err(|e| e.to_string())?;
+    state.kind_defaults.settings = unnamed;
     state.settings = Some(settings);
     state.remote_control_known = known;
     Ok(())
@@ -374,6 +378,7 @@ impl Controller {
                     }
                 });
                 self.register_terminals();
+                self.load_agent_kinds();
                 self.load_all();
                 self.load_aws();
                 self.load_servers();
@@ -568,9 +573,7 @@ impl Controller {
                         let ticket = after.ticket();
                         after.update(|s| {
                             s.aws_saved_at = ticket;
-                            if let Ok(settings) = serde_json::from_value::<Settings>(saved) {
-                                s.settings = Some(settings);
-                            }
+                            let _ = apply_settings(s, saved);
                         });
                         after.load_aws_then(move || done(Ok(())));
                     },
@@ -786,21 +789,43 @@ impl Controller {
         base: Settings,
         done: impl FnOnce(RpcResult<()>) + Send + 'static,
     ) {
+        self.save_settings_with_agent(draft, base, None, done);
+    }
+
+    /// The same, with a default agent the owner chose: by its word, which `draft` may not be
+    /// able to name.
+    pub fn save_settings_with_agent(
+        &self,
+        draft: Settings,
+        base: Settings,
+        agent: Option<Kind>,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
         let this = self.clone();
         self.inner.client.call_typed(
             method::SETTINGS_GET,
             json!({}),
             move |result: RpcResult<Value>| {
                 let read = result.and_then(|v| {
-                    let fresh: Settings = serde_json::from_value(v.clone())
+                    let (fresh, unnamed) = agent_kinds::settings(v.clone())
                         .map_err(|e| RpcError::Decode(e.to_string()))?;
-                    Ok((v, fresh))
+                    Ok((v, (fresh, unnamed)))
                 });
-                let (mut stored, fresh) = match read {
+                let (mut stored, (fresh, unnamed)) = match read {
                     Ok(read) => read,
                     Err(e) => return done(Err(e)),
                 };
-                let changes = settings_to_save(&draft, &base, &fresh);
+                let mut changes = settings_to_save(&draft, &base, &fresh);
+                // Left out of the settings when empty, so clearing it is not a difference.
+                if draft.opencode_path.is_empty() && !base.opencode_path.is_empty() {
+                    changes.insert("opencode_path".into(), json!(""));
+                }
+                if let Some(agent) = agent {
+                    let stands = unnamed.unwrap_or_else(|| fresh.default_agent.into());
+                    if agent != stands {
+                        changes.insert("default_agent".into(), json!(agent));
+                    }
+                }
                 if changes.is_empty() {
                     this.load_settings();
                     return done(Ok(()));
@@ -1375,13 +1400,54 @@ impl Controller {
         self.inner.client.call_typed(
             method::AGENTS_PROGRAMS,
             json!({}),
-            move |result: RpcResult<Vec<AgentProgram>>| {
+            move |result: RpcResult<Vec<ProgramRow>>| {
                 this.update(|s| match result {
                     Ok(list) => s.programs = Programs::Loaded(list),
                     Err(e) if e.is_method_not_found() => s.programs = Programs::Unsupported,
                     Err(RpcError::Disconnected) => s.programs = Programs::Unknown,
                     Err(e) => s.programs = Programs::Failed(e.user_message()),
                 });
+            },
+        );
+        self.check_local();
+    }
+
+    /// Versions and providers of the programs here, which only `hosts.check` knows. A Core
+    /// without OpenCode is not asked: its page has nothing to show of them.
+    fn check_local(&self) {
+        if !self.snapshot().has(CAPABILITY_AGENT_OPENCODE) {
+            return self.update(|s| s.local_check = None);
+        }
+        let this = self.clone();
+        self.check_host(LOCAL_HOST, move |result| {
+            this.update(|s| s.local_check = result.ok().map(|check| check.clis));
+        });
+    }
+
+    pub fn check_host(&self, name: &str, done: impl FnOnce(RpcResult<HostRows>) + Send + 'static) {
+        let params = json!({ "name": name });
+        self.inner
+            .client
+            .call_typed(method::HOSTS_CHECK, params, done);
+    }
+
+    /// The table of kinds, from a Core that has one.
+    fn load_agent_kinds(&self) {
+        if !self.snapshot().has(CAPABILITY_AGENT_OPENCODE) {
+            return self.update(|s| s.agent_kinds.clear());
+        }
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::AGENTS_KINDS,
+            json!({}),
+            move |result: RpcResult<AgentKinds>| {
+                let Ok(table) = result else {
+                    return;
+                };
+                agent_kinds::learn(&table.kinds);
+                let kinds = table.kinds.iter().map(|r| Kind::from_word(&r.wire));
+                let kinds = kinds.collect();
+                this.update(|s| s.agent_kinds = kinds);
             },
         );
     }
@@ -1509,7 +1575,15 @@ impl Controller {
             method::REPOS_LIST,
             json!({}),
             Area::Repos,
-            |s, v: Vec<RepoConfig>| s.repos = v,
+            |s, v: Vec<Value>| {
+                let mut defaults = std::mem::take(&mut s.kind_defaults);
+                defaults.repos.clear();
+                s.repos = v
+                    .into_iter()
+                    .filter_map(|repo| defaults.take_repo(repo).ok())
+                    .collect();
+                s.kind_defaults = defaults;
+            },
         );
         self.load(
             method::CREDENTIALS_LIST,
@@ -1820,7 +1894,7 @@ impl Controller {
                 }
             }
             REPOS_SAVE => {
-                if let Ok(r) = serde_json::from_value::<RepoConfig>(decode(value)) {
+                if let Ok(r) = s.kind_defaults.take_repo(decode(value)) {
                     s.repos.retain(|x| x.path != r.path);
                     s.repos.push(r);
                 }
@@ -1841,7 +1915,7 @@ impl Controller {
         &self,
         source_item_id: Option<String>,
         text: Option<String>,
-        agent: Option<AgentKind>,
+        agent: Option<Kind>,
         done: impl FnOnce(RpcResult<WorkspaceSuggestion>) + Send + 'static,
     ) {
         let mut params = json!({});

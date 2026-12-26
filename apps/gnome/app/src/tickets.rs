@@ -5,6 +5,7 @@ use crate::ctx::Ctx;
 use crate::template_editor::Editor;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::api_types::Template;
 use app_core::state::AppState;
 use serde_json::json;
 use std::cell::RefCell;

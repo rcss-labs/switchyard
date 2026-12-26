@@ -4,6 +4,7 @@
 //! A missing figure stays missing: a session with no recorded state changes has no worked time,
 //! which is "Not available", never zero.
 
+use crate::agent_kinds::Kind;
 use crate::api_types::{UsageHistory, UsageSession, UsageState, DELETED_AGENT};
 use crate::viewmodel::{agent_kind_label, format_cost, format_tokens, state_label};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -143,6 +144,8 @@ pub struct DayBar {
     pub day: NaiveDate,
     pub claude: Totals,
     pub codex: Totals,
+    /// The other tools that did something in the period.
+    pub others: Vec<(Kind, Totals)>,
     /// Agents deleted before Core kept their tool, or not listed at all.
     pub deleted: Totals,
 }
@@ -150,17 +153,33 @@ pub struct DayBar {
 pub const DELETED_AGENTS: &str = "Deleted agents";
 
 impl DayBar {
-    pub fn tool(&self, kind: AgentKind) -> &Totals {
-        match kind {
-            AgentKind::Claude => &self.claude,
-            AgentKind::Codex => &self.codex,
+    pub fn tool(&self, kind: impl Into<Kind>) -> Totals {
+        match kind.into() {
+            Kind::CLAUDE => self.claude,
+            Kind::CODEX => self.codex,
+            other => {
+                let found = self.others.iter().find(|(kind, _)| *kind == other);
+                found.map(|(_, totals)| *totals).unwrap_or_default()
+            }
         }
     }
-    pub fn value(&self, kind: AgentKind, metric: Metric) -> f64 {
+    pub fn value(&self, kind: impl Into<Kind>, metric: Metric) -> f64 {
         self.tool(kind).value(metric)
     }
     pub fn total(&self, metric: Metric) -> f64 {
-        self.claude.value(metric) + self.codex.value(metric) + self.deleted.value(metric)
+        let others: f64 = self.others.iter().map(|(_, t)| t.value(metric)).sum();
+        self.claude.value(metric) + self.codex.value(metric) + others + self.deleted.value(metric)
+    }
+    fn add(&mut self, kind: Kind, usage: &TokenUsage) {
+        match kind {
+            Kind::CLAUDE => self.claude.add(usage),
+            Kind::CODEX => self.codex.add(usage),
+            other => {
+                if let Some((_, totals)) = self.others.iter_mut().find(|(k, _)| *k == other) {
+                    totals.add(usage);
+                }
+            }
+        }
     }
 }
 
@@ -170,7 +189,7 @@ pub struct AgentRow {
     pub id: String,
     pub name: String,
     /// None for a tool this version does not know.
-    pub tool: Option<AgentKind>,
+    pub tool: Option<Kind>,
     pub repository: String,
     /// Models seen in the period; empty when Core did not record any.
     pub models: Vec<String>,
@@ -194,7 +213,7 @@ impl AgentRow {
 pub struct ShareRow {
     pub label: String,
     /// Set when every part of the row belongs to one tool, so the bar can take its colour.
-    pub tool: Option<AgentKind>,
+    pub tool: Option<Kind>,
     pub value: f64,
     /// Share of everything in the period, rounded.
     pub percent: u32,
@@ -219,7 +238,7 @@ pub struct UsageReport {
     pub unpriced_models: Vec<String>,
     pub times_since: Option<DateTime<Utc>>,
     has_entries: bool,
-    tool_totals: [Figures; 2],
+    tool_totals: Vec<(Kind, Figures)>,
     deleted_totals: Figures,
     entries: Vec<EntryView>,
 }
@@ -228,7 +247,7 @@ pub struct UsageReport {
 struct EntryView {
     session_id: String,
     session_name: String,
-    tool: Option<AgentKind>,
+    tool: Option<Kind>,
     repository: String,
     model: String,
     totals: Figures,
@@ -254,6 +273,15 @@ impl UsageReport {
             .map(|s| (s.id.as_str(), s))
             .collect();
 
+        // Claude Code and Codex always, then every other tool that did something.
+        let mut others: Vec<Kind> = history
+            .entries
+            .iter()
+            .filter_map(|e| sessions.get(e.session_id.as_str()).and_then(|s| s.agent))
+            .filter(|k| !matches!(*k, Kind::CLAUDE | Kind::CODEX))
+            .collect();
+        others.sort_by_key(|k| k.cmp_key());
+        others.dedup();
         let mut days: Vec<DayBar> = vec![];
         let mut day = history.from;
         while day <= history.to {
@@ -261,13 +289,18 @@ impl UsageReport {
                 day,
                 claude: Totals::default(),
                 codex: Totals::default(),
+                others: others.iter().map(|k| (*k, Totals::default())).collect(),
                 deleted: Totals::default(),
             });
             day += Duration::days(1);
         }
 
         let mut totals = Figures::default();
-        let mut tool_totals = [Figures::default(); 2];
+        let mut tool_totals: Vec<(Kind, Figures)> = [Kind::CLAUDE, Kind::CODEX]
+            .into_iter()
+            .chain(others.iter().copied())
+            .map(|k| (k, Figures::default()))
+            .collect();
         let mut deleted_totals = Figures::default();
         let mut unpriced: Vec<String> = vec![];
         let mut per_session: BTreeMap<&str, (Figures, Vec<String>)> = BTreeMap::new();
@@ -282,11 +315,11 @@ impl UsageReport {
             let bar = days.iter_mut().find(|bar| bar.day == entry.day);
             match (tool, bar) {
                 (Some(tool), bar) => {
-                    tool_totals[tool_index(tool)].add(&entry.usage);
-                    match (tool, bar) {
-                        (AgentKind::Claude, Some(bar)) => bar.claude.add(&entry.usage),
-                        (AgentKind::Codex, Some(bar)) => bar.codex.add(&entry.usage),
-                        _ => {}
+                    if let Some((_, figures)) = tool_totals.iter_mut().find(|(k, _)| *k == tool) {
+                        figures.add(&entry.usage);
+                    }
+                    if let Some(bar) = bar {
+                        bar.add(tool, &entry.usage);
                     }
                 }
                 (None, bar) => {
@@ -436,8 +469,26 @@ impl UsageReport {
     }
 
     /// What one tool used in the whole period; None when no entry belongs to it.
-    pub fn tool_total(&self, kind: AgentKind, metric: Metric) -> Option<f64> {
-        self.tool_totals[tool_index(kind)].value(metric)
+    pub fn tool_total(&self, kind: impl Into<Kind>, metric: Metric) -> Option<f64> {
+        let kind = kind.into();
+        let found = self.tool_totals.iter().find(|(k, _)| *k == kind);
+        found.and_then(|(_, figures)| figures.value(metric))
+    }
+
+    /// The tools the chart names.
+    pub fn tools(&self) -> Vec<Kind> {
+        self.tool_totals.iter().map(|(k, _)| *k).collect()
+    }
+
+    /// Whose figure of cost is its own, when such a tool did something in the period.
+    pub fn counted_note(&self) -> Option<String> {
+        let open = self.tool_totals.iter().find(|(k, _)| *k == Kind::OPENCODE);
+        open.map(|(k, _)| {
+            format!(
+                "{}'s cost: As OpenCode counts it.",
+                crate::agent_kinds::name(*k)
+            )
+        })
     }
 
     /// Some usage belongs to agents whose tool is not known (deleted ones).
@@ -467,7 +518,7 @@ impl UsageReport {
             label: String,
             repository: String,
             value: f64,
-            tool: Option<Option<AgentKind>>,
+            tool: Option<Option<Kind>>,
         }
         // Agents are told apart by id: two agents with the same name stay two rows.
         let mut rows: BTreeMap<String, Group> = BTreeMap::new();
@@ -536,13 +587,6 @@ impl UsageReport {
                 relative: if top > 0.0 { r.value / top } else { 0.0 },
             })
             .collect()
-    }
-}
-
-fn tool_index(kind: AgentKind) -> usize {
-    match kind {
-        AgentKind::Claude => 0,
-        AgentKind::Codex => 1,
     }
 }
 
@@ -743,8 +787,8 @@ pub fn compare_agents(
         AgentColumn::Agent => text(a.name.to_lowercase().cmp(&b.name.to_lowercase())),
         AgentColumn::Tool => text(
             a.tool
-                .map_or(2, |t| t.cmp_key())
-                .cmp(&b.tool.map_or(2, |t| t.cmp_key())),
+                .map_or((3, ""), |t| t.cmp_key())
+                .cmp(&b.tool.map_or((3, ""), |t| t.cmp_key())),
         ),
         AgentColumn::Repository => text(
             a.repository
@@ -762,15 +806,17 @@ pub fn compare_agents(
 }
 
 trait CmpKey {
-    fn cmp_key(&self) -> u8;
+    fn cmp_key(&self) -> (u8, &'static str);
 }
 
-impl CmpKey for AgentKind {
-    fn cmp_key(&self) -> u8 {
-        match self {
-            AgentKind::Claude => 0,
-            AgentKind::Codex => 1,
-        }
+impl CmpKey for Kind {
+    fn cmp_key(&self) -> (u8, &'static str) {
+        let at = match *self {
+            Kind::CLAUDE => 0,
+            Kind::CODEX => 1,
+            _ => 2,
+        };
+        (at, self.word())
     }
 }
 
@@ -799,12 +845,13 @@ pub fn columns_for_width(width: i32) -> Vec<AgentColumn> {
 
 /// The period's hover text for a day: "Mon 21 Dec: Claude Code $4.10, Codex $1.00".
 pub fn day_summary(bar: &DayBar, metric: Metric, show_deleted: bool) -> String {
-    let mut text = format!(
-        "{}: Claude Code {}, Codex {}",
-        bar.day.format("%a %-d %b"),
-        bar.claude.text(metric),
-        bar.codex.text(metric),
-    );
+    let tools = [(Kind::CLAUDE, bar.claude), (Kind::CODEX, bar.codex)];
+    let tools: Vec<String> = tools
+        .iter()
+        .chain(bar.others.iter())
+        .map(|(kind, totals)| format!("{} {}", agent_kind_label(*kind), totals.text(metric)))
+        .collect();
+    let mut text = format!("{}: {}", bar.day.format("%a %-d %b"), tools.join(", "));
     if show_deleted {
         text.push_str(&format!(", {DELETED_AGENTS} {}", bar.deleted.text(metric)));
     }
@@ -1047,7 +1094,7 @@ mod tests {
         UsageSession {
             id: id.into(),
             name: Some(format!("Agent {id}")),
-            agent: Some(agent),
+            agent: Some(agent.into()),
             repo: None,
             state: UsageState::Known(SessionState::Running),
             created_at: Some(Utc::now()),

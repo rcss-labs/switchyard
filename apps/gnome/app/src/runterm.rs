@@ -312,6 +312,7 @@ echo THE-LAST-LINE
         crate::copies_tests::freeing_the_disk();
         crate::insight_tests::the_instruments_on_agents();
         crate::servers_tests::the_servers_panel();
+        crate::agent_kinds_tests::the_kinds_of_agents();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

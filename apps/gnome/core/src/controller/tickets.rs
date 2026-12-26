@@ -1,6 +1,7 @@
 //! Changing an item and the templates (docs/api.md, "Changing an item" and "Templates").
 
 use super::*;
+use crate::api_types::Template;
 use crate::itemactions::Outgoing;
 use crate::startplan::Work;
 
@@ -95,7 +96,7 @@ impl Controller {
             Some(id) => self.retry_agent(id, done),
             None => self.request(
                 method::SESSIONS_CREATE,
-                serde_json::to_value(&work.request).unwrap_or_default(),
+                crate::agent_kinds::create_params(&work.request, work.agent),
                 done,
             ),
         }

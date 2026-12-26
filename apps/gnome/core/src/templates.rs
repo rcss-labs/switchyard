@@ -1,6 +1,7 @@
 //! Templates (docs/api.md, "Templates"): the blanks in `{braces}`, what one use of a template
 //! sends, and the list in Settings with what was changed there and not saved. No GTK and no I/O.
 
+use crate::api_types::Template;
 use crate::viewmodel::agent_kind_label;
 use serde_json::Value;
 use std::collections::BTreeMap;

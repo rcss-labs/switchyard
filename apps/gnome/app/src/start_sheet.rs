@@ -4,16 +4,17 @@
 use crate::account_marks::StartAccounts;
 use crate::attach_ui::FilesPart;
 use crate::ctx::{on_main, Ctx};
+use crate::kind_notes::{chosen, names as kind_names, position};
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, Kind};
+use app_core::api_types::Template;
 use app_core::startplan::{LineState, Plan, Work};
 use app_core::state::AppState;
-use app_core::viewmodel::agent_kind_label;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::*;
 
-const AGENTS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
 const FOLLOW: std::time::Duration = std::time::Duration::from_millis(300);
 const OTHER: &str = "Other folder\u{2026}";
 
@@ -44,6 +45,9 @@ struct Sheet {
     folder: gtk::Entry,
     lines: Vec<LineWidgets>,
     hint: gtk::Label,
+    /// The kinds the lines offer, and the note about the chosen ones.
+    choices: Vec<Kind>,
+    notes: gtk::Label,
     /// The pictures and files every agent of these gets.
     files: Option<Rc<FilesPart>>,
     /// The accounts the agents will have.
@@ -115,7 +119,9 @@ pub fn open(
 ) -> adw::Dialog {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
-    let plan = Plan::new(items, settings, state.repos.to_vec());
+    let mut plan = Plan::new(items, settings, state.repos.to_vec());
+    plan.defaults = state.kind_defaults.clone();
+    let choices = agent_kinds::offered(&state);
     let templates = ctx.templates.borrow().list().to_vec();
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -185,8 +191,7 @@ pub fn open(
         words.append(&note_line);
         let repo = dropdown("sy-line-repo", 150);
         let agent = dropdown("sy-line-agent", 120);
-        let kinds: Vec<&str> = AGENTS.iter().map(|a| agent_kind_label(*a)).collect();
-        agent.set_model(Some(&string_list(&kinds)));
+        agent.set_model(Some(&string_list(&kind_names(&choices))));
         let host = dropdown("sy-line-host", 120);
         let branch = gtk::Entry::new();
         branch.set_widget_name("sy-line-branch");
@@ -229,6 +234,8 @@ pub fn open(
     foot.add_css_class("caption");
     foot.set_wrap(true);
     content.append(&foot);
+    let notes = crate::kind_notes::label();
+    content.append(&notes);
     let files = FilesPart::new(ctx);
     if let Some(files) = &files {
         content.append(&files.root);
@@ -272,6 +279,8 @@ pub fn open(
         folder,
         lines,
         hint,
+        choices,
+        notes,
         files,
         accounts,
         start,
@@ -377,7 +386,7 @@ impl Sheet {
             let weak = Rc::downgrade(self);
             line.agent.connect_selected_notify(move |d| {
                 if let Some(sheet) = weak.upgrade() {
-                    let kind = AGENTS[d.selected() as usize % AGENTS.len()];
+                    let kind = chosen(&sheet.choices, d.selected());
                     sheet.owner(|plan| plan.lines[at].choices.agent = Some(kind));
                 }
             });
@@ -526,6 +535,7 @@ impl Sheet {
             let controller = self.ctx.controller.clone();
             let (weak, item) = (Rc::downgrade(self), work.item.clone());
             let started = self.started.clone();
+            let (ctx, kind) = (self.ctx.clone(), work.agent);
             on_main(
                 move |done| controller.start_line(&work, done),
                 move |result: app_core::RpcResult<Session>| {
@@ -534,6 +544,7 @@ impl Sheet {
                     }
                     // Said also when the sheet was closed meanwhile.
                     if result.is_ok() {
+                        crate::kind_notes::started(&ctx, kind);
                         started(&item);
                     }
                     if let Some(sheet) = weak.upgrade() {
@@ -573,6 +584,29 @@ impl Sheet {
         }
     }
 
+    /// The note about the kinds of the lines that would start, and whether the files, which go to
+    /// every line, may hold pictures.
+    fn follow_kinds(&self, plan: &Plan) {
+        let kinds: Vec<Kind> = (0..plan.lines.len())
+            .filter(|at| !plan.lines[*at].left_out)
+            .map(|at| plan.view(at).agent)
+            .collect();
+        crate::kind_notes::show(&self.ctx, &self.notes, &kinds);
+        let blind = kinds.iter().find(|k| !agent_kinds::takes_pictures(**k));
+        let none = !kinds.iter().any(|k| agent_kinds::takes_pictures(*k));
+        if let Some(files) = &self.files {
+            let name = blind.map(|k| agent_kinds::name(*k));
+            files.no_pictures_for(name.filter(|_| none));
+            // One line that takes them keeps them; the others are said to get none.
+            if let Some(name) = name.filter(|_| !none) {
+                let said = self.notes.text();
+                let words = agent_kinds::no_pictures(name);
+                self.notes.set_text(format!("{said}\n{words}").trim());
+                self.notes.set_visible(true);
+            }
+        }
+    }
+
     fn sync(self: &Rc<Self>) {
         let plan = self.plan.borrow().clone();
         let names = plan.blanks();
@@ -581,6 +615,7 @@ impl Sheet {
             self.build_blanks(&names);
         }
         self.filling.set(true);
+        self.follow_kinds(&plan);
         self.folder.set_visible(plan.needs_folder());
         let worktree = plan
             .template
@@ -615,8 +650,9 @@ impl Sheet {
                 false => host.to_string(),
             };
             choose(&widgets.host, &widgets.hosts, hosts, words, &view.host);
-            let agent = AGENTS.iter().position(|a| *a == view.agent);
-            widgets.agent.set_selected(agent.unwrap_or(0) as u32);
+            widgets
+                .agent
+                .set_selected(position(&self.choices, view.agent));
             if widgets.branch.text() != view.branch {
                 widgets.branch.set_text(&view.branch);
             }

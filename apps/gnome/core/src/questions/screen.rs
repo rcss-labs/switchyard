@@ -198,7 +198,7 @@ impl Screen {
         let busy = questions.is_busy(&id) || phase == Phase::Sent;
         let controls = AnswerControls::of(
             ask,
-            session.agent,
+            crate::agent_kinds::kind_of(session),
             can_type(&id),
             matches!(phase, Phase::TerminalOnly(_)),
             busy,

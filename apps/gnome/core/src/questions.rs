@@ -5,13 +5,14 @@
 
 pub mod screen;
 
+use crate::agent_kinds::{self, Answers, Kind};
 use crate::error::RpcError;
 use crate::viewmodel::{agent_kind_label, waiting_reason_label};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use switchyard_proto::{
-    error_code, AgentKind, Answer, AskedQuestion, Question, QuestionKind, Session, SessionState,
-    Step, WaitingReason,
+    error_code, Answer, AskedQuestion, Question, QuestionKind, Session, SessionState, Step,
+    WaitingReason,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,7 +114,7 @@ impl AgentAsk {
             return Some(AgentAsk {
                 text: Some(format!(
                     "{} is asking something that Switchyard has no text for. Answer it in the terminal.",
-                    agent_kind_label(session.agent)
+                    agent_kind_label(agent_kinds::kind_of(session))
                 )),
                 ..ask("terminal", AskKind::Terminal)
             });
@@ -275,14 +276,17 @@ pub struct AnswerControls {
 impl AnswerControls {
     pub fn of(
         ask: &AgentAsk,
-        agent: AgentKind,
+        agent: impl Into<Kind>,
         can_type: bool,
         terminal_only: bool,
         busy: bool,
         draft: &AnswerDraft,
     ) -> AnswerControls {
         let mut controls = AnswerControls::default();
-        if terminal_only {
+        let agent = agent_kinds::answers(agent.into());
+        // A dialog whose way of answering is not known is answered in its terminal only.
+        let dialog = !matches!(ask.kind, AskKind::Message | AskKind::Finished);
+        if terminal_only || (agent == Answers::Unknown && dialog) {
             return controls;
         }
         let mut held = false;
@@ -310,7 +314,8 @@ impl AnswerControls {
                     button("Yes", yes(), true, &mut usable),
                     button("No", Answer::No {}, false, &mut usable),
                 ];
-                Some("No, do this instead…")
+                // A server takes yes or no; anything else would have to be typed.
+                (agent != Answers::Api).then_some("No, do this instead…")
             }
             AskKind::Plan => {
                 let auto = Answer::Yes {
@@ -368,10 +373,11 @@ impl AnswerControls {
     }
 }
 
-/// Claude takes yes, no and choices to a dialog through its hook. Everything else is typed.
-fn needs_typing(answer: &Answer, kind: AskKind, agent: AgentKind) -> bool {
+/// A hook takes yes, no and choices to a dialog, and a server yes and no. Everything else is
+/// typed, and so is what an agent answered by keys is told.
+fn needs_typing(answer: &Answer, kind: AskKind, agent: Answers) -> bool {
     matches!(kind, AskKind::Message | AskKind::Finished)
-        || agent == AgentKind::Codex
+        || agent == Answers::Keys
         || matches!(answer, Answer::Text(_))
 }
 

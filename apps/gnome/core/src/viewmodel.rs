@@ -1,6 +1,7 @@
 //! Pure view logic: labels, grouping, banners, filters and number formatting.
 //! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
 
+use crate::agent_kinds::{self, Kind};
 use crate::api_types::Credential;
 use crate::connectors::clean_server;
 use crate::grouping::{sections, Grouping};
@@ -28,11 +29,9 @@ pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
     }
 }
 
-pub fn agent_kind_label(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
-    }
+/// The name Core gave the kind.
+pub fn agent_kind_label(kind: impl Into<Kind>) -> &'static str {
+    agent_kinds::name(kind.into())
 }
 
 pub fn source_kind_label(kind: SourceKind) -> &'static str {
@@ -245,7 +244,7 @@ pub fn matches_search(session: &Session, query: &str) -> bool {
         Some(session.id.as_str()),
         session.branch.as_deref(),
         session.source_item_id.as_deref(),
-        Some(agent_kind_label(session.agent)),
+        Some(agent_kind_label(agent_kinds::kind_of(session))),
         Some(session.host.as_str()),
     ]
     .into_iter()
@@ -372,6 +371,8 @@ pub fn group_count(state: &AppState, group: Group) -> usize {
 /// The single banner row of an agent, only when it needs something (design 12.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Banner {
+    /// Switchyard cannot see what the agent does; Core says it.
+    Blind(String),
     Question,
     Failed,
     Preparing,
@@ -416,10 +417,20 @@ pub fn session_other_agents_line(names: &[String]) -> Option<String> {
     Some(format!("{lead}: {list}"))
 }
 
+/// How both sentences of an agent Switchyard cannot see begin (docs/api.md, "OpenCode").
+const BLIND: &str = "Switchyard cannot see what this agent does.";
+
 pub fn banner_for(session: &Session) -> Option<Banner> {
     let asking = || Banner::AskingInTerminal {
-        agent: agent_kind_label(session.agent),
+        agent: agent_kind_label(agent_kinds::kind_of(session)),
     };
+    // Core's words for an agent it cannot see: it goes on in whatever state it was.
+    let blind = session.failure_reason.as_deref();
+    if let Some(reason) = blind.filter(|r| r.starts_with(BLIND)) {
+        if session.state != SessionState::Failed {
+            return Some(Banner::Blind(reason.into()));
+        }
+    }
     match session.waiting_reason {
         Some(WaitingReason::Question) => return Some(Banner::Question),
         Some(WaitingReason::Interrupted) => return Some(Banner::Interrupted),
@@ -580,7 +591,8 @@ pub enum ProgramLine {
 }
 
 /// The line under an agent's path entry; None when Core cannot tell (then the line is hidden).
-pub fn program_line(programs: &Programs, agent: AgentKind) -> Option<ProgramLine> {
+pub fn program_line(programs: &Programs, agent: impl Into<Kind>) -> Option<ProgramLine> {
+    let agent = agent.into();
     match programs {
         Programs::Unknown | Programs::Unsupported => None,
         Programs::Loading => Some(ProgramLine::Looking),
@@ -606,8 +618,9 @@ pub fn program_line(programs: &Programs, agent: AgentKind) -> Option<ProgramLine
 /// True when a failed agent's reason says its program could not be started, so Settings can fix it.
 pub fn failure_needs_program_setting(reason: &str) -> bool {
     let reason = reason.trim_start();
-    reason.starts_with("claude was not found")
-        || reason.starts_with("codex was not found")
+    [Kind::CLAUDE, Kind::CODEX, Kind::OPENCODE]
+        .into_iter()
+        .any(|kind| reason.starts_with(&format!("{} was not found", kind.word())))
         || reason.contains("in Settings")
 }
 
@@ -1064,7 +1077,8 @@ mod tests {
             source,
             path: path.map(str::to_string),
             problem: problem.map(str::to_string),
-        }])
+        }
+        .into()])
     }
 
     #[test]
@@ -1557,9 +1571,9 @@ mod yumdrake_tests {
 #[cfg(test)]
 mod aws_tests {
     use super::*;
+    use crate::api_types::Template;
     use crate::templates::{branch_for_item, Fill};
     use crate::testing::aws_items;
-    use switchyard_proto::Template;
 
     #[test]
     fn an_alarm_and_a_cost_are_named_by_the_service_and_never_by_their_ids() {

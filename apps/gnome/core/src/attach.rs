@@ -65,6 +65,8 @@ pub struct Chip {
 #[derive(Debug, Default)]
 pub struct FileSet {
     files: Vec<Chosen>,
+    /// The name of a kind that is not given pictures with its first message.
+    no_pictures_for: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -73,6 +75,7 @@ struct Chosen {
     bytes: u64,
     info: String,
     ours: bool,
+    picture: bool,
 }
 
 impl FileSet {
@@ -89,8 +92,14 @@ impl FileSet {
             bytes: meta.len(),
             info: describe(path, meta.len(), picture),
             ours,
+            picture: picture.is_some(),
         });
         true
+    }
+
+    /// Pictures stay in the list and say why they do not go.
+    pub fn no_pictures_for(&mut self, name: Option<&'static str>) {
+        self.no_pictures_for = name;
     }
 
     pub fn remove(&mut self, path: &Path) {
@@ -117,7 +126,10 @@ impl FileSet {
         self.files
             .iter()
             .map(|file| {
-                let problem = if file.bytes > MAX_FILE {
+                let refused = self.no_pictures_for.filter(|_| file.picture);
+                let problem = if let Some(name) = refused {
+                    Some(crate::agent_kinds::no_pictures(name))
+                } else if file.bytes > MAX_FILE {
                     Some("Too large: 25 MB a file")
                 } else if count == MAX_FILES {
                     Some("Only 20 files go with one message")

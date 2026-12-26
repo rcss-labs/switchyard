@@ -236,7 +236,7 @@ pub fn usage_history_ending(today: NaiveDate) -> UsageHistory {
         sessions.push(UsageSession {
             id: spec.id.into(),
             name: Some(spec.name.into()),
-            agent: Some(spec.agent),
+            agent: Some(spec.agent.into()),
             repo: spec.repo.map(str::to_string),
             state: spec.state.map_or(UsageState::Deleted, UsageState::Known),
             created_at: Some(midnight(today - Duration::days(spec.start))),
@@ -575,7 +575,7 @@ pub fn mockup_usage_history(today: NaiveDate, days: i64) -> UsageHistory {
         sessions.push(UsageSession {
             id: r.id.into(),
             name: Some(r.name.into()),
-            agent: Some(r.agent),
+            agent: Some(r.agent.into()),
             repo: r.repo.map(str::to_string),
             state: UsageState::Known(r.state),
             created_at: Some(midnight(today - Duration::days(r.start))),

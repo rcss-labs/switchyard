@@ -6,6 +6,7 @@
 use crate::ctx::{on_main, Ctx};
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, Kind};
 use app_core::itemactions::PeopleSearch;
 use app_core::viewmodel::{item_link, safe_link_url};
 use gtk::{gdk, glib, pango};
@@ -411,9 +412,12 @@ impl ActionsUi {
                 });
             }
         }
-        let drafter = match state.settings.as_ref().map(|s| s.default_agent) {
-            Some(AgentKind::Codex) => "Codex",
-            _ => "Claude",
+        // Core asks another agent when the default one takes no such question.
+        let default = state.default_agent();
+        let drafter = match agent_kinds::can(default, "short_questions") && default != Kind::CLAUDE
+        {
+            true => agent_kinds::name(default),
+            false => "Claude",
         };
         self.draft.set_label(&match drafting {
             true => "Drafting\u{2026}".to_string(),

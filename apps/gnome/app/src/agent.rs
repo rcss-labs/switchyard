@@ -19,6 +19,7 @@ use crate::util::*;
 use crate::watch::Watch;
 use crate::workers_panel::WorkersPane;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, kind_of, Kind};
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
 use app_core::markdown::{classify_diff_line, diff_summary, DiffLine};
 use app_core::panel::Panel;
@@ -553,7 +554,7 @@ impl AgentView {
         self.header.append(&title);
         clear_box(&self.detail_chips);
         self.detail_chips
-            .append(&chip(agent_kind_label(session.agent), "agent"));
+            .append(&chip(agent_kind_label(kind_of(session)), "agent"));
         self.detail_chips.append(&chip(&session.host, ""));
         self.header.append(&self.detail_chips);
         let state_text = match session.state {
@@ -661,6 +662,12 @@ impl AgentView {
                 text.set_text("The agent has a question. Answer it in the terminal.");
                 self.banner.append(&text);
             }
+            // The agent runs on; only Switchyard cannot see it, so there is nothing to retry.
+            Banner::Blind(words) => {
+                self.banner.add_css_class("warning");
+                text.set_text(&words);
+                self.banner.append(&text);
+            }
             Banner::Failed => {
                 self.banner.add_css_class("error");
                 let reason = session
@@ -764,7 +771,8 @@ impl AgentView {
                 json!({"id": id}),
                 move |r| {
                     if let Some(v) = still_current(&this) {
-                        let agent = v.session(&v.ctx.controller.snapshot()).map(|s| s.agent);
+                        let state = v.ctx.controller.snapshot();
+                        let agent = v.session(&state).map(|s| kind_of(&s));
                         v.show_rules(r, agent);
                     }
                 },
@@ -781,7 +789,7 @@ impl AgentView {
                 let (this2, id2) = (this.clone(), id.clone());
                 let session = self.session(&self.ctx.controller.snapshot());
                 // Core reads the skills of this computer only, so a remote agent is not asked about.
-                if session.is_none_or(|s| s.host == LOCAL_HOST) {
+                if session.is_none_or(|s| s.host == LOCAL_HOST && has_skills(kind_of(&s))) {
                     self.ctx.call::<Vec<Extension>>(
                         method::EXTENSIONS_LIST,
                         json!({"session_id": id2}),
@@ -843,7 +851,7 @@ impl AgentView {
         }
     }
 
-    fn show_rules(&self, result: app_core::RpcResult<Vec<RuleFile>>, agent: Option<AgentKind>) {
+    fn show_rules(&self, result: app_core::RpcResult<Vec<RuleFile>>, agent: Option<Kind>) {
         clear_box(&self.rules);
         let files = match result {
             Ok(files) => files,
@@ -872,17 +880,18 @@ impl AgentView {
             if in_scope.is_empty() {
                 continue;
             }
-            in_scope.sort_by_key(|f| Some(f.agent) != agent);
+            // Two kinds can read one file, so the name of the file says who reads it.
+            let read = |f: &RuleFile| agent.is_some_and(|a| reads_file(a, f));
+            in_scope.sort_by_key(|f| !read(f));
             let group = group(rule_scope_label(scope), "");
             for file in in_scope {
                 let row = adw::ExpanderRow::new();
                 row.set_title(&app_core::markdown::escape(&file.path));
-                let reads = if Some(file.agent) == agent {
-                    "read by this agent"
-                } else {
-                    "read by the other tool"
+                let (by, reads) = match agent {
+                    Some(agent) if read(file) => (agent, "read by this agent"),
+                    _ => (file.agent.into(), "read by the other tool"),
                 };
-                row.set_subtitle(&format!("{} - {reads}", agent_kind_label(file.agent)));
+                row.set_subtitle(&format!("{} - {reads}", agent_kind_label(by)));
                 let text = gtk::Label::new(None);
                 text.set_markup(&format!(
                     "<tt>{}</tt>",
@@ -993,7 +1002,7 @@ impl AgentView {
             }
         }
 
-        facts.add(&fact("Agent", agent_kind_label(session.agent)));
+        facts.add(&fact("Agent", agent_kind_label(kind_of(session))));
         facts.add(&fact("Host", &session.host));
         // Not twice: without a branch, the folder above is the path.
         let kind = workspace_kind_label(session.workspace_kind);
@@ -1089,7 +1098,9 @@ impl AgentView {
             row.add_suffix(&dim_label(if e.enabled { "on" } else { "off" }));
             skills.add(&row);
         }
-        self.info.append(&skills);
+        if has_skills(kind_of(session)) {
+            self.info.append(&skills);
+        }
 
         let notes = group("Notes", "Plan, decisions and summary kept by Switchyard.");
         let saved = self.notes.borrow().clone();
@@ -1177,4 +1188,14 @@ fn retry_agent(ctx: &Rc<Ctx>, id: &str) {
         move |done| controller.retry_agent(&id_owned, done),
         move |r| ctx2.handle(r, |_| ctx2.toast("Retrying")),
     );
+}
+
+fn has_skills(kind: Kind) -> bool {
+    agent_kinds::can(kind, "skills")
+}
+
+/// Whether an agent of `kind` reads `file`: its own, or another kind's of the same name.
+fn reads_file(kind: Kind, file: &RuleFile) -> bool {
+    let rules = |kind| agent_kinds::row(kind).map(|r| r.rules_file);
+    rules(kind).is_some() && rules(kind) == rules(file.agent.into())
 }
