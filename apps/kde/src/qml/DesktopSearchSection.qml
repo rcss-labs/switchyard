@@ -49,7 +49,7 @@ Card {
         enabled: section.sending === null
         label: "Find agents from the desktop's search"
         hintName: "searchAgentsNote"
-        hint: "Their names, ticket keys, projects and branches show as you type."
+        hint: "Their names, ticket keys, projects and branches show as you type. A name can be a ticket's title that somebody else wrote."
         onToggled: section.save(checked, inbox.checked)
     }
     SettingRow {

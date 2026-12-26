@@ -4,7 +4,9 @@
 #include <KNotificationReplyAction>
 #include <QHash>
 #include <QPointer>
+#include <QSet>
 #include <KStatusNotifierItem>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QQuickWidget>
@@ -83,6 +85,8 @@ protected:
     void changeEvent(QEvent *event) override;
     /// A click on the terminal area closes the open panel.
     bool eventFilter(QObject *watched, QEvent *event) override;
+    /// Whether a key event after a place is not the owner's to act with.
+    bool dropAfterPlace(const QKeyEvent *event);
     QPointer<QWidget> m_beforeJump; // had the keyboard when the jump field opened
     QTimer m_restoreJump; ///< gives it back, unless the jump field opens again first
     /// The pull request notifications that are up, by agent and kind: they stay until opened or out of date.
@@ -167,4 +171,8 @@ private:
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
     QTimer m_placeTimer;
+    /// Set by the first place: the keys pressed anew since the last one. A key that repeats without being here was
+    /// already down, maybe the Return that chose the place in the desktop's search.
+    std::optional<QSet<int>> m_pressedSincePlace;
+    QDeadlineTimer m_arming; ///< until then the question a place opened takes no answering key
 };

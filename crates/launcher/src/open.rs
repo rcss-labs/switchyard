@@ -3,19 +3,26 @@
 
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use switchyard_proto::{clean_text, Place};
+use tokio::sync::oneshot;
+use zbus::export::ordered_stream::OrderedStreamExt;
 use zbus::proxy::MethodFlags;
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::Connection;
+
+use crate::idle::Idle;
 
 const OPEN: &str = "SWITCHYARD_OPEN";
 const OPEN_TEXT: &str = "SWITCHYARD_OPEN_TEXT";
 const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 const TOKEN_MOST: usize = 512;
-/// How long systemd has to answer.
-const SCOPE_WITHIN: Duration = Duration::from_millis(500);
+/// Where the packages put the app.
+const INSTALLED_APP: &str = "/usr/bin/switchyard";
+/// How long systemd has to make the scope. Longer is taken as no.
+const CONFIRM_WITHIN: Duration = Duration::from_secs(10);
 /// The helper's own values of these are of another time, or are about the helper itself.
 const NOT_FOR_THE_APP: [&str; 12] = [
     OPEN,
@@ -38,10 +45,22 @@ pub struct Launch {
     pub env: Vec<(&'static str, String)>,
 }
 
-pub fn command(place: &Place, text: Option<&str>, token: Option<&str>) -> Launch {
-    let program = std::env::var_os("SWITCHYARD_LAUNCHER_APP")
+/// A release build starts the installed app by its full path and nothing else: D-Bus starts
+/// the helper with the session's environment, and neither a `PATH` nor a variable there may
+/// make Return run another program. Debug builds, which the tests and the update test run,
+/// take a stand-in from `SWITCHYARD_LAUNCHER_APP` or else the `switchyard` on the `PATH`.
+fn program(debug: bool, stand_in: Option<OsString>) -> OsString {
+    if !debug {
+        return INSTALLED_APP.into();
+    }
+    stand_in
         .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| "switchyard".into());
+        .unwrap_or_else(|| "switchyard".into())
+}
+
+pub fn command(place: &Place, text: Option<&str>, token: Option<&str>) -> Launch {
+    let stand_in = std::env::var_os("SWITCHYARD_LAUNCHER_APP");
+    let program = program(cfg!(debug_assertions), stand_in);
     let mut env = vec![(OPEN, place.to_string())];
     if *place == Place::New {
         let text = text.map(clean_text).filter(|t| !t.is_empty());
@@ -68,14 +87,33 @@ fn process(launch: &Launch) -> Command {
     command
 }
 
-/// Starts the app, does not wait for it, and moves it out of the helper's unit.
-pub async fn start(launch: Launch, connection: &Connection) {
-    if let Some(pid) = spawn(&launch) {
-        own_scope(connection, pid).await;
-    }
+/// Starts the app and does not wait, neither for it nor for systemd.
+///
+/// Where the bus starts each service in a unit of its own (dbus-broker), systemd ends what
+/// is left in the unit when the idle helper exits, and with it the app and its agents. So the
+/// app gets a scope of its own, and until that scope is known to be there the helper stays
+/// for as long as the app runs.
+pub fn start(launch: Launch, connection: &Connection, idle: &Arc<Idle>) {
+    let Some((pid, mut exited)) = spawn(&launch) else {
+        return;
+    };
+    // taken before Return is answered, so that the helper cannot leave in between
+    let pin = idle.pin();
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        let _pin = pin;
+        let scoped = tokio::select! {
+            _ = &mut exited => true,
+            scoped = own_scope(&connection, pid) => scoped,
+        };
+        if !scoped {
+            let _ = exited.await;
+        }
+    });
 }
 
-fn spawn(launch: &Launch) -> Option<u32> {
+/// The app's process id, and what tells when it has ended.
+fn spawn(launch: &Launch) -> Option<(u32, oneshot::Receiver<()>)> {
     use std::os::unix::process::CommandExt;
 
     let mut command = process(launch);
@@ -94,8 +132,12 @@ fn spawn(launch: &Launch) -> Option<u32> {
         // taken off the process table when it ends, as long as the helper lives
         Ok(mut child) => {
             let pid = child.id();
-            std::thread::spawn(move || child.wait());
-            Some(pid)
+            let (ended, exited) = oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                let _ = ended.send(());
+            });
+            Some((pid, exited))
         }
         Err(e) => {
             eprintln!("switchyard-launcher: the app could not be started: {e}");
@@ -104,10 +146,9 @@ fn spawn(launch: &Launch) -> Option<u32> {
     }
 }
 
-/// Where the bus starts each service in a unit of its own (dbus-broker), systemd ends what
-/// is left in the unit when the idle helper exits. So the app gets a scope of its own. Best
-/// effort: without systemd on the bus there are no such units either.
-async fn own_scope(connection: &Connection, pid: u32) {
+/// Moves the app into a scope of its own. `true` only when systemd says that the job ended
+/// well: the reply to the request says no more than that it was queued.
+async fn own_scope(connection: &Connection, pid: u32) -> bool {
     let asked = async {
         let systemd = zbus::Proxy::new(
             connection,
@@ -116,21 +157,39 @@ async fn own_scope(connection: &Connection, pid: u32) {
             "org.freedesktop.systemd1.Manager",
         )
         .await?;
+        // listening before asking: the job may end before the reply is here
+        let mut ended = systemd.receive_signal("JobRemoved").await?;
+        let flags = MethodFlags::NoAutoStart;
+        // systemd tells of jobs only those who subscribed; an error here shows below
+        let _ = systemd
+            .call_with_flags::<_, _, ()>("Subscribe", flags.into(), &())
+            .await;
         let name = format!("app-com.rcsslabs.switchyard-{pid}.scope");
         let properties = [
             ("PIDs", Value::from(vec![pid])),
             ("CollectMode", Value::from("inactive-or-failed")),
         ];
         let others: [(&str, Vec<(&str, Value)>); 0] = [];
-        systemd
+        let job = systemd
             .call_with_flags::<_, _, OwnedObjectPath>(
                 "StartTransientUnit",
-                MethodFlags::NoAutoStart.into(),
+                flags.into(),
                 &(name, "fail", &properties[..], &others[..]),
             )
-            .await
+            .await?;
+        while let Some(signal) = ended.next().await {
+            let (_, path, _, result): (u32, OwnedObjectPath, String, String) =
+                signal.body().deserialize()?;
+            if job.as_ref() == Some(&path) {
+                return Ok(result == "done");
+            }
+        }
+        Ok::<_, zbus::Error>(false)
     };
-    let _ = tokio::time::timeout(SCOPE_WITHIN, asked).await;
+    matches!(
+        tokio::time::timeout(CONFIRM_WITHIN, asked).await,
+        Ok(Ok(true))
+    )
 }
 
 #[cfg(test)]
@@ -176,6 +235,16 @@ mod tests {
             OsStr::new("SWITCHYARD_OPEN_TEXT"),
             Some(OsStr::new("--help; rm"))
         )));
+    }
+
+    #[test]
+    fn a_release_build_starts_the_installed_app_and_no_other() {
+        let other = Some(OsString::from("/tmp/other"));
+        assert_eq!(program(false, other.clone()), "/usr/bin/switchyard");
+        assert_eq!(program(false, None), "/usr/bin/switchyard");
+        assert_eq!(program(true, other), "/tmp/other");
+        assert_eq!(program(true, Some(OsString::new())), "switchyard");
+        assert_eq!(program(true, None), "switchyard");
     }
 
     #[test]

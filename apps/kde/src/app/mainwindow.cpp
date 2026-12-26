@@ -220,9 +220,32 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     placeTerminal();
 }
 
+bool MainWindow::dropAfterPlace(const QKeyEvent *event)
+{
+    const int key = event->key();
+    if (event->isAutoRepeat()) return !m_pressedSincePlace->contains(key);
+    if (event->type() == QEvent::KeyRelease) return false;
+    const bool answers = key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space || key == Qt::Key_Y
+                         || key == Qt::Key_N || (key >= Qt::Key_0 && key <= Qt::Key_9);
+    if (answers && !m_arming.hasExpired()) {
+        m_pressedSincePlace->remove(key);
+        return true;
+    }
+    if (event->type() == QEvent::KeyPress) m_pressedSincePlace->insert(key);
+    return false;
+}
+
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     const auto type = event->type();
+    // Installed after the terminal's filter, so this runs first: a key dropped here counts for nothing there.
+    if (m_pressedSincePlace && (type == QEvent::ShortcutOverride || type == QEvent::KeyPress || type == QEvent::KeyRelease)) {
+        const auto *widget = qobject_cast<QWidget *>(watched);
+        if (widget && widget->window() == this && dropAfterPlace(static_cast<QKeyEvent *>(event))) {
+            event->accept();
+            return true;
+        }
+    }
     // Ctrl+Shift+K opens the jump field wherever the keyboard is, the terminal included (which would clear itself).
     if (type == QEvent::ShortcutOverride || type == QEvent::KeyPress) {
         const auto *key = static_cast<QKeyEvent *>(event);
@@ -318,6 +341,7 @@ void MainWindow::showMainWindow()
 
 void MainWindow::openPlace(const Place &place, const QString &text)
 {
+    m_pressedSincePlace.emplace();
     showMainWindow();
     m_place.reset(); // the last one asked for wins
     if (place.kind == Place::Show) return;
@@ -340,11 +364,15 @@ void MainWindow::openPendingPlace()
     };
     switch (place.kind) {
     case Place::Agent:
-    case Place::Ask:
-        if (!m_controller->session(place.id)) Q_EMIT m_controller->errorMessage(QStringLiteral("That agent is not there any more."));
-        else if (place.kind == Place::Ask) openAsked(place.id);
-        else showAgent(place.id, QStringLiteral("terminal"));
+    case Place::Ask: {
+        const auto session = m_controller->session(place.id);
+        if (!session) Q_EMIT m_controller->errorMessage(QStringLiteral("That agent is not there any more."));
+        else if (place.kind == Place::Ask || session->state == sy::SessionState::WaitingOnMe) {
+            m_arming.setRemainingTime(500);
+            openAsked(place.id);
+        } else showAgent(place.id, QStringLiteral("terminal"));
         break;
+    }
     case Place::Item:
         if (m_controller->inboxItem(place.id).isEmpty()) QMetaObject::invokeMethod(view, "openInbox");
         else jumpTo("item", place.id);

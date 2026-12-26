@@ -113,7 +113,7 @@ impl Provider {
             .collect()
     }
 
-    async fn activate_result(
+    fn activate_result(
         &self,
         identifier: &str,
         terms: Vec<String>,
@@ -124,17 +124,18 @@ impl Provider {
         if let Some(place) = Place::parse(identifier) {
             let text = new_text(&terms.join(" "));
             let launch = open::command(&place, text.as_deref(), None);
-            open::start(launch, connection).await;
+            open::start(launch, connection, &self.idle);
         }
     }
 
-    async fn launch_search(
+    fn launch_search(
         &self,
         _terms: Vec<String>,
         _timestamp: u32,
         #[zbus(connection)] connection: &Connection,
     ) {
         let _busy = self.idle.call();
-        open::start(open::command(&Place::Show, None, None), connection).await;
+        let launch = open::command(&Place::Show, None, None);
+        open::start(launch, connection, &self.idle);
     }
 }
