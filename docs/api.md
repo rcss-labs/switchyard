@@ -77,6 +77,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `templates.from_session` | `{id}` (a session) | `Template`, not saved |
 | `settings.get` | none | `Settings` |
 | `settings.save` | `{settings}`; a key that is missing keeps its stored value | `Settings` |
+| `calendar.*`, `hold.*` | see "Calendar and held notifications", which also has `Settings.calendar` | |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
@@ -142,7 +143,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `servers_changed {session_id}` (see "Servers"), `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `calendar_changed {}` and `hold_changed {}` (see "Calendar and held notifications"), `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -164,6 +165,8 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `limit_near` | A window will be full within 30 minutes and before its reset, or passes 90 % | The tool and window; when it is full, when new |
 | `limit_reached` | An agent stopped for a limit | The tool and window; when new, when known |
 | `limit_continued` | Agents were continued after a reset | What was done; their names |
+| `meeting_soon` | A meeting begins soon and agents wait for the owner; once for a meeting (see "Calendar and held notifications") | "TITLE in N minutes"; how many agents wait, their names and until when |
+| `hold_summary` | A hold ended and notices were held | "While you were in TITLE" or "While notifications were held"; the counts |
 
 Clients ignore a kind they do not know.
 
@@ -1469,3 +1472,168 @@ Core reads only what was added since the last call, so asking every 2 seconds is
 - The usage history stays complete: every figure of `usage.history` and `usage.summary` is the same before and after. Only `state` of the session in `UsageHistory.sessions` becomes null, as for a discarded one.
 - An inbox item linked to the session is unlinked (`session_id` null), so it can be sent again; `inbox_changed` is sent.
 - Subscribers receive `{"type":"session_removed","data":{"id"}}` for each removed session. The session does not come back after a Core restart or a reconnect (clients re-list). A client that gets -32601 talks to an older Core: it hides the feature.
+
+## Calendar and held notifications
+
+Capability `calendar` (`calendar.*`, `Settings.calendar`, the event `calendar_changed`) and capability `hold` (`hold.*`, the event `hold_changed`). Without the capability an app shows nothing of it and sends no `calendar` setting. Design and reasons: `docs/superpowers/specs/2026-12-26-calendar-design.md`.
+
+While a meeting of the owner's Google calendars runs, or while the owner holds them by hand, Core keeps every notification back and sends one summary at the end. Google is only read: the calendar is no connector and not in `connectors.list`, a meeting is no Inbox item, and nothing of an event reaches an agent. A hold needs no calendar.
+
+```
+calendar.set_client     {client_id, secret?} -> CalendarAccounts
+calendar.sign_in        {} -> {url}
+calendar.accounts       {} -> CalendarAccounts
+calendar.remove_account {account} -> CalendarAccounts
+calendar.now            {} -> CalendarNow
+hold.get                {} -> Hold
+hold.start              {minutes} -> Hold
+hold.release            {} -> Hold
+
+CalendarAccounts {client_id?, sign_in?: {state: "waiting"|"failed", problem?}, accounts: CalendarAccount[], checked_at?}
+CalendarAccount  {account, state: "connected"|"refused"|"unreachable", problem?, calendars: {id, name, primary, on}[]}
+CalendarNow      {next?: {title, start, end, join_url?, url?}, free_minutes?, meeting?: {title, until}, problem?}
+Hold             {on, reason?: "meeting"|"manual", until?, held}
+```
+
+These calls are for the owner's apps on Core's socket; a host's link reaches none of them.
+
+**Errors.** -32602: a `client_id` that is neither empty nor at most 200 characters ending in `.apps.googleusercontent.com`; a `secret` longer than 200; an `account` that is empty or longer than 320; `minutes` outside 1 to 240; `before_minutes` over 60 in `settings.save`. -32001: `calendar.sign_in` without a client; `calendar.remove_account` of an unknown account. -32005: `calendar.set_client` while a sign-in waits. -32004: the key store cannot be written.
+
+### The client and the accounts
+
+The owner makes an OAuth client of type "Desktop app" in their own Google Cloud project and enters its ID and secret. `calendar.set_client` saves them; an app trims both first. The secret may be absent or empty; it is kept in the key store and never answered. Every call replaces the stored secret: without one, the old one is removed. An empty `client_id` disconnects: the client, every account, every token and what is in memory are removed, and a hold by the calendar ends. Another client with accounts present makes them `refused` ("Sign in again: the client changed.").
+
+`calendar.sign_in` answers the address that the app opens in the owner's browser; Core listens on `127.0.0.1` for Google's answer for 5 minutes. **Make this call on a connection of its own and keep it open while `sign_in.state` is `waiting`: closing it cancels.** After closing it, wait until `sign_in` is gone before calling `calendar.set_client`, which answers -32005 while a sign-in waits. A second `calendar.sign_in` replaces the first. An app opens the address only when it begins with `https://accounts.google.com/`, or `http://127.0.0.1:` for a stand-in. While the listener waits, `calendar.accounts` has `sign_in.state` `waiting`; after a failure `failed` with a sentence, until the next sign-in or for 10 minutes; after a success no `sign_in`. A second sign-in of an account replaces its token; there is one entry.
+
+An app shows `problem` as it is. Its sentences after a failed sign-in, among others (Google refused the code, Google cannot be reached): "Switchyard needs both permissions: to see your calendars and to see their events." (one of the two was not granted; nothing is saved), "Sign-in was cancelled.", "Sign-in was not finished." (5 minutes), and, when an administrator blocks the app, Google's own sentence and "Your administrator must allow this app."
+
+The scopes are `https://www.googleapis.com/auth/calendar.events.readonly` and `https://www.googleapis.com/auth/calendar.calendarlist.readonly`. `SWITCHYARD_GOOGLE_URL`, for tests, replaces Google when it is `http://127.0.0.1:PORT` or `http://localhost:PORT`: Core then asks `BASE/o/oauth2/v2/auth`, `BASE/token` and `BASE/calendar/v3`.
+
+`account` is the address of the primary calendar, or its name. A `refused` account must sign in again; an `unreachable` one is asked again by itself. `calendars[].on`: asked for meetings. `checked_at`: when Google last answered. An account that was not asked yet since Core started is `connected` with no calendars. `calendar.accounts` answers what Core knows; it also asks for a new round, at most once a minute.
+
+```json
+{
+  "client_id": "123456789012-example.apps.googleusercontent.com",
+  "sign_in": {"state": "failed", "problem": "Sign-in was not finished."},
+  "accounts": [
+    {
+      "account": "dana@example.com",
+      "state": "connected",
+      "calendars": [
+        {"id": "dana@example.com", "name": "Dana", "primary": true, "on": true},
+        {"id": "team@group.calendar.google.com", "name": "Team", "primary": false, "on": false},
+        {"id": "holidays@group.v.calendar.google.com", "name": "Holidays", "primary": false, "on": false}
+      ]
+    },
+    {
+      "account": "dana@work.example",
+      "state": "refused",
+      "problem": "A Google login has expired. Sign in again.",
+      "calendars": [
+        {"id": "dana@work.example", "name": "dana@work.example", "primary": true, "on": true}
+      ]
+    }
+  ],
+  "checked_at": "2026-12-26T13:10:00Z"
+}
+```
+
+### Settings
+
+`Settings.calendar`, here with its defaults; a Core or a stored setting without it, or without one of its fields, means these:
+
+```json
+{"hold": true, "without_guests": false, "focus_time": false, "before_minutes": 10, "calendars": []}
+```
+
+| Field | Meaning |
+|---|---|
+| `hold` | "Hold notifications during meetings". Off: meetings hold nothing; the row and the hold by hand stay |
+| `without_guests` | "Also events without guests" |
+| `focus_time` | "Also focus time" |
+| `before_minutes` | "Tell me before a meeting when agents wait": this many minutes before; `0` is off, at most 60. The apps' switch writes 10 or 0 |
+| `calendars` | `[{account, id, on}]`, only what the owner changed. A calendar that is not named is on when it is its account's primary one |
+
+`settings.save` replaces `calendar` whole: send the whole object, with the choices that were not changed.
+
+### What counts as a meeting
+
+An event of a calendar that is on, which:
+
+- has a start and end time (no all-day event),
+- is busy (not `transparent`) and not cancelled,
+- the owner did not decline (an unanswered invitation counts),
+- has a guest besides the owner or a call link, unless `without_guests` is on (focus time counts with its switch even without either),
+- is of type `default`; `focusTime` only with `focus_time`; `outOfOffice`, `workingLocation`, `birthday`, `fromGmail` and any type Core does not know never,
+- lasts at most 4 hours.
+
+Meetings that touch or overlap are one hold with one summary. The same meeting on two accounts is one: its accepted copies decide when there is one, else all, and it is no meeting when a deciding copy is declined or not busy. A call link is Google's `hangoutLink` or its `video` entry point, only `https`; Core looks for no link in a place or a text.
+
+**A title is a stranger's text**: anyone can send an invitation. Core cuts it to 80 characters and removes control characters; an app shows it as plain text and escapes it where a notification server reads markup. "Join" opens only `join_url`.
+
+### The hold
+
+While a hold is on, Core sends no `notice` event, the calendar's own included; all other events pass, so counts stay right. The one notice that passes is the summary. `reason` is `meeting` while a meeting holds, also beside a hold by hand, else `manual`; `until` is the later end. `held` counts the notices that wait for the summary; it is `0` and `reason` and `until` are absent when no hold is on. `held` is kept over a restart of Core.
+
+- `hold.start {minutes}` holds by hand; a second one sets a new end. It works without a calendar and with `calendar.hold` off.
+- `hold.release` ends the hold, by hand and by the calendar, and sends the summary. The next hold begins with a meeting that starts after it.
+- A hold also ends with its time or its meeting, when the calendar could not be read for 60 minutes, when the account is removed or the switch turned off, and after 4 hours in any case (a meeting that still runs begins a new one).
+
+```json
+{"on": true, "reason": "meeting", "until": "2026-12-26T13:30:00Z", "held": 3}
+```
+
+### The row above the Inbox
+
+`calendar.now`: `next` and `free_minutes` when a meeting starts within 2 hours; `meeting` while one runs, held or not; `problem` when an account is `refused` or `unreachable`. All may be present at once, and all are absent when there is nothing to say.
+
+```json
+{
+  "next": {
+    "title": "Design talk",
+    "start": "2026-12-26T14:00:00Z",
+    "end": "2026-12-26T14:30:00Z",
+    "join_url": "https://meet.google.com/abc-defg-hij",
+    "url": "https://www.google.com/calendar/event?eid=ZXhhbXBsZQ"
+  },
+  "free_minutes": 48,
+  "meeting": {"title": "Sprint review", "until": "2026-12-26T13:30:00Z"},
+  "problem": "dana@work.example must sign in again. Its meetings hold nothing."
+}
+```
+
+An app shows one row, the first of these that applies. Times are local; N is `hold.held`. The app counts by itself: the minutes until `next.start` by its own clock (`free_minutes` is what they were when Core answered), and it chooses the row again at least every 30 seconds, because Core sends no event for a minute that passed.
+
+| When | Words | Button |
+|---|---|---|
+| `hold.on`, `reason` `meeting`, `meeting` present | "In a meeting until 15:30: Sprint review · 3 notifications held" (the time is `meeting.until`, also when `hold.until` is later); with none held "In a meeting until 15:30: Sprint review · notifications are held" | "Show them now" (`hold.release`) |
+| `hold.on` otherwise | "Notifications are held until 16:10 · 3 held" (`hold.until`); with none held "Notifications are held until 16:10" | "Show them now" |
+| `problem` present | "Google Calendar: " and `problem` | "Settings" (Settings, Sources) |
+| `meeting` present | "In a meeting until 15:30: Sprint review" | none |
+| `next` present | "Free for 48 minutes · Sprint review at 15:00 (30 min)" | "Join" (opens `next.join_url`; none without it) |
+| otherwise | no row | |
+
+The length is `end` minus `start`. With `free_minutes` 0 the row begins "Now" in place of "Free for 0 minutes". "1 minute" and "1 notification" in the singular.
+
+In the tray menu (capability `hold`): "Hold notifications for an hour" (`hold.start {minutes: 60}`), and while a hold is on "Show held notifications (N)" (`hold.release`).
+
+### The notifications
+
+Both are `notice` events with `session_id` null and no `connector`.
+
+- **`meeting_soon`**, `before_minutes` before a meeting and only when agents wait: "Sprint review in 10 minutes" / "2 agents wait for you: api-retry, docs-fix. They wait until 15:30." At most three names; "1 agent waits for you: …" for one. A click opens the main window.
+- **`hold_summary`**, when a hold ends with something held: "While you were in Sprint review" / "3 agents wait for you, 1 finished, 1 failed. Also: GitHub is not connected any more; Update available; and 2 more." After a hold by hand, or when the title is not known, the title is "While notifications were held". The agents that wait are counted when the summary is made. With nothing held there is none. When what was held leaves nothing to say, because every agent was answered meanwhile, the body is "Nothing waits for you any more.". When Core could not read what an earlier run had held, the body ends with "Some held notifications could not be read.". A click opens "Waiting on me".
+
+A login that ended, and a calendar that could not be read for an hour, are `connector_refused` notices with `connector: "calendar"`; a click opens Settings, Sources. "A Google login has expired" / "Sign in again." and the account; when the login was younger than 8 days: "Your Google project is in Testing, so logins end after 7 days. Set it to In production." And "The calendar could not be read since 14:05. Notifications are not held."
+
+### The card (Settings, Sources)
+
+"Google Calendar", "Connected" when an account is. Without `client_id`: the steps, a link to https://console.cloud.google.com/ and the fields "Client ID" and "Client secret". The steps: make a project; switch on the Google Calendar API; set up the consent screen as "External" and publish it ("In production"); create a client of type "Desktop app"; paste its ID and secret.
+
+With a client: "Client" and its ID with "Change"; each account with its state ("Connected", "Sign in again" with "Sign in", "Not reachable"), its `problem`, "Remove" and one switch for each calendar; "Add account" ("Sign in" and "Add account" both call `calendar.sign_in`); the switches "Hold notifications during meetings", "Also events without guests", "Also focus time" and "Tell me before a meeting when agents wait" (10 min); "Checked every 5 minutes. Read only." and "Disconnect" (ask first).
+
+Before the first sign-in the card says: "Google will say it has not verified this app. It is your own project." By "Remove" and "Disconnect" it says how to withdraw the permission at Google too: at https://myaccount.google.com/connections.
+
+### Events
+
+`calendar_changed {}`: call `calendar.accounts` and `calendar.now` again. It is not sent when only `checked_at` or `free_minutes` changed. `hold_changed {}`: call `hold.get` again.

@@ -130,6 +130,8 @@ pub fn config(root: &Path) -> CoreConfig {
         copy_remove_limit: Duration::from_secs(1800),
         yumdrake_check_every: Duration::from_secs(3600),
         aws_round_every: None,
+        calendar_round_every: None,
+        google: Default::default(),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
         running_interval: None,

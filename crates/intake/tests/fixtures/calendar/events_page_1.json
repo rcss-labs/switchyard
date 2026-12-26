@@ -1,0 +1,7 @@
+{
+  "kind": "calendar#events",
+  "nextPageToken": "CigKGjBxa2Jm",
+  "items": [
+    {"id": "a", "iCalUID": "a@google.com", "summary": "Sprint review", "start": {"dateTime": "2026-12-28T09:00:00Z"}, "end": {"dateTime": "2026-12-28T10:00:00Z"}}
+  ]
+}

@@ -6,7 +6,7 @@ use common::{private_tempdir, Client};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
@@ -67,6 +67,8 @@ struct World {
     review: &'static str,
     /// Holds one answer until the test lets it go.
     hold: Option<Arc<Hold>>,
+    /// The answers to requests whose address ends like this wait until two have arrived.
+    together: Option<(&'static str, Arc<AtomicUsize>)>,
     /// The commit that the merge made.
     merged_as: String,
     /// The tags that have a release.
@@ -101,6 +103,7 @@ impl Default for World {
             slow: None,
             review: "",
             hold: None,
+            together: None,
             merged_as: String::new(),
             releases: Vec::new(),
             eight: None,
@@ -134,12 +137,27 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
     if let Some(hold) = &world.hold {
         if url.contains(hold.at) && !hold.taken.swap(true, Ordering::SeqCst) {
             hold.arrived.send(()).unwrap();
-            hold.release.lock().unwrap().recv().unwrap();
+            // Without this the test itself may wait in the worker's slot, and never release.
+            tokio::task::block_in_place(|| hold.release.lock().unwrap().recv().unwrap());
+        }
+    }
+    if let Some((at, arrived)) = &world.together {
+        if url.ends_with(at) {
+            arrived.fetch_add(1, Ordering::SeqCst);
+            // The worker's other tasks go elsewhere: the second request may be one of them.
+            tokio::task::block_in_place(|| {
+                let until = std::time::Instant::now() + common::PATIENCE;
+                while arrived.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < until {
+                    // No sleep: the one that waits must leave with the one that came last, not
+                    // milliseconds later, in which that one would have continued the agent.
+                    std::thread::yield_now();
+                }
+            });
         }
     }
     if let Some((number, millis)) = world.slow {
         if url.ends_with(&format!("/pulls/{number}")) {
-            std::thread::sleep(Duration::from_millis(millis));
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(millis)));
         }
     }
     let body = if url.ends_with("/graphql") {
@@ -595,7 +613,7 @@ async fn a_finished_agent_taken_up_again_says_to_type_the_password_again() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn two_that_send_at_once_continue_an_ended_agent_once() {
     let mut rig = rig().await;
     let conversation = "11111111-2222-3333-4444-555555555555";
@@ -609,6 +627,9 @@ async fn two_that_send_at_once_continue_an_ended_agent_once() {
     );
     rig.get(id).await;
     let mut other = Client::connect(&rig.cfg.socket_path).await;
+    // Both have read the log, the last thing before the agent is looked at, or neither goes on:
+    // else one may be done before the other has begun, which is no sending at once.
+    rig.change(|w| w.together = Some(("/actions/jobs/12/logs", Arc::default())));
     let params = json!({"id": id, "all": true});
     let (first, second) = tokio::join!(
         rig.call("pulls.send", params.clone()),

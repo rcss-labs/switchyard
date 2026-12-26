@@ -258,6 +258,7 @@ Each step is optional, with defaults in settings:
   - With a Core that cannot check, the form saves as before and the card says "Saved, not checked".
   - Core cannot tell an old site or email from a changed one, so the app reads the stored settings again before it saves and sends only what the owner changed.
   - The words, buttons and input rules are in `SwitchyardKit/Connectors.swift` with their tests; the GNOME and KDE apps take over the same cases.
+- **Held notifications and the calendar** (the contract is in [api.md](api.md), "Calendar and held notifications"; design and reasons in [calendar.md](calendar.md) and the spec): while a meeting of my Google calendars runs, Core holds every notification and sends one summary when it ends, with the counts in the tray and on the icon still going. The calendar is read only, with my own Google client, and is not a connector: a meeting is no Inbox item and nothing of an event goes to an agent. The same hold can be started by hand for an hour from the tray, with no calendar. A hold always ends: by its time, by the click, or after 4 hours at most. Events are kept in memory only; a calendar that cannot be read holds nothing.
 - **To verify early:** Slack's current API for saved items and the user-token scopes needed to read reactions.
 
 ## 8. What an agent may do

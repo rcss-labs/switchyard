@@ -32,6 +32,10 @@ impl Engine {
         if keys.iter().any(|key| key == "aws") && !(amount.is_finite() && amount >= 0.0) {
             return Err(invalid("the amount is a number of US dollars, 0 or more"));
         }
+        // Calendar and held notifications
+        if keys.iter().any(|key| key == "calendar") && sent.calendar.before_minutes > 60 {
+            return Err(invalid("the word before a meeting is at most 60 minutes"));
+        }
         let guard = self.settings_lock.lock().unwrap();
         // What the request did not send stays as it is stored.
         let mut merged = serde_json::to_value(self.settings()).map_err(internal)?;
@@ -85,6 +89,7 @@ impl Engine {
         drop(guard);
         self.settings_changed(&previous, &settings);
         self.aws_settings_saved(&previous, &settings);
+        self.calendar_settings_saved(&previous, &settings);
         to_value(&settings)
     }
 
@@ -352,5 +357,75 @@ impl Engine {
             let _ = self.store.upsert_note(&n);
         }
         Ok(json!({"path": path.to_string_lossy()}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use switchyard_intake::FakeHttp;
+    use switchyard_secrets::SystemRunner;
+
+    fn engine(dir: &std::path::Path) -> Arc<Engine> {
+        let mut cfg = CoreConfig::from_env().unwrap();
+        cfg.home = dir.join("home");
+        cfg.data_dir = dir.join("data");
+        cfg.aws_config_file = dir.join("home/.aws/config");
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        Engine::new(
+            cfg,
+            Arc::new(Store::open_in_memory().unwrap()),
+            Arc::new(Broker::new(Arc::new(SystemRunner))),
+            Arc::new(FakeHttp::new(|_| unreachable!("nothing is asked"))),
+            EventBus::new(),
+        )
+    }
+
+    #[test]
+    fn ping_names_calendar_and_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = crate::api::Api::capabilities(&*engine(dir.path()));
+        for name in ["calendar", "hold"] {
+            assert!(names.iter().any(|n| n == name), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_card_asks_google_at_most_once_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let asked = || {
+            let wanted = &engine.calendar.wanted;
+            async {
+                tokio::time::timeout(std::time::Duration::ZERO, wanted.notified())
+                    .await
+                    .is_ok()
+            }
+        };
+        engine.calendar_card_opened();
+        assert!(asked().await);
+        engine.calendar_card_opened();
+        assert!(!asked().await);
+        engine.cfg.clock_ahead.fetch_add(61, Ordering::SeqCst);
+        engine.calendar_card_opened();
+        assert!(asked().await);
+    }
+
+    #[tokio::test]
+    async fn the_word_before_is_at_most_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let save = |minutes| {
+            let mut settings = Settings::default();
+            settings.calendar.before_minutes = minutes;
+            engine.settings_save(settings, &["calendar".to_string()])
+        };
+        for good in [0, 60] {
+            save(good).unwrap();
+            assert_eq!(engine.settings().calendar.before_minutes, good);
+        }
+        let refused = save(61).unwrap_err();
+        assert_eq!(refused.code, switchyard_proto::error_code::INVALID_PARAMS);
+        assert_eq!(engine.settings().calendar.before_minutes, 60);
     }
 }

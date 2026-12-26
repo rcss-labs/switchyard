@@ -129,7 +129,7 @@ An event of a calendar that is on, which:
 - has a start and end time (no all-day event),
 - is busy (`transparency` is not `transparent`) and not cancelled,
 - the owner did not decline (`attendees[].self` with `declined`),
-- has a guest besides the owner or a call link, unless "Also events without guests" is on,
+- has a guest besides the owner or a call link, unless "Also events without guests" is on (focus time counts with its switch even without either),
 - is of type `default`; `focusTime` only with its switch; `outOfOffice`, `workingLocation`, `birthday`, `fromGmail` and any type Core does not know never,
 - lasts at most 4 hours. A longer one is a block, not a meeting.
 
@@ -151,7 +151,7 @@ A call link is `hangoutLink`, or the `uri` of a `conferenceData` entry point of 
 
 **Time zones.** Google answers timed events with an offset; Core keeps instants. The apps show local time. A journey changes only what the apps show.
 
-**The same meeting twice** (invited on two accounts) is one, by `iCalUID` and start.
+**The same meeting twice** (invited on two accounts) is one, by `iCalUID` and start: its accepted copies decide when there is one, else all, and it is no meeting when a deciding copy is declined or not busy.
 
 **Kept.**
 - `calendar.json` in the data folder: the client ID and the names of the accounts. Not in `Settings`, so that `settings.save` cannot change the client without its secret (our call).
@@ -180,7 +180,7 @@ A call link is `hangoutLink`, or the `uri` of a `conferenceData` entry point of 
 - **A title is a stranger's text.** Anyone can send an invitation. Core cuts a title to 80 characters and removes control characters; the apps show it as plain text and escape it where a notification server reads markup, as they do for an agent's words. "Join" opens only an `https` address that Google put in the fields named above.
 - **A stranger can hold the owner's notifications** (follows from "unanswered invitations count"): an invitation at the right time is a hold. It is bounded: the row and the tray say so while it lasts, a summary comes after at most 4 hours, and nothing is lost. The remedy is Google's own setting "Add invitations to my calendar: only if the sender is known", which `docs/calendar.md` recommends.
 - **What is no barrier.** An agent runs with the owner's rights. It can ask Core's socket for `calendar.now` as an app does, and on macOS any program of the owner can read the key store, and with it the calendar. It cannot write: Google enforces the scopes.
-- **The listener** is on loopback, takes one callback with the `state` it made, and ends after 5 minutes. Another program on the computer could call it; without Google's code it gains nothing.
+- **The listener** is on loopback, takes one callback with the `state` it made, and ends after 5 minutes. Another program on the computer could call it, and without the `state` it gains nothing. A program that sees the address, which holds the `state`, could finish the sign-in with an account of its own or end it; the card names every account, so a foreign one shows there.
 - **Titles in notifications** can show on a shared screen.
 - **Removing an account** deletes its token here. The card says how to withdraw the permission at Google too.
 
