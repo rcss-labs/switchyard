@@ -37,6 +37,10 @@ void FakeDaemon::installCalendar()
     m_server.setHandler("calendar.set_client", [=, this](const QJsonObject &p) {
         if (refused("calendar")) return unknown();
         calendarClients << p;
+        if (calendarAccounts.value("sign_in").toObject().value("state").toString() == "waiting")
+            return FakeReply::error(sy::error_code::Conflict, "A sign-in is waiting.");
+        if (calendarClientFailure) return FakeReply::error(calendarClientFailure->first, calendarClientFailure->second);
+        if (calendarClientDeferred) return FakeReply::defer();
         const QString id = p.value("client_id").toString();
         if (id.isEmpty()) calendarAccounts = {{"accounts", QJsonArray()}};
         else calendarAccounts.insert("client_id", id);
@@ -54,6 +58,7 @@ void FakeDaemon::installCalendar()
             const bool waiting = calendarAccounts.value("sign_in").toObject().value("state").toString() == "waiting";
             if (!waiting || signInLink != link) return;
             ++calendarCancelled;
+            if (calendarSignInEndsLate) return;
             calendarAccounts.remove("sign_in");
             calendarChanged();
         });

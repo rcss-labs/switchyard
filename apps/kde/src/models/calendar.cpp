@@ -96,6 +96,15 @@ QJsonObject complete(const QJsonObject &stored)
     return out;
 }
 
+std::optional<bool> choiceIn(const QJsonArray &choices, const QString &account, const QString &id)
+{
+    for (const auto &value : choices) {
+        const QJsonObject choice = value.toObject();
+        if (choice.value("account").toString() == account && choice.value("id").toString() == id) return choice.value("on").toBool();
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 CalendarAccounts CalendarAccounts::fromJson(const QJsonObject &o)
@@ -179,6 +188,8 @@ Calendar::Calendar(Call call, std::function<QString()> socketPath, Hold *hold, Q
     m_timer.setInterval(10000);
     connect(&m_timer, &QTimer::timeout, this, &Calendar::chooseRow);
     m_timer.start();
+    m_cancelTimer.setSingleShot(true);
+    connect(&m_cancelTimer, &QTimer::timeout, this, &Calendar::signInLeft);
     connect(m_hold, &Hold::changed, this, &Calendar::chooseRow);
 }
 
@@ -196,11 +207,18 @@ void Calendar::setSupported(bool supported)
     const bool was = m_supported;
     m_supported = supported;
     if (!supported) {
+        // What the owner asked for and got no answer to is said. A call of the app's own socket says it by itself.
+        if (m_sending || m_held || m_link) m_failure = QStringLiteral("Connection to Switchyard Core was lost");
         dropLink();
         m_sending.reset();
+        m_held.reset();
+        m_cancelling = false;
+        m_cancelTimer.stop();
         m_accounts = {};
         m_now = {};
-        m_failure.clear();
+        m_listed = false;
+        m_accountsError.clear();
+        m_nowError.clear();
         m_edits.clear();
         m_inFlight = m_asking = 0;
         m_again = false;
@@ -218,7 +236,7 @@ void Calendar::refresh()
         m_again = true;
         return;
     }
-    m_asking = 2;
+    m_asking = 3;
     const quint64 number = ++m_listing;
     const auto done = [this] {
         if (--m_asking == 0 && std::exchange(m_again, false)) refresh();
@@ -227,17 +245,34 @@ void Calendar::refresh()
         if (number != m_listing) return;
         if (r.ok) {
             m_accounts = CalendarAccounts::fromJson(r.result.toObject());
-            if (m_link && m_answered && number > m_answeredAt && m_accounts.signInState != QLatin1String("waiting")) dropLink();
-            Q_EMIT changed();
+            m_listed = true;
+            m_accountsError.clear();
+            const bool waits = m_accounts.signInState == QLatin1String("waiting");
+            if (m_link && m_answered && number > m_answeredAt && !waits) dropLink();
+            if (m_cancelling && number > m_cancelledAt && !waits) signInLeft();
+        } else {
+            m_accountsError = QStringLiteral("The calendar accounts could not be read: ") + r.errorMessage;
         }
+        Q_EMIT changed();
         done();
     });
     m_call(QStringLiteral("calendar.now"), {}, [this, number, done](const RpcResult &r) {
         if (number != m_listing) return;
+        const QString error = r.ok ? QString() : QStringLiteral("The next meeting could not be read: ") + r.errorMessage;
         if (r.ok) {
             m_now = CalendarNow::fromJson(r.result.toObject());
             chooseRow();
         }
+        if (error != m_nowError) {
+            m_nowError = error;
+            Q_EMIT changed();
+        }
+        done();
+    });
+    // Another app may have changed what is stored.
+    m_call(QStringLiteral("settings.get"), {}, [this, number, done](const RpcResult &r) {
+        if (number != m_listing) return;
+        if (r.ok) setSettings(r.result.toObject().value("calendar").toObject());
         done();
     });
 }
@@ -265,18 +300,18 @@ bool Calendar::connected() const
     return false;
 }
 
-bool Calendar::waiting() const { return m_link != nullptr || m_accounts.signInState == QLatin1String("waiting"); }
+bool Calendar::waiting() const
+{
+    return m_link != nullptr || (!m_cancelling && m_accounts.signInState == QLatin1String("waiting"));
+}
 
 QVariantList Calendar::accounts() const
 {
-    const QJsonArray choices = setting().value("calendars").toArray();
+    QJsonObject pending;
+    for (const Edit &change : m_edits) change(pending);
+    const QJsonArray choices = pending.value("calendars").toArray();
     const auto chosen = [&](const QString &account, const CalendarEntry &calendar) {
-        for (const auto &value : choices) {
-            const QJsonObject choice = value.toObject();
-            if (choice.value("account").toString() == account && choice.value("id").toString() == calendar.id)
-                return choice.value("on").toBool();
-        }
-        return calendar.on;
+        return choiceIn(choices, account, calendar.id).value_or(calendar.on);
     };
     QVariantList out;
     for (const CalendarAccount &account : m_accounts.accounts) {
@@ -299,6 +334,14 @@ QVariantList Calendar::accounts() const
 void Calendar::sendClient(const QString &id, const QString &secret)
 {
     m_failure.clear();
+    if (m_link) abandonSignIn();
+    if (m_cancelling) m_held = std::pair{id, secret};
+    else postClient(id, secret);
+    Q_EMIT changed();
+}
+
+void Calendar::postClient(const QString &id, const QString &secret)
+{
     QJsonObject params{{"client_id", id}};
     if (!secret.isEmpty()) params.insert("secret", secret);
     // A connection of its own, which wipes what it sent.
@@ -311,21 +354,42 @@ void Calendar::sendClient(const QString &id, const QString &secret)
             refresh();
         } else {
             m_failure = r.errorMessage;
+            Q_EMIT clientFailed();
         }
         Q_EMIT changed();
     });
-    Q_EMIT changed();
 }
 
+// A save replaces the stored secret, so a second one while the first is on its way would remove it.
 void Calendar::setClient(const QString &id, const QString &secret)
 {
-    if (!id.trimmed().isEmpty()) sendClient(id.trimmed(), secret.trimmed());
+    if (!saving() && !id.trimmed().isEmpty()) sendClient(id.trimmed(), secret.trimmed());
 }
 
 void Calendar::disconnectCalendar()
 {
+    if (!saving()) sendClient(QString(), QString());
+}
+
+void Calendar::abandonSignIn()
+{
     dropLink();
-    sendClient(QString(), QString());
+    m_accounts.signInState.clear();
+    m_cancelling = true;
+    m_cancelledAt = m_listing;
+    m_cancelTimer.start(m_cancelWait);
+    refresh();
+}
+
+void Calendar::signInLeft()
+{
+    m_cancelling = false;
+    m_cancelTimer.stop();
+    if (m_held) {
+        const auto held = std::exchange(m_held, std::nullopt);
+        postClient(held->first, held->second);
+    }
+    Q_EMIT changed();
 }
 
 void Calendar::removeAccount(const QString &account)
@@ -349,15 +413,20 @@ void Calendar::dropLink()
 
 void Calendar::signIn()
 {
-    if (!m_supported) return;
+    if (!m_supported || saving()) return;
     dropLink();
+    m_cancelling = false;
+    m_cancelTimer.stop();
     m_failure.clear();
     m_link = std::make_unique<SignInLink>(m_socketPath());
     connect(m_link.get(), &SignInLink::answered, this, [this](const RpcResult &r) {
         const QString url = r.result.toObject().value("url").toString();
-        if (!r.ok || !mayOpenSignIn(url)) {
-            m_failure = r.ok ? QStringLiteral("The sign-in address is not Google's, so it was not opened.") : r.errorMessage;
+        if (!r.ok) {
+            m_failure = r.errorMessage;
             dropLink();
+        } else if (!mayOpenSignIn(url)) {
+            m_failure = QStringLiteral("The sign-in address is not Google's, so it was not opened.");
+            abandonSignIn();
         } else {
             m_answered = true;
             m_answeredAt = m_listing;
@@ -366,7 +435,9 @@ void Calendar::signIn()
         }
         Q_EMIT changed();
     });
+    // Core keeps this connection open: that it ends by itself is a Core that went.
     connect(m_link.get(), &SignInLink::ended, this, [this] {
+        m_failure = QStringLiteral("Connection to Switchyard Core was lost");
         dropLink();
         refresh();
         Q_EMIT changed();
@@ -377,10 +448,8 @@ void Calendar::signIn()
 void Calendar::cancelSignIn()
 {
     if (!m_link) return;
-    dropLink();
-    m_accounts.signInState.clear();
+    abandonSignIn();
     Q_EMIT changed();
-    refresh();
 }
 
 // ---- the settings
@@ -453,14 +522,20 @@ void Calendar::save()
     m_call(QStringLiteral("settings.get"), {}, [this, done](const RpcResult &got) {
         if (!m_supported) return;
         if (!got.ok) return done(got.errorMessage);
-        QJsonObject all = got.result.toObject();
-        QJsonObject calendar = complete(all.value("calendar").toObject());
+        QJsonObject calendar = complete(got.result.toObject().value("calendar").toObject());
         for (qsizetype i = 0; i < m_inFlight; ++i) m_edits.at(i)(calendar);
-        all.insert("calendar", calendar);
-        m_call(QStringLiteral("settings.save"), {{"settings", all}}, [this, done](const RpcResult &r) {
+        // Only this key: Core keeps every one it is not sent.
+        m_call(QStringLiteral("settings.save"), {{"settings", QJsonObject{{"calendar", calendar}}}}, [this, done](const RpcResult &r) {
             if (!m_supported) return;
-            if (r.ok) m_stored = r.result.toObject().value("calendar").toObject();
-            done(r.ok ? QString() : r.errorMessage);
+            if (!r.ok) return done(r.errorMessage);
+            m_stored = r.result.toObject().value("calendar").toObject();
+            // Until the accounts are read anew, they show what was just stored.
+            const QJsonArray choices = m_stored.value("calendars").toArray();
+            for (CalendarAccount &account : m_accounts.accounts)
+                for (CalendarEntry &entry : account.calendars)
+                    entry.on = choiceIn(choices, account.account, entry.id).value_or(entry.on);
+            done({});
+            refresh();
         });
     });
 }

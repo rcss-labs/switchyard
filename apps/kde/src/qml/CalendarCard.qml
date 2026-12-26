@@ -13,22 +13,31 @@ Card {
     readonly property var switches: model.switches
     readonly property bool hasClient: model.clientId !== ""
     property bool changing: false
-    readonly property bool form: !hasClient || changing
+    readonly property bool none: model.listed && !hasClient
+    readonly property bool form: none || changing
+    /// A secret went with the save that is on its way; a failed one leaves the field empty.
+    property bool secretSent: false
+    property bool secretLost: false
     property string idDraft: ""
     property string secretDraft: ""
     readonly property string revoke: "https://myaccount.google.com/connections"
 
     function send() {
-        if (idDraft.trim() === "") return
+        if (model.saving || secretLost || idDraft.trim() === "") return
+        secretSent = secretDraft.trim() !== ""
         model.setClient(idDraft, secretDraft)
         secretDraft = ""
         secret.revealed = false
     }
-    function stopChanging() { changing = false; idDraft = ""; secretDraft = ""; secret.revealed = false }
-    Connections { target: app.calendar; function onClientSaved() { card.stopChanging() } }
+    function stopChanging() { changing = false; idDraft = ""; secretDraft = ""; secretSent = false; secretLost = false; secret.revealed = false }
+    Connections {
+        target: app.calendar
+        function onClientSaved() { card.stopChanging() }
+        function onClientFailed() { card.secretLost = card.secretSent }
+    }
     // The card opened: Core is asked, and may ask Google.
     onVisibleChanged: {
-        if (!visible) { secretDraft = ""; return }
+        if (!visible) { stopChanging(); return }
         model.refresh()
         scrollLater.restart()
     }
@@ -122,7 +131,7 @@ Card {
     // ---- the client ----
     Line {
         objectName: "calendarSteps"
-        visible: !card.hasClient
+        visible: card.none
         text: "1. Make a project in Google Cloud.\n2. Switch on the Google Calendar API.\n3. Set up the consent screen as \"External\" and publish it (\"In production\").\n4. Create a client of type \"Desktop app\".\n5. Paste its ID and secret here."
     }
     WebLink {
@@ -159,8 +168,19 @@ Card {
             placeholder: "Paste the secret"
             secret: true
             value: card.secretDraft
-            onEdited: (text) => card.secretDraft = text
+            onEdited: (text) => { card.secretDraft = text; card.secretLost = false }
             onSubmitted: card.send()
+        }
+        Words {
+            objectName: "calendarSecretHint"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            wrapMode: Text.Wrap
+            visible: text !== ""
+            quiet: !card.secretLost
+            color: card.secretLost ? Look.toneInk("attention") : Look.quiet
+            text: card.secretLost ? "Paste the secret again."
+                : card.hasClient && card.secretDraft.trim() === "" ? "Without a secret the stored one is removed." : ""
         }
     }
     Inset {
@@ -176,7 +196,7 @@ Card {
             objectName: "calendarClientSave"
             kind: "primary"
             text: card.model.saving ? "Saving\u2026" : "Save"
-            enabled: !card.model.saving && card.idDraft.trim() !== ""
+            enabled: !card.model.saving && !card.secretLost && card.idDraft.trim() !== ""
             Accessible.name: "Save the client"
             onClicked: card.send()
         }
@@ -201,7 +221,7 @@ Card {
     }
     Line {
         objectName: "calendarUnverified"
-        visible: card.accounts.length === 0
+        visible: card.model.listed && card.accounts.length === 0
         quiet: true
         text: "Google will say it has not verified this app. It is your own project."
     }
@@ -239,6 +259,7 @@ Card {
                     visible: account.info.refused
                     kind: "primary"
                     text: "Sign in"
+                    enabled: !card.model.saving
                     Accessible.name: "Sign in to " + account.info.account
                     onClicked: card.model.signIn()
                 }
@@ -315,6 +336,7 @@ Card {
             visible: !card.model.waiting
             kind: card.accounts.length === 0 ? "primary" : "normal"
             text: "Add account"
+            enabled: !card.model.saving
             onClicked: card.model.signIn()
         }
     }

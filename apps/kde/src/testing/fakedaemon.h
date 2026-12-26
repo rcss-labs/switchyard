@@ -250,6 +250,9 @@ public:
     QPointer<QLocalSocket> signInLink;              // the connection of the sign-in that waits
     int calendarCancelled = 0, calendarSignInsClosed = 0;
     QList<QJsonObject> calendarClients;             // params of calendar.set_client
+    bool calendarClientDeferred = false;            // holds its answer until the test releases it
+    std::optional<QPair<int, QString>> calendarClientFailure;
+    bool calendarSignInEndsLate = false;            // a closed sign-in waits on until `endSignIn`
     QList<int> holdStarts;                          // minutes of hold.start
 
     // copies.* (fakecopies.cpp, docs/api.md "Copies"). `seedCopies` adds the capability and invented copies. A job

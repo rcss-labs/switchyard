@@ -437,9 +437,11 @@ void MainWindow::rebuildTrayMenu()
     }
     if (sy::Hold *hold = m_controller->hold(); hold->supported()) {
         m_trayMenu->addSeparator();
-        m_trayMenu->addAction(QStringLiteral("Hold notifications for an hour"), hold, [hold] { hold->start(60); });
+        // One entry: it becomes the other while a hold is on.
         if (hold->on())
             m_trayMenu->addAction(QStringLiteral("Show held notifications (%1)").arg(hold->held()), hold, &sy::Hold::release);
+        else
+            m_trayMenu->addAction(QStringLiteral("Hold notifications for an hour"), hold, [hold] { hold->start(60); });
     }
     m_trayMenu->addSeparator();
     m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { showMainWindow(); });

@@ -5,7 +5,11 @@
 #include <QJsonDocument>
 #include <QMenu>
 #include <QQuickItem>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
 #include <QQuickStyle>
+#include <QQuickView>
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -46,40 +50,98 @@ QList<QQuickItem *> visualItems(QQuickItem *root)
     return out;
 }
 
-struct Harness {
+// The app's controller against the fake Core, without a window: what most of this needs, and quickly there.
+struct Env {
     QTemporaryDir dir;
     FakeServer server{dir.filePath("core.sock")};
     FakeDaemon daemon{server};
     Opener opener;
     AppController controller;
-    std::unique_ptr<MainWindow> window;
-    explicit Harness(bool calendar = true)
+    explicit Env(const std::function<void(Env &)> &before = {})
     {
-        daemon.seedDemo();
-        if (calendar) daemon.seedCalendar();
+        daemon.seedCalendar();
+        if (before) before(*this);
         server.listen();
         controller.setLinkOpener(&opener);
-        controller.client()->setReconnectDelays(50, 200);
+        controller.client()->setReconnectDelays(10, 50);
+        controller.connectToCore(server.socketPath());
+    }
+    Calendar *calendar() { return controller.calendar(); }
+    bool ready() { return QTest::qWaitFor([&] { return calendar()->listed() && !calendar()->accounts().isEmpty(); }, 5000); }
+    int count(const char *method) const { return server.countOf(QLatin1String(method)); }
+    QJsonObject stored() const { return daemon.settings.toJson().value("calendar").toObject(); }
+    void store(const QString &key, const QJsonValue &value)
+    {
+        QJsonObject all = daemon.settings.toJson(), calendarSetting = all.value("calendar").toObject();
+        calendarSetting.insert(key, value);
+        all.insert("calendar", calendarSetting);
+        daemon.settings = Settings::fromJson(all);
+    }
+    QJsonObject lastSaved() const
+    {
+        QJsonObject out;
+        for (const auto &request : server.requests())
+            if (request.first == "settings.save") out = request.second.value("settings").toObject();
+        return out;
+    }
+    /// Whether that calendar of the first account is shown as on.
+    bool on(int index)
+    {
+        return calendar()->accounts().value(0).toMap().value("calendars").toList().value(index).toMap().value("on").toBool();
+    }
+};
+
+QQuickItem *named(QQuickItem *root, const QString &name)
+{
+    for (auto *i : visualItems(root))
+        if (i->objectName() == name) return i;
+    return nullptr;
+}
+
+/// The card alone, in a view of its own: the whole window is not needed for it.
+struct CardView {
+    QQuickView view;
+    std::unique_ptr<QObject> root;
+    explicit CardView(Env &env)
+    {
+        view.rootContext()->setContextProperty(QStringLiteral("app"), &env.controller);
+        QQmlComponent component(view.engine());
+        component.setData("import QtQuick\nimport Switchyard\nItem { width: 700; height: 1400; CalendarCard { width: parent.width } }",
+                          QUrl(QStringLiteral("qrc:/calendar-test.qml")));
+        root.reset(component.create());
+        if (!root) qFatal("%s", qPrintable(component.errorString()));
+        qobject_cast<QQuickItem *>(root.get())->setParentItem(view.contentItem());
+        view.resize(700, 1400);
+        view.show();
+    }
+    QQuickItem *item(const QString &name) { return named(view.contentItem(), name); }
+    bool shown(const QString &name) { auto *i = item(name); return i && i->isVisible(); }
+    QString text(const QString &name) { auto *i = item(name); return i ? i->property("text").toString() : QString(); }
+    bool enabled(const QString &name) { auto *i = item(name); return i && i->isEnabled(); }
+    void type(const QString &name, const QString &text)
+    {
+        item(name)->setProperty("text", text);
+        QMetaObject::invokeMethod(item(name), "textEdited");
+    }
+    void emitOn(const QString &name, const char *signal) { QMetaObject::invokeMethod(item(name), signal); }
+};
+
+/// One window for the few tests that need the tray, the notifications and the pages: it is slow to make.
+struct Window : Env {
+    std::unique_ptr<MainWindow> window;
+    Window() : Env()
+    {
         window = std::make_unique<MainWindow>(&controller);
         window->setNotificationSender([](KNotification *) {}, [](KNotification *n) { n->deleteLater(); });
         window->resize(1360, 860);
         window->show();
-        controller.connectToCore(server.socketPath());
     }
-    bool connected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && controller.agentCount() > 0; }, 30000); }
-    QQuickItem *item(const QString &name)
-    {
-        for (auto *i : visualItems(window->quickWidget()->quickWindow()->contentItem()))
-            if (i->objectName() == name) return i;
-        return nullptr;
-    }
-    bool shown(const QString &name) { auto *i = item(name); return i && i->isVisible(); }
-    QString text(const QString &name) { auto *i = item(name); return i ? i->property("text").toString() : QString(); }
+    bool connected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && calendar()->listed(); }, 10000); }
+    bool shown(const QString &name) { auto *i = named(window->quickWidget()->quickWindow()->contentItem(), name); return i && i->isVisible(); }
     void openSettings(const QString &name)
     {
         auto *view = window->quickWidget()->rootObject()->findChild<QQuickItem *>("mainView");
         QMetaObject::invokeMethod(view, "openSettings", Q_ARG(QVariant, name));
-        QTest::qWait(250);
     }
     QAction *trayEntry(const QString &start)
     {
@@ -87,13 +149,35 @@ struct Harness {
             if (a->text().startsWith(start)) return a;
         return nullptr;
     }
+    /// A Core with exactly these of the two capabilities, met anew.
+    bool meet(bool hold, bool calendarToo)
+    {
+        daemon.capabilities.removeAll("hold");
+        daemon.capabilities.removeAll("calendar");
+        if (hold) daemon.capabilities << "hold";
+        if (calendarToo) daemon.capabilities << "calendar";
+        QJsonObject all = daemon.settings.toJson();
+        if (calendarToo) all.insert("calendar", QJsonObject{{"hold", true}});
+        else all.remove("calendar");
+        daemon.settings = Settings::fromJson(all);
+        server.clearLog();
+        server.dropClients();
+        return QTest::qWaitFor([&] { return count("sessions.list") > 0 && controller.connectionState() == "connected"; }, 5000);
+    }
 };
 }
 
 class TstCalendar : public QObject {
     Q_OBJECT
+    std::unique_ptr<Window> m_window;
+    Window &window()
+    {
+        if (!m_window) m_window = std::make_unique<Window>();
+        return *m_window;
+    }
 private slots:
     void initTestCase() { registerSwitchyardQmlTypes(); }
+    void cleanupTestCase() { m_window.reset(); }
 
     void theAnswersReadAsTheFixtures()
     {
@@ -177,35 +261,6 @@ private slots:
         QTEST(row.button, "button");
     }
 
-    // The app counts by itself: no event comes for a minute that passed.
-    void theRowCountsByItsOwnClock()
-    {
-        Harness s;
-        QVERIFY(s.connected());
-        QDateTime clock = QDateTime::currentDateTimeUtc();
-        s.controller.calendar()->setClock([&clock] { return clock; }, 50);
-        s.daemon.calendarFree(48);
-        QTRY_VERIFY(s.controller.calendar()->row().value("text").toString().startsWith("Free for 4"));
-        const int asked = s.server.countOf("calendar.now");
-        clock = clock.addSecs(20 * 60);
-        QTRY_VERIFY(s.controller.calendar()->row().value("text").toString().startsWith("Free for 2"));
-        QCOMPARE(s.server.countOf("calendar.now"), asked);
-    }
-
-    void aChangeAsksOnceAndNoMore()
-    {
-        Harness s;
-        QVERIFY(s.connected());
-        QTRY_COMPARE(s.controller.calendar()->accounts().size(), 2);
-        QTest::qWait(200);
-        const int accounts = s.server.countOf("calendar.accounts"), now = s.server.countOf("calendar.now");
-        s.daemon.calendarChanged();
-        QTRY_COMPARE(s.server.countOf("calendar.accounts"), accounts + 1);
-        QTest::qWait(300);
-        QCOMPARE(s.server.countOf("calendar.accounts"), accounts + 1);
-        QCOMPARE(s.server.countOf("calendar.now"), now + 1);
-    }
-
     void signInOpensOnlyGooglesAddress_data()
     {
         QTest::addColumn<QString>("url");
@@ -221,149 +276,397 @@ private slots:
     void signInOpensOnlyGooglesAddress()
     {
         QFETCH(QString, url);
-        QFETCH(bool, opens);
-        Harness s;
-        QVERIFY(s.connected());
-        s.daemon.calendarSignInUrl = url;
-        s.controller.calendar()->signIn();
-        QTRY_COMPARE(s.server.countOf("calendar.sign_in"), 1);
-        if (opens) {
-            QTRY_COMPARE(s.opener.urls, QList<QUrl>{QUrl(url)});
-            // The connection stays open while Core waits for the browser.
-            QTest::qWait(200);
-            QVERIFY(s.controller.calendar()->waiting());
-            QCOMPARE(s.daemon.calendarCancelled, 0);
-        } else {
-            QTRY_COMPARE(s.daemon.calendarCancelled, 1);
-            QVERIFY(s.opener.urls.isEmpty());
-            QVERIFY(!s.controller.calendar()->failure().isEmpty());
-        }
+        QTEST(mayOpenSignIn(url), "opens");
     }
 
+    // The connection stays open while Core waits for the browser; Cancel closes it.
     void cancelClosesTheSignInsConnection()
     {
-        Harness s;
-        QVERIFY(s.connected());
-        s.controller.calendar()->signIn();
-        QTRY_COMPARE(s.opener.urls.size(), 1);
-        s.controller.calendar()->cancelSignIn();
-        QTRY_COMPARE(s.daemon.calendarCancelled, 1);
-        QTRY_VERIFY(!s.controller.calendar()->waiting());
+        Env e;
+        QVERIFY(e.ready());
+        e.calendar()->signIn();
+        QTRY_COMPARE(e.opener.urls, QList<QUrl>{QUrl(e.daemon.calendarSignInUrl)});
+        QTest::qWait(50);
+        QVERIFY(e.calendar()->waiting());
+        QCOMPARE(e.daemon.calendarSignInsClosed, 0);
+        e.calendar()->cancelSignIn();
+        QTRY_COMPARE(e.daemon.calendarCancelled, 1);
+        QTRY_VERIFY(!e.calendar()->waiting());
+    }
+
+    void anAddressThatIsNotGooglesIsNotOpened()
+    {
+        Env e;
+        e.daemon.calendarSignInUrl = "https://evil.example/";
+        QVERIFY(e.ready());
+        e.calendar()->signIn();
+        QTRY_COMPARE(e.daemon.calendarCancelled, 1);
+        QVERIFY(e.opener.urls.isEmpty());
+        QVERIFY(e.calendar()->failure().contains("not Google's"));
     }
 
     void theSignInsConnectionClosesWhenItEnds()
     {
-        Harness s;
-        QVERIFY(s.connected());
-        s.controller.calendar()->signIn();
-        QTRY_COMPARE(s.opener.urls.size(), 1);
-        QTRY_VERIFY(s.controller.calendar()->waiting());
-        s.daemon.endSignIn("Sign-in was not finished.");
-        QTRY_VERIFY(!s.controller.calendar()->waiting());
-        QTRY_COMPARE(s.daemon.calendarSignInsClosed, 1);
-        QCOMPARE(s.controller.calendar()->signInProblem(), QString("Sign-in was not finished."));
+        Env e;
+        QVERIFY(e.ready());
+        e.calendar()->signIn();
+        QTRY_COMPARE(e.opener.urls.size(), 1);
+        e.daemon.endSignIn("Sign-in was not finished.");
+        QTRY_COMPARE(e.daemon.calendarSignInsClosed, 1);
+        QVERIFY(!e.calendar()->waiting());
+        QCOMPARE(e.calendar()->signInProblem(), QString("Sign-in was not finished."));
+    }
+
+    void aCoreThatRestartsEndsTheSignInAndSaysSo()
+    {
+        Env e;
+        QVERIFY(e.ready());
+        e.calendar()->signIn();
+        QTRY_COMPARE(e.opener.urls.size(), 1);
+        e.server.dropClients();
+        QTRY_COMPARE(e.daemon.calendarSignInsClosed, 1);
+        QTRY_VERIFY(!e.calendar()->cancellable() && !e.calendar()->waiting());
+        QVERIFY(e.ready()); // connected again, and the card is filled
+        QVERIFY(e.calendar()->failure().contains("lost"));
+    }
+
+    // A list asked before the sign-in began says nothing of it, however late it comes.
+    void aLateOldListingDoesNotCloseTheSignIn()
+    {
+        Env e;
+        QVERIFY(e.ready());
+        QTest::qWait(50);
+        const QJsonObject old = e.daemon.calendarAccounts;
+        const int asked = e.count("calendar.accounts");
+        e.server.setHandler("calendar.accounts", [](const QJsonObject &) { return FakeReply::defer(); });
+        e.calendar()->refresh();
+        QTRY_COMPARE(e.count("calendar.accounts"), asked + 1);
+        e.calendar()->signIn();
+        QTRY_COMPARE(e.opener.urls.size(), 1);
+        e.daemon.installCalendar();
+        QVERIFY(e.server.release("calendar.accounts", FakeReply::ok(old)));
+        QTRY_VERIFY(e.count("calendar.accounts") > asked + 1);
+        QTest::qWait(50);
+        QVERIFY(e.calendar()->cancellable() && e.calendar()->waiting());
+        QCOMPARE(e.daemon.calendarSignInsClosed, 0);
+    }
+
+    void theClientWaitsForTheSignInToBeLeft_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::newRow("disconnect while it waits") << "disconnect";
+        QTest::newRow("save while it waits") << "save";
+        QTest::newRow("disconnect after cancel") << "cancel";
+    }
+    void theClientWaitsForTheSignInToBeLeft()
+    {
+        QFETCH(QString, how);
+        Env e;
+        e.daemon.calendarSignInEndsLate = true;
+        QVERIFY(e.ready());
+        e.calendar()->signIn();
+        QTRY_COMPARE(e.opener.urls.size(), 1);
+        if (how == "cancel") e.calendar()->cancelSignIn();
+        if (how == "save") e.calendar()->setClient("9-new.apps.googleusercontent.com", "not-a-real-secret");
+        else e.calendar()->disconnectCalendar();
+        QTRY_COMPARE(e.daemon.calendarCancelled, 1);
+        QTest::qWait(50);
+        QVERIFY(e.daemon.calendarClients.isEmpty());
+        QVERIFY(e.calendar()->saving() && !e.calendar()->waiting());
+        e.daemon.endSignIn({});
+        QTRY_COMPARE(e.daemon.calendarClients.size(), 1);
+        QTRY_VERIFY(!e.calendar()->saving());
+        QCOMPARE(e.calendar()->failure(), QString());
+    }
+
+    void aCancelledSignInIsWaitedForOnlySoLong()
+    {
+        Env e;
+        e.daemon.calendarSignInEndsLate = true;
+        QVERIFY(e.ready());
+        e.calendar()->setCancelWait(50);
+        e.calendar()->signIn();
+        QTRY_COMPARE(e.opener.urls.size(), 1);
+        e.calendar()->disconnectCalendar();
+        QTRY_COMPARE(e.daemon.calendarClients.size(), 1);
+        QTRY_COMPARE(e.calendar()->failure(), QString("A sign-in is waiting."));
+    }
+
+    // Core removes the stored secret when a save has none: a second Enter must not send one.
+    void aSecondSubmitSendsNothing()
+    {
+        Env e;
+        e.daemon.calendarClientDeferred = true;
+        e.daemon.calendarWithoutClient();
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarClientId"));
+        card.type("calendarClientId", "9-new.apps.googleusercontent.com");
+        card.type("calendarSecret", "not-a-real-secret");
+        card.emitOn("calendarSecret", "accepted");
+        card.emitOn("calendarSecret", "accepted");
+        card.emitOn("calendarClientId", "accepted");
+        e.calendar()->setClient("9-new.apps.googleusercontent.com", "");
+        QTRY_COMPARE(e.daemon.calendarClients.size(), 1);
+        QTest::qWait(50);
+        QCOMPARE(e.daemon.calendarClients.size(), 1);
+        QCOMPARE(e.daemon.calendarClients[0].value("secret").toString(), QString("not-a-real-secret"));
     }
 
     void theSecretIsSentOnceAndNotKept()
     {
-        Harness s;
-        s.daemon.calendarWithoutClient();
-        QVERIFY(s.connected());
-        s.openSettings("sources");
-        QTRY_VERIFY(s.shown("calendarClientId"));
-        QCOMPARE(s.item("calendarSecret")->property("echoMode").toInt(), 2); // TextInput.Password
-        s.item("calendarClientId")->setProperty("text", "  9-new.apps.googleusercontent.com ");
-        QMetaObject::invokeMethod(s.item("calendarClientId"), "textEdited");
-        s.item("calendarSecret")->setProperty("text", " not-a-real-secret ");
-        QMetaObject::invokeMethod(s.item("calendarSecret"), "textEdited");
-        QMetaObject::invokeMethod(s.item("calendarClientSave"), "clicked");
-        QCOMPARE(s.text("calendarSecret"), QString());
-        QTRY_COMPARE(s.daemon.calendarClients.size(), 1);
-        QCOMPARE(s.daemon.calendarClients[0].value("client_id").toString(), QString("9-new.apps.googleusercontent.com"));
-        QCOMPARE(s.daemon.calendarClients[0].value("secret").toString(), QString("not-a-real-secret"));
-        QTRY_VERIFY(s.shown("calendarClientShown"));
+        Env e;
+        e.daemon.calendarWithoutClient();
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarClientId"));
+        QCOMPARE(card.item("calendarSecret")->property("echoMode").toInt(), 2); // TextInput.Password
+        card.type("calendarClientId", "  9-new.apps.googleusercontent.com ");
+        card.type("calendarSecret", " not-a-real-secret ");
+        card.emitOn("calendarClientSave", "clicked");
+        QCOMPARE(card.text("calendarSecret"), QString());
+        QTRY_COMPARE(e.daemon.calendarClients.size(), 1);
+        QCOMPARE(e.daemon.calendarClients[0].value("client_id").toString(), QString("9-new.apps.googleusercontent.com"));
+        QCOMPARE(e.daemon.calendarClients[0].value("secret").toString(), QString("not-a-real-secret"));
+        QTRY_VERIFY(card.shown("calendarClientShown"));
     }
 
-    void aSwitchSavesTheWholeOfCalendar()
+    void anEmptySecretIsSaidAndAFailedSaveAsksForItAgain()
     {
-        Harness s;
-        QVERIFY(s.connected());
-        s.openSettings("sources");
-        QTRY_VERIFY(s.shown("calendarFocusTime"));
-        const auto stored = [&] { return s.daemon.settings.toJson().value("calendar").toObject(); };
-        // Two switches at once: the second save must not undo the first.
-        s.controller.calendar()->setSwitch("focus_time", true);
-        s.controller.calendar()->setCalendarOn("dana@example.com", "team@group.calendar.google.com", true);
-        QTRY_COMPARE(stored().value("calendars").toArray().size(), 1);
-        QCOMPARE(stored().value("focus_time").toBool(), true);
-        QCOMPARE(stored().value("hold").toBool(), true);
-        QCOMPARE(stored().value("without_guests").toBool(true), false);
-        QCOMPARE(stored().value("before_minutes").toInt(), 10);
-        s.controller.calendar()->setSwitch("before", false);
-        QTRY_COMPARE(stored().value("before_minutes").toInt(-1), 0);
-        QCOMPARE(stored().value("focus_time").toBool(), true);
-        QCOMPARE(stored().value("calendars").toArray().size(), 1);
-        QVERIFY(s.item("calendarFocusTime")->property("checked").toBool());
+        Env e;
+        QVERIFY(e.ready());
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarChange"));
+        card.emitOn("calendarChange", "clicked");
+        QTRY_COMPARE(card.text("calendarSecretHint"), QString("Without a secret the stored one is removed."));
+        QVERIFY(card.enabled("calendarClientSave"));
+        card.type("calendarSecret", "not-a-real-secret");
+        QCOMPARE(card.text("calendarSecretHint"), QString());
+
+        e.daemon.calendarClientFailure = {-32004, "The key store cannot be written."};
+        card.emitOn("calendarClientSave", "clicked");
+        QTRY_COMPARE(card.text("calendarSecretHint"), QString("Paste the secret again."));
+        QCOMPARE(card.text("calendarSecret"), QString());
+        QVERIFY(!card.enabled("calendarClientSave"));
+        card.emitOn("calendarClientId", "accepted");
+        QTest::qWait(50);
+        QCOMPARE(e.daemon.calendarClients.size(), 1);
+        // Typed and taken back: an empty one is what the owner means.
+        card.type("calendarSecret", "");
+        QVERIFY(card.enabled("calendarClientSave"));
+        e.daemon.calendarClientFailure.reset();
+        card.emitOn("calendarClientSave", "clicked");
+        QTRY_COMPARE(e.daemon.calendarClients.size(), 2);
+        QVERIFY(!e.daemon.calendarClients[1].contains("secret"));
     }
 
-    void theCardWithoutAClientShowsTheSteps()
+    void leavingThePageEndsTheChange()
     {
-        Harness s;
-        s.daemon.calendarWithoutClient();
-        QVERIFY(s.connected());
-        s.openSettings("sources");
-        QTRY_VERIFY(s.shown("calendarSteps"));
-        QVERIFY(s.text("calendarSteps").contains("Desktop app"));
-        QVERIFY(s.shown("calendarConsole") && s.shown("calendarClientId") && s.shown("calendarSecret"));
-        QCOMPARE(s.text("calendarUnverified"), QString("Google will say it has not verified this app. It is your own project."));
-        QVERIFY(!s.shown("calendarDisconnect") && !s.shown("calendarAdd"));
-        QMetaObject::invokeMethod(s.item("calendarConsole"), "clicked");
-        QCOMPARE(s.opener.urls, QList<QUrl>{QUrl("https://console.cloud.google.com/")});
+        Env e;
+        QVERIFY(e.ready());
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarChange"));
+        card.emitOn("calendarChange", "clicked");
+        card.type("calendarSecret", "not-a-real-secret");
+        auto *page = qobject_cast<QQuickItem *>(card.root.get());
+        page->setVisible(false);
+        page->setVisible(true);
+        QTRY_VERIFY(card.shown("calendarClientShown"));
+        QVERIFY(!card.shown("calendarClientId"));
+        QCOMPARE(card.text("calendarSecret"), QString());
     }
 
-    void anExpiredAccountOffersSignIn()
+    void errorsAreShownAndNoFormWithoutAnAnswer()
     {
-        Harness s;
-        QVERIFY(s.connected());
-        s.openSettings("sources");
-        QTRY_VERIFY(s.shown("calendarSignIn-dana@work.example"));
-        QCOMPARE(s.text("calendarState-dana@work.example"), QString("Sign in again"));
-        QCOMPARE(s.text("calendarState-dana@example.com"), QString("Connected"));
-        QVERIFY(!s.shown("calendarSignIn-dana@example.com"));
-        QVERIFY(s.shown("calendarRemove-dana@example.com"));
-        QMetaObject::invokeMethod(s.item("calendarSignIn-dana@work.example"), "clicked");
-        QTRY_COMPARE(s.server.countOf("calendar.sign_in"), 1);
+        Env e([](Env &env) {
+            env.server.setHandler("calendar.accounts", [](const QJsonObject &) { return FakeReply::error(-32603, "no key store"); });
+        });
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarFailure"));
+        QVERIFY(card.text("calendarFailure").contains("no key store"));
+        QVERIFY(!card.shown("calendarSteps") && !card.shown("calendarClientId"));
+        e.daemon.installCalendar();
+        e.daemon.calendarWithoutClient();
+        QTRY_VERIFY(card.shown("calendarSteps"));
+        QVERIFY(!card.shown("calendarFailure"));
+        e.server.setHandler("calendar.now", [](const QJsonObject &) { return FakeReply::error(-32603, "no clock"); });
+        e.calendar()->refresh();
+        QTRY_VERIFY(card.text("calendarFailure").contains("no clock"));
     }
 
-    void theTrayEntryStartsAndEndsAHold()
+    void anActionLostWithTheConnectionSaysSo()
     {
-        Harness s;
-        QVERIFY(s.connected());
-        QTRY_VERIFY(s.trayEntry("Hold notifications for an hour"));
-        QVERIFY(!s.trayEntry("Show held notifications"));
-        s.trayEntry("Hold notifications for an hour")->trigger();
-        QTRY_VERIFY(s.trayEntry("Show held notifications (0)"));
-        QCOMPARE(s.daemon.holdStarts, QList<int>{60});
-        s.daemon.holdByHand(60, 3);
-        QTRY_VERIFY(s.trayEntry("Show held notifications (3)"));
-        s.trayEntry("Show held notifications")->trigger();
-        QTRY_VERIFY(!s.trayEntry("Show held notifications"));
-        QCOMPARE(s.server.countOf("hold.release"), 1);
+        Env e;
+        QVERIFY(e.ready());
+        e.server.setHandler("calendar.remove_account", [](const QJsonObject &) { return FakeReply::defer(); });
+        e.calendar()->removeAccount("dana@example.com");
+        QTRY_COMPARE(e.count("calendar.remove_account"), 1);
+        e.server.dropClients();
+        QTRY_VERIFY(!e.calendar()->listed());
+        QVERIFY(e.ready());
+        QVERIFY(e.calendar()->failure().contains("lost"));
+    }
+
+    // The app counts by itself: no event comes for a minute that passed.
+    void theRowCountsByItsOwnClock()
+    {
+        Env e;
+        QVERIFY(e.ready());
+        QDateTime clock = QDateTime::currentDateTimeUtc();
+        e.calendar()->setClock([&clock] { return clock; }, 10);
+        e.daemon.calendarFree(48);
+        QTRY_VERIFY(e.calendar()->row().value("text").toString().startsWith("Free for 4"));
+        const int asked = e.count("calendar.now");
+        clock = clock.addSecs(20 * 60);
+        QTRY_VERIFY(e.calendar()->row().value("text").toString().startsWith("Free for 2"));
+        QCOMPARE(e.count("calendar.now"), asked);
+        e.calendar()->setClock([] { return QDateTime::currentDateTimeUtc(); }, 10000);
     }
 
     void joinOpensTheMeetingsLink()
     {
-        Harness s;
-        QVERIFY(s.connected());
-        s.daemon.calendarFree(48);
-        QTRY_COMPARE(s.controller.calendar()->row().value("button").toString(), QString("Join"));
-        s.controller.calendar()->actOnRow();
-        QCOMPARE(s.opener.urls, QList<QUrl>{QUrl("https://meet.google.com/abc-defg-hij")});
+        Env e;
+        QVERIFY(e.ready());
+        e.daemon.calendarFree(48);
+        QTRY_COMPARE(e.calendar()->row().value("button").toString(), QString("Join"));
+        e.calendar()->actOnRow();
+        QCOMPARE(e.opener.urls, QList<QUrl>{QUrl("https://meet.google.com/abc-defg-hij")});
+    }
+
+    void aChangeAsksOnceAndNoMore()
+    {
+        Env e;
+        QVERIFY(e.ready());
+        QTest::qWait(50);
+        const int accounts = e.count("calendar.accounts"), now = e.count("calendar.now");
+        e.daemon.calendarChanged();
+        QTRY_COMPARE(e.count("calendar.accounts"), accounts + 1);
+        QTest::qWait(100);
+        QCOMPARE(e.count("calendar.accounts"), accounts + 1);
+        QCOMPARE(e.count("calendar.now"), now + 1);
+    }
+
+    void whatCoreSendsAsOnWinsAndAnEditOnItsWayLiesOverIt()
+    {
+        Env e;
+        // A choice that is stored, and a listing that says otherwise.
+        e.store("calendars", QJsonArray{QJsonObject{{"account", "dana@example.com"}, {"id", "team@group.calendar.google.com"}, {"on", false}}});
+        QVERIFY(e.ready());
+        QJsonObject accounts = e.daemon.calendarAccounts;
+        QJsonArray list = accounts.value("accounts").toArray();
+        QJsonObject first = list.at(0).toObject();
+        QJsonArray calendars = first.value("calendars").toArray();
+        QJsonObject team = calendars.at(1).toObject();
+        team.insert("on", true);
+        calendars.replace(1, team);
+        first.insert("calendars", calendars);
+        list.replace(0, first);
+        accounts.insert("accounts", list);
+        e.daemon.calendarAccounts = accounts;
+        e.daemon.calendarChanged();
+        QTRY_VERIFY(e.on(1));
+        // Another app switched focus time.
+        e.store("focus_time", true);
+        e.calendar()->refresh();
+        QTRY_VERIFY(e.calendar()->switches().value("focus_time").toBool());
+
+        e.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::defer(); });
+        e.calendar()->setCalendarOn("dana@example.com", "holidays@group.v.calendar.google.com", true);
+        QTRY_COMPARE(e.count("settings.save"), 1);
+        const int asked = e.count("calendar.accounts");
+        e.calendar()->refresh();
+        QTRY_COMPARE(e.count("calendar.accounts"), asked + 1);
+        QTest::qWait(50);
+        QVERIFY(e.on(2));
+        QVERIFY(e.server.release("settings.save", FakeReply::error(-32602, "no")));
+        QTRY_VERIFY(!e.on(2));
+        QCOMPARE(e.calendar()->failure(), QString("no"));
+    }
+
+    void aSwitchSavesTheWholeOfCalendarAndNothingElse()
+    {
+        Env e;
+        QVERIFY(e.ready());
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarFocusTime"));
+        QTest::qWait(50);
+        // Changed by another app since this one last read it.
+        e.store("without_guests", true);
+        // Two switches at once: the second save must not undo the first.
+        e.calendar()->setSwitch("focus_time", true);
+        e.calendar()->setCalendarOn("dana@example.com", "team@group.calendar.google.com", true);
+        QTRY_COMPARE(e.stored().value("calendars").toArray().size(), 1);
+        QCOMPARE(e.stored().value("focus_time").toBool(), true);
+        QCOMPARE(e.stored().value("without_guests").toBool(), true);
+        QCOMPARE(e.stored().value("hold").toBool(), true);
+        QCOMPARE(e.stored().value("before_minutes").toInt(), 10);
+        QCOMPARE(e.lastSaved().keys(), QStringList{"calendar"});
+        QCOMPARE(e.lastSaved().value("calendar").toObject().size(), 5);
+        e.calendar()->setSwitch("before", false);
+        QTRY_COMPARE(e.stored().value("before_minutes").toInt(-1), 0);
+        QCOMPARE(e.stored().value("focus_time").toBool(), true);
+        QVERIFY(card.item("calendarFocusTime")->property("checked").toBool());
+    }
+
+    // The Save bar of the other settings does not put back an older `calendar`.
+    void theSaveBarLeavesCalendarOut()
+    {
+        Env e;
+        QVERIFY(e.ready());
+        e.store("focus_time", true);
+        e.controller.saveSettings({{"scratch_root", "~/elsewhere"}}, QJSValue());
+        QTRY_COMPARE(e.count("settings.save"), 1);
+        QCOMPARE(e.lastSaved().value("scratch_root").toString(), QString("~/elsewhere"));
+        QVERIFY(!e.lastSaved().contains("calendar"));
+        QVERIFY(e.stored().value("focus_time").toBool());
+    }
+
+    void theCardWithoutAClientShowsTheSteps()
+    {
+        Env e;
+        e.daemon.calendarWithoutClient();
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarSteps"));
+        QVERIFY(card.text("calendarSteps").contains("Desktop app"));
+        QVERIFY(card.shown("calendarConsole") && card.shown("calendarClientId") && card.shown("calendarSecret"));
+        QCOMPARE(card.text("calendarUnverified"), QString("Google will say it has not verified this app. It is your own project."));
+        QVERIFY(!card.shown("calendarDisconnect") && !card.shown("calendarAdd"));
+        card.emitOn("calendarConsole", "clicked");
+        QCOMPARE(e.opener.urls, QList<QUrl>{QUrl("https://console.cloud.google.com/")});
+    }
+
+    void anExpiredAccountOffersSignIn()
+    {
+        Env e;
+        CardView card(e);
+        QTRY_VERIFY(card.shown("calendarSignIn-dana@work.example"));
+        QCOMPARE(card.text("calendarState-dana@work.example"), QString("Sign in again"));
+        QCOMPARE(card.text("calendarState-dana@example.com"), QString("Connected"));
+        QVERIFY(!card.shown("calendarSignIn-dana@example.com"));
+        QVERIFY(card.shown("calendarRemove-dana@example.com"));
+        card.emitOn("calendarSignIn-dana@work.example", "clicked");
+        QTRY_COMPARE(e.count("calendar.sign_in"), 1);
+    }
+
+    void theTrayEntryStartsAndEndsAHold()
+    {
+        Window &w = window();
+        QVERIFY(w.connected());
+        QTRY_VERIFY(w.trayEntry("Hold notifications for an hour"));
+        QVERIFY(!w.trayEntry("Show held notifications"));
+        w.trayEntry("Hold notifications for an hour")->trigger();
+        QTRY_VERIFY(w.trayEntry("Show held notifications (0)"));
+        QVERIFY(!w.trayEntry("Hold notifications for an hour"));
+        QCOMPARE(w.daemon.holdStarts, QList<int>{60});
+        w.daemon.holdByHand(60, 3);
+        QTRY_VERIFY(w.trayEntry("Show held notifications (3)"));
+        w.trayEntry("Show held notifications")->trigger();
+        QTRY_VERIFY(w.trayEntry("Hold notifications for an hour"));
+        QVERIFY(!w.trayEntry("Show held notifications"));
+        QCOMPARE(w.count("hold.release"), 1);
     }
 
     void theNewNoticesOpenTheirPlaces()
     {
-        Harness s;
+        Window &s = window();
         QVERIFY(s.connected());
         const auto click = [&] {
             QVERIFY(s.window->lastNotification() && s.window->lastNotification()->defaultAction());
@@ -389,18 +692,33 @@ private slots:
         QCOMPARE(s.controller.settingsSection(), QString("sources"));
     }
 
+    // Last: it changes what the window's Core can do.
     void withoutTheCapabilityNothingIsShown()
     {
-        Harness s(false);
-        QVERIFY(s.connected());
-        QTest::qWait(300);
-        QVERIFY(!s.trayEntry("Hold notifications"));
-        QVERIFY(!s.shown("holdRow"));
-        s.openSettings("sources");
-        QVERIFY(!s.shown("calendarCard"));
-        QCOMPARE(s.server.countOf("calendar.accounts") + s.server.countOf("calendar.now") + s.server.countOf("hold.get"), 0);
+        Window &w = window();
+        QVERIFY(w.connected());
+        QVERIFY(w.meet(false, false));
+        QTest::qWait(100);
+        QVERIFY(!w.trayEntry("Hold notifications") && !w.trayEntry("Show held"));
+        QVERIFY(!w.shown("holdRow"));
+        w.openSettings("sources");
+        QVERIFY(!w.shown("calendarCard"));
         // A save of another setting sends no calendar.
-        QVERIFY(!s.daemon.settings.toJson().contains("calendar"));
+        w.controller.saveSettings({{"scratch_root", "~/elsewhere"}}, QJSValue());
+        QTRY_COMPARE(w.count("settings.save"), 1);
+        QVERIFY(!w.lastSaved().contains("calendar"));
+        QCOMPARE(w.count("calendar.accounts") + w.count("calendar.now") + w.count("hold.get"), 0);
+
+        QVERIFY(w.meet(true, false));
+        QTRY_VERIFY(w.trayEntry("Hold notifications for an hour"));
+        QTest::qWait(100);
+        QVERIFY(!w.shown("calendarCard"));
+        QCOMPARE(w.count("calendar.accounts") + w.count("calendar.now"), 0);
+
+        QVERIFY(w.meet(false, true));
+        QTRY_VERIFY(w.shown("calendarCard"));
+        QVERIFY(!w.trayEntry("Hold notifications") && !w.trayEntry("Show held"));
+        QCOMPARE(w.count("hold.get"), 0);
     }
 };
 

@@ -2972,7 +2972,7 @@ private slots:
         for (QAction *action : s.window->trayMenu()->actions())
             if (!action->isSeparator()) tray << action->text();
         qInfo().noquote() << "tray menu:" << tray.join(" | ");
-        QVERIFY(tray.contains("Hold notifications for an hour") && tray.contains("Show held notifications (3)"));
+        QVERIFY(!tray.contains("Hold notifications for an hour") && tray.contains("Show held notifications (3)"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

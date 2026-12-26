@@ -67,6 +67,7 @@ class Calendar : public QObject {
     Q_PROPERTY(QString signInProblem READ signInProblem NOTIFY changed)
     Q_PROPERTY(QString failure READ failure NOTIFY changed)
     Q_PROPERTY(bool saving READ saving NOTIFY changed)
+    Q_PROPERTY(bool listed READ listed NOTIFY changed)
     Q_PROPERTY(QVariantMap switches READ switches NOTIFY changed)
     Q_PROPERTY(QVariantMap row READ row NOTIFY rowChanged)
 public:
@@ -100,23 +101,32 @@ public:
     bool waiting() const;
     bool cancellable() const { return m_link != nullptr; }
     QString signInProblem() const { return m_accounts.signInState == QLatin1String("failed") ? m_accounts.signInProblem : QString(); }
-    QString failure() const { return m_failure; }
-    bool saving() const { return m_sending != nullptr; }
+    /// What went wrong: an action of the owner's, else reading the accounts or the row.
+    QString failure() const { return !m_failure.isEmpty() ? m_failure : !m_accountsError.isEmpty() ? m_accountsError : m_nowError; }
+    bool saving() const { return m_sending != nullptr || m_held.has_value(); }
+    /// Core has answered `calendar.accounts`: only then is it known that there is no client.
+    bool listed() const { return m_listed; }
     QVariantMap switches() const;
     QVariantMap row() const { return m_row; }
 
     /// For the tests: the app's own clock, and how often the row is chosen again.
     void setClock(std::function<QDateTime()> clock, int everyMs);
+    /// For the tests: how long a client waits for Core to leave a cancelled sign-in.
+    void setCancelWait(int ms) { m_cancelWait = ms; }
 
 signals:
     void changed();
     void rowChanged();
     void clientSaved();
+    void clientFailed();
     void openRequested(const QString &url);
 
 private:
     using Edit = std::function<void(QJsonObject &)>;
     void sendClient(const QString &id, const QString &secret);
+    void postClient(const QString &id, const QString &secret);
+    void abandonSignIn();
+    void signInLeft();
     void dropLink();
     void edit(const Edit &change);
     void save();
@@ -145,6 +155,16 @@ private:
     bool m_answered = false;
 
     std::unique_ptr<OneShotCall> m_sending; // calendar.set_client
+
+    // Core refuses a client while a sign-in waits, and hears of a closed one a moment later.
+    bool m_cancelling = false;
+    quint64 m_cancelledAt = 0; // only a listing asked after it says that Core has let go
+    int m_cancelWait = 5000;
+    QTimer m_cancelTimer;
+    std::optional<std::pair<QString, QString>> m_held; // id and secret, until then
+
+    bool m_listed = false;
+    QString m_accountsError, m_nowError;
 
     QJsonObject m_stored;  // Settings.calendar as Core has it
     QList<Edit> m_edits;   // what the owner switched and Core has not stored yet

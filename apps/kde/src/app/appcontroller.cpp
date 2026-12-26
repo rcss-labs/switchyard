@@ -484,8 +484,12 @@ void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callb
         if (!stored.ok) { report(false, stored.errorMessage); return; }
         const QJsonObject fresh = stored.result.toObject();
         // The whole object with the changes on top: an older Core may store what it is sent as all of the settings.
-        const QJsonObject merged = sy::connectors::rebased(wanted, base, fresh);
-        if (merged == fresh) {
+        QJsonObject merged = sy::connectors::rebased(wanted, base, fresh);
+        // `calendar` is replaced whole and has its own switches (calendar.h): Core keeps what it is not sent.
+        QJsonObject kept = fresh;
+        merged.remove("calendar");
+        kept.remove("calendar");
+        if (merged == kept) {
             applySettings(fresh);
             report(true, {});
             return;
