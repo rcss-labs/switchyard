@@ -151,6 +151,244 @@ async fn a_message_the_owner_was_told_about_is_not_sent_again() {
 }
 
 #[tokio::test]
+async fn a_message_is_not_offered_again_after_a_run_that_ended_without_a_turn() {
+    let mut rig = rig().await;
+    let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+    rig.event(&id, "SessionStart", json!({})).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "hello"}))
+        .await;
+    closed(&mut rig, &id, yard).await;
+
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let yard = rig.yard(&id).await;
+    let first = yard.launch().helper.unwrap().next_message;
+    assert!(first.is_some(), "the follow-up was not offered at all");
+
+    closed(&mut rig, &id, yard).await;
+    let again = rig.yard(&id).await.launch();
+    let second = again.helper.unwrap().next_message;
+    assert_eq!(
+        second, None,
+        "the second launch offers the same message again: {first:?}"
+    );
+}
+
+const UNSURE: &str = "Your last message may not have reached the agent. Look at the \
+                      conversation before you send it again.";
+
+async fn listener(rig: &Rig) -> Client {
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    listener
+}
+
+/// What was said of messages that may not have arrived.
+async fn said_unsure(listener: &mut Client, expected: usize) -> usize {
+    let said = common::direct::notices(listener, "waiting_on_you", expected).await;
+    said.iter().filter(|body| *body == UNSURE).count()
+}
+
+/// What the owner wrote, for the tests that follow a message of theirs.
+const WORDS: &str = "please rename it";
+
+/// An agent that worked and whose terminal was closed: Continue is offered.
+async fn interrupted(rig: &mut Rig) -> String {
+    let (id, yard, _) = launched(rig, json!({"first_prompt": "hello"})).await;
+    rig.event(&id, "SessionStart", json!({})).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "hello"}))
+        .await;
+    closed(rig, &id, yard).await;
+    id
+}
+
+/// An agent that was interrupted, continued, and has the run with the owner's words.
+async fn continued(rig: &mut Rig) -> (String, Yard) {
+    let id = interrupted(rig).await;
+    kept_words(rig, &id, WORDS).await;
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let yard = rig.yard(&id).await;
+    let next = yard.launch().helper.unwrap().next_message;
+    assert_eq!(next.as_deref(), Some(WORDS));
+    (id, yard)
+}
+
+/// Words of the owner in place of what waits to be sent, written while Core is down.
+async fn kept_words(rig: &mut Rig, id: &str, words: &str) {
+    rig.stop_core().await;
+    let path = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["prompt"] = json!(words);
+    std::fs::write(&path, record.to_string()).unwrap();
+    rig.start_core().await;
+}
+
+async fn next_of(rig: &mut Rig, id: &str) -> Option<String> {
+    rig.yard(id).await.launch().helper.unwrap().next_message
+}
+
+#[tokio::test]
+async fn a_message_reported_not_sent_is_offered_again() {
+    let mut rig = rig().await;
+    let (id, yard) = continued(&mut rig).await;
+    let first = yard.launch().helper.unwrap().next_message;
+    let mut listener = listener(&rig).await;
+    *yard.message.lock().unwrap() = Some("not_sent");
+    closed(&mut rig, &id, yard).await;
+    assert_eq!(said_unsure(&mut listener, 0).await, 0);
+    assert_eq!(next_of(&mut rig, &id).await, first);
+}
+
+#[tokio::test]
+async fn continue_sends_the_message_that_did_not_arrive() {
+    let mut rig = rig().await;
+    let (id, yard) = continued(&mut rig).await;
+    *yard.message.lock().unwrap() = Some("not_sent");
+    closed(&mut rig, &id, yard).await;
+    kept_words(&mut rig, &id, "please rename it").await;
+
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let next = next_of(&mut rig, &id).await;
+    assert_eq!(next.as_deref(), Some("please rename it"));
+}
+
+#[tokio::test]
+async fn continue_leaves_a_run_that_has_the_message() {
+    let mut rig = rig().await;
+    let (id, yard) = continued(&mut rig).await;
+    *yard.message.lock().unwrap() = Some("not_sent");
+    closed(&mut rig, &id, yard).await;
+    // The message goes by itself with the next start, and Continue is still offered.
+    let yard = rig.yard(&id).await;
+    let next = yard.launch().helper.unwrap().next_message;
+    assert_eq!(next.as_deref(), Some(WORDS));
+    assert_eq!(rig.session(&id).await["waiting_reason"], "interrupted");
+
+    let after = rig.ok("sessions.continue", json!({"id": id})).await;
+    assert_eq!(after["state"], "running", "{after}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(yard.launches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_end_of_a_run_leaves_the_message_of_a_newer_launch() {
+    let mut rig = rig().await;
+    let (id, yard) = continued(&mut rig).await;
+    let run_id = yard.launch().run_id;
+    // Core stops after it has built a newer launch and before anyone claims it.
+    rig.stop_core().await;
+    drop(yard);
+    let path = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["generation"] = json!(record["generation"].as_u64().unwrap() + 1);
+    record["prompt"] = json!("and the tests too");
+    std::fs::write(&path, record.to_string()).unwrap();
+    rig.start_core().await;
+
+    let mut there = Client::connect(&rig.cfg.socket_path).await;
+    let report = json!({"session_id": id, "run_id": run_id, "cause": "terminal_closed",
+                        "next_message": "taken"});
+    there.call(1, "runs.exited", report).await;
+    let next = next_of(&mut rig, &id).await;
+    assert_eq!(next.as_deref(), Some("and the tests too"));
+}
+
+#[tokio::test]
+async fn nothing_is_said_of_the_words_of_continue() {
+    let mut rig = rig().await;
+    let id = interrupted(&mut rig).await;
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let yard = rig.yard(&id).await;
+    assert!(yard.launch().helper.unwrap().next_message.is_some());
+    // Also a Core that started after the launch knows whose words they were.
+    let run_id = yard.launch().run_id;
+    rig.stop_core().await;
+    drop(yard);
+    rig.start_core().await;
+    let mut listener = listener(&rig).await;
+    let mut there = Client::connect(&rig.cfg.socket_path).await;
+    let report = json!({"session_id": id, "run_id": run_id, "cause": "terminal_closed"});
+    there.call(1, "runs.exited", report).await;
+    assert_eq!(said_unsure(&mut listener, 0).await, 0);
+    // Continue is offered again, so the agent does not wait without a word.
+    assert_eq!(rig.session(&id).await["waiting_reason"], "interrupted");
+    assert_eq!(next_of(&mut rig, &id).await, None);
+}
+
+#[tokio::test]
+async fn a_message_reported_taken_is_not_offered_again() {
+    let mut rig = rig().await;
+    let (id, yard) = continued(&mut rig).await;
+    let mut listener = listener(&rig).await;
+    *yard.message.lock().unwrap() = Some("taken");
+    closed(&mut rig, &id, yard).await;
+    assert_eq!(said_unsure(&mut listener, 0).await, 0);
+    assert_eq!(next_of(&mut rig, &id).await, None);
+}
+
+#[tokio::test]
+async fn a_run_that_ended_without_a_word_drops_the_message_and_says_so() {
+    let mut rig = rig().await;
+    let (id, yard) = continued(&mut rig).await;
+    let run_id = yard.launch().run_id;
+    let mut listener = listener(&rig).await;
+    closed(&mut rig, &id, yard).await;
+    // The same end told twice says it once.
+    let mut again = Client::connect(&rig.cfg.socket_path).await;
+    let report = json!({"session_id": id, "run_id": run_id, "cause": "terminal_closed"});
+    again.call(1, "runs.exited", report).await;
+    assert_eq!(said_unsure(&mut listener, 1).await, 1);
+    assert_eq!(next_of(&mut rig, &id).await, None);
+}
+
+#[tokio::test]
+async fn a_run_whose_turn_was_heard_ends_without_a_notice() {
+    let mut rig = rig().await;
+    let (id, yard) = continued(&mut rig).await;
+    let mut listener = listener(&rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go on"}))
+        .await;
+    closed(&mut rig, &id, yard).await;
+    assert_eq!(said_unsure(&mut listener, 0).await, 0);
+}
+
+#[tokio::test]
+async fn an_agent_that_is_finished_says_nothing_of_its_message() {
+    let mut rig = rig().await;
+    let (id, _yard) = continued(&mut rig).await;
+    let mut listener = listener(&rig).await;
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    assert_eq!(said_unsure(&mut listener, 0).await, 0);
+}
+
+#[tokio::test]
+async fn core_knows_after_its_restart_that_a_run_had_a_message() {
+    for fate in [None, Some("not_sent")] {
+        let mut rig = rig().await;
+        let (id, yard) = continued(&mut rig).await;
+        let launch = yard.launch();
+        rig.stop_core().await;
+        rig.start_core().await;
+        let mut listener = listener(&rig).await;
+        let mut there = Client::connect(&rig.cfg.socket_path).await;
+        let mut report = json!({"session_id": id, "run_id": launch.run_id, "cause": "exited",
+                                "exit_code": 1});
+        if let Some(fate) = fate {
+            report["next_message"] = json!(fate);
+        }
+        there.call(1, "runs.exited", report).await;
+        let expected = usize::from(fate.is_none());
+        assert_eq!(
+            said_unsure(&mut listener, expected).await,
+            expected,
+            "{fate:?}"
+        );
+        let kept = std::fs::read_to_string(rig.cfg.data_dir.join(format!("runs/{id}.json")));
+        let kept: Value = serde_json::from_str(&kept.unwrap()).unwrap();
+        assert_eq!(kept["prompt"].is_null(), fate.is_none(), "{kept}");
+    }
+}
+
+#[tokio::test]
 async fn blind_is_gone_when_the_run_is_over() {
     for unsent in [false, true] {
         let mut rig = rig().await;
@@ -446,4 +684,47 @@ async fn a_host_is_asked_for_its_opencode_and_for_the_owners_choice_there() {
     rig.ok("hosts.add", add).await;
     let check = rig.ok("hosts.check", json!({"name": "box"})).await;
     assert_eq!(check["clis"][2]["path"], own.as_str(), "{check}");
+}
+
+/// Both sides of `yard run` claim: this side's ssh, then the one on the host.
+async fn both_claim(rig: &Rig, host: &RemoteHost, id: &str) -> (Client, Client, Launch) {
+    let mut here = Client::connect(&rig.cfg.socket_path).await;
+    let answer = here.call(1, "runs.claim", json!({"session_id": id})).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let mut there = host.run_socket().await;
+    let answer = there.call(1, "runs.claim", json!({"session_id": id})).await;
+    let launch = serde_json::from_value(answer["result"].clone())
+        .unwrap_or_else(|e| panic!("{e}: {answer}"));
+    (here, there, launch)
+}
+
+#[tokio::test]
+async fn the_hosts_word_on_the_message_counts_though_ssh_ends_first() {
+    let (mut rig, host) = remote().await;
+    let asked = json!({"agent": "opencode", "host": "box", "first_prompt": "hello"});
+    let id = id_of(&rig.scratch(asked).await);
+    let (_here, mut there, launch) = both_claim(&rig, &host, &id).await;
+    rig.event(&id, "SessionStart", json!({})).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "hello"}))
+        .await;
+    let report = json!({"session_id": id, "run_id": launch.run_id, "cause": "terminal_closed"});
+    there.call(2, "runs.exited", report).await;
+    rig.wait_terminal(&id, "none").await;
+    rig.ok("sessions.continue", json!({"id": id})).await;
+
+    let (mut here, mut there, launch) = both_claim(&rig, &host, &id).await;
+    let first = launch.helper.unwrap().next_message;
+    assert!(first.is_some());
+    let mut listener = listener(&rig).await;
+    let mut report = json!({"session_id": id, "run_id": launch.run_id, "cause": "connection"});
+    // ssh has ended and says so before the Runner's word is here.
+    here.send(2, "runs.exited", report.clone()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    report["cause"] = json!("terminal_closed");
+    report["next_message"] = json!("not_sent");
+    there.call(2, "runs.exited", report).await;
+    rig.wait_terminal(&id, "none").await;
+    assert_eq!(said_unsure(&mut listener, 0).await, 0);
+    let (_here, _there, launch) = both_claim(&rig, &host, &id).await;
+    assert_eq!(launch.helper.unwrap().next_message, first);
 }

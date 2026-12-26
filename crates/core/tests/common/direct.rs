@@ -385,6 +385,8 @@ pub struct Yard {
     /// How the runs ended, as reported.
     pub causes: Arc<Mutex<Vec<String>>>,
     pub pid: Arc<Mutex<u32>>,
+    /// What the report of an end says became of the launch's message; nothing when `None`.
+    pub message: Arc<Mutex<Option<&'static str>>>,
     tell: mpsc::UnboundedSender<Do>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -420,6 +422,7 @@ impl Yard {
         let launches = Arc::new(Mutex::new(vec![first.clone()]));
         let causes = Arc::new(Mutex::new(Vec::new()));
         let pid = Arc::new(Mutex::new(0));
+        let message = Arc::new(Mutex::new(None));
         let (tell, told) = mpsc::unbounded_channel();
         let task = tokio::spawn(serve(
             (client, held),
@@ -427,13 +430,14 @@ impl Yard {
             again,
             launches.clone(),
             causes.clone(),
-            pid.clone(),
+            (pid.clone(), message.clone()),
             told,
         ));
         let yard = Yard {
             launches,
             causes,
             pid,
+            message,
             tell,
             task,
         };
@@ -515,7 +519,8 @@ async fn serve(
     claim: Value,
     launches: Arc<Mutex<Vec<Launch>>>,
     causes: Arc<Mutex<Vec<String>>>,
-    pid: Arc<Mutex<u32>>,
+    // What the test reads and sets: the CLI's pid, and the word on the message.
+    (pid, message): (Arc<Mutex<u32>>, Arc<Mutex<Option<&'static str>>>),
     mut told: mpsc::UnboundedReceiver<Do>,
 ) {
     let session = launch.env["SWITCHYARD_SESSION_ID"].clone();
@@ -564,6 +569,10 @@ async fn serve(
         let mut report = json!({"session_id": session, "run_id": launch.run_id, "cause": cause});
         if let Some(code) = code {
             report["exit_code"] = json!(code);
+        }
+        let fate = *message.lock().unwrap();
+        if let Some(fate) = fate {
+            report["next_message"] = json!(fate);
         }
         call_keeping(&mut client, &mut held, "runs.exited", report).await;
         if cause != "restart" {

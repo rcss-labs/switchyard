@@ -41,6 +41,7 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
                            : q->kind == QLatin1String("plan") ? q->title + QLatin1Char('\n') + q->text : q->text;
         if (!what.trimmed().isEmpty()) plan.body = what.size() > kBody ? what.left(kBody) + QChar(0x2026) : what;
         if (q->kind == QLatin1String("permission") && q->incomplete) plan.body += QStringLiteral("\nAnswer Yes in the terminal.");
+        else if (q->kind == QLatin1String("permission") && !q->brief) plan.body += QStringLiteral("\nOpen Switchyard to answer Yes.");
     }
     if (!agent_kinds::answersKnown(session->agent)) {
         plan.buttons = {openButton()};
@@ -61,7 +62,7 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
         plan.reply = true;
         return plan;
     }
-    if (q->kind == QLatin1String("permission") && q->incomplete) {
+    if (q->kind == QLatin1String("permission") && (q->incomplete || !q->brief)) {
         plan.buttons = {{QStringLiteral("No"), answer::no()}, openButton()};
         plan.reply = false;
     } else if (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")) {

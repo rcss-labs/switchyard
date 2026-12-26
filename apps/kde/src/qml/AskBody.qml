@@ -64,6 +64,10 @@ ColumnLayout {
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
             text: body.card.detail || ""
+            horizontalAlignment: TextEdit.AlignLeft
+            LayoutMirroring.enabled: false
+            Component.onCompleted: app.leftToRight(textDocument)
+            onTextChanged: app.leftToRight(textDocument)
             color: body.colors.text
             font.family: "monospace"
             font.pixelSize: Look.size(13)

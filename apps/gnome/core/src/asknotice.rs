@@ -1,10 +1,19 @@
 //! Answering from the notification: what a notification about one question says and offers.
 
 use crate::agent_kinds::{self, Answers};
-use crate::questions::{AgentAsk, AskKind, INCOMPLETE_YES};
+use crate::questions::{AgentAsk, AskKind, INCOMPLETE_YES, OPEN_FOR_YES};
 use switchyard_proto::{Answer, Session};
 
 pub const ALREADY_ANSWERED: &str = "That question is already answered.";
+
+/// Why a Yes from the jump field may not be sent now, as the sentence to show; None when it may.
+pub fn jump_yes_refusal(session: Option<&Session>, key: &str) -> Option<&'static str> {
+    match session.and_then(AgentAsk::of).filter(|ask| ask.key == key) {
+        None => Some(ALREADY_ANSWERED),
+        Some(ask) if !ask.yes_from_jump() => Some(OPEN_FOR_YES),
+        Some(_) => None,
+    }
+}
 
 /// What a notification about one question shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +55,8 @@ impl AskNotice {
         };
         let body = if ask.incomplete {
             format!("{body}\n{INCOMPLETE_YES}")
+        } else if ask.kind == AskKind::Permission && !ask.brief {
+            format!("{body}\n{OPEN_FOR_YES}")
         } else {
             body
         };
@@ -69,8 +80,8 @@ impl AskNotice {
         };
         let (mut choices, mut open) = (vec![], false);
         match ask.kind {
-            // Its Yes is given in the terminal: only No, and the terminal to open.
-            AskKind::Permission if ask.incomplete => {
+            // Its Yes is given in the terminal or in Switchyard: only No, and the place to open.
+            AskKind::Permission if ask.incomplete || !ask.brief => {
                 if answerable {
                     choices = vec![("No".to_string(), Answer::No {})];
                 }

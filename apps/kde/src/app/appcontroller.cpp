@@ -18,6 +18,9 @@
 
 #include <QJSEngine>
 #include <QJsonDocument>
+#include <QQuickTextDocument>
+#include <QTextDocument>
+#include <QTextOption>
 
 using namespace sy;
 
@@ -659,13 +662,16 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
         agent.used = int(m_recent.indexOf(s.id)) + 1;
         agent.latest = s.lastEventAt.isValid() ? s.lastEventAt : s.createdAt;
         const auto ask = askOf(s);
-        if (ask && ask->yesNo && !ask->incomplete && (ask->kind == AgentAsk::Kind::Permission || ask->kind == AgentAsk::Kind::Message)) {
+        // A permission is offered Yes here only when it is brief: its whole command is what the owner reads.
+        const bool yesOffered = ask && (ask->kind == AgentAsk::Kind::Permission ? ask->brief : ask->kind == AgentAsk::Kind::Message);
+        if (ask && ask->yesNo && !ask->incomplete && yesOffered) {
             const QVariantList buttons = m_questions.controlsOf(s.id).value("buttons").toList();
             if (!buttons.isEmpty() && buttons.first().toMap().value("enabled").toBool()) {
                 // The question too: the yes goes to the one that was shown.
                 JumpEntry &yes = add("Do", "yes", s.id + '/' + ask->questionId, "Answer Yes to " + s.name);
                 yes.note = ticket;
-                yes.detail = (ask->detail.isEmpty() ? ask->title : ask->detail).simplified().left(200);
+                const QString shown = ask->detail.isEmpty() ? ask->title : ask->detail;
+                yes.detail = ask->kind == AgentAsk::Kind::Permission ? shown : shown.simplified().left(200);
                 yes.words = agent.words;
                 yes.waiting = true;
             }
@@ -732,7 +738,9 @@ void AppController::answerYes(const QString &entry)
 {
     const QString id = entry.section('/', 0, 0);
     const auto ask = m_questions.ask(id);
-    if (ask && ask->yesNo && !ask->incomplete && ask->questionId == entry.section('/', 1)) m_questions.answerAgent(sy::answer::yes(), id);
+    // Checked again now: the question may have changed since the entry was listed.
+    const bool yesOffered = ask && (ask->kind != AgentAsk::Kind::Permission || ask->brief);
+    if (ask && ask->yesNo && !ask->incomplete && yesOffered && ask->questionId == entry.section('/', 1)) m_questions.answerAgent(sy::answer::yes(), id);
 }
 
 void AppController::answerFromNotice(const QString &id, const QJsonObject &answer)
@@ -1650,6 +1658,16 @@ QString AppController::plainText(const QString &text)
         if ((text[i] == QLatin1Char('<') || text[i] == QLatin1Char('&')) && (i + 1 >= text.size() || text[i + 1] != QChar(0x200B))) out += QChar(0x200B);
     }
     return out;
+}
+
+void AppController::leftToRight(QQuickTextDocument *document)
+{
+    if (!document) return;
+    QTextDocument *text = document->textDocument();
+    QTextOption option = text->defaultTextOption();
+    option.setTextDirection(Qt::LeftToRight);
+    option.setAlignment(Qt::AlignLeft | Qt::AlignTop | Qt::AlignAbsolute);
+    text->setDefaultTextOption(option);
 }
 
 QStringList AppController::workingAgentNames() const

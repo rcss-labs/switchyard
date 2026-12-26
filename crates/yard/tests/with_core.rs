@@ -432,3 +432,148 @@ async fn an_agent_starts_although_the_link_was_lost_between_its_offer_and_its_cl
     assert!(args.contains("add it"), "its first message: {args}");
     assert!(!args.contains("--resume"), "{args}");
 }
+
+/// Sends one request line on a connection of its own and prints the line that comes back. It gives
+/// up after `patience` seconds.
+fn send_line(socket: &Path, patience: u32, method: &str, params: Value) -> String {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    format!(
+        "perl -MIO::Socket::UNIX -e '$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; \
+         print $s \"$ARGV[1]\\n\"; alarm {patience}; print scalar <$s>' '{}' '{request}'\n",
+        socket.display()
+    )
+}
+
+/// The agent of session `s` runs `script` as its own child.
+fn agent_runs(s: &Value, script: &str) {
+    let dir = Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    let _ = std::fs::remove_file(dir.join("did"));
+    std::fs::write(dir.join("do.tmp"), script).unwrap();
+    std::fs::rename(dir.join("do.tmp"), dir.join("do")).unwrap();
+}
+
+async fn agent_did(s: &Value) -> String {
+    until("the agent ran it", || !file(s, "did").is_empty()).await;
+    file(s, "did")
+}
+
+/// A scratch agent with a real `yard run` of its own.
+async fn running_agent(rig: &mut Rig) -> (Value, String, Yard) {
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let y = yard(rig, &["run", &id], None);
+    until("the CLI is up", || starts(&s) == 1).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    // Core forgets the questions of a session when its run is reported as started.
+    let record = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    until("the CLI is reported", || {
+        std::fs::read_to_string(&record).is_ok_and(|text| text.contains("\"pid\""))
+    })
+    .await;
+    (s, id, y)
+}
+
+async fn permission(rig: &mut Rig, id: &str) -> String {
+    let payload = json!({"tool_name": "Bash", "tool_input": {"command": "make"}});
+    let answer = rig.event(id, "PermissionRequest", payload).await;
+    answer["question_id"].as_str().unwrap().to_string()
+}
+
+/// The owner's yes, once Core has seen the hook that waits.
+async fn owner_says_yes(rig: &mut Rig, id: &str, question: &str) {
+    let params = json!({"id": id, "question_id": question, "answer": {"yes": {}}});
+    for _ in 0..400 {
+        let r = rig.client.call(1, "sessions.answer", params.clone()).await;
+        if r["error"]["code"] != -32010 {
+            assert!(r.get("error").is_none(), "{r}");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no hook ever waited");
+}
+
+#[tokio::test]
+async fn one_agent_cannot_answer_close_or_take_anothers_question() {
+    let mut rig = rig().await;
+    let (a, _, _ya) = running_agent(&mut rig).await;
+    let (bs, b, _yb) = running_agent(&mut rig).await;
+    let q = permission(&mut rig, &b).await;
+    let socket = rig.cfg.socket_path.clone();
+    let script = [
+        send_line(
+            &socket,
+            10,
+            "sessions.answer",
+            json!({"id": b, "question_id": q, "answer": {"yes": {}}}),
+        ),
+        send_line(
+            &socket,
+            10,
+            "hook.answer",
+            json!({"session_id": b, "question_id": q, "over": true}),
+        ),
+        // A call that was taken would be held; this one has 2 s to be refused.
+        send_line(
+            &socket,
+            2,
+            "hook.answer",
+            json!({"session_id": b, "question_id": q}),
+        ),
+    ]
+    .concat();
+    agent_runs(&a, &script);
+    let did = agent_did(&a).await;
+    assert_eq!(did.matches("\"code\":-32014").count(), 3, "{did}");
+    let now = rig.session(&b).await;
+    assert_eq!(now["question"]["id"], q.as_str(), "{now}");
+    // Still open: the owner's yes reaches the hook of its own run.
+    agent_runs(
+        &bs,
+        &send_line(
+            &socket,
+            30,
+            "hook.answer",
+            json!({"session_id": b, "question_id": q}),
+        ),
+    );
+    owner_says_yes(&mut rig, &b, &q).await;
+    let did = agent_did(&bs).await;
+    assert!(did.contains("\"output\""), "{did}");
+}
+
+#[tokio::test]
+async fn a_process_below_its_run_still_gets_the_yes() {
+    let mut rig = rig().await;
+    let (s, id, _y) = running_agent(&mut rig).await;
+    let q = permission(&mut rig, &id).await;
+    let params = json!({"session_id": id, "question_id": q});
+    agent_runs(
+        &s,
+        &send_line(&rig.cfg.socket_path, 30, "hook.answer", params),
+    );
+    owner_says_yes(&mut rig, &id, &q).await;
+    let did = agent_did(&s).await;
+    assert!(did.contains("\"output\""), "{did}");
+}
+
+#[tokio::test]
+async fn an_adopted_run_can_still_wait() {
+    let mut rig = rig().await;
+    let (s, id, _y) = running_agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
+        .await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    // Longer than the adoption window.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let q = permission(&mut rig, &id).await;
+    let params = json!({"session_id": id, "question_id": q});
+    agent_runs(
+        &s,
+        &send_line(&rig.cfg.socket_path, 30, "hook.answer", params),
+    );
+    owner_says_yes(&mut rig, &id, &q).await;
+    let did = agent_did(&s).await;
+    assert!(did.contains("\"output\""), "{did}");
+}

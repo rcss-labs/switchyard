@@ -18,6 +18,7 @@ fn question(id: &str, kind: QuestionKind, title: &str, text: &str) -> Question {
         dialog: None,
         dialog_command: None,
         incomplete: false,
+        brief: false,
         position: 1,
         count: 1,
         asked_at: Utc::now(),

@@ -12,6 +12,7 @@ pub mod translate;
 
 use crate::client;
 use answers::{Request, Wait};
+use events::Events;
 use serde_json::{json, Value};
 use server::{unless_stopped, Api, Server, ServerFailure};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -21,7 +22,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use switchyard_proto::rpc::method;
-use switchyard_proto::{Launch, LaunchHelper};
+use switchyard_proto::{Launch, LaunchHelper, MessageFate};
 use translate::{is_id, Conversation, Seen, Step};
 
 /// The server's event stream has this long to open.
@@ -30,6 +31,8 @@ const TICK: Duration = Duration::from_millis(50);
 /// Before Core, having missed something, is told again; it doubles up to the longest.
 const OWED_PAUSE: Duration = Duration::from_secs(1);
 const OWED_PAUSE_MAX: Duration = Duration::from_secs(5);
+/// Permission requests that wait for the owner at once. The rest are asked when one of these ends.
+const MAX_WAITS: usize = 16;
 /// At the end of a run the reporter has this long to finish what it is sending.
 const LEAVE_LIMIT: Duration = Duration::from_secs(3);
 /// Core waits 10 s for a run to end. The screen, the reporter and the server together are kept
@@ -125,7 +128,7 @@ pub struct Opencode {
     server: Server,
     reading: Arc<AtomicBool>,
     /// What is to be told first, and the events that follow it.
-    told_first: Option<(Conversation, Vec<Step>, Receiver<Seen>)>,
+    told_first: Option<(Conversation, Vec<Step>, Events)>,
     reporting: Option<Reporting>,
     /// When the run began to be stopped.
     stopping: Option<Instant>,
@@ -145,14 +148,18 @@ pub fn start(
     terminal_env: &[(String, String)],
     stop: &mut dyn FnMut() -> bool,
     say: &dyn Fn(&str),
+    // What became of the launch's message, for the report of the run's end.
+    fate: &mut Option<MessageFate>,
 ) -> Start {
+    // Until it is posted, it is not in the conversation.
+    let message = helper.first_message.is_some() || helper.next_message.is_some();
+    *fate = message.then_some(MessageFate::NotSent);
     if let Err(why) = server::check(helper) {
         return Start::Refused(why);
     }
     let Some(conversation) = conversation_of(&launch.argv) else {
         return Start::Refused("the launch of OpenCode names no conversation".into());
     };
-    let message = helper.first_message.is_some() || helper.next_message.is_some();
     let content = rules::content_for(launch, terminal_env, say);
     let alone = |unsent| {
         Start::Alone(Alone {
@@ -178,7 +185,7 @@ pub fn start(
         reporting: None,
         stopping: None,
     };
-    match opencode.join(helper, launch, &conversation, stop) {
+    match opencode.join(helper, launch, &conversation, stop, fate) {
         Ok(()) => Start::Joined(Box::new(opencode)),
         Err(Unjoined::Stopped) => Start::Stopped,
         Err(Unjoined::Failed) => {
@@ -263,6 +270,7 @@ impl Opencode {
         launch: &Launch,
         id: &str,
         stop: &mut dyn FnMut() -> bool,
+        fate: &mut Option<MessageFate>,
     ) -> Result<(), Unjoined> {
         let failed = || Unjoined::Failed;
         let api = self.server.api().clone();
@@ -324,6 +332,9 @@ impl Opencode {
             Some(first) if empty => Some(first),
             _ => helper.next_message.as_ref(),
         };
+        if message.is_none() {
+            *fate = None;
+        }
         // The first message is left out: without a word from here Core would take the agent for
         // working until a turn that does not come.
         if message.is_none() && helper.first_message.is_some() && !active {
@@ -339,6 +350,8 @@ impl Opencode {
             if stop() {
                 return Err(Unjoined::Stopped);
             }
+            // From here on only the server's word says where the message is.
+            *fate = None;
             let sent = {
                 let api = api.clone();
                 unless_stopped(stop, move || {
@@ -350,11 +363,13 @@ impl Opencode {
                 // It may have been taken all the same: the server is asked before it is stopped.
                 let after = ask_held(&api, id, stop)?;
                 if after.ids.is_subset(&before.ids) {
+                    *fate = after.whole.then_some(MessageFate::NotSent);
                     return Err(Unjoined::Unanswered {
                         unsent: after.whole,
                     });
                 }
             }
+            *fate = Some(MessageFate::Taken);
             conversation.expect_turn();
         }
         self.told_first = Some((conversation, first, events));
@@ -457,6 +472,10 @@ enum Word {
 struct Pending {
     session: String,
     payload: Value,
+    /// The order in which the server asked: the oldest is asked first.
+    asked: u64,
+    /// Core said that it waits for nothing: the waiting does not ask it again.
+    told: bool,
     wait: Option<Wait>,
     /// Since when Core has had it no more, and how often that has happened.
     lost_since: Option<Instant>,
@@ -483,6 +502,7 @@ struct Reporter {
     owed: Option<Owed>,
     /// The end of a turn did not reach Core.
     end_missed: bool,
+    next_asked: u64,
 }
 
 impl Reporter {
@@ -496,6 +516,7 @@ impl Reporter {
             forms_due: false,
             owed: None,
             end_missed: false,
+            next_asked: 0,
         }
     }
 
@@ -503,7 +524,7 @@ impl Reporter {
         mut self,
         mut conversation: Conversation,
         first: Vec<Step>,
-        events: &Receiver<Seen>,
+        events: &Events,
         words: &Receiver<Word>,
     ) {
         for step in first {
@@ -537,6 +558,7 @@ impl Reporter {
             self.tell_forms(&conversation);
             self.catch_up(&conversation);
             self.ask_the_lost();
+            self.ask_the_waiting();
         };
         let open = self.open.into_values().filter_map(|p| p.wait);
         let waits: Vec<Wait> = open.chain(self.ended).chain(self.closing).collect();
@@ -582,9 +604,12 @@ impl Reporter {
                 request,
                 payload,
             } => {
+                self.next_asked += 1;
                 let pending = Pending {
                     session,
                     payload,
+                    asked: self.next_asked,
+                    told: false,
                     wait: None,
                     lost_since: None,
                     lost: 0,
@@ -618,12 +643,25 @@ impl Reporter {
         }
     }
 
+    /// Waits that still hold a question: a finished one holds none.
+    fn waiting(&self) -> usize {
+        let open = self.open.values().filter_map(|p| p.wait.as_ref());
+        open.chain(&self.closing)
+            .chain(&self.ended)
+            .filter(|w| !w.done())
+            .count()
+    }
+
     /// Asks Core about an open request and waits for the owner's answer. False when Core did
-    /// not hear.
+    /// not hear. A request without a wait waits its turn while `MAX_WAITS` are open.
     fn ask(&mut self, request: &str) -> bool {
+        let full = self.waiting() >= MAX_WAITS;
         let Some(pending) = self.open.get_mut(request) else {
             return true;
         };
+        if full && pending.wait.is_none() {
+            return true;
+        }
         pending.lost_since = None;
         let Some(heard) = self
             .core
@@ -640,8 +678,32 @@ impl Reporter {
                 question: question.to_string(),
             };
             pending.wait = Some(Wait::start(self.core.clone(), self.api.clone(), about));
+        } else {
+            pending.told = true;
         }
         true
+    }
+
+    /// Asks the oldest request that has no wait yet, while there is room for another wait.
+    fn ask_the_waiting(&mut self) {
+        self.ended.retain(|wait| !wait.done());
+        if self.owed.is_some() {
+            return;
+        }
+        while self.waiting() < MAX_WAITS {
+            let next = self
+                .open
+                .iter()
+                .filter(|(_, p)| p.wait.is_none() && !p.told)
+                .min_by_key(|(_, p)| p.asked)
+                .map(|(request, _)| request.clone());
+            let Some(request) = next else {
+                break;
+            };
+            if !self.ask(&request) {
+                break;
+            }
+        }
     }
 
     /// Asks again what Core has lost, more slowly each time.
@@ -688,7 +750,13 @@ impl Reporter {
             .filter(|(_, p)| p.wait.is_none())
             .map(|(request, _)| request.clone())
             .collect();
-        heard = heard && unasked.iter().all(|request| self.ask(request));
+        heard = heard
+            && unasked.iter().all(|request| {
+                if let Some(pending) = self.open.get_mut(request) {
+                    pending.told = false;
+                }
+                self.ask(request)
+            });
         self.owed = (!heard).then(|| {
             let pause = (owed.pause * 2).min(OWED_PAUSE_MAX);
             Owed {

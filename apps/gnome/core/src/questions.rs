@@ -55,9 +55,22 @@ pub struct AgentAsk {
     pub place: Option<String>,
     /// Only parts of what is asked are known: no Yes is offered for it.
     pub incomplete: bool,
+    /// A permission whose whole command fits one short line: the only kind the jump field and a
+    /// notification offer Yes for.
+    pub brief: bool,
 }
 
 impl AgentAsk {
+    /// Whether the jump field and a notification may offer Yes for this question: a permission only
+    /// when the owner can read all of it, a message only when it is a yes or no question.
+    pub fn yes_from_jump(&self) -> bool {
+        match self.kind {
+            AskKind::Permission => self.brief && !self.incomplete,
+            AskKind::Message => self.yes_no,
+            _ => false,
+        }
+    }
+
     /// The title, and in one line what it is about: for a line that shows nothing else.
     pub fn summary(&self) -> String {
         let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
@@ -82,6 +95,7 @@ impl AgentAsk {
                 questions: vec![],
                 yes_no: false,
                 incomplete: false,
+                brief: false,
                 asker: None,
                 place: None,
             })
@@ -107,6 +121,7 @@ impl AgentAsk {
             asker: None,
             place: None,
             incomplete: false,
+            brief: false,
         };
         if finished_turn(session) {
             return Some(AgentAsk {
@@ -142,6 +157,7 @@ impl AgentAsk {
             asker: q.from.as_deref().and_then(non_empty),
             place: (q.count > 1).then(|| format!("{} of {}", q.position, q.count)),
             incomplete: q.incomplete,
+            brief: q.brief,
             ..ask(&q.id, kind)
         })
     }
@@ -252,6 +268,9 @@ pub fn plain_answer(text: &str) -> String {
 
 /// What the app says about a permission whose parts are known only: its Yes is given in the terminal.
 pub const INCOMPLETE_YES: &str = "Answer Yes in the terminal.";
+
+/// What the app says about a permission that is not short enough to be shown whole: its Yes is not offered here.
+pub const OPEN_FOR_YES: &str = "Open Switchyard to answer Yes.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Button {

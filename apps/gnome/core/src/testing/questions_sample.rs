@@ -18,6 +18,7 @@ fn base(id: &str, kind: QuestionKind, title: &str, text: &str) -> Question {
         dialog: None,
         dialog_command: None,
         incomplete: false,
+        brief: false,
         position: 1,
         count: 1,
         asked_at: Utc::now(),
@@ -96,6 +97,20 @@ pub fn enable_questions(data: &mut FakeData) {
             "Create the DocumentDB cluster in the dev account",
             "aws docdb create-db-cluster --db-cluster-identifier dev-docdb --engine docdb --profile dev --region eu-west-1",
         )),
+        None,
+    );
+    add(
+        "q-tests",
+        "Run the tests",
+        Some(Question {
+            brief: true,
+            ..permission(
+                "qt",
+                "Wants to run a command",
+                "Run the tests",
+                "cargo test",
+            )
+        }),
         None,
     );
     add(

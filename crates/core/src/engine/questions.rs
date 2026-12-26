@@ -41,13 +41,7 @@ struct ToolCall {
 impl ToolCall {
     fn of(payload: &Value) -> Option<ToolCall> {
         let tool = payload.get("tool_name")?.as_str()?.to_string();
-        let mut input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
-        // Claude adds what the owner answered to the input of its own question.
-        if tool == "AskUserQuestion" {
-            if let Some(input) = input.as_object_mut() {
-                input.remove("answers");
-            }
-        }
+        let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
         Some(ToolCall {
             agent_id: agent_of(payload),
             tool,
@@ -61,6 +55,10 @@ impl ToolCall {
             let mut input = call.input.clone();
             if let Some(input) = input.as_object_mut() {
                 input.remove("description");
+                // Claude adds what the owner answered to the input of its own question.
+                if call.tool == "AskUserQuestion" {
+                    input.remove("answers");
+                }
             }
             input
         };
@@ -525,7 +523,7 @@ impl Engine {
     /// `PermissionRequest`: the agent shows a dialog. Gives the id of the question.
     pub(super) fn ask_permission(&self, session: &Session, payload: &Value) -> Option<String> {
         let call = ToolCall::of(payload)?;
-        let mut shown = dialog_question(&call, payload, self.now());
+        let mut shown = dialog_question(session.agent, &call, payload, self.now());
         match session.agent {
             AgentKind::Codex => {
                 shown.dialog = Some(CODEX_DIALOG.into());
@@ -586,7 +584,11 @@ impl Engine {
     }
 
     /// `hook.answer`: held until the owner answers, the question is over, or for [`HELD`].
-    pub(super) async fn hook_answer(&self, call: HookAnswer) -> ApiResult {
+    pub(super) async fn hook_answer(&self, scope: &Scope, call: HookAnswer) -> ApiResult {
+        // A host's Runner made this check before it relayed the call.
+        if *scope == Scope::Local {
+            self.asked_by_its_run(&call.session_id)?;
+        }
         let by_api = can(self.session(&call.session_id)?.agent).answers == Answers::Api;
         let (id, question) = (call.session_id.as_str(), call.question_id.as_str());
         let gone = || Ok(json!({"gone": true}));
@@ -655,6 +657,28 @@ impl Engine {
     }
 
     pub(super) fn sessions_answer(&self, call: AnswerQuestion) -> ApiResult {
+        self.not_an_agent(&call.id)?;
+        let answered = self.take_answer(&call);
+        // The kind of the answer only, never what it says.
+        let kind = match call.answer {
+            Answer::Yes { .. } => "yes",
+            Answer::No {} => "no",
+            Answer::Text(_) => "text",
+            Answer::Choices(_) => "choices",
+            Answer::InTerminal {} => "in_terminal",
+        };
+        let (session, question) = (&call.id, call.question_id.as_deref());
+        let peer = crate::peer::current();
+        match &answered {
+            Ok(_) => tracing::info!(%session, question, kind, ?peer, "question answered"),
+            Err(e) => {
+                tracing::warn!(%session, question, kind, ?peer, code = e.code, "answer refused");
+            }
+        }
+        answered
+    }
+
+    fn take_answer(&self, call: &AnswerQuestion) -> ApiResult {
         let session = self.session(&call.id)?;
         let steps = match &call.question_id {
             None => {
@@ -695,7 +719,7 @@ fn answer_one(
     // Before anything is removed, queued or typed.
     if open.shown.incomplete && matches!(answer, Answer::Yes { .. }) {
         return Err(invalid(
-            "Switchyard knows only parts of this command. Answer Yes in the terminal.",
+            "Switchyard does not show all of what is asked. Answer Yes in the terminal.",
         ));
     }
     let answers = can(agent).answers;
@@ -759,18 +783,85 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
+/// Each control character but tab and newline, and each mark that is invisible or turns the
+/// direction of the text after it, written out as `\u{…}`.
+fn spelled(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_mark(c) || (c.is_control() && !matches!(c, '\t' | '\n')) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0x2800
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xE0000..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+
 /// Plain text of at most 16 KB, marked where it was cut.
 fn capped(text: &str) -> String {
-    let mut text = plain(text);
-    if text.len() > LONGEST_TEXT {
-        let mut end = LONGEST_TEXT - '…'.len_utf8();
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push('…');
+    capped_cut(text).0
+}
+
+/// The longest mark that `spelled` writes, `\u{e01ef}`.
+const LONGEST_SPELLED: usize = 9;
+
+/// What a permission or a plan shows: nothing left out, its control characters and marks written
+/// out, then cut at 16 KB. A cut never splits a written-out mark, and a text that grows past 16 KB
+/// by being spelled counts as cut.
+fn shown_cut(text: &str) -> (String, bool) {
+    let mut text = spelled(&text.replace("\r\n", "\n"));
+    if text.len() <= LONGEST_TEXT {
+        return (text, false);
     }
-    text
+    let mut end = LONGEST_TEXT - '…'.len_utf8();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(start) = text[..end].rfind('\\') {
+        let mark = text[start..].starts_with("\\u{") && !text[start..end].contains('}');
+        if mark && end - start <= LONGEST_SPELLED {
+            end = start;
+        }
+    }
+    text.truncate(end);
+    text.push('…');
+    (text, true)
+}
+
+/// What `capped` gives, and whether the text was cut.
+fn capped_cut(text: &str) -> (String, bool) {
+    let mut text = plain(text);
+    if text.len() <= LONGEST_TEXT {
+        return (text, false);
+    }
+    let mut end = LONGEST_TEXT - '…'.len_utf8();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push('…');
+    (text, true)
 }
 
 fn new_question(kind: QuestionKind, title: &str, text: &str, asked_at: DateTime<Utc>) -> Question {
@@ -786,6 +877,7 @@ fn new_question(kind: QuestionKind, title: &str, text: &str, asked_at: DateTime<
         dialog: None,
         dialog_command: None,
         incomplete: false,
+        brief: false,
         position: 1,
         count: 1,
         asked_at,
@@ -819,43 +911,114 @@ fn asked_questions(input: &Value) -> Vec<AskedQuestion> {
         .collect()
 }
 
-/// The command, the path or else the whole input of a call.
-fn detail_of(input: &Value) -> Option<String> {
-    let command = match &input["command"] {
-        Value::Array(words) => Some(
-            words
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(" "),
-        ),
-        other => other.as_str().map(str::to_string),
-    };
-    let named = command.or_else(|| {
-        ["file_path", "notebook_path", "path", "url"]
+/// A command of one text, or of words that are all text, unless it is blank.
+fn command_of(command: &Value) -> Option<String> {
+    let command = match command {
+        Value::Array(words) => words
             .iter()
-            .find_map(|key| text_of(input, key).map(str::to_string))
-    });
-    let empty = input.is_null() || input.as_object().is_some_and(|o| o.is_empty());
-    named
-        .or_else(|| (!empty).then(|| format!("{input:#}")))
-        .map(|d| capped(&d))
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?
+            .join(" "),
+        other => other.as_str()?.to_string(),
+    };
+    (!command.trim().is_empty()).then_some(command)
 }
 
-/// The known parts of a call that is not known whole, one per line.
-fn parts_of(input: &Value) -> Option<String> {
+/// A tool that changes a file: its path says what it is about.
+fn edits_a_file(tool: &str) -> bool {
+    matches!(
+        tool,
+        // The last three are OpenCode's.
+        "Edit"
+            | "Write"
+            | "MultiEdit"
+            | "NotebookEdit"
+            | "apply_patch"
+            | "edit"
+            | "write"
+            | "patch"
+    )
+}
+
+/// A field beside the named one that does not change what runs.
+fn is_harmless(tool: &str, field: &str, input: &Value) -> bool {
+    match field {
+        _ if input[field].is_null() => true,
+        // Said although it is so anyway.
+        "dangerouslyDisableSandbox" => input[field] == false,
+        "description" | "timeout" | "run_in_background" | "offset" | "limit" => true,
+        // What the agent wants to know of the page, and how it is given to it.
+        "prompt" | "format" => matches!(tool, "WebFetch" | "webfetch"),
+        _ => false,
+    }
+}
+
+/// The command or the path of a call and, below it, its other fields that change what runs; else
+/// the whole input, as the agent sent it.
+fn raw_detail(tool: &str, input: &Value) -> Option<String> {
+    let named = match &input["command"] {
+        Value::Null => ["file_path", "notebook_path", "path", "url"]
+            .iter()
+            .find_map(|key| Some((*key, text_of(input, key)?.to_string()))),
+        command => command_of(command).map(|c| ("command", c)),
+    };
+    let Some((key, named)) = named else {
+        let empty = input.is_null() || input.as_object().is_some_and(|o| o.is_empty());
+        return (!empty).then(|| format!("{input:#}"));
+    };
+    if edits_a_file(tool) {
+        return Some(named);
+    }
+    let more: serde_json::Map<String, Value> = input
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(field, _)| *field != key && !is_harmless(tool, field, input))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    Some(match more.is_empty() {
+        true => named,
+        false => format!("{named}\n\n{:#}", Value::Object(more)),
+    })
+}
+
+/// What [`raw_detail`] gives, and whether it was cut.
+fn detail_of(tool: &str, input: &Value) -> Option<(String, bool)> {
+    raw_detail(tool, input).map(|d| shown_cut(&d))
+}
+
+/// The known parts of a call that is not known whole, one per line, and whether they were cut.
+fn parts_of(input: &Value) -> Option<(String, bool)> {
     let parts = input["resources"].as_array()?;
     let lines: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
-    (!lines.is_empty()).then(|| capped(&lines.join("\n")))
+    (!lines.is_empty()).then(|| shown_cut(&lines.join("\n")))
+}
+
+/// A permission's text is brief when Core shows it whole: one line of at most this many characters.
+const BRIEF_CHARS: usize = 80;
+
+/// Whether `original`, as the agent sent it, is short enough to stand whole in a jump field.
+fn is_brief(original: &str) -> bool {
+    !original.trim().is_empty()
+        && spelled(original) == original
+        && !original.contains(['\n', '\t'])
+        && original.chars().count() <= BRIEF_CHARS
 }
 
 fn runs_a_command(tool: &str) -> bool {
     matches!(tool, "Bash" | "shell" | "exec_command" | "local_shell")
 }
 
-fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Question {
+fn dialog_question(
+    agent: AgentKind,
+    call: &ToolCall,
+    payload: &Value,
+    now: DateTime<Utc>,
+) -> Question {
+    // Only Claude Code asks a choice or shows a plan; elsewhere such a name is any other tool.
+    let claude = agent == AgentKind::Claude;
     let incomplete = payload["incomplete"].as_bool() == Some(true);
-    let choices = if call.tool == "AskUserQuestion" && !incomplete {
+    let choices = if claude && call.tool == "AskUserQuestion" && !incomplete {
         asked_questions(&call.input)
     } else {
         Vec::new()
@@ -867,7 +1030,11 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
             format!("Wants to use {}; not all of it is known", call.tool)
         };
         let mut q = new_question(QuestionKind::Permission, &title, &title, now);
-        q.detail = parts_of(&call.input).or_else(|| detail_of(&call.input));
+        q.title = shown_cut(&title).0;
+        q.text = shown_cut(&title).0;
+        q.detail = parts_of(&call.input)
+            .or_else(|| detail_of(&call.tool, &call.input))
+            .map(|(detail, _)| detail);
         q.incomplete = true;
         q
     } else if let Some(first) = choices.first() {
@@ -875,22 +1042,38 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
         let mut q = new_question(QuestionKind::Choice, &asks, &asks, now);
         q.questions = choices;
         q
-    } else if call.tool == "ExitPlanMode" {
+    } else if claude && call.tool == "ExitPlanMode" {
         let title = "Has a plan for you";
         let plan = text_of(&call.input, "plan").unwrap_or(title);
-        new_question(QuestionKind::Plan, title, plan, now)
+        let mut q = new_question(QuestionKind::Plan, title, plan, now);
+        q.text = shown_cut(plan).0;
+        q
     } else {
-        let title = match call.tool.as_str() {
+        let base = match call.tool.as_str() {
             tool if runs_a_command(tool) => "Wants to run a command".into(),
             "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => {
                 "Wants to edit a file".into()
             }
             other => format!("Wants to use {other}"),
         };
-        let what_for = text_of(&call.input, "description").unwrap_or(&title);
+        // A cut detail or description is not shown whole: no Yes, in any form.
+        let description = text_of(&call.input, "description");
+        let (detail, detail_cut) =
+            detail_of(&call.tool, &call.input).map_or((None, false), |(d, cut)| (Some(d), cut));
+        let cut = detail_cut || description.is_some_and(|d| shown_cut(d).1);
+        let title = if cut {
+            format!("{base}; it is too long to show whole")
+        } else {
+            base
+        };
+        let what_for = description.unwrap_or(&title);
         let mut q = new_question(QuestionKind::Permission, &title, what_for, now);
-        q.detail = detail_of(&call.input);
-        q.yes_no = true;
+        q.title = shown_cut(&title).0;
+        q.text = shown_cut(what_for).0;
+        q.detail = detail;
+        q.yes_no = !cut;
+        q.incomplete = cut;
+        q.brief = !cut && raw_detail(&call.tool, &call.input).is_some_and(|d| is_brief(&d));
         q
     };
     if call.agent_id.is_some() {

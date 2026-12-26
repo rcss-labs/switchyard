@@ -95,6 +95,8 @@ pub mod error_code {
     pub const CONNECTOR_UNREACHABLE: i64 = -32012;
     /// `logs.lines`, `logs.give`: the file was read anew since the `generation` that was sent.
     pub const LOG_REPLACED: i64 = -32013;
+    /// `sessions.answer`, `hook.answer`: a process of an agent made a call that is not its own.
+    pub const CALLER_REFUSED: i64 = -32014;
 }
 
 /// Server push, sent as a JSON-RPC notification with method `event`.

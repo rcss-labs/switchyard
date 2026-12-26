@@ -185,6 +185,32 @@ pub(crate) fn the_questions_page() {
     words_typed_for_a_question_that_ended_answer_nothing_and_are_kept();
     a_terminal_that_starts_later_brings_the_field();
     a_key_released_elsewhere_is_not_held_for_ever();
+    the_command_box_is_left_to_right_whatever_its_first_letter();
+}
+
+fn the_command_box_is_left_to_right_whatever_its_first_letter() {
+    let detail = "שלום && ls -la";
+    let rig = rig(&["q-command"], |data| {
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == "q-command")
+            .expect("a session");
+        session.question.as_mut().expect("a question").detail = Some(detail.into());
+    });
+    let boxes = all(&rig.root(), &|w| {
+        w.has_css_class("sy-ask-box") && w.is_mapped()
+    });
+    assert_eq!(boxes.len(), 1, "the command box is on screen");
+    let label = boxes[0].clone().downcast::<gtk::Label>().unwrap();
+    assert_eq!(label.text(), detail, "the copied text is the text");
+    assert_eq!(label.xalign(), 0.0, "aligned left");
+    // Left to right: the first letter sits left of the Latin words after it.
+    let layout = label.layout();
+    let first = layout.index_to_pos(0).x();
+    let latin = layout.index_to_pos(detail.find("ls").unwrap() as i32).x();
+    assert!(first < latin, "laid out left to right: {first} < {latin}");
+    rig.close();
 }
 
 fn a_key_released_elsewhere_is_not_held_for_ever() {

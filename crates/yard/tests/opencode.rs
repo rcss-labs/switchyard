@@ -61,6 +61,8 @@ struct CoreState {
     away: AtomicBool,
     /// What an agent reports is taken and never answered.
     hangs: AtomicBool,
+    /// Core takes a permission request and gives it no question id.
+    no_question: AtomicBool,
     changed: Condvar,
     questions: Mutex<u32>,
 }
@@ -111,6 +113,12 @@ fn serve(stream: UnixStream, state: Arc<CoreState>) {
                         continue;
                     }
                 },
+                "hook.event"
+                    if params["event"] == "PermissionRequest"
+                        && state.no_question.load(Ordering::SeqCst) =>
+                {
+                    json!({})
+                }
                 "hook.event" if params["event"] == "PermissionRequest" => {
                     let mut n = state.questions.lock().unwrap();
                     *n += 1;
@@ -1399,6 +1407,61 @@ fn a_next_message_is_posted_once_to_a_conversation_that_exists() {
     rig.all_gone();
 }
 
+/// What the report of the end of run `run` says became of its message.
+fn said_of_the_message(rig: &Rig, run: &str) -> Value {
+    wait_until("the end of the run", 20, || {
+        rig.all("runs.exited").iter().any(|p| p["run_id"] == run)
+    });
+    let exits = rig.all("runs.exited");
+    let exit = exits.iter().find(|p| p["run_id"] == run).unwrap();
+    exit["next_message"].clone()
+}
+
+#[test]
+fn the_exit_says_taken_when_the_server_took_the_message() {
+    for how in ["", "taken", "not_begun"] {
+        let rig = Rig::new();
+        let mut yard = goes_on_with(&rig, &[("PROMPT", how)]);
+        yard.end();
+        assert_eq!(said_of_the_message(&rig, "r2"), "taken", "{how}");
+        rig.all_gone();
+    }
+}
+
+#[test]
+fn the_exit_says_not_sent_when_the_server_refused_it() {
+    // no server to take it, and a post that nothing was kept of
+    for switch in [("401", "1"), ("PROMPT", "lost")] {
+        let rig = Rig::new();
+        let mut yard = goes_on_with(&rig, &[switch]);
+        yard.end();
+        assert_eq!(said_of_the_message(&rig, "r2"), "not_sent", "{switch:?}");
+        rig.all_gone();
+    }
+}
+
+#[test]
+fn the_exit_says_nothing_of_a_message_whose_fate_is_not_known() {
+    let rig = Rig::new();
+    let mut yard = goes_on_with(&rig, &[("PROMPT", "lists_refused")]);
+    yard.end();
+    assert_eq!(said_of_the_message(&rig, "r2"), Value::Null);
+    rig.all_gone();
+
+    // stopped while the server has the message and has not answered
+    let rig = Rig::new();
+    let mut launch = rig.launch("r1", None, &[("CASE", "turn"), ("PROMPT_DELAY", "20")]);
+    launch["helper"]["next_message"] = json!("continue, please");
+    rig.queue(launch);
+    let mut yard = rig.start();
+    wait_until("the server", 30, || !rig.processes("serve").is_empty());
+    std::thread::sleep(Duration::from_secs(4));
+    rig.push("stop", json!({}));
+    assert_eq!(said_of_the_message(&rig, "r1"), Value::Null);
+    yard.wait(30);
+    rig.all_gone();
+}
+
 /// A next message into a conversation that already holds one.
 fn goes_on_with(rig: &Rig, switches: &[(&str, &str)]) -> Yard {
     let mut yard = rig.play("turn", &[]);
@@ -1626,6 +1689,83 @@ fn an_answer_of_core_that_cannot_be_read_is_not_asked_for_in_a_loop() {
     let asked = rig.all("hook.answer").len();
     assert!((2..=6).contains(&asked), "{asked}");
     assert!(rig.replies().is_empty());
+    yard.end();
+    rig.all_gone();
+}
+
+/// Threads of the `yard run` process (Linux only: the count is read from /proc).
+#[cfg(target_os = "linux")]
+fn threads_of(yard: &Yard) -> usize {
+    std::fs::read_dir(format!("/proc/{}/task", yard.pid()))
+        .unwrap()
+        .count()
+}
+
+#[test]
+fn many_requests_are_asked_sixteen_at_a_time() {
+    let rig = Rig::new();
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "500")]);
+    rig.wait_event("PermissionRequest", 16);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rig.count("PermissionRequest"), 16);
+    #[cfg(target_os = "linux")]
+    assert!(threads_of(&yard) < 60, "{} threads", threads_of(&yard));
+    let began = Instant::now();
+    // SAFETY: our own child.
+    unsafe { libc::kill(yard.pid(), libc::SIGTERM) };
+    yard.wait(20);
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    rig.all_gone();
+}
+
+#[test]
+fn when_one_is_answered_the_next_is_asked() {
+    let rig = Rig::new();
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "20")]);
+    rig.wait_event("PermissionRequest", 16);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(rig.count("PermissionRequest"), 16);
+    rig.answer("q1", "once");
+    let next = rig.wait_event("PermissionRequest", 17);
+    assert_eq!(next["tool_input"]["resources"], json!(["per_17"]));
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn all_requests_are_asked_in_the_end() {
+    let rig = Rig::new();
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "250")]);
+    rig.wait_event("PermissionRequest", 16);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(rig.count("PermissionRequest"), 16);
+    #[cfg(target_os = "linux")]
+    assert!(threads_of(&yard) < 60, "{} threads", threads_of(&yard));
+    for n in 1..=250 {
+        rig.wait_event("PermissionRequest", n);
+        rig.answer(&format!("q{n}"), "once");
+    }
+    wait_until("every reply", 60, || rig.replies().len() == 250);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_request_core_takes_without_a_question_is_told_once() {
+    let rig = Rig::new();
+    rig.core.no_question.store(true, Ordering::SeqCst);
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "1")]);
+    rig.wait_event("PermissionRequest", 1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rig.count("PermissionRequest"), 1);
     yard.end();
     rig.all_gone();
 }
@@ -1967,4 +2107,41 @@ fn nothing_reads_the_stored_keys_or_an_experimental_route() {
             }
         }
     }
+}
+
+/// A program that the server started apart from itself, once the tracker has had a look.
+fn with_a_program_apart(rig: &Rig) -> (Yard, i64, i64) {
+    let file = rig.dir.path().join("apart.pid");
+    let yard = rig.play("turn", &[("DETACH", file.to_str().unwrap())]);
+    let server = rig.process("serve")["pid"].as_i64().unwrap();
+    wait_until("the program", 25, || file.exists());
+    let apart = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    rig.wait_event("Stop", 1);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(alive(apart));
+    (yard, server, apart)
+}
+
+/// `yard run` has returned: a moment is left only for the system to collect what has ended.
+fn both_are_gone(server: i64, apart: i64) {
+    wait_until("the server gone", 2, || !alive(server));
+    wait_until("the program started apart gone", 2, || !alive(apart));
+}
+
+#[test]
+fn a_program_the_server_started_apart_ends_with_stop() {
+    let rig = Rig::new();
+    let (mut yard, server, apart) = with_a_program_apart(&rig);
+    rig.push("stop", json!({}));
+    yard.wait(20);
+    both_are_gone(server, apart);
+}
+
+#[test]
+fn a_program_the_server_started_apart_ends_when_the_screen_exits() {
+    let rig = Rig::new();
+    let (mut yard, server, apart) = with_a_program_apart(&rig);
+    yard.type_line("exit");
+    yard.wait(20);
+    both_are_gone(server, apart);
 }

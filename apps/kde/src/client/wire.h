@@ -148,6 +148,8 @@ struct Question {
     bool yesNo = false;
     /// Only parts of what is asked are known: no Yes is offered, in any place, and the terminal answers it.
     bool incomplete = false;
+    /// A permission whose detail is one short line, shown whole: only then a Yes away from the full card.
+    bool brief = false;
     QList<ChoiceQuestion> questions;
     int position = 1, count = 1;
     QDateTime askedAt;
