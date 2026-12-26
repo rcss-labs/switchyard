@@ -19,6 +19,13 @@ const AGENTS_OF_A_HOST: usize = 20;
 const OPENED_BY_A_HOST: usize = 10;
 const OPENED_WITHIN: TimeDelta = TimeDelta::minutes(10);
 
+/// The most agents that agents on Core's computer may have open, opened by agents. These are
+/// constants on purpose, not a setting: an agent runs as the owner and could change a setting.
+/// The owner's own agents are never counted here.
+const OPEN_BY_AGENTS_HERE: usize = 20;
+/// The most agents that agents on Core's computer open in `OPENED_WITHIN`.
+const OPENED_BY_AGENTS_HERE: usize = 10;
+
 const NO_OPENCODE_FOR_AGENTS: &str = "An agent cannot open an OpenCode agent. Name another \
      one with --agent, or ask the owner to open it in Switchyard.";
 
@@ -147,7 +154,7 @@ impl Engine {
                     .await?
             }
             Scope::Local => {
-                self.sessions_create_resuming(session, resume, opened_by)
+                self.open_for_agents_here(session, resume, opened_by)
                     .await?
             }
         };
@@ -163,6 +170,44 @@ impl Engine {
                 opened.name
             ),
         );
+        Ok(answer)
+    }
+
+    /// A new agent that an agent on Core's computer asked for, within what such agents may have.
+    /// The lock is held from the count to the new session, so calls that come together cannot
+    /// pass together. A refused call is not counted.
+    async fn open_for_agents_here(
+        &self,
+        session: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
+    ) -> ApiResult {
+        let openings = self.openings.of(LOCAL_HOST);
+        let mut opened = openings.lock().await;
+        let sessions = self.store.list_sessions().map_err(store_err)?;
+        let opened_by_agents_here = |s: &&Session| {
+            !is_over(s.state)
+                && s.opened_by
+                    .as_ref()
+                    .is_some_and(|by| by.agent.is_some() && by.host == LOCAL_HOST)
+        };
+        if sessions.iter().filter(opened_by_agents_here).count() >= OPEN_BY_AGENTS_HERE {
+            return Err(conflict(format!(
+                "Agents on this computer already have {OPEN_BY_AGENTS_HERE} open agents that \
+                 they opened. Go on with those, or ask the owner to open one in Switchyard."
+            )));
+        }
+        let now = self.now();
+        opened.retain(|at| now - *at < OPENED_WITHIN);
+        if opened.len() >= OPENED_BY_AGENTS_HERE {
+            return Err(conflict(format!(
+                "Agents on this computer opened {OPENED_BY_AGENTS_HERE} agents in the last {} \
+                 minutes. Go on without a new one, or ask the owner to open it in Switchyard.",
+                OPENED_WITHIN.num_minutes()
+            )));
+        }
+        let answer = self.sessions_create_resuming(session, resume, opened_by).await?;
+        opened.push(now);
         Ok(answer)
     }
 
