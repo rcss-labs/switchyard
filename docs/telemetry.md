@@ -28,6 +28,8 @@ Never sent, whatever the switches say:
 - environment variables, account names, your name or email;
 - ids of agents and conversations.
 
+Switchyard keeps the ids of conversations with their token counts in `telemetry.json` in its data folder, readable by you only; they never leave.
+
 **What is no barrier.**
 
 - Names off is not secrecy. Times, models and the number of agents tell much about a working day to whoever runs the collector.
@@ -57,7 +59,7 @@ The dashboard is called "Switchyard agents". It is put into Grafana by the compo
 
 In Settings, open **Telemetry**. Set the address to `http://localhost:4318` (or your other port), and switch telemetry on.
 
-The address must be `https`, or `http` to this computer: `localhost` or a loopback address (`127.0.0.1`, `[::1]`). It may not hold a user name, a password, `?`, `#`, spaces or a backslash. It may have a path before `/v1`. Another address is refused with "Use https, or http to this computer.", and nothing is saved. Switchyard keeps an address that is already saved while the switch is off, so that you can always switch telemetry off.
+The address must be `https`, or `http` to this computer: `localhost` or a loopback address (`127.0.0.1`, `[::1]`). It may not hold a user name, a password, `?`, `#`, spaces or a backslash. It may have a path before `/v1`. Another address is refused with "Use https, or http to this computer.", and nothing is saved. Switchyard keeps an address that is already saved while the switch is off, so that you can always switch telemetry off. A save that switches telemetry off still goes through, with the address that was saved before.
 
 **Names.** There are four switches, all off:
 
@@ -114,6 +116,9 @@ The page shows one line when there is a problem. Each line means:
 | The collector dropped 3 of 212 figures: TEXT. | The collector took the request but did not store 3 of its figures. TEXT says why, if it says. | Read TEXT. The dropped figures are not sent again. |
 | Use https, or http to this computer. | The address is not allowed. It was not saved. | Change the address to one of the allowed forms above. |
 | There are too many figures to send: more than 1 MB. | The request is larger than 1 MB, even without names. Nothing is sent. | There is no setting for the size. The figures stay in Switchyard. If it does not go away, tell whoever maintains Switchyard. |
+| Switchyard could not put the figures together. | Switchyard could not build the request from its figures. Nothing is sent. | Switchyard tries again by itself. If it stays, tell whoever maintains Switchyard. |
+| Switchyard could not read its own figures. | Switchyard could not read the figures it keeps. Nothing is sent. | Switchyard tries again by itself. If it stays, tell whoever maintains Switchyard. |
+| Switchyard cannot save telemetry.json; after a restart tokens could be counted wrongly. | Switchyard could not write the file that remembers what was counted. | Check that the disk has free space and that Switchyard's data folder is writable by you. |
 
 TEXT is shown as plain text. The problem and the answer are kept until the next send.
 
@@ -126,6 +131,7 @@ TEXT is shown as plain text. The problem and the answer are kept until the next 
 - **Totals never go down while Switchyard runs.** After a restart of Switchyard the totals begin again with a new start time, and a dashboard reads them with `increase()`.
 - **Two agents with the same name in one repository share a series** when names are on, and the same computer. Their figures add up in one series. When one of them is removed, its figures are counted again. Switchyard cannot tell them apart without their ids, and the ids never leave.
 - **A state that no agent is in is sent as 0**, so that a gauge does not stay at its last value.
+- **Switching a Names switch, or setting a tool to "Send anyway", starts new series.** `increase()` counts their totals since Switchyard started once more.
 
 ## A service on the internet
 
