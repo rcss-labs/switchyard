@@ -76,9 +76,14 @@ fn world(servers: Vec<Value>) -> World {
                 continue;
             }
             let id = &request["id"];
+            let logged_in = log.lock().unwrap().iter().rev().skip(1).any(|r| {
+                r["method"] == "servers.result"
+                    && r["params"]["outcome"] == "ok"
+                    && r["params"]["attempt"] == request["params"]["attempt"]
+            });
             let answered = match core.broken {
                 Some(error) => Err(error),
-                None => answer(&request, &core.servers),
+                None => answer(&request, &core.servers, logged_in),
             };
             let out = match answered {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -97,7 +102,11 @@ fn world(servers: Vec<Value>) -> World {
     }
 }
 
-fn answer(request: &Value, servers: &[Value]) -> Result<Value, (i64, &'static str)> {
+fn answer(
+    request: &Value,
+    servers: &[Value],
+    logged_in: bool,
+) -> Result<Value, (i64, &'static str)> {
     Ok(match request["method"].as_str().unwrap() {
         "servers.list" => json!({"servers": servers, "protocols": ["ssh", "rdp"],
             "computer": "this computer", "secret_store": "KWallet", "usable": true}),
@@ -106,7 +115,7 @@ fn answer(request: &Value, servers: &[Value]) -> Result<Value, (i64, &'static st
             json!({"lines": ["[h.example]:2222 ssh-ed25519 AAAAaccepted"]})
         }
         "servers.host_key" => json!({"lines": []}),
-        "servers.result" => json!({}),
+        "servers.result" => json!({"logged_in": logged_in}),
         _ => return Err((-32601, "method not found")),
     })
 }
@@ -155,6 +164,17 @@ impl World {
         self.command(args).output().unwrap()
     }
 
+    /// `(outcome, detail)` of every `servers.result`.
+    fn results(&self) -> Vec<(String, Value)> {
+        self.calls("servers.result")
+            .iter()
+            .map(|r| {
+                let outcome = r["outcome"].as_str().unwrap().to_string();
+                (outcome, r["detail"].clone())
+            })
+            .collect()
+    }
+
     fn connect(&self) -> Output {
         self.yard(&["connect", "db1", "--", "true"])
     }
@@ -201,6 +221,8 @@ fn wait_for(what: impl Fn() -> bool) {
 // ---------------------------------------------------------------- the command line of ssh
 
 const COMMON: &[&str] = &[
+    // First, or OpenSSH 8.5 and 8.6 stop at the options they do not know.
+    "IgnoreUnknown=ForkAfterAuthentication,SessionType,StdinNull,UseKeychain",
     "StrictHostKeyChecking=yes",
     "UserKnownHostsFile=/dev/null",
     "GlobalKnownHostsFile=/dev/null",
@@ -219,9 +241,15 @@ const COMMON: &[&str] = &[
     "Tunnel=no",
     "ControlMaster=no",
     "ControlPath=none",
-    "PermitLocalCommand=no",
+    "PermitLocalCommand=yes",
+    "LocalCommand='/opt/s y/100%%/yard' servers logged-in s-1 0123456789abcdef0123456789abcdef",
     "RemoteCommand=none",
     "LogLevel=ERROR",
+    "AddKeysToAgent=no",
+    "ForkAfterAuthentication=no",
+    "SessionType=default",
+    "StdinNull=no",
+    "HostKeyAlgorithms=-*-cert-v01@openssh.com",
 ];
 
 fn strings(list: &[&str]) -> Vec<String> {
@@ -241,6 +269,9 @@ fn the_command_is_the_one_of_the_contract() {
         (
             json!({"auth": "password"}),
             options(&[
+                "BatchMode=no",
+                "PasswordAuthentication=yes",
+                "KbdInteractiveAuthentication=yes",
                 "PubkeyAuthentication=no",
                 "PreferredAuthentications=password,keyboard-interactive",
             ]),
@@ -250,7 +281,12 @@ fn the_command_is_the_one_of_the_contract() {
             json!({"auth": "key_file", "key_file": "~/.ssh/id deploy"}),
             [
                 strings(&["-i", "~/.ssh/id deploy"]),
-                options(&["IdentitiesOnly=yes", "PreferredAuthentications=publickey"]),
+                options(&[
+                    "IdentitiesOnly=yes",
+                    "BatchMode=no",
+                    "PubkeyAuthentication=yes",
+                    "PreferredAuthentications=publickey",
+                ]),
             ]
             .concat(),
             true,
@@ -270,8 +306,16 @@ fn the_command_is_the_one_of_the_contract() {
                 }
                 let words = strings(&["ls", "-l", "a b"]);
                 let got = ssh_command(&typed(fields), ATTEMPT, yard, &words, terminal).unwrap();
+                let mut common = options(COMMON);
+                if cfg!(target_os = "macos") {
+                    let at = common
+                        .iter()
+                        .position(|a| a == "AddKeysToAgent=no")
+                        .unwrap();
+                    common.splice(at + 1..at + 1, options(&["UseKeychain=no"]));
+                }
                 let want = [
-                    options(COMMON),
+                    common,
                     login.clone(),
                     user_and_port.clone(),
                     strings(&[t, "--", "db1.internal"]),
@@ -284,18 +328,20 @@ fn the_command_is_the_one_of_the_contract() {
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
+                let mut wanted_env = vec![
+                    ("SHELL", "/bin/sh".to_string()),
+                    ("SWITCHYARD_SERVERS_REVISION", "3".to_string()),
+                ];
                 if helper {
-                    assert_eq!(
-                        env,
-                        [
-                            ("SSH_ASKPASS", "/opt/s y/100%/yard"),
-                            ("SSH_ASKPASS_REQUIRE", "force"),
-                            ("SWITCHYARD_ASKPASS", &format!("s-1:{ATTEMPT}")),
-                        ]
-                    );
-                } else {
-                    assert!(env.is_empty(), "{env:?}");
+                    wanted_env.extend([
+                        ("SSH_ASKPASS", "/opt/s y/100%/yard".to_string()),
+                        ("SSH_ASKPASS_REQUIRE", "force".to_string()),
+                        ("SWITCHYARD_ASKPASS", format!("s-1:{ATTEMPT}")),
+                    ]);
                 }
+                let wanted_env: Vec<(&str, &str)> =
+                    wanted_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                assert_eq!(env, wanted_env);
             }
         }
     }
@@ -376,6 +422,7 @@ fn a_secret_is_in_no_argument_and_no_variable() {
 fn helper(w: &World, args: &[&str]) -> Output {
     w.command(args)
         .env("SWITCHYARD_ASKPASS", format!("s-1:{ATTEMPT}"))
+        .env("SWITCHYARD_SERVERS_REVISION", "3")
         .output()
         .unwrap()
 }
@@ -389,7 +436,7 @@ fn the_helper_answers_only_through_core() {
     assert_eq!(
         w.calls("servers.secret"),
         [
-            json!({"session_id": "agent-1", "id": "s-1", "attempt": ATTEMPT,
+            json!({"session_id": "agent-1", "id": "s-1", "revision": 3, "attempt": ATTEMPT,
             "prompt": "u@h's password: "})
         ]
     );
@@ -440,6 +487,11 @@ fn both_helpers_get_the_same_attempt() {
         assert_eq!(attempt.len(), 32, "{attempt}");
         assert!(attempt.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
         assert!(keys.iter().all(|k| k["attempt"] == attempt.as_str()));
+        assert!(keys
+            .iter()
+            .chain(&secrets)
+            .all(|call| call["revision"] == 3));
+        assert_eq!(w.calls("servers.result")[0]["attempt"], attempt.as_str());
         assert!(w
             .read("env")
             .contains(&format!("SWITCHYARD_ASKPASS=s-1:{attempt}\n")));
@@ -478,6 +530,7 @@ fn the_host_key_helper_reports_and_prints() {
 fn exit_codes_come_through() {
     let w = world(vec![server(json!({}))]);
     for code in [0, 7, 254] {
+        w.write("logs-in", "");
         w.write("behave", &format!("exit {code}\n"));
         let out = w.connect();
         assert_eq!(out.status.code(), Some(code), "{}", stderr(&out));
@@ -486,6 +539,7 @@ fn exit_codes_come_through() {
         assert_eq!(last["outcome"], "ok");
         assert_eq!(last["revision"], 3);
     }
+    std::fs::remove_file(w.path("logs-in")).unwrap();
     w.write(
         "behave",
         "echo 'ssh: connect to host db1.internal port 22: Connection refused' >&2; exit 255\n",
@@ -568,30 +622,37 @@ fn how_a_login_ended_is_told_apart() {
             "me@jump: Permission denied (publickey,password).\n\
              Connection closed by UNKNOWN port 65535\n",
             "failed",
-            Some("Connection closed by UNKNOWN port 65535"),
+            Some("ssh: the connection was closed"),
         ),
         (
             255,
             "Host key verification failed.\n\
              kex_exchange_identification: Connection closed by remote host\n",
             "failed",
-            Some("kex_exchange_identification: Connection closed by remote host"),
+            Some("ssh: the connection was closed"),
         ),
         // A command of the agent that itself could not read a file.
         (
             255,
             "cat: /root/x: Permission denied\n",
             "failed",
-            Some("cat: /root/x: Permission denied"),
+            Some("ssh ended with 255"),
         ),
     ];
     for (exit, tail, want, detail) in table {
-        let (got, why) = outcome(*exit, tail);
-        assert_eq!((got, why.as_deref()), (*want, *detail), "{tail}");
+        let (got, why) = outcome(*exit, tail, None);
+        assert_eq!((got, why), (*want, *detail), "{tail}");
     }
-    let (_, detail) = outcome(255, &format!("x\x1b[31m{}\n", "y".repeat(500)));
-    let detail = detail.unwrap();
-    assert!(detail.len() <= 200 && !detail.chars().any(char::is_control));
+    // Where `ssh` says who refused, it has to be the server.
+    let line = "deploy@10.0.0.1: Permission denied (publickey).\n";
+    for (server, want) in [
+        ("deploy@10.0.0.1", "refused"),
+        ("Deploy@10.0.0.1", "refused"),
+        ("deploy@db1.internal", "failed"),
+        ("root@10.0.0.1", "failed"),
+    ] {
+        assert_eq!(outcome(255, line, Some(server)).0, want, "{server}");
+    }
 }
 
 #[test]
@@ -619,6 +680,67 @@ fn a_host_key_failure_shows_yards_line_and_not_the_warning_of_ssh() {
         "yard connect: db1 needs the user: its key has changed. Wait for the user.\n"
     );
     assert_eq!(w.calls("servers.result")[0]["outcome"], "host_key");
+}
+
+#[test]
+fn the_login_is_reported_when_it_happens() {
+    let w = world(vec![server(json!({}))]);
+    w.write("logs-in", "");
+    // The result of the login is there while the command still runs.
+    w.write("behave", "sleep 30\n");
+    let mut child = w
+        .command(&["connect", "db1", "--", "true"])
+        .spawn()
+        .unwrap();
+    wait_for(|| w.read("local-code") == "0\n");
+    assert_eq!(w.results(), [("ok".to_string(), Value::Null)]);
+    assert_eq!(w.calls("servers.result")[0]["revision"], 3);
+    assert_eq!(w.read("local-out"), "");
+    // SAFETY: a signal to our own child.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    child.wait().unwrap();
+
+    // A Core that cannot be asked holds nothing up and nothing is printed.
+    w.core().broken = Some((-32004, "no"));
+    let out = w.yard(&["servers", "logged-in", "s-1", ATTEMPT]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!((stdout(&out), stderr(&out)), (String::new(), String::new()));
+}
+
+#[test]
+fn what_a_command_says_after_the_login_blocks_nothing() {
+    let w = world(vec![server(json!({}))]);
+    w.write("logs-in", "");
+    w.write(
+        "behave",
+        "echo 'u@db1.internal: Permission denied (publickey).' >&2; exit 255\n",
+    );
+    let out = w.connect();
+    assert_eq!(out.status.code(), Some(255));
+    assert_eq!(
+        stderr(&out),
+        "u@db1.internal: Permission denied (publickey).\n\
+         yard connect: db1: the command ended with 255, or the connection broke.\n"
+    );
+}
+
+#[test]
+fn another_machines_refusal_is_not_the_servers() {
+    let w = world(vec![server(json!({}))]);
+    w.write(
+        "behave",
+        "echo 'u@third: Permission denied (publickey).' >&2; exit 255\n",
+    );
+    w.connect();
+    assert_eq!(w.results()[0].0, "failed");
+    // The server under the name the owner's configuration gives it is the server.
+    w.requests.lock().unwrap().clear();
+    let out = w
+        .command(&["connect", "db1", "--", "true"])
+        .env("FAKE_SSH_HOSTNAME", "third")
+        .output()
+        .unwrap();
+    assert_eq!(w.results()[0].0, "refused", "{}", stderr(&out));
 }
 
 #[test]
@@ -761,6 +883,13 @@ fn a_removed_or_changed_server_ends_the_connection() {
             stderr(&out)
         );
     }
+    assert_eq!(
+        changed.results(),
+        [(
+            "failed".to_string(),
+            json!("yard: the server was removed or changed")
+        )]
+    );
     // A Core that does not answer ends nothing.
     std::thread::sleep(Duration::from_secs(17).saturating_sub(began.elapsed()));
     assert!(third.try_wait().unwrap().is_none());
@@ -770,9 +899,33 @@ fn a_removed_or_changed_server_ends_the_connection() {
     unsafe { libc::kill(third.id() as i32, libc::SIGTERM) };
     let out = finish(third, Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(255));
-    let ssh: i32 = silent.read("pid").trim().parse().unwrap();
+    wait_for(|| gone(&silent.read("pid")));
+    assert_eq!(
+        silent.results(),
+        [("failed".to_string(), json!("yard: told to end"))]
+    );
+}
+
+fn gone(pid: &str) -> bool {
+    let pid: i32 = pid.trim().parse().unwrap();
     // SAFETY: signal 0 only asks whether the process is there.
-    wait_for(|| unsafe { libc::kill(ssh, 0) } != 0);
+    unsafe { libc::kill(pid, 0) != 0 }
+}
+
+#[test]
+fn a_killed_yard_leaves_nothing_of_ssh() {
+    let w = world(vec![server(json!({}))]);
+    // As the `ssh` of a jump host: a second process in the group.
+    w.write("behave", "sleep 60 &\necho $! >\"$dir/jump\"\nwait\n");
+    let mut child = w
+        .command(&["connect", "db1", "--", "true"])
+        .spawn()
+        .unwrap();
+    wait_for(|| w.read("jump").ends_with('\n'));
+    // SIGKILL: `yard` can do nothing about it itself.
+    child.kill().unwrap();
+    child.wait().unwrap();
+    wait_for(|| gone(&w.read("pid")) && gone(&w.read("jump")));
 }
 
 #[test]
@@ -792,7 +945,8 @@ fn the_time_limit_ends_ssh() {
         "{}",
         stderr(&out)
     );
-    assert!(w.calls("servers.result").is_empty());
+    let stopped = json!("yard: stopped at the time limit");
+    assert_eq!(w.results(), [("failed".to_string(), stopped)]);
 
     w.write("behave", "sleep 2\nexit 5\n");
     let out = w.yard(&["connect", "db1", "--timeout", "0", "--", "true"]);

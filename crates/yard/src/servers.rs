@@ -6,10 +6,13 @@ use crate::paths;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::time::Duration;
-use switchyard_proto::{error_code, method, Server, Servers, STATE_NEW, STATE_READY};
+use switchyard_proto::{error_code, method, Server, Servers, OUTCOME_OK, STATE_NEW, STATE_READY};
 
+/// The server's revision, for the helpers that `ssh` starts.
+pub(crate) const REVISION_VARIABLE: &str = "SWITCHYARD_SERVERS_REVISION";
 pub const TOO_OLD: &str = "Update Switchyard on this computer to use servers.";
 const TIMEOUT: Duration = Duration::from_secs(30);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE: usize = 1 << 20;
 
 /// `servers.list`, as answered and as read.
@@ -116,7 +119,11 @@ pub fn host_key(
     let Some(session) = paths::session_id(ctx.session.clone()) else {
         return;
     };
-    let mut params = json!({"session_id": session, "id": id, "attempt": attempt, "asked": asked});
+    let Some(revision) = revision() else {
+        return;
+    };
+    let mut params = json!({"session_id": session, "id": id, "revision": revision,
+        "attempt": attempt, "asked": asked});
     // `ssh` says NONE when it only asks which keys are known.
     if key_type != "NONE" && key != "NONE" {
         params["key_type"] = json!(key_type);
@@ -136,4 +143,28 @@ pub fn host_key(
             let _ = writeln!(out, "{line}");
         }
     }
+}
+
+/// Of the server this `ssh` was started for; `yard connect` puts it into its environment.
+pub(crate) fn revision() -> Option<u64> {
+    std::env::var(REVISION_VARIABLE).ok()?.parse().ok()
+}
+
+/// The `LocalCommand` of `ssh`: the login worked. `ssh` waits for it, and its output is the
+/// remote command's, so it prints nothing and fails at nothing.
+pub fn logged_in(ctx: &Ctx, id: &str, attempt: &str) {
+    let Some(session) = paths::session_id(ctx.session.clone()) else {
+        return;
+    };
+    let Some(revision) = revision() else {
+        return;
+    };
+    let _ = client::call(
+        &ctx.socket,
+        method::SERVERS_RESULT,
+        json!({"session_id": session, "id": id, "attempt": attempt, "revision": revision,
+            "outcome": OUTCOME_OK}),
+        LOGIN_TIMEOUT,
+        MAX_RESPONSE,
+    );
 }
