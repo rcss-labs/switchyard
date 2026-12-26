@@ -138,6 +138,50 @@ fn a_blind_agent_has_a_banner() {
     page.close();
 }
 
+fn has_banner_class(page: &Page, class: &str) -> bool {
+    all(&page.root(), &|w| {
+        w.has_css_class("sy-banner") && w.has_css_class(class)
+    })
+    .len()
+        == 1
+}
+
+/// The colour of a banner is taken off before the next one is drawn: after the blind banner, a
+/// failed agent has no warning colour.
+fn a_later_banner_of_the_page_has_no_warning_colour() {
+    const WORDS: &str = "Switchyard cannot see what this agent does. \
+                         It runs; answer it in its terminal.";
+    let page = Page::new(900, |data| {
+        enable_kinds(data);
+        data.sessions[0].state = switchyard_proto::SessionState::Running;
+        data.sessions[0].waiting_reason = None;
+        data.sessions[0].question = None;
+        data.sessions[0].failure_reason = Some(WORDS.into());
+    });
+    pump_until("the blind banner", || has_banner_class(&page, "warning"));
+    set_session(&page, |s| {
+        s.state = switchyard_proto::SessionState::Failed;
+        s.failure_reason = Some("The agent stopped".into());
+    });
+    pump_until("the failed banner", || has_banner_class(&page, "error"));
+    assert!(
+        !has_banner_class(&page, "warning"),
+        "a failed banner is not warning"
+    );
+    page.close();
+}
+
+fn set_session(page: &Page, change: impl FnOnce(&mut switchyard_proto::Session)) {
+    let session = {
+        let mut data = page._core.data();
+        change(&mut data.sessions[0]);
+        data.sessions[0].clone()
+    };
+    page._core
+        .push_event(&switchyard_proto::Event::SessionChanged(session));
+    pump_until_idle();
+}
+
 /// Settings sends the default agent only when the owner changed it: with the kinds not loaded
 /// (the list has no OpenCode), another setting saved must not send `default_agent`.
 fn default_agent_is_sent_only_when_the_owner_changed_it() {
@@ -338,6 +382,7 @@ pub(crate) fn the_kinds_of_agents() {
     the_start_form(2, |_| {});
     settings_show_the_third_program();
     a_blind_agent_has_a_banner();
+    a_later_banner_of_the_page_has_no_warning_colour();
     default_agent_is_sent_only_when_the_owner_changed_it();
     an_opencode_permission_is_answered_yes_or_no_with_no_field();
     a_host_dialog_says_what_the_host_did_not_answer_for();

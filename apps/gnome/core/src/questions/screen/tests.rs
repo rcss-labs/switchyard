@@ -92,6 +92,24 @@ fn a_key_that_went_down_before_the_question_was_drawn_answers_nothing() {
 }
 
 #[test]
+fn y_gives_no_yes_to_an_incomplete_permission() {
+    let mut screen = Screen::default();
+    let mut incomplete = state(&["q-command"]);
+    let question = incomplete
+        .agents
+        .get_mut("q-command")
+        .unwrap()
+        .question
+        .as_mut()
+        .unwrap();
+    question.incomplete = true;
+    assert_eq!(
+        pressed(&mut screen, &incomplete, Key::Yes, true),
+        Effect::Nothing
+    );
+}
+
+#[test]
 fn y_on_a_plan_asks_about_edits_and_a_digit_picks() {
     let mut screen = Screen::default();
     let plan = state(&["q-plan"]);
