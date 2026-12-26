@@ -131,6 +131,81 @@ async fn nothing_is_typed_for_a_kind_answered_by_api() {
     told(hook).await;
 }
 
+fn in_parts(tool: &str) -> Value {
+    let parts = json!(["test -n x", "echo A", "echo B"]);
+    json!({"tool_name": tool, "tool_input": {"resources": parts}, "session_id": "ses_1",
+        "incomplete": true})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_known_in_parts_gets_no_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let question = ask(&mut rig, &id, in_parts("shell")).await;
+    let shown = rig.session(&id).await["question"].clone();
+    let title = "Wants to run a command; only its parts are known";
+    assert_eq!(shown["kind"], "permission", "{shown}");
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false, "{shown}");
+    assert_eq!(shown["title"], title, "{shown}");
+    assert_eq!(shown["text"], title, "{shown}");
+    assert_eq!(shown["detail"], "test -n x\necho A\necho B", "{shown}");
+
+    let hook = waiting(&rig, &id, &question).await;
+    let params = |answer: Value| json!({"id": id, "question_id": question, "answer": answer});
+    for yes in [json!({"yes": {}}), json!({"yes": {"mode": "auto"}})] {
+        let (code, why) = rig.err("sessions.answer", params(yes)).await;
+        assert_eq!(code, -32602, "{why}");
+        assert_eq!(
+            why,
+            "Switchyard knows only parts of this command. Answer Yes in the terminal."
+        );
+    }
+    let s = rig.session(&id).await;
+    assert_eq!(s["question"]["id"], question.as_str(), "{s}");
+    assert!(waits(&s, "terminal"), "{s}");
+
+    // What the hook gets first is the No: no Yes was queued for it.
+    answer(&mut rig, &id, &question, json!({"no": {}})).await;
+    assert_eq!(told(hook).await, json!({"reply": "reject"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_of_any_kind_known_in_parts_gets_no_yes() {
+    let mut rig = rig().await;
+    for kind in [AgentKind::Claude, AgentKind::Codex] {
+        let id = agent(&mut rig).await;
+        let store = rig.store();
+        let mut session = store.get_session(&id).unwrap().unwrap();
+        session.agent = kind;
+        store.upsert_session(&session).unwrap();
+        // Codex is given no question id: its hook does not wait.
+        rig.event(&id, "PermissionRequest", in_parts("edit")).await;
+        let shown = rig.session(&id).await["question"].clone();
+        let question = shown["id"].as_str().expect("a question").to_string();
+        let title = "Wants to use edit; not all of it is known";
+        assert_eq!(shown["title"], title, "{shown}");
+        let params = json!({"id": id, "question_id": question, "answer": {"yes": {}}});
+        let (code, why) = rig.err("sessions.answer", params).await;
+        assert_eq!(code, -32602, "{kind:?}: {why}");
+        let in_terminal = json!({"in_terminal": {}});
+        answer(&mut rig, &id, &question, in_terminal).await;
+        assert!(rig.session(&id).await["question"].is_null());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_without_the_word_of_parts_is_as_before() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    ask(&mut rig, &id, bash("ls")).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["title"], "Wants to use bash", "{shown}");
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert_eq!(shown["detail"], "ls", "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_asked_in_a_message_is_pasted() {
     let mut rig = rig().await;
