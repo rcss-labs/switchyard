@@ -1186,11 +1186,17 @@ fn kill_yard_during(what: &str, bin: &Path, freerdp: &Path) -> i32 {
     pid
 }
 
+/// Whether it runs: not gone, and not only waiting to be collected. `ps` says so on Linux and on
+/// macOS, which has no `/proc`.
 fn alive(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8_lossy(&ps.stdout);
+    !matches!(state.trim().chars().next(), None | Some('Z'))
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_killed_check_leaves_no_freerdp() {
     let dir = tempfile::tempdir().unwrap();
@@ -1204,7 +1210,6 @@ fn a_killed_check_leaves_no_freerdp() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_desktop_lives_on_when_yard_is_killed() {
     let dir = tempfile::tempdir().unwrap();
