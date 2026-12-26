@@ -528,16 +528,29 @@ fn new_says_that_opencode_does_not_ask() {
     let out = yard(&core.socket, &["new", "--name", "fix thing"], "", &[]);
     assert!(out.status.success(), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(err.matches(OPENCODE_DOES_NOT_ASK).count(), 1, "stderr: {err}");
+    assert_eq!(
+        err.matches(OPENCODE_DOES_NOT_ASK).count(),
+        1,
+        "stderr: {err}"
+    );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "sy-1  running  fix thing\n"
     );
 
-    let out = yard(&core.socket, &["new", "--name", "fix thing", "--json"], "", &[]);
+    let out = yard(
+        &core.socket,
+        &["new", "--name", "fix thing", "--json"],
+        "",
+        &[],
+    );
     assert!(out.status.success(), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(err.matches(OPENCODE_DOES_NOT_ASK).count(), 1, "stderr: {err}");
+    assert_eq!(
+        err.matches(OPENCODE_DOES_NOT_ASK).count(),
+        1,
+        "stderr: {err}"
+    );
     assert_eq!(stdout_json(&out), session_of_agent("opencode"));
 }
 
@@ -546,7 +559,11 @@ fn new_says_nothing_of_the_other_kinds() {
     let core = fake_core(|_| Reply::Result(session_json()));
     let out = yard(&core.socket, &["new", "--name", "fix thing"], "", &[]);
     assert!(out.status.success(), "{out:?}");
-    assert!(out.stderr.is_empty(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
