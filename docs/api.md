@@ -993,7 +993,7 @@ KeyPrint    {key_type, fingerprint, at}
 - For `ssh` it runs the `ssh` beside itself or on `PATH` (`SWITCHYARD_SSH` for tests), OpenSSH 8.5 or newer, with these and nothing from the server's fields but `-p`, `-l`, `-i` and the address after `--`:
 
   ```
-  -o IgnoreUnknown=ForkAfterAuthentication,SessionType,StdinNull,UseKeychain      (first)
+  -o IgnoreUnknown=*      (first; so no option, ours or the configuration's, stops ssh)
   -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null
   -o KnownHostsCommand="<yard>" servers host-key <id> <attempt> %H %t %K      -o UpdateHostKeys=no
   -o VerifyHostKeyDNS=no -o NoHostAuthenticationForLocalhost=no
@@ -1013,7 +1013,7 @@ KeyPrint    {key_type, fingerprint, at}
 
   The environment of `ssh` gets `SHELL=/bin/sh`, which runs `LocalCommand`, and `SWITCHYARD_SERVERS_REVISION`, from which the helpers send `revision`. With `password` and `key_file` it also gets `SSH_ASKPASS=<yard>`, `SSH_ASKPASS_REQUIRE=force` and `SWITCHYARD_ASKPASS=<id>:<attempt>` (the server's id and the attempt of this connection). A `yard` that finds `SWITCHYARD_ASKPASS` and has exactly one argument is the helper: it sends that argument as `prompt`, writes the secret and a line end to stdout, and ends with 1 and no output when Core refuses. A yes/no question (such as the one about an unknown jump host key) it answers with `no`, without asking Core. `-t` with a terminal on stdin and stdout, else `-T`. Standard input and output are the caller's own; stderr is passed on, and a failed host key check is replaced by `yard`'s one line.
 - `yard servers logged-in <id> <attempt>` is what `ssh` runs at the moment of the login. It sends `servers.result` with `ok`, prints nothing and ends with 0, also when Core cannot be asked. When `ssh` ends, `yard` reports again; with `logged_in: true` in the answer, an exit code of 255 and whatever is on stderr are the command's own, and `yard` says at most that the connection broke.
-- Without a login, how it ended is read from the last line of `ssh`. A refusal counts when it names the `user@host` that `ssh -G` gives for the same options. A `detail` of `failed` is a sentence of `yard`, never a line of stderr.
+- Without a login, how it ended is read from the last line of `ssh`. A refusal counts when it names the `user@host` that `ssh -G` gives for the same options ("Too many authentication failures": when the last line is the disconnect of that host, or of `UNKNOWN` behind a jump host). An exit code of 255 with nothing said is `failed`, not a login. A `detail` of `failed` is a sentence of `yard`, never a line of stderr.
 - What `yard` itself ends (the time limit, a removed server, a signal) is reported as `failed`. `ssh` does not outlive `yard`: a small shell that holds a pipe from `yard` ends `ssh`'s group when the pipe closes without a word.
 - While `ssh` runs, `yard` asks `servers.list` every 15 seconds and ends `ssh` when the server is gone or its `revision` is another. An answer that does not come ends nothing.
 - `--timeout`: seconds until `ssh` is ended (SIGTERM, then SIGKILL after 5 s); 600 without a terminal and none with one; 0 is none; at most 86 400.
