@@ -926,4 +926,147 @@ async fn a_cut_never_leaves_part_of_a_mark_on_screen() {
     assert!(detail.ends_with('…'), "{detail}");
     assert!(detail.trim_end_matches('…').ends_with('a'), "{detail}");
     assert_eq!(refused(&mut rig, &id, json!(q), json!({"yes": {}})).await, -32602);
+
+/// A permission is brief when Core has its whole text: one line of at most 80 characters.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_short_command_of_one_line_is_brief() {
+    let mut rig = rig().await;
+    let long = format!("echo {}", "a".repeat(76));
+    let mut incomplete = bash("ls");
+    incomplete["incomplete"] = json!(true);
+    let cases = [
+        ("claude", bash("cargo test"), true),
+        ("codex", call_of("shell", json!({"command": "cargo test"})), true),
+        ("opencode", bash("cargo test"), true),
+        ("claude", call_of("Read", json!({"file_path": "/src/main.rs"})), true),
+        ("claude", bash(&long), false),
+        ("claude", bash("ls\nrm x"), false),
+        ("claude", bash("a\rb"), false),
+        ("claude", call_of("Bash", json!({})), false),
+        ("claude", incomplete, false),
+        ("claude", call_of("ExitPlanMode", json!({"plan": "Do it."})), false),
+        (
+            "claude",
+            call_of(
+                "AskUserQuestion",
+                json!({"questions": [{"question": "Which?", "options": [{"label": "a"}]}]}),
+            ),
+            false,
+        ),
+    ];
+    for (kind, payload, expected) in cases {
+        let id = agent(&mut rig, kind).await;
+        rig.event(&id, "PermissionRequest", payload.clone()).await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(shown["brief"] == true, expected, "{kind} {payload}: {shown}");
+    }
+}
+
+/// A permission that Core shows cut: `incomplete`, no `yes_no`, and the given title.
+async fn cut_permission(
+    rig: &mut Rig,
+    kind: &str,
+    payload: Value,
+    title: &str,
+) -> (String, String) {
+    let id = agent(rig, kind).await;
+    rig.event(&id, "PermissionRequest", payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["title"], title, "{kind}: {shown}");
+    assert_eq!(shown["incomplete"], true, "{kind}: {shown}");
+    assert_eq!(shown["yes_no"], false, "{kind}: {shown}");
+    let question = shown["id"].as_str().expect("a question").to_string();
+    (id, question)
+}
+
+/// Every form of Yes is refused, and the question stays open with the same id.
+async fn every_yes_is_refused(rig: &mut Rig, id: &str, question: &str) {
+    for yes in [json!({"yes": {}}), json!({"yes": {"mode": "auto"}})] {
+        let params = json!({"id": id, "question_id": question, "answer": yes});
+        let (code, why) = rig.err("sessions.answer", params).await;
+        assert_eq!(code, -32602, "{yes}: {why}");
+        assert_eq!(
+            why,
+            "Switchyard does not show all of what is asked. Answer Yes in the terminal."
+        );
+    }
+    assert_eq!(rig.session(id).await["question"]["id"], question);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_was_cut_takes_no_yes() {
+    let mut rig = rig().await;
+    let long = bash(&format!("echo a; {}; echo end", "x".repeat(16 * 1024)));
+    let title = "Wants to run a command; it is too long to show whole";
+    for kind in ["claude", "opencode", "codex"] {
+        let (id, question) = cut_permission(&mut rig, kind, long.clone(), title).await;
+        let detail = rig.session(&id).await["question"]["detail"].clone();
+        assert!(detail.as_str().unwrap().ends_with('…'), "{kind}: {detail}");
+        every_yes_is_refused(&mut rig, &id, &question).await;
+        if kind == "codex" {
+            answer(&mut rig, &id, &question, json!({"no": {}})).await;
+        } else {
+            let waiting = Hook::wait(&rig, &id, &question).await;
+            answer(&mut rig, &id, &question, json!({"no": {}})).await;
+            let told = waiting.told().await.to_string();
+            assert!(!told.contains("allow"), "{kind}: {told}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_just_under_the_limit_can_be_approved() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    rig.event(&id, "PermissionRequest", bash(&"x".repeat(16 * 1024)))
+        .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+    let question = shown["id"].as_str().expect("a question").to_string();
+    let waiting = Hook::wait(&rig, &id, &question).await;
+    assert_eq!(
+        answer(&mut rig, &id, &question, json!({"yes": {}})).await,
+        json!([])
+    );
+    assert!(waiting.told().await.to_string().contains("allow"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_plan_keeps_its_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let plan = call_of("ExitPlanMode", json!({"plan": "1. ".repeat(10_000)}));
+    rig.event(&id, "PermissionRequest", plan).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["kind"], "plan", "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+    let question = shown["id"].as_str().expect("a question").to_string();
+    let waiting = Hook::wait(&rig, &id, &question).await;
+    answer(&mut rig, &id, &question, json!({"yes": {}})).await;
+    assert!(waiting.told().await.to_string().contains("allow"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_or_edit_that_was_cut_takes_no_yes() {
+    let mut rig = rig().await;
+    let other = call_of("mcp__notes__save", json!({"body": "x".repeat(16 * 1024)}));
+    let edit = call_of(
+        "Edit",
+        json!({"file_path": "notes.txt", "description": "y".repeat(16 * 1024 + 1)}),
+    );
+    let cases = [
+        (
+            other,
+            "Wants to use mcp__notes__save; it is too long to show whole",
+        ),
+        (edit, "Wants to edit a file; it is too long to show whole"),
+    ];
+    for (payload, title) in cases {
+        for kind in ["claude", "opencode", "codex"] {
+            let (id, question) = cut_permission(&mut rig, kind, payload.clone(), title).await;
+            every_yes_is_refused(&mut rig, &id, &question).await;
+            answer(&mut rig, &id, &question, json!({"in_terminal": {}})).await;
+        }
+    }
 }
