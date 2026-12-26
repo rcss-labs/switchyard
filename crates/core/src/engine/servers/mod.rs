@@ -18,4 +18,5 @@ pub(crate) struct State {
     pub(crate) book: book::Kept,
     pub(crate) secret: secret::Kept,
     pub(crate) check: check::Kept,
+    pub(crate) life: life::Kept,
 }
