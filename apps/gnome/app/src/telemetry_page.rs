@@ -469,9 +469,11 @@ impl TelemetryPage {
                     Err(e) => e,
                 };
                 match refusal(&error) {
-                    // A bad address must not keep telemetry on.
+                    // A bad address must not keep telemetry on. Only while this save switches it
+                    // off: else what was typed stays, to be put right.
                     Some(why)
-                        if !draft.telemetry.on
+                        if fresh.telemetry.on
+                            && !draft.telemetry.on
                             && draft.telemetry.endpoint != fresh.telemetry.endpoint =>
                     {
                         let mut draft = draft;

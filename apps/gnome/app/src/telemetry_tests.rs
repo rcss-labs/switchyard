@@ -20,6 +20,7 @@ pub fn the_telemetry_page() {
     an_unsaved_draft_is_said_to_be_untested();
     a_preview_of_a_megabyte_does_not_freeze();
     a_refused_address_does_not_keep_telemetry_on();
+    a_refused_address_stays_while_telemetry_is_off();
     the_settings_are_read_again_when_the_page_is_shown();
     a_failed_status_call_is_said_on_its_own_line();
     the_status_line_says_each_state();
@@ -126,7 +127,7 @@ fn the_page_is_offered_only_with_the_capability() {
     let tab = |host: &Host| {
         all(&host.root(), &|w| {
             w.downcast_ref::<gtk::ToggleButton>()
-                .is_some_and(|b| b.label().as_deref() == Some("Telemetry") && b.is_visible())
+                .is_some_and(|b| b.label().as_deref() == Some("Telemetry") && b.get_visible())
         })
         .len()
     };
@@ -265,6 +266,21 @@ fn a_refused_address_does_not_keep_telemetry_on() {
         host.text("sy-telemetry-address-error"),
         "Use https, or http to this computer. The saved address was kept."
     );
+    host.close();
+}
+
+fn a_refused_address_stays_while_telemetry_is_off() {
+    let host = Host::open(|_| {});
+    let address: adw::EntryRow = host.widget("sy-telemetry-address");
+    address.set_text("http://example.com");
+    host.click("sy-settings-save");
+    pump_until("the refusal", || {
+        host.text("sy-telemetry-address-error") == "Use https, or http to this computer."
+    });
+    pump_until_idle();
+    assert_eq!(address.text(), "http://example.com");
+    assert_eq!(host.text("sy-telemetry-saved"), "");
+    assert_eq!(host.asked(method::SETTINGS_SAVE), 1, "no second try");
     host.close();
 }
 
