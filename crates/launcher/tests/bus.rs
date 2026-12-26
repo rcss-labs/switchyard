@@ -83,6 +83,9 @@ impl Drop for Bus {
 enum Reply {
     Entries(Value),
     Late(Duration, Value),
+    /// Answers and then ends the connection, as a Core that restarts does.
+    Last(Value),
+    Error(i64),
 }
 
 /// Words and limit of each request.
@@ -111,18 +114,30 @@ fn serve(stream: UnixStream, seen: &Asked, answer: &dyn Fn(&str) -> Reply) {
         let words = request["params"]["words"].as_str().unwrap().to_string();
         let limit = request["params"]["limit"].as_u64().unwrap();
         seen.lock().unwrap().push((words.clone(), limit));
-        let entries = match answer(&words) {
-            Reply::Entries(entries) => entries,
+        let mut last = false;
+        let outcome = match answer(&words) {
+            Reply::Entries(entries) => Ok(entries),
             Reply::Late(wait, entries) => {
                 std::thread::sleep(wait);
-                entries
+                Ok(entries)
             }
+            Reply::Last(entries) => {
+                last = true;
+                Ok(entries)
+            }
+            Reply::Error(code) => Err(code),
         };
-        let response =
-            json!({"jsonrpc": "2.0", "id": request["id"], "result": {"entries": entries}});
+        let response = match outcome {
+            Ok(entries) => {
+                json!({"jsonrpc": "2.0", "id": request["id"], "result": {"entries": entries}})
+            }
+            Err(code) => json!({"jsonrpc": "2.0", "id": request["id"],
+                "error": {"code": code, "message": "no"}}),
+        };
         if writer
             .write_all(format!("{response}\n").as_bytes())
             .is_err()
+            || last
         {
             return;
         }
@@ -376,7 +391,7 @@ async fn krunner_gets_its_lines_in_its_types() {
     );
     assert_eq!(lines[0].1, "login-fix");
     assert_eq!(lines[0].2, "com.rcsslabs.switchyard");
-    assert_eq!(lines[0].3, 30);
+    assert_eq!(lines[0].3, 50, "moderate without the trigger");
     assert_eq!(lines[0].4, 1.0);
     assert!(lines.windows(2).all(|w| w[0].4 > w[1].4 && w[1].4 > 0.0));
     let subtext = lines[0].5["subtext"].try_clone().unwrap();
@@ -392,6 +407,10 @@ async fn krunner_gets_its_lines_in_its_types() {
     assert!(actions.is_empty());
 
     helper.call(KRUNNER, "Teardown", &()).await;
+    for query in ["yard login", "Agent login"] {
+        let lines = helper.matches(query).await;
+        assert!(lines.iter().all(|l| l.3 == 70), "high after the trigger");
+    }
 
     let long = "é".repeat(300);
     helper.matches(&long).await;
@@ -427,7 +446,8 @@ async fn gnome_gets_ids_and_metas_in_its_types() {
         .await;
     assert_eq!(reply.body().signature().to_string(), "aa{sv}");
     let metas: Vec<Meta> = reply.body().deserialize().unwrap();
-    assert_eq!(metas.len(), 1);
+    assert_eq!(metas.len(), 2, "GNOME throws when the count differs");
+    assert_eq!(text(&metas[1], "id"), "no-such-id");
     assert_eq!(text(&metas[0], "id"), "ask:a1");
     assert_eq!(text(&metas[0], "name"), "login-fix");
     assert_eq!(text(&metas[0], "description"), "asks · infra");
@@ -453,6 +473,11 @@ async fn return_starts_the_app_with_the_place() {
         ("SWITCHYARD_OPEN", "stale"),
         ("SWITCHYARD_OPEN_TEXT", "stale"),
         ("XDG_ACTIVATION_TOKEN", "stale"),
+        ("DBUS_STARTER_ADDRESS", "stale"),
+        ("DBUS_STARTER_BUS_TYPE", "stale"),
+        ("INVOCATION_ID", "stale"),
+        ("JOURNAL_STREAM", "stale"),
+        ("SWITCHYARD_LAUNCHER_IDLE_MS", "60000"),
         ("WAYLAND_DISPLAY", "wayland-test"),
     ];
     let helper = world.helper(&stale).await;
@@ -464,6 +489,15 @@ async fn return_starts_the_app_with_the_place() {
     assert_eq!(app["SWITCHYARD_OPEN"], "ask:a1");
     assert!(!app.contains_key("SWITCHYARD_OPEN_TEXT"));
     assert!(!app.contains_key("XDG_ACTIVATION_TOKEN"));
+    for name in [
+        "DBUS_STARTER_ADDRESS",
+        "DBUS_STARTER_BUS_TYPE",
+        "INVOCATION_ID",
+    ] {
+        assert!(!app.contains_key(name), "{name}");
+    }
+    assert!(!app.contains_key("JOURNAL_STREAM"));
+    assert!(!app.keys().any(|k| k.starts_with("SWITCHYARD_LAUNCHER_")));
     assert_eq!(app["WAYLAND_DISPLAY"], "wayland-test");
 
     helper.activate("agent:b2", &["docs"]).await;
@@ -496,12 +530,6 @@ async fn new_agent_from_krunner_carries_the_last_offered_text() {
         app["SWITCHYARD_OPEN_TEXT"],
         switchyard_proto::clean_text(&long)
     );
-
-    helper.call(KRUNNER, "Teardown", &()).await;
-    helper.run("new").await;
-    let app = world.started().await;
-    assert_eq!(app["SWITCHYARD_OPEN"], "new");
-    assert!(!app.contains_key("SWITCHYARD_OPEN_TEXT"));
 }
 
 #[tokio::test]
@@ -704,4 +732,294 @@ fn the_helper_knows_two_methods_of_core() {
         }
     }
     assert!(seen > 0, "the query is asked somewhere");
+}
+
+/// What Plasma does on Wayland: it hides its window, which ends the session, then gets the
+/// token and only then runs.
+#[tokio::test]
+async fn a_run_after_teardown_brings_the_text_and_the_token() {
+    let world = World::new();
+    world.core(|words| Reply::Entries(new_line(words)));
+    let helper = world.helper(&[]).await;
+
+    helper.matches("agent fix it").await;
+    helper.call(KRUNNER, "Teardown", &()).await;
+    helper
+        .call(KRUNNER, "SetActivationToken", &("kwin-7",))
+        .await;
+    helper.run("new").await;
+    let app = world.started().await;
+    assert_eq!(app["SWITCHYARD_OPEN_TEXT"], "fix it");
+    assert_eq!(app["XDG_ACTIVATION_TOKEN"], "kwin-7");
+
+    helper.run("new").await;
+    assert!(!world.started().await.contains_key("SWITCHYARD_OPEN_TEXT"));
+}
+
+#[tokio::test]
+async fn the_text_is_forgotten_a_while_after_teardown() {
+    let world = World::new();
+    world.core(|words| Reply::Entries(new_line(words)));
+    let helper = world
+        .helper(&[("SWITCHYARD_LAUNCHER_FORGET_MS", "200")])
+        .await;
+
+    helper.matches("agent fix it").await;
+    helper.call(KRUNNER, "Teardown", &()).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    helper.run("new").await;
+    let app = world.started().await;
+    assert_eq!(app["SWITCHYARD_OPEN"], "new");
+    assert!(!app.contains_key("SWITCHYARD_OPEN_TEXT"));
+
+    // a new offer replaces the one that was to be forgotten
+    helper.matches("agent one").await;
+    helper.call(KRUNNER, "Teardown", &()).await;
+    helper.matches("agent two").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    helper.run("new").await;
+    assert_eq!(world.started().await["SWITCHYARD_OPEN_TEXT"], "two");
+}
+
+#[tokio::test]
+async fn a_match_that_ends_after_teardown_keeps_nothing() {
+    let world = World::new();
+    world.core(|words| Reply::Late(Duration::from_millis(200), new_line(words)));
+    let helper = world.helper(&[]).await;
+
+    let (lines, _) = tokio::join!(helper.matches("agent late"), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        helper.call(KRUNNER, "Teardown", &()).await
+    });
+    assert_eq!(lines.len(), 1);
+    helper.run("new").await;
+    assert!(!world.started().await.contains_key("SWITCHYARD_OPEN_TEXT"));
+}
+
+#[tokio::test]
+async fn overlapping_matches_keep_the_newest_text() {
+    let world = World::new();
+    world.core(|words| {
+        if words.ends_with("older") {
+            Reply::Late(Duration::from_millis(150), new_line(words))
+        } else {
+            Reply::Entries(new_line(words))
+        }
+    });
+    let helper = world.helper(&[]).await;
+
+    let (older, newer) = tokio::join!(helper.matches("agent older"), async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        helper.matches("agent newer").await
+    });
+    assert_eq!((older.len(), newer.len()), (1, 1));
+    helper.run("new").await;
+    assert_eq!(world.started().await["SWITCHYARD_OPEN_TEXT"], "newer");
+}
+
+#[tokio::test]
+async fn the_helper_stays_while_it_keeps_a_text() {
+    let world = World::new();
+    world.core(|words| Reply::Entries(new_line(words)));
+    let mut helper = world
+        .helper(&[("SWITCHYARD_LAUNCHER_IDLE_MS", "400")])
+        .await;
+
+    helper.matches("agent after a pause").await;
+    assert!(helper.ended(Duration::from_millis(1200)).await.is_none());
+    helper.run("new").await;
+    assert_eq!(
+        world.started().await["SWITCHYARD_OPEN_TEXT"],
+        "after a pause"
+    );
+    // nothing is kept any more
+    assert!(helper.ended(Duration::from_secs(5)).await.is_some());
+}
+
+#[tokio::test]
+async fn a_kept_text_holds_the_helper_only_so_long() {
+    let world = World::new();
+    world.core(|words| Reply::Entries(new_line(words)));
+    let mut helper = world
+        .helper(&[
+            ("SWITCHYARD_LAUNCHER_IDLE_MS", "400"),
+            ("SWITCHYARD_LAUNCHER_KEEP_MS", "1500"),
+        ])
+        .await;
+
+    let offered = Instant::now();
+    helper.matches("agent never run").await;
+    assert!(helper.ended(Duration::from_secs(5)).await.is_some());
+    assert!(offered.elapsed() >= Duration::from_millis(1400));
+}
+
+#[tokio::test]
+async fn calls_on_the_bus_keep_the_helper() {
+    let world = World::new();
+    let mut helper = world
+        .helper(&[("SWITCHYARD_LAUNCHER_IDLE_MS", "600")])
+        .await;
+    for _ in 0..10 {
+        helper.call(KRUNNER, "Actions", &()).await;
+        assert!(helper.ended(Duration::from_millis(150)).await.is_none());
+    }
+    assert!(helper.ended(Duration::from_secs(5)).await.is_some());
+}
+
+#[tokio::test]
+async fn gnome_caches_metas_so_the_new_line_reads_the_same_for_every_text() {
+    let world = World::new();
+    world.core(|words| Reply::Entries(new_line(words)));
+    let helper = world.helper(&[]).await;
+    for (terms, description) in [
+        (&["agent", "fix"][..], "Opens the form with these words"),
+        (&["agent", "other"][..], "Opens the form with these words"),
+        (&["agent"][..], ""),
+    ] {
+        let ids = helper.search(terms).await;
+        assert_eq!(ids, ["new"]);
+        let reply = helper.call(GNOME, "GetResultMetas", &(&ids,)).await;
+        let metas: Vec<Meta> = reply.body().deserialize().unwrap();
+        assert_eq!(text(&metas[0], "name"), "New agent");
+        assert_eq!(text(&metas[0], "description"), description);
+    }
+}
+
+#[tokio::test]
+async fn gnome_may_ask_for_the_metas_of_the_answer_before() {
+    let world = World::new();
+    world.core(|words| Reply::Entries(json!([entry("agent", Some(words), words, "idle", false)])));
+    let helper = world.helper(&[]).await;
+    let first = helper.search(&["first"]).await;
+    let second = helper.search(&["second"]).await;
+    let asked = [first[0].as_str(), second[0].as_str()];
+    let reply = helper.call(GNOME, "GetResultMetas", &(&asked[..],)).await;
+    let metas: Vec<Meta> = reply.body().deserialize().unwrap();
+    assert_eq!(text(&metas[0], "name"), "first");
+    assert_eq!(text(&metas[1], "name"), "second");
+}
+
+#[tokio::test]
+async fn an_older_core_on_the_wire_offers_only_open() {
+    let world = World::new();
+    world.core(|_| Reply::Error(-32601));
+    let helper = world.helper(&[]).await;
+    assert!(helper.matches("login").await.is_empty());
+    let lines = helper.matches("yard login").await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].1, "Open Switchyard");
+    assert_eq!(helper.stderr(), "");
+}
+
+#[tokio::test]
+async fn a_core_restarted_behind_a_held_connection_is_found_again() {
+    let world = World::new();
+    let asked = world.core(|_| Reply::Last(some_entries()));
+    let helper = world.helper(&[]).await;
+    for _ in 0..3 {
+        assert_eq!(helper.matches("login").await.len(), 5);
+    }
+    assert_eq!(asked.lock().unwrap().len(), 3);
+}
+
+/// Stands in for systemd's user manager on the private bus.
+struct Systemd {
+    calls: Arc<Mutex<Vec<Unit>>>,
+    wait: Duration,
+}
+
+struct Unit {
+    name: String,
+    mode: String,
+    properties: HashMap<String, OwnedValue>,
+}
+
+#[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
+impl Systemd {
+    async fn start_transient_unit(
+        &self,
+        name: String,
+        mode: String,
+        properties: Vec<(String, OwnedValue)>,
+        _aux: Vec<(String, Vec<(String, OwnedValue)>)>,
+    ) -> zbus::zvariant::OwnedObjectPath {
+        self.calls.lock().unwrap().push(Unit {
+            name,
+            mode,
+            properties: properties.into_iter().collect(),
+        });
+        tokio::time::sleep(self.wait).await;
+        zbus::zvariant::ObjectPath::try_from("/job/1")
+            .unwrap()
+            .into()
+    }
+}
+
+impl World {
+    async fn systemd(&self, wait: Duration) -> (zbus::Connection, Arc<Mutex<Vec<Unit>>>) {
+        let calls: Arc<Mutex<Vec<Unit>>> = Default::default();
+        let systemd = Systemd {
+            calls: calls.clone(),
+            wait,
+        };
+        let connection = zbus::connection::Builder::address(self.bus.address.as_str())
+            .unwrap()
+            .serve_at("/org/freedesktop/systemd1", systemd)
+            .unwrap()
+            .name("org.freedesktop.systemd1")
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        (connection, calls)
+    }
+}
+
+/// So that the app lives on when systemd ends the unit of the idle helper.
+#[tokio::test]
+async fn the_started_app_is_given_a_scope_of_its_own() {
+    let world = World::new();
+    let (_systemd, calls) = world.systemd(Duration::ZERO).await;
+    let helper = world.helper(&[]).await;
+
+    helper.run("show").await;
+    let pid: u32 = world.started().await["#pid"].parse().unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].name,
+        format!("app-com.rcsslabs.switchyard-{pid}.scope")
+    );
+    assert_eq!(calls[0].mode, "fail");
+    let property = |name: &str| calls[0].properties[name].try_clone().unwrap();
+    assert_eq!(Vec::<u32>::try_from(property("PIDs")).unwrap(), [pid]);
+    assert_eq!(
+        String::try_from(property("CollectMode")).unwrap(),
+        "inactive-or-failed"
+    );
+    assert_eq!(calls[0].properties.len(), 2);
+}
+
+#[tokio::test]
+async fn a_systemd_that_does_not_answer_does_not_hold_up_return() {
+    let world = World::new();
+    let (_systemd, calls) = world.systemd(Duration::from_secs(10)).await;
+    let helper = world.helper(&[]).await;
+
+    let start = Instant::now();
+    helper.run("show").await;
+    assert!(start.elapsed() < Duration::from_millis(1500));
+    world.started().await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn without_systemd_on_the_bus_nothing_changes() {
+    let world = World::new();
+    let helper = world.helper(&[]).await;
+    let start = Instant::now();
+    helper.run("show").await;
+    assert!(start.elapsed() < Duration::from_millis(250));
+    world.started().await;
+    assert_eq!(helper.stderr(), "");
 }

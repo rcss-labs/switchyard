@@ -3,13 +3,34 @@
 
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use switchyard_proto::{clean_text, Place};
+use zbus::proxy::MethodFlags;
+use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::Connection;
 
 const OPEN: &str = "SWITCHYARD_OPEN";
 const OPEN_TEXT: &str = "SWITCHYARD_OPEN_TEXT";
 const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 const TOKEN_MOST: usize = 512;
+/// How long systemd has to answer.
+const SCOPE_WITHIN: Duration = Duration::from_millis(500);
+/// The helper's own values of these are of another time, or are about the helper itself.
+const NOT_FOR_THE_APP: [&str; 12] = [
+    OPEN,
+    OPEN_TEXT,
+    TOKEN,
+    "DESKTOP_STARTUP_ID",
+    "DBUS_STARTER_ADDRESS",
+    "DBUS_STARTER_BUS_TYPE",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "SWITCHYARD_LAUNCHER_APP",
+    "SWITCHYARD_LAUNCHER_IDLE_MS",
+    "SWITCHYARD_LAUNCHER_KEEP_MS",
+    "SWITCHYARD_LAUNCHER_FORGET_MS",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -35,19 +56,29 @@ pub fn command(place: &Place, text: Option<&str>, token: Option<&str>) -> Launch
 
 fn process(launch: &Launch) -> Command {
     let mut command = Command::new(&launch.program);
-    // the helper's own values of these are of another time
-    for name in [OPEN, OPEN_TEXT, TOKEN, "DESKTOP_STARTUP_ID"] {
+    for name in NOT_FOR_THE_APP {
         command.env_remove(name);
+    }
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("SWITCHYARD_LAUNCHER_") {
+            command.env_remove(name);
+        }
     }
     command.envs(launch.env.iter().map(|(n, v)| (n, v)));
     command
 }
 
-/// Starts the app and does not wait for it.
-pub fn start(launch: Launch) {
+/// Starts the app, does not wait for it, and moves it out of the helper's unit.
+pub async fn start(launch: Launch, connection: &Connection) {
+    if let Some(pid) = spawn(&launch) {
+        own_scope(connection, pid).await;
+    }
+}
+
+fn spawn(launch: &Launch) -> Option<u32> {
     use std::os::unix::process::CommandExt;
 
-    let mut command = process(&launch);
+    let mut command = process(launch);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -62,10 +93,44 @@ pub fn start(launch: Launch) {
     match command.spawn() {
         // taken off the process table when it ends, as long as the helper lives
         Ok(mut child) => {
+            let pid = child.id();
             std::thread::spawn(move || child.wait());
+            Some(pid)
         }
-        Err(e) => eprintln!("switchyard-launcher: the app could not be started: {e}"),
+        Err(e) => {
+            eprintln!("switchyard-launcher: the app could not be started: {e}");
+            None
+        }
     }
+}
+
+/// Where the bus starts each service in a unit of its own (dbus-broker), systemd ends what
+/// is left in the unit when the idle helper exits. So the app gets a scope of its own. Best
+/// effort: without systemd on the bus there are no such units either.
+async fn own_scope(connection: &Connection, pid: u32) {
+    let asked = async {
+        let systemd = zbus::Proxy::new(
+            connection,
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+        )
+        .await?;
+        let name = format!("app-com.rcsslabs.switchyard-{pid}.scope");
+        let properties = [
+            ("PIDs", Value::from(vec![pid])),
+            ("CollectMode", Value::from("inactive-or-failed")),
+        ];
+        let others: [(&str, Vec<(&str, Value)>); 0] = [];
+        systemd
+            .call_with_flags::<_, _, OwnedObjectPath>(
+                "StartTransientUnit",
+                MethodFlags::NoAutoStart.into(),
+                &(name, "fail", &properties[..], &others[..]),
+            )
+            .await
+    };
+    let _ = tokio::time::timeout(SCOPE_WITHIN, asked).await;
 }
 
 #[cfg(test)]
@@ -90,7 +155,18 @@ mod tests {
         let envs: Vec<_> = process.get_envs().collect();
         let launch = command(&Place::Show, None, None);
         let bare = super::process(&launch);
-        for name in ["SWITCHYARD_OPEN_TEXT", "XDG_ACTIVATION_TOKEN"] {
+        for name in [
+            "SWITCHYARD_OPEN_TEXT",
+            "XDG_ACTIVATION_TOKEN",
+            "DBUS_STARTER_ADDRESS",
+            "DBUS_STARTER_BUS_TYPE",
+            "INVOCATION_ID",
+            "JOURNAL_STREAM",
+            "SWITCHYARD_LAUNCHER_APP",
+            "SWITCHYARD_LAUNCHER_IDLE_MS",
+            "SWITCHYARD_LAUNCHER_FORGET_MS",
+            "SWITCHYARD_LAUNCHER_KEEP_MS",
+        ] {
             assert!(
                 bare.get_envs().any(|e| e == (OsStr::new(name), None)),
                 "{name}"

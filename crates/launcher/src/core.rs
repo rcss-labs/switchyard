@@ -146,7 +146,7 @@ fn bad_answer() -> Failure {
     Failure::Silent
 }
 
-fn is_trigger(word: &str) -> bool {
+pub fn is_trigger(word: &str) -> bool {
     matches!(word.to_lowercase().as_str(), "yard" | "agent")
 }
 

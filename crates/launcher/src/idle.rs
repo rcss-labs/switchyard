@@ -1,4 +1,5 @@
-//! The helper ends when nothing has called it for a while, never during a call.
+//! The helper ends when nothing has called it for a while: never during a call, and not
+//! while something is held for a call that is still to come.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ pub struct Idle {
 struct State {
     calls: usize,
     since: Instant,
+    hold: Option<Instant>,
 }
 
 /// Held for as long as a call runs.
@@ -21,6 +23,7 @@ impl Default for Idle {
             state: Mutex::new(State {
                 calls: 0,
                 since: Instant::now(),
+                hold: None,
             }),
         }
     }
@@ -36,15 +39,34 @@ impl Idle {
         Busy(self.clone())
     }
 
-    /// Returns when no call has run for `idle`.
+    /// Until then there is something to stay for; `None` takes it back.
+    pub fn hold(&self, until: Option<Instant>) {
+        self.state().hold = until;
+    }
+
+    /// Returns when no call has run for `idle` and nothing is held.
     pub async fn wait(&self, idle: Duration) {
+        self.quiet(idle, true).await
+    }
+
+    /// Returns when no call has run for `idle`, whatever is held.
+    pub async fn wait_for_calls(&self, idle: Duration) {
+        self.quiet(idle, false).await
+    }
+
+    async fn quiet(&self, idle: Duration, held: bool) {
+        // a hold can be shortened while we sleep, so never sleep long
+        let step = idle.max(Duration::from_millis(10));
         loop {
             let left = {
                 let state = self.state();
                 if state.calls > 0 {
-                    idle.max(Duration::from_millis(10))
+                    step
                 } else {
-                    idle.saturating_sub(state.since.elapsed())
+                    let hold = state.hold.filter(|_| held);
+                    let hold = hold.map(|h| h.saturating_duration_since(Instant::now()));
+                    let calls = idle.saturating_sub(state.since.elapsed());
+                    calls.max(hold.unwrap_or_default()).min(step)
                 }
             };
             if left.is_zero() {
