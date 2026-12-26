@@ -10,6 +10,7 @@ use switchyard_proto::process::parent;
 use switchyard_proto::{
     kinds, AgentKind, CreateSession, NoticeKind, OpenAgent, OpenedBy, LOCAL_HOST,
 };
+use switchyard_runner::caller;
 
 /// The version that brought the relay of these two methods.
 const BROUGHT_IN: (u32, u32, u32) = (0, 1, 20);
@@ -19,6 +20,13 @@ const AGENTS_OF_A_HOST: usize = 20;
 /// The most agents that one host opens in `OPENED_WITHIN`.
 const OPENED_BY_A_HOST: usize = 10;
 const OPENED_WITHIN: TimeDelta = TimeDelta::minutes(10);
+
+/// The most agents that agents on Core's computer may have open, opened by agents. These are
+/// constants on purpose, not a setting: an agent runs as the owner and could change a setting.
+/// The owner's own agents are never counted here.
+const OPEN_BY_AGENTS_HERE: usize = 20;
+/// The most agents that agents on Core's computer open in `OPENED_WITHIN`.
+const OPENED_BY_AGENTS_HERE: usize = 10;
 
 const NO_OPENCODE_FOR_AGENTS: &str = "An agent cannot open an OpenCode agent. Name another \
      one with --agent, or ask the owner to open it in Switchyard.";
@@ -32,10 +40,18 @@ type Opened = Arc<tokio::sync::Mutex<Vec<DateTime<Utc>>>>;
 pub(super) struct Openings(Mutex<HashMap<String, Opened>>);
 
 impl Openings {
-    fn of(&self, host: &str) -> Opened {
+    pub(super) fn of(&self, host: &str) -> Opened {
         let mut hosts = self.0.lock().unwrap();
         hosts.entry(host.to_string()).or_default().clone()
     }
+}
+
+/// Whether an agent was opened by an agent on Core's computer.
+fn opened_here_by_agent(session: &Session) -> bool {
+    session
+        .opened_by
+        .as_ref()
+        .is_some_and(|by| by.agent.is_some() && by.host == LOCAL_HOST)
 }
 
 /// What a host cannot ask for: all but the agent's own computer is Core's.
@@ -159,7 +175,7 @@ impl Engine {
                     .await?
             }
             Scope::Local => {
-                self.sessions_create_resuming(session, resume, opened_by)
+                self.open_for_agents_here(session, resume, opened_by)
                     .await?
             }
         };
@@ -175,6 +191,61 @@ impl Engine {
                 opened.name
             ),
         );
+        Ok(answer)
+    }
+
+    /// Whether a retry asked for by a process below an agent's run counts toward the agents of
+    /// this computer: an agent that agents opened here is retried by one of them.
+    pub(super) fn counts_toward_agents_here(&self, session: &Session) -> bool {
+        matches!(self.asker(), Asker::Below(_)) && opened_here_by_agent(session)
+    }
+
+    /// Refuses when agents on this computer already have their 20 open agents that they opened.
+    /// The caller holds the lock of `Openings` for this computer.
+    pub(super) fn check_room_for_agents_here(&self) -> Result<(), RpcError> {
+        let sessions = self.store.list_sessions().map_err(store_err)?;
+        let open = sessions
+            .iter()
+            .filter(|s| !is_over(s.state) && opened_here_by_agent(s))
+            .count();
+        if open >= OPEN_BY_AGENTS_HERE {
+            return Err(conflict(format!(
+                "Agents on this computer already have {OPEN_BY_AGENTS_HERE} open agents that \
+                 they opened. Go on with those, or ask the owner to open one in Switchyard."
+            )));
+        }
+        Ok(())
+    }
+
+    /// A new agent that an agent on Core's computer asked for, within what such agents may have.
+    /// The lock is held from the count to the new session, so calls that come together cannot
+    /// pass together. A refused call is not counted.
+    async fn open_for_agents_here(
+        &self,
+        session: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
+    ) -> ApiResult {
+        let openings = self.openings.of(LOCAL_HOST);
+        let mut opened = openings.lock().await;
+        // The caller has given up while it waited: it must not get an agent it will not see.
+        if caller::is_gone() {
+            return Err(conflict("the caller went away before the agent was opened"));
+        }
+        self.check_room_for_agents_here()?;
+        let now = self.now();
+        opened.retain(|at| now - *at < OPENED_WITHIN);
+        if opened.len() >= OPENED_BY_AGENTS_HERE {
+            return Err(conflict(format!(
+                "Agents on this computer opened {OPENED_BY_AGENTS_HERE} agents in the last {} \
+                 minutes. Go on without a new one, or ask the owner to open it in Switchyard.",
+                OPENED_WITHIN.num_minutes()
+            )));
+        }
+        let answer = self
+            .sessions_create_resuming(session, resume, opened_by)
+            .await?;
+        opened.push(now);
         Ok(answer)
     }
 
