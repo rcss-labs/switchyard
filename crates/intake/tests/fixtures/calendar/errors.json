@@ -1,0 +1,16 @@
+[
+  {"name": "token no longer good", "status": 401, "expected": "expired", "body": {"error": {"code": 401, "message": "Request had invalid authentication credentials.", "errors": [{"domain": "global", "reason": "authError"}], "status": "UNAUTHENTICATED"}}},
+  {"name": "rate limit", "status": 403, "expected": "limited", "body": {"error": {"code": 403, "message": "Rate Limit Exceeded", "errors": [{"domain": "usageLimits", "reason": "rateLimitExceeded", "message": "Rate Limit Exceeded"}]}}},
+  {"name": "user rate limit", "status": 429, "expected": "limited", "body": {"error": {"code": 429, "errors": [{"domain": "global", "reason": "userRateLimitExceeded"}]}}},
+  {"name": "quota", "status": 403, "expected": "limited", "body": {"error": {"code": 403, "errors": [{"domain": "usageLimits", "reason": "quotaExceeded"}]}}},
+  {"name": "rate limit in details", "status": 429, "expected": "limited", "body": {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "RATE_LIMIT_EXCEEDED"}]}}},
+  {"name": "api not switched on", "status": 403, "expected": "not enabled", "body": {"error": {"code": 403, "message": "Google Calendar API has not been used in project 123 before or it is disabled.", "errors": [{"domain": "usageLimits", "reason": "accessNotConfigured", "extendedHelp": "https://console.developers.google.com"}]}}},
+  {"name": "service disabled", "status": 403, "expected": "not enabled", "body": {"error": {"code": 403, "status": "PERMISSION_DENIED", "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED", "domain": "googleapis.com"}]}}},
+  {"name": "api not switched on, both forms", "status": 403, "expected": "not enabled", "body": {"error": {"code": 403, "errors": [{"domain": "usageLimits", "reason": "accessNotConfigured"}], "details": [{"reason": "SERVICE_DISABLED"}]}}},
+  {"name": "admin", "status": 403, "expected": "blocked", "sentence": "The domain administrators have disabled Calendar apps.", "body": {"error": {"code": 403, "message": "The domain administrators have disabled Calendar apps.", "errors": [{"domain": "global", "reason": "domainPolicy"}]}}},
+  {"name": "admin, oauth words", "status": 403, "expected": "blocked", "sentence": "Access to this app is blocked by your administrator.", "body": {"error": "admin_policy_enforced", "error_description": "Access to this app is\nblocked by your\u202e administrator."}},
+  {"name": "forbidden calendar", "status": 403, "expected": "other", "body": {"error": {"code": 403, "errors": [{"domain": "global", "reason": "forbidden"}]}}},
+  {"name": "not found", "status": 404, "expected": "other", "body": {"error": {"code": 404, "errors": [{"domain": "global", "reason": "notFound"}]}}},
+  {"name": "server error", "status": 500, "expected": "other", "body": {"error": {"code": 500, "errors": [{"domain": "usageLimits"}]}}},
+  {"name": "unknown shape", "status": 403, "expected": "other", "body": [1, 2]}
+]
