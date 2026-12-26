@@ -1,5 +1,6 @@
 use crate::broker::check_plain_arg;
 use crate::runner::CommandSpec;
+use crate::servers::SERVER_SERVICE;
 use crate::{Broker, Platform, Secret, SecretsError};
 use switchyard_proto::{CredentialBinding, CredentialKind, SourceKind};
 
@@ -45,7 +46,7 @@ fn strip_newline(s: &str) -> Secret {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Store {
+pub(crate) enum Store {
     Keychain,
     KWallet,
     SecretService,
@@ -68,6 +69,11 @@ fn keychain_unavailable(e: &crate::KeychainError) -> SecretsError {
     }
 }
 
+/// Services whose entries are removed by erasing them: KWallet cannot delete an entry.
+fn erased_when_empty(service: &str) -> bool {
+    service == CONNECTOR_SERVICE || service == SERVER_SERVICE
+}
+
 fn truncated(stderr: &str) -> String {
     let t: String = stderr.trim().chars().take(200).collect();
     if t.is_empty() {
@@ -78,7 +84,7 @@ fn truncated(stderr: &str) -> String {
 }
 
 impl Broker {
-    fn primary_store(&self) -> Store {
+    pub(crate) fn primary_store(&self) -> Store {
         match self.platform {
             Platform::MacOs => Store::Keychain,
             Platform::KWallet => Store::KWallet,
@@ -127,8 +133,8 @@ impl Broker {
         match (store, out.code) {
             (Store::KWallet, Some(0)) => {
                 let value = strip_newline(out.stdout.expose());
-                // A connector token is removed by erasing it (see `remove_from`).
-                Ok((service != CONNECTOR_SERVICE || !value.is_empty()).then_some(value))
+                // A connector token or a server secret is removed by erasing it (see `remove_from`).
+                Ok((!erased_when_empty(service) || !value.is_empty()).then_some(value))
             }
             (Store::SecretService, Some(0)) => {
                 Ok(Some(Secret::new(out.stdout.expose().to_string())))
@@ -194,7 +200,11 @@ impl Broker {
     /// Reads from the platform's store; on Linux, an entry missing there is also looked
     /// up in the other store so a changed detection result never hides a stored token.
     /// A locked or unreachable primary store is an error without fallback.
-    fn lookup(&self, service: &str, account: &str) -> Result<Option<Secret>, SecretsError> {
+    pub(crate) fn lookup(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Option<Secret>, SecretsError> {
         if let Some(found) = self.lookup_in(self.primary_store(), service, account)? {
             return Ok(Some(found));
         }
@@ -301,7 +311,7 @@ impl Broker {
     }
 
     pub fn delete_yumdrake_agents_token(&self) -> Result<(), SecretsError> {
-        self.remove(YUMDRAKE_AGENTS_ACCOUNT)
+        self.remove(CONNECTOR_SERVICE, YUMDRAKE_AGENTS_ACCOUNT)
     }
 
     /// Whether a token is stored, for showing it. On macOS this never asks the owner.
@@ -314,47 +324,47 @@ impl Broker {
     }
 
     pub fn delete_connector_token(&self, source: SourceKind) -> Result<(), SecretsError> {
-        self.remove(source_name(source))
+        self.remove(CONNECTOR_SERVICE, source_name(source))
     }
 
     pub fn delete_op_service_account_token(&self) -> Result<(), SecretsError> {
-        self.remove(OP_TOKEN_ACCOUNT)
+        self.remove(CONNECTOR_SERVICE, OP_TOKEN_ACCOUNT)
     }
 
-    /// Removes a connector token from every store `lookup` reads, so none comes back.
-    fn remove(&self, account: &str) -> Result<(), SecretsError> {
-        self.remove_from(self.primary_store(), account)?;
+    /// Removes an entry from every store `lookup` reads, so none comes back.
+    pub(crate) fn remove(&self, service: &str, account: &str) -> Result<(), SecretsError> {
+        self.remove_from(self.primary_store(), service, account)?;
         if let Some(other) = self.fallback_store() {
             // As on reads, a second store that is not there is not an error. A token that is
             // there and stays is one. A wallet that is only the second store gets no entry it did
             // not have.
-            if let Ok(Some(_)) = self.lookup_in(other, CONNECTOR_SERVICE, account) {
-                self.remove_from(other, account)?;
+            if let Ok(Some(_)) = self.lookup_in(other, service, account) {
+                self.remove_from(other, service, account)?;
             }
         }
         Ok(())
     }
 
-    fn remove_from(&self, store: Store, account: &str) -> Result<(), SecretsError> {
+    fn remove_from(&self, store: Store, service: &str, account: &str) -> Result<(), SecretsError> {
         check_plain_arg("item name", account)?;
         match store {
             Store::Keychain => self
                 .keychain
-                .delete(CONNECTOR_SERVICE, account)
+                .delete(service, account)
                 .map_err(|e| keychain_unavailable(&e)),
             // `kwallet-query` cannot remove an entry, so its value is erased.
             Store::KWallet => {
                 let nothing = Secret::new(String::new());
-                self.store_in(store, CONNECTOR_SERVICE, account, nothing)
+                self.store_in(store, service, account, nothing)
             }
             Store::SecretService => {
                 // `clear` fails silently when there is nothing, so it is looked up first.
-                if self.lookup_in(store, CONNECTOR_SERVICE, account)?.is_none() {
+                if self.lookup_in(store, service, account)?.is_none() {
                     return Ok(());
                 }
                 let spec = CommandSpec::new(
                     "secret-tool",
-                    ["clear", "service", CONNECTOR_SERVICE, "account", account]
+                    ["clear", "service", service, "account", account]
                         .map(String::from)
                         .to_vec(),
                 );
@@ -402,7 +412,7 @@ impl Broker {
         self.store_in(self.primary_store(), CONNECTOR_SERVICE, name, token)
     }
 
-    fn store_in(
+    pub(crate) fn store_in(
         &self,
         store: Store,
         service: &str,

@@ -1,15 +1,20 @@
 //! `yard`: the command line for Switchyard Core, and the hook and credential entry points that
 //! agents call. Everything here is synchronous and bounded by deadlines.
 
+pub mod askpass;
 pub mod client;
 pub mod commands;
+pub mod connect;
 pub mod hook;
 pub mod install;
 pub mod paths;
 pub mod plan;
 pub mod proc;
+pub mod rdp;
+pub mod rdp_open;
 pub mod run;
 pub mod secret_input;
+pub mod servers;
 pub mod statusline;
 pub mod tools;
 
