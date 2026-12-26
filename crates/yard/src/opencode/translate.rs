@@ -96,6 +96,8 @@ pub struct Conversation {
     seen: HashSet<String>,
     /// The end of the agent's turn, until the server is quiet.
     held: Option<(&'static str, Value)>,
+    /// The end that was told last, while no turn has begun since.
+    last_end: Option<(&'static str, Value)>,
     quiet_since: Option<Instant>,
     /// A turn began while something asked. Core takes questions away at the start of a turn, so
     /// it hears of this one when nothing asks.
@@ -177,6 +179,7 @@ impl Conversation {
             sessions,
             seen: HashSet::new(),
             held: None,
+            last_end: None,
             quiet_since: None,
             prompt_due: false,
             expected: false,
@@ -275,6 +278,7 @@ impl Conversation {
             let since = *self.quiet_since.get_or_insert(now);
             if now.duration_since(since) >= QUIET {
                 if let Some((event, payload)) = self.held.take() {
+                    self.last_end = Some((event, payload.clone()));
                     steps.push(Step::Tell { event, payload });
                 }
             }
@@ -284,11 +288,43 @@ impl Conversation {
             .is_some_and(|at| now.duration_since(at) >= LOST);
         if lost && !self.blind {
             self.blind = true;
-            steps.push(self.tell(
-                &self.root,
-                "Notification",
-                json!({"notification_type": "blind"}),
-            ));
+            steps.push(self.blind_notice());
+        }
+        steps
+    }
+
+    /// What Core is to hear when it may have missed something: where the agent stands now,
+    /// without the permission requests. `with_end` also tells the last end of a turn again.
+    pub fn present(&self, with_end: bool) -> Vec<Step> {
+        let mut steps = vec![self.tell(&self.root, "SessionStart", Value::Null)];
+        let running = self
+            .sessions
+            .iter()
+            .find(|(_, n)| n.running && n.parent.is_none());
+        match running {
+            Some((sid, _)) if !self.any_asks() => {
+                steps.push(self.tell(sid, "UserPromptSubmit", Value::Null));
+            }
+            // A held end goes by itself.
+            None if with_end && self.held.is_none() => {
+                if let Some((event, payload)) = &self.last_end {
+                    let (event, payload) = (*event, payload.clone());
+                    steps.push(Step::Tell { event, payload });
+                }
+            }
+            _ => {}
+        }
+        for (sid, note) in &self.sessions {
+            if let Some(Ok(payload)) = note.told.as_ref().map(serde_json::to_value) {
+                let event = EVENT_USAGE;
+                steps.push(Step::Tell { event, payload });
+            }
+            if !note.forms.is_empty() {
+                steps.push(self.form_notice(sid));
+            }
+        }
+        if self.blind {
+            steps.push(self.blind_notice());
         }
         steps
     }
@@ -410,6 +446,14 @@ impl Conversation {
         Some(())
     }
 
+    fn blind_notice(&self) -> Step {
+        self.tell(
+            &self.root,
+            "Notification",
+            json!({"notification_type": "blind"}),
+        )
+    }
+
     fn form_notice(&self, sid: &str) -> Step {
         self.tell(
             sid,
@@ -467,6 +511,7 @@ impl Conversation {
             return;
         }
         self.held = None;
+        self.last_end = None;
         if self.any_asks() {
             self.prompt_due = true;
         } else {

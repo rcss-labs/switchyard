@@ -9,17 +9,22 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use switchyard_proto::rpc::method;
 use switchyard_proto::{HookReply, PermissionReply};
 
 /// Longer than Core and the Runner hold one `hook.answer`.
 const HELD_CALL: Duration = Duration::from_secs(25);
+/// Before the next call after one that brought nothing to go by.
+const PAUSE: Duration = Duration::from_secs(1);
+const LOOK: Duration = Duration::from_millis(50);
 const WAITING: u8 = 0;
 /// The question is over: Core is told.
 const OVER: u8 = 1;
 /// The run ends, and Core ends its questions by itself.
 const LEFT: u8 = 2;
+/// Core has the question no more, though the server still asks.
+const LOST: u8 = 3;
 
 pub struct Wait {
     state: Arc<AtomicU8>,
@@ -41,6 +46,11 @@ impl Wait {
         Wait { state, thread }
     }
 
+    /// The request is to be asked again.
+    pub fn lost(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == LOST
+    }
+
     /// The request was answered on the screen, or is gone.
     pub fn over(&self) {
         let _ = self
@@ -59,6 +69,16 @@ impl Wait {
     }
 }
 
+/// Whether the server still asks. `None` when it cannot be asked.
+fn still_open(api: &Api, request: &Request) -> Option<bool> {
+    let path = format!("/api/session/{}/permission", request.session);
+    let (200, body) = api.get(&path)? else {
+        return None;
+    };
+    let open = body["data"].as_array()?;
+    Some(open.iter().any(|r| r["id"] == request.request.as_str()))
+}
+
 fn wait(core: &Core, api: &Api, request: &Request, state: &AtomicU8) {
     let params = json!({
         "session_id": core.session(), "question_id": request.question,
@@ -74,6 +94,17 @@ fn wait(core: &Core, api: &Api, request: &Request, state: &AtomicU8) {
             true
         }
     };
+    // True when the wait ended meanwhile.
+    let pause = || {
+        let until = Instant::now() + PAUSE;
+        while Instant::now() < until {
+            if ended() {
+                return true;
+            }
+            std::thread::sleep(LOOK);
+        }
+        false
+    };
     loop {
         if ended() {
             return;
@@ -83,11 +114,10 @@ fn wait(core: &Core, api: &Api, request: &Request, state: &AtomicU8) {
         std::thread::spawn(move || {
             let _ = tx.send(asking.call(method::HOOK_ANSWER, asked, HELD_CALL));
         });
-        let answer: Value = loop {
-            match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(Some(answer)) => break answer,
-                // Core is away or does not know: the agent's screen has its dialog.
-                Ok(None) | Err(RecvTimeoutError::Disconnected) => return,
+        let answer: Option<Value> = loop {
+            match rx.recv_timeout(LOOK) {
+                Ok(answer) => break answer,
+                Err(RecvTimeoutError::Disconnected) => break None,
                 Err(RecvTimeoutError::Timeout) => {
                     if ended() {
                         return;
@@ -95,13 +125,36 @@ fn wait(core: &Core, api: &Api, request: &Request, state: &AtomicU8) {
                 }
             }
         };
-        if answer.get("gone").is_some() {
-            return;
-        }
-        if let Ok(reply) = serde_json::from_value::<HookReply>(answer) {
-            if !ended() {
-                post(core, api, request, reply.reply);
+        match answer {
+            Some(answer) if answer.get("gone").is_some() => match still_open(api, request) {
+                // Core lost the question, and the dialog is still on the screen.
+                Some(true) => {
+                    let lost =
+                        state.compare_exchange(WAITING, LOST, Ordering::SeqCst, Ordering::SeqCst);
+                    if lost.is_err() {
+                        ended();
+                    }
+                    return;
+                }
+                Some(false) => return,
+                None => {}
+            },
+            Some(answer) => {
+                // Held as long as Core holds one, without an answer: asked again at once.
+                if answer.as_object().is_some_and(|a| a.is_empty()) {
+                    continue;
+                }
+                if let Ok(reply) = serde_json::from_value::<HookReply>(answer) {
+                    if !ended() {
+                        post(core, api, request, reply.reply);
+                    }
+                    return;
+                }
             }
+            // Core is away.
+            None => {}
+        }
+        if pause() {
             return;
         }
     }

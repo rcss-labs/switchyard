@@ -57,6 +57,8 @@ struct CoreState {
     /// What `hook.answer` gives, by question; none yet means it is held.
     answers: Mutex<HashMap<String, Value>>,
     over: Mutex<HashSet<String>>,
+    /// What an agent reports is not answered, as when Core is away.
+    away: AtomicBool,
     changed: Condvar,
     questions: Mutex<u32>,
 }
@@ -83,6 +85,11 @@ fn serve(stream: UnixStream, state: Arc<CoreState>) {
             line.clear();
             let method = req["method"].as_str().unwrap().to_string();
             let params = req["params"].clone();
+            if method.starts_with("hook.") && state.away.load(Ordering::SeqCst) {
+                // `conns` holds a copy: only this closes it.
+                let _ = writer.shutdown(std::net::Shutdown::Both);
+                break;
+            }
             state
                 .requests
                 .lock()
@@ -418,6 +425,16 @@ impl Rig {
     fn answer(&self, question: &str, reply: &str) {
         let mut answers = self.core.answers.lock().unwrap();
         answers.insert(question.into(), json!({"reply": reply}));
+        self.core.changed.notify_all();
+    }
+
+    fn away(&self, away: bool) {
+        self.core.away.store(away, Ordering::SeqCst);
+    }
+
+    /// Core no longer knows the question, as after a restart of it.
+    fn forget(&self, question: &str) {
+        self.core.over.lock().unwrap().insert(question.into());
         self.core.changed.notify_all();
     }
 
@@ -1259,6 +1276,90 @@ fn a_message_that_is_slow_to_be_taken_is_waited_for() {
     assert!(last_screen(&rig).contains("--server"));
     assert_eq!(rig.count("Notification"), 0);
     assert_eq!(rig.prompts().len(), 1);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn what_core_missed_is_told_when_it_is_back() {
+    let rig = Rig::new();
+    rig.away(true);
+    let mut yard = rig.play("turn", &[]);
+    wait_until("the message", 20, || !rig.prompts().is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(rig.events().is_empty());
+    rig.away(false);
+    // where the agent stands, the end of its turn too
+    rig.wait_event("SessionStart", 1);
+    let stop = rig.wait_event("Stop", 1);
+    assert_eq!(stop["last_assistant_message"], "Hello from the stand-in provider.");
+    assert_eq!(rig.wait_event("Usage", 1)["input_tokens"], 1200);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rig.count("Stop"), 1, "once");
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_request_that_core_did_not_hear_is_asked_when_it_is_back() {
+    let rig = Rig::new();
+    rig.away(true);
+    let mut yard = rig.play("permission_api", &[]);
+    wait_until("the message", 20, || !rig.prompts().is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    rig.away(false);
+    rig.wait_event("PermissionRequest", 1);
+    rig.answer("q1", "once");
+    rig.wait_event("Stop", 1);
+    assert_eq!(rig.replies().len(), 1);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn an_answer_still_arrives_after_core_was_away_during_the_wait() {
+    let rig = Rig::new();
+    let mut yard = rig.play("permission_api", &[]);
+    rig.wait_event("PermissionRequest", 1);
+    wait_until("the wait", 10, || !rig.all("hook.answer").is_empty());
+    rig.away(true);
+    // the held call runs out, and the next ones are not answered
+    std::thread::sleep(Duration::from_secs(8));
+    rig.away(false);
+    rig.answer("q1", "once");
+    wait_until("the reply", 15, || rig.replies().len() == 1);
+    assert_eq!(rig.count("PermissionRequest"), 1);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_request_that_core_forgot_is_asked_again() {
+    let rig = Rig::new();
+    let mut yard = rig.play("permission_api", &[]);
+    rig.wait_event("PermissionRequest", 1);
+    wait_until("the wait", 10, || !rig.all("hook.answer").is_empty());
+    rig.forget("q1");
+    let again = rig.wait_event("PermissionRequest", 2);
+    assert_eq!(again["tool_name"], "shell");
+    rig.answer("q2", "once");
+    wait_until("the reply", 15, || rig.replies().len() == 1);
+    rig.wait_event("Stop", 1);
+    assert_eq!(rig.count("PermissionRequest"), 2);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_core_that_adopts_the_run_hears_where_the_agent_stands() {
+    let rig = Rig::new();
+    let mut yard = rig.play("turn", &[]);
+    rig.wait_event("Stop", 1);
+    wait_until("started", 10, || !rig.all("runs.started").is_empty());
+    let _ = rig.core.conns.lock().unwrap()[0].shutdown(std::net::Shutdown::Both);
+    wait_until("adopted", 10, || !rig.all("runs.adopt").is_empty());
+    rig.wait_event("Stop", 2);
+    assert_eq!(rig.count("SessionStart"), 2);
     yard.end();
     rig.all_gone();
 }

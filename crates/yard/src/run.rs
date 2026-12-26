@@ -815,7 +815,11 @@ impl Runner {
                                 .expect("just connected")
                                 .call(method::RUNS_ADOPT, adopt)
                             {
-                                Ok(_) => {}
+                                Ok(_) => {
+                                    if let Some(server) = &server {
+                                        server.adopted();
+                                    }
+                                }
                                 Err(CallError::Rpc(_)) => cause = Some(ExitCause::Stopped),
                                 Err(_) => self.link = None,
                             }

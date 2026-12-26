@@ -26,6 +26,9 @@ use translate::{is_id, Conversation, Seen, Step};
 /// The server's event stream has this long to open.
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_millis(50);
+/// Before Core, having missed something, is told again; it doubles up to the longest.
+const OWED_PAUSE: Duration = Duration::from_secs(1);
+const OWED_PAUSE_MAX: Duration = Duration::from_secs(5);
 /// At the end of a run the reporter has this long to finish what it is sending.
 const LEAVE_LIMIT: Duration = Duration::from_secs(3);
 
@@ -102,7 +105,7 @@ impl Alone {
 }
 
 struct Reporting {
-    leave: mpsc::Sender<bool>,
+    words: mpsc::Sender<Word>,
     done: Receiver<()>,
 }
 
@@ -344,18 +347,21 @@ impl Opencode {
         let Some((conversation, first, events)) = self.told_first.take() else {
             return;
         };
-        let (leave, asked_to_leave) = mpsc::channel();
+        let (words, heard) = mpsc::channel();
         let (finished, done) = mpsc::channel();
-        let reporter = Reporter {
-            core,
-            api: self.server.api().clone(),
-            waits: HashMap::new(),
-        };
+        let reporter = Reporter::new(core, self.server.api().clone());
         std::thread::spawn(move || {
-            reporter.run(conversation, first, &events, &asked_to_leave);
+            reporter.run(conversation, first, &events, &heard);
             let _ = finished.send(());
         });
-        self.reporting = Some(Reporting { leave, done });
+        self.reporting = Some(Reporting { words, done });
+    }
+
+    /// Core took the run again, after it was away.
+    pub fn adopted(&self) {
+        if let Some(reporting) = &self.reporting {
+            let _ = reporting.words.send(Word::Adopted);
+        }
     }
 
     /// The server ended while the screen runs.
@@ -366,7 +372,7 @@ impl Opencode {
     /// Ends the reporter. With `over`, every open question is first said to be over.
     pub fn leave(&mut self, over: bool) {
         if let Some(reporting) = self.reporting.take() {
-            let _ = reporting.leave.send(over);
+            let _ = reporting.words.send(Word::Leave(over));
             let _ = reporting.done.recv_timeout(LEAVE_LIMIT);
         }
     }
@@ -393,26 +399,74 @@ impl Drop for Opencode {
     }
 }
 
+/// What the reporter is told by the run.
+enum Word {
+    /// Core took the run again: it may know nothing of what was said before.
+    Adopted,
+    /// The run ends. With `true`, every open question is first said to be over.
+    Leave(bool),
+}
+
+/// A permission request that the server has open.
+struct Pending {
+    session: String,
+    payload: Value,
+    wait: Option<Wait>,
+    /// When it was last asked, and how often Core has lost it.
+    asked: Instant,
+    lost: u32,
+}
+
+/// Core missed something, and is to be told where the agent stands.
+struct Owed {
+    next: Instant,
+    pause: Duration,
+    adopted: bool,
+}
+
 struct Reporter {
     core: Core,
     api: Api,
-    waits: HashMap<String, Wait>,
+    open: HashMap<String, Pending>,
+    /// Waits of requests that are over.
+    ended: Vec<Wait>,
+    owed: Option<Owed>,
+    /// The end of a turn did not reach Core.
+    end_missed: bool,
 }
 
 impl Reporter {
+    fn new(core: Core, api: Api) -> Reporter {
+        Reporter {
+            core,
+            api,
+            open: HashMap::new(),
+            ended: Vec::new(),
+            owed: None,
+            end_missed: false,
+        }
+    }
+
     fn run(
         mut self,
         mut conversation: Conversation,
         first: Vec<Step>,
         events: &Receiver<Seen>,
-        leave: &Receiver<bool>,
+        words: &Receiver<Word>,
     ) {
         for step in first {
             self.take(step);
         }
         let over = loop {
-            match leave.try_recv() {
-                Ok(over) => break over,
+            match words.try_recv() {
+                Ok(Word::Leave(over)) => break over,
+                Ok(Word::Adopted) => {
+                    self.owed = Some(Owed {
+                        next: Instant::now(),
+                        pause: OWED_PAUSE,
+                        adopted: true,
+                    });
+                }
                 Err(mpsc::TryRecvError::Disconnected) => break false,
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -428,44 +482,147 @@ impl Reporter {
             for step in steps {
                 self.take(step);
             }
+            self.catch_up(&conversation);
+            self.ask_the_lost();
         };
-        for wait in self.waits.values() {
+        let open = self.open.into_values().filter_map(|p| p.wait);
+        let waits: Vec<Wait> = open.chain(self.ended).collect();
+        for wait in &waits {
             if over {
                 wait.over();
             } else {
                 wait.leave();
             }
         }
-        for (_, wait) in self.waits.drain() {
+        for wait in waits {
             wait.join();
         }
     }
 
+    /// Tells one thing; a failure is remembered.
+    fn tell(&mut self, event: &str, payload: Value) -> bool {
+        let heard = self.core.event(event, payload).is_some();
+        if matches!(event, "Stop" | "StopFailure" | "Interrupt") {
+            self.end_missed = !heard;
+        }
+        if !heard {
+            self.missed();
+        }
+        heard
+    }
+
+    fn missed(&mut self) {
+        self.owed.get_or_insert_with(|| Owed {
+            next: Instant::now() + OWED_PAUSE,
+            pause: OWED_PAUSE,
+            adopted: false,
+        });
+    }
+
     fn take(&mut self, step: Step) {
         match step {
-            Step::Tell { event, payload } => self.core.tell(event, payload),
+            Step::Tell { event, payload } => {
+                self.tell(event, payload);
+            }
             Step::Ask {
                 session,
                 request,
                 payload,
             } => {
-                let heard = self.core.event("PermissionRequest", payload);
-                let question = heard.and_then(|h| h["question_id"].as_str().map(str::to_string));
-                if let Some(question) = question {
-                    let about = Request {
-                        session,
-                        request: request.clone(),
-                        question,
-                    };
-                    let wait = Wait::start(self.core.clone(), self.api.clone(), about);
-                    self.waits.insert(request, wait);
-                }
+                let pending = Pending {
+                    session,
+                    payload,
+                    wait: None,
+                    asked: Instant::now(),
+                    lost: 0,
+                };
+                self.open.insert(request.clone(), pending);
+                self.ask(&request);
             }
             Step::Over { request } => {
-                if let Some(wait) = self.waits.get(&request) {
+                if let Some(wait) = self.open.remove(&request).and_then(|p| p.wait) {
                     wait.over();
+                    self.ended.push(wait);
                 }
             }
         }
+    }
+
+    /// Asks Core about an open request and waits for the owner's answer. False when Core did
+    /// not hear.
+    fn ask(&mut self, request: &str) -> bool {
+        let Some(pending) = self.open.get_mut(request) else {
+            return true;
+        };
+        pending.asked = Instant::now();
+        let Some(heard) = self
+            .core
+            .event("PermissionRequest", pending.payload.clone())
+        else {
+            self.missed();
+            return false;
+        };
+        // Without a question id Core waits for nothing.
+        if let Some(question) = heard["question_id"].as_str() {
+            let about = Request {
+                session: pending.session.clone(),
+                request: request.to_string(),
+                question: question.to_string(),
+            };
+            pending.wait = Some(Wait::start(self.core.clone(), self.api.clone(), about));
+        }
+        true
+    }
+
+    /// Asks again what Core has lost, more slowly each time.
+    fn ask_the_lost(&mut self) {
+        let due: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, p)| p.wait.as_ref().is_some_and(Wait::lost))
+            .filter(|(_, p)| p.asked.elapsed() >= OWED_PAUSE * (1 << p.lost.min(5)))
+            .map(|(request, _)| request.clone())
+            .collect();
+        for request in due {
+            if let Some(pending) = self.open.get_mut(&request) {
+                pending.lost += 1;
+                self.ended.extend(pending.wait.take());
+            }
+            self.ask(&request);
+        }
+    }
+
+    /// Sends what Core is owed: where the agent stands, then the requests that have no wait.
+    fn catch_up(&mut self, conversation: &Conversation) {
+        let now = Instant::now();
+        if self.owed.as_ref().is_none_or(|o| now < o.next) {
+            return;
+        }
+        let Some(owed) = self.owed.take() else {
+            return;
+        };
+        let with_end = owed.adopted || self.end_missed;
+        let mut heard = conversation
+            .present(with_end)
+            .into_iter()
+            .all(|step| match step {
+                Step::Tell { event, payload } => self.tell(event, payload),
+                Step::Ask { .. } | Step::Over { .. } => true,
+            });
+        let unasked: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, p)| p.wait.is_none())
+            .map(|(request, _)| request.clone())
+            .collect();
+        heard = heard && unasked.iter().all(|request| self.ask(request));
+        self.owed = (!heard).then(|| {
+            let pause = (owed.pause * 2).min(OWED_PAUSE_MAX);
+            Owed {
+                next: Instant::now() + pause,
+                pause,
+                adopted: owed.adopted,
+            }
+        });
     }
 }
