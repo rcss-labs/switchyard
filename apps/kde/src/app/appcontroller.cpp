@@ -18,6 +18,9 @@
 
 #include <QJSEngine>
 #include <QJsonDocument>
+#include <QQuickTextDocument>
+#include <QTextDocument>
+#include <QTextOption>
 
 using namespace sy;
 
@@ -1655,6 +1658,16 @@ QString AppController::plainText(const QString &text)
         if ((text[i] == QLatin1Char('<') || text[i] == QLatin1Char('&')) && (i + 1 >= text.size() || text[i + 1] != QChar(0x200B))) out += QChar(0x200B);
     }
     return out;
+}
+
+void AppController::leftToRight(QQuickTextDocument *document)
+{
+    if (!document) return;
+    QTextDocument *text = document->textDocument();
+    QTextOption option = text->defaultTextOption();
+    option.setTextDirection(Qt::LeftToRight);
+    option.setAlignment(Qt::AlignLeft | Qt::AlignTop | Qt::AlignAbsolute);
+    text->setDefaultTextOption(option);
 }
 
 QStringList AppController::workingAgentNames() const

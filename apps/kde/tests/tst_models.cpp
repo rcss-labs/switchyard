@@ -7,6 +7,7 @@
 #include "models/startplan.h"
 #include "models/templates.h"
 #include "models/listmodels.h"
+#include "models/spelled.h"
 
 using namespace sy;
 
@@ -345,6 +346,16 @@ private slots:
         QVERIFY(!itemValues({{"source", "slack"}, {"externalId", "C1/2"}, {"title", "t"}}).contains("ticket"));
         QCOMPARE(itemValues({{"source", "github"}, {"externalId", "a#1"}, {"url", "https://github.com/a/b/pull/1"}}).value("pull request").toString(),
                  QString("https://github.com/a/b/pull/1"));
+    }
+
+    void spelledKnowsTheInvisibleMarks()
+    {
+        const QString text = QString::fromUtf8("a\u200bb\u2060c\ufeffd \u202edcba");
+        QCOMPARE(sy::spelled(text), QStringLiteral("a\\u{200b}b\\u{2060}c\\u{feff}d \\u{202e}dcba"));
+        QCOMPARE(sy::spelled(QString::fromUtf8("\u05e9\u05dc\u05d5\u05dd && ls")), QString::fromUtf8("\u05e9\u05dc\u05d5\u05dd && ls"));
+        // Blank characters of the same kind, one of them outside the basic plane; the emoji selectors stay as they are.
+        QCOMPARE(sy::spelled(QString::fromUtf8("a\u034fb\u2800c\U000e0100d\ufe0f")),
+                 QStringLiteral("a\\u{034f}b\\u{2800}c\\u{e0100}d\ufe0f"));
     }
 
 };

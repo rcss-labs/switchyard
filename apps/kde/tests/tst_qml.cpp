@@ -24,9 +24,11 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QQuickTextDocument>
 #include <QQuickStyle>
 #include <QTemporaryDir>
 #include <QTextDocument>
+#include <QTextOption>
 #include <QClipboard>
 #include <QtQuickTest/quicktest.h>
 #include <QMimeData>
@@ -6141,7 +6143,7 @@ private slots:
     {
         Question q;
         q.id = id; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.detail = detail; q.yesNo = true;
-        q.brief = true;
+        q.brief = true; // one short line shown whole: the only permission that gets a Yes away from the card
         return q;
     }
     static Question messageQuestion()
@@ -6879,6 +6881,26 @@ private slots:
         QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, QKeySequence(k).toString().toLower(), repeat);
         QApplication::sendEvent(s.window->quickWidget(), &press);
         s.settle(50);
+    }
+
+    void theCommandBoxIsLeftToRightWhateverItsFirstLetter()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        const QString detail = QString::fromUtf8("\u05e9\u05dc\u05d5\u05dd && ls -la");
+        s.daemon.ask("s3", commandQuestion("p1", detail));
+        QTRY_VERIFY(shown(s, "questionsRow"));
+        openQuestions(s);
+        QTRY_VERIFY(shown(s, "page_questionDetail"));
+        auto *box = s.itemNamed("page_questionDetail");
+        QVERIFY(box);
+        QCOMPARE(box->property("text").toString(), detail);
+        QCOMPARE(box->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignLeft));
+        auto *document = box->property("textDocument").value<QQuickTextDocument *>();
+        QVERIFY(document);
+        QCOMPARE(document->textDocument()->defaultTextOption().textDirection(), Qt::LeftToRight);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
     void theQuestionsPageAnswersByKeyAndAHeldKeyNeverAnswersTheNext()
