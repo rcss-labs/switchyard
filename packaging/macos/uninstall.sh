@@ -43,7 +43,7 @@ fi
 # Only the app can take its items out of your Spotlight index, so this comes before it is removed, and as
 # you, not through sudo. An app without the address scheme does not know the option and would open.
 if grep -q '<string>switchyard</string>' "$APP/Contents/Info.plist" 2>/dev/null; then
-    if pgrep -x Switchyard >/dev/null 2>&1; then
+    if pgrep -U "$(id -u)" -x Switchyard >/dev/null 2>&1; then
         echo "uninstall.sh: Switchyard is still open; quit it, or it may put names back into Spotlight" >&2
     fi
     if ! run "$APP/Contents/MacOS/Switchyard" --clear-search-index; then

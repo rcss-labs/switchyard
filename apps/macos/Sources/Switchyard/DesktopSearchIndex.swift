@@ -23,11 +23,10 @@ struct SpotlightIndex: SearchIndexWriting {
         }
     }
 
+    /// The switch and every later write wait for this one: a Spotlight that does not answer is a failure.
     func deleteAll() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            CSSearchableIndex(name: Self.name).deleteAllSearchableItems { error in
-                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-            }
+        try await answered(within: .seconds(5)) { end in
+            CSSearchableIndex(name: Self.name).deleteAllSearchableItems { error in end(error) }
         }
     }
 

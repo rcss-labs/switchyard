@@ -724,6 +724,8 @@ public final class AppStore {
     @ObservationIgnored private var sheetWork: [UUID: String] = [:]
     /// nil: nothing of this sheet would be lost.
     public func keepTyped(_ sentence: String?, of sheet: UUID) { sheetWork[sheet] = sentence }
+    /// An open sheet holds something typed or attached.
+    public var hasTypedSheet: Bool { !sheetWork.isEmpty }
 
     /// What quitting would lose, one sentence each.
     public var unsavedWork: [String] {

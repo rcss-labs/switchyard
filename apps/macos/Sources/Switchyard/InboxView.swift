@@ -501,7 +501,7 @@ struct NewAgentSheet: View {
             if offersTemplates {
                 TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
             }
-            if linked.refused { linkNote("A link brought another text. It was not put over what you wrote.") }
+            if linked.refused { linkNote("The text here was kept.") }
             if fill != nil {
                 TemplateFillView(fill: Binding(get: { fill ?? TemplateFill(AgentTemplate(name: "", firstPrompt: ""), item: nil) }, set: { fill = $0 }))
             } else {

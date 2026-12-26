@@ -211,10 +211,12 @@ public actor SearchIndexKeeper {
     public init(writer: any SearchIndexWriting) { self.writer = writer }
 
     /// Call in the order of the changes: the last call says what the index holds.
-    public func follow(sessions: [Session], items: [SourceItem], settings: LauncherSettings) async {
+    /// False when the writing failed.
+    @discardableResult
+    public func follow(sessions: [Session], items: [SourceItem], settings: LauncherSettings) async -> Bool {
         latest = (sessions, items, settings)
         if !settings.agents { heldOff = false }
-        await queue { await $0.write() }.value
+        return await queue { await $0.write() }.value
     }
 
     /// Deletes every item, and answers when that is done. The keeper then stays off until the settings
@@ -229,7 +231,7 @@ public actor SearchIndexKeeper {
     /// The switch stays or goes back on, as when its setting could not be saved.
     public func turnOn() async {
         heldOff = false
-        await queue { await $0.write() }.value
+        _ = await queue { await $0.write() }.value
     }
 
     private func queue<T: Sendable>(_ operation: @escaping @Sendable (isolated SearchIndexKeeper) async -> T) -> Task<T, Never> {
@@ -256,8 +258,8 @@ public actor SearchIndexKeeper {
         }
     }
 
-    private func write() async {
-        guard let latest else { return }
+    private func write() async -> Bool {
+        guard let latest else { return true }
         let names = latest.settings.agents && turningOff == 0 && !heldOff
         let target = names ? searchItems(sessions: latest.sessions, items: latest.items, settings: latest.settings) : []
         do {
@@ -273,9 +275,11 @@ public actor SearchIndexKeeper {
                 if !target.isEmpty { try await writer.put(target) }
             }
             written = target
+            return true
         } catch {
             // Part of it may be in: all of it is written again at the next change.
             written = nil
+            return false
         }
     }
 }

@@ -200,7 +200,52 @@ private struct Quiet: Notifying {
         }
     }
 
+    @Test func aFailedDeleteOfTheInboxTitlesIsSaid() async throws {
+        let recorder = Recorder()
+        try await withCore { _, store in
+            let keeper = SearchIndexKeeper(writer: recorder)
+            store.searchKeeper = keeper
+            let feed = SearchIndexFeed(store: store, keeper: keeper)
+            defer { feed.stop() }
+            await store.setSearchItems(true)
+            let indexed = await holds(recorder) { $0.contains { $0.hasPrefix("item:") } }
+            #expect(indexed)
+            #expect(store.launcherProblem == nil)
+            await recorder.fail(true)
+            await store.setSearchItems(false)
+            #expect(!store.settings.launcher.inbox)
+            #expect(store.launcherProblem == "Could not clear the search index. Try again.")
+        }
+    }
+
+    @Test func aServiceThatNeverAnswersCountsAsAFailure() async throws {
+        try await answered(within: .seconds(5)) { end in end(nil) }
+        await #expect(throws: IndexFailure.self) { try await answered(within: .milliseconds(50)) { _ in } }
+        await #expect(throws: CancellationError.self) { try await answered(within: .seconds(5)) { end in end(CancellationError()) } }
+    }
+
     // MARK: Opening a place
+
+    @Test func aPlaceDoesNotReplaceAScreenWithATypedForm() async throws {
+        try await withCore { _, store in
+            var shown = 0
+            store.onShowMainWindow = { shown += 1 }
+            let opener = PlaceOpener(store: store, writer: nil)
+            store.keepTyped("An agent for a ticket is not started.", of: UUID())
+            let item = try #require(store.inbox.first)
+            for place in [OpenPlace.agent("s2"), .ask("s1"), .item(item.id), .item("gone"), .questions] {
+                store.toast = nil
+                shown = 0
+                opener.open(place)
+                #expect(store.route == .inbox && store.inboxSelection != item.id, "\(place)")
+                #expect(store.toast?.message == "Close the open form first.", "\(place)")
+                #expect(shown > 0, "\(place)")
+            }
+            // The New agent form replaces nothing: it keeps its own draft.
+            opener.open(.new(text: "fix it"))
+            #expect(store.showNewAgent && store.newAgentLinkText == "fix it")
+        }
+    }
 
     @Test func aPlaceOpensWhatItNames() async throws {
         try await withCore { server, store in
@@ -260,6 +305,7 @@ private struct Quiet: Notifying {
             let opener = PlaceOpener(store: store, writer: nil, limit: .milliseconds(100))
             opener.open(.agent("s1"))
             try await Task.sleep(for: .milliseconds(400))
+            #expect(store.toast?.message == "Switchyard could not open that place in time.")
             store.start()
             #expect(await waitUntil { store.hasLoaded })
             try await Task.sleep(for: .milliseconds(300))
@@ -282,6 +328,36 @@ private struct Quiet: Notifying {
         // Back to the given words by the owner's own hand: it is the owner's text now.
         let again = linked.mayAsk("fix the login page of the webshop")
         #expect(again)
+    }
+
+    @Test func aStrayReturnIsNoEditOfALinkText() {
+        var linked = LinkedPrompt()
+        var prompt = ""
+        linked.take("fix the login page of the webshop", into: &prompt, hidden: false)
+        for typed in [prompt + "\n", "\n" + prompt, prompt + "  \n\n"] {
+            let ask = linked.mayAsk(typed)
+            #expect(!ask && linked.isAsGiven, "\(typed.debugDescription)")
+        }
+        let edited = linked.mayAsk(prompt + "\nand the logout")
+        #expect(edited && !linked.isAsGiven)
+    }
+
+    @Test func aLinkWithoutATextStillHoldsReturnBack() async throws {
+        var linked = LinkedPrompt()
+        var prompt = ""
+        linked.take("", into: &prompt, hidden: false)
+        #expect(linked.isAsGiven && !linked.fromLink && !linked.refused)
+        let typed = linked.mayAsk("what I type")
+        #expect(typed && !linked.isAsGiven && !linked.fromLink)
+        // Nothing to add to a draft, and nothing to say about it.
+        var draft = "my own words"
+        var other = LinkedPrompt()
+        other.take("", into: &draft, hidden: false)
+        #expect(draft == "my own words" && !other.isAsGiven && !other.refused)
+        try await withCore { _, store in
+            PlaceOpener(store: store, writer: nil).open(.new(text: ""))
+            #expect(store.showNewAgent && store.newAgentLinkText == "")
+        }
     }
 
     @Test func aDraftInTheFormIsNotThrownAway() {

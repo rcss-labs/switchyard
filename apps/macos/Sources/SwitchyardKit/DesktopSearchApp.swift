@@ -40,6 +40,22 @@ import Observation
     }
 }
 
+/// Waits for a completion handler, at most `limit`: a service that never answers counts as a failure.
+public func answered(within limit: Duration, _ start: @Sendable (@escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        let once = OnceFlag()
+        let end: @Sendable ((any Error)?) -> Void = { error in
+            guard once.take() else { return }
+            if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
+        start(end)
+        Task {
+            try? await Task.sleep(for: limit)
+            end(IndexFailure())
+        }
+    }
+}
+
 extension AppStore {
     /// "Find agents from the desktop's search". Off shows off only after every item is deleted.
     public func setSearchNames(_ on: Bool) async {
@@ -69,6 +85,11 @@ extension AppStore {
         }
         // Off that was not saved, or on that was: the keeper must not stay off.
         if (switchingOff && !saved) || (switchingOn && saved) { await searchKeeper?.turnOn() }
+        // The Inbox titles alone: the switch is saved, so what the index still holds has to be said.
+        if saved && new.agents && !new.inbox && !switchingOn, let searchKeeper,
+           !(await searchKeeper.follow(sessions: sessions, items: inbox, settings: new)) {
+            launcherProblem = IndexFailure().message
+        }
     }
 }
 
@@ -98,7 +119,10 @@ extension AppStore {
         Task { [weak self] in
             while true {
                 try? await Task.sleep(for: .milliseconds(100))
-                guard let self, self.asked == mine, ContinuousClock.now < deadline else { return }
+                guard let self, self.asked == mine else { return }
+                guard ContinuousClock.now < deadline else {
+                    return self.store.showToast("Switchyard could not open that place in time.", isError: true)
+                }
                 if self.isReady { return self.apply(place) }
             }
         }
@@ -108,6 +132,13 @@ extension AppStore {
 
     private func apply(_ place: OpenPlace) {
         store.jumpShown = false
+        // The start and "Send to agent" sheets hang on the screen that is shown: another one would take their
+        // draft with it. The New agent form replaces nothing.
+        if case .new = place {} else if store.hasTypedSheet {
+            store.showToast("Close the open form first.", isError: true)
+            store.onShowMainWindow?()
+            return
+        }
         switch place {
         case .agent(let id):
             guard store.session(id) != nil else { return gone(place) }
@@ -123,7 +154,8 @@ extension AppStore {
             }
             store.onShowMainWindow?()
         case .new(let text):
-            if !text.isEmpty { store.newAgentLinkText = text }
+            // Also an empty one: a form that a link opened does not start on a stray Return.
+            store.newAgentLinkText = text
             store.showNewAgent = true
             store.onShowMainWindow?()
         case .questions:
@@ -166,18 +198,20 @@ public struct LinkedPrompt: Equatable {
     public mutating func take(_ text: String, into prompt: inout String, hidden: Bool) {
         let empty = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !hidden, empty || prompt == text else {
-            refused = true
+            // A link without a text had nothing to bring.
+            refused = !text.isEmpty
             return
         }
         refused = false
         given = text
-        fromLink = true
+        fromLink = !text.isEmpty
         prompt = text
     }
 
-    /// Call when the text changes: whether it may be sent for a suggestion.
+    /// Call when the text changes: whether it may be sent for a suggestion. Space and line breaks around the
+    /// link's text are no edit: a stray Return must not send it.
     public mutating func mayAsk(_ prompt: String) -> Bool {
-        if prompt == given { return false }
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines) == given { return false }
         given = nil
         return true
     }
