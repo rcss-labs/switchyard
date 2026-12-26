@@ -14,8 +14,7 @@ mod tokens;
 use super::*;
 use std::collections::BTreeMap;
 use switchyard_proto::{
-    endpoint_problem, AgentKind, LimitWindowId, TelemetrySettings, TelemetryStatus, OWN_AUTO,
-    OWN_LEAVE, OWN_SEND, STATE_OFF,
+    endpoint_problem, AgentKind, LimitWindowId, TelemetrySettings, OWN_AUTO, OWN_LEAVE, OWN_SEND,
 };
 
 pub(super) use send::send_loop;
@@ -23,8 +22,6 @@ pub(super) use send::send_loop;
 /// What the engine keeps for telemetry.
 pub(crate) struct Telemetry {
     pub(crate) recorder: record::Recorder,
-    // The sender's task removes this.
-    #[allow(dead_code)]
     pub(crate) sender: send::SenderState,
 }
 
@@ -290,19 +287,15 @@ pub(super) fn settings_problem(
 
 impl Engine {
     pub(super) async fn telemetry_status(&self) -> ApiResult {
-        // Not built yet: it always says off.
-        to_value(&TelemetryStatus {
-            state: STATE_OFF.into(),
-            ..Default::default()
-        })
+        to_value(&send::status(self).await?)
     }
 
     pub(super) async fn telemetry_preview(&self) -> ApiResult {
-        Err(conflict("not built yet"))
+        to_value(&send::preview(self).await?)
     }
 
     pub(super) async fn telemetry_test(&self) -> ApiResult {
-        Err(conflict("not built yet"))
+        to_value(&send::test(self).await)
     }
 }
 

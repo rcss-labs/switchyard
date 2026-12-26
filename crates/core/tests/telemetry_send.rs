@@ -15,8 +15,11 @@ const NOT_ALLOWED: &str = "Use https, or http to this computer.";
 
 async fn save(r: &mut Rig, on: bool, endpoint: &str) {
     let telemetry = json!({"on": on, "endpoint": endpoint});
-    r.ok("settings.save", json!({"settings": {"telemetry": telemetry}}))
-        .await;
+    r.ok(
+        "settings.save",
+        json!({"settings": {"telemetry": telemetry}}),
+    )
+    .await;
 }
 
 async fn status(r: &mut Rig) -> Value {
@@ -40,7 +43,10 @@ fn forward(r: &Rig, seconds: i64) {
 }
 
 async fn sends(collector: &Collector, n: usize) {
-    until("the collector is sent to", || collector.requests().len() >= n).await;
+    until("the collector is sent to", || {
+        collector.requests().len() >= n
+    })
+    .await;
 }
 
 /// How long from Core's now to the next try.
@@ -177,7 +183,10 @@ async fn a_partial_success_is_not_sent_again() {
     let status = status_when(&mut r, "told", |s| s.get("problem").is_some()).await;
     assert_eq!(status["state"], "ok");
     let problem = status["problem"].as_str().unwrap();
-    assert!(problem.starts_with("The collector dropped 3 of "), "{problem}");
+    assert!(
+        problem.starts_with("The collector dropped 3 of "),
+        "{problem}"
+    );
     assert!(problem.ends_with(" figures: too old."), "{problem}");
     tokio::time::sleep(THREE_TICKS).await;
     assert_eq!(collector.requests().len(), 1);
