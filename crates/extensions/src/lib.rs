@@ -1147,7 +1147,7 @@ impl Extensions {
     ) -> Result<Vec<AvailablePlugin>> {
         let agents = match agent {
             Some(a) => vec![a],
-            None => vec![AgentKind::Claude, AgentKind::Codex],
+            None => kinds_with(|abilities| abilities.skills),
         };
         let results: Vec<(AgentKind, Result<Vec<AvailablePlugin>>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = agents
@@ -1327,7 +1327,7 @@ impl Extensions {
     }
 
     pub fn marketplaces(&self) -> Result<Vec<Marketplace>> {
-        let agents = [AgentKind::Claude, AgentKind::Codex];
+        let agents = kinds_with(|abilities| abilities.skills);
         let results: Vec<Result<Vec<Marketplace>>> = std::thread::scope(|scope| {
             let handles: Vec<_> = agents
                 .iter()
@@ -1407,10 +1407,9 @@ impl Extensions {
             None,
             CHANGE_TIMEOUT,
         )?;
-        let key = if agent == AgentKind::Claude {
-            "marketplace"
-        } else {
-            "marketplaceName"
+        let key = match agent {
+            AgentKind::Claude => "marketplace",
+            AgentKind::Codex => "marketplaceName",
         };
         let name = last_json_line(&stdout)
             .and_then(|v| v.get(key).and_then(|n| n.as_str()).map(String::from))
