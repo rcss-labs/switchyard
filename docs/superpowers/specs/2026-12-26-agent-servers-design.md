@@ -144,6 +144,8 @@ Core answers only when all of this holds:
 
 `ssh` asks once (`NumberOfPasswordPrompts=1`).
 
+**Nothing empty is sent.** A helper that only says no leaves `ssh` to send an empty password, and to try `keyboard-interactive` after `password`: two failed logins for one wrong password, and two on a jump host at every connect. So when the helper has no secret to give, it ends the `ssh` that asks it. A server sees one failed login at most, a jump host none: a jump host takes keys only.
+
 **The login is reported when it happens.** `ssh` runs a second helper of `yard` (`LocalCommand`) once it is logged in. From then on an exit code of 255 and what stands on stderr belong to the command, so `yard connect a -- ssh b`, refused by `b`, does not block `a`.
 
 **After a refused login nothing is tried again.** `yard connect` reports how a login ended, with the attempt. A login in which Core withheld the password also reads as refused to `ssh`; it does not count as one. After "refused" the server is `needs_you`, the owner gets one notice, and Core gives the password to nobody until the owner presses "Try" or saves the login again. An agent that tries again and again therefore cannot lock the account on the server.
