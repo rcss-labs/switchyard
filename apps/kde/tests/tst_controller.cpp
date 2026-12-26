@@ -2184,7 +2184,7 @@ private slots:
         Env env;
         QVERIFY(env.connected());
         Question q;
-        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.detail = "ls"; q.yesNo = true;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.detail = "ls"; q.yesNo = true; q.brief = true;
         env.daemon.ask("s3", q);
         QTRY_VERIFY(env.controller.session("s3")->question);
         auto yes = [&] {
@@ -2197,7 +2197,7 @@ private slots:
         const QVariantMap shown = yes();
         // No terminal here, but Claude takes a yes through its hook.
         QCOMPARE(shown.value("detail").toString(), QString("ls"));
-        q.id = "p2"; q.detail = "rm -r build";
+        q.id = "p2"; q.detail = "rm -r build"; q.brief = true;
         env.daemon.ask("s3", q);
         QTRY_COMPARE(env.controller.session("s3")->question->id, QString("p2"));
         env.controller.answerYes(shown.value("id").toString());
@@ -2205,6 +2205,68 @@ private slots:
         QVERIFY(env.daemon.answers.isEmpty());
         env.controller.answerYes(yes().value("id").toString());
         QTRY_COMPARE(env.daemon.answers.size(), 1);
+    }
+
+    void aPermissionThatIsNotBriefHasNoYesInTheJumpField()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.yesNo = true;
+        q.detail = QString(300, QChar('x'));
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.session("s3")->question);
+        QTRY_VERIFY(!env.controller.question()->ask("s3")->key.isEmpty());
+        env.controller.question()->probe();
+        auto hasYes = [&] {
+            for (const auto &e : env.controller.jump("answer jenkins", {}))
+                if (e.toMap().value("kind") == "yes") return true;
+            return false;
+        };
+        QVERIFY(!hasYes());
+        q.detail = "ls\nrm x";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.session("s3")->question->detail, QString("ls\nrm x"));
+        QVERIFY(!hasYes());
+    }
+
+    void aBriefPermissionKeepsItsYesAndItsWholeCommand()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.yesNo = true; q.brief = true;
+        q.detail = "cargo test --workspace --all-targets -- --test-threads=1 --nocapture x";
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.session("s3")->question);
+        QTRY_VERIFY(!env.controller.question()->ask("s3")->key.isEmpty());
+        env.controller.question()->probe();
+        QVariantMap yes;
+        for (const auto &e : env.controller.jump("answer jenkins", {}))
+            if (e.toMap().value("kind") == "yes") yes = e.toMap();
+        QCOMPARE(yes.value("detail").toString(), q.detail);
+    }
+
+    void theJumpFieldsYesIsNotSentOnceTheQuestionIsNoLongerBrief()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.detail = "ls"; q.yesNo = true; q.brief = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.session("s3")->question);
+        QTRY_VERIFY(!env.controller.question()->ask("s3")->key.isEmpty());
+        env.controller.question()->probe();
+        QString entry;
+        for (const auto &e : env.controller.jump("answer jenkins", {}))
+            if (e.toMap().value("kind") == "yes") entry = e.toMap().value("id").toString();
+        QVERIFY(!entry.isEmpty());
+        q.brief = false; q.detail = "ls -la /etc/with/a/much/longer/path/that/is/no/longer/brief";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.session("s3")->question->detail, q.detail);
+        env.controller.answerYes(entry);
+        QTest::qWait(200);
+        QVERIFY(env.daemon.answers.isEmpty());
     }
 
     void anIncompletePermissionHasNoYesInTheJumpFieldOrAnywhere()

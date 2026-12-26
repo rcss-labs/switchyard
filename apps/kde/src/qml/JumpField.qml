@@ -134,6 +134,8 @@ QQC2.Popup {
                         visible: text !== ""
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
+                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 4
                         elide: Text.ElideRight
                         text: row.modelData.detail
                         color: row.current ? Brand.carbon : Kirigami.Theme.disabledTextColor

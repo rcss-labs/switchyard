@@ -107,6 +107,7 @@ std::optional<AgentAsk> askOf(const Session &session)
     ask.questions = q.questions;
     ask.yesNo = q.yesNo;
     ask.incomplete = q.incomplete;
+    ask.brief = q.brief;
     ask.asker = nonBlank(q.from);
     if (q.count > 1) ask.place = QString("%1 of %2").arg(q.position).arg(q.count);
     return ask;
