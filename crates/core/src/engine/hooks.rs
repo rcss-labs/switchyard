@@ -2,6 +2,7 @@
 //! its answer never says anything about a call of the agent.
 
 use super::kinds::can;
+use crate::peer::{self, Peer};
 use super::questions::agent_of;
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -56,7 +57,7 @@ impl Engine {
         }
         if event.event == "Notification" {
             if let Some(kind @ ("blind" | "seeing")) = event.payload["notification_type"].as_str() {
-                return self.run_notice(&session.id, kind, &event.payload);
+                return self.run_notice(&session, kind, &event.payload);
             }
         }
         let id = session.id.clone();
@@ -67,8 +68,9 @@ impl Engine {
     }
 
     /// `blind` and `seeing` come only from the session's own `yard run`; any other caller is ignored.
-    fn run_notice(&self, id: &str, kind: &str, payload: &serde_json::Value) -> ApiResult {
-        if !self.is_its_run(id) {
+    fn run_notice(&self, session: &Session, kind: &str, payload: &serde_json::Value) -> ApiResult {
+        let id = session.id.as_str();
+        if !self.is_its_run(id) || !notice_may_come_here(peer::current(), &session.host) {
             tracing::warn!(
                 session = id,
                 notice = kind,
@@ -493,5 +495,36 @@ impl Engine {
                 *session = updated;
             }
         }
+    }
+}
+
+/// Whether a notice that `peer` sends may speak for a session on `host`. Over a host's link
+/// (`Peer::Inside`) it may. On Core's own socket, a session of another host is not ours to tell:
+/// its run speaks over that host's link.
+fn notice_may_come_here(peer: Peer, host: &str) -> bool {
+    let of_another_host = !host.is_empty() && host != LOCAL_HOST;
+    peer == Peer::Inside || !of_another_host
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_on_core_socket_is_not_taken_for_a_session_of_another_host() {
+        assert!(notice_may_come_here(Peer::Process(7), "local"));
+        assert!(notice_may_come_here(Peer::Process(7), ""));
+        assert!(notice_may_come_here(Peer::Process(7), LOCAL_HOST));
+    }
+
+    #[test]
+    fn a_notice_on_core_socket_for_a_session_of_another_host_is_ignored() {
+        assert!(!notice_may_come_here(Peer::Process(7), "box"));
+        assert!(!notice_may_come_here(Peer::Unknown, "box"));
+    }
+
+    #[test]
+    fn a_notice_over_a_host_link_is_kept() {
+        assert!(notice_may_come_here(Peer::Inside, "box"));
     }
 }
