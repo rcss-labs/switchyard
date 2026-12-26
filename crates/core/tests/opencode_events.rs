@@ -379,6 +379,111 @@ async fn blind_is_shown_and_taken_back() {
     }
 }
 
+fn blind_until_seeing() -> Value {
+    json!({"notification_type": "blind", "until_seeing": true})
+}
+
+#[tokio::test]
+async fn the_warning_stays_until_the_run_sees_again() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Notification", blind_until_seeing()).await;
+    for event in ["SubagentStart", "PostToolUse", "Notification"] {
+        let payload = if event == "Notification" {
+            json!({"notification_type": "permission_prompt"})
+        } else {
+            json!({})
+        };
+        rig.event(&id, event, payload).await;
+        let s = rig.session(&id).await;
+        assert_eq!(s["failure_reason"], BLIND, "{event}: {s}");
+    }
+    let before = rig.session(&id).await;
+    rig.event(&id, "Notification", json!({"notification_type": "seeing"}))
+        .await;
+    let s = rig.session(&id).await;
+    assert!(s["failure_reason"].is_null(), "{s}");
+    assert_eq!(s["state"], before["state"], "{s}");
+    assert_eq!(s.get("waiting_reason"), before.get("waiting_reason"), "{s}");
+}
+
+#[tokio::test]
+async fn the_warning_outlives_a_restart_of_core() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Notification", blind_until_seeing()).await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    rig.event(&id, "PostToolUse", json!({})).await;
+    let s = rig.session(&id).await;
+    assert_eq!(s["failure_reason"], BLIND, "{s}");
+}
+
+#[tokio::test]
+async fn seeing_without_a_warning_changes_nothing() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let before = rig.session(&id).await;
+    rig.event(&id, "Notification", json!({"notification_type": "seeing"}))
+        .await;
+    let s = rig.session(&id).await;
+    assert!(s["failure_reason"].is_null(), "{s}");
+    assert_eq!(s["state"], before["state"], "{s}");
+}
+
+#[tokio::test]
+async fn a_warning_stays_on_an_agent_that_waits_for_the_owner() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "Notification", blind_until_seeing()).await;
+    let question = ask(&mut rig, &id, bash("one")).await;
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "{s}");
+    assert_eq!(s["failure_reason"], BLIND, "{s}");
+    assert_eq!(s["question"]["id"], question.as_str(), "{s}");
+}
+
+/// Sends one request line from a process started by this test, so below the run the test claims.
+const SEND: &str =
+    r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; print scalar <$s>"#;
+
+async fn from_below(rig: &Rig, event: Value) -> Value {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "hook.event", "params": event});
+    let mut perl = std::process::Command::new("perl");
+    perl.args(["-MIO::Socket::UNIX", "-e", SEND])
+        .arg(&rig.cfg.socket_path)
+        .arg(request.to_string());
+    let out = tokio::task::spawn_blocking(move || perl.output().unwrap())
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    serde_json::from_str(&text).unwrap_or_else(|_| panic!("no answer: {text:?}"))
+}
+
+#[tokio::test]
+async fn a_blind_or_seeing_from_below_the_run_is_ignored() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let _yard = rig.yard(&id).await;
+    let notice =
+        |payload: Value| json!({"session_id": id, "event": "Notification", "payload": payload});
+    let blind = json!({"notification_type": "blind"});
+    let seeing = json!({"notification_type": "seeing"});
+    let said = from_below(&rig, notice(blind.clone())).await;
+    assert!(said.get("error").is_none(), "{said}");
+    assert!(rig.session(&id).await["failure_reason"].is_null());
+    rig.event(&id, "Notification", blind).await;
+    assert_eq!(rig.session(&id).await["failure_reason"], BLIND);
+    from_below(&rig, notice(seeing.clone())).await;
+    assert_eq!(rig.session(&id).await["failure_reason"], BLIND);
+    rig.event(&id, "Notification", seeing).await;
+    assert!(rig.session(&id).await["failure_reason"].is_null());
+}
+
 fn totals(conversation: &str, input: u64, cost: Option<f64>) -> Value {
     let mut payload = json!({"conversation_id": conversation, "model": "acme/large",
         "input_tokens": input, "output_tokens": input / 10, "cache_read_tokens": input * 2,
