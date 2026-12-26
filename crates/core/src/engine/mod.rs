@@ -5,6 +5,7 @@ mod account;
 mod actions;
 mod admin;
 mod agent_env;
+mod agent_usage;
 mod agents;
 mod attach;
 mod aws;
@@ -21,12 +22,14 @@ mod ext;
 mod files_seen;
 mod hooks;
 mod inbox;
+mod kinds;
 mod launcher;
 mod limits;
 mod logs;
 mod machine;
 mod monitor;
 mod oldtmux;
+mod opencode;
 mod own_file;
 mod plan;
 mod procs;
@@ -744,6 +747,7 @@ impl Api for Engine {
                     .await
             }
             Call::AgentsPrograms => self.agents_programs().await,
+            Call::AgentsKinds => self.agents_kinds(),
             Call::UpdatesStatus => to_value(&self.update_status()),
             Call::UpdatesCheck => {
                 self.check_for_update(false).await;

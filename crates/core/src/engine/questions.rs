@@ -3,10 +3,12 @@
 //!
 //! Only the owner's click produces an answer. Nothing here decides about a call of an agent.
 
+use super::kinds::can;
 use super::*;
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+use switchyard_proto::kinds::Answers;
 use switchyard_proto::{
     AgentKind, Answer, AnswerQuestion, AskedQuestion, HookAnswer, Question, QuestionKind,
     QuestionOption, Step, WaitingReason,
@@ -505,17 +507,20 @@ impl Engine {
     pub(super) fn ask_permission(&self, session: &Session, payload: &Value) -> Option<String> {
         let call = ToolCall::of(payload)?;
         let mut shown = dialog_question(&call, payload, self.now());
-        if session.agent == AgentKind::Codex {
-            shown.dialog = Some(CODEX_DIALOG.into());
-            // Only a command of one text is on the dialog as it is here.
-            let command = call.input["command"].as_str();
-            if let Some(command) = command.filter(|_| runs_a_command(&call.tool)) {
-                shown.dialog_command = capped(command)
-                    .lines()
-                    .next()
-                    .filter(|line| !line.trim().is_empty())
-                    .map(str::to_string);
+        match session.agent {
+            AgentKind::Codex => {
+                shown.dialog = Some(CODEX_DIALOG.into());
+                // Only a command of one text is on the dialog as it is here.
+                let command = call.input["command"].as_str();
+                if let Some(command) = command.filter(|_| runs_a_command(&call.tool)) {
+                    shown.dialog_command = capped(command)
+                        .lines()
+                        .next()
+                        .filter(|line| !line.trim().is_empty())
+                        .map(str::to_string);
+                }
             }
+            AgentKind::Claude => {}
         }
         let id = shown.id.clone();
         self.add_question(session, shown, Some(call)).then_some(id)
@@ -667,7 +672,7 @@ fn answer_one(
         asked.remove(question);
         return Ok(Vec::new());
     }
-    let through = agent == AgentKind::Claude && kind != QuestionKind::Message;
+    let through = can(agent).answers == Answers::Hook && kind != QuestionKind::Message;
     let (output, steps) = if through {
         let (output, steps) = through_hook(open, answer)?;
         if !open.hook_waits() {

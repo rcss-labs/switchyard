@@ -1,12 +1,13 @@
 //! Configuration methods: settings, credentials, hosts, repos, notes.
 
 use super::creds::valid_env_name;
+use super::kinds::{program_kinds, settings_path};
 use super::*;
 use crate::call::HostsAddParams;
 use switchyard_intake::check::yumdrake_server;
 use switchyard_intake::obsidian;
 use switchyard_proto::{
-    AgentKind, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, LOCAL_HOST,
+    CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, LOCAL_HOST,
 };
 use switchyard_secrets::{Secret, SecretsError};
 
@@ -37,8 +38,12 @@ impl Engine {
         let mut merged = serde_json::to_value(self.settings()).map_err(internal)?;
         let sent_json = serde_json::to_value(&sent).map_err(internal)?;
         if let (Some(to), Some(from)) = (merged.as_object_mut(), sent_json.as_object()) {
-            for (key, value) in from.iter().filter(|(k, _)| keys.contains(k)) {
-                to.insert(key.clone(), value.clone());
+            for key in keys {
+                // A key that is left out when empty was sent as empty.
+                match from.get(key) {
+                    Some(value) => to.insert(key.clone(), value.clone()),
+                    None => to.remove(key),
+                };
             }
         }
         let mut settings: switchyard_proto::Settings =
@@ -70,12 +75,10 @@ impl Engine {
                 "a tool is named without a path or arguments, at most 50 of them",
             ));
         }
-        for (agent, path) in [
-            (AgentKind::Claude, &settings.claude_path),
-            (AgentKind::Codex, &settings.codex_path),
-        ] {
+        for agent in program_kinds() {
+            let path = settings_path(&settings, agent);
             // An unchanged path that stopped working must not block saving something else.
-            if !path.trim().is_empty() && *path != self.program_setting(agent) {
+            if !path.trim().is_empty() && path != self.kind_setting(agent) {
                 self.check_program(path).map_err(invalid)?;
             }
         }
@@ -246,6 +249,7 @@ impl Engine {
             update_command: None,
             claude_path: Some(claude_path),
             codex_path: Some(codex_path),
+            opencode_path: None,
         };
         self.store.upsert_host(&host).map_err(store_err)?;
         to_value(&host)
@@ -293,9 +297,9 @@ impl Engine {
         let found = if name == LOCAL_HOST {
             let engine = self.arc();
             let clis = tokio::task::spawn_blocking(move || {
-                [AgentKind::Claude, AgentKind::Codex]
+                program_kinds()
                     .map(|agent| engine.check_cli(agent, CHECK_LIMIT))
-                    .to_vec()
+                    .collect::<Vec<_>>()
             })
             .await
             .map_err(internal)?;
