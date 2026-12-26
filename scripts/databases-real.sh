@@ -79,7 +79,12 @@ build() { ${SY_BUILD_WRAPPER:+"$SY_BUILD_WRAPPER"} "$@"; }
 # A reader that went away (`| tee` and Ctrl-C) must not stop the cleanup at its first line.
 say() { echo "databases-real: $1" || true; }
 pass() { say "PASS: $1"; passes=$((passes + 1)); }
-fail() { say "FAIL: $1" >&2; failures=$((failures + 1)); }
+# A failure is also written to a file of the run: one made in a `$(...)` does not reach this count.
+fail() {
+  say "FAIL: $1" >&2
+  failures=$((failures + 1))
+  [[ -z $work ]] || printf '%s\n' "${1//$'\n'/ }" >>"$work/failed"
+}
 die() { say "$1" >&2; exit "${2:-1}"; }
 # What is printed of a log or an output never holds one of this run's passwords.
 redacted() {
@@ -133,6 +138,8 @@ cleanup() {
     if wait "$!"; then passes=$((passes + 1)); else failures=$((failures + 1)); fi
     set +m
   fi
+  # The failures made in subshells count too.
+  if [[ -n $work && -f $work/failed ]]; then failures=$(($(wc -l <"$work/failed"))); fi
   if [[ -n $work ]] && ! rm -rf "$work"; then
     fail "$work could not be removed"
   fi
@@ -697,7 +704,23 @@ in_core() { docker exec -i "$run_id-core" "$@"; }
 # The sshd that forwards (`server`), the one that does not (`closed`) and the host (`box`).
 in_root() { local name=$1; shift; docker exec -i --user root "$run_id-$name" "$@"; }
 
-log_lines() { docker logs "$run_id-$1" 2>&1 | grep -acE -- "$2" || true; } # container, pattern
+# Lines of a container's log that match. A look-up that fails is a failure, and prints -1, which
+# no count of the checks equals.
+log_lines() { # container, pattern
+  local text count status=0
+  if ! text="$(docker logs "$run_id-$1" 2>&1)"; then
+    fail "the log of $1 could not be read"
+    echo -1
+    return 0
+  fi
+  count="$(printf '%s\n' "$text" | grep -acE -- "$2")" || status=$?
+  if ((status > 1)); then
+    fail "the search of the log of $1 failed: exit $status"
+    echo -1
+    return 0
+  fi
+  echo "$count"
+}
 
 wait_log() { # container, pattern, how often
   local deadline=$((SECONDS + 90))
@@ -938,9 +961,97 @@ mongo_database() { # name, login, [change]
   save_database "$1" mongodb mongo "$2" ca-rsa "${3:-.}" <<<"${!secret}"
 }
 
+# ---- the passwords that must not be found ---------------------------------------
+
+# Whether a password is in a file of this run, here on the host: 0 yes, 1 no. A search that
+# fails ends the run: a failed search is not a clean one.
+secret_in() { # file
+  local status=0
+  grep -qaF -f <(printf '%s\n' "$secrets") "$1" || status=$?
+  case $status in
+    0 | 1) return "$status" ;;
+    *) abort "the search of $1 for a password failed: exit $status" ;;
+  esac
+}
+
+# Whether one of the lines on standard input is in a file of a computer, as root: 0 yes, 1 no.
+# The paths are of the computer; a path that is not there is a failed search.
+files_hold() { # computer, paths...
+  local computer=$1 status=0
+  shift
+  docker exec -i --user root "$run_id-$computer" grep -rqsaF -D skip --exclude=aws-token -f - "$@" || status=$?
+  case $status in
+    0 | 1) return "$status" ;;
+    *) abort "the search of the files of $computer failed: exit $status" ;;
+  esac
+}
+
+# Python of the process search: one of the lines on standard input is in the command line or the
+# environment of a process. Exit 0 yes, 1 no, 2 a failed read. A process that ends meanwhile is
+# passed over; one of another user cannot be read by this user, and is passed over too (here
+# only the init of a container and sshd, which hold no password).
+secret_processes_py='
+import errno, glob, sys
+needles = [line.encode() for line in sys.stdin.read().split("\n") if line]
+try:
+    for path in glob.glob("/proc/[0-9]*/cmdline") + glob.glob("/proc/[0-9]*/environ"):
+        try:
+            data = open(path, "rb").read()
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.ESRCH, errno.EACCES):
+                continue
+            raise
+        if any(needle in data for needle in needles):
+            sys.exit(0)
+    sys.exit(1)
+except OSError:
+    sys.exit(2)
+'
+
+# Whether one of the lines on standard input is in a command line or an environment of a process of
+# a computer: 0 yes, 1 no. A failed search ends the run.
+processes_hold() { # computer
+  local status=0
+  docker exec -i "$run_id-$1" python3 -I -c "$secret_processes_py" || status=$?
+  case $status in
+    0 | 1) return "$status" ;;
+    *) abort "the search of the processes of $1 failed: exit $status" ;;
+  esac
+}
+
+# Searches what a password must not reach, and reports it. The test itself gives a password in
+# these places, which are not searched: /tmp/aws-token, where the stand-in `aws` reads its token
+# (on Core and the agent's computer, --exclude=aws-token); /run/sy/admin-password, /tmp/pgpass and
+# /tmp/sent-without-tls, which are in the database containers, not here. Core's key store,
+# /run/sy-secrets, holds the passwords on purpose and is not searched.
+search_for_secrets() {
+  local found=""
+  # Positive controls: Core's log holds a line that must be there, and the key store holds the
+  # passwords; so the searches below can find what they look for.
+  in_core sh -c 'echo sy-log-marker >/proc/1/fd/1' || abort "Core's log got no marker"
+  wait_log core 'sy-log-marker' 1
+  files_hold core /run/sy-secrets <<<"$secrets" || abort "the key store holds no password"
+
+  docker logs "$run_id-core" >"$work/log-core" 2>&1 || abort "Core's log could not be read"
+  if secret_in "$work/log-core"; then found+=" Core's log"; fi
+  if files_hold core /home/tester /run/sy /tmp <<<"$secrets"; then found+=" files of Core"; fi
+  if files_hold agent /home/tester /run/sy /tmp <<<"$secrets"; then found+=" files of the agent's computer"; fi
+  if files_hold box /home/key /tmp /opt/sy <<<"$secrets"; then found+=" files of the host"; fi
+  if [[ -n $found ]]; then
+    fail "a password is in:$found"
+  else
+    pass "no password in the files or Core's log of Core, the agent's computer or the host"
+  fi
+}
+
 # ---- what an agent runs ---------------------------------------------------------
 
 agent_yard() { docker exec -i -e "SWITCHYARD_SESSION_ID=$session" "$run_id-agent" timeout 120 /opt/sy/yard "$@"; }
+agent_yard_as() { # session, arguments of yard
+  local id=$1
+  shift
+  docker exec -i -e "SWITCHYARD_SESSION_ID=$id" "$run_id-agent" timeout 120 /opt/sy/yard "$@" </dev/null
+}
 
 # Sets code, out, err, took.
 yard_does() {
@@ -948,6 +1059,9 @@ yard_does() {
   code=0
   agent_yard "$@" </dev/null >"$work/out" 2>"$work/err" || code=$?
   took=$((SECONDS - started))
+  # Before the output is redacted: a password in it is a failure.
+  if secret_in "$work/out"; then fail "yard $1 printed a password on its standard output"; fi
+  if secret_in "$work/err"; then fail "yard $1 printed a password on its standard error"; fi
   out="$(redacted <"$work/out")"
   err="$(redacted <"$work/err")"
 }
@@ -1102,7 +1216,7 @@ scenario_findings() {
   local row login name
   for row in 'sleeper|orders|a right reached only by SET ROLE' 'columns|cols_only|a right on one column' \
     'sequencer|counters|UPDATE on a sequence' 'maintainer|theirs|MAINTAIN' 'keeper|owned_by|a table of its own' \
-    'signaller|pg_signal_backend|a predefined role that is no reading one' 'maker|role|CREATEROLE'; do
+    'signaller|pg_signal_backend|a predefined role that is no reading one' 'maker|It may create roles.|CREATEROLE'; do
     IFS='|' read -r login name what <<<"$row"
     reading "f-$login" "$login"
     held_back "f-$login" "$name" "$login" "$what"
@@ -1127,8 +1241,8 @@ scenario_refused_statements() {
   local marker=sy-never-sent-3 row statement word
   reading pg reader
   mongo_database mg reader
-  for row in "COPY orders TO PROGRAM 'id'|COPY" "DO \$\$ BEGIN PERFORM '$marker'; END \$\$|DO" \
-    "DELETE FROM orders WHERE state = '$marker'|DELETE" "  /* x */ SET statement_timeout = 0|SET"; do
+  for row in "COPY orders TO PROGRAM 'id' /* $marker */|COPY" "DO \$\$ BEGIN PERFORM '$marker'; END \$\$|DO" \
+    "DELETE FROM orders WHERE state = '$marker'|DELETE" "  /* x */ SET statement_timeout = 0 /* $marker */|SET"; do
     statement="${row%|*}" word="${row##*|}"
     not_run pg "$statement" "yard query only reads: $word is not one of" "$word is refused by its first word"
   done
@@ -1472,9 +1586,11 @@ scenario_no_forwarding() {
 
 # ---- what ends a query ----------------------------------------------------------
 
-# The process ids of the agent's computer, without the one that looks.
+# The process ids of the agent's computer, without the one that looks. A failed listing is a
+# failure, and prints nothing that could be taken for an empty list.
 agent_processes() {
-  in_agent python3 -I -c '
+  local listing
+  if ! listing="$(in_agent python3 -I -c '
 import glob, os
 for path in glob.glob("/proc/[0-9]*"):
     pid = int(path[6:])
@@ -1484,12 +1600,33 @@ for path in glob.glob("/proc/[0-9]*"):
         continue
     if pid != os.getpid() and words[0]:
         print(pid, b" ".join(words).decode("latin1")[:80])
-' | sort
+')"; then
+    fail "the processes of the agent's computer were not listed"
+    return 1
+  fi
+  printf '%s\n' "$listing" | sort
 }
 # What runs now and did not run in the list given.
-left_since() { comm -13 <(printf '%s\n' "$1") <(agent_processes); }
-nothing_left() { [[ -z $(left_since "$1") ]]; }
-runs_of() { agent_processes | grep -cE -- "$1" || true; } # pattern
+left_since() { # the list before
+  local now
+  now="$(agent_processes)" || return 1
+  comm -13 <(printf '%s\n' "$1") <(printf '%s\n' "$now")
+}
+nothing_left() { # the list before
+  local left
+  left="$(left_since "$1")" || return 1
+  [[ -z $left ]]
+}
+runs_of() { # pattern
+  local now count status=0
+  now="$(agent_processes)" || return 1
+  count="$(printf '%s\n' "$now" | grep -cE -- "$1")" || status=$?
+  if ((status > 1)); then
+    fail "the search of the processes for $1 failed: exit $status"
+    return 1
+  fi
+  echo "$count"
+}
 interrupt_query() {
   in_agent python3 -I -c '
 import glob, os, signal
@@ -1515,7 +1652,7 @@ lives() {
 # name, what. The query is running; SIGINT ends it.
 interrupted() {
   local running code=0 before
-  before="$(agent_processes)"
+  before="$(agent_processes)" || abort "the processes of the agent's computer were not listed"
   agent_yard query "$1" "SELECT pg_sleep(97)" </dev/null >"$work/out" 2>"$work/err" &
   running=$!
   await 30 "the query to interrupt did not start" some_active
@@ -1548,7 +1685,7 @@ scenario_interrupted() {
   remove_server pg gate
 
   aws_database rds sy-slow
-  before="$(agent_processes)"
+  before="$(agent_processes)" || abort "the processes of the agent's computer were not listed"
   logged="$(logins postgres tokenuser)"
   agent_yard query rds "SELECT 1" </dev/null >"$work/out" 2>"$work/err" &
   running=$!
@@ -1567,7 +1704,7 @@ scenario_stopped_through_sshd() {
   local seconds before
   accepted_server gate server
   reading pg reader "$(through_of gate) | .limits = {seconds: 5, rows: 5}"
-  before="$(agent_processes)"
+  before="$(agent_processes)" || abort "the processes of the agent's computer were not listed"
   query pg "SELECT pg_sleep(60)"
   [[ $code -eq 1 && $err == *"Stopped after 5 seconds."* && $took -le 20 ]] &&
     pass "through an sshd a statement is stopped at the limit ($took s of 5 s)" ||
@@ -1582,32 +1719,43 @@ scenario_stopped_through_sshd() {
 
 # ---- who gets the password ------------------------------------------------------
 
-# Whether one of the lines on standard input is in a command line or environment of a process of
-# the agent's computer.
-in_processes() { in_agent sh -c 'grep -qsaF -f - /proc/[0-9]*/cmdline /proc/[0-9]*/environ'; }
-
 scenario_no_secret_anywhere() {
   local i running found=""
+  # Positive controls: a process of each computer with a marker in its environment is found.
   docker exec -d -e SY_MARK=a-marker-in-the-environment "$run_id-agent" sleep 30
+  docker exec -d -e SY_MARK=a-marker-in-the-core "$run_id-core" sleep 30
   sleep 1
-  in_processes <<<a-marker-in-the-environment || abort "the search of /proc does not find an environment variable"
+  processes_hold agent <<<a-marker-in-the-environment ||
+    abort "the search of the processes of the agent's computer does not find an environment variable"
+  processes_hold core <<<a-marker-in-the-core ||
+    abort "the search of the processes of Core does not find an environment variable"
+
   accepted_server gate server
   reading pg reader "$(through_of gate)"
+  # The processes of the agent's computer while its query runs.
   agent_yard query pg "SELECT pg_sleep(20)" </dev/null >"$work/out" 2>&1 &
   running=$!
   await 30 "the slow query did not start" some_active
   for i in $(seq 1 10); do
-    if in_processes <<<"$secrets"; then found="a command line or environment of the agent's computer"; fi
+    if processes_hold agent <<<"$secrets"; then found="a command line or environment of the agent's computer"; fi
   done
   wait "$running" || fail "the slow query ended with $?"
-  if grep -qaF -f <(printf '%s\n' "$secrets") "$work/out"; then found="the output of yard query"; fi
-  if in_core sh -c 'grep -rqsaF -D skip -f - /home/tester /run/sy' <<<"$secrets"; then found="a file of Core"; fi
-  if docker logs "$run_id-core" 2>&1 | grep -aF -f <(printf '%s\n' "$secrets") >/dev/null; then found="Core's log"; fi
-  in_core sh -c 'grep -rqsaF -f - /run/sy-secrets' <<<"$secrets" || abort "the key store holds no password"
+  if secret_in "$work/out"; then found="the output of yard query"; fi
+
+  # The processes of Core while a server is tried: until the try ends, and at least once.
+  try_server pg &
+  running=$!
+  while :; do
+    if processes_hold core <<<"$secrets"; then found="a command line or environment of Core during a try"; fi
+    kill -0 "$running" 2>/dev/null || break
+  done
+  wait "$running" || fail "the try of a database through a server ended with $?"
+
+  search_for_secrets
   if [[ -n $found ]]; then
     fail "a password is in $found"
   else
-    pass "no password in a command line or environment while a query runs, or in a file or log of Core"
+    pass "no password in a command line or environment of Core or the agent's computer, while a query runs or a try does"
   fi
   remove_server pg gate
 }
@@ -1758,10 +1906,13 @@ scenario_finished_agent() {
   local list
   reading pg reader
   try_server pg
+  # Before the discard, or the check after it means nothing: the password is there and was checked.
+  [[ $(field_of pg .state) == ready && $(field_of pg .has_secret) == true && $(field_of pg .access.reads_only) == true ]] ||
+    abort "before the discard: $(server_of pg | jq -c '{state, has_secret, access}')"
   jq -n --arg id "$session" '{id:$id}' | rpc sessions.discard >/dev/null
   sleep 2
   list="$(servers_list)"
-  if ! in_core sh -c 'grep -rqsaF -f - /run/sy-secrets' <<<"$secrets" &&
+  if ! files_hold core /run/sy-secrets <<<"$secrets" &&
     jq -e '.usable == false and (.servers | length > 0 and all(.has_secret == false and .access == null))' <<<"$list" >/dev/null; then
     pass "a finished agent keeps its list, and loses its passwords and what was checked"
   else
@@ -1821,7 +1972,7 @@ box_yard() { # session, arguments of yard
 }
 
 scenario_host() {
-  local far code=0 out
+  local far code=0 out err before running found=""
   docker cp "$work/bin/switchyard-runner" "$run_id-box:/opt/sy/switchyard-runner" >/dev/null
   # What `yard host add` would put there: the Runner, called `yard` too, and the hash of the link
   # key. There is no systemd in a container, so the Runner is started by hand.
@@ -1846,10 +1997,45 @@ scenario_host() {
   [[ $code -eq 0 && $(printf '%s\n' "$out" | tail -n 1) == 10000 ]] &&
     pass "an agent on a host reads the same database, through the link" ||
     fail "yard query on the host: exit $code: $(redacted <"$work/err")"
-  # A database of the host's agent is never answered to another session, and the other way round.
+  # The session of this computer: its database answers here, and is not answered over the link.
+  save_database home postgres postgres reader ca-rsa . "$session" <<<"$secret_reader"
+  gives home "SELECT 1" 1 "the session of this computer answers from the agent's computer"
+  before="$(logins postgres reader)"
   code=0
-  box_yard "$session" query far "SELECT 1" >/dev/null 2>&1 || code=$?
-  ((code == 255)) || fail "over the link of a host, a session of this computer was answered: exit $code"
+  out="$(box_yard "$session" query home "SELECT 1" 2>"$work/err")" || code=$?
+  err="$(redacted <"$work/err")"
+  if [[ $code -eq 255 && -z $out && $err == "yard query: session not found" ]] && (($(logins postgres reader) == before)); then
+    pass "over the link of a host, a session of this computer is not answered, and no login is sent"
+  else
+    fail "over the link of a host, a session of this computer: exit $code, output '${out:0:200}': $err"
+  fi
+  remove_server home
+
+  # The other way round: the host's session asked from this computer is refused, and no login is sent.
+  before="$(logins postgres reader)"
+  code=0
+  out="$(agent_yard_as "$far" query far "SELECT 1" 2>"$work/err")" || code=$?
+  err="$(redacted <"$work/err")"
+  if [[ $code -eq 255 && -z $out ]] && (($(logins postgres reader) == before)); then
+    pass "the host's session asked from this computer is refused, and no login is sent"
+  else
+    fail "the host's session asked from this computer: exit $code, output '${out:0:200}': $err"
+  fi
+
+  # The processes of the host while its query runs, and until it ends.
+  docker exec -d --user key -e SY_MARK=a-marker-on-the-host "$run_id-box" sleep 30
+  sleep 1
+  processes_hold box <<<a-marker-on-the-host || abort "the search of the processes of the host does not find an environment variable"
+  box_yard "$far" query far "SELECT pg_sleep(5)" >/dev/null 2>&1 &
+  running=$!
+  await 30 "the slow query on the host did not start" some_active
+  while :; do
+    if processes_hold box <<<"$secrets"; then found="a command line or environment of the host"; fi
+    kill -0 "$running" 2>/dev/null || break
+  done
+  wait "$running" || fail "the slow query on the host ended with $?"
+  [[ -z $found ]] || fail "a password is in $found"
+
   # Its password would else still be in the key store when the last scenario looks there.
   session="$far" remove_server far
 }
@@ -1889,6 +2075,7 @@ part_two() {
   scenario_aws_expired
   scenario_host
   scenario_review_and_back
+  search_for_secrets
   scenario_finished_agent
 }
 
