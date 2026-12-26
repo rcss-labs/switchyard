@@ -171,7 +171,7 @@ What the design does give: the password is in no chat, log, shell history, proce
 - **A changed key.** The login stops before the password. The server is `needs_you`: "The server's key has changed. Nothing is sent to it until you accept the new key." The panel shows the old and the new fingerprint and "Accept the new key". Nothing is accepted by itself, ever.
 - A key in the owner's own known_hosts does not count here (our call): the owner accepts each server once in the app, per agent.
 - Changing the address or the port of a server forgets its accepted key.
-- **RDP** works the same with the server's certificate: `yard` reads it (the start of an RDP connection, then TLS, sending no login), Core shows its SHA-256 fingerprint, the owner accepts once. A Windows server makes itself a new certificate about twice a year; then it has to be accepted again.
+- **RDP** works the same with the server's certificate: `yard` reads it (the start of an RDP connection and of TLS 1.2, where the certificate is not encrypted yet; it sends no login), Core shows its SHA-256 fingerprint, the owner accepts once. A Windows server makes itself a new certificate about twice a year; then it has to be accepted again. What `yard` reads is what the server shows. That the server really owns the certificate is proved by FreeRDP, which gets the accepted fingerprint, before the password is sent.
 
 ## RDP
 
