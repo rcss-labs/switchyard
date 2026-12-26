@@ -152,4 +152,5 @@ SettingsPane {
         }
     }
     AwsCard { id: awsCard }
+    CalendarCard {}
 }

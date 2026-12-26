@@ -157,6 +157,13 @@ Item {
                 onClicked: dismissAll.ask(page.shownUndismissed())
             }
         }
+        HoldRow {
+            Layout.fillWidth: true
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Layout.topMargin: Look.m
+            onSettingsRequested: { app.connectors.focus("calendar"); page.openSettings("sources") }
+        }
         // Filters: one row, and the search on its own row where the rest leaves it no room.
         Flow {
             id: filters

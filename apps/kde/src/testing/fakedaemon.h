@@ -232,6 +232,26 @@ public:
     void serversChanged(const QString &session);
     void setServer(const QString &session, const QString &id, const QJsonObject &changes); // a null value removes a field
 
+    // calendar.* and hold.* (fakecalendar.cpp, docs/api.md "Calendar and held notifications"), answered from the
+    // fixtures of crates/proto. `seedCalendar` adds the capabilities. Nothing here goes to Google.
+    void installCalendar();
+    void seedCalendar();
+    void calendarWithoutClient();
+    void calendarFree(int minutes);                 // a meeting with a call link begins in that long
+    void calendarInMeeting(int held);               // a meeting runs and holds
+    void calendarProblem();                         // the row says that an account must sign in again
+    void holdByHand(int minutes, int held);
+    void holdOff();
+    void endSignIn(const QString &problem);         // empty: it worked
+    void calendarChanged();
+    void holdChanged();
+    QJsonObject calendarAccounts, calendarNow, holdState{{"on", false}, {"held", 0}};
+    QString calendarSignInUrl = QStringLiteral("http://127.0.0.1:8099/o/oauth2/v2/auth?state=stand-in");
+    QPointer<QLocalSocket> signInLink;              // the connection of the sign-in that waits
+    int calendarCancelled = 0, calendarSignInsClosed = 0;
+    QList<QJsonObject> calendarClients;             // params of calendar.set_client
+    QList<int> holdStarts;                          // minutes of hold.start
+
     // copies.* (fakecopies.cpp, docs/api.md "Copies"). `seedCopies` adds the capability and invented copies. A job
     // goes on only when the test moves it with `moveJob` and `endJob`.
     void installCopies();

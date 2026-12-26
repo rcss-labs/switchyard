@@ -41,6 +41,7 @@
 #include "client/links.h"
 #include "testing/fakedaemon.h"
 #include "models/connectors.h"
+#include "models/calendar.h"
 #include "models/itemactions.h"
 
 using namespace sy;
@@ -2848,6 +2849,130 @@ private slots:
         QTRY_VERIFY(!shown(s, "sourcesSave"));
         QCOMPARE(amount->property("text").toString(), QString("0"));
         QCOMPARE(::textOf(s, "awsTagKey"), QString());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // Calendar and held notifications: the card and the row in every state, nothing outside the card.
+    void theCalendarCardAndRowLoadInEveryState()
+    {
+        Harness s;
+        s.daemon.seedCalendar();
+        QVERIFY(s.waitConnected());
+        QTRY_COMPARE(s.controller.calendar()->accounts().size(), 2);
+        const auto outside = [&] {
+            QStringList out;
+            for (const QString &what : cutOff(s.itemNamed("calendarCard")))
+                if (what.startsWith("outside")) out << what;
+            return out;
+        };
+        const auto cardPictures = [&](const QString &name) {
+            for (const auto &[size, suffix] : {std::pair{QSize(1360, 860), ""}, std::pair{QSize(960, 640), "-small"}}) {
+                s.window->resize(size);
+                s.settle(300);
+                auto *card = s.itemNamed("calendarCard");
+                s.scrollTo("calendarCard");
+                QVERIFY2(outside().isEmpty(), qPrintable(name + " " + outside().join(", ")));
+                s.shot(schemeName() + "-" + name + suffix);
+                auto *flick = card->parentItem();
+                while (flick && flick->metaObject()->indexOfProperty("contentY") < 0) flick = flick->parentItem();
+                QVERIFY(flick);
+                // A card longer than the window: the rest of it, too.
+                const double top = flick->property("contentY").toDouble(), view = flick->height();
+                if (card->height() <= view) continue;
+                flick->setProperty("contentY", top + view - 80);
+                s.settle(150);
+                s.shot(schemeName() + "-" + name + "-lower" + suffix);
+                if (card->height() <= 2 * view - 80) continue;
+                flick->setProperty("contentY", top + card->height() - view + 8);
+                s.settle(150);
+                s.shot(schemeName() + "-" + name + "-end" + suffix);
+            }
+        };
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "calendarCard"));
+        cardPictures("calendar-two-accounts");
+
+        s.controller.calendar()->signIn();
+        QTRY_VERIFY(shown(s, "calendarCancel") && shown(s, "calendarWaiting"));
+        cardPictures("calendar-waiting");
+        s.daemon.endSignIn("Sign-in was not finished.");
+        QTRY_VERIFY(shown(s, "calendarSignInProblem"));
+        QVERIFY(!shown(s, "calendarWaiting") && !shown(s, "calendarCancel"));
+        cardPictures("calendar-failed");
+
+        QMetaObject::invokeMethod(s.itemNamed("calendarDisconnect"), "clicked");
+        QTRY_VERIFY(s.itemNamed("calendarDisconnectButtons"));
+        s.settle(300);
+        s.shot(schemeName() + "-calendar-disconnect-asks-small");
+        QVERIFY(QMetaObject::invokeMethod(s.itemNamed("calendarDisconnectButtons"), "rejected"));
+        s.settle(300);
+
+        // Long names shorten; they push nothing out of the card.
+        QJsonObject accounts = s.daemon.calendarAccounts;
+        QJsonArray list = accounts.value("accounts").toArray();
+        QJsonObject first = list.at(0).toObject();
+        first.insert("account", "dana.from.the.department.of.very.long.addresses.and.more@subdomain.example-university.example.com");
+        QJsonArray calendars = first.value("calendars").toArray();
+        QJsonObject team = calendars.at(1).toObject();
+        team.insert("name", "Release planning, on-call rotation and everything else that the whole platform team shares with every other team");
+        calendars.replace(1, team);
+        first.insert("calendars", calendars);
+        list.replace(0, first);
+        accounts.insert("accounts", list);
+        s.daemon.calendarAccounts = accounts;
+        s.daemon.calendarChanged();
+        QTRY_VERIFY(shown(s, "calendarName-team@group.calendar.google.com")
+                    && s.itemNamed("calendarName-team@group.calendar.google.com")->property("text").toString().startsWith("Release"));
+        cardPictures("calendar-long-names");
+        QVERIFY(s.itemNamed("calendarName-team@group.calendar.google.com")->property("truncated").toBool());
+
+        s.daemon.calendarWithoutClient();
+        QTRY_VERIFY(shown(s, "calendarSteps"));
+        cardPictures("calendar-no-client");
+
+        // The row, in every form it has.
+        const auto row = [&](const QString &name, const QString &starts) {
+            QTRY_VERIFY2(s.controller.calendar()->row().value("text").toString().startsWith(starts),
+                         qPrintable(s.controller.calendar()->row().value("text").toString()));
+            s.settle(150);
+            QVERIFY(shown(s, "holdRow"));
+            QVERIFY(!s.itemNamed("holdRowText")->property("truncated").toBool());
+            pictures(s, "row-" + name);
+        };
+        s.openInbox();
+        QVERIFY(!shown(s, "holdRow"));
+        s.daemon.calendarFree(48);
+        row("free", "Free for 48 minutes");
+        s.daemon.calendarFree(0);
+        row("now", "Now");
+        s.daemon.calendarInMeeting(3);
+        row("meeting-held", "In a meeting until");
+        QTRY_VERIFY(s.controller.calendar()->row().value("text").toString().endsWith("3 notifications held"));
+        s.daemon.calendarInMeeting(0);
+        QTRY_VERIFY(s.controller.calendar()->row().value("text").toString().endsWith("notifications are held"));
+        pictures(s, "row-meeting-none-held");
+        s.daemon.holdOff();
+        QTRY_VERIFY(!s.controller.hold()->on());
+        row("meeting-not-held", "In a meeting until");
+        QVERIFY(!shown(s, "holdRowButton"));
+        s.daemon.calendarNow = {};
+        s.daemon.calendarChanged();
+        s.daemon.holdByHand(60, 3);
+        row("by-hand", "Notifications are held until");
+        s.daemon.holdOff();
+        QTRY_VERIFY(!s.controller.hold()->on());
+        s.daemon.calendarProblem();
+        row("problem", "Google Calendar:");
+        click(s, "holdRowButton");
+        QTRY_COMPARE(s.controller.settingsSection(), QString("sources"));
+        QTRY_VERIFY(shown(s, "calendarCard"));
+        QStringList tray;
+        s.daemon.holdByHand(60, 3);
+        QTRY_VERIFY(s.controller.hold()->on());
+        for (QAction *action : s.window->trayMenu()->actions())
+            if (!action->isSeparator()) tray << action->text();
+        qInfo().noquote() << "tray menu:" << tray.join(" | ");
+        QVERIFY(tray.contains("Hold notifications for an hour") && tray.contains("Show held notifications (3)"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
