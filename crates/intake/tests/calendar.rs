@@ -685,9 +685,9 @@ fn what_google_refuses_is_told_apart() {
     assert_eq!(google_error(429, ""), GoogleError::Limited);
     assert_eq!(google_error(429, "<html>"), GoogleError::Limited);
     let long =
-        json!({"error": {"message": "x".repeat(900), "errors": [{"reason": "domainPolicy"}]}});
+        json!({"error": {"message": "x".repeat(3000), "errors": [{"reason": "domainPolicy"}]}});
     assert_eq!(
         google_error(403, &long.to_string()),
-        GoogleError::Blocked("x".repeat(200))
+        GoogleError::Blocked("x".repeat(2000))
     );
 }
