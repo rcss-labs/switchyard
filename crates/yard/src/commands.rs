@@ -8,7 +8,8 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 use switchyard_proto::{
-    error_code, method, AgentKind, CreateSession, ListAgents, OpenAgent, Session, WorkspaceRequest,
+    error_code, kinds, method, AgentKind, CreateSession, ListAgents, OpenAgent, Session,
+    WorkspaceRequest,
 };
 
 pub const EXIT_FAILURE: i32 = 1;
@@ -170,11 +171,11 @@ pub struct NewArgs {
 }
 
 fn parse_agent(s: &str) -> Result<AgentKind, String> {
-    match s {
-        "claude" => Ok(AgentKind::Claude),
-        "codex" => Ok(AgentKind::Codex),
-        _ => Err("expected claude or codex".into()),
-    }
+    AgentKind::ALL
+        .iter()
+        .copied()
+        .find(|&kind| kinds::of(kind).wire == s)
+        .ok_or_else(|| "expected claude or codex".into())
 }
 
 #[derive(Subcommand)]
@@ -928,4 +929,18 @@ fn creds_git(
     )?;
     let output = result.get("output").and_then(Value::as_str).unwrap_or("");
     write!(out, "{output}").map_err(io_failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yard_takes_the_agent_words_of_the_table() {
+        for row in kinds::built() {
+            let kind = parse_agent(row.wire).unwrap();
+            assert_eq!(kinds::of(kind).wire, row.wire);
+        }
+        assert_eq!(parse_agent("aider"), Err("expected claude or codex".into()));
+    }
 }

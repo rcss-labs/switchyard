@@ -861,6 +861,7 @@ mod tests {
             update_command: None,
             claude_path: None,
             codex_path: None,
+            opencode_path: None,
         };
         state.apply_event(Event::HostChanged(host.clone()));
         host.status = HostStatus::Connected;

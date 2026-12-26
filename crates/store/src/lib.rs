@@ -20,12 +20,14 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use switchyard_proto::*;
 
+mod agent_usage;
 mod history;
 mod schema;
 mod servers;
 mod telemetry;
 mod timeline;
 
+pub use agent_usage::Totals;
 pub use servers::StoredServer;
 pub use telemetry::UsageOfModel;
 pub use timeline::{Recorded, RecordedLane, StateSpan};
