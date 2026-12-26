@@ -248,6 +248,9 @@ pub struct ServersHostKeyParams {
     /// Base64, as the server offered it.
     #[serde(default)]
     pub key: Option<String>,
+    /// Databases only: `authority` or `none`.
+    #[serde(default)]
+    pub trust: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServersResultParams {
@@ -259,6 +262,9 @@ pub struct ServersResultParams {
     pub outcome: String,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Databases only: what the check of the login found.
+    #[serde(default)]
+    pub access: Option<switchyard_proto::AccessReport>,
 }
 
 fn servers_save_problem(p: &ServersSaveParams) -> Option<FieldProblem> {

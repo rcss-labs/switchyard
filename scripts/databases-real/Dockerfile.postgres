@@ -1,0 +1,27 @@
+# A PostgreSQL of scripts/databases-real.sh. One file for both versions: the script builds it
+# once as it is (the newest) and once with the version of the old rule of the schema `public`.
+ARG IMAGE=postgres:19.0-alpine3.24@sha256:aa5f1dbf672ed8bedc75f350272ce9614808adb0891aeed17ddcc7178b210cb4
+FROM ${IMAGE}
+# python3: for the one check psql cannot make, the row count of `Execute`. Pinned to its minor
+# version only: Alpine drops a package's older revisions, so an exact pin stops building.
+RUN apk add --no-cache 'python3~=3.14' && mkdir -p /opt/sy /certs /run/sy
+# pg_hba: `tokenuser` takes the password itself, as RDS takes its token; `slow` asks an LDAP server
+# that never answers; without TLS only the logins of the checks of `tls.mode` none.
+# The key has to belong to the server's user, which `docker cp` does not give it.
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
+      'chown postgres:postgres /certs/server.key && chmod 600 /certs/server.key' \
+      'chmod 644 /certs/server.crt' \
+      'exec docker-entrypoint.sh "$@"' >/opt/sy/start.sh \
+ && printf '%s\n' 'local all all trust' \
+      'hostssl all tokenuser all password' \
+      'hostssl all slow all ldap ldapserver=server ldapport=3890 ldapprefix="cn=" ldapsuffix=",dc=x"' \
+      'hostssl all all all scram-sha-256' \
+      'hostnossl all reader all scram-sha-256' \
+      'hostnossl all md5user all md5' \
+      'hostnossl all clearuser all password' >/opt/sy/pg_hba.conf \
+ && chmod 755 /opt/sy/start.sh && chmod 644 /opt/sy/pg_hba.conf
+HEALTHCHECK --interval=2s --timeout=5s --retries=30 CMD pg_isready -h 127.0.0.1 -U postgres
+ENTRYPOINT ["/opt/sy/start.sh"]
+CMD ["postgres", "-c", "hba_file=/opt/sy/pg_hba.conf", "-c", "ssl=on", \
+     "-c", "ssl_cert_file=/certs/server.crt", "-c", "ssl_key_file=/certs/server.key", \
+     "-c", "log_connections=on", "-c", "log_statement=all"]

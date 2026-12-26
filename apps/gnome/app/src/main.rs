@@ -18,6 +18,7 @@ mod copies;
 #[cfg(test)]
 mod copies_tests;
 mod ctx;
+mod database_form;
 mod desktop_search;
 mod dialogs;
 mod disconnected;

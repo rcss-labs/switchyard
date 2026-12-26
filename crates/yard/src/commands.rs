@@ -107,6 +107,8 @@ pub enum Command {
     },
     /// Run a command on one of this agent's servers, by its name
     Connect(crate::connect::ConnectArgs),
+    /// Run one read-only statement on one of this agent's databases, by its name
+    Query(crate::query::QueryArgs),
 }
 
 #[derive(Subcommand)]
@@ -483,6 +485,10 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         Command::Connect(args) => {
             let _ = out.flush();
             std::process::exit(crate::connect::run(&ctx, args))
+        }
+        Command::Query(args) => {
+            let _ = out.flush();
+            std::process::exit(crate::query::run(&ctx, args))
         }
     }
 }

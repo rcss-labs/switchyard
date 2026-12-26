@@ -549,6 +549,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_YUMDRAKE,
             switchyard_proto::CAPABILITY_AWS_INBOX,
             switchyard_proto::CAPABILITY_SERVERS,
+            switchyard_proto::CAPABILITY_DATABASES,
             switchyard_proto::CAPABILITY_TELEMETRY,
             switchyard_proto::CAPABILITY_LAUNCHER,
         ]

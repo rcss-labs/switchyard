@@ -295,6 +295,8 @@ pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
 /// `servers.*`, the event `servers_changed` and the notice `server_needs_you`.
 pub const CAPABILITY_SERVERS: &str = "servers";
+/// Databases among an agent's servers (`docs/api.md`, "Databases").
+pub const CAPABILITY_DATABASES: &str = "databases";
 /// The kind `opencode` and `agents.kinds`.
 pub const CAPABILITY_AGENT_OPENCODE: &str = "agent_opencode";
 /// `telemetry.*` and the setting `telemetry`.

@@ -25,6 +25,8 @@ pub struct FakeServers {
     /// What a try of the server with this id finds; else it is ready.
     pub tries: BTreeMap<String, Tried>,
     next: u32,
+    /// Core says the capability `databases`.
+    pub databases: bool,
 }
 
 pub const FINGERPRINT: &str = "SHA256:Bta5dGXHsid8pl8wqy/jg5nNDGLrGsAQqbt5u+yc1w0";
@@ -44,6 +46,8 @@ pub fn no_servers() -> Servers {
             name: "FreeRDP".into(),
             takes_password: true,
         }),
+        database_protocols: Vec::new(),
+        database_howto: BTreeMap::new(),
     }
 }
 
@@ -76,6 +80,13 @@ pub fn server(id: &str, name: &str, protocol: &str, address: &str) -> Server {
         problem: None,
         worked_at: None,
         revision: 1,
+        database: None,
+        tls: None,
+        through: None,
+        aws: None,
+        limits: None,
+        hide: Vec::new(),
+        access: None,
     }
 }
 
@@ -112,6 +123,86 @@ pub fn sample_servers() -> Servers {
     legacy.problem = problem(PROBLEM_REFUSED, "The server refused the password.");
     Servers {
         servers: vec![db, build, desk, legacy],
+        ..no_servers()
+    }
+}
+
+/// Core says it can do databases too, and the first agent has the rows of the design: `db1`, the
+/// Postgres `orders` through it and the MongoDB `events`, whose login can write.
+pub fn enable_databases(data: &mut FakeData) {
+    enable_servers(data);
+    let Some(fake) = data.servers.as_mut() else {
+        return;
+    };
+    fake.databases = true;
+    for list in fake.lists.values_mut() {
+        *list = database_servers();
+    }
+}
+
+/// The three rows of the design, with invented machines.
+pub fn database_servers() -> Servers {
+    let db = sample_servers().servers.remove(0);
+    let now = chrono::Utc::now();
+    let limits = Some(databases::Limits::default());
+    let mut orders = server("d1", "orders", PROTOCOL_POSTGRES, "orders.internal");
+    orders.user = Some("agent_ro".into());
+    orders.database = Some("shop".into());
+    orders.state = STATE_READY.into();
+    orders.worked_at = Some(now);
+    orders.host_key.state = HOST_KEY_ACCEPTED.into();
+    orders.tls = Some(Tls {
+        mode: TLS_CA.into(),
+        ca: Some(CaPrint {
+            name: "global-bundle.pem".into(),
+            certificates: 108,
+            sha256: "0f".repeat(32),
+        }),
+    });
+    orders.through = Some(db.id.clone());
+    orders.limits = limits;
+    orders.hide = ["email", "phone", "*name*"].map(String::from).to_vec();
+    orders.access = Some(Access {
+        checked_at: now,
+        reads_only: true,
+        findings: Vec::new(),
+    });
+    let finding = "It may insert and remove in \"events\".";
+    let mut events = server("d2", "events", PROTOCOL_MONGODB, "10.0.4.9");
+    events.user = Some("reader".into());
+    events.database = Some("events".into());
+    events.state = STATE_NEEDS_YOU.into();
+    events.problem = problem(
+        PROBLEM_CAN_WRITE,
+        "This login can write: It may insert and remove in \"events\". \
+         Use a login that can only read.",
+    );
+    events.tls = Some(Tls {
+        mode: TLS_PINNED.into(),
+        ca: None,
+    });
+    events.limits = limits;
+    events.access = Some(Access {
+        checked_at: now,
+        reads_only: false,
+        findings: vec![finding.into()],
+    });
+    let howto = [
+        (
+            PROTOCOL_POSTGRES,
+            "CREATE ROLE LOGIN LOGIN PASSWORD '...';\nGRANT pg_read_all_data TO LOGIN;\n\
+             REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
+        ),
+        (
+            PROTOCOL_MONGODB,
+            "db.getSiblingDB(\"admin\").createUser({user: \"LOGIN\", pwd: passwordPrompt(), \
+             roles: [{role: \"read\", db: \"DATABASE\"}]})",
+        ),
+    ];
+    Servers {
+        servers: vec![db, orders, events],
+        database_protocols: DATABASE_PROTOCOLS.iter().map(|p| p.to_string()).collect(),
+        database_howto: howto.map(|(k, v)| (k.to_string(), v.to_string())).into(),
         ..no_servers()
     }
 }
@@ -216,6 +307,23 @@ impl FakeServers {
                 kept.user = input.user;
                 kept.auth = input.auth;
                 kept.key_file = input.key_file;
+                let saved = kept.tls.take().and_then(|t| t.ca);
+                kept.tls = input.tls.map(|tls| {
+                    let new = tls.ca.map(|text| CaPrint {
+                        name: input.ca_name.clone().unwrap_or_default(),
+                        certificates: pem_certificates(&text).map_or(0, |c| c.len() as u32),
+                        sha256: "0f".repeat(32),
+                    });
+                    Tls {
+                        ca: new.or(saved).filter(|_| tls.mode == TLS_CA),
+                        mode: tls.mode,
+                    }
+                });
+                kept.database = input.database;
+                kept.through = input.through;
+                kept.aws = input.aws;
+                kept.limits = input.limits;
+                kept.hide = input.hide;
                 kept.revision += 1;
             }
             method::SERVERS_REMOVE => list.servers.retain(|s| s.id != id),
