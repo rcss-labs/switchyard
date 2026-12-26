@@ -2,6 +2,7 @@
 //! as a line for the files the agents read, and written only on the owner's click. Messages are
 //! read from the search index of this computer; each tool judges only its own conversations.
 
+use super::kinds::{can, question_kinds};
 use super::sessions::github_repo;
 use super::suggest::{one_line, Headless, Run};
 use super::teach_files as files;
@@ -579,7 +580,8 @@ impl Engine {
         let mut known = in_files.clone();
         known.extend(answered().map(|e| e.line.clone()));
         let (mut found, mut problems, mut judged) = (Vec::new(), Vec::new(), 0);
-        for agent in [AgentKind::Claude, AgentKind::Codex] {
+        // Those whose conversations are read and who can be asked about them.
+        for agent in question_kinds().filter(|&agent| can(agent).search) {
             let candidates = candidates(&messages, agent);
             if candidates.ids.len() < 2 {
                 continue;

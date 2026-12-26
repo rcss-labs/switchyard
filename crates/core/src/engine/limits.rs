@@ -2,6 +2,7 @@
 //! line, Codex in its logs. Nothing is estimated from tokens. Only when the owner switched it on,
 //! an app types one line into an agent that a limit had stopped.
 
+use super::kinds::limit_kinds;
 use super::questions::agent_of;
 use super::*;
 use chrono::{Local, TimeDelta};
@@ -337,9 +338,10 @@ fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc
 }
 
 fn delay(stop: &Stop) -> TimeDelta {
-    match stop.stop.agent == AgentKind::Claude && !stop.own_refused {
-        true => CLAUDE_FIRST,
-        false => CONTINUE_AFTER,
+    match stop.stop.agent {
+        // Claude can go on by itself, so it is given longer before Switchyard does it.
+        AgentKind::Claude if !stop.own_refused => CLAUDE_FIRST,
+        AgentKind::Claude | AgentKind::Codex => CONTINUE_AFTER,
     }
 }
 
@@ -348,10 +350,7 @@ fn clock(at: DateTime<Utc>) -> String {
 }
 
 fn tool_name(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => "Claude Code",
-        AgentKind::Codex => "Codex",
-    }
+    switchyard_proto::kinds::of(agent).name
 }
 
 fn window_name(minutes: u32) -> String {
@@ -625,7 +624,7 @@ impl Engine {
             .collect();
         let state = self.limits.state.lock().unwrap();
         let mut tools = Vec::new();
-        for agent in [AgentKind::Claude, AgentKind::Codex] {
+        for agent in limit_kinds() {
             let mut known: Vec<&Tool> = state.tools.iter().filter(|t| t.agent == agent).collect();
             // This computer first: a host with the same reset times has the same login.
             known.sort_by_key(|t| (t.host != LOCAL_HOST, t.host.clone()));
@@ -738,12 +737,15 @@ impl Engine {
             let used = used.reduce(f64::max)?;
             (self.program(agent).source != ProgramSource::Missing).then_some(used)
         };
-        let claude = fullest(AgentKind::Claude)?;
-        let codex = fullest(AgentKind::Codex)?;
-        match (claude - codex).abs() >= 10.0 {
-            true if claude < codex => Some(AgentKind::Claude),
-            true => Some(AgentKind::Codex),
-            false => None,
+        // Every tool's figure is needed to say that one has more left.
+        let mut used = Vec::new();
+        for agent in limit_kinds() {
+            used.push((fullest(agent)?, agent));
+        }
+        used.sort_by(|a, b| a.0.total_cmp(&b.0));
+        match used[..] {
+            [(least, agent), (next, _), ..] if next - least >= 10.0 => Some(agent),
+            _ => None,
         }
     }
 
@@ -765,7 +767,14 @@ impl Engine {
             .list_sessions()
             .unwrap_or_default()
             .into_iter()
-            .filter(|s| s.agent == AgentKind::Codex && !is_over(s.state))
+            .filter(|s| {
+                // Claude's figures come with its status line.
+                let in_logs = match s.agent {
+                    AgentKind::Codex => true,
+                    AgentKind::Claude => false,
+                };
+                in_logs && !is_over(s.state)
+            })
             .collect();
         {
             let mut passing = self.limits.passing.lock().unwrap();

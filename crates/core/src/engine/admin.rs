@@ -1,12 +1,13 @@
 //! Configuration methods: settings, credentials, hosts, repos, notes.
 
 use super::creds::valid_env_name;
+use super::kinds::{program_kinds, settings_path};
 use super::*;
 use crate::call::HostsAddParams;
 use switchyard_intake::check::yumdrake_server;
 use switchyard_intake::obsidian;
 use switchyard_proto::{
-    AgentKind, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, LOCAL_HOST,
+    CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, LOCAL_HOST,
 };
 use switchyard_secrets::{Secret, SecretsError};
 
@@ -74,12 +75,10 @@ impl Engine {
                 "a tool is named without a path or arguments, at most 50 of them",
             ));
         }
-        for (agent, path) in [
-            (AgentKind::Claude, &settings.claude_path),
-            (AgentKind::Codex, &settings.codex_path),
-        ] {
+        for agent in program_kinds() {
+            let path = settings_path(&settings, agent);
             // An unchanged path that stopped working must not block saving something else.
-            if !path.trim().is_empty() && *path != self.program_setting(agent) {
+            if !path.trim().is_empty() && path != self.kind_setting(agent) {
                 self.check_program(path).map_err(invalid)?;
             }
         }
@@ -298,9 +297,9 @@ impl Engine {
         let found = if name == LOCAL_HOST {
             let engine = self.arc();
             let clis = tokio::task::spawn_blocking(move || {
-                [AgentKind::Claude, AgentKind::Codex]
+                program_kinds()
                     .map(|agent| engine.check_cli(agent, CHECK_LIMIT))
-                    .to_vec()
+                    .collect::<Vec<_>>()
             })
             .await
             .map_err(internal)?;

@@ -1,13 +1,11 @@
 //! Which `claude` and `codex` on this computer are used: the owner's setting, else the one found.
 
+use super::kinds::{host_kind_setting, program_kinds};
 use super::*;
 use switchyard_proto::{AgentKind, AgentProgram, ProgramSource};
 
 pub(super) fn name(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-    }
+    switchyard_proto::kinds::of(agent).program
 }
 
 fn unusable(agent: AgentKind, problem: Option<String>) -> switchyard_proto::CliCheck {
@@ -24,14 +22,6 @@ fn unusable(agent: AgentKind, problem: Option<String>) -> switchyard_proto::CliC
 }
 
 impl Engine {
-    pub(crate) fn program_setting(&self, agent: AgentKind) -> String {
-        let settings = self.settings();
-        match agent {
-            AgentKind::Claude => settings.claude_path,
-            AgentKind::Codex => settings.codex_path,
-        }
-    }
-
     /// The full path of a program the owner typed, or why it cannot be used.
     pub(crate) fn check_program(&self, typed: &str) -> Result<String, String> {
         switchyard_runner::programs::check_typed(typed, &self.cfg.home)
@@ -40,7 +30,7 @@ impl Engine {
     /// The owner's choice, if there is one. A choice that stopped working is an error: another
     /// copy is never started in its place without the owner knowing.
     pub(crate) fn chosen_program(&self, agent: AgentKind) -> Result<Option<String>, String> {
-        let setting = self.program_setting(agent);
+        let setting = self.kind_setting(agent);
         if setting.trim().is_empty() {
             return Ok(None);
         }
@@ -58,10 +48,7 @@ impl Engine {
         agent: AgentKind,
     ) -> Result<Option<String>, String> {
         let stored = self.store.get_host(host).map_err(|e| e.to_string())?;
-        let setting = stored.and_then(|h| match agent {
-            AgentKind::Claude => h.claude_path,
-            AgentKind::Codex => h.codex_path,
-        });
+        let setting = stored.and_then(|h| host_kind_setting(&h, agent));
         let Some(setting) = setting.filter(|s| !s.trim().is_empty()) else {
             return Ok(None);
         };
@@ -79,18 +66,20 @@ impl Engine {
         host: &str,
     ) -> Result<Vec<switchyard_proto::CliCheck>, String> {
         let ws = self.workspace(host).map_err(|e| e.message)?;
-        let agents = [AgentKind::Claude, AgentKind::Codex];
-        let (mut chosen, mut problems) = ([None, None], [None, None]);
-        for (at, agent) in agents.into_iter().enumerate() {
+        // The Runner is asked with one place for each kind, by name.
+        let (mut chosen, mut problems) = ([None, None], Vec::new());
+        for agent in program_kinds() {
             match self.chosen_program_on(host, &ws, agent).await {
-                Ok(path) => chosen[at] = path,
-                Err(problem) => problems[at] = Some(problem),
+                Ok(path) => match agent {
+                    AgentKind::Claude => chosen[0] = path,
+                    AgentKind::Codex => chosen[1] = path,
+                },
+                Err(problem) => problems.push((agent, problem)),
             }
         }
         let mut clis = ws.check_clis(chosen).await.map_err(|e| e.0)?;
-        for (agent, problem) in agents.into_iter().zip(problems) {
-            let entry = clis.iter_mut().find(|c| c.agent == agent);
-            if let (Some(entry), Some(problem)) = (entry, problem) {
+        for (agent, problem) in problems {
+            if let Some(entry) = clis.iter_mut().find(|c| c.agent == agent) {
                 *entry = unusable(agent, Some(problem));
             }
         }
@@ -99,10 +88,7 @@ impl Engine {
 
     /// Blocks while the owner's shell starts.
     pub(crate) fn program(&self, agent: AgentKind) -> AgentProgram {
-        let overridden = match agent {
-            AgentKind::Claude => self.cfg.claude_executable.clone(),
-            AgentKind::Codex => self.cfg.codex_executable.clone(),
-        };
+        let overridden = self.kind_executable(agent);
         let entry = |source, path, problem| AgentProgram {
             agent,
             source,
@@ -146,7 +132,9 @@ impl Engine {
     pub(crate) async fn agents_programs(&self) -> ApiResult {
         let engine = self.arc();
         let list = tokio::task::spawn_blocking(move || {
-            [AgentKind::Claude, AgentKind::Codex].map(|a| engine.program(a))
+            program_kinds()
+                .map(|a| engine.program(a))
+                .collect::<Vec<_>>()
         })
         .await
         .map_err(internal)?;
