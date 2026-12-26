@@ -46,7 +46,7 @@ pub(crate) struct Page {
     pub(crate) controller: app_core::controller::Controller,
     pub(crate) view: Rc<AgentView>,
     pub(crate) terminals: Rc<Terminals>,
-    window: gtk::Window,
+    pub(crate) window: gtk::Window,
     pub(crate) ctx: Rc<crate::ctx::Ctx>,
     pub(crate) answering: Rc<crate::answering::Answering>,
     pub(crate) id: String,
