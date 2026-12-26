@@ -1203,7 +1203,9 @@ impl SettingsView {
                 let programs = gtk::Button::with_label("Programs...");
                 programs.set_valign(gtk::Align::Center);
                 let (ctx, root, host) = (self.ctx.clone(), self.root.clone(), host.clone());
-                programs.connect_clicked(move |_| host_programs_dialog(&ctx, &root, &host));
+                programs.connect_clicked(move |_| {
+                    host_programs_dialog(&ctx, &root, &host);
+                });
                 row.add_suffix(&programs);
             }
             if host.name != LOCAL_HOST {
@@ -1670,7 +1672,7 @@ fn host_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
 
 /// Which programs start on another computer, and what a check of that computer finds. Core asks
 /// that computer before it saves.
-fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) {
+pub(crate) fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) -> adw::Dialog {
     let content = pref_page_box();
     let g = group(
         "",
@@ -1721,6 +1723,7 @@ fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) {
         });
     });
     dialog.dialog.present(Some(parent));
+    dialog.dialog
 }
 
 /// One row for each kind with what `hosts.check` found there.
