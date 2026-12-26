@@ -280,6 +280,8 @@ pub struct Keychain {
     pub broken: AtomicBool,
     /// The next removal takes this long.
     pub slow_delete: Mutex<Option<Duration>>,
+    /// The next write takes this long.
+    pub slow_set: Mutex<Option<Duration>>,
 }
 
 impl Keychain {
@@ -326,6 +328,10 @@ impl KeychainBackend for Keychain {
     }
     fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
         self.open()?;
+        let slow = self.slow_set.lock().unwrap().take();
+        if let Some(slow) = slow {
+            std::thread::sleep(slow);
+        }
         let key = (service.to_string(), account.to_string());
         self.items.lock().unwrap().insert(key, value.clone());
         Ok(())

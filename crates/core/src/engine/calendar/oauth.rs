@@ -10,16 +10,12 @@ use switchyard_intake::http::{HttpRequest, Method};
 use switchyard_secrets::Secret;
 
 /// Read only, by Google's own scopes: the events, and the list of calendars.
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 pub(super) const SCOPES: [&str; 2] = [
     "https://www.googleapis.com/auth/calendar.events.readonly",
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 ];
 
 /// The proof that the code is exchanged by whoever asked for it (RFC 7636, S256).
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 pub(super) struct Pkce {
     pub(super) verifier: Secret,
     pub(super) challenge: String,
@@ -33,8 +29,6 @@ impl std::fmt::Debug for Pkce {
     }
 }
 
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 impl Pkce {
     pub(super) fn new() -> Self {
         let verifier = random();
@@ -46,16 +40,12 @@ impl Pkce {
     }
 }
 
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 fn challenge_of(verifier: &str) -> String {
     let hash = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
     URL_SAFE_NO_PAD.encode(hash)
 }
 
 /// 32 random bytes, base64url without padding.
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 fn random() -> String {
     let mut bytes = [0; 32];
     ring::rand::SystemRandom::new()
@@ -65,16 +55,12 @@ fn random() -> String {
 }
 
 /// What the callback has to bring back.
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 pub(super) fn new_state() -> String {
     random()
 }
 
 /// The page the owner agrees on. `prompt=consent`: a new refresh token also for an account that
 /// is added again.
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 pub(super) fn auth_url(
     addresses: &GoogleAddresses,
     client_id: &str,
@@ -128,8 +114,6 @@ fn token_request(
 }
 
 /// The code of a sign-in for its tokens.
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 pub(super) fn exchange_request(
     addresses: &GoogleAddresses,
     client_id: &str,
@@ -167,12 +151,8 @@ pub(super) struct Tokens {
     /// In seconds.
     pub(super) expires_in: u64,
     /// Only of an exchanged code.
-    // Read by Task 3, which removes this.
-    #[allow(dead_code)]
     pub(super) refresh: Option<Secret>,
     /// What the owner agreed to.
-    // Read by Task 3, which removes this.
-    #[allow(dead_code)]
     pub(super) scopes: Vec<String>,
 }
 
@@ -257,8 +237,6 @@ pub(super) fn sentence(said: &str, sent: &[&Secret]) -> String {
 }
 
 /// The owner may untick a permission; without both nothing is saved.
-// Used by Task 3, which removes this.
-#[allow(dead_code)]
 pub(super) fn has_both_scopes(scopes: &[String]) -> bool {
     SCOPES
         .iter()
