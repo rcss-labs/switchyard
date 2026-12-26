@@ -12,6 +12,7 @@ pub mod translate;
 
 use crate::client;
 use answers::{Request, Wait};
+use events::Events;
 use serde_json::{json, Value};
 use server::{unless_stopped, Api, Server, ServerFailure};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -127,7 +128,7 @@ pub struct Opencode {
     server: Server,
     reading: Arc<AtomicBool>,
     /// What is to be told first, and the events that follow it.
-    told_first: Option<(Conversation, Vec<Step>, Receiver<Seen>)>,
+    told_first: Option<(Conversation, Vec<Step>, Events)>,
     reporting: Option<Reporting>,
     /// When the run began to be stopped.
     stopping: Option<Instant>,
@@ -511,7 +512,7 @@ impl Reporter {
         mut self,
         mut conversation: Conversation,
         first: Vec<Step>,
-        events: &Receiver<Seen>,
+        events: &Events,
         words: &Receiver<Word>,
     ) {
         for step in first {
