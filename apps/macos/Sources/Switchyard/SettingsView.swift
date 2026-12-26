@@ -187,7 +187,7 @@ private struct AgentsPane: View {
         SettingsDraft(page: .agents) { draft in
             SettingsColumn {
                 Section("Defaults") {
-                    Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                    Picker("Agent", selection: draft.defaultAgent) { ForEach(store.agentKinds.offered(keeping: draft.wrappedValue.defaultAgent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
                     if draft.wrappedValue.stepLists != nil {
                         Toggle("Let agents keep a list of their steps", isOn: Binding(get: { draft.wrappedValue.stepLists ?? true }, set: { draft.wrappedValue.stepLists = $0 }))
                         Text("Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
@@ -231,7 +231,7 @@ private struct AgentsPane: View {
                 }
             }
         }
-        .task { await store.loadPrograms() }
+        .task { await store.loadPrograms(); await store.loadAgentKinds() }
         // What agents are told is read at once only while it can be seen.
         .onAppear { store.plan.taughtShown(true) }
         .onDisappear { store.plan.taughtShown(false) }
@@ -321,7 +321,7 @@ private struct RepoEditor: View {
             Form {
                 LabeledContent("Path") { Text(repo.path).font(.system(.callout, design: .monospaced)).textSelection(.enabled) }
                 TextField("Default base branch", text: $repo.defaultBaseBranch)
-                Picker("Default agent", selection: $repo.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Default agent", selection: $repo.defaultAgent) { ForEach(store.agentKinds.offered(keeping: repo.defaultAgent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
                 HStack {
                     TextField("Worktree root", text: $repo.worktreeRoot).font(.system(.body, design: .monospaced))
                     Button("Choose…") { if let p = pickFolder(message: "Worktree root") { repo.worktreeRoot = p } }

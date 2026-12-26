@@ -3,10 +3,6 @@ import Foundation
 // Mirrors crates/proto/src/model.rs. Wire names are snake_case.
 
 public enum SourceKind: String, Codable, Sendable, CaseIterable, Hashable { case jira, github, slack, yumdrake, aws }
-public enum AgentKind: String, Codable, Sendable, CaseIterable, Hashable { case claude, codex }
-extension AgentKind {
-    public var label: String { self == .claude ? "Claude Code" : "Codex" }
-}
 public enum WorkspaceKind: String, Codable, Sendable, CaseIterable, Hashable { case worktree, folder, scratch }
 public enum SessionState: String, Codable, Sendable, CaseIterable, Hashable {
     case preparing, waitingOnMe = "waiting_on_me", running, review, done, failed

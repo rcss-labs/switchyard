@@ -253,7 +253,9 @@ extension CoreClient {
     }
 
     /// A Core without the method answers "method not found": callers hide the status line.
-    public func agentPrograms() async throws -> [AgentProgram] { try await call("agents.programs") }
+    public func agentPrograms() async throws -> [AgentProgram] { try await lossyList("agents.programs") }
+    /// A Core without `agent_opencode` answers "method not found": the app offers Claude Code and Codex then.
+    public func agentKinds() async throws -> AgentKinds { try await call("agents.kinds") }
 
     // MARK: Updates. A Core without these methods answers "method not found": callers hide the update UI.
 

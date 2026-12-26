@@ -201,6 +201,9 @@ public final class FakeCoreState: @unchecked Sendable {
     // MARK: Agent programs (docs/api.md, "Finding the agent programs")
 
     public var programsEnabled = true
+    /// The table `agents.kinds` answers; `kindsEnabled` false is a Core without `agent_opencode`.
+    public var kindsEnabled = true
+    public var kinds: [AgentKindInfo] = (try? FakeKinds.threeKinds.rows) ?? []
     /// What the owner's shell finds. Remove an entry to picture the "missing" case.
     public var installedPrograms: [AgentKind: String] = [.claude: "/Users/me/.local/bin/claude", .codex: "/opt/homebrew/bin/codex"]
     /// Paths that are executable files; `settings.save` refuses any other new path.
@@ -585,6 +588,9 @@ public final class FakeCoreState: @unchecked Sendable {
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             lock.withLock { settings = s; savedSettingsKeys.append(Array(sent.keys)) }
             return try enc(s)
+        case "agents.kinds":
+            guard kindsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
+            return try enc(["kinds": kinds])
         case "agents.programs":
             guard programsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(programs())

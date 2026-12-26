@@ -192,6 +192,8 @@ public final class AppStore {
     public private(set) var updatesSupported: Bool?
     /// Which `claude` and `codex` Core uses (Claude Code first). Empty until loaded or when Core cannot say.
     public private(set) var programs: [AgentProgram] = []
+    /// The kinds of agent Core knows, in its order. Claude Code and Codex until `agents.kinds` is read.
+    public private(set) var agentKinds = AgentKinds.builtIn
     /// Nil until asked; false when Core does not know `agents.programs`.
     public private(set) var programsSupported: Bool?
     public private(set) var programsLoading = false
@@ -1591,6 +1593,11 @@ public final class AppStore {
             settingsError = refusal
         }
         return saved != nil
+    }
+
+    /// Keeps the table it has when Core cannot say (an older Core): Claude Code and Codex.
+    public func loadAgentKinds() async {
+        if let table = try? await client.agentKinds(), !table.rows.isEmpty { agentKinds = table }
     }
 
     public func loadPrograms() async {

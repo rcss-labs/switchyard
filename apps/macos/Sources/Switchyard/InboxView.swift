@@ -321,7 +321,7 @@ struct SendToAgentSheet: View {
                         Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
                     }
                 }
-                Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Agent", selection: $agent) { ForEach(store.agentKinds.offered(keeping: agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
                 Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
@@ -525,7 +525,7 @@ struct NewAgentSheet: View {
                 case .scratch:
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
-                Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                Picker("Agent", selection: $agent) { ForEach(store.agentKinds.offered(keeping: agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
                 if agent == suggestedByLimits { Text("\(agent.label) has more left").font(.caption).foregroundStyle(.secondary) }
                 Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)

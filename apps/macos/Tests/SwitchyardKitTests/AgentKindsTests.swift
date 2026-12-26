@@ -1,0 +1,124 @@
+import Foundation
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+
+private let openCode = AgentKind(rawValue: "opencode")!
+
+struct AgentKindModelTests {
+    @Test func aKindKeepsAnyWordAndNamesTheConstants() throws {
+        let decoded = try CoreJSON.decoder.decode(AgentKind.self, from: Data(#""opencode""#.utf8))
+        #expect(decoded == openCode && decoded.rawValue == "opencode")
+        #expect(AgentKind.claude.rawValue == "claude" && AgentKind.codex.rawValue == "codex")
+        #expect(AgentKind(rawValue: "") == nil)
+        let data = try CoreJSON.encoder.encode(openCode)
+        #expect(String(decoding: data, as: UTF8.self) == #""opencode""#)
+    }
+
+    @Test func aSessionOfAKindTheAppDoesNotKnowKeepsItsWord() throws {
+        let session = Session(id: "s", name: "s", agent: openCode, workspaceKind: .scratch, path: "/p", state: .running, createdAt: Date())
+        let data = try CoreJSON.encoder.encode(session)
+        #expect(try CoreJSON.decoder.decode(Session.self, from: data).agent == openCode)
+    }
+
+    @Test func aRowTheAppCannotReadCostsOnlyItself() throws {
+        let json = #"""
+        {"kinds": [
+          {"wire": "claude", "name": "Claude Code"},
+          {"wire": "kiro"},
+          "not a row",
+          {"wire": "opencode", "name": "OpenCode", "abilities": {"answers": "api", "remote_control": false}}
+        ]}
+        """#
+        let table = try CoreJSON.decoder.decode(AgentKinds.self, from: Data(json.utf8))
+        #expect(table.rows.map(\.wire) == [.claude, openCode])
+    }
+
+    @Test func aProgramOfAKindTheAppDoesNotKnowIsKeptAndABrokenOneIsDropped() throws {
+        let json = #"""
+        [{"agent":"opencode","source":"found","path":"/b/opencode"},
+         {"agent":"claude"}]
+        """#
+        let rows = try CoreJSON.decoder.decode([Lossy<AgentProgram>].self, from: Data(json.utf8)).compactMap(\.value)
+        #expect(rows.map(\.agent) == [openCode])
+    }
+}
+
+struct AgentKindTableTests {
+    @Test func threeKindsAreOfferedInTheOrderOfTheTable() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.offered(keeping: nil) == [.claude, .codex, openCode])
+        #expect(table.name(of: openCode) == "OpenCode")
+    }
+
+    @Test func anOlderCoreOffersClaudeAndCodex() {
+        #expect(AgentKinds.builtIn.offered(keeping: nil) == [.claude, .codex])
+        #expect(AgentKinds.builtIn.name(of: .codex) == "Codex")
+    }
+
+    @Test func aCurrentValueTheTableDoesNotListIsStillOffered() throws {
+        let kiro = AgentKind(rawValue: "kiro")!
+        let offered = try FakeKinds.threeKinds.offered(keeping: kiro)
+        #expect(offered.last == kiro && offered.count == 4)
+        #expect(try FakeKinds.threeKinds.offered(keeping: .codex).count == 3)
+    }
+
+    @Test func aKindTheTableDoesNotKnowIsNamedByItsWord() throws {
+        let kiro = AgentKind(rawValue: "kiro")!
+        #expect(try FakeKinds.threeKinds.name(of: kiro) == "kiro")
+    }
+
+    @Test func theOpenCodeStartFormSaysWhatItLacks() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.startNotes(for: openCode) == ["OpenCode uses its own default model.", "Not yet for OpenCode: limits, search, steps."])
+        #expect(table.startNotes(for: .claude).isEmpty && table.startNotes(for: .codex).isEmpty)
+    }
+
+    @Test func openCodeOffersNoRemoteControlAndNoPictures() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(!table.offersRemoteControl(openCode) && !table.offersPictures(openCode))
+        #expect(table.offersRemoteControl(.claude) && table.offersPictures(.claude))
+    }
+
+    @Test func openCodePermissionsAreAllowAndDenyAndTakeNoTyping() throws {
+        let table = try FakeKinds.threeKinds
+        #expect(table.permissionWords(for: openCode) == PermissionWords(yes: "Allow", no: "Deny"))
+        #expect(!table.typesAnswers(openCode))
+        #expect(table.permissionWords(for: .claude) == PermissionWords(yes: "Yes", no: "No") && table.typesAnswers(.claude))
+        #expect(table.permissionWords(for: .codex) == PermissionWords(yes: "Yes", no: "No") && table.typesAnswers(.codex))
+    }
+
+    @Test func anUnknownAnswerWordOffersNoControls() throws {
+        let json = #"{"kinds": [{"wire": "kiro", "name": "Kiro", "abilities": {"answers": "carrier_pigeon"}}]}"#
+        let table = try CoreJSON.decoder.decode(AgentKinds.self, from: Data(json.utf8))
+        let kiro = AgentKind(rawValue: "kiro")!
+        #expect(table.answerWay(of: kiro) == .unknown)
+        #expect(table.permissionWords(for: kiro) == nil && !table.typesAnswers(kiro))
+        #expect(table.answerWay(of: AgentKind(rawValue: "gone")!) == .unknown)
+    }
+}
+
+@MainActor @Suite(.serialized) struct AgentKindStoreTests {
+    private func started(_ configure: (FakeCoreServer) -> Void = { _ in }) throws -> (FakeCoreServer, AppStore) {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        configure(server)
+        try server.start()
+        let store = makeStore(server: server)
+        store.start()
+        return (server, store)
+    }
+
+    @Test func theStoreOffersEveryKindTheCoreKnows() async throws {
+        let (server, store) = try started(); defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        await store.loadAgentKinds()
+        #expect(store.agentKinds.offered(keeping: nil) == [.claude, .codex, openCode])
+    }
+
+    @Test func aCoreWithoutTheMethodOffersClaudeAndCodex() async throws {
+        let (server, store) = try started { $0.state.kindsEnabled = false }; defer { store.stop(); server.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        await store.loadAgentKinds()
+        #expect(store.agentKinds.offered(keeping: nil) == [.claude, .codex])
+    }
+}
