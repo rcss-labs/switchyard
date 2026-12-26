@@ -447,8 +447,20 @@ struct NewAgentSheet: View {
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
     @State private var prompt = ""
-    /// A task typed into the Cmd-K field.
-    private func takeTask() { if !store.newAgentTask.isEmpty { prompt = store.newAgentTask; store.newAgentTask = "" } }
+    /// A task typed into the Cmd-K field, or the text a link brought.
+    private func takeTask() {
+        if !store.newAgentTask.isEmpty { prompt = store.newAgentTask; store.newAgentTask = "" }
+        takeLinkText()
+    }
+    @State private var linked = LinkedPrompt()
+    private func linkNote(_ text: String) -> some View {
+        Label(text, systemImage: "link").font(.callout).foregroundStyle(Brand.orangeText).fixedSize(horizontal: false, vertical: true)
+    }
+    private func takeLinkText() {
+        guard let text = store.newAgentLinkText else { return }
+        store.newAgentLinkText = nil
+        linked.take(text, into: &prompt, hidden: fill != nil)
+    }
     @State private var remoteControl: Bool?
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
@@ -489,11 +501,13 @@ struct NewAgentSheet: View {
             if offersTemplates {
                 TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
             }
+            if linked.refused { linkNote("A link brought another text. It was not put over what you wrote.") }
             if fill != nil {
                 TemplateFillView(fill: Binding(get: { fill ?? TemplateFill(AgentTemplate(name: "", firstPrompt: ""), item: nil) }, set: { fill = $0 }))
             } else {
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should it do?").font(.headline)
+                if linked.fromLink && !prompt.isEmpty { linkNote("Filled in from a link. Read it before you start.") }
                 TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 66)
                     .background(RoundedRectangle(cornerRadius: 8).fill(.background)).overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
                 Text("Leave it empty to start at a blank terminal.").font(.caption).foregroundStyle(.secondary)
@@ -545,7 +559,9 @@ struct NewAgentSheet: View {
                 Button {
                     Task { await create() }
                 } label: { HStack { if working { ProgressView().controlSize(.small) }; Text("Start agent") } }
-                .buttonStyle(SignalButtonStyle()).disabled(working || !valid).keyboardShortcut(.defaultAction)
+                .buttonStyle(SignalButtonStyle()).disabled(working || !valid)
+                // A link can open this sheet under a hand on the Return key: its unread text is not sent by that.
+                .keyboardShortcut(linked.isAsGiven && fill == nil ? nil : KeyboardShortcut.defaultAction)
             }
         }
         .padding(16).frame(width: offersTemplates ? 620 : 540)
@@ -569,7 +585,9 @@ struct NewAgentSheet: View {
                 use(store.templates.list.first { $0.id == id })
             }
         }
-        .onChange(of: prompt) { _, new in suggester?.textChanged(new, agent: agent) }
+        // No suggestion for a link's text until the owner edits it: asking sends it to Claude Code or Codex.
+        .onChange(of: prompt) { _, new in if linked.mayAsk(new) { suggester?.textChanged(new, agent: agent) } }
+        .onChange(of: store.newAgentLinkText) { _, _ in takeLinkText() }
         .onDisappear { suggester?.close() }
     }
 
