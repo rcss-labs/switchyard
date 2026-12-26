@@ -47,13 +47,27 @@ public struct UsageFigure: Equatable, Sendable {
     public init(value: Double, atLeast: Bool = false) { self.value = value; self.atLeast = atLeast }
 }
 
-/// What a figure of the chart belongs to: one of the two tools, or agents Core no longer knows (deleted
-/// before the upgrade, or not listed at all). Without the third, the bars would add up to less than the total.
+/// What a figure of the chart belongs to: one of the tools, or agents Core no longer knows (deleted
+/// before the upgrade, or not listed at all). Without the last, the bars would add up to less than the total.
 public enum UsageBucket: CaseIterable, Hashable, Sendable {
-    case claude, codex, deleted
+    case claude, codex, opencode, deleted
     public static let deletedLabel = "Deleted agents"
-    public init(_ agent: AgentKind?) { self = agent == .claude ? .claude : agent == .codex ? .codex : .deleted }
-    public var tool: AgentKind? { self == .claude ? .claude : self == .codex ? .codex : nil }
+    public init(_ agent: AgentKind?) {
+        switch agent {
+        case .claude?: self = .claude
+        case .codex?: self = .codex
+        case .openCode?: self = .opencode
+        default: self = .deleted
+        }
+    }
+    public var tool: AgentKind? {
+        switch self {
+        case .claude: .claude
+        case .codex: .codex
+        case .opencode: .openCode
+        case .deleted: nil
+        }
+    }
     public var label: String { tool?.displayName ?? Self.deletedLabel }
 }
 
@@ -156,7 +170,9 @@ public struct UsageReport: Equatable, Sendable {
     /// Sessions that have entries but that Core does not list; they count in the groupings, not in the table.
     private let unlistedRows: [UsageRow]
     /// The chart's series: the two tools, and the deleted agents when the period has any.
-    public var buckets: [UsageBucket] { UsageBucket.allCases.filter { $0 != .deleted || period.seen.contains($0) } }
+    public var buckets: [UsageBucket] { UsageBucket.allCases.filter { ($0 != .deleted && $0 != .opencode) || period.seen.contains($0) } }
+    /// Said under the chart when OpenCode has usage in the period: its totals are OpenCode's own count.
+    public var openCodeNote: String? { period.seen.contains(.opencode) ? "As OpenCode counts it." : nil }
     private let modelSums: [String: ModelSum]
     public let sessionCount: Int
     public let finishedCount: Int
@@ -309,7 +325,7 @@ public struct UsageReport: Equatable, Sendable {
 
 extension AgentKind {
     /// How the tool is named on screen.
-    public var displayName: String { self == .claude ? "Claude Code" : "Codex" }
+    public var displayName: String { label }
 }
 
 extension SessionState {

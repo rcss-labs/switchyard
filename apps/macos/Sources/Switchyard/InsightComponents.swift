@@ -2,7 +2,13 @@ import SwiftUI
 import SwitchyardKit
 
 let codexBlue = Color(nsColor: .systemBlue)
-func agentColor(_ a: AgentKind) -> Color { a == .claude ? Brand.signalOrange : codexBlue }
+func agentColor(_ a: AgentKind) -> Color {
+    switch a {
+    case .claude: Brand.signalOrange
+    case .codex: codexBlue
+    default: .teal
+    }
+}
 /// Deleted agents are neutral grey, stacked last.
 func bucketColor(_ b: UsageBucket) -> Color { b.tool.map(agentColor) ?? .gray }
 

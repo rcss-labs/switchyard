@@ -173,15 +173,18 @@ struct UsageView: View {
 
     private func legend(_ report: UsageReport, _ metric: UsageMetric) -> some View {
         let day = selected.flatMap { s in report.days.first { Calendar.current.isDate($0.date, inSameDayAs: s) } }
-        return HStack(spacing: 12) {
-            Text(day.map { $0.date.formatted(.dateTime.day().month()) } ?? "Total").foregroundStyle(.secondary)
-            ForEach(report.buckets, id: \.self) { bucket in
-                let figure: UsageFigure? = day != nil ? day?.figure(metric, bucket: bucket) : report.totalFigure(metric, bucket: bucket)
-                HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 2).fill(bucketColor(bucket)).frame(width: 9, height: 9)
-                    Text("\(bucket.label) \(figure.map { ($0.atLeast ? "at least " : "") + text($0.value, metric) } ?? ModelName.notAvailable)").monospacedDigit()
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 12) {
+                Text(day.map { $0.date.formatted(.dateTime.day().month()) } ?? "Total").foregroundStyle(.secondary)
+                ForEach(report.buckets, id: \.self) { bucket in
+                    let figure: UsageFigure? = day != nil ? day?.figure(metric, bucket: bucket) : report.totalFigure(metric, bucket: bucket)
+                    HStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 2).fill(bucketColor(bucket)).frame(width: 9, height: 9)
+                        Text("\(bucket.label) \(figure.map { ($0.atLeast ? "at least " : "") + text($0.value, metric) } ?? ModelName.notAvailable)").monospacedDigit()
+                    }
                 }
             }
+            if let note = report.openCodeNote { Text(note).font(.caption).foregroundStyle(.secondary) }
         }.font(.callout)
     }
 
