@@ -43,10 +43,10 @@ enum ServersTour {
         }
         /// The form "Add database" over the agent with databases, or of the one called `editing`.
         func databaseForm(_ name: String, editing: String? = nil, _ fill: @MainActor (DatabaseEditor) -> Void = { _ in }) async {
-            store.open(agent: "d1", panel: .servers)
+            store.open(agent: "pg1", panel: .servers)
             await wait()
-            if let server = store.servers.of("d1")?.servers.first(where: { $0.name == editing }) { store.servers.edit(server, of: "d1") }
-            else { store.servers.addDatabase(to: "d1") }
+            if let server = store.servers.of("pg1")?.servers.first(where: { $0.name == editing }) { store.servers.edit(server, of: "pg1") }
+            else { store.servers.addDatabase(to: "pg1") }
             if let editor = store.servers.databaseEditor { fill(editor) }
             await shot(name)
             store.servers.closeEditor()
@@ -81,7 +81,7 @@ enum ServersTour {
         await form("form-saved-password", "s1", editing: "db1")
         await form("form-on-a-host", "h1", editing: "ci-runner")
         await form("form-replace-left-empty", "s1", editing: "db1") { $0.replaceSecret() }
-        await panel("d1", "databases-list")
+        await panel("pg1", "databases-list")
         await databaseForm("form-database-password", orders)
         await databaseForm("form-database-aws", rds)
         await databaseForm("form-database-saved", editing: "orders")
@@ -125,7 +125,7 @@ enum ServersTour {
         await panel("s1", "small-servers-list")
         await panel("s3", "small-servers-changed-key")
         await form("small-form-key-file", "s1") { filled(&$0); $0.auth = "key_file"; $0.keyFile = "~/.ssh/id_deploy" }
-        await panel("d1", "small-databases-list")
+        await panel("pg1", "small-databases-list")
         await databaseForm("small-form-database-password", orders)
         await databaseForm("small-form-database-aws", rds)
         await model.terminals.endAll()

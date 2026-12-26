@@ -122,12 +122,6 @@ private struct ServerRow: View {
                 Text(verbatim: detail).font(.callout).foregroundStyle(server.keyChanged ? ItemTone.bad.ink : Color.primary)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            if !finished {
-                ForEach(Array(server.writeFindings.enumerated()), id: \.offset) { _, finding in
-                    Text(verbatim: finding).font(.callout).foregroundStyle(Brand.quietInk)
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                }
-            }
             if !finished, let key = server.keyToAccept { offered(key) }
             if actions.open, let why = server.openBlocked(in: view) {
                 Text(verbatim: why).font(.caption).foregroundStyle(ItemTone.attention.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

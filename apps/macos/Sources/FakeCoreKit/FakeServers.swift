@@ -180,8 +180,8 @@ extension FakeCoreState {
                              path: "~/switchyard/scratch/h1", state: .running, createdAt: now.addingTimeInterval(-600))
         addSession(onHost)
         // The agent with databases, on this computer.
-        let withData = Session(id: "d1", name: "Find the orders that are stuck", agent: .claude, workspaceKind: .scratch,
-                               path: "~/switchyard/scratch/d1", state: .running, createdAt: now.addingTimeInterval(-500))
+        let withData = Session(id: "pg1", name: "Find the orders that are stuck", agent: .claude, workspaceKind: .scratch,
+                               path: "~/switchyard/scratch/pg1", state: .running, createdAt: now.addingTimeInterval(-500))
         addSession(withData)
         let worked = now.addingTimeInterval(-1200)
         func accepted(_ print: ServerKeyPrint) -> ServerHostKey { ServerHostKey(state: "accepted", accepted: print) }
@@ -211,7 +211,7 @@ extension FakeCoreState {
         ]
         servers.lock.withLock {
             servers.offered = true
-            servers.lists["d1"] = databases
+            servers.lists["pg1"] = databases
             servers.lists["s1"] = [
                 db1,
                 AgentServer(id: "sv-build", name: "build", proto: "ssh", address: "192.0.2.17", port: 2222, auth: "own",

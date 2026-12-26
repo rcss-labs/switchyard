@@ -157,13 +157,6 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
         return way + "\(limits.seconds) s, \(limits.rows) rows"
     }
 
-    /// What a login that can write may do: at most five lines, then how many more. Notes of one that only reads are none.
-    public var writeFindings: [String] {
-        guard access?.readsOnly == false, let all = access?.findings else { return [] }
-        let first = all.prefix(5).map(CopyText.visible)
-        return all.count > 5 ? first + ["and \(all.count - 5) more"] : first
-    }
-
     /// The state in a few words, as all three apps write it.
     public var stateWords: String {
         if keyChanged { return "Key changed" }
@@ -471,7 +464,9 @@ public struct DatabaseDraft: Equatable, Sendable {
     public var hide = ""
     /// Only what is typed here now: Core never gives a stored one back.
     public var secret = ""
+    /// What Core holds one for: it deletes the password with the protocol as with the way of signing in.
     private var savedFor: String?
+    private var savedKind: String?
     private var replacing = false
     public private(set) var forgets = false
     /// The CA file Core holds.
@@ -494,6 +489,7 @@ public struct DatabaseDraft: Equatable, Sendable {
         seconds = String(limits.seconds); rows = String(limits.rows)
         hide = (server.hide ?? []).joined(separator: ", ")
         savedFor = server.hasSecret ? server.auth : nil
+        savedKind = server.proto
     }
 
     // MARK: What is offered
@@ -531,9 +527,10 @@ public struct DatabaseDraft: Equatable, Sendable {
     // MARK: The password
 
     private var takesSecret: Bool { auth == "password" }
-    public var showsSaved: Bool { takesSecret && savedFor == auth && !replacing && !forgets }
-    public var showsSecretField: Bool { takesSecret && !showsSaved && !(forgets && savedFor == auth) }
-    public var isReplacing: Bool { replacing && savedFor == auth }
+    private var isSaved: Bool { savedFor == auth && savedKind == kind }
+    public var showsSaved: Bool { takesSecret && isSaved && !replacing && !forgets }
+    public var showsSecretField: Bool { takesSecret && !showsSaved && !(forgets && isSaved) }
+    public var isReplacing: Bool { replacing && isSaved }
     public mutating func replaceSecret() { replacing = true; forgets = false }
     public mutating func forgetSecret() { forgets = true; replacing = false; secret = "" }
     public mutating func keepSecret() { forgets = false; replacing = false; secret = "" }
@@ -596,6 +593,8 @@ public struct DatabaseDraft: Equatable, Sendable {
     /// Enough to send: Core has the rules for the rest.
     public var complete: Bool {
         Self.filled(name) != nil && Self.filled(address) != nil && portProblem == nil && limits != nil
+            // The file the owner chose is not in it: saving would keep another one, or none.
+            && !(certificate == "ca" && caProblem != nil)
     }
 
     public func input() -> ServerInput {

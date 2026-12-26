@@ -185,6 +185,8 @@ struct DatabaseForm: View {
                 BoxedField(label: "seconds", value: $editor.draft.seconds, key: Box.seconds, focus: $focused)
                 BoxedField(label: "rows", value: $editor.draft.rows, key: Box.rows, focus: $focused)
             }
+            // "seconds" and "rows" alone do not say of what: VoiceOver reads the group's name before them.
+            .accessibilityElement(children: .contain).accessibilityLabel("Limits")
             if let error = editor.draft.limitsProblem ?? refusal(.limits) { ProblemLine(text: CopyText.visible(error)) }
             hint("Use a replica if you have one.")
         }
