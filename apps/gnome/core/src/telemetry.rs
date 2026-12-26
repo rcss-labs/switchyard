@@ -235,8 +235,14 @@ fn own_options(word: &str, stored: &str) -> Vec<(String, String)> {
 /// listed while this version does not know it, also when the owner chose another.
 pub fn own_choices(word: &str, stored: &str) -> (Vec<String>, u32) {
     let options = own_options(word, stored);
-    let at = options.iter().position(|(listed, _)| listed == word).unwrap_or(0);
-    (options.into_iter().map(|(_, label)| label).collect(), at as u32)
+    let at = options
+        .iter()
+        .position(|(listed, _)| listed == word)
+        .unwrap_or(0);
+    (
+        options.into_iter().map(|(_, label)| label).collect(),
+        at as u32,
+    )
 }
 
 /// The word of the choice at `index`, of the choices made by `own_choices(word, stored)`.
