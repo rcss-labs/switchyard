@@ -340,7 +340,7 @@ impl SettingsView {
         tab_bin.set_child(Some(&tab_holder));
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            850.0,
+            950.0,
             adw::LengthUnit::Px,
         ));
         narrow.add_setter(&strip, "visible", Some(&false.to_value()));

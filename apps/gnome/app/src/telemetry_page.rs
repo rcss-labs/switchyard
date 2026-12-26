@@ -568,6 +568,7 @@ impl TelemetryPage {
         let header = adw::HeaderBar::new();
         header.pack_start(&copy);
         let view = adw::ToolbarView::new();
+        view.set_widget_name("sy-telemetry-preview");
         view.add_top_bar(&header);
         view.set_content(Some(&column));
         let dialog = adw::Dialog::new();
