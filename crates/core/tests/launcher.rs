@@ -104,3 +104,31 @@ async fn the_two_switches_are_saved_and_kept_by_a_save_that_does_not_send_them()
         .await;
     assert!(found(&mut rig, "login").await.is_empty());
 }
+
+/// How often `connectors_changed` came: it waits long for the `expected` ones, then a moment for
+/// one too many.
+async fn told(watcher: &mut Client, expected: usize) -> usize {
+    let mut count = 0;
+    loop {
+        let wait = std::time::Duration::from_millis(if count < expected { 20_000 } else { 500 });
+        let Ok(Some(line)) = tokio::time::timeout(wait, watcher.recv_forever()).await else {
+            return count;
+        };
+        count += usize::from(line["params"]["type"] == "connectors_changed");
+    }
+}
+
+/// The apps read the settings again at `connectors_changed`; the Mac then takes the names out of
+/// its search index, also when another program switched them off.
+#[tokio::test]
+async fn a_changed_switch_is_told_to_every_app() {
+    let mut rig = rig().await;
+    let mut watcher = Client::connect(&rig.cfg.socket_path).await;
+    watcher.call(1, "events.subscribe", Value::Null).await;
+    let same = json!({"settings": {"launcher": {"agents": true, "inbox": false}}});
+    rig.ok("settings.save", same).await;
+    assert_eq!(told(&mut watcher, 0).await, 0);
+    let off = json!({"settings": {"launcher": {"agents": false, "inbox": false}}});
+    rig.ok("settings.save", off).await;
+    assert_eq!(told(&mut watcher, 1).await, 1);
+}

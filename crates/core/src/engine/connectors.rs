@@ -1156,6 +1156,10 @@ impl Engine {
             self.publish_unseen();
         }
         self.aws_settings_changed(before, after);
+        // The Mac's search index holds names until its app reads the settings again.
+        if before.launcher != after.launcher {
+            self.bus.publish(&Event::ConnectorsChanged {});
+        }
         let site = |s: &Settings| (s.jira_base_url.clone(), s.jira_email.clone());
         if site(before) != site(after) {
             self.new_generation("jira");

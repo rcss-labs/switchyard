@@ -198,7 +198,7 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 - **Polls.** Every poll of the inbox updates the state of its source. A refused login counts at once; a `connected` entry becomes `unreachable` at the third failure in a row; `connectors.check` and every other state at the first. An answer about a login that was replaced meanwhile is dropped. A successful poll of a token that was never checked asks once who it belongs to.
 - **`connectors.disconnect`** deletes the token and turns the source off; site, email, JQL and inbox items stay. A KWallet entry is emptied, not removed.
 - **`settings.save`** with another `jira_base_url` or `jira_email` makes the `jira` entry `unchecked`. It cannot tell an old value from a changed one: a client takes the settings over again after `connectors.connect` and `connectors.disconnect`, and sends the fields of a card only when the owner changed them.
-- **`connectors_changed`** follows a change of anything but the two times.
+- **`connectors_changed`** follows a change of anything but the two times. It also follows a change of `Settings.launcher`.
 - **`inbox.refresh`** `errors` are sentences that name the service and the reason.
 
 ### Yumdrake
@@ -1575,7 +1575,7 @@ A client skips a kind it does not know, or lets it show the window.
 - With both switches of `settings.launcher` on, the Inbox items whose title holds every word follow.
 - At most `limit` entries in all; `new`, when it is there, is always among them.
 
-**Settings.** `Settings.launcher` is `{"agents": true, "inbox": false}`; a Core or a stored setting without it, or without one of its fields, means these. `settings.save` replaces the whole of it, so send both fields. With `agents` off there is never an `agent` entry, and `questions` comes only after the trigger, with an empty `note`. With `inbox` or `agents` off there is no `item`: names off means that nothing but the app's own lines is shown.
+**Settings.** `Settings.launcher` is `{"agents": true, "inbox": false}`; a Core or a stored setting without it, or without one of its fields, means these. `settings.save` replaces the whole of it, so send both fields. When it changed, Core sends `connectors_changed`, at which an app reads the settings again. With `agents` off there is never an `agent` entry, and `questions` comes only after the trigger, with an empty `note`. With `inbox` or `agents` off there is no `item`: names off means that nothing but the app's own lines is shown.
 
 **Places.** What Return opens, as the helper hands it to an app (`SWITCHYARD_OPEN`, KDE's `Open`, GNOME's action):
 
