@@ -441,9 +441,8 @@ async fn usage_history_lists_an_opencode_agent_like_any_other() {
 /// connected providers.
 async fn providers(rig: &mut Rig, list: &str) {
     let program = rig.root.join("check.sh");
-    let script = format!(
-        "#!/bin/sh\ncase \"$1\" in --version) echo 2.6.7 ;; *) echo '{list}' ;; esac\n"
-    );
+    let script =
+        format!("#!/bin/sh\ncase \"$1\" in --version) echo 2.6.7 ;; *) echo '{list}' ;; esac\n");
     std::fs::write(&program, script).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();

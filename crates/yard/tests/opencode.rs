@@ -1027,9 +1027,9 @@ fn an_open_form_is_told_again_when_a_request_is_over() {
         if on_screen {
             let requests = rig.core.requests.lock().unwrap();
             let over = requests.iter().position(|(_, p, _)| p["over"] == true);
-            let told = requests.iter().rposition(|(_, p, _)| {
-                p["payload"]["notification_type"] == "elicitation_dialog"
-            });
+            let told = requests
+                .iter()
+                .rposition(|(_, p, _)| p["payload"]["notification_type"] == "elicitation_dialog");
             assert!(over < told, "Core drops a form while a question is open");
         }
         yard.end();

@@ -281,9 +281,7 @@ impl Engine {
                 }
             }
             // Where Core answers by API, `yard run` says itself which request is over.
-            "PostToolUse" | "PostToolUseFailure"
-                if can(session.agent).answers != Answers::Api =>
-            {
+            "PostToolUse" | "PostToolUseFailure" if can(session.agent).answers != Answers::Api => {
                 self.tool_call_ended(id, &event.payload)
             }
             _ => false,
