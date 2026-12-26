@@ -39,6 +39,8 @@ pub const DETAIL_BUILD: &str = "build";
 
 /// The most bytes of a CA file.
 pub const MAX_CA: usize = 512 * 1024;
+/// Keeps the lines of `servers.host_key` well under the longest line of a host's link.
+const MAX_CERTIFICATES: usize = 1000;
 pub const MAX_SECONDS: u32 = 600;
 pub const MAX_ROWS: u32 = 10_000;
 pub const DEFAULT_SECONDS: u32 = 30;
@@ -303,6 +305,9 @@ pub fn pem_certificates(text: &str) -> Result<Vec<Vec<u8>>, &'static str> {
     if block.is_some() {
         return Err(BROKEN);
     }
+    if certificates.len() > MAX_CERTIFICATES {
+        return Err("The file holds too many certificates.");
+    }
     if certificates.is_empty() {
         return Err("There is no certificate in this file.");
     }
@@ -456,6 +461,13 @@ mod tests {
                 json!({"limits": {"seconds": MAX_SECONDS + 1, "rows": 1}}),
             ),
             ("limits", json!({"limits": {"seconds": 1, "rows": 0}})),
+            ("limits", json!({"limits": {"seconds": 0, "rows": 1}})),
+            (
+                "limits",
+                json!({"limits": {"seconds": 1, "rows": MAX_ROWS + 1}}),
+            ),
+            ("database", json!({"database": "d".repeat(64)})),
+            ("hide", json!({"hide": ["h".repeat(65)]})),
             ("hide", json!({"hide": patterns})),
         ];
         for (field, changes) in refusals {
@@ -486,6 +498,7 @@ mod tests {
         assert_eq!(pem_certificates(CERTIFICATE).unwrap(), [vec![1, 2, 3]]);
         let three = format!("one\r\n{CERTIFICATE}two\n{CERTIFICATE}\n{CERTIFICATE}end");
         assert_eq!(pem_certificates(&three).unwrap().len(), 3);
+        assert!(pem_certificates(&CERTIFICATE.repeat(MAX_CERTIFICATES + 1)).is_err());
         for broken in [
             "",
             "just words",

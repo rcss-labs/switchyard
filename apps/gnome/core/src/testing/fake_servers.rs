@@ -44,6 +44,8 @@ pub fn no_servers() -> Servers {
             name: "FreeRDP".into(),
             takes_password: true,
         }),
+        database_protocols: Vec::new(),
+        database_howto: BTreeMap::new(),
     }
 }
 
@@ -76,6 +78,13 @@ pub fn server(id: &str, name: &str, protocol: &str, address: &str) -> Server {
         problem: None,
         worked_at: None,
         revision: 1,
+        database: None,
+        tls: None,
+        through: None,
+        aws: None,
+        limits: None,
+        hide: Vec::new(),
+        access: None,
     }
 }
 
