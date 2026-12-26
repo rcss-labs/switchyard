@@ -135,12 +135,7 @@ impl Runner {
     }
 
     #[zbus(name = "Run")]
-    async fn run(
-        &self,
-        match_id: &str,
-        _action_id: &str,
-        #[zbus(connection)] connection: &Connection,
-    ) {
+    fn run(&self, match_id: &str, _action_id: &str, #[zbus(connection)] connection: &Connection) {
         let _busy = self.idle.call();
         let Some(place) = Place::parse(match_id) else {
             return;
@@ -153,7 +148,7 @@ impl Runner {
             (text.map(|(text, _)| text), kept.token.take())
         };
         let launch = open::command(&place, text.as_deref(), token.as_deref());
-        open::start(launch, connection).await;
+        open::start(launch, connection, &self.idle);
     }
 
     fn teardown(&self) {

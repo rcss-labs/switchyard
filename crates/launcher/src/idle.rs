@@ -1,5 +1,5 @@
-//! The helper ends when nothing has called it for a while: never during a call, and not
-//! while something is held for a call that is still to come.
+//! The helper ends when nothing has called it for a while: never during a call, not while
+//! an app needs it, and not while something is held for a call that is still to come.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -12,7 +12,11 @@ struct State {
     calls: usize,
     since: Instant,
     hold: Option<Instant>,
+    pins: usize,
 }
+
+/// Held for as long as an app needs the helper.
+pub struct Pin(Arc<Idle>);
 
 /// Held for as long as a call runs.
 pub struct Busy(Arc<Idle>);
@@ -24,6 +28,7 @@ impl Default for Idle {
                 calls: 0,
                 since: Instant::now(),
                 hold: None,
+                pins: 0,
             }),
         }
     }
@@ -44,12 +49,18 @@ impl Idle {
         self.state().hold = until;
     }
 
-    /// Returns when no call has run for `idle` and nothing is held.
+    /// Keeps the helper for as long as the answer lives.
+    pub fn pin(self: &Arc<Self>) -> Pin {
+        self.state().pins += 1;
+        Pin(self.clone())
+    }
+
+    /// Returns when no call has run for `idle` and nothing is pinned or held.
     pub async fn wait(&self, idle: Duration) {
         self.quiet(idle, true).await
     }
 
-    /// Returns when no call has run for `idle`, whatever is held.
+    /// Returns when no call has run for `idle` and nothing is pinned, whatever is held.
     pub async fn wait_for_calls(&self, idle: Duration) {
         self.quiet(idle, false).await
     }
@@ -60,7 +71,7 @@ impl Idle {
         loop {
             let left = {
                 let state = self.state();
-                if state.calls > 0 {
+                if state.calls > 0 || state.pins > 0 {
                     step
                 } else {
                     let hold = state.hold.filter(|_| held);
@@ -77,6 +88,12 @@ impl Idle {
     }
 }
 
+impl Drop for Pin {
+    fn drop(&mut self) {
+        self.0.state().pins -= 1;
+    }
+}
+
 impl Drop for Busy {
     fn drop(&mut self) {
         let mut state = self.0.state();
@@ -89,6 +106,24 @@ impl Drop for Busy {
 mod tests {
     use super::*;
     use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn every_pin_holds_and_a_text_given_up_does_not_free_it() {
+        let idle = Arc::new(Idle::default());
+        let short = Duration::from_millis(20);
+        let (first, second) = (idle.pin(), idle.pin());
+        idle.hold(None);
+        assert!(timeout(short * 5, idle.wait(short)).await.is_err());
+        assert!(timeout(short * 5, idle.wait_for_calls(short))
+            .await
+            .is_err());
+        drop(first);
+        assert!(timeout(short * 5, idle.wait(short)).await.is_err());
+        drop(second);
+        timeout(Duration::from_secs(2), idle.wait(short))
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn a_call_in_progress_is_not_cut_off() {
