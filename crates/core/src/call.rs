@@ -453,6 +453,7 @@ calls! {
         SearchStatus = "search.status",
         SearchRebuild = "search.rebuild",
         AgentsPrograms = "agents.programs",
+        AgentsKinds = "agents.kinds",
         ExtensionsWarnings = "extensions.warnings",
         ProjectsList = "projects.list",
         CopiesStop = "copies.stop",
@@ -989,6 +990,7 @@ mod tests {
             ("system.ping", Value::Null),
             ("events.subscribe", Value::Null),
             ("sessions.list", Value::Null),
+            ("agents.kinds", json!({})),
             ("aws.profiles", json!({})),
             // Calendar and held notifications
             ("calendar.set_client", json!({"client_id": ""})),
