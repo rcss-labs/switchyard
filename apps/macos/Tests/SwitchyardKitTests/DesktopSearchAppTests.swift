@@ -287,7 +287,8 @@ private struct Quiet: Notifying {
 
     /// A web page can send an address: it must not read the item, mark it seen or have it checked.
     @Test func anItemsPlaceOnlyShowsTheInbox() async throws {
-        try await withCore { server, store in
+        try await withCore(prepare: { $0.state.readyEnabled = true }) { server, store in
+            #expect(await waitUntil { store.ticketChecks.supported })
             let item = try #require(store.inbox.first { !$0.seen })
             PlaceOpener(store: store, writer: nil).open(.item(item.id))
             #expect(store.route == .inbox)
