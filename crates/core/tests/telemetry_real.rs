@@ -61,7 +61,7 @@ const EXPECTED: &[(&str, &str, Want)] = &[
     (
         "switchyard_agent_time_seconds_total",
         r#"state="working""#,
-        Want::Between(4.0, 600.0),
+        Want::Between(3.0, 600.0),
     ),
     (
         "switchyard_agent_time_seconds_total",
@@ -86,7 +86,7 @@ const EXPECTED: &[(&str, &str, Want)] = &[
     (
         "switchyard_wait_duration_seconds_count",
         r#"reason="your_turn""#,
-        Want::Is(3.0),
+        Want::Is(2.0),
     ),
     (
         "switchyard_wait_duration_seconds_count",
@@ -106,7 +106,7 @@ const EXPECTED: &[(&str, &str, Want)] = &[
     (
         "switchyard_wait_duration_seconds_sum",
         r#"reason="your_turn""#,
-        Want::Between(3.0, 60.0),
+        Want::Between(2.0, 60.0),
     ),
     (
         "switchyard_wait_duration_seconds_sum",
@@ -259,7 +259,7 @@ const PANELS_EXACT: &[(&str, &[f64])] = &[
     ("Tool calls", &[4.0]),
     ("Tokens", &[16800.0]),
     ("Estimated cost", &[0.0799375]),
-    ("Waits by reason", &[1.0, 1.0, 1.0, 3.0]),
+    ("Waits by reason", &[1.0, 1.0, 1.0, 2.0]),
     ("Turns by outcome", &[1.0, 1.0, 4.0]),
     ("Failed tool calls", &[1.0]),
     ("Subagents by type", &[1.0]),
@@ -616,7 +616,7 @@ async fn claude_works(rig: &mut Rig, id: &str) -> Yard {
     )
     .await;
     pause(2).await;
-    // A turn that a limit ends.
+    // A turn that a limit ends. Waiting for the plan is no wait for the owner.
     rig.event(id, "UserPromptSubmit", prompt.clone()).await;
     rig.event(id, "StopFailure", json!({"error": "rate_limit"}))
         .await;
