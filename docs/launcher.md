@@ -40,7 +40,7 @@ Return on an agent opens it. If that agent is asking you something, it opens at 
 
 The settings are in Switchyard, under **Settings**, **General**, in the section **Desktop search**:
 
-- **Find agents from the desktop's search** is on by default. Turn it off and the names, ticket keys, projects and branches of your agents stop showing. The search then offers only **New agent**, **Questions** (without a count) and **Open Switchyard**.
+- **Find agents from the desktop's search** is on by default. A name can be a ticket's title that somebody else wrote, so it can show other people's words. Turn it off and the names, ticket keys, projects and branches of your agents stop showing. The search then offers only **New agent**, **Questions** (without a count) and **Open Switchyard**.
 - **Also Inbox items** is off by default. Turn it on to find items from the Inbox by their titles. These are the titles of tickets and messages from other people.
 
 To switch off the whole search of the desktop, use its own settings:
@@ -70,7 +70,7 @@ On the Mac, Switchyard has addresses that open a place in the app. You can use t
 |---|---|
 | `switchyard://agent/ID` | The agent with that ID. |
 | `switchyard://ask/ID` | The agent with that ID, at its question. |
-| `switchyard://item/ID` | The Inbox item with that ID. |
+| `switchyard://item/ID` | The Inbox, with that item selected when that does not open it. The item is not opened, not marked as seen and not checked. |
 | `switchyard://new?text=TEXT` | The New agent form, with the text as the first prompt. Write spaces as `%20`. |
 | `switchyard://questions` | The list of questions. |
 

@@ -1581,9 +1581,9 @@ A client skips a kind it does not know, or lets it show the window.
 
 | Place | Opens |
 |---|---|
-| `agent:ID` | the agent |
-| `ask:ID` | the agent at its question (an `agent` entry with `waiting`) |
-| `item:ID` | the Inbox on that item, as a click on it does |
+| `agent:ID` | the agent; one that waits at that moment opens as `ask:ID` |
+| `ask:ID` | the agent at its question (an `agent` entry with `waiting`). For half a second no key answers, so that a Return held over from the search cannot |
+| `item:ID` | the Inbox on that item. From KRunner or GNOME's search it is a click on the item: it is marked as seen, read from its service and, with the ticket check on, checked. From a Mac address or from Spotlight only the Inbox is shown, with the item selected if that does not open it: no `inbox.open`, no seen mark, no check |
 | `new` | the New agent form; the text comes beside it (`SWITCHYARD_OPEN_TEXT`) nothing is started, and the text goes to no program (no repository suggestion either) until the owner edits it or presses a button |
 | `questions` | the Questions screen |
 | `show` | the window (an `open` entry) |
