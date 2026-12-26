@@ -52,11 +52,14 @@ Then `yard run` shows OpenCode's usual screen in the terminal.
 
 ## Ask before it acts
 
-OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise. To make OpenCode ask before it runs a command, add this to your OpenCode configuration:
+OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise. To make OpenCode ask before it runs a command or changes a file, add this to your OpenCode configuration:
 
 ```jsonc
 {
-  "permissions": [{ "action": "shell", "resource": "*", "effect": "ask" }]
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "edit", "resource": "*", "effect": "ask" }
+  ]
 }
 ```
 
