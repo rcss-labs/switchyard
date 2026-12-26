@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use switchyard_proto::kinds::Answers;
 use switchyard_proto::{
-    AgentKind, Answer, AnswerQuestion, AskedQuestion, HookAnswer, Question, QuestionKind,
-    QuestionOption, Step, WaitingReason,
+    AgentKind, Answer, AnswerQuestion, AskedQuestion, HookAnswer, HookReply, PermissionReply,
+    Question, QuestionKind, QuestionOption, Step, WaitingReason,
 };
 use switchyard_runner::caller;
 
@@ -98,7 +98,8 @@ impl Open {
 /// An answer on its way to the hook, with its question in case it does not get there.
 struct Unfetched {
     open: Open,
-    output: Value,
+    /// What `hook.answer` gives.
+    told: Value,
 }
 
 #[derive(Default)]
@@ -133,6 +134,20 @@ impl Asked {
             .retain(|q| agent_id.is_some() && q.agent_id.as_deref() != agent_id);
         self.allowed
             .retain(|c| agent_id.is_some() && c.agent_id.as_deref() != agent_id);
+        let ended = before - self.open.len();
+        self.gone = if self.open.is_empty() {
+            0
+        } else {
+            self.gone + ended as u32
+        };
+        ended > 0
+    }
+
+    /// Removes the agent's own questions and leaves those of its subagents.
+    fn end_own(&mut self) -> bool {
+        let before = self.open.len();
+        self.open.retain(|q| q.agent_id.is_some());
+        self.allowed.retain(|c| c.agent_id.is_some());
         let ended = before - self.open.len();
         self.gone = if self.open.is_empty() {
             0
@@ -463,7 +478,7 @@ impl Engine {
     }
 
     /// A question ended while the agent goes on: with none left, the session runs again.
-    fn question_ended(&self, id: &str) {
+    pub(super) fn question_ended(&self, id: &str) {
         self.leave_waiting(id, &[WaitingReason::Question, WaitingReason::Terminal]);
         self.publish_questions(id);
     }
@@ -480,6 +495,10 @@ impl Engine {
     /// The turn of the agent, or of its subagent `agent_id`, ended or began anew.
     pub(super) fn end_turn_questions(&self, id: &str, agent_id: Option<&str>) -> bool {
         self.questions.with(id, |a| a.end(agent_id))
+    }
+
+    pub(super) fn end_own_questions(&self, id: &str) -> bool {
+        self.questions.with(id, |a| a.end_own())
     }
 
     /// A tool call ended: whoever asked about it was answered in the terminal.
@@ -568,14 +587,15 @@ impl Engine {
 
     /// `hook.answer`: held until the owner answers, the question is over, or for [`HELD`].
     pub(super) async fn hook_answer(&self, call: HookAnswer) -> ApiResult {
-        self.session(&call.session_id)?;
+        let by_api = can(self.session(&call.session_id)?.agent).answers == Answers::Api;
         let (id, question) = (call.session_id.as_str(), call.question_id.as_str());
         let gone = || Ok(json!({"gone": true}));
         if call.over {
             let removed = self.questions.with(id, |a| {
                 a.answers.retain(|u| u.open.shown.id != question);
                 let removed = a.remove(question).is_some();
-                a.declined |= removed;
+                // A refusal by API ends no turn, so no interruption follows.
+                a.declined |= removed && !by_api;
                 removed
             });
             if removed {
@@ -600,13 +620,13 @@ impl Engine {
                     return gone();
                 };
                 match asked.unfetched(question) {
-                    Some(at) => Some(asked.answers.remove(at).output),
+                    Some(at) => Some(asked.answers.remove(at).told),
                     None if asked.get_mut(question).is_some() => None,
                     None => return gone(),
                 }
             };
-            if let Some(output) = answered {
-                return Ok(json!({ "output": output }));
+            if let Some(told) = answered {
+                return Ok(told);
             }
             tokio::select! {
                 _ = changed.changed() => {}
@@ -672,44 +692,58 @@ fn answer_one(
         asked.remove(question);
         return Ok(Vec::new());
     }
-    let through = match can(agent).answers {
-        Answers::Hook => kind != QuestionKind::Message,
+    let answers = can(agent).answers;
+    let through = match answers {
+        Answers::Hook | Answers::Api => kind != QuestionKind::Message,
         Answers::Keys => false,
-        // Nothing is typed into the terminal for it, and nothing of it waits for a reply yet.
-        Answers::Api => {
-            return Err(rpc(
-                error_code::NO_WAITING_HOOK,
-                "the agent waits for this answer in its terminal only",
-            ))
-        }
     };
-    let (output, steps) = if through {
-        let (output, steps) = through_hook(open, answer)?;
+    // A refusal by API lets the agent go on, so no interruption follows.
+    let by_api = through && answers == Answers::Api;
+    let (told, steps) = if through {
+        let (told, steps) = match answers {
+            // Nothing is typed into the terminal for it.
+            Answers::Api => (json!(reply_of(answer)?), Vec::new()),
+            Answers::Hook | Answers::Keys => {
+                let (output, steps) = through_hook(open, answer)?;
+                (json!({ "output": output }), steps)
+            }
+        };
         if !open.hook_waits() {
             return Err(rpc(
                 error_code::NO_WAITING_HOOK,
                 "the agent waits for this answer in its terminal only",
             ));
         }
-        (Some(output), steps)
+        (Some(told), steps)
     } else {
         (None, in_the_terminal(kind, answer)?)
     };
     let refused = matches!(answer, Answer::No {})
         || (matches!(answer, Answer::Text(_)) && kind != QuestionKind::Message);
-    asked.declined |= refused;
+    asked.declined |= refused && !by_api;
     if let Some(removed) = asked.remove(question) {
-        if !refused {
+        // A call refused by API still ends, as a failed one.
+        if !refused || by_api {
             asked.allowed.extend(removed.call.clone());
         }
-        if let Some(output) = output {
+        if let Some(told) = told {
             asked.answers.push(Unfetched {
                 open: removed,
-                output,
+                told,
             });
         }
     }
     Ok(steps)
+}
+
+/// What OpenCode takes for a permission: yes or no, and nothing else.
+fn reply_of(answer: &Answer) -> Result<HookReply, RpcError> {
+    let reply = match answer {
+        Answer::Yes { mode: None } => PermissionReply::Once,
+        Answer::No {} => PermissionReply::Reject,
+        _ => return Err(does_not_fit()),
+    };
+    Ok(HookReply { reply })
 }
 
 /// Without control characters but tab and newline.

@@ -61,6 +61,7 @@ async fn rig() -> Rig {
             "/usr/bin:/bin".into(),
         )),
         codex_executable: None,
+        opencode_executable: None,
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_millis(800),

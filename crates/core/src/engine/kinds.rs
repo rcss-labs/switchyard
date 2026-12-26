@@ -48,8 +48,7 @@ impl Engine {
         match kind {
             AgentKind::Claude => self.cfg.claude_executable.clone(),
             AgentKind::Codex => self.cfg.codex_executable.clone(),
-            // The configuration of Core cannot name one yet.
-            AgentKind::Opencode => None,
+            AgentKind::Opencode => self.cfg.opencode_executable.clone(),
         }
     }
 

@@ -97,6 +97,7 @@ Agents already write the code well. What is missing is the layer around them: in
 | Name | Switchyard: app Switchyard, daemon Switchyard Core, remote component Switchyard Runner, CLI `yard` | owner |
 | Terminal first | The embedded terminal takes most of the window; everything else is compressed into a few rows above it | owner |
 | Real CLI in the terminal | The terminal shows Claude Code's / Codex's own interface; the app adds no input field of its own | owner |
+| OpenCode agents | OpenCode 2 is a third agent kind. `yard run` starts a private server on loopback with a new password for each run, and the terminal shows OpenCode's own screen (`docs/opencode.md`). OpenCode 1 is refused | owner |
 | Scratch agents | A blank agent can run in an empty scratch folder; it either graduates into a repo on the local machine (done by the agent) or is finished and discarded | owner |
 | Terminal substrate | none: the CLI runs directly in the terminal that shows it (`docs/direct-terminal.md`) | owner |
 | IPC | JSON-RPC 2.0 over a Unix socket + event stream | **(call)** |
@@ -238,6 +239,8 @@ Each step is optional, with defaults in settings:
 - comment on the Jira ticket / GitHub issue / Slack thread with a summary and PR link (as me, tagged "🤖 via Switchyard");
 - remove the worktree once the PR is merged or the ticket is closed;
 - export the agent's plan, decisions and summary to Obsidian.
+
+**OpenCode agents** (`docs/opencode.md`, and OpenCode in `docs/api.md`) start the same way as the others. Their questions go to Core, and the answer goes back to OpenCode through its API, never typed into the terminal. Forms are answered in the terminal. Where Switchyard cannot see what an agent does, it says so and the agent goes on.
 
 ## 7. Intake
 

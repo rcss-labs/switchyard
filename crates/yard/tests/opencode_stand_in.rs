@@ -393,12 +393,22 @@ fn a_stream_gets_the_types_it_names_and_nothing_again() {
     server.session(OURS);
     let mut two =
         server.events("?types=session.execution.started&types=session.execution.succeeded");
-    let mut comma = server.events("?types=session.execution.started,session.execution.succeeded");
+    // two names with a comma are one name that nothing has
+    let comma = "/api/event?types=session.execution.started,session.execution.succeeded";
+    assert_eq!(server.call("GET", comma, "").0, 400);
     server.prompt(OURS);
     assert_eq!(two.next().unwrap()["type"], "session.execution.started");
     assert_eq!(two.next().unwrap()["type"], "session.execution.succeeded");
-    assert!(comma.says_nothing());
     assert!(server.events("").says_nothing());
+}
+
+#[test]
+fn a_stream_refuses_a_type_that_the_real_one_refuses() {
+    let server = Server::start(&[]);
+    for name in ["server.connected", "session.idle"] {
+        let path = format!("/api/event?types=session.execution.started&types={name}");
+        assert_eq!(server.call("GET", &path, "").0, 400, "{name}");
+    }
 }
 
 /// The screen, its input and the file with what it was started with.

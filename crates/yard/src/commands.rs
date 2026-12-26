@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
+use switchyard_proto::kinds::Answers;
 use switchyard_proto::{
     error_code, kinds, method, AgentKind, CreateSession, ListAgents, OpenAgent, Session,
     WorkspaceRequest,
@@ -833,8 +834,10 @@ fn hook_event(
             "SessionEnd" | "Interrupt" => Duration::from_secs(2),
             _ => Duration::from_secs(5),
         };
-        // Only Claude shows its dialog while the hook runs, so only its hook may wait.
-        let waits = agent == Some(AgentKind::Claude) && event == "PermissionRequest";
+        // Only an agent answered through its hook shows its dialog while the hook runs, so only
+        // such a hook may wait.
+        let waits = agent.is_some_and(|a| kinds::of(a).abilities.answers == Answers::Hook)
+            && event == "PermissionRequest";
         if waits {
             hook::watch_for_termination();
         }
