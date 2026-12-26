@@ -295,6 +295,8 @@ pub const CAPABILITY_YUMDRAKE: &str = "yumdrake";
 pub const CAPABILITY_AWS_INBOX: &str = "aws_inbox";
 /// `servers.*`, the event `servers_changed` and the notice `server_needs_you`.
 pub const CAPABILITY_SERVERS: &str = "servers";
+/// The kind `opencode` and `agents.kinds`.
+pub const CAPABILITY_AGENT_OPENCODE: &str = "agent_opencode";
 
 pub mod method {
     pub const SERVERS_LIST: &str = "servers.list";
@@ -431,6 +433,7 @@ pub mod method {
     pub const CONNECTORS_DISCONNECT: &str = "connectors.disconnect";
     pub const CONNECTORS_TEST_QUERY: &str = "connectors.test_query";
     pub const AGENTS_PROGRAMS: &str = "agents.programs";
+    pub const AGENTS_KINDS: &str = "agents.kinds";
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_CHECK: &str = "updates.check";
     pub const UPDATES_INSTALL: &str = "updates.install";
@@ -610,6 +613,12 @@ pub struct CliCheck {
     /// Why it cannot be used, in the owner's words.
     #[serde(default)]
     pub problem: Option<String>,
+    /// The names of the model providers that are connected; only for a CLI that has several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Vec<String>>,
+    /// The version is older than Switchyard works with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub too_old: Option<bool>,
 }
 
 /// Result of `hosts.check`.
@@ -734,6 +743,19 @@ pub struct HookAnswer {
     /// The hook was ended: the question is over.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub over: bool,
+}
+
+/// What `hook.answer` gives a kind that is answered by API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookReply {
+    pub reply: PermissionReply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionReply {
+    Once,
+    Reject,
 }
 
 /// `sessions.answer`.
