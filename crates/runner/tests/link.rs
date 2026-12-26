@@ -1939,7 +1939,9 @@ async fn a_process_outside_the_run_cannot_wait_or_close_on_a_host() {
     for (out, params) in [("waiting.out", waiting), ("closing.out", closing)] {
         let answer = request_from_outside(f.dir.path(), out, "hook.answer", params).await;
         assert!(
-            answer.as_ref().is_some_and(|a| a["error"]["code"] == error_code::CALLER_REFUSED),
+            answer
+                .as_ref()
+                .is_some_and(|a| a["error"]["code"] == error_code::CALLER_REFUSED),
             "not refused: {answer:?}"
         );
     }
@@ -1958,13 +1960,18 @@ async fn an_adopted_run_keeps_its_check_on_the_new_connection() {
     let mut second = FakeRun::connect(f.dir.path()).await;
     let deadline = tokio::time::Instant::now() + T;
     while second.call("runs.adopt", adopt.clone()).await.is_err() {
-        assert!(tokio::time::Instant::now() < deadline, "the run was not adopted");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the run was not adopted"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let waiting = json!({"session_id": "s1", "question_id": "q1"});
     let answer = request_from_outside(f.dir.path(), "adopted.out", "hook.answer", waiting).await;
     assert!(
-        answer.as_ref().is_some_and(|a| a["error"]["code"] == error_code::CALLER_REFUSED),
+        answer
+            .as_ref()
+            .is_some_and(|a| a["error"]["code"] == error_code::CALLER_REFUSED),
         "not refused: {answer:?}"
     );
 }
