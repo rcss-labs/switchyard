@@ -178,6 +178,8 @@ final class GhosttyTerminalView: NSView {
 
     /// The owner pressed a key that answers a CLI's dialog: Enter, `y` or a digit. Not for what `press` types.
     var onAnswerKey: (() -> Void)?
+    /// Whether a key that went down, or that repeats, goes to the program.
+    var passesKey: ((_ isRepeat: Bool) -> Bool)?
 
     /// When something last went into the program's prompt line: a key or a paste of the owner, or a paste of the
     /// app. nil: nothing since the program started. What a limit reset types would send such words along.
@@ -462,6 +464,7 @@ final class GhosttyTerminalView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard let surface else { return interpretKeyEvents([event]) }
+        guard passesKey?(event.isARepeat) != false else { return }
         // Any key counts, also one that leaves nothing behind: in doubt, nothing is typed after a limit reset.
         inputAt = Date()
         // Shift or Option with Return is a new line, and what was typed stays.

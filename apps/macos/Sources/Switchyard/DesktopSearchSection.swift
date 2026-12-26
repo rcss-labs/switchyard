@@ -13,7 +13,7 @@ struct DesktopSearchSection: View {
             Section("Desktop search") {
                 Toggle("Find agents from the desktop's search",
                        isOn: Binding(get: { names }, set: { on in Task { await store.setSearchNames(on) } }))
-                note("Their names, ticket keys, projects and branches show as you type.")
+                note("Their names, ticket keys, projects and branches show as you type. A name can be a ticket's title that somebody else wrote.")
                 note("The names are stored in this Mac's search index. Apple says Apple Intelligence and Siri can use what is in it.")
                 Toggle("Also Inbox items", isOn: Binding(get: { items }, set: { on in Task { await store.setSearchItems(on) } }))
                     .disabled(!names)

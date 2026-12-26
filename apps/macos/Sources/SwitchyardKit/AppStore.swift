@@ -308,6 +308,7 @@ public final class AppStore {
     public private(set) var listsLoaded = false
     /// Set by the app that writes the index; nil in every other run.
     @ObservationIgnored public var searchKeeper: SearchIndexKeeper?
+    @ObservationIgnored public var placeKeys = PlaceKeys()
     /// Why a switch of the search did not change.
     public internal(set) var launcherProblem: String?
     public internal(set) var launcherSaving = false

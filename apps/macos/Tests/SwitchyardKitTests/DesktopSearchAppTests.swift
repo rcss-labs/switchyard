@@ -107,7 +107,7 @@ private struct Quiet: Notifying {
         }
     }
 
-    @Test func aCoreWithoutTheSearchFeedsNothing() async throws {
+    @Test func aCoreWithoutTheSearchGetsAnEmptyIndex() async throws {
         let recorder = Recorder()
         try await withCore(start: false, prepare: { $0.state.launcherEnabled = false }) { _, store in
             let feed = SearchIndexFeed(store: store, keeper: SearchIndexKeeper(writer: recorder))
@@ -116,7 +116,21 @@ private struct Quiet: Notifying {
             #expect(await waitUntil { store.hasLoaded })
             try await Task.sleep(for: .milliseconds(200))
             #expect(!store.launcherSupported)
-            #expect(await recorder.log.isEmpty)
+            // Such a Core has no switch to turn the search off: nothing of an earlier run stays.
+            #expect(await recorder.log == ["deleteAll"])
+        }
+    }
+
+    @Test func aNewerCoreAfterAReconnectFillsTheIndexAgain() async throws {
+        let recorder = Recorder()
+        try await withCore(start: false, prepare: { $0.state.launcherEnabled = false }) { server, store in
+            let feed = SearchIndexFeed(store: store, keeper: SearchIndexKeeper(writer: recorder))
+            defer { feed.stop() }
+            store.start()
+            #expect(await waitUntilLog(recorder) { !$0.isEmpty })
+            server.state.launcherEnabled = true
+            server.dropClients()
+            #expect(await holds(recorder) { $0.contains("agent:s1") })
         }
     }
 
@@ -260,7 +274,7 @@ private struct Quiet: Notifying {
             #expect(store.route == .agent("s1"))
             let item = try #require(store.inbox.first)
             opener.open(.item(item.id))
-            #expect(store.route == .inbox && store.inboxSelection == item.id)
+            #expect(store.route == .inbox)
             opener.open(.new(text: "fix the login"))
             #expect(store.showNewAgent && store.newAgentLinkText == "fix the login")
             #expect(shown >= 5)
@@ -268,6 +282,49 @@ private struct Quiet: Notifying {
             // The store asks Core at its start what it can do, with an empty answer: nothing of it is the opener's.
             #expect(server.receivedMethods.filter { $0 == "sessions.answer" }.count == 1)
             #expect(!server.receivedMethods.contains("workspace.suggest"))
+        }
+    }
+
+    /// A web page can send an address: it must not read the item, mark it seen or have it checked.
+    @Test func anItemsPlaceOnlyShowsTheInbox() async throws {
+        try await withCore { server, store in
+            let item = try #require(store.inbox.first { !$0.seen })
+            PlaceOpener(store: store, writer: nil).open(.item(item.id))
+            #expect(store.route == .inbox)
+            // What the Inbox does with a selection, once it is on screen.
+            await store.showSelectedItem()
+            if let id = store.inboxSelection { await store.ticketChecks.load(id) }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!server.receivedMethods.contains("inbox.open"))
+            #expect(!server.receivedMethods.contains("inbox.ready"))
+            #expect(store.sourceItem(item.id)?.seen == false)
+        }
+    }
+
+    @Test func aHeldReturnDoesNotReachAWaitingAgent() async throws {
+        try await withCore { _, store in
+            // As a search result or a link names it: by the agent, not by its question.
+            PlaceOpener(store: store, writer: nil).open(.agent("s1"))
+            #expect(store.route == .agent("s1") && store.questionOpen)
+            let key = try #require(store.ask(for: "s1")).key
+            let atOnce = store.questions.accepts("s1", key, now: ProcessInfo.processInfo.systemUptime)
+            #expect(!atOnce)
+            // Nor the terminal, where the agent's own dialog is.
+            let repeated = store.placeKeys.passes(isRepeat: true)
+            #expect(!repeated)
+        }
+    }
+
+    @Test func aKeyHeldFromBeforeAPlaceDoesNotReachTheTerminal() async throws {
+        try await withCore { _, store in
+            let before = store.placeKeys.passes(isRepeat: true)
+            #expect(before)
+            PlaceOpener(store: store, writer: nil).open(.agent("s2"))
+            // Longer than any repeat delay makes no difference: the key was not pressed here.
+            let first = store.placeKeys.passes(isRepeat: true), second = store.placeKeys.passes(isRepeat: true)
+            #expect(!first && !second)
+            let fresh = store.placeKeys.passes(isRepeat: false), held = store.placeKeys.passes(isRepeat: true)
+            #expect(fresh && held)
         }
     }
 
