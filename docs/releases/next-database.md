@@ -11,8 +11,9 @@ You can now give an agent a Postgres or MongoDB database, by name. The agent rea
 ## Good to know
 
 - **Not tested against a real AWS account.** RDS, Aurora and DocumentDB were not tried against a real AWS account.
-- **The TLS library is new.** It needs a processor with the instructions that the guide lists; an older processor is told so.
+- **The TLS library is new.** It needs a processor from about 2015 or later, or a 64-bit ARM one with crypto instructions (not a Raspberry Pi 4). The guide has the list.
 - **Hiding is no barrier.** A query can rename a column, and then the value is shown.
 - **This is access, not a lock.** The agent runs as you. Only a login on the database that can only read holds against an agent that goes around `yard`.
 - **The root certificates' list** comes from Mozilla's roots as data, under the licence CDLA-Permissive-2.0.
+- **Agents on hosts:** update Switchyard on your hosts before an agent there reads a database.
 - **Before you update back:** remove the databases with the servers. An older version shows a database as a server of an unknown protocol.

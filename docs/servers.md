@@ -148,7 +148,7 @@ Open the agent, choose **Servers** in the panel beside the terminal, and press *
 
 **Save and try** saves the database and then tries the login. The agent must be running for that; otherwise the button is **Save**.
 
-A row in the list shows `user@address / database`. **Reads only** with a time means that the last check of the login, at that time, found that it cannot write. The row never says that the database is safe: the check sees one moment only. A login that can write is shown with the problem and what it can do, and is held back until you press **Try** or change the login.
+A row in the list shows `user@address / database`, with the port if it is not the usual one. **Reads only** with a time means that the last check of the login, at that time, found that it cannot write. The row never says that the database is safe: the check sees one moment only. A login that can write is shown with the problem and what it can do, and is held back until you press **Try** or change the login.
 
 ### Make a login that can only read
 
@@ -239,10 +239,13 @@ yard query NAME '{"find":"orders","filter":{"state":"stuck"}}'
 - 30 seconds and 500 rows, unless you change them in the form. The most is 600 seconds and 10 000 rows.
 - An answer is cut at 1 MB, and a value at 2 000 characters.
 - There is no limit on load. A 30-second scan is still a scan, and a read can make an `ALTER TABLE` wait. Use a replica if you have one.
+- Ctrl-C ends a query on the database too. Through an SSH server it may not: the statement can then run on until its time limit.
 
 ### Hide columns
 
-A column or a field whose name matches is printed as `[hidden]`. The match ignores case, and `*` stands for any run of characters. It is no barrier: `SELECT *` is covered, but `SELECT email AS e` is not.
+A column or a field whose name matches is printed as `[hidden]`. The match ignores case, and `*` stands for any run of characters. In MongoDB a name is compared with the field's own name and with its dotted path (`address.street`), and for `distinct` with its key.
+
+It is no barrier. `SELECT *` is covered, but `SELECT email AS e` is not, and the text of a database error can quote a value.
 
 ### Personal data
 
@@ -253,6 +256,8 @@ What is read stands in the chat with the AI provider, in the agent's transcript 
 - The agent runs as you. It can take the password from the key store, or ask Switchyard as `yard` does, and use a program of its own. Only a login on the database that can only read holds against that.
 - The check sees one moment: the login is checked at each try, and before a query when the last check is older than a day. It does not see what a function does.
 - Functions run with their owner's rights. `dblink` and `postgres_fdw` can write elsewhere; the check notes them and does not refuse them. `dblink` with a login of its own can write, and the rollback does not undo it.
+- Any Postgres login can create large objects, and the check does not refuse a login for that. `yard query` itself runs read only.
+- What everybody (`PUBLIC`) may do in the other databases of the same server is not seen. The check looks at the database of the entry.
 - A function on the database that catches a cancel can run on after its time limit. Only the owner of the database can end such a session.
 - MongoDB has no read-only session. Around `yard`, only the role of the login holds.
 - The hidden columns are no barrier, as above.
