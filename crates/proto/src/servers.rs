@@ -154,6 +154,13 @@ pub struct RdpProgram {
     pub takes_password: bool,
 }
 
+/// The answer of `servers.result`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerResult {
+    /// The attempt of this result already had an `ok`: the login itself worked.
+    pub logged_in: bool,
+}
+
 /// The sentence for an address that holds a user name, a port or a scheme.
 pub const ADDRESS_IN_PARTS: &str = "Put the user name and the port into their own fields.";
 
