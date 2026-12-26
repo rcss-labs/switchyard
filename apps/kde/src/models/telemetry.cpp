@@ -13,6 +13,9 @@ namespace sy {
 namespace {
 /// How often the status is asked for while the page is shown.
 constexpr int kEveryMs = 10000;
+/// How much of a preview is put on screen: a text of a megabyte in one line holds the window for a second. A request
+/// with a few hundred figures is below this.
+constexpr int kShownBody = 100'000;
 
 /// "14:05:10", with the day before it when that is not today.
 QString when(const QJsonValue &time)
@@ -100,7 +103,7 @@ QVariantMap TelemetryController::view() const
 
 QVariantMap TelemetryController::preview() const
 {
-    return {{"building", m_building}, {"body", m_body}, {"path", m_path}, {"error", m_previewError}};
+    return {{"building", m_building}, {"body", m_body.left(kShownBody)}, {"cut", m_body.size() > kShownBody}, {"path", m_path}, {"error", m_previewError}};
 }
 
 void TelemetryController::setShown(bool shown)
@@ -109,6 +112,8 @@ void TelemetryController::setShown(bool shown)
     m_shown = shown;
     if (!shown) return m_timer.stop();
     m_timer.start();
+    // What another app stored meanwhile; before the status, so that its answer is here when the status is.
+    if (m_supported) fetchSettings();
     reload();
 }
 
@@ -126,9 +131,14 @@ void TelemetryController::reload()
 
 void TelemetryController::readSettings()
 {
-    m_rpc(QLatin1String(method::SettingsGet), {}, [this](const RpcResult &r) {
+    fetchSettings([this](const RpcResult &r) { emit read(r.ok, shownText(r.errorMessage)); });
+}
+
+void TelemetryController::fetchSettings(std::function<void(const RpcResult &)> then)
+{
+    m_rpc(QLatin1String(method::SettingsGet), {}, [this, then](const RpcResult &r) {
         if (r.ok) emit stored(r.result.toObject());
-        emit read(r.ok, shownText(r.errorMessage));
+        if (then) then(r);
     });
 }
 
@@ -173,7 +183,7 @@ void TelemetryController::showPreview()
     m_body.clear();
     m_path.clear();
     m_previewError.clear();
-    bump();
+    emit previewChanged();
     const int asked = ++m_previewed;
     m_rpc(QLatin1String(method::TelemetryPreview), {}, [this, asked](const RpcResult &r) {
         if (asked != m_previewed) return;
@@ -181,7 +191,7 @@ void TelemetryController::showPreview()
         m_body = r.result.toObject().value("body").toString(); // as it came: it is what would be sent
         m_path = shownText(r.result.toObject().value("path").toString());
         if (!r.ok) m_previewError = shownText(r.errorMessage);
-        bump();
+        emit previewChanged();
     });
 }
 

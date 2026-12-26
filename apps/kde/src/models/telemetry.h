@@ -13,8 +13,8 @@ class TelemetryController : public Instrument {
     /// `error`, `state`, `line`, `problem`, `withoutNames`, `claude` and `codex` ({says, leaves}), `others`
     /// ([{agent, says, leaves}]), `testing`, `answer`.
     Q_PROPERTY(QVariantMap view READ view NOTIFY changed)
-    /// `building`, `body` as it came, `path`, `error`.
-    Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
+    /// `building`, `body` as it came (only its start when it is very long: `cut`), `path`, `error`.
+    Q_PROPERTY(QVariantMap preview READ preview NOTIFY previewChanged)
     /// How often the status is asked for while the page is shown.
     Q_PROPERTY(int interval READ interval WRITE setInterval)
 public:
@@ -26,7 +26,7 @@ public:
     void setInterval(int ms) { m_timer.setInterval(ms); }
 
     Q_INVOKABLE void setShown(bool shown);
-    /// Reads the stored settings again (`stored`, then `read`): another app may have changed them.
+    /// For a save: reads the stored settings again (`stored`, then `read`), as another app may have changed them.
     Q_INVOKABLE void readSettings();
     /// `settings.save` with `telemetry` alone; answered by `answered`.
     Q_INVOKABLE void save(const QVariantMap &telemetry);
@@ -36,6 +36,7 @@ public:
     void reload() override;
 
 signals:
+    void previewChanged();
     /// The settings as Core stored them.
     void stored(const QJsonObject &settings);
     void read(bool ok, const QString &message);
@@ -43,6 +44,8 @@ signals:
     void answered(bool ok, const QString &message, bool refused);
 
 private:
+    void fetchSettings(std::function<void(const RpcResult &)> then = {});
+
     QTimer m_timer;
     bool m_shown = false, m_testing = false, m_building = false;
     int m_asked = 0, m_tested = 0, m_previewed = 0;

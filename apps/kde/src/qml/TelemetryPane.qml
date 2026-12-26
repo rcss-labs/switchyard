@@ -20,6 +20,9 @@ SettingsPane {
     property var sent: null
     /// Core's sentence about the address it did not take.
     property string refused: ""
+    /// The same, while the switch is being saved off without that address.
+    property string keptOff: ""
+    readonly property string savedOnly: "Test and the preview use what is saved"
 
     draftFrom: (settings) => {
         const t = settings.telemetry || {}, names = t.names || {}, own = t.own || {}
@@ -60,6 +63,7 @@ SettingsPane {
     function store() {
         saving = true
         refused = ""
+        keptOff = ""
         error = ""
         app.telemetry.readSettings()
     }
@@ -68,6 +72,9 @@ SettingsPane {
         sent = app.rebasedSettings(collect(), shownAs, now)
         fill(sent)
         shownAs = now
+        put()
+    }
+    function put() {
         app.telemetry.save(Object.assign({}, stored, {
             on: sent.on,
             endpoint: sent.endpoint,
@@ -83,6 +90,14 @@ SettingsPane {
             pane.error = message
         }
         function onAnswered(ok, message, invalid) {
+            // An address that Core does not take must not keep telemetry on: a save that switches it off does so with
+            // the stored one.
+            if (!ok && invalid && pane.shownAs.on && !pane.sent.on && pane.sent.endpoint !== pane.shownAs.endpoint) {
+                pane.keptOff = message
+                pane.sent = Object.assign({}, pane.sent, { endpoint: pane.shownAs.endpoint })
+                pane.put()
+                return
+            }
             pane.saving = false
             if (!ok) {
                 pane.refused = invalid ? message : ""
@@ -92,6 +107,9 @@ SettingsPane {
             // What was typed while it was on its way stays; the rest shows what Core stored.
             pane.shownAs = pane.sent
             pane.load()
+            if (pane.keptOff === "") return
+            pane.refused = pane.keptOff
+            pane.error = "Switched off. The address was not saved."
         }
     }
     onDiscardRequested: refused = ""
@@ -99,6 +117,7 @@ SettingsPane {
     readonly property bool looking: visible && app.windowShown
     onLookingChanged: app.telemetry.setShown(looking)
     Component.onCompleted: { load(); app.telemetry.setShown(looking) }
+    Component.onDestruction: app.telemetry.setShown(false)
     Connections { target: app; function onSettingsChanged() { pane.load() } }
 
     component Name: SwitchRow {
@@ -190,7 +209,7 @@ SettingsPane {
 
     Card {
         title: "The tools' own telemetry"
-        note: "What a tool sends itself is left out, so that nothing is counted twice. On hosts Switchyard could not look."
+        note: "What a tool sends itself is left out, unless you choose otherwise. On hosts Switchyard could not look."
         Tool { label: "Claude Code"; agent: "claude"; found: pane.status.claude; own: pane.ownClaude; kept: (pane.stored.own || {}).claude || "auto"; onPicked: (word) => pane.ownClaude = word }
         Tool { label: "Codex"; agent: "codex"; found: pane.status.codex; own: pane.ownCodex; kept: (pane.stored.own || {}).codex || "auto"; onPicked: (word) => pane.ownCodex = word }
         Repeater {
@@ -218,8 +237,9 @@ SettingsPane {
             }
         }
         Words {
-            visible: address.text !== (pane.shownAs ? pane.shownAs.endpoint : "")
-            text: "Test uses the saved address."
+            objectName: "telemetryUnsaved"
+            visible: pane.dirty
+            text: pane.savedOnly
             quiet: true
             wrapMode: Text.Wrap
             Layout.fillWidth: true
@@ -242,8 +262,16 @@ SettingsPane {
         Words {
             objectName: "telemetryProblem"
             visible: text !== ""
-            text: pane.status.problem || pane.status.error
+            text: pane.status.problem
             color: Look.toneInk(pane.status.state === "ok" ? "" : "bad")
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
+        }
+        Words {
+            objectName: "telemetryStatusError"
+            visible: pane.status.error !== ""
+            text: "Could not read the status: " + pane.status.error
+            color: Look.toneInk("bad")
             wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
@@ -269,17 +297,40 @@ SettingsPane {
             color: preview.built.error !== "" ? Look.toneInk("bad") : Look.ink
             wrapMode: Text.Wrap
         }
-        QQC2.TextArea {
-            objectName: "telemetryPreviewBody"
-            visible: text !== ""
-            text: preview.built.body
-            textFormat: TextEdit.PlainText
-            readOnly: true
-            selectByMouse: true
-            wrapMode: TextEdit.WrapAnywhere
-            font.family: "monospace"
-            font.pixelSize: Look.size(13)
-            Accessible.name: "The request that would be sent"
+        Words {
+            objectName: "telemetryPreviewUnsaved"
+            visible: pane.dirty
+            text: pane.savedOnly
+            quiet: true
+            wrapMode: Text.Wrap
+        }
+        // An area of its own with a fixed height: the sentences and the buttons stay where they are.
+        Flickable {
+            objectName: "telemetryPreviewScroll"
+            readonly property bool scrollsItself: true
+            visible: preview.built.body !== ""
+            Layout.preferredHeight: Math.max(Look.size(120), Math.min(Look.size(360), (preview.parent ? preview.parent.height : 640) - Look.size(340)))
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            QQC2.ScrollBar.vertical: ThinBar {}
+            QQC2.TextArea.flickable: QQC2.TextArea {
+                objectName: "telemetryPreviewBody"
+                text: preview.built.body
+                textFormat: TextEdit.PlainText
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.WrapAnywhere
+                font.family: "monospace"
+                font.pixelSize: Look.size(13)
+                Accessible.name: "The request that would be sent"
+                onTextChanged: cursorPosition = 0
+            }
+        }
+        Words {
+            objectName: "telemetryPreviewCut"
+            visible: preview.built.cut === true
+            text: "Only the start is shown here. Copy takes all of it."
+            wrapMode: Text.Wrap
         }
 
         footer: DialogButtons {

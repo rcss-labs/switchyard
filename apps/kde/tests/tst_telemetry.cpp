@@ -36,6 +36,18 @@ static QList<QQuickItem *> visualItems(QQuickItem *root)
     return out;
 }
 
+/// A request body as Core builds it, on one line, with this many figures.
+static QString bodyOf(int figures)
+{
+    QJsonArray points;
+    for (int i = 0; i < figures; ++i)
+        points << QJsonObject{{"timeUnixNano", "1798293910000000000"}, {"asInt", QString::number(i)},
+                              {"attributes", QJsonArray{QJsonObject{{"key", "state"}, {"value", QJsonObject{{"stringValue", "working"}}}}}}};
+    const QJsonObject metric{{"name", "switchyard.agents"}, {"gauge", QJsonObject{{"dataPoints", points}}}};
+    const QJsonObject body{{"resourceMetrics", QJsonArray{QJsonObject{{"scopeMetrics", QJsonArray{QJsonObject{{"metrics", QJsonArray{metric}}}}}}}}};
+    return QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));
+}
+
 static QJsonObject stored(const QString &endpoint = "http://localhost:4318", bool on = false, const QString &codex = "auto")
 {
     return {{"on", on}, {"endpoint", endpoint},
@@ -86,6 +98,17 @@ struct Page {
     void press(const QString &name) { QMetaObject::invokeMethod(item(name), "clicked"); }
     void flip(const QString &name) { QMetaObject::invokeMethod(item(name), "toggle"); }
     void type(const QString &name, const QString &value) { item(name)->setProperty("text", value); }
+    void previewIs(const QString &body)
+    {
+        server.setHandler("telemetry.preview", [body](const QJsonObject &) {
+            return FakeReply::ok(QJsonObject{{"path", "/v1/metrics"}, {"body", body}});
+        });
+    }
+    QPoint middleOf(const QString &name)
+    {
+        auto *found = item(name);
+        return found->mapToScene(QPointF(found->width() / 2, found->height() / 2)).toPoint();
+    }
     void status(const QJsonObject &answer)
     {
         server.setHandler("telemetry.status", [answer](const QJsonObject &) { return FakeReply::ok(answer); });
@@ -201,6 +224,176 @@ private slots:
         QCOMPARE(p.saved(), (QJsonObject{{"telemetry", wanted}}));
         QTRY_VERIFY(!p.shown("telemetrySave"));
         QVERIFY(!p.item("telemetrySwitch")->property("checked").toBool());
+    }
+
+    void test_and_the_preview_say_that_they_use_what_is_saved()
+    {
+        Page p;
+        QVERIFY(p.connected());
+        QVERIFY(p.open());
+        QVERIFY(!p.shown("telemetryUnsaved"));
+        p.flip("telemetryNames-hosts");
+        QTRY_COMPARE(p.text("telemetryUnsaved"), QString("Test and the preview use what is saved"));
+        p.press("telemetryShow");
+        QTRY_COMPARE(p.text("telemetryPreviewUnsaved"), QString("Test and the preview use what is saved"));
+        p.press("telemetryDiscard");
+        QTRY_VERIFY(!p.shown("telemetryUnsaved"));
+        QVERIFY(!p.shown("telemetryPreviewUnsaved"));
+    }
+
+    void a_click_in_a_long_preview_stays_where_it_is()
+    {
+        Page p;
+        QVERIFY(p.connected());
+        p.window->resize(960, 640);
+        const QString body = bodyOf(200);
+        p.previewIs(body);
+        QVERIFY(p.open());
+        p.press("telemetryShow");
+        QTRY_COMPARE(p.text("telemetryPreviewBody"), body);
+        QTest::qWait(300);
+        auto *scroll = p.item("telemetryPreviewScroll");
+        QVERIFY(scroll);
+        const double height = scroll->height(), content = scroll->property("contentHeight").toDouble();
+        QVERIFY2(height > 100 && height < 420, qPrintable(QString::number(height)));
+        QVERIFY(content > height * 4);
+        QCOMPARE(scroll->property("contentY").toDouble(), 0.0); // it opens at the start
+        for (const double at : {content / 2, content - height, 10.0}) {
+            scroll->setProperty("contentY", at);
+            QTest::qWait(100);
+            const QPointF corner = scroll->mapToScene(QPointF(0, 0));
+            QTest::mouseClick(p.window->quickWidget(), Qt::LeftButton, {}, p.middleOf("telemetryPreviewScroll"));
+            QTest::qWait(150);
+            QCOMPARE(scroll->property("contentY").toDouble(), at);
+            QCOMPARE(scroll->mapToScene(QPointF(0, 0)), corner); // nor did the dialog move
+        }
+        QCOMPARE(scroll->height(), height);
+    }
+
+    void a_preview_of_a_megabyte_does_not_freeze()
+    {
+        Page p;
+        QVERIFY(p.connected());
+        const QString body = "{\"x\":\"" + QString(1024 * 1024, 'a') + "\"}";
+        p.previewIs(body);
+        QVERIFY(p.open());
+        QElapsedTimer took;
+        took.start();
+        p.press("telemetryShow");
+        QTRY_VERIFY_WITH_TIMEOUT(!p.text("telemetryPreviewBody").isEmpty(), 60000);
+        p.window->grab();
+        const qint64 ms = took.elapsed();
+        qInfo() << "1 MB preview shown after" << ms << "ms";
+        QVERIFY2(ms < 800, qPrintable(QString::number(ms)));
+        QVERIFY(p.shown("telemetryPreviewCut"));
+        QVERIFY(body.startsWith(p.text("telemetryPreviewBody")));
+        p.press("telemetryPreviewCopy");
+        QTRY_COMPARE(QGuiApplication::clipboard()->text().size(), body.size());
+    }
+
+    void a_refused_address_does_not_keep_telemetry_on()
+    {
+        Page p(stored("http://localhost:4318", true));
+        QVERIFY(p.connected());
+        p.server.setHandler("settings.save", [&p](const QJsonObject &params) {
+            const QJsonObject sent = params.value("settings").toObject().value("telemetry").toObject();
+            if (sent.value("endpoint").toString() == "http://example.com") return FakeReply::error(error_code::InvalidParams, kRefusal);
+            p.daemon.settings.received.insert("telemetry", sent);
+            return FakeReply::ok(p.daemon.settings.toJson());
+        });
+        QVERIFY(p.open());
+        p.flip("telemetrySwitch");
+        p.type("telemetryAddress", "http://example.com");
+        QTRY_VERIFY(p.shown("telemetrySave"));
+        p.press("telemetrySave");
+        QTRY_COMPARE(p.server.countOf("settings.save"), 2);
+        QCOMPARE(p.saved().value("telemetry").toObject(), stored("http://localhost:4318", false));
+        QTRY_COMPARE(p.text("telemetryAddressProblem"), kRefusal);
+        QCOMPARE(p.text("telemetrySaveState"), QString("Switched off. The address was not saved."));
+        QCOMPARE(p.item("telemetryAddress")->property("text").toString(), QString("http://example.com"));
+        QVERIFY(!p.item("telemetrySwitch")->property("checked").toBool());
+    }
+
+    /// Off already: there is nothing to switch off, so the refused address is not traded for the stored one.
+    void a_refused_address_stays_when_telemetry_is_off_already()
+    {
+        Page p;
+        QVERIFY(p.connected());
+        p.server.setHandler("settings.save", [](const QJsonObject &) { return FakeReply::error(error_code::InvalidParams, kRefusal); });
+        QVERIFY(p.open());
+        p.flip("telemetryNames-agents");
+        p.type("telemetryAddress", "http://example.com");
+        QTRY_VERIFY(p.shown("telemetrySave"));
+        p.press("telemetrySave");
+        QTRY_COMPARE(p.text("telemetryAddressProblem"), kRefusal);
+        QTest::qWait(200);
+        QCOMPARE(p.server.countOf("settings.save"), 1);
+        QCOMPARE(p.item("telemetryAddress")->property("text").toString(), QString("http://example.com"));
+        QCOMPARE(p.text("telemetrySaveState"), QString("Not saved. See the address."));
+    }
+
+    void the_settings_are_read_again_when_the_page_is_shown()
+    {
+        Page p(stored("http://localhost:4318", true));
+        QVERIFY(p.connected());
+        QVERIFY(p.open());
+        p.flip("telemetryNames-agents");
+        p.go("general");
+        p.daemon.settings.received.insert("telemetry", stored("https://other.example", false));
+        p.go("telemetry");
+        QTRY_COMPARE(p.item("telemetryAddress")->property("text").toString(), QString("https://other.example"));
+        QVERIFY(!p.item("telemetrySwitch")->property("checked").toBool());
+        QVERIFY(p.item("telemetryNames-agents")->property("checked").toBool()); // the draft stays
+        QVERIFY(p.shown("telemetrySave"));
+        QCOMPARE(p.server.countOf("settings.save"), 0);
+    }
+
+    void an_overrule_is_chosen_in_the_list()
+    {
+        Page p;
+        QVERIFY(p.connected());
+        QVERIFY(p.open());
+        auto *list = p.item("telemetryOwn-claude");
+        list->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(p.window->quickWidget(), Qt::Key_Down);
+        QTRY_COMPARE(list->property("displayText").toString(), QString("Send anyway"));
+        QTRY_VERIFY(p.shown("telemetrySave"));
+        p.press("telemetrySave");
+        QTRY_COMPARE(p.saved().value("telemetry").toObject().value("own").toObject(), (QJsonObject{{"claude", "send"}, {"codex", "auto"}}));
+        QTRY_VERIFY(!p.shown("telemetrySave"));
+        QCOMPARE(p.item("telemetryOwn-claude")->property("displayText").toString(), QString("Send anyway"));
+    }
+
+    void a_late_older_answer_is_not_shown()
+    {
+        Page p;
+        QVERIFY(p.connected());
+        p.server.setHandler("telemetry.status", [](const QJsonObject &) { return FakeReply::defer(); });
+        p.go("telemetry");
+        QTRY_COMPARE(p.server.countOf("telemetry.status"), 1);
+        p.status({{"state", "off"}});
+        p.go("general");
+        p.go("telemetry");
+        QTRY_COMPARE(p.text("telemetryState"), QString("Off. Nothing is sent."));
+        QVERIFY(p.server.release("telemetry.status", FakeReply::ok(QJsonObject{{"state", "paused"}})));
+        QTest::qWait(200);
+        QCOMPARE(p.text("telemetryState"), QString("Off. Nothing is sent."));
+    }
+
+    void a_failed_status_call_has_a_line_of_its_own()
+    {
+        Page p;
+        QVERIFY(p.connected());
+        p.status({{"state", "problem"}, {"problem", "The collector did not accept the data: no"}});
+        QVERIFY(p.open());
+        QVERIFY(!p.shown("telemetryStatusError"));
+        p.server.setHandler("telemetry.status", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "<b>busy</b>"); });
+        p.go("general");
+        p.go("telemetry");
+        QTRY_COMPARE(p.text("telemetryStatusError"), QString("Could not read the status: <b>busy</b>"));
+        QCOMPARE(p.text("telemetryProblem"), QString("The collector did not accept the data: no"));
+        QCOMPARE(p.item("telemetryStatusError")->property("textFormat").toInt(), int(Qt::PlainText));
+        QCOMPARE(p.item("telemetryStatusError")->property("color"), p.item("telemetryProblem")->property("color"));
     }
 
     void the_status_line_says_each_state()
@@ -341,12 +534,7 @@ private slots:
         Page p(stored("http://localhost:4318", true));
         QVERIFY(p.connected());
         p.status({{"state", "ok"}, {"last_sent_at", sent}, {"last_answer", "200"}, {"figures", 212}, {"tools", tools}});
-        p.server.setHandler("telemetry.preview", [](const QJsonObject &) {
-            const QJsonObject point{{"timeUnixNano", "1798293910000000000"}, {"asInt", "3"}, {"attributes", QJsonArray{QJsonObject{{"key", "state"}, {"value", QJsonObject{{"stringValue", "working"}}}}}}};
-            const QJsonObject metric{{"name", "switchyard.agents"}, {"gauge", QJsonObject{{"dataPoints", QJsonArray{point, point, point, point}}}}};
-            const QJsonObject body{{"resourceMetrics", QJsonArray{QJsonObject{{"scopeMetrics", QJsonArray{QJsonObject{{"metrics", QJsonArray{metric}}}}}}}}};
-            return FakeReply::ok(QJsonObject{{"path", "/v1/metrics"}, {"body", QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact))}});
-        });
+        p.previewIs(bodyOf(200));
         QVERIFY(p.open());
         const auto pictures = [&](const QString &name) {
             for (const auto &[size, suffix] : {std::pair{QSize(1360, 860), ""}, std::pair{QSize(960, 640), "-small"}}) {
@@ -380,6 +568,17 @@ private slots:
             p.window->resize(size);
             p.shot(QString("kde-%1-preview%2").arg(scheme, suffix));
         }
+        QVERIFY(QMetaObject::invokeMethod(p.window->quickWidget()->rootObject()->findChild<QObject *>("telemetryPreview"), "close"));
+        p.server.setHandler("settings.save", [](const QJsonObject &params) {
+            const QJsonObject sent = params.value("settings").toObject().value("telemetry").toObject();
+            if (sent.value("endpoint").toString().startsWith("http://collector.example")) return FakeReply::error(error_code::InvalidParams, kRefusal);
+            return FakeReply::ok(QJsonObject{{"telemetry", sent}});
+        });
+        p.flip("telemetrySwitch");
+        p.press("telemetrySave");
+        QTRY_COMPARE(p.text("telemetrySaveState"), QString("Switched off. The address was not saved."));
+        QTest::qWait(300);
+        pictures("off");
     }
 };
 
