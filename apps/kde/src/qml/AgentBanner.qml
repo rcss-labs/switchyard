@@ -11,7 +11,7 @@ Rectangle {
     readonly property string kind: {
         const a = agent
         if (!a || a.state === undefined) return ""
-        // Core keeps a reason at an agent that has not failed when it cannot see it; the next event takes it back.
+        // Core keeps a reason at an agent that has not failed when it cannot see it; `yard run` takes it back once it sees the agent again.
         // It is shown while the agent waits too: the open question, if any, is on the same row.
         if ((a.state === "running" || a.state === "waiting_on_me") && a.waitingReason !== "interrupted" && a.failureReason) return "blind"
         if (app.directTerminal && a.waitingReason === "interrupted") return "interrupted"
