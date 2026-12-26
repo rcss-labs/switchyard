@@ -295,7 +295,9 @@ pub fn snapshot(api: &Api, known: &mut BTreeSet<String>) -> Option<Snapshot> {
         .cloned()
         .collect();
     known.extend(active.iter().cloned());
-    let mut ask: Vec<String> = known.iter().cloned().collect();
+    // The active ones first, so that they are asked before the limit is reached.
+    let mut ask: Vec<String> = active.iter().cloned().collect();
+    ask.extend(known.iter().filter(|id| !active.contains(*id)).cloned());
     let mut sessions = Vec::new();
     let mut at = 0;
     while at < ask.len().min(MAX_SESSIONS) {
