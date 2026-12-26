@@ -78,6 +78,8 @@ pub(crate) struct Counted {
     looked_at: Option<DateTime<Utc>>,
     /// The running totals.
     rows: BTreeMap<(AgentKind, String), TokenRow>,
+    /// The text of the last save that worked: a save of the same text writes nothing.
+    saved: Option<Vec<u8>>,
 }
 
 impl Counted {
@@ -196,7 +198,7 @@ impl Counted {
     }
 
     /// Only the sender calls this, and only while the switch is on.
-    pub(crate) fn save(&self) -> io::Result<()> {
+    pub(crate) fn save(&mut self) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no data folder"));
         };
@@ -204,7 +206,12 @@ impl Counted {
             id: self.id.clone(),
             counted: self.seen.as_ref(),
         })?;
-        own_file::write(path, &text)
+        if self.saved.as_ref() == Some(&text) {
+            return Ok(());
+        }
+        own_file::write(path, &text)?;
+        self.saved = Some(text);
+        Ok(())
     }
 }
 
@@ -577,5 +584,21 @@ mod tests {
         let totals = [used("s1", "opus", 15, 1.5)];
         let preview = counted.clone().grow(&totals, at(2));
         assert_eq!(counted.grow(&totals, at(2)), preview);
+    }
+
+    #[test]
+    fn a_save_without_growth_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.json");
+        let mut counted = Counted::load(dir.path());
+        counted.grow(&[used("s1", "opus", 10, 1.0)], at(1));
+        counted.save().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        counted.save().unwrap();
+        assert!(!path.exists());
+
+        counted.grow(&[used("s1", "opus", 15, 1.5)], at(2));
+        counted.save().unwrap();
+        assert!(path.exists());
     }
 }

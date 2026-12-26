@@ -54,7 +54,7 @@ pub fn run(socket: &Path, command: TelemetryCommand, out: &mut dyn Write) -> Res
                 Ok(())
             } else {
                 Err(Failure {
-                    message: "the collector did not take the test".into(),
+                    message: "the test failed".into(),
                     code: EXIT_FAILURE,
                 })
             }

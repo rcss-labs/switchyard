@@ -170,7 +170,7 @@ fn test_fails_with_the_collectors_answer() {
         "{}",
         stdout(&out)
     );
-    assert!(!stderr(&out).is_empty());
+    assert!(stderr(&out).contains("the test failed"), "{}", stderr(&out));
 }
 
 #[test]

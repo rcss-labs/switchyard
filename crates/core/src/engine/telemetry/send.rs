@@ -27,7 +27,7 @@ const PERIOD: Duration = Duration::from_secs(60);
 const SLOWEST: Duration = Duration::from_secs(600);
 const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 /// How often removed agents are folded into the totals while the switch is off.
-const FOLD_EVERY: Duration = Duration::from_secs(10);
+const FOLD_EVERY: Duration = Duration::from_secs(60);
 /// Of a request.
 const MOST_BYTES: usize = 1_000_000;
 /// Of an answer's body that is read.
@@ -609,6 +609,7 @@ impl Sender {
     ) {
         // The status says so by itself; nothing is counted or connected to.
         let Some(url) = metrics_url(&settings.endpoint) else {
+            self.fold(engine, now).await;
             self.next = Some(now + PERIOD);
             return;
         };
