@@ -112,6 +112,7 @@ impl Engine {
             tracing::warn!(session = %session_id, "servers not deleted: {e}");
         }
         self.delete_server_secrets(&accounts).await;
+        self.servers_forget_session(session_id);
     }
 
     /// At Core's start: leftovers, then what belongs to no session or to a finished one.
