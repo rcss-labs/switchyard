@@ -692,7 +692,9 @@ fn observe_stored(engine: &Engine) {
     match engine.store.list_sessions() {
         Ok(sessions) => {
             for listed in sessions {
-                // Read again: it may have changed or gone since the list.
+                // Read again: it may have changed or gone since the list, and must not change
+                // between the read and the telling.
+                let _guard = engine.session_lock.lock().unwrap();
                 let Ok(Some(session)) = engine.store.get_session(&listed.id) else {
                     continue;
                 };

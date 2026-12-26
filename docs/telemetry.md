@@ -17,7 +17,7 @@ With the switch on, Switchyard always sends:
 Four more kinds of name are sent only when their own switch is on:
 
 - names of agents;
-- repositories, by the last part of their path;
+- repositories, by the last part of their path (`none` for an agent without one);
 - names of computers;
 - names of tools and subagent types that are not built in. Without the switch such a tool is sent as `custom`. At most 200 different names are kept; the rest are sent as `other`.
 
