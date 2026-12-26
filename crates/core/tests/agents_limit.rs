@@ -197,3 +197,42 @@ async fn the_owner_is_never_limited_by_the_agents_limit() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_owner_opening_from_a_shell_that_kept_a_finished_agents_id_is_not_limited() {
+    let mut rig = rig().await;
+    let opener = id_of(
+        &rig.scratch(json!({"agent": "claude", "name": "planner"}))
+            .await,
+    );
+    let store = rig.store();
+    let mut finished = store.get_session(&opener).unwrap().unwrap();
+    finished.state = SessionState::Done;
+    store.upsert_session(&finished).unwrap();
+    for _ in 0..11 {
+        let answer = rig.client.call(1, "agents.open", opening(&opener)).await;
+        assert!(
+            answer.get("error").is_none(),
+            "an opening of the owner: {answer}"
+        );
+    }
+    let opened: Vec<Session> = rig
+        .store()
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.id != opener)
+        .collect();
+    assert_eq!(opened.len(), 11);
+    for session in opened {
+        assert_eq!(
+            session.opened_by,
+            Some(OpenedBy {
+                agent: None,
+                host: "local".into()
+            }),
+            "{}",
+            session.id
+        );
+    }
+}

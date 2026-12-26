@@ -91,12 +91,24 @@ impl Engine {
     pub(super) async fn agents_open(&self, scope: &Scope, asked: OpenAgent) -> ApiResult {
         let OpenAgent {
             mut opener,
-            session,
+            mut session,
         } = asked;
         // What a process of an agent asks for, that agent asks for, whatever the call names.
         if *scope == Scope::Local {
-            if let Asker::Below(below) = self.asker() {
-                opener = below;
+            match self.asker() {
+                Asker::Below(below) => opener = below,
+                _ => {
+                    // A shell of the owner may keep the id of an agent that is over: that is an
+                    // ordinary opening of the owner, on the computer that agent was on.
+                    let finished = self
+                        .session(&opener)
+                        .ok()
+                        .filter(|s| !super::runs::is_live(s.state));
+                    if let Some(finished) = finished {
+                        session.host.get_or_insert_with(|| finished.host.clone());
+                        return self.create_for_caller(scope, session, None).await;
+                    }
+                }
             }
         }
         let opener = self.opener(scope, &opener)?;
@@ -120,7 +132,7 @@ impl Engine {
         let of_an_app =
             pid.is_some_and(|pid| self.is_an_app(pid) || self.bus.has_subscriber_of(pid));
         let opened_by = match self.asker() {
-            // Also when it registered as an app: any process can do that.
+            // Also when it registered as an app.
             Asker::Below(id) => {
                 let opener = self.opener(scope, &id)?;
                 return self.open_for_agent(scope, &opener, session, resume).await;
@@ -368,6 +380,24 @@ mod tests {
             Arc::new(http),
             EventBus::new(),
         )
+    }
+
+    #[tokio::test]
+    async fn a_caller_whose_process_is_unknown_is_served_as_the_owner() {
+        let dir = private_tempdir();
+        let engine = engine_in(dir.path());
+        let session = serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
+        let answer = peer::serve(None, engine.create_for_caller(&Scope::Local, session, None))
+            .await
+            .unwrap();
+        let opened: Session = serde_json::from_value(answer).unwrap();
+        assert_eq!(
+            opened.opened_by,
+            Some(OpenedBy {
+                agent: None,
+                host: LOCAL_HOST.into()
+            })
+        );
     }
 
     #[tokio::test]
