@@ -796,7 +796,8 @@ fn dropping_the_tunnel_ends_ssh() {
     let began = Instant::now();
     drop(tunnel);
     assert!(began.elapsed() < Duration::from_secs(8));
-    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    // SAFETY: signal 0 only asks whether the process is there.
+    assert_eq!(unsafe { libc::kill(pid.parse().unwrap(), 0) }, -1);
     drop(stream);
     assert_eq!(w.outcomes(), ["failed"]);
 }

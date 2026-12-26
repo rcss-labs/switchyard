@@ -720,9 +720,9 @@ fn the_secret_is_asked_only_when_the_database_asks() {
     let ran = w.query(&[]);
     assert_eq!(w.all("password")[0]["sent"], PASSWORD);
     assert!(!ran.out.contains(PASSWORD) && !ran.err.contains(PASSWORD));
-    for file in ["/proc/self/environ", "/proc/self/cmdline"] {
-        let bytes = std::fs::read(file).unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains(PASSWORD));
+    let around = std::env::vars_os().flat_map(|(name, value)| [name, value]);
+    for text in around.chain(std::env::args_os()) {
+        assert!(!text.to_string_lossy().contains(PASSWORD));
     }
 
     let w = orders(json!({}));
@@ -1143,7 +1143,7 @@ fn the_time_limit_ends_the_call() {
             assert_eq!(w.all("tunnel ended").len(), 1);
         } else {
             let mut far = w.way().far.pop().unwrap();
-            far.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            patient(&far, Duration::from_secs(1));
             let mut sent = [0; 16];
             far.read_exact(&mut sent).expect("a cancel was sent");
             assert_eq!(sent[..8], [0, 0, 0, 16, 4, 210, 22, 46]);
@@ -1275,6 +1275,14 @@ fn a_report_under_way_is_waited_for() {
     assert_eq!(w.all("result answered").len(), 1);
 }
 
+/// Waits so long for what `yard` sends. macOS refuses that with EINVAL once the other end is
+/// closed; then a read ends by itself, after what was sent before.
+fn patient(far: &UnixStream, limit: Duration) {
+    if let Err(error) = far.set_read_timeout(Some(limit)) {
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+    }
+}
+
 #[test]
 fn a_cancel_is_never_sent_without_the_certificate() {
     let w = orders(json!({}));
@@ -1282,8 +1290,7 @@ fn a_cancel_is_never_sent_without_the_certificate() {
     w.database().answer = Answer::Never;
     assert_eq!(w.query(&["--timeout", "1"]).code, 1);
     let mut far = w.way().far.pop().unwrap();
-    far.set_read_timeout(Some(Duration::from_millis(300)))
-        .unwrap();
+    patient(&far, Duration::from_millis(300));
     let mut sent = Vec::new();
     let _ = far.read_to_end(&mut sent);
     assert!(sent.is_empty(), "{sent:?}");
