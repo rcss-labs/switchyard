@@ -2,9 +2,9 @@
 //! its answer never says anything about a call of the agent.
 
 use super::kinds::can;
-use crate::peer::{self, Peer};
 use super::questions::agent_of;
 use super::*;
+use crate::peer::{self, Peer};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use switchyard_proto::kinds::{Answers, EVENT_USAGE};

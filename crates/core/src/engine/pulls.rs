@@ -1,9 +1,9 @@
 //! The pull request of each agent (`pulls.*`): finding it, reading it, the notices, the message
 //! to the agent and the two writes. GitHub itself is read in `switchyard_intake::pulls`.
 
+use super::is_over;
 use super::sessions::github_repo;
 use super::ApiResult;
-use super::is_over;
 use super::{invalid, not_found, to_value, Engine};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};

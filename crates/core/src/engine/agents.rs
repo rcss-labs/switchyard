@@ -91,18 +91,24 @@ impl Engine {
     pub(super) async fn agents_open(&self, scope: &Scope, asked: OpenAgent) -> ApiResult {
         let OpenAgent {
             mut opener,
-            session,
+            mut session,
         } = asked;
         // What a process of an agent asks for, that agent asks for, whatever the call names.
         if *scope == Scope::Local {
             match self.asker() {
                 Asker::Below(below) => opener = below,
-                // A shell of the owner may keep the id of an agent that is over: that is an
-                // ordinary opening of the owner, not one by the agent.
-                _ if self.session(&opener).is_ok_and(|s| !super::runs::is_live(s.state)) => {
-                    return self.create_for_caller(scope, session, None).await;
+                _ => {
+                    // A shell of the owner may keep the id of an agent that is over: that is an
+                    // ordinary opening of the owner, on the computer that agent was on.
+                    let finished = self
+                        .session(&opener)
+                        .ok()
+                        .filter(|s| !super::runs::is_live(s.state));
+                    if let Some(finished) = finished {
+                        session.host.get_or_insert_with(|| finished.host.clone());
+                        return self.create_for_caller(scope, session, None).await;
+                    }
                 }
-                _ => {}
             }
         }
         let opener = self.opener(scope, &opener)?;
@@ -381,12 +387,9 @@ mod tests {
         let dir = private_tempdir();
         let engine = engine_in(dir.path());
         let session = serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
-        let answer = peer::serve(
-            None,
-            engine.create_for_caller(&Scope::Local, session, None),
-        )
-        .await
-        .unwrap();
+        let answer = peer::serve(None, engine.create_for_caller(&Scope::Local, session, None))
+            .await
+            .unwrap();
         let opened: Session = serde_json::from_value(answer).unwrap();
         assert_eq!(
             opened.opened_by,
