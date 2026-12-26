@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::book::{settle, FullKey, Stored};
+use super::life::finished;
 use super::secret::changed_since;
 use crate::call::{ServersAcceptParams, ServersHostKeyParams};
 use base64::Engine as _;
@@ -14,7 +15,7 @@ impl Engine {
         &self,
         p: ServersAcceptParams,
     ) -> Result<Servers, RpcError> {
-        if self.session(&p.session_id)?.state == SessionState::Done {
+        if finished(self.session(&p.session_id)?.state) {
             return Err(conflict("This agent is finished."));
         }
         let mut another = false;

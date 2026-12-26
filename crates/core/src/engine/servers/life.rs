@@ -70,14 +70,14 @@ impl Engine {
     /// same again, for what a stop left undone.
     pub(crate) async fn servers_of_done(&self, session_id: &str) {
         let _turn = self.servers.life.turn.lock().await;
-        self.end_secrets(session_id);
+        self.end_secrets(session_id).await;
     }
 
     /// The session is removed: rows and secrets.
     pub(crate) async fn servers_forget(&self, session_id: &str) {
         let _turn = self.servers.life.turn.lock().await;
         // The rows name the entries, so the entries go first.
-        self.end_secrets(session_id);
+        self.end_secrets(session_id).await;
         if let Err(e) = self.store.delete_servers_of(session_id) {
             tracing::warn!(session = %session_id, "servers not deleted: {e}");
         }
@@ -100,30 +100,21 @@ impl Engine {
         }
     }
 
-    fn end_secrets(&self, session_id: &str) {
-        if let Err(e) = self.servers_secrets_gone(session_id) {
+    async fn end_secrets(&self, session_id: &str) {
+        if let Err(e) = self.servers_secrets_gone(session_id).await {
             tracing::warn!(session = %session_id, "server secrets not deleted: {}", e.message);
         }
     }
 
-    /// Deletes the entries that are noted, and strikes off each one that is gone.
+    /// Deletes the entries that are noted. A note of one that a row names, as a stop just
+    /// after a save leaves it, is only struck off.
     async fn delete_leftovers(&self) {
         for account in self.store.secret_leftovers().unwrap_or_default() {
-            let (broker, entry) = (self.broker.clone(), account.clone());
-            let deleted = blocking(self.cfg.secret_timeout, move || {
-                broker.delete_server_secret(&entry)
-            })
-            .await;
-            match deleted {
-                Ok(Ok(())) => {
-                    let _ = self.store.clear_secret_leftover(&account);
-                }
-                Ok(Err(e)) => tracing::warn!("a server's secret stays until the next start: {e}"),
+            match self.server_entry_delete(&account).await {
+                Ok(true) => {}
                 // A key store that does not answer would be waited for once for each entry.
-                Err(e) => {
-                    tracing::warn!("server secrets stay until the next start: {e}");
-                    break;
-                }
+                Ok(false) => break,
+                Err(e) => tracing::warn!("a server's secret stays noted: {}", e.message),
             }
         }
     }

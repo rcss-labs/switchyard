@@ -2,13 +2,14 @@
 //! knows the form of `session_servers.data`.
 
 use super::super::*;
+use super::life::finished;
 use crate::call::{ServersRefParams, ServersSaveParams};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::Duration;
 use switchyard_proto::{
     HostKey, Server, ServerInput, ServerProblem, Servers, AUTH_KEY_FILE, AUTH_PASSWORD,
-    HOST_KEY_CHANGED, HOST_KEY_NONE, HOST_KEY_OFFERED, LOCAL_HOST, MAX_SERVERS,
+    HOST_KEY_CHANGED, HOST_KEY_NONE, HOST_KEY_OFFERED, LOCAL_HOST, MAX_SERVERS, PROBLEM_FAILED,
     PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW, PROBLEM_PASSPHRASE, PROBLEM_REFUSED, PROTOCOLS,
     PROTOCOL_RDP, STATE_NEEDS_YOU, STATE_NEW,
 };
@@ -220,7 +221,7 @@ impl Engine {
 
     pub(crate) async fn servers_list(&self, session_id: &str) -> Result<Servers, RpcError> {
         let session = self.session(session_id)?;
-        let done = session.state == SessionState::Done;
+        let done = finished(session.state);
         let servers = self
             .server_rows(session_id)?
             .into_iter()
@@ -250,7 +251,7 @@ impl Engine {
 
     async fn save_server(&self, p: ServersSaveParams) -> Result<(), RpcError> {
         let session_id = p.session_id.as_str();
-        let done = |session: Session| session.state == SessionState::Done;
+        let done = |session: Session| finished(session.state);
         if done(self.session(session_id)?) {
             return Err(conflict("This agent is finished."));
         }
@@ -516,7 +517,6 @@ impl Engine {
 
     /// The session is removed: nothing of its servers is remembered any more. Its rows and key
     /// store entries are the caller's to delete.
-    #[allow(dead_code)] // for the end of an agent
     pub(crate) fn servers_forget_session(&self, session_id: &str) {
         self.server_memory_forget_session(session_id);
         let book = &self.servers.book;
@@ -529,7 +529,6 @@ impl Engine {
 
     /// The owner acts on a server: a refused login, or a passphrase that was missing, keeps the
     /// secret back no longer.
-    #[allow(dead_code)] // for the try
     pub(crate) fn servers_clear_refusal(&self, session_id: &str, id: &str) -> Result<(), RpcError> {
         self.server_refusal_forgotten(session_id, id);
         self.change_server(session_id, id, |stored| {
@@ -545,7 +544,6 @@ impl Engine {
 
     /// Deletes every secret of a session, those its rows name and those noted: no server says
     /// it has one, and no attempt that is open gets one. The session row may be gone already.
-    #[allow(dead_code)] // for the end of an agent
     pub(crate) async fn servers_secrets_gone(&self, session_id: &str) -> Result<(), RpcError> {
         self.server_attempts_end(session_id);
         let of_session = format!("{session_id}.");
@@ -563,6 +561,7 @@ impl Engine {
                 if entry.is_some() || row.stored.server.has_secret {
                     row.stored.server.has_secret = false;
                     row.stored.server.revision += 1;
+                    password_gone(&mut row.stored);
                     self.put_server_row(&row)?;
                     changed = true;
                 }
@@ -617,6 +616,24 @@ impl Engine {
             }
         }
     }
+}
+
+/// What a server says that lost its password with the end of its agent, for when the agent is
+/// taken up again. A key that waits for the owner comes first.
+fn password_gone(stored: &mut Stored) {
+    if stored
+        .server
+        .problem
+        .as_ref()
+        .is_some_and(is_host_key_problem)
+    {
+        return;
+    }
+    stored.server.state = STATE_NEEDS_YOU.into();
+    stored.server.problem = Some(ServerProblem {
+        kind: PROBLEM_FAILED.into(),
+        text: "Its password was deleted when the agent finished. Type it again.".into(),
+    });
 }
 
 /// "this computer" or the host's name: where the agent runs.
@@ -828,5 +845,12 @@ mod tests {
             (&json!(1), &json!("red"))
         );
         assert_eq!(a["refused"]["kind"], "refused");
+        // An agent that is taken up again is told what to do.
+        assert_eq!(a["server"]["state"], "needs_you");
+        assert_eq!(
+            a["server"]["problem"],
+            json!({"kind": "failed",
+                "text": "Its password was deleted when the agent finished. Type it again."})
+        );
     }
 }

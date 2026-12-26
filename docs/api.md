@@ -984,7 +984,7 @@ KeyPrint    {key_type, fingerprint, at}
 
 **Notice.** Kind `server_needs_you`: an agent's own connection made a server `needs_you`. Title: the session's name. Body: the server's name and `problem.text`. Once for a server and a kind of problem, and again only after it worked or was changed. A try from the app makes none.
 
-**When an agent ends.** A session that becomes `done` loses its secrets at once and keeps its list (`has_secret: false`, `usable: false`). `sessions.remove`, and `yard host remove --drop-agents`, delete the list. `sessions.continue` and `sessions.retry` change nothing. A session made by `agents.open` starts with no servers. At every start Core deletes the rows and key store entries of sessions that are gone.
+**When an agent ends.** A session that becomes `done` loses its secrets at once and keeps its list (`has_secret: false`, `usable: false`); a server that had one is `needs_you` with the problem "Its password was deleted when the agent finished. Type it again.". `sessions.remove`, and `yard host remove --drop-agents`, delete the list. `sessions.continue` and `sessions.retry` change nothing. A session made by `agents.open` starts with no servers. At every start Core deletes the rows and key store entries of sessions that are gone.
 
 **What `yard` does** (the agent's side; `SWITCHYARD_SESSION_ID` names the session, `--session` wins):
 
