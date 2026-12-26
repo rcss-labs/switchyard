@@ -248,6 +248,8 @@ pub struct ServersHostKeyParams {
 pub struct ServersResultParams {
     pub session_id: String,
     pub id: String,
+    /// The connection whose login ended: the same as of its `servers.host_key`.
+    pub attempt: String,
     pub revision: u64,
     pub outcome: String,
     #[serde(default)]
@@ -699,6 +701,9 @@ impl Call {
                 bad("attempt must be 32 lower-case hex digits")
             }
             Call::ServersHostKey(p) if !attempt_ok(&p.attempt) => {
+                bad("attempt must be 32 lower-case hex digits")
+            }
+            Call::ServersResult(p) if !attempt_ok(&p.attempt) => {
                 bad("attempt must be 32 lower-case hex digits")
             }
             Call::ServersSecret(p) if !id_ok(&p.id) || p.prompt.chars().count() > 300 => {
@@ -1275,7 +1280,7 @@ mod tests {
             ),
             (
                 "servers.result",
-                with(json!({"revision": 1, "outcome": "ok"})),
+                with(json!({"attempt": ATTEMPT, "revision": 1, "outcome": "ok"})),
             ),
         ]
     }
@@ -1406,6 +1411,10 @@ mod tests {
             (
                 "servers.host_key",
                 json!({"session_id": "s", "id": "v", "asked": "h"}),
+            ),
+            (
+                "servers.result",
+                json!({"session_id": "s", "id": "v", "revision": 1, "outcome": "ok"}),
             ),
         ];
         for (method, params) in calls {

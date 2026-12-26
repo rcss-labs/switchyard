@@ -18,6 +18,12 @@ impl Engine {
     pub(crate) async fn servers_result(&self, _p: ServersResultParams) -> ApiResult {
         Err(not_built())
     }
+
+    /// What is remembered of a refused login of this server is forgotten.
+    pub(super) fn server_refusal_forgotten(&self, _session_id: &str, _id: &str) {}
+
+    /// No attempt of this session gets a secret any more.
+    pub(super) fn server_attempts_end(&self, _session_id: &str) {}
 }
 
 /// Whether `prompt` is the question the login of this server expects.
