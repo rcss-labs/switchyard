@@ -25,7 +25,7 @@ pub(crate) struct Recorder {
 
 #[derive(Default)]
 struct Inner {
-    /// By session id, so that a renamed agent stays one.
+    /// By session id.
     agents: HashMap<String, Agent>,
     /// What agents that no longer exist added, under their key without `session`.
     gone: BTreeMap<Key, Gone>,
@@ -273,16 +273,13 @@ impl Inner {
         if key.agent != session.agent
             || key.host != session.host
             || key.repository.as_deref() != repository_of(session)
+            || key.session.as_ref().is_some_and(|f| f.name != session.name)
         {
             // What it added stays in the series it was counted in: none of them may fall.
             agent.count_time(now);
             agent.fold_into(&mut self.gone);
             agent.key = key_of(session);
             agent.visited = agent.seen.iter().map(|seen| seen.state).collect();
-        } else if let Some(facts) = &mut key.session {
-            if facts.name != session.name {
-                facts.name.clone_from(&session.name);
-            }
         }
         agent
     }
@@ -947,16 +944,33 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_agent_stays_one_series() {
+    fn a_renamed_agent_leaves_its_part_under_the_old_name() {
         let recorder = recorder();
         recorder.observe(&session("a", "running"), at(0));
+        event(&recorder, "UserPromptSubmit", json!({}), 1);
+        event(&recorder, "PostToolUse", json!({"tool_name": "Read"}), 2);
         let mut renamed = session("a", "running");
         renamed.name = "new".into();
         recorder.observe(&renamed, at(10));
-        let got = copy(&recorder, 20);
-        assert_eq!(got.time.len(), 1);
-        assert_eq!(seconds(&got, S::Working), 20.0);
-        assert_eq!(key(&got).session.unwrap().name, "new");
+        let got = recorder.copy(at(25), &["a".into()]);
+        // What it did before has no name any more: with names on, rendering leaves it out, so
+        // the new name's series does not begin with it and nothing is counted twice.
+        let by_name: Vec<_> = got
+            .time
+            .iter()
+            .map(|((k, _), t)| (k.session.as_ref().map(|s| s.name.clone()), t.value))
+            .collect();
+        assert_eq!(by_name, [(None, 10.0), (Some("new".into()), 15.0)]);
+        assert!(got.tool_calls.keys().all(|(k, _, _)| k.session.is_none()));
+
+        // Removed, it is all one again, however often it was renamed.
+        let mut again = session("a", "running");
+        again.name = "third".into();
+        recorder.observe(&again, at(30));
+        let gone = recorder.copy(at(40), &[]);
+        assert_eq!(gone.time.len(), 1);
+        assert_eq!(seconds(&gone, S::Working), 30.0);
+        assert_eq!(calls(&gone, "Read", false), 1);
     }
 
     #[test]

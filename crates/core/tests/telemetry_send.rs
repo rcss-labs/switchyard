@@ -507,7 +507,13 @@ async fn a_changed_address_shows_nothing_of_the_old_ones_answers() {
     assert_eq!(now["state"], "ok");
     assert_eq!(now["figures"], 0);
     assert!(now.get("last_answer").is_none() && now.get("last_sent_at").is_none());
-    let refused = status_when(&mut r, "the new one's", |s| s["state"] == "problem").await;
+    // The send to the old one is given up after 10 seconds; only then comes the new one's.
+    let began = Instant::now();
+    while status(&mut r).await["state"] != "problem" {
+        assert!(began.elapsed() < Duration::from_secs(20), "never refused");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let refused = status(&mut r).await;
     assert_eq!(refused["last_answer"], "401");
     assert_eq!(new.requests().len(), 1);
 }
