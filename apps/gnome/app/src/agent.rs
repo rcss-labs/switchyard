@@ -11,6 +11,7 @@ use crate::files_tab::FilesTab;
 use crate::panel::PanelHost;
 use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
+use crate::servers_tab::ServersTab;
 use crate::steps_view::StepsView;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
@@ -31,7 +32,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::*;
 use switchyard_proto::{
-    CAPABILITY_ACCOUNT, CAPABILITY_BUNDLES, CAPABILITY_FILES_SEEN, CAPABILITY_TOOLBOX,
+    CAPABILITY_ACCOUNT, CAPABILITY_BUNDLES, CAPABILITY_FILES_SEEN, CAPABILITY_SERVERS,
+    CAPABILITY_TOOLBOX,
 };
 
 struct MarkdownPane {
@@ -78,6 +80,7 @@ pub struct AgentView {
     workers: Rc<WorkersPane>,
     files: Rc<FilesTab>,
     environment: Rc<EnvironmentTab>,
+    servers: Rc<ServersTab>,
     bundles: Rc<BundlesTab>,
     marks: gtk::Button,
     pull: Rc<PullPane>,
@@ -182,6 +185,7 @@ impl AgentView {
         let workers = WorkersPane::new(ctx.clone());
         let files = FilesTab::new(ctx.clone());
         let environment = EnvironmentTab::new(ctx.clone());
+        let servers = ServersTab::new(ctx.clone());
         let bundles = BundlesTab::new(ctx.clone());
         let watch = Watch::new(ctx.clone(), answering.clone());
         let pull = PullPane::new(ctx.clone(), answering);
@@ -196,6 +200,7 @@ impl AgentView {
                 (Panel::PullRequest, pull.root.clone().upcast()),
                 (Panel::Files, files.root.clone().upcast()),
                 (Panel::Environment, environment.root.clone().upcast()),
+                (Panel::Servers, servers.root.clone().upcast()),
                 (Panel::Bundles, bundles.root.clone().upcast()),
             ],
         );
@@ -206,6 +211,7 @@ impl AgentView {
             Panel::PullRequest,
             Panel::Files,
             Panel::Environment,
+            Panel::Servers,
             Panel::Bundles,
         ] {
             panels.set_offered(panel, false);
@@ -225,6 +231,7 @@ impl AgentView {
             workers,
             files,
             environment,
+            servers,
             bundles,
             marks,
             pull,
@@ -331,6 +338,7 @@ impl AgentView {
             self.workers.set_agent(id);
             self.files.set_agent(id);
             self.environment.set_agent(id);
+            self.servers.set_agent(id);
             self.bundles.set_agent(id);
             self.question.set_agent(id);
             // Whatever was open belonged to the agent before.
@@ -406,6 +414,7 @@ impl AgentView {
         for (panel, offered) in [
             (Panel::Files, state.has(CAPABILITY_FILES_SEEN)),
             (Panel::Environment, toolbox),
+            (Panel::Servers, state.has(CAPABILITY_SERVERS)),
             (Panel::Bundles, state.has(CAPABILITY_BUNDLES)),
         ] {
             self.panels.set_offered(panel, offered);
@@ -415,6 +424,7 @@ impl AgentView {
         }
         self.files.refresh(state);
         self.environment.refresh(state);
+        self.servers.refresh(state);
         self.bundles.refresh(state);
     }
 
@@ -765,6 +775,7 @@ impl AgentView {
             | Panel::PullRequest
             | Panel::Files
             | Panel::Environment
+            | Panel::Servers
             | Panel::Bundles => {}
             Panel::Info => {
                 let (this2, id2) = (this.clone(), id.clone());

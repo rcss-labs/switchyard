@@ -78,6 +78,10 @@ mod runterm;
 mod search_page;
 #[cfg(test)]
 mod search_tests;
+mod server_form;
+mod servers_tab;
+#[cfg(test)]
+mod servers_tests;
 mod settings;
 mod sidebar;
 #[cfg(test)]

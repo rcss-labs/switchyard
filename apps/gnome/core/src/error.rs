@@ -11,7 +11,7 @@ pub enum RpcError {
     /// Core answered with a JSON-RPC error.
     #[error("{message}")]
     Rpc { code: i64, message: String },
-    /// `connectors.*`: the service or Core does not accept what was entered in one field.
+    /// `connectors.*`, `servers.save`: what was entered in one field is not accepted.
     #[error("{message}")]
     Refused { field: String, message: String },
     /// `connectors.connect` for a service without a field: refused, with what the owner can run.

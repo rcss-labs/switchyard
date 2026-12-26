@@ -440,8 +440,9 @@ fn handle_line(shared: &Shared, line: &str) {
             .unwrap_or("unknown error")
             .to_string();
         let field = error.pointer("/data/field").and_then(Value::as_str);
+        // `connectors.connect` and `servers.save` name the field they refuse.
         callback(Err(match field {
-            Some(field) if code == error_code::CONNECTOR_REFUSED => RpcError::Refused {
+            Some(field) => RpcError::Refused {
                 field: field.to_string(),
                 message,
             },
