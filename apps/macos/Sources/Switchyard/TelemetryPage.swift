@@ -25,7 +25,7 @@ struct TelemetryPage: View {
             actions
         }
         .task(id: "\(visible) \(connected) \(model.supported)") {
-            if visible && connected { await model.watch(store.client) }
+            if visible && connected { await store.reloadSettings(); await model.watch(store.client) }
         }
         .onChange(of: store.settings.telemetry) {
             model.saved()

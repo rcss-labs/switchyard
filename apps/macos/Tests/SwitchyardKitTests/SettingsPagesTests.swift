@@ -234,4 +234,31 @@ import FakeCoreKit
         #expect(pages("finishing") == [.settings(pane: "Finishing work")])
         #expect(pages("finish defaults").isEmpty)
     }
+
+    @Test func thePaletteFindsTelemetryOnlyWhenTheSettingsHaveIt() async throws {
+        func telemetryPages(offered: Bool) async throws -> [JumpAction] {
+            let server = FakeCoreServer(socketPath: tempSocketPath())
+            if offered { server.offerTelemetry() }
+            try server.start(); defer { server.stop() }
+            let store = makeStore(server: server); store.start(); defer { store.stop() }
+            #expect(await waitUntil { store.hasLoaded })
+            return store.jumpResults("telemetry").filter { $0.group == .settings }.map(\.action)
+        }
+        #expect(try await telemetryPages(offered: true) == [.settings(pane: "Telemetry")])
+        #expect(try await telemetryPages(offered: false).isEmpty)
+    }
+
+    /// A read that fails must not put back the settings of an earlier read: nothing is sent.
+    @Test func aSaveSendsNothingWhenTheSettingsCannotBeRead() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.override = { method, _ in
+            method == "settings.get" ? .failure(RPCFailure(CoreError.refusedCode, "The settings cannot be read.")) : nil
+        }
+        var new = store.settings
+        new.scratchRoot = "~/changed"
+        let before = server.receivedMethods.count
+        #expect(await store.saveSettings(new) == false)
+        #expect(!server.receivedMethods.dropFirst(before).contains("settings.save"))
+        #expect(store.settingsError != nil)
+    }
 }

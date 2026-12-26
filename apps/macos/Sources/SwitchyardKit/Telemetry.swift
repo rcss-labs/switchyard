@@ -326,7 +326,7 @@ public enum TelemetryPreviewState: Equatable, Sendable {
         switch status.state {
         case "ok": break
         case "waiting": parts.append("Waiting to send again")
-        case "problem": parts.append("Not accepted")
+        case "problem": parts.append("Problem")
         default: parts.append(CopyText.visible(status.state))
         }
         if let sent = status.lastSentAt {

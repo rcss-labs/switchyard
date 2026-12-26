@@ -146,7 +146,7 @@ extension AppStore {
                 kept.telemetry?.endpoint = TelemetryPageModel.draft(of: settings).endpoint
                 if await saveSettings(kept) {
                     if toast?.message == refusal { toast = nil }
-                    return (settings, nil)
+                    return (settings, "Switched off. The address was not saved.")
                 }
             }
             defer { settingsError = nil }

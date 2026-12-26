@@ -104,9 +104,9 @@ import FakeCoreKit
         #expect(try line(["state": "ok", "last_sent_at": "2026-12-25T14:05:10Z", "figures": 1]) == "Last sent 25 Dec 14:05:10 · 1 figure")
         #expect(try line(["state": "waiting", "next_try_at": next]) == "Waiting to send again · next try 14:06:10")
         #expect(try line(["state": "problem", "last_sent_at": sent, "figures": 3, "last_answer": "401"])
-            == "Not accepted · last sent 14:05:10 · 3 figures · the collector said 401")
+            == "Problem · last sent 14:05:10 · 3 figures · the collector said 401")
         // The collector's words stay on one line.
-        #expect(try line(["state": "problem", "last_answer": "400\nno"]) == "Not accepted · the collector said 400\\nno")
+        #expect(try line(["state": "problem", "last_answer": "400\nno"]) == "Problem · the collector said 400\\nno")
     }
 
     @Test func aToolThatSendsItsOwnSaysWhatIsLeftOut() {
@@ -220,7 +220,8 @@ import FakeCoreKit
         await store.save(.telemetry)
         #expect(store.settings.telemetry?.on == false && store.settings.telemetry?.names.hosts == true)
         #expect(store.settings.telemetry?.endpoint == "http://localhost:4318")
-        #expect(!store.hasUnsaved(.telemetry) && store.settingsDrafts.bar(.telemetry, stored: store.settings) == nil)
+        #expect(store.hasUnsaved(.telemetry), "the typed address stays in the field")
+        #expect(store.settingsDrafts.bar(.telemetry, stored: store.settings)?.text == "Switched off. The address was not saved.")
         #expect(store.toast == nil && store.settingsError == nil)
     }
 

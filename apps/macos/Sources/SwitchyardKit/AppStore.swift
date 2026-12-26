@@ -1078,7 +1078,7 @@ public final class AppStore {
         if inboxSource == .yumdrake && !knowsYumdrake { inboxSource = nil }
     }
 
-    private func reloadSettings() async {
+    public func reloadSettings() async {
         asked += 1
         let mine = asked
         guard let new = try? await client.getSettings(), mine > settingsAt else { return }
@@ -1557,7 +1557,12 @@ public final class AppStore {
         draft.jiraJql = ConnectorInput.jql(draft.jiraJql)
         // Core cannot tell an old value from a changed one, and an event can be late: the changes go on top of
         // what is stored now.
-        let stored = (try? await client.getSettings()) ?? settings
+        let stored: CoreSettings
+        do { stored = try await client.getSettings() } catch {
+            // Settings from before the read would put back what another app changed: nothing is sent.
+            settingsError = error.localizedDescription
+            return false
+        }
         let changes = draft.rebased(from: settings, onto: stored).changes(from: stored)
         guard !changes.isEmpty else {
             asked += 1
