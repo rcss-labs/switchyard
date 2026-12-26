@@ -15,11 +15,13 @@ Item {
         { id: "finish", label: "Finishing work", icon: "dialog-ok-apply", pane: finishPane },
         { id: "templates", label: "Templates", icon: "document-new-from-template", pane: templatesPane },
         { id: "obsidian", label: "Obsidian export", icon: "document-edit", pane: obsidianPane },
-        { id: "disk", label: "Disk", icon: "drive-harddisk", pane: copiesPane }
+        { id: "disk", label: "Disk", icon: "drive-harddisk", pane: copiesPane },
+        { id: "telemetry", label: "Telemetry", icon: "office-chart-line", pane: telemetryPane }
     ]
     // A property of its own: showing Disk makes the copies report a change, which must not come back into `current`.
     readonly property bool disk: app.copies.supported
-    readonly property int current: Math.max(0, sections.findIndex(s => s.id === section && (s.id !== "disk" || disk)))
+    readonly property bool telemetry: app.telemetry.supported
+    readonly property int current: Math.max(0, sections.findIndex(s => s.id === section && (s.id !== "disk" || disk) && (s.id !== "telemetry" || telemetry)))
 
     Rectangle { anchors.fill: parent; color: Look.page }
     ConnectorForm {}
@@ -57,7 +59,7 @@ Item {
                             required property var modelData
                             required property int index
                             objectName: "settingsTab-" + modelData.id
-                            visible: modelData.id !== "disk" || page.disk
+                            visible: (modelData.id !== "disk" || page.disk) && (modelData.id !== "telemetry" || page.telemetry)
                             text: modelData.label
                             icon.name: modelData.icon
                             on: page.current === index
@@ -83,6 +85,7 @@ Item {
             TemplatesPane { id: templatesPane }
             ObsidianPane { id: obsidianPane }
             CopiesPane { id: copiesPane }
+            TelemetryPane { id: telemetryPane }
         }
     }
 }
