@@ -352,3 +352,17 @@ extension PageHeightTests {
         }
     }
 }
+
+extension PageHeightTests {
+    /// The servers of an agent, with a key to accept and with none, take no height of their own.
+    @Test func theServersPanelFitsTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableServers() }) { model in
+            let store = model.store
+            for _ in 0..<100 where !store.servers.supported { try await Task.sleep(for: .milliseconds(50)) }
+            for agent in ["s1", "s3", "s4", "s6"] {
+                store.open(agent: agent, panel: .servers)
+                #expect(try await height(of: model) == Self.smallest.height, "\(agent)")
+            }
+        }
+    }
+}

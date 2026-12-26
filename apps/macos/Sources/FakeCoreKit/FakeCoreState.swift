@@ -93,6 +93,7 @@ public final class FakeCoreState: @unchecked Sendable {
     public var copiesEnabled = false
     var instruments = FakeInstruments()
     public let reach = FakeReach()
+    public let servers = FakeServers()
     public var copies = Copies([])
     /// The params of the calls that change something, as "free a,b", "restore a", "build_names project a,b".
     public var copyCalls: [String] = []
@@ -140,6 +141,11 @@ public final class FakeCoreState: @unchecked Sendable {
     public internal(set) var installsStopAgents: [Bool] = []
 
     /// Turns the capability on and adds one agent in each state the terminal tab can be in.
+    func addSession(_ session: Session) {
+        lock.withLock { if !sessions.contains(where: { $0.id == session.id }) { sessions.append(session) } }
+        emit?(.sessionChanged(session))
+    }
+
     public func enableDirectTerminals() {
         let now = Date()
         let extra = [
@@ -391,6 +397,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
             if planEnabled { capabilities.append(.string(Capabilities.plan)) }
             capabilities += reach.lock.withLock { reach.offered.sorted() }.map(JSONValue.string)
+            if servers.lock.withLock({ servers.offered }) { capabilities.append(.string(Capabilities.servers)) }
             if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
             if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
@@ -644,6 +651,8 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(UsageSummary(total: total, bySession: by, unpricedModels: unpricedModels))
         case let m where ["timeline.", "tunnels.", "logs."].contains(where: m.hasPrefix):
             return try reach.handle(m, params)
+        case let m where m.hasPrefix("servers."):
+            return try servers.handle(m, params, session: try find(try str("session_id")))
         default: throw RPCFailure(-32601, "method not found: \(method)")
         }
     }

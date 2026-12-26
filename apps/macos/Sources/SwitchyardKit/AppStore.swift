@@ -79,7 +79,7 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 
 /// What can be opened in a panel over an agent's terminal.
 public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
-    case brief, diff, rules, info, workers, pull, files, environment, bundles
+    case brief, diff, rules, info, workers, pull, files, environment, servers, bundles
     public var id: String { rawValue }
     public var title: String { self == .pull ? "Pull request" : rawValue.capitalized }
     /// The SF Symbol of its icon in the strip.
@@ -93,13 +93,14 @@ public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
         case .pull: return "arrow.triangle.pull"
         case .files: return "doc.on.doc"
         case .environment: return "wrench.and.screwdriver"
+        case .servers: return "server.rack"
         case .bundles: return "shippingbox"
         }
     }
 
     /// 440 points, 720 for a diff or the workers, and never more than the terminal area it covers. Filled, all of it.
     public static func width(for panel: AgentPanel, available: CGFloat, filled: Bool = false) -> CGFloat {
-        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull || panel == .environment || panel == .files ? 560 : 440, available))
+        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull || panel == .environment || panel == .files || panel == .servers ? 560 : 440, available))
     }
 
     /// How far a card on the terminal area moves aside for the open panel. It stays put when what would be left
@@ -256,6 +257,7 @@ public final class AppStore {
     public let aws = AwsModel()
     public let plan = PlanModel()
     public let timeline = TimelineModel(), tunnels = TunnelsModel(), logReader = LogReaderModel()
+    public let servers = ServersModel()
     /// Whether the app was in front before the present event; the app sets it.
     @ObservationIgnored public var wasInFront: @MainActor () -> Bool = { true }
     /// The route changes without the owner having done anything in this app.
@@ -574,6 +576,7 @@ public final class AppStore {
         plan.store = self
         timeline.store = self
         tunnels.store = self
+        servers.store = self
         logReader.store = self
         copies.store = self
         branches.store = self
@@ -1110,6 +1113,7 @@ public final class AppStore {
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
             bundles.forget(id)
+            servers.forget(id)
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
@@ -1122,6 +1126,7 @@ public final class AppStore {
         case .collisionsChanged: Task { await collisions.load() }
         case .planChanged: Task { await plan.load() }
         case .tunnelsChanged: Task { await tunnels.changed() }
+        case .serversChanged(let id): Task { await servers.changed(id) }
         case .logChanged(let file): logReader.take(file)
         case .logFilterChanged(let id, let filter): logReader.take(filter, of: id)
         case .limitsChanged(let new): limits.take(new)
@@ -1304,6 +1309,9 @@ public final class AppStore {
         }
         else if let sessionId, [.pullRequestChecks, .pullRequestReview, .pullRequestReady, .pullRequestMerged].contains(kind) {
             open(agent: sessionId, panel: .pull)
+        }
+        else if let sessionId, kind == .serverNeedsYou, servers.supported {
+            open(agent: sessionId, panel: .servers)
         }
         else if let sessionId {
             open(agent: sessionId)
@@ -1771,6 +1779,7 @@ extension AppStore {
     func takeReach(_ caps: [String]) {
         timeline.supported = caps.contains(Capabilities.timeline)
         tunnels.supported = caps.contains(Capabilities.tunnels)
+        servers.supported = caps.contains(Capabilities.servers)
         logReader.supported = caps.contains(Capabilities.logs)
         if !timeline.supported, route == .timeline { route = .inbox }
         if !logReader.supported, route == .logs { route = .inbox }

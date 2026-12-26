@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pictures of the whole Inbox window (AWS items and the expired login too), light and dark, against the fake Core.
-# usage: scripts/shoot-inbox.sh OUTPUT_FOLDER [SAMPLES_FOLDER]; SCENARIO=tickets for 0.1.10's screens, next for 0.1.12's, watch for 0.1.13's, copies for 0.1.14's, insight for 0.1.15's, settings for the pages of Settings
+# usage: scripts/shoot-inbox.sh OUTPUT_FOLDER [SAMPLES_FOLDER]; SCENARIO=tickets for 0.1.10's screens, next for 0.1.12's, watch for 0.1.13's, copies for 0.1.14's, insight for 0.1.15's, settings for the pages of Settings, servers for the servers of an agent
 # Needs `swift build` first. No window takes the keyboard, and nothing of an installed Switchyard is touched.
 set -euo pipefail
 
@@ -22,7 +22,7 @@ trap '[[ -n $core_pid ]] && kill "$core_pid" 2>/dev/null; rm -f "$socket"' EXIT
 
 for look in light dark; do
     # A fresh fake Core for each look: opening an item marks it seen.
-    "$root/.build/debug/FakeCore" --socket "$socket" --update none $([[ ${SCENARIO:-} == next ]] && echo --next --direct) $([[ ${SCENARIO:-} == watch ]] && echo --next --watch --direct) $([[ ${SCENARIO:-} == copies ]] && echo --next --copies --direct) $([[ ${SCENARIO:-} == insight ]] && echo --next --instruments --direct) $([[ ${SCENARIO:-} == settings ]] && echo --copies) ${samples[@]+"${samples[@]}"} &
+    "$root/.build/debug/FakeCore" --socket "$socket" --update none $([[ ${SCENARIO:-} == next ]] && echo --next --direct) $([[ ${SCENARIO:-} == watch ]] && echo --next --watch --direct) $([[ ${SCENARIO:-} == copies ]] && echo --next --copies --direct) $([[ ${SCENARIO:-} == insight ]] && echo --next --instruments --direct) $([[ ${SCENARIO:-} == settings ]] && echo --copies) $([[ ${SCENARIO:-} == servers ]] && echo --servers --direct) ${samples[@]+"${samples[@]}"} &
     core_pid=$!
     sleep 1
     mkdir -p "$out/$look"
