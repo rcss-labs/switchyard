@@ -85,10 +85,13 @@ import FakeCoreKit
     @Test func aServerThatAnswersWithoutATryOfThePasswordIsSaidQuietly() throws {
         let json = #"""
         {"id":"a","name":"win","protocol":"rdp","address":"w","auth":"password","has_secret":true,"host_key":{"state":"accepted"},
-         "state":"new","problem":{"kind":"reached","text":"It answers. The password was not tried."}}
+         "state":"new","problem":{"kind":"reached","text":"It answers. The password was not tried."},"worked_at":"2026-12-26T14:02:00Z"}
         """#
         let server = try CoreJSON.decoder.decode(AgentServer.self, from: Data(json.utf8))
-        #expect(server.stateWords == "Not tried yet" && server.stateTone == nil && server.detail == "It answers. The password was not tried.")
+        let at = try #require(server.workedAt)
+        #expect(server.stateWords.hasPrefix("Answers · ") && server.stateWords != "Answers · " && at.timeIntervalSince1970 > 0)
+        #expect(server.stateTone == nil && server.detail == "It answers. The password was not tried.")
+        #expect(AgentServer(id: "c", name: "c", proto: "rdp", address: "c", auth: "own").stateWords == "Not tried yet")
         #expect(AgentServer(id: "b", name: "b", proto: "ssh", address: "b", auth: "own", state: "unreachable").stateWords == "Not reachable")
     }
 
@@ -302,18 +305,15 @@ import FakeCoreKit
         }
     }
 
-    @Test func theCommandsOfTheDesign() {
+    @Test func theCommandsOfTheDesign() throws {
         #expect(AgentServers.installFreeRDP == "brew install freerdp")
-        let old = AgentServers(computer: "buildbox", usable: false, note: "Update Switchyard on buildbox to use servers.")
-        let host = AgentHost(name: "buildbox", sshTarget: "ci@buildbox.internal", status: .connected)
-        #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "c", status: .disconnected)) == nil)
-        #expect(old.updateCommand(for: host) == "yard host add buildbox ci@buildbox.internal")
-        #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "ci@b; x", status: .connected)) == "yard host add buildbox 'ci@b; x'")
-        #expect(old.updateCommand(for: AgentHost(name: "buildbox", sshTarget: "c", status: .needsUpdate, updateCommand: "yard host add buildbox c")) == "yard host add buildbox c")
-        #expect(old.updateCommand(for: nil) == nil)
-        // This computer is in the list of hosts too, with no target.
-        #expect(old.updateCommand(for: AgentHost(name: "local", sshTarget: "", status: .connected)) == nil)
-        #expect(AgentServers(computer: "buildbox").updateCommand(for: host) == nil)
+        // The command that updates a host is Core's: the app builds none.
+        let json = #"""
+        {"servers":[],"protocols":["ssh"],"computer":"buildbox","secret_store":"Keychain","usable":false,
+         "note":"Update Switchyard on buildbox to use servers.","update_command":"yard host add buildbox 'ci@b; x'"}
+        """#
+        #expect(try CoreJSON.decoder.decode(AgentServers.self, from: Data(json.utf8)).updateCommand == "yard host add buildbox 'ci@b; x'")
+        #expect(AgentServers(usable: false, note: "buildbox is not connected.").updateCommand == nil)
     }
 
     @Test func eachWayOfSigningInHasItsFields() {

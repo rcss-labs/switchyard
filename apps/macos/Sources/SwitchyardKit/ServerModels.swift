@@ -93,15 +93,19 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     public var stateWords: String {
         if keyChanged { return "Key changed" }
         switch state {
-        case "new": return "Not tried yet"
-        case "ready":
-            guard let at = workedAt else { return "Ready" }
-            let when = Calendar.current.isDateInToday(at) ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.day().month())
-            return "Ready · \(when)"
+        // It answered, and the password was not tried: `workedAt` is when.
+        case "new": return problem?.kind == "reached" ? Self.since("Answers", workedAt) : "Not tried yet"
+        case "ready": return Self.since("Ready", workedAt)
         case "needs_you": return "Needs you"
         case "unreachable": return "Not reachable"
         default: return CopyText.visible(state)
         }
+    }
+
+    private static func since(_ word: String, _ at: Date?) -> String {
+        guard let at else { return word }
+        let when = Calendar.current.isDateInToday(at) ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.day().month())
+        return "\(word) · \(when)"
     }
 
     public var stateTone: ItemTone? {
@@ -164,6 +168,8 @@ public struct AgentServers: Codable, Sendable, Equatable {
     public var usable: Bool
     public var note: String?
     public var rdpProgram: RdpProgram?
+    /// What the owner runs to update the host the agent is on, when that is what keeps the servers from use.
+    public var updateCommand: String?
 
     public init(servers: [AgentServer] = [], protocols: [String] = ["ssh", "rdp"], computer: String = "this computer",
                 secretStore: String = "Keychain", usable: Bool = true, note: String? = nil, rdpProgram: RdpProgram? = nil) {
@@ -173,24 +179,13 @@ public struct AgentServers: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case servers, protocols, computer, secretStore = "secret_store", usable, note, rdpProgram = "rdp_program"
+        case updateCommand = "update_command"
     }
 
     /// What Core can do and this app knows.
     public var offeredProtocols: [String] { protocols.filter { $0 == "ssh" || $0 == "rdp" } }
 
     public static let installFreeRDP = "brew install freerdp"
-
-    /// What updates the Runner of the host the agent is on, when that is what keeps the servers from use: the host
-    /// answers and the list cannot be used. `host` is nil for an agent of this computer.
-    public func updateCommand(for host: AgentHost?) -> String? {
-        guard !usable, let host, !host.sshTarget.isEmpty, host.status == .connected || host.status == .needsUpdate else { return nil }
-        return host.updateCommand ?? "yard host add \(Self.shellWord(host.name)) \(Self.shellWord(host.sshTarget))"
-    }
-
-    private static func shellWord(_ word: String) -> String {
-        let plain = !word.isEmpty && word.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "@._-:/".contains($0)) }
-        return plain ? word : "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
 }
 
 /// What `servers.save` takes of a server. The secret goes beside it, never in it.

@@ -27,7 +27,7 @@ struct ServersTab: View {
                         Text(verbatim: CopyText.visible(note)).font(.callout).foregroundStyle(ItemTone.attention.ink)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
-                    if !finished, let command = view.updateCommand(for: store.hosts.first { $0.name == session.host }) {
+                    if let command = view.updateCommand {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Run this on this computer:").font(.caption).foregroundStyle(Brand.quietInk)
                             CommandLine(command: command)
