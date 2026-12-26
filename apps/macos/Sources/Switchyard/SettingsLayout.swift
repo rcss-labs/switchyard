@@ -9,32 +9,32 @@ struct SettingsMenu: View {
     let select: (SettingsPage) -> Void
 
     @FocusState private var focused: Bool
-    /// The ring is for the keyboard: a row that was clicked has none.
-    @State private var clicked = false
+    /// The ring is for the keyboard: after Tab or an arrow key, not after a click or when the page opens.
+    @State private var byKeyboard = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Settings").font(.system(size: 20, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                    .padding(.leading, 10).frame(height: 44)
+                    .padding(.leading, 8).frame(height: 44)
                 ForEach(pages) { page in
-                    SettingsMenuRow(page: page, chosen: page == chosen, unsaved: unsaved(page), ring: page == chosen && focused && !clicked) {
-                        clicked = true
+                    SettingsMenuRow(page: page, chosen: page == chosen, unsaved: unsaved(page), ring: page == chosen && focused && byKeyboard) {
+                        byKeyboard = false
                         focused = true
                         select(page)
                     }
                 }
             }
-            .padding(12)
+            .padding(8)
             .focusable()
             .focused($focused)
             .focusEffectDisabled()
             .onMoveCommand { direction in
                 guard direction == .up || direction == .down else { return }
-                clicked = false
+                byKeyboard = true
                 select(chosen.moved(by: direction == .up ? -1 : 1, in: pages))
             }
-            .onChange(of: focused) { _, on in if !on { clicked = false } }
+            .onChange(of: focused) { _, on in byKeyboard = on && NSApp.currentEvent?.type == .keyDown && NSApp.currentEvent?.keyCode == 48 }
         }
     }
 }
@@ -49,16 +49,16 @@ private struct SettingsMenuRow: View {
 
     var body: some View {
         Button(action: choose) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: page.symbol).frame(width: 18).foregroundStyle(chosen ? Brand.ink : Brand.quietInk)
-                Text(page.rawValue).fontWeight(chosen ? .semibold : .regular).foregroundStyle(Brand.ink).lineLimit(1)
-                Spacer(minLength: 4)
+                Text(page.rawValue).fontWeight(chosen ? .semibold : .regular).foregroundStyle(Brand.ink).lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
                 if unsaved {
                     Text(verbatim: "•").fontWeight(.semibold).foregroundStyle(Brand.ink)
-                        .frame(minWidth: 22, minHeight: 20).background(Capsule().fill(Brand.menuPick))
+                        .frame(minWidth: 18, minHeight: 20).background(Capsule().fill(Brand.menuPick))
                 }
             }
-            .padding(.leading, 10).padding(.trailing, 8).frame(height: 32)
+            .padding(.leading, 8).padding(.trailing, 6).frame(height: 32)
             .background(RoundedRectangle(cornerRadius: 6).fill(chosen ? Brand.menuPick : hovered ? Brand.menuHover : .clear))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Brand.focusRing, lineWidth: ring ? 2 : 0))
             .contentShape(Rectangle())
@@ -156,9 +156,11 @@ struct SaveBar: View {
             Brand.line.frame(height: 1)
             HStack(spacing: 8) {
                 Group {
-                    if state.bad { ProblemLine(text: state.text).textSelection(.enabled) }
+                    if state.bad { Label(state.text, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.problemInk) }
                     else { Text(state.text).foregroundStyle(Brand.quietInk) }
                 }
+                // Never as tall as a long reason asks to be: the window would grow.
+                .lineLimit(3).textSelection(.enabled).help(state.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Discard", action: discard).disabled(saving)
                 Button(action: save) { HStack { if saving { ProgressView().controlSize(.small) }; Text(saving ? "Saving…" : "Save") } }

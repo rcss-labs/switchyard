@@ -5,13 +5,15 @@ import FakeCoreKit
 @testable import SwitchyardKit
 @testable import Switchyard
 
-/// The side menu of Settings and the page of the repositories, pressed through accessibility in this process's own window.
+/// The side menu of Settings and the page of the repositories, clicked in this process's own window.
 @MainActor @Suite(.serialized) struct SettingsViewTests {
-    private func button(_ label: String, in element: Any, depth: Int = 0) -> NSAccessibilityProtocol? {
-        guard depth < 40, let ax = element as? NSAccessibilityProtocol else { return nil }
-        if ax.accessibilityRole() == .button, ax.accessibilityLabel() == label { return ax }
-        for child in ax.accessibilityChildren() ?? [] { if let found = button(label, in: child, depth: depth + 1) { return found } }
-        return nil
+    /// At a point counted from the top left of the content.
+    private func click(_ window: NSWindow, _ x: CGFloat, _ y: CGFloat) throws {
+        let point = NSPoint(x: x, y: window.contentView!.frame.height - y)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
     }
 
     @Test func theMenuOpensTheRepositoriesAndOneIsEditedThere() async throws {
@@ -21,7 +23,7 @@ import FakeCoreKit
         let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: NoSettingsNotifier())
         store.start(); defer { store.stop() }
         for _ in 0..<100 where !store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
-        let repo = try #require(store.repos.first)
+        #expect(!store.repos.isEmpty)
         let before = UserDefaults.standard.string(forKey: "settings.pane")
         defer { UserDefaults.standard.set(before, forKey: "settings.pane") }
         UserDefaults.standard.set("General", forKey: "settings.pane")
@@ -34,16 +36,16 @@ import FakeCoreKit
         defer { window.close() }
         func settle() async throws { try await Task.sleep(for: .milliseconds(700)) }
         try await settle()
-        let content = try #require(window.contentView)
-        let row = try #require(button("Repositories", in: content), "no row in the menu")
-        _ = row.accessibilityPerformPress()
+        // The fourth row of the menu: 8 above, 44 of title, 4 between, rows of 32.
+        try click(window, 60, 8 + 44 + 4 + 3 * 36 + 16)
         try await settle()
         #expect(UserDefaults.standard.string(forKey: "settings.pane") == "Repositories")
-        let name = (repo.path as NSString).lastPathComponent
-        let edit = try #require(button("Edit \(name)", in: content), "no Edit on the page")
-        _ = edit.accessibilityPerformPress()
-        for _ in 0..<50 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(100)) }
-        let sheet = try #require(window.attachedSheet)
+        // "Edit" of the first row, at the right of the centred column; its height depends on the fonts.
+        for y in stride(from: CGFloat(90), through: 150, by: 8) where window.attachedSheet == nil {
+            try click(window, 967, y)
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        let sheet = try #require(window.attachedSheet, "no sheet")
         window.endSheet(sheet)
     }
 }
