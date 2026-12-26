@@ -1009,10 +1009,12 @@ except OSError:
 '
 
 # Whether one of the lines on standard input is in a command line or an environment of a process of
-# a computer: 0 yes, 1 no. A failed search ends the run.
+# a computer: 0 yes, 1 no. A failed search ends the run. On the host it runs as `key`, whose
+# processes (the Runner, yard) root could not read.
 processes_hold() { # computer
-  local status=0
-  docker exec -i "$run_id-$1" python3 -I -c "$secret_processes_py" || status=$?
+  local status=0 as=()
+  [[ $1 != box ]] || as=(--user key)
+  docker exec -i "${as[@]}" "$run_id-$1" python3 -I -c "$secret_processes_py" || status=$?
   case $status in
     0 | 1) return "$status" ;;
     *) abort "the search of the processes of $1 failed: exit $status" ;;
