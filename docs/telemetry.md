@@ -121,7 +121,7 @@ TEXT is shown as plain text. The problem and the answer are kept until the next 
 
 ## How the figures count
 
-- **Switching on counts from that moment.** Tokens and time used before the switch was on are not counted.
+- **Tokens and cost count from the moment of switching on**, not from before. Times, turns and tool calls are counted in memory since Switchyard started, also while the switch is off, so the first send holds what they add up to since then.
 - **A new agent's first value counts.** This needs the collector's flag `created-timestamp-zero-ingestion`, which `compose.yaml` sets. A collector of your own without it loses the first value of each series in `increase()`.
 - **Totals never go down while Switchyard runs.** After a restart of Switchyard the totals begin again with a new start time, and a dashboard reads them with `increase()`.
 - **Two agents with the same name in one repository share a series** when names are on, and the same computer. Their figures add up in one series. When one of them is removed, its figures are counted again. Switchyard cannot tell them apart without their ids, and the ids never leave.
