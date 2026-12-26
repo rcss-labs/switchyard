@@ -29,6 +29,29 @@ fn a_permission_and_a_plan_offer_yes_and_no_and_show_the_command_whole() {
 }
 
 #[test]
+fn an_incomplete_permission_notifies_with_no_yes_and_the_terminal() {
+    let mut command = session("q-command");
+    command.question.as_mut().unwrap().incomplete = true;
+    for can_type in [true, false] {
+        let out = notice(&command, can_type);
+        assert_eq!(titles(&out), ["No"]);
+        assert!(out.open && out.stays);
+        assert!(
+            out.body.ends_with("Answer Yes in the terminal."),
+            "{}",
+            out.body
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_permission_notifies_with_yes_whatever_yes_no_says() {
+    let mut command = session("q-command");
+    command.question.as_mut().unwrap().yes_no = false;
+    assert_eq!(titles(&notice(&command, true)), ["Yes", "No"]);
+}
+
+#[test]
 fn choices_are_the_options_up_to_three_else_two_and_open() {
     let choice = session("q-choice");
     let question = choice.question.as_ref().unwrap().questions[0].clone();

@@ -53,6 +53,8 @@ pub struct AgentAsk {
     pub asker: Option<String>,
     /// "1 of 3".
     pub place: Option<String>,
+    /// Only parts of what is asked are known: no Yes is offered for it.
+    pub incomplete: bool,
 }
 
 impl AgentAsk {
@@ -79,6 +81,7 @@ impl AgentAsk {
                 detail: None,
                 questions: vec![],
                 yes_no: false,
+                incomplete: false,
                 asker: None,
                 place: None,
             })
@@ -103,6 +106,7 @@ impl AgentAsk {
             yes_no: false,
             asker: None,
             place: None,
+            incomplete: false,
         };
         if finished_turn(session) {
             return Some(AgentAsk {
@@ -137,6 +141,7 @@ impl AgentAsk {
             yes_no: q.yes_no,
             asker: q.from.as_deref().and_then(non_empty),
             place: (q.count > 1).then(|| format!("{} of {}", q.position, q.count)),
+            incomplete: q.incomplete,
             ..ask(&q.id, kind)
         })
     }
@@ -245,6 +250,9 @@ pub fn plain_answer(text: &str) -> String {
     kept.trim().to_string()
 }
 
+/// What the app says about a permission whose parts are known only: its Yes is given in the terminal.
+pub const INCOMPLETE_YES: &str = "Answer Yes in the terminal.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Button {
     pub title: &'static str,
@@ -312,10 +320,15 @@ impl AnswerControls {
         let yes = || Answer::Yes { mode: None };
         let placeholder = match ask.kind {
             AskKind::Permission => {
-                controls.buttons = vec![
-                    button("Yes", yes(), true, &mut usable),
-                    button("No", Answer::No {}, false, &mut usable),
-                ];
+                controls.buttons = if ask.incomplete {
+                    controls.reason = Some(INCOMPLETE_YES);
+                    vec![button("No", Answer::No {}, false, &mut usable)]
+                } else {
+                    vec![
+                        button("Yes", yes(), true, &mut usable),
+                        button("No", Answer::No {}, false, &mut usable),
+                    ]
+                };
                 // A server takes yes or no; anything else would have to be typed.
                 (agent != Answers::Api).then_some("No, do this instead…")
             }

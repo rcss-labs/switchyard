@@ -207,6 +207,7 @@ fn permission() -> AgentAsk {
         yes_no: false,
         asker: None,
         place: None,
+        incomplete: false,
     }
 }
 

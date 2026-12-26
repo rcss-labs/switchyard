@@ -431,7 +431,7 @@ impl Card {
             Phase::Sent => Some("Sent. Waiting for the agent…".into()),
             Phase::Ready => controls
                 .reason
-                .filter(|_| self.open_here.is_none() || unreachable)
+                .filter(|_| self.open_here.is_none() || unreachable || self.ask.incomplete)
                 .map(str::to_string),
         };
         self.note.set_visible(note.is_some());

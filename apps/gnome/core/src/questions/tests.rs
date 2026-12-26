@@ -225,6 +225,38 @@ fn a_permission_offers_yes_no_and_another_way() {
     assert_eq!(send.answer, Answer::Text("use ls[31m\nplease".into()));
 }
 
+fn incomplete() -> Question {
+    Question {
+        incomplete: true,
+        ..permission()
+    }
+}
+
+#[test]
+fn an_incomplete_permission_offers_no_yes_and_says_so() {
+    let a = ask(incomplete());
+    assert!(a.incomplete);
+    for can_type in [true, false] {
+        let c = controls(&a, can_type, &AnswerDraft::default());
+        assert_eq!(titles(&c), ["No"]);
+        assert_eq!(answers(&c), [Answer::No {}]);
+    }
+    let c = controls(&a, true, &AnswerDraft::default());
+    assert_eq!(c.reason, Some("Answer Yes in the terminal."));
+}
+
+#[test]
+fn an_ordinary_permission_keeps_yes_whatever_yes_no_says() {
+    let q = Question {
+        yes_no: false,
+        ..permission()
+    };
+    let a = ask(q);
+    assert!(!a.incomplete);
+    let c = controls(&a, true, &AnswerDraft::default());
+    assert_eq!(titles(&c), ["Yes", "No"]);
+}
+
 #[test]
 fn a_plan_offers_the_two_ways_to_go_on() {
     let c = controls(&ask(plan()), true, &AnswerDraft::default());

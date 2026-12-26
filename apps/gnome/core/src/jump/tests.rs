@@ -120,6 +120,23 @@ fn return_takes_a_new_agent_only_when_nothing_else_matches() {
 }
 
 #[test]
+fn an_incomplete_permission_gets_no_answer_yes_entry() {
+    let mut state = state();
+    let question = state
+        .agents
+        .get_mut("q-command")
+        .unwrap()
+        .question
+        .as_mut()
+        .unwrap();
+    question.incomplete = true;
+    let found = results(&state, "answer yes documentdb", &[], &SETTINGS, |_| true);
+    assert!(found
+        .iter()
+        .all(|e| !matches!(e.action, JumpAction::AnswerYes { .. })));
+}
+
+#[test]
 fn yes_is_offered_only_for_a_yes_or_no_question_that_can_be_answered_from_here() {
     let state = state();
     let yes = |query: &str, can_type: bool| -> Vec<String> {
