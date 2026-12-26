@@ -658,6 +658,15 @@ fn taught(launch: &Launch) -> Option<String> {
     after("--append-system-prompt").or_else(codex)
 }
 
+/// What every agent is told of servers, whatever else it is told; the last part.
+const SERVERS: &str = "The user can give you servers.";
+
+/// The text without what is said of servers.
+fn before_servers(text: &str) -> &str {
+    assert!(text.contains(SERVERS), "{text}");
+    text.split(SERVERS).next().unwrap().trim_end()
+}
+
 fn first_message(launch: &Launch) -> &str {
     let at = launch.argv.iter().position(|a| a == "--").unwrap();
     &launch.argv[at + 1]
@@ -717,7 +726,7 @@ async fn codex_gets_it_only_when_its_version_takes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn off_adds_nothing() {
+async fn off_leaves_only_what_is_said_of_servers() {
     let mut rig = rig().await;
     let mut settings = rig.ok("settings.get", Value::Null).await;
     settings["plan_reports"] = json!(false);
@@ -727,8 +736,13 @@ async fn off_adds_nothing() {
     for agent in ["claude", "codex"] {
         let extra = json!({"agent": agent, "first_prompt": "hello"});
         let (_, _yard, launch) = launched(&mut rig, extra).await;
-        assert_eq!(taught(&launch), None, "{:?}", launch.argv);
-        assert_eq!(first_message(&launch), "hello");
+        // An older Codex takes it at the end of the first message.
+        let said = taught(&launch).unwrap_or_else(|| first_message(&launch).to_string());
+        let own = match agent {
+            "claude" => "",
+            _ => "hello",
+        };
+        assert_eq!(before_servers(&said), own, "{:?}", launch.argv);
     }
 }
 
@@ -1051,8 +1065,9 @@ async fn each_part_is_told_on_its_own_condition() {
         let (_, _yard, launch) = launched(&mut rig, extra).await;
         let text = taught(&launch);
         assert_eq!(first_message(&launch), "hello");
-        assert_eq!(text.is_some(), plan || open || deploys, "case {case}");
-        let text = text.unwrap_or_default();
+        let text = text.expect("no text");
+        let others = !before_servers(&text).is_empty();
+        assert_eq!(others, plan || open || deploys, "case {case}");
         for (part, told) in [("plan set", plan), (OPENS, open), (DEPLOYS, deploys)] {
             assert_eq!(text.contains(part), told, "case {case}: {text}");
         }
@@ -1067,7 +1082,8 @@ async fn the_two_new_parts_are_short() {
     teach(&mut rig, false, true).await;
     yumdrake_cli(&rig.cfg.home, true);
     let text = taught(&new_launch(&mut rig).await).expect("no text");
-    assert!(text.split_whitespace().count() < 200, "{text}");
+    let parts = before_servers(&text);
+    assert!(parts.split_whitespace().count() < 200, "{text}");
     assert!(!text.contains("whoami"), "{text}");
     for named in [
         OPENS,
@@ -1325,8 +1341,8 @@ async fn the_apps_are_told_when_the_taught_text_changes() {
     rig.ok("connectors.disconnect", json!({"name": "yumdrake_agents"}))
         .await;
     assert!(plan_changed(&mut listener, 10_000).await, "disconnected");
-    // Nothing is told, which is not the same as not known.
-    assert_eq!(shown(&mut rig, "plan.get").await, "");
+    // Only servers are left to tell of.
+    assert_eq!(before_servers(&shown(&mut rig, "plan.get").await), "");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1348,8 +1364,9 @@ async fn an_agent_on_a_host_is_told_to_check_whose_login_it_has() {
             true => "Check with `yumdrake whoami` first: it must name \"Somebody\".",
             false => "Check with `yumdrake whoami` first whose login it is.",
         };
-        assert!(there.ends_with(&format!("{DATA} {check}")), "{there}");
-        let new = there.split("\n\n").skip(1);
+        let parts = before_servers(&there);
+        assert!(parts.ends_with(&format!("{DATA} {check}")), "{there}");
+        let new = parts.split("\n\n").skip(1);
         let words: usize = new.map(|part| part.split_whitespace().count()).sum();
         assert!(words < 200, "{words}");
         let here = taught(&new_launch(&mut rig).await).expect("no text");

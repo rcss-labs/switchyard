@@ -694,6 +694,9 @@ pub struct RemoteHost {
     pub version: Option<String>,
     /// The owner's shell there, for the next `start_runner`; else none.
     pub shell: Option<PathBuf>,
+    /// The `yard` that the Runner runs itself, for the next `start_runner`; else one that
+    /// does nothing.
+    pub yard: Option<PathBuf>,
 }
 
 /// Ends what one session left behind. Never everything that has a mark: on this computer that
@@ -755,6 +758,7 @@ impl RemoteHost {
             old_agents: None,
             version: None,
             shell: None,
+            yard: None,
         };
         for dir in [&host.home, &host.run_dir] {
             std::fs::create_dir_all(dir).unwrap();
@@ -792,7 +796,7 @@ impl RemoteHost {
             .with_data_dir(self.home.join(".local/share/switchyard"))
             .with_programs(programs)
             .with_agent_socket(config.agent_socket.clone())
-            .with_yard("/usr/bin/true".into());
+            .with_yard(self.yard.clone().unwrap_or("/usr/bin/true".into()));
         let executor = Arc::new(OpExecutor(Arc::new(backend)));
         let runner = Runner::bind(config, executor).unwrap();
         let (stop, stopped) = tokio::sync::watch::channel(false);

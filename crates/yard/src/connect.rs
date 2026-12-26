@@ -481,7 +481,7 @@ fn report(
 /// `ssh` runs on only as long as `yard` does, also when `yard` is killed: a shell that reads from
 /// a pipe of ours ends it when the pipe closes without a word. It is in a group of its own, so
 /// that what ends `yard`'s group leaves it.
-fn supervise(target: libc::pid_t) -> std::io::Result<Child> {
+pub(crate) fn supervise(target: libc::pid_t) -> std::io::Result<Child> {
     const SCRIPT: &str = "read -r word || \
         { kill -s TERM -- \"$1\" && { sleep 5; kill -s KILL -- \"$1\"; }; }";
     Command::new("/bin/sh")
@@ -494,7 +494,7 @@ fn supervise(target: libc::pid_t) -> std::io::Result<Child> {
 }
 
 /// `ssh` has ended: nothing is left to end.
-fn dismiss(supervisor: Option<Child>) {
+pub(crate) fn dismiss(supervisor: Option<Child>) {
     let Some(mut supervisor) = supervisor else {
         return;
     };
