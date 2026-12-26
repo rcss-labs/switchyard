@@ -67,6 +67,7 @@ public final class ServersModel {
     private var trying: Set<String> = []
     /// Rows with a request under way: one at a time.
     private var busy: Set<String> = []
+    private var opening: Set<String> = []
     /// The fingerprint a row shows, and the one of them that has been shown long enough to be accepted.
     @ObservationIgnored private var shownKeys: [String: String] = [:]
     private var armedKeys: [String: String] = [:]
@@ -85,6 +86,7 @@ public final class ServersModel {
     public func error(of session: String) -> String? { errors[session] }
     public func problem(of id: String, in session: String) -> String? { rowProblems["\(session)/\(id)"] }
     public func isTrying(_ id: String, in session: String) -> Bool { trying.contains("\(session)/\(id)") }
+    public func isOpening(_ id: String, in session: String) -> Bool { opening.contains("\(session)/\(id)") }
     public func isBusy(_ id: String, in session: String) -> Bool { busy.contains("\(session)/\(id)") }
     public func isArmed(_ id: String, fingerprint: String, in session: String) -> Bool { armedKeys["\(session)/\(id)"] == fingerprint }
 
@@ -115,7 +117,7 @@ public final class ServersModel {
         // What a row could not do was said of the server as it was.
         for old in views[session]?.servers ?? [] {
             let now = new.servers.first { $0.id == old.id }
-            if now?.state != old.state || now?.hostKey != old.hostKey || now?.revision != old.revision || now?.problem != old.problem {
+            if now?.state != old.state || now?.hostKey != old.hostKey || now?.problem != old.problem {
                 rowProblems["\(session)/\(old.id)"] = nil
             }
         }
@@ -205,10 +207,19 @@ public final class ServersModel {
         let id = server.id, fingerprint = shown.fingerprint
         guard server.keyChanged else { return await accept(id, fingerprint: fingerprint, of: session) }
         let what = shown.keyType == "x509" ? "certificate" : "key"
-        let old = server.hostKey.accepted.map { CopyText.visible($0.fingerprint) } ?? "none"
+        let old = server.hostKey.accepted
+        let message = """
+            \(CopyText.visible(server.name)) no longer shows what you accepted. That is so after it was set up anew, and also when another machine answers in its place.
+
+            Accepted before · \(old?.typeWord ?? "")
+            \(old?.fingerprintLines ?? "none")
+
+            Shown now · \(shown.typeWord)
+            \(shown.fingerprintLines)
+            """
         question = ServerQuestion(session: session, question: ConfirmationQuestion(
-            title: "Accept the new \(what) of \(CopyText.visible(server.name))?",
-            message: "Accepted before:\n\(old)\n\nThe server shows now:\n\(CopyText.visible(fingerprint))",
+            title: "Accept the new \(what)?",
+            message: message,
             buttons: [
                 // Cancel is first, so that Return accepts nothing.
                 ConfirmationButton(title: "Cancel", role: .cancel) {},
@@ -236,8 +247,8 @@ public final class ServersModel {
     public func open(_ id: String, of session: String) async {
         let key = "\(session)/\(id)"
         guard let store, !busy.contains(key) else { return }
-        busy.insert(key)
-        defer { busy.remove(key) }
+        busy.insert(key); opening.insert(key)
+        defer { busy.remove(key); opening.remove(key) }
         rowProblems[key] = nil
         do {
             let argv = try await store.client.openServerCommand(id, of: session)

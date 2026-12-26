@@ -10,6 +10,15 @@ public struct ServerKeyPrint: Codable, Sendable, Equatable {
     public init(keyType: String, fingerprint: String, at: Date? = nil) { self.keyType = keyType; self.fingerprint = fingerprint; self.at = at }
     enum CodingKeys: String, CodingKey { case keyType = "key_type", fingerprint, at }
 
+    /// The fingerprint in lines that fit a narrow sheet: a sheet breaks a long word itself, with a hyphen that reads
+    /// as part of the key.
+    public var fingerprintLines: String {
+        var rest = Substring(CopyText.visible(fingerprint)), lines: [Substring] = []
+        if rest.hasPrefix("SHA256:") { lines.append(rest.prefix(7)); rest = rest.dropFirst(7) }
+        while !rest.isEmpty { lines.append(rest.prefix(22)); rest = rest.dropFirst(22) }
+        return lines.joined(separator: "\n")
+    }
+
     public var typeWord: String {
         switch keyType {
         case "ssh-ed25519": "ED25519"
@@ -52,19 +61,18 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
     public var state: String
     public var problem: ServerProblem?
     public var workedAt: Date?
-    public var revision: Int
 
     public init(id: String, name: String, proto: String, address: String, port: Int? = nil, user: String? = nil, auth: String,
                 keyFile: String? = nil, hasSecret: Bool = false, hostKey: ServerHostKey = ServerHostKey(), state: String = "new",
-                problem: ServerProblem? = nil, workedAt: Date? = nil, revision: Int = 1) {
+                problem: ServerProblem? = nil, workedAt: Date? = nil) {
         self.id = id; self.name = name; self.proto = proto; self.address = address; self.port = port; self.user = user
         self.auth = auth; self.keyFile = keyFile; self.hasSecret = hasSecret; self.hostKey = hostKey; self.state = state
-        self.problem = problem; self.workedAt = workedAt; self.revision = revision
+        self.problem = problem; self.workedAt = workedAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, proto = "protocol", address, port, user, auth, keyFile = "key_file", hasSecret = "has_secret"
-        case hostKey = "host_key", state, problem, workedAt = "worked_at", revision
+        case hostKey = "host_key", state, problem, workedAt = "worked_at"
     }
 
     public var protocolWord: String {
@@ -81,28 +89,41 @@ public struct AgentServer: Codable, Sendable, Equatable, Identifiable {
         return who + CopyText.visible(address) + (port.map { ", port \($0)" } ?? "")
     }
 
+    /// The state in a few words, as all three apps write it.
     public var stateWords: String {
         if keyChanged { return "Key changed" }
-        if let problem { return CopyText.visible(problem.text) }
         switch state {
         case "new": return "Not tried yet"
-        case "ready": return workedAt.map { "Ready · \($0.formatted(date: .omitted, time: .shortened))" } ?? "Ready"
+        case "ready":
+            guard let at = workedAt else { return "Ready" }
+            let when = Calendar.current.isDateInToday(at) ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.day().month())
+            return "Ready · \(when)"
         case "needs_you": return "Needs you"
-        case "unreachable": return "Not reached"
+        case "unreachable": return "Not reachable"
         default: return CopyText.visible(state)
         }
+    }
+
+    public var stateTone: ItemTone? {
+        if keyChanged { return .bad }
+        switch state {
+        case "ready": return .good
+        case "needs_you", "unreachable": return .attention
+        default: return nil
+        }
+    }
+
+    /// Core's sentence about the server, and for a changed key one of the app's own when Core sends none.
+    public var detail: String? {
+        if let problem { return CopyText.visible(problem.text) }
+        guard keyChanged else { return nil }
+        let what = hostKey.offered?.keyType == "x509" ? "certificate" : "key"
+        return "The server's \(what) has changed. Nothing is sent to it until you accept the new \(what)."
     }
 
     /// The key or certificate the owner is asked about; nil when there is nothing to accept.
     public var keyToAccept: ServerKeyPrint? { hostKey.state == "offered" || hostKey.state == "changed" ? hostKey.offered : nil }
     public var keyChanged: Bool { hostKey.state == "changed" }
-    /// The line under "Key changed".
-    public var warning: String? {
-        guard keyChanged else { return nil }
-        if let problem { return CopyText.visible(problem.text) }
-        let what = hostKey.offered?.keyType == "x509" ? "certificate" : "key"
-        return "The server's \(what) has changed. Nothing is sent to it until you accept the new \(what)."
-    }
 
     /// A finished agent's list has no buttons. A protocol this app or this Core does not know is not tried or opened.
     public func actions(in view: AgentServers, finished: Bool) -> ServerActions {
@@ -162,7 +183,7 @@ public struct AgentServers: Codable, Sendable, Equatable {
     /// What updates the Runner of the host the agent is on, when that is what keeps the servers from use: the host
     /// answers and the list cannot be used. `host` is nil for an agent of this computer.
     public func updateCommand(for host: AgentHost?) -> String? {
-        guard !usable, let host, host.status == .connected || host.status == .needsUpdate else { return nil }
+        guard !usable, let host, !host.sshTarget.isEmpty, host.status == .connected || host.status == .needsUpdate else { return nil }
         return host.updateCommand ?? "yard host add \(Self.shellWord(host.name)) \(Self.shellWord(host.sshTarget))"
     }
 
@@ -264,7 +285,7 @@ public struct ServerDraft: Equatable, Sendable {
 
     public var secretToSend: String? { takesSecret && !secret.isEmpty ? secret : nil }
 
-    public var portPrompt: String { proto == "rdp" ? "Empty: 3389" : "Empty: 22, or what your SSH configuration says" }
+    public var portHint: String { proto == "rdp" ? "Empty: 3389" : "Empty: 22, or what your SSH configuration says." }
 
     private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
