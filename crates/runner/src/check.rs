@@ -144,6 +144,8 @@ pub fn check_cli(
             problem: Some(format!(
                 "{name} was not found on this host. Install it, then retry."
             )),
+            providers: None,
+            too_old: None,
         };
     };
     let path_var = programs.path_for(&path);
@@ -175,6 +177,8 @@ pub fn check_cli(
         version,
         logged_in: login,
         problem,
+        providers: None,
+        too_old: None,
     }
 }
 

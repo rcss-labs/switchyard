@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `agent_opencode`: see "Agent kinds") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -78,6 +78,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `settings.get` | none | `Settings` |
 | `settings.save` | `{settings}`; a key that is missing keeps its stored value | `Settings` |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
+| `agents.kinds` | none | `AgentKinds` (see "Agent kinds") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
 | `credentials.save` | `{binding, secret?}` | `CredentialBinding` (see "Credentials"; the value is never returned) |
@@ -1083,7 +1084,7 @@ An agent runs as it does in the owner's own terminal: the owner's `claude` or `c
 - **Claude Code** gets them in a settings file of its own (`--settings`), beside the owner's and the repository's settings: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest` (timeout 24 h; the others 30 s), `Notification`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
 - **Codex** gets them as `-c` options of its command line: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`. Codex runs a hook only when its exact definition is trusted; the options say so for these hooks and for no other. Nothing is written into `~/.codex`.
 
-`hook.event` answers `{}` (for Claude's `PermissionRequest` `{question_id}`); -32001 for an unknown session. What the events change:
+`hook.event` answers `{}` (for Claude's `PermissionRequest` `{question_id}`); -32001 for an unknown session. OpenCode has no hooks: `yard run` sends its events under the same names (see "OpenCode"). What the events change:
 
 | Event | Session |
 |---|---|
@@ -1380,6 +1381,75 @@ Clients save their own view state: selected agent, filters, sidebar and window s
 
 Claude Code and Codex may ask "trust this folder?" in a folder they have not met. The owner answers in the terminal, as in any other terminal, and the program keeps the answer. The session shows `waiting_on_me` / `terminal` meanwhile. A repository's own configuration of Claude Code and Codex loads as it does in a terminal.
 
+## Agent kinds
+
+A Core with the capability `agent_opencode` serves `agents.kinds` and knows the kind `opencode`. Against a Core without it an app does not call `agents.kinds` and offers `claude` and `codex`.
+
+`agents.kinds {}` returns `{kinds: [{wire, name, program, rules_file, home, abilities}]}`, one entry for each kind Core has, in the order to show them. `wire` is the `agent` of a session, `name` is the name the owner reads, `program` the command, `rules_file` the file of rules the tool reads, `home` the tool's own folder (`~/` is the home of the computer). `abilities`:
+
+| Ability | Value | Claude Code | Codex | OpenCode |
+|---|---|---|---|---|
+| `answers` | how an answer reaches the agent: `hook`, `api`, `keys` | `hook` | `keys` | `api` |
+| `steps` | a list of steps, and progress | true | true | false |
+| `limits` | the limits of a plan | true | true | false |
+| `search` | its conversations are searched | true | true | false |
+| `reads_known` | the files it only read are known | true | false | false |
+| `remote_control` | | true | false | false |
+| `short_questions` | Core's own short questions can go to it | true | true | false |
+| `skills` | its skills and plugins are listed | true | true | false |
+| `instructions` | how Switchyard's words reach it: `system_prompt`, `config`, `first_message` | `system_prompt` | `config` | `first_message` |
+
+A client keeps and shows a kind it does not know, under its `name`, and keeps an ability, or a word of one, that it does not know. A kind it does not know is offered where an agent is chosen; what an unknown ability stands for is not offered.
+
+## OpenCode
+
+OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`. An OpenCode agent cannot be started until Core has the capability `agent_opencode`. What is marked "(trial)" rests on OpenCode's pages alone and may be corrected once the real program was tried.
+
+**Two programs.** `yard run` starts the server (`opencode serve --hostname 127.0.0.1 --port N`), then the screen (`opencode --server http://127.0.0.1:N --session ID`, with `--prompt` at a first start). The server's password is made by `yard run` and is only in the environment of the two (`OPENCODE_PASSWORD`): never in a file, a log, a command line or a message to Core. The server listens on loopback only.
+
+**`Launch.helper`** is `{kind: "opencode_server", argv}`: the server's command without the port; `argv` of the launch is the screen's command. `yard run` adds `--port N` to the one and `--server URL` to the other, and refuses a kind it does not know or a `--hostname` other than `127.0.0.1`. A `Launch` without it is written as before. On a host Core offers an OpenCode launch only when the Runner there is new enough: -32005 "Update Switchyard on this computer to use OpenCode."
+
+**The conversation.** `Session.conversation_id` is OpenCode's session id, taken from `session_id` of `SessionStart`. A later start continues it with `--session ID`. When OpenCode refuses Switchyard's id at the first start (trial), `yard run` makes a session (`POST /api/session`) before the screen.
+
+**Events.** `yard run` reads `GET /api/event` and sends each event as `hook.event`, with the payload fields Core already reads (`session_id`, `tool_name`, `tool_input`, `last_assistant_message`, `error`, `notification_type`, `agent_id`). The names of OpenCode's events are those of its server page; their fields, and so what fills each payload field, wait for the trial.
+
+| OpenCode | `hook.event` | Waits for the trial |
+|---|---|---|
+| `session.created` without a parent | `SessionStart` | the field of the id and of the parent |
+| `session.execution.started` | `UserPromptSubmit` | |
+| `session.tool.called` | `PreToolUse` | the fields of the tool and its input |
+| `session.tool.success`; `session.tool.failed` | `PostToolUse`; `PostToolUseFailure` | the fields that name the call |
+| `permission.asked` | `PermissionRequest` | the fields of the request and its id |
+| `form.created` | `Notification`, `notification_type` `elicitation_dialog`: it asks in its terminal | the fields |
+| `permission.replied`, `form.replied`, `form.cancelled` | the question is over | the fields that name the request |
+| `session.execution.succeeded`, else `session.idle` | `Stop`, with the last text | which of the two ends every turn; where the text is |
+| `session.execution.failed`; `session.execution.interrupted` | `StopFailure`; `Interrupt` | the field of the error |
+| `session.created` with a parent; that one's end | `SubagentStart`; `SubagentStop` | the field of the parent; which event ends it |
+| `session.usage.updated` | `Usage` | all fields, and how the model is named |
+
+The stream does not send again what was missed. After each new connection `yard run` asks `GET /api/session/active` and `GET /api/session/ID/permission` and tells Core what changed.
+
+**Answers.** `hook.event` answers `PermissionRequest` with `{question_id}`, and `yard run` waits with `hook.answer`, as Claude's hook does (see "Questions"). For a kind with `answers: api` the answer is `{reply: "once" | "reject"}` in place of `output` (trial: the body OpenCode takes); `yard run` posts it to that request. An answer given on the screen ends the wait with `over: true`. A form is answered in the terminal. Nothing is ever typed into the terminal for it.
+
+**`Usage`** is an event of `hook.event` with the payload `{conversation_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd?}`: the totals of the conversation for that model, not the growth, so one that is lost or sent twice does no harm. Reasoning tokens count as output. `cost_usd` is OpenCode's own figure.
+
+**The check.** `CliCheck.providers` names the providers that are connected (names only, never a key); `too_old` is true for OpenCode 1. `Settings.opencode_path` and `Host.opencode_path` name the program like the other two; they are left out when empty.
+
+**Failures**
+
+| What happens | What the owner sees |
+|---|---|
+| `opencode` is missing | "opencode was not found on this host. Install it, then retry." |
+| Version 1 | "This is OpenCode 1. Switchyard needs OpenCode 2." |
+| The server does not answer within 15 s | The screen starts alone with `--standalone`; `yard run` sends `Notification` with `notification_type` `blind`: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." |
+| The events stop | Tried again every 5 s; after 30 s the same `blind`. Any later event takes it back |
+| The Runner of a host is older | "Update Switchyard on this computer to use OpenCode." Nothing is started |
+| No provider is connected | The check: "No provider connected. Run `opencode auth login`." Start is still allowed |
+| The server dies | The screen ends; the agent is interrupted and comes back |
+| A newer major version | The check: "Tried with OpenCode 2. This is 3; some of its state may be missing." |
+
+**Missing at first:** limits of plans, search, steps, the workers diagram, remote control, the skills and plugins page, Core's short questions, and the pictures of a first message. A form is answered in the terminal.
+
 ## Direct terminal
 
 Design and reasons: `docs/direct-terminal.md`. This section is the contract. Core 0.1.1 and older ran agents in tmux instead: they lack the capability and answer -32601 to every method below.
@@ -1390,7 +1460,7 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. Cor
 
 ### Types
 
-`Launch`: `{run_id, generation, kind, argv, env, cwd, stop}`. `kind` is `local` (`argv` is the CLI, started with `env` in `cwd`; `env` is the environment of the owner's login shell and what Core adds; `yard run` puts it over the environment of its own terminal) or `ssh` (`argv` is the `ssh -tt` command; `env`, `cwd` and `stop` may be absent). `generation` grows with every offer for the session. `stop` is `{term_wait_ms, kill_wait_ms}`: wait after SIGTERM to the CLI (default 5000) and after SIGTERM to what it left behind (default 2000) before SIGKILL. **`env` holds secrets**: it is never written to a log, an error text, argv or a `Debug` output, and the result of `runs.claim` is excluded from request logging.
+`Launch`: `{run_id, generation, kind, argv, env, cwd, stop, helper?}` (`helper`: see "OpenCode"). `kind` is `local` (`argv` is the CLI, started with `env` in `cwd`; `env` is the environment of the owner's login shell and what Core adds; `yard run` puts it over the environment of its own terminal) or `ssh` (`argv` is the `ssh -tt` command; `env`, `cwd` and `stop` may be absent). `generation` grows with every offer for the session. `stop` is `{term_wait_ms, kill_wait_ms}`: wait after SIGTERM to the CLI (default 5000) and after SIGTERM to what it left behind (default 2000) before SIGKILL. **`env` holds secrets**: it is never written to a log, an error text, argv or a `Debug` output, and the result of `runs.claim` is excluded from request logging.
 
 `RunExit`: `{exit_code?, signal?, cause}`, `cause` one of `exited`, `terminal_closed`, `stopped`, `restart`, `connection`.
 
@@ -1421,7 +1491,7 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. Cor
 
 `sessions.continue {id}`: for a session `waiting_on_me` with reason `interrupted`; Core restarts it with its conversation and the prompt "You were interrupted. Check what is already done, then continue." and returns the session. -32005 in any other state; -32001 unknown.
 
-`hosts.check {name}` returns `{host, connected, clis: [{agent, found, path?, version?, logged_in?, problem?}]}`, Claude Code then Codex; `logged_in` is null when the CLI cannot tell. `local` is allowed. -32001 unknown host. For `local` the program chosen in Settings counts. A host that is not connected answers `connected: false` and the `clis` found earlier, or an empty list.
+`hosts.check {name}` returns `{host, connected, clis: [{agent, found, path?, version?, logged_in?, problem?}]}`, Claude Code then Codex; `logged_in` is null when the CLI cannot tell. A CLI may also have `providers?` and `too_old?` (see "OpenCode"). `local` is allowed. -32001 unknown host. For `local` the program chosen in Settings counts. A host that is not connected answers `connected: false` and the `clis` found earlier, or an empty list.
 
 `Host.status` is `connected`, `connecting`, `disconnected` or `needs_update`: the Runner there is too old for this Core (`daemon_version` says which), nothing is sent to it, and clients show "Update Switchyard on this computer". Then `Host.update_command` holds the exact command (`yard host add <name> <target>`, quoted where a shell needs it) for the owner to run on the computer Core runs on; clients only show it, as text that can be selected. It is absent in every other state. Core never updates a host by itself.
 

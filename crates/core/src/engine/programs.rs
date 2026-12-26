@@ -18,6 +18,8 @@ fn unusable(agent: AgentKind, problem: Option<String>) -> switchyard_proto::CliC
         version: None,
         logged_in: None,
         problem,
+        providers: None,
+        too_old: None,
     }
 }
 

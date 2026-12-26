@@ -37,8 +37,12 @@ impl Engine {
         let mut merged = serde_json::to_value(self.settings()).map_err(internal)?;
         let sent_json = serde_json::to_value(&sent).map_err(internal)?;
         if let (Some(to), Some(from)) = (merged.as_object_mut(), sent_json.as_object()) {
-            for (key, value) in from.iter().filter(|(k, _)| keys.contains(k)) {
-                to.insert(key.clone(), value.clone());
+            for key in keys {
+                // A key that is left out when empty was sent as empty.
+                match from.get(key) {
+                    Some(value) => to.insert(key.clone(), value.clone()),
+                    None => to.remove(key),
+                };
             }
         }
         let mut settings: switchyard_proto::Settings =
@@ -246,6 +250,7 @@ impl Engine {
             update_command: None,
             claude_path: Some(claude_path),
             codex_path: Some(codex_path),
+            opencode_path: None,
         };
         self.store.upsert_host(&host).map_err(store_err)?;
         to_value(&host)
