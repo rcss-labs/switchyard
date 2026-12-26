@@ -1119,6 +1119,7 @@ fn exit_with(cause: ExitCause) -> RunExit {
         exit_code: None,
         signal: None,
         cause,
+        next_message: None,
     }
 }
 

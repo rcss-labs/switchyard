@@ -1407,6 +1407,61 @@ fn a_next_message_is_posted_once_to_a_conversation_that_exists() {
     rig.all_gone();
 }
 
+/// What the report of the end of run `run` says became of its message.
+fn said_of_the_message(rig: &Rig, run: &str) -> Value {
+    wait_until("the end of the run", 20, || {
+        rig.all("runs.exited").iter().any(|p| p["run_id"] == run)
+    });
+    let exits = rig.all("runs.exited");
+    let exit = exits.iter().find(|p| p["run_id"] == run).unwrap();
+    exit["next_message"].clone()
+}
+
+#[test]
+fn the_exit_says_taken_when_the_server_took_the_message() {
+    for how in ["", "taken", "not_begun"] {
+        let rig = Rig::new();
+        let mut yard = goes_on_with(&rig, &[("PROMPT", how)]);
+        yard.end();
+        assert_eq!(said_of_the_message(&rig, "r2"), "taken", "{how}");
+        rig.all_gone();
+    }
+}
+
+#[test]
+fn the_exit_says_not_sent_when_the_server_refused_it() {
+    // no server to take it, and a post that nothing was kept of
+    for switch in [("401", "1"), ("PROMPT", "lost")] {
+        let rig = Rig::new();
+        let mut yard = goes_on_with(&rig, &[switch]);
+        yard.end();
+        assert_eq!(said_of_the_message(&rig, "r2"), "not_sent", "{switch:?}");
+        rig.all_gone();
+    }
+}
+
+#[test]
+fn the_exit_says_nothing_of_a_message_whose_fate_is_not_known() {
+    let rig = Rig::new();
+    let mut yard = goes_on_with(&rig, &[("PROMPT", "lists_refused")]);
+    yard.end();
+    assert_eq!(said_of_the_message(&rig, "r2"), Value::Null);
+    rig.all_gone();
+
+    // stopped while the server has the message and has not answered
+    let rig = Rig::new();
+    let mut launch = rig.launch("r1", None, &[("CASE", "turn"), ("PROMPT_DELAY", "20")]);
+    launch["helper"]["next_message"] = json!("continue, please");
+    rig.queue(launch);
+    let mut yard = rig.start();
+    wait_until("the server", 30, || !rig.processes("serve").is_empty());
+    std::thread::sleep(Duration::from_secs(4));
+    rig.push("stop", json!({}));
+    assert_eq!(said_of_the_message(&rig, "r1"), Value::Null);
+    yard.wait(30);
+    rig.all_gone();
+}
+
 /// A next message into a conversation that already holds one.
 fn goes_on_with(rig: &Rig, switches: &[(&str, &str)]) -> Yard {
     let mut yard = rig.play("turn", &[]);

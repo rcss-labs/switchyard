@@ -786,6 +786,19 @@ pub struct RunExit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<i32>,
     pub cause: ExitCause,
+    /// What became of the launch's message, as far as `yard run` saw it. Absent when it is not
+    /// known or there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_message: Option<MessageFate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageFate {
+    /// The agent's server has it.
+    Taken,
+    /// It is not in the conversation.
+    NotSent,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1425,6 +1438,16 @@ mod direct_terminal_tests {
             serde_json::from_value(json!({"signal": 15, "cause": "stopped"})).unwrap();
         assert_eq!(exit.exit_code, None);
         assert_eq!(exit.signal, Some(15));
+        // An older `yard` or Runner says nothing of the message, and nothing is written for it.
+        assert_eq!(exit.next_message, None);
+        let wire = serde_json::to_value(&exit).unwrap();
+        assert!(wire.get("next_message").is_none(), "{wire}");
+        for (fate, name) in [
+            (MessageFate::Taken, "taken"),
+            (MessageFate::NotSent, "not_sent"),
+        ] {
+            assert_eq!(serde_json::to_value(fate).unwrap(), name);
+        }
     }
 }
 

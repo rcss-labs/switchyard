@@ -962,6 +962,26 @@ async fn a_link_back_while_the_stop_runs_does_not_undo_it() {
 }
 
 #[tokio::test]
+async fn core_is_told_what_became_of_the_message() {
+    let (f, _log) = start_with_sweeper();
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    run.started("r1", CLI_PID).await.unwrap();
+    let report = json!({"session_id": "s1", "run_id": "r1", "exit_code": 0, "cause": "exited",
+                        "next_message": "not_sent"});
+    run.call("runs.exited", report).await.unwrap();
+    for _ in 0..50 {
+        if !seen(&f, "runs.exited").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen(&f, "runs.exited")[0]["next_message"], "not_sent");
+}
+
+#[tokio::test]
 async fn new_launch_stops_the_old_run_first() {
     let (f, log) = start_with_sweeper();
     let link = linked(&f, CORE_A).await;
