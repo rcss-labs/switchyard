@@ -393,6 +393,8 @@ impl Engine {
         self.follow_bundles();
         self.settle_removals();
         self.timeline.trim(self.now());
+        // Taken before the loop runs: a setting changed after this is told by the loop's first pass.
+        let taught_told = self.local_taught_text();
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
@@ -403,7 +405,7 @@ impl Engine {
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(aws::aws_loop(self.clone())));
         tasks.push(tokio::spawn(self.clone().watch_yumdrake_agents()));
-        tasks.push(tokio::spawn(taught::taught_loop(self.clone())));
+        tasks.push(tokio::spawn(taught::taught_loop(self.clone(), taught_told)));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
