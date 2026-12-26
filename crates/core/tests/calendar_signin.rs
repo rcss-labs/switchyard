@@ -415,6 +415,8 @@ async fn a_client_that_changed_while_the_code_was_exchanged_saves_nothing() {
     let file = t.rig.cfg.data_dir.join("calendar.json");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace(CLIENT, other)).unwrap();
+    let core = t.rig.core.as_ref().unwrap();
+    core.engine.calendar_read_file_again();
     t.stand.google.release();
     assert!(browser.await.unwrap().contains("is not connected"));
     assert_eq!(t.problem().await, "Sign in again: the client changed.");

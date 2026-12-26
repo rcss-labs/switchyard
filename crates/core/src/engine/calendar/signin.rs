@@ -2,7 +2,6 @@
 //! comes back from Google, exchanges the code, reads the list of calendars and saves the account.
 //! Neither the request line, the code nor the `state` is logged or shown.
 
-use super::accounts::CalendarFile;
 use super::oauth::{self, Pkce, TokenError};
 use super::*;
 use crate::dispatch::Conn;
@@ -124,7 +123,7 @@ impl Engine {
         port: u16,
         gone: Arc<AtomicBool>,
     ) -> Result<String, RpcError> {
-        let client_id = CalendarFile::load(&self.cfg.data_dir).client_id;
+        let client_id = self.calendar_file()?.client_id;
         if client_id.is_empty() {
             return Err(rpc(error_code::NOT_FOUND, "Add your Google client first."));
         }
@@ -366,8 +365,10 @@ impl Engine {
         // The card shows the calendars at once.
         let mut seen = self.calendar.seen.lock().unwrap();
         // Under the lock: a removal saves the file before it forgets what was seen.
-        let file = CalendarFile::load(&self.cfg.data_dir);
-        if file.accounts.iter().any(|a| a.account == account) {
+        if self
+            .calendar_file()
+            .is_ok_and(|file| file.accounts.iter().any(|a| a.account == account))
+        {
             let entry = seen.accounts.entry(account).or_default();
             entry.state = ConnectorState::Connected;
             entry.problem = None;

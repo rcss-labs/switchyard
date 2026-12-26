@@ -35,9 +35,19 @@ pub(crate) struct Kept {
     /// One change of the file and the key store at a time. Taken only on a blocking thread, and
     /// before any other lock.
     change: Mutex<()>,
+    /// `calendar.json` as it is on the disk. Nothing else is locked while this is held.
+    file: Mutex<OnDisk>,
     /// By the account's name in small letters.
     tokens: Mutex<HashMap<String, Slot>>,
     slots: AtomicU64,
+}
+
+#[derive(Default)]
+struct OnDisk {
+    /// None until the file was read; then only this Core's own writes change it.
+    file: Option<CalendarFile>,
+    /// That it cannot be read has been said.
+    failing: bool,
 }
 
 /// One account's access token. A slot that was removed belongs to a login that is over: what is
@@ -51,7 +61,7 @@ struct Slot {
 
 type Asked = Result<Secret, CalendarError>;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct CalendarFile {
     pub(crate) client_id: String,
     #[serde(default)]
@@ -61,7 +71,7 @@ pub(crate) struct CalendarFile {
     testing_said: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StoredAccount {
     pub(crate) account: String,
     /// When the owner signed in.
@@ -72,12 +82,7 @@ pub(crate) struct StoredAccount {
 }
 
 impl CalendarFile {
-    /// Empty when there is none or it cannot be read.
-    pub(crate) fn load(data_dir: &Path) -> Self {
-        own_file::read(&data_dir.join(FILE))
-    }
-
-    fn save(&self, data_dir: &Path) -> Result<(), RpcError> {
+    fn write(&self, data_dir: &Path) -> Result<(), RpcError> {
         let text = serde_json::to_vec(self).map_err(internal)?;
         own_file::write(&data_dir.join(FILE), &text).map_err(internal)
     }
@@ -126,9 +131,48 @@ fn key_store(e: impl std::fmt::Display) -> RpcError {
 }
 
 impl Engine {
+    /// What `calendar.json` says: read once, then from memory. A read that fails is no answer,
+    /// and is tried again at the next call.
+    pub(crate) fn calendar_file(&self) -> Result<CalendarFile, RpcError> {
+        let mut on_disk = self.calendar.accounts.file.lock().unwrap();
+        if let Some(file) = &on_disk.file {
+            return Ok(file.clone());
+        }
+        match own_file::try_read::<CalendarFile>(&self.cfg.data_dir.join(FILE)) {
+            Ok(file) => {
+                on_disk.file = Some(file.clone());
+                on_disk.failing = false;
+                Ok(file)
+            }
+            Err(e) => {
+                let why = format!("{FILE} cannot be read: {e}");
+                // Once, until it works again.
+                if !on_disk.failing {
+                    tracing::warn!("{why}");
+                }
+                on_disk.failing = true;
+                Err(internal(why))
+            }
+        }
+    }
+
+    /// The disk first: what cannot be written changes nothing. The caller holds the change lock.
+    fn calendar_save(&self, file: CalendarFile) -> Result<(), RpcError> {
+        file.write(&self.cfg.data_dir)?;
+        self.calendar.accounts.file.lock().unwrap().file = Some(file);
+        Ok(())
+    }
+
+    /// For a test that changes `calendar.json` behind Core's back: the next use reads it again.
+    #[doc(hidden)]
+    pub fn calendar_read_file_again(&self) {
+        self.calendar.accounts.file.lock().unwrap().file = None;
+    }
+
     /// Whether an account is signed in, for a hold that waits for the calendar after a start.
     pub(crate) fn calendar_has_accounts(&self) -> bool {
-        !CalendarFile::load(&self.cfg.data_dir).accounts.is_empty()
+        self.calendar_file()
+            .is_ok_and(|file| !file.accounts.is_empty())
     }
 
     /// One change of the file and the key store by itself, for a blocking thread.
@@ -185,7 +229,7 @@ impl Engine {
         })
         .await
         .map_err(key_store)??;
-        to_value(&self.calendar_card())
+        to_value(&self.calendar_card()?)
     }
 
     fn calendar_save_client(
@@ -193,13 +237,14 @@ impl Engine {
         client_id: String,
         secret: Option<Secret>,
     ) -> Result<(), RpcError> {
+        // Before the key store: nothing is touched for a file that cannot be read.
+        let mut file = self.calendar_file()?;
         // The secret first: a client is only named once its secret is there.
         match secret {
             Some(secret) => self.broker.set_calendar_secret(CALENDAR_CLIENT_KEY, secret),
             None => self.broker.delete_calendar_secret(CALENDAR_CLIENT_KEY),
         }
         .map_err(key_store)?;
-        let mut file = CalendarFile::load(&self.cfg.data_dir);
         let changed = file.client_id != client_id;
         if changed {
             // A login belongs to the client it was given to.
@@ -209,7 +254,7 @@ impl Engine {
             file.client_id = client_id;
             file.testing_said = false;
         }
-        file.save(&self.cfg.data_dir)?;
+        self.calendar_save(file)?;
         self.calendar.accounts.tokens.lock().unwrap().clear();
         let mut seen = self.calendar.seen.lock().unwrap();
         for account in seen.accounts.values_mut() {
@@ -230,7 +275,7 @@ impl Engine {
     /// tells the apps. The file stays until the key store gave all of them up; from then on a
     /// step that fails stops none of the others.
     fn calendar_disconnect(&self) -> Result<(), RpcError> {
-        for stored in CalendarFile::load(&self.cfg.data_dir).accounts {
+        for stored in self.calendar_file()?.accounts {
             self.broker
                 .delete_calendar_secret(&calendar_key(&stored.account))
                 .map_err(key_store)?;
@@ -240,7 +285,10 @@ impl Engine {
             .map_err(key_store)?;
         let removed = match std::fs::remove_file(self.cfg.data_dir.join(FILE)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(internal(e)),
-            _ => Ok(()),
+            _ => {
+                self.calendar.accounts.file.lock().unwrap().file = Some(Default::default());
+                Ok(())
+            }
         };
         self.calendar.accounts.tokens.lock().unwrap().clear();
         {
@@ -272,8 +320,8 @@ impl Engine {
     }
 
     /// What Core knows: the file, what was last seen and the owner's choices.
-    fn calendar_card(&self) -> CalendarAccounts {
-        let file = CalendarFile::load(&self.cfg.data_dir);
+    fn calendar_card(&self) -> Result<CalendarAccounts, RpcError> {
+        let file = self.calendar_file()?;
         let settings = self.settings();
         let seen = self.calendar.seen.lock().unwrap();
         let accounts = file.accounts.iter().map(|stored| {
@@ -295,22 +343,22 @@ impl Engine {
                 calendars: calendars.collect(),
             }
         });
-        CalendarAccounts {
+        Ok(CalendarAccounts {
             accounts: accounts.collect(),
             sign_in: seen.sign_in.clone(),
             checked_at: seen.checked_at,
             client_id: Some(file.client_id).filter(|id| !id.is_empty()),
-        }
+        })
     }
 
     pub(crate) async fn calendar_accounts(&self) -> ApiResult {
         self.calendar_card_opened();
-        to_value(&self.calendar_card())
+        to_value(&self.calendar_card()?)
     }
 
     pub(crate) async fn calendar_remove_account(&self, params: RemoveAccountParams) -> ApiResult {
         self.calendar_change(move |engine| -> Result<(), RpcError> {
-            let mut file = CalendarFile::load(&engine.cfg.data_dir);
+            let mut file = engine.calendar_file()?;
             let at = file
                 .position(&params.account)
                 .ok_or_else(|| not_found("account"))?;
@@ -321,7 +369,7 @@ impl Engine {
                 .map_err(key_store)?;
             file.accounts.remove(at);
             // The token is gone: a step that fails from here on stops none of the others.
-            let saved = file.save(&engine.cfg.data_dir);
+            let saved = engine.calendar_save(file);
             engine.calendar_forget_token(&account);
             engine
                 .calendar
@@ -337,7 +385,7 @@ impl Engine {
         })
         .await
         .map_err(key_store)??;
-        to_value(&self.calendar_card())
+        to_value(&self.calendar_card()?)
     }
 
     /// The access token in memory, or a new one for the stored refresh token. Callers at the
@@ -389,7 +437,9 @@ impl Engine {
     }
 
     async fn calendar_refresh(&self, account: &str, id: u64) -> Asked {
-        let file = CalendarFile::load(&self.cfg.data_dir);
+        let file = self
+            .calendar_file()
+            .map_err(|e| CalendarError::Unreachable(e.message))?;
         if file.client_id.is_empty() {
             return Err(CalendarError::NoClient);
         }
@@ -470,7 +520,10 @@ impl Engine {
 
     /// Why a request whose login is no longer there gives nothing.
     fn calendar_gone(&self, account: &str) -> CalendarError {
-        let file = CalendarFile::load(&self.cfg.data_dir);
+        let file = match self.calendar_file() {
+            Ok(file) => file,
+            Err(e) => return CalendarError::Unreachable(e.message),
+        };
         if file.client_id.is_empty() {
             return CalendarError::NoClient;
         }
@@ -488,10 +541,7 @@ impl Engine {
         {
             let mut seen = self.calendar.seen.lock().unwrap();
             // Under the lock: a removal saves the file before it forgets what was seen.
-            if CalendarFile::load(&self.cfg.data_dir)
-                .position(account)
-                .is_none()
-            {
+            if self.calendar_login(account).is_none() {
                 return;
             }
             let entry = seen.accounts.entry(account.to_string()).or_default();
@@ -531,7 +581,9 @@ impl Engine {
         // Waited for to its end: a key store may ask the owner first, and a login is only
         // "not saved" when the write failed.
         let save = self.calendar_alone(move |engine| {
-            let mut file = CalendarFile::load(&engine.cfg.data_dir);
+            let mut file = engine
+                .calendar_file()
+                .map_err(|e| CalendarError::KeyStore(e.message))?;
             if file.client_id.is_empty() {
                 return Err(CalendarError::NoClient);
             }
@@ -554,7 +606,7 @@ impl Engine {
                     None
                 }
             };
-            if let Err(e) = file.save(&engine.cfg.data_dir) {
+            if let Err(e) = engine.calendar_save(file) {
                 // No key for an account that no file names.
                 if old.is_none() {
                     let key = calendar_key(&account);
@@ -585,7 +637,7 @@ impl Engine {
     /// Which login an account has now: what [`Engine::calendar_login_ended`] is given, taken
     /// before Google is asked.
     pub fn calendar_login(&self, account: &str) -> Option<DateTime<Utc>> {
-        let file = CalendarFile::load(&self.cfg.data_dir);
+        let file = self.calendar_file().ok()?;
         file.position(account).map(|at| file.accounts[at].since)
     }
 
@@ -618,7 +670,10 @@ impl Engine {
         why: LoginEnd,
         may_be_testing: bool,
     ) {
-        let mut file = CalendarFile::load(&self.cfg.data_dir);
+        // Without the file nothing is known of the account.
+        let Ok(mut file) = self.calendar_file() else {
+            return;
+        };
         let Some(at) = file.position(account) else {
             return;
         };
@@ -650,7 +705,7 @@ impl Engine {
             may_be_testing && !told && why == LoginEnd::Expired && young && !file.testing_said;
         file.testing_said |= testing;
         if !told {
-            if let Err(e) = file.save(&self.cfg.data_dir) {
+            if let Err(e) = self.calendar_save(file) {
                 tracing::warn!("the end of a Google login is not kept: {}", e.message);
             }
         }

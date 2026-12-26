@@ -305,8 +305,22 @@ async fn a_meeting_and_a_hold_by_hand_end_with_the_later() {
     ears.silent(&e).await;
     later(&rig, 30 * MINUTE);
     e.hold_tick();
-    assert_eq!(ears.summary().await.0, "While you were in Sprint review");
+    assert_eq!(ears.summary().await.0, "While notifications were held");
     assert!(!e.hold_get().on);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_by_hand_that_outlasted_its_meeting_names_none_also_when_both_are_over() {
+    let rig = rig().await;
+    let mut ears = listen(&rig);
+    let e = engine(&rig);
+    e.hold_start(60).unwrap();
+    e.hold_set_meeting(Some(meeting(&rig, "Sprint review", -MINUTE, 30 * MINUTE)));
+    update(&rig, "one");
+    // Nothing looks between the end of the meeting and the end of the hold by hand.
+    later(&rig, 61 * MINUTE);
+    e.hold_tick();
+    assert_eq!(ears.summary().await.0, "While notifications were held");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -169,6 +169,17 @@ pub(crate) async fn calendar_loop(engine: Arc<Engine>) {
 impl Engine {
     /// Ends and begins the holds from what is known, and asks Google when it is time.
     pub fn calendar_tick(&self) {
+        let has_client = self
+            .calendar_file()
+            .is_ok_and(|file| !file.client_id.is_empty());
+        if !has_client {
+            // A meeting that the loop still holds for a client that is gone ends here.
+            let holding = self.calendar.rounds.run.lock().unwrap().holding;
+            if holding {
+                self.calendar_evaluate();
+            }
+            return;
+        }
         let every = self.cfg.calendar_round_every;
         let every = every.and_then(|every| TimeDelta::from_std(every).ok());
         let due = {
@@ -201,7 +212,7 @@ impl Engine {
 
     /// The accounts that do not have to sign in again.
     fn calendar_to_ask(&self) -> Vec<String> {
-        let file = accounts::CalendarFile::load(&self.cfg.data_dir);
+        let file = self.calendar_file().unwrap_or_default();
         let seen = self.calendar.seen.lock().unwrap();
         file.accounts
             .iter()
@@ -601,7 +612,10 @@ impl Engine {
     /// and the calendars that are off.
     fn calendar_forget_gone(&self) {
         let settings = self.settings();
-        let file = accounts::CalendarFile::load(&self.cfg.data_dir);
+        // Without the file nothing was read either, so nothing is forgotten.
+        let Ok(file) = self.calendar_file() else {
+            return;
+        };
         let mut kept = self.calendar.rounds.accounts.lock().unwrap();
         kept.retain(|name, account| {
             let mut stored = file.accounts.iter();

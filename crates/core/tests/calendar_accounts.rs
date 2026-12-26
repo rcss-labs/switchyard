@@ -802,3 +802,85 @@ async fn no_secret_is_in_a_log_an_event_or_an_answer() {
         }
     }
 }
+
+/// Starts Core anew with a folder where `calendar.json` is: every read fails, and not for a
+/// missing file.
+async fn start_unreadable(rig: &mut Rig) {
+    let file = rig.cfg.data_dir.join("calendar.json");
+    rig.ok("system.ping", Value::Null).await;
+    rig.stop_core().await;
+    std::fs::rename(&file, file.with_extension("kept")).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    rig.start_core().await;
+}
+
+fn put_the_file_back(rig: &Rig) {
+    let file = rig.cfg.data_dir.join("calendar.json");
+    // Not there when something moved it away, which the test then says.
+    let _ = std::fs::remove_dir(&file);
+    std::fs::rename(file.with_extension("kept"), &file).unwrap();
+}
+
+fn broken_files(rig: &Rig) -> Vec<String> {
+    std::fs::read_dir(&rig.cfg.data_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("calendar.json.broken"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_calendar_file_that_cannot_be_read_once_keeps_its_accounts() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    sign_in(&rig, &stand, DANA).await;
+    let file = file_text(&rig);
+    start_unreadable(&mut rig).await;
+    // Not an answer without a client and without accounts.
+    let (code, why) = rig.err("calendar.accounts", Value::Null).await;
+    assert_eq!(code, -32603, "{why}");
+    put_the_file_back(&rig);
+    let card = accounts(&mut rig).await;
+    assert_eq!(card["client_id"], CLIENT);
+    assert_eq!(card["accounts"][0]["account"], DANA);
+    assert_eq!(broken_files(&rig), Vec::<String>::new());
+    assert_eq!(file_text(&rig), file);
+}
+
+#[tokio::test]
+async fn a_change_while_the_calendar_file_cannot_be_read_touches_no_key() {
+    let (mut rig, stand) = rig().await;
+    set_client(&mut rig).await;
+    let refresh = sign_in(&rig, &stand, DANA).await;
+    start_unreadable(&mut rig).await;
+    for (method, params) in [
+        (
+            "calendar.set_client",
+            json!({"client_id": CLIENT, "secret": "another-secret"}),
+        ),
+        ("calendar.set_client", json!({"client_id": CLIENT})),
+        ("calendar.set_client", json!({"client_id": ""})),
+        ("calendar.remove_account", json!({"account": DANA})),
+    ] {
+        let (code, why) = rig.err(method, params.clone()).await;
+        assert_eq!(code, -32603, "{method} {params}: {why}");
+    }
+    assert!(matches!(
+        add(&rig, WORK, CLIENT, "refresh-marker").await,
+        Err(CalendarError::KeyStore(_))
+    ));
+    let mut entries = vec![CALENDAR_CLIENT_KEY.to_string(), calendar_key(DANA)];
+    entries.sort();
+    assert_eq!(stand.keychain.calendar_entries(), entries);
+    assert_eq!(
+        stand.keychain.value(CALENDAR_CLIENT_KEY).as_deref(),
+        Some(CLIENT_SECRET)
+    );
+    assert_eq!(
+        stand.keychain.value(&calendar_key(DANA)).as_deref(),
+        Some(refresh.as_str())
+    );
+    put_the_file_back(&rig);
+    let card = accounts(&mut rig).await;
+    assert_eq!(card["accounts"].as_array().unwrap().len(), 1, "{card}");
+}
