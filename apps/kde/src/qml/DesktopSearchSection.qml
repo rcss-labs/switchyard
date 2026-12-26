@@ -7,6 +7,7 @@ Card {
     id: section
     objectName: "desktopSearchSection"
     title: "Desktop search"
+    note: "Applies at once"
     /// Core said `launcher` among its capabilities.
     property bool supported: false
     /// What is on its way to Core; null when nothing is.

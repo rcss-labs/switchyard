@@ -3539,6 +3539,7 @@ private slots:
         QCOMPARE(::textOf(s, "searchAgentsNote"), QString("Their names, ticket keys, projects and branches show as you type."));
         QCOMPARE(::textOf(s, "searchInboxNote"), QString("Titles of tickets and messages from other people."));
         QCOMPARE(::textOf(s, "searchDesktopLine"), QString("Switch the whole search off in: System Settings, Search, Plasma Search"));
+        QCOMPARE(s.itemNamed("desktopSearchSection")->property("note").toString(), QString("Applies at once"));
         QVERIFY(names->property("checked").toBool() && !inbox->property("checked").toBool() && inbox->isEnabled());
         pictures(s, "desktop-search", "desktopSearchSection");
         s.window->resize(1360, 860);
@@ -3696,6 +3697,150 @@ private slots:
         QCOMPARE(sheet->property("task").toString(), QString("my own long draft"));
         QCOMPARE(said.size(), 1);
         QCOMPARE(s.server.countOf("sessions.create"), 0);
+    }
+
+    // Nothing a place brought reaches a program or an AI: the repository suggestion waits for the owner.
+    void the_words_of_a_place_are_not_sent_until_the_owner_edits_them_data()
+    {
+        QTest::addColumn<bool>("open");
+        QTest::newRow("a closed form") << false;
+        QTest::newRow("an open blank form") << true;
+    }
+    void the_words_of_a_place_are_not_sent_until_the_owner_edits_them()
+    {
+        QFETCH(bool, open);
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        if (open) {
+            s.newAgent();
+            QTRY_VERIFY(sheet->property("opened").toBool());
+        }
+        // A no-break space: the field gives it back as a plain one.
+        s.window->openPlace(parsePlace("new"), QString::fromUtf8("fix the login of the\xC2\xA0web shop today"));
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        QTRY_COMPARE(::textOf(s, "promptField"), QString("fix the login of the web shop today"));
+        s.settle(2500); // past the pause of 1.5 s after typing
+        QCOMPARE(s.server.countOf("workspace.suggest"), 0);
+        sheet->setProperty("task", "fix the login of the  web shop today \n"); // a stray space or Return is no edit
+        s.settle(2500);
+        QCOMPARE(s.server.countOf("workspace.suggest"), 0);
+        sheet->setProperty("task", "fix the login of the web shop today, please"); // as typing does
+        QTRY_COMPARE(s.server.countOf("workspace.suggest"), 1);
+        s.settle(2000);
+        QCOMPARE(s.server.countOf("workspace.suggest"), 1);
+    }
+
+    // A place is a program's wish, not a click: the Return that chose it in the search may still be down.
+    void a_return_held_over_after_a_place_sends_no_draft()
+    {
+        Harness s;
+        QTemporaryDir out;
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(out.filePath("typed")));
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        s.controller.showInbox();
+        s.window->openPlace(parsePlace("ask:s3"), {});
+        QTRY_VERIFY(s.itemNamed("answerField") && s.itemNamed("answerField")->hasActiveFocus());
+        s.itemNamed("answerField")->setProperty("text", "a saved draft");
+        QKeyEvent held(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true); // the key repeating
+        QCoreApplication::sendEvent(s.window->quickWidget(), &held);
+        s.settle(400);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "answerField"), QString("a saved draft"));
+        // A Return pressed anew is the owner's, at once: there is no waiting time.
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+    }
+
+    // The dialog was opened for one agent: a place that turns the page must not give it another.
+    void a_place_does_not_change_the_agent_of_an_open_finish_dialog()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, (QVariantMap{{"kind", "finish"}, {"id", "s1"}})));
+        auto *finish = s.window->quickWidget()->rootObject()->findChild<QObject *>("finishDialog");
+        QTRY_VERIFY(finish->property("opened").toBool());
+        QCOMPARE(finish->property("agent").toMap().value("id").toString(), QString("s1"));
+        s.window->openPlace(parsePlace("agent:s2"), {});
+        QTRY_COMPARE(s.controller.selectedAgentId(), QString("s2"));
+        s.settle(300);
+        QCOMPARE(finish->property("agent").toMap().value("id").toString(), QString("s1"));
+        QMetaObject::invokeMethod(s.itemNamed("finishButtonsAccept"), "clicked");
+        QTRY_COMPARE(s.server.countOf("sessions.finish"), 1);
+        QCOMPARE(paramsOf(s, "sessions.finish").value("id").toString(), QString("s1"));
+    }
+
+    void a_waiting_place_is_given_up_after_a_while_data()
+    {
+        QTest::addColumn<bool>("closed");
+        QTest::newRow("too old") << false;
+        QTest::newRow("the window closed to the tray") << true;
+    }
+    void a_waiting_place_is_given_up_after_a_while()
+    {
+        QFETCH(bool, closed);
+        Harness s(true, false);
+        if (closed) {
+            s.window->setTrayAvailable([] { return true; });
+        } else {
+            QCOMPARE(s.window->placeLifetimeMs(), 60000);
+            s.window->setPlaceLifetimeMs(100);
+        }
+        s.window->openPlace(parsePlace("agent:s2"), {});
+        if (closed) {
+            s.window->close();
+            QVERIFY(!s.window->isVisible());
+        } else {
+            s.settle(400);
+        }
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        s.settle(400);
+        QCOMPARE(s.controller.selectedAgentId(), QString());
+    }
+
+    void the_last_place_asked_for_is_the_one_that_opens()
+    {
+        Harness s(true, false);
+        s.window->openPlace(parsePlace("agent:s2"), {});
+        s.window->openPlace(parsePlace("questions"), {});
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        QTRY_COMPARE(s.controller.section(), QString("questions"));
+        s.settle(300);
+        QCOMPARE(s.controller.selectedAgentId(), QString());
+    }
+
+    void an_inbox_item_that_is_gone_opens_the_inbox()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QSignalSpy said(&s.controller, &AppController::errorMessage);
+        s.window->openPlace(parsePlace("item:jira:GONE-1"), {});
+        QTRY_COMPARE(s.controller.section(), QString("inbox"));
+        QCOMPARE(said.size(), 0);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void only_the_last_message_of_a_kept_draft_stays()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.newAgent();
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        sheet->setProperty("task", "my own long draft");
+        Q_EMIT s.controller.errorMessage("Something else failed.");
+        s.window->openPlace(parsePlace("new"), "one");
+        s.window->openPlace(parsePlace("new"), "two");
+        s.window->openPlace(parsePlace("new"), "three");
+        s.settle(300);
+        const QVariant waiting = s.itemNamed("errorBar")->parentItem()->property("waiting");
+        const QStringList said = waiting.value<QJSValue>().isArray() ? waiting.value<QJSValue>().toVariant().toStringList() : waiting.toStringList();
+        QCOMPARE(said, (QStringList{"Something else failed.",
+                                    QString::fromUtf8("Your draft in the New agent form was kept. Not put in: \xE2\x80\x9Cthree\xE2\x80\x9D")}));
     }
 
     void slackSettingsAreTheSwitchAndTheTriggerEmojiOnly()

@@ -138,6 +138,9 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
         if (m_controller->connectionState() != QLatin1String("connected")) m_agentsRead = false;
         look();
     });
+    m_placeTimer.setSingleShot(true);
+    m_placeTimer.setInterval(60000);
+    connect(&m_placeTimer, &QTimer::timeout, this, [this] { m_place.reset(); });
     updateTray();
 }
 
@@ -319,6 +322,7 @@ void MainWindow::openPlace(const Place &place, const QString &text)
     m_place.reset(); // the last one asked for wins
     if (place.kind == Place::Show) return;
     m_place = std::make_pair(place, text);
+    m_placeTimer.start();
     openPendingPlace();
 }
 
@@ -328,6 +332,7 @@ void MainWindow::openPendingPlace()
     const Place::Kind kind = m_place->first.kind;
     if ((kind == Place::Item && !m_inboxRead) || (kind == Place::New && !m_settingsRead)) return;
     const auto [place, text] = *std::exchange(m_place, std::nullopt);
+    m_placeTimer.stop();
     auto *view = m_quick->rootObject() ? m_quick->rootObject()->findChild<QObject *>(QStringLiteral("mainView")) : nullptr;
     if (!view) return;
     const auto jumpTo = [view](const char *what, const QString &id) {
@@ -354,19 +359,30 @@ void MainWindow::openPendingPlace()
 void MainWindow::openNewAgent(QObject *view, const QString &text)
 {
     auto *sheet = view->findChild<QObject *>(QStringLiteral("agentSheet"));
-    if (!sheet || !sheet->property("visible").toBool()) {
-        QMetaObject::invokeMethod(view, "jumpTo", Q_ARG(QVariant, (QVariantMap{{"kind", "new"}, {"id", text}})));
+    if (!sheet) return;
+    // Not as the jump field does it: these words came from outside, and `give` keeps them in the form.
+    const auto give = [sheet, &text] { QMetaObject::invokeMethod(sheet, "give", Q_ARG(QVariant, text)); };
+    if (!sheet->property("visible").toBool()) {
+        QMetaObject::invokeMethod(view, "jumpTo", Q_ARG(QVariant, (QVariantMap{{"kind", "new"}, {"id", QString()}})));
+        give();
         return;
     }
     const QString draft = sheet->property("task").toString();
     if (text.isEmpty() || text == draft) return;
     const bool blank = draft.isEmpty() && !sheet->property("sourced").toBool() && sheet->property("templateKey").toString().isEmpty();
     if (blank) {
-        sheet->setProperty("task", text);
+        give();
         return;
     }
     const QString shown = text.size() > 200 ? text.left(200) + QChar(0x2026) : text;
-    Q_EMIT m_controller->errorMessage(QStringLiteral("Your draft in the New agent form was kept. Not put in: \u201C%1\u201D").arg(shown));
+    // The messages wait their turn in the bar: only the last of these is worth reading.
+    auto *message = view->findChild<QQuickItem *>(QStringLiteral("errorBar"));
+    if (auto *bar = message ? message->parentItem() : nullptr) {
+        QStringList waiting = bar->property("waiting").value<QJSValue>().toVariant().toStringList();
+        if (waiting.removeAll(m_draftSaid) > 0) bar->setProperty("waiting", waiting);
+    }
+    m_draftSaid = QStringLiteral("Your draft in the New agent form was kept. Not put in: \u201C%1\u201D").arg(shown);
+    Q_EMIT m_controller->errorMessage(m_draftSaid);
 }
 
 void MainWindow::setInstance(SingleInstance *instance)
@@ -386,8 +402,14 @@ void MainWindow::setInstance(SingleInstance *instance)
 void MainWindow::toggleFromTray()
 {
     // As Plasma does: a click on the icon of the window in front puts it away, provided there is a tray to bring it back.
-    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hide();
+    if (isVisible() && !isMinimized() && isActiveWindow() && m_trayAvailable()) hideToTray();
     else showMainWindow();
+}
+
+void MainWindow::hideToTray()
+{
+    m_place.reset(); // the owner put the window away: what still waits must not turn the page later
+    hide();
 }
 
 void MainWindow::relaunch(const QString &version)
@@ -450,7 +472,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     // Closing the window keeps the app (and every agent terminal) alive in the tray.
     if (m_tray && !m_quitting && QApplication::instance()->property("switchyardQuitOnClose").toBool() == false && m_trayAvailable()) {
-        hide();
+        hideToTray();
         event->ignore();
         return;
     }

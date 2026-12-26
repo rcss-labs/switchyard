@@ -53,6 +53,9 @@ public:
     /// Where the desktop's search leads: the window comes to the front on that place, once Core has said what there is.
     /// Nothing is started, answered or saved. `text` is the first prompt of the New agent form.
     void openPlace(const Place &place, const QString &text);
+    /// A place that could not be opened for this long is given up: a late Core must not turn the page under the owner.
+    int placeLifetimeMs() const { return m_placeTimer.interval(); }
+    void setPlaceLifetimeMs(int ms) { m_placeTimer.setInterval(ms); }
     /// Starts `exe` as a separate process; false when that failed. Replaced in tests.
     using Launcher = std::function<bool(const QString &exe, const QStringList &arguments)>;
     void setLauncher(Launcher launcher) { m_launcher = std::move(launcher); }
@@ -91,6 +94,7 @@ private:
     /// Opens the place that waits, when what it needs has been read.
     void openPendingPlace();
     void openNewAgent(QObject *view, const QString &text);
+    void hideToTray();
     void quitNow();
     void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
@@ -158,7 +162,9 @@ private:
     std::function<bool()> m_sessionEnding;
     SingleInstance *m_instance = nullptr;
     std::optional<std::pair<Place, QString>> m_place; ///< asked for and not opened yet
+    QString m_draftSaid; ///< the last "your draft was kept", which the next one replaces
     bool m_agentsRead = false, m_inboxRead = false, m_settingsRead = false; ///< see openPendingPlace
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
+    QTimer m_placeTimer;
 };
