@@ -542,6 +542,20 @@ def start_child(kind):
     record("processes.jsonl", {"face": "child", "pid": child.pid, "at": time.time()})
 
 
+def start_apart(pid_file):
+    """A program in a session of its own, with an empty environment, that nobody waits for."""
+    helper = subprocess.Popen(
+        ["/bin/sleep", str(int(float(switch("MAX_AGE") or 120)))],
+        env={},
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    Path(pid_file + ".tmp").write_text(str(helper.pid))
+    os.replace(pid_file + ".tmp", pid_file)
+
+
 def serve():
     started("serve")
     if (value_of("--hostname") or "127.0.0.1") != "127.0.0.1":
@@ -557,6 +571,8 @@ def serve():
         time.sleep(3600)
     if switch("CHILD"):
         start_child(switch("CHILD"))
+    if switch("DETACH"):
+        start_apart(switch("DETACH"))
     time.sleep(float(switch("LISTEN_AFTER") or 0))
     Handler.state = State()
     server = Server(("127.0.0.1", int(value_of("--port") or 0)), Handler)
