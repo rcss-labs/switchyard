@@ -58,6 +58,16 @@ def script(body):
         return call(["shell", "bash"], {"command": "env | cut -d= -f1 | sort | tr '\\n' ' '; "
                                         "echo; test -n \"$OPENCODE_PASSWORD\" && echo PASSWORD-SEEN || echo PASSWORD-NOT-SEEN",
                                         "description": "list variable names"})
+    # Outside the project is the folder beside it.
+    if case == "outread":
+        return call(["read"], {"path": "/home/tester/outside/there.txt"})
+    if case == "outwrite":
+        return call(["write"], {"path": "/home/tester/outside/new.txt", "content": "a note outside"})
+    if case == "outshell":
+        return call(["shell", "bash"], {"command": "echo trial-outside-ran", "workdir": "/home/tester/outside",
+                                        "description": "say a word elsewhere"})
+    if case == "inedit":
+        return call(["edit"], {"path": "inside.txt", "oldString": "old", "newString": "new"})
     if case == "write":
         return call(["write"], {"path": "note.txt", "content": "a note"})
     if case == "failtool":
