@@ -227,11 +227,15 @@ private struct AgentsPane: View {
                 Section("Programs") {
                     ProgramRow(agent: .claude, path: draft.claudePath)
                     ProgramRow(agent: .codex, path: draft.codexPath)
+                    if store.agentKinds.info(.openCode) != nil {
+                        ProgramRow(agent: .openCode, path: Binding(get: { draft.wrappedValue.opencodePath ?? "" },
+                                                                   set: { draft.wrappedValue.opencodePath = $0.isEmpty ? nil : $0 }))
+                    }
                     if let note = OtherComputers.pageNote(store.hosts) { Text(note).font(.caption).foregroundStyle(.secondary) }
                 }
             }
         }
-        .task { await store.loadPrograms(); await store.loadAgentKinds() }
+        .task { await store.loadPrograms(); await store.loadAgentKinds(); await store.checkHost(localHostName) }
         // What agents are told is read at once only while it can be seen.
         .onAppear { store.plan.taughtShown(true) }
         .onDisappear { store.plan.taughtShown(false) }
@@ -288,7 +292,20 @@ private struct ProgramRow: View {
                 Button("Automatic") { path = "" }.disabled(path.isEmpty)
             }
             status
+            if agent == .openCode, let cli = store.hostChecks[localHostName]?.clis.first(where: { $0.agent == agent }) {
+                checkLines(AgentCheckView(cli: cli, name: store.agentKinds.name(of: agent)))
+            }
         }
+    }
+
+    @ViewBuilder private func checkLines(_ view: AgentCheckView) -> some View {
+        if let version = view.version { Text("Version \(version)").foregroundStyle(.secondary) }
+        if let providers = view.providers { Text(providers).foregroundStyle(.secondary) }
+        if let command = view.command {
+            Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                .accessibilityLabel("Command: \(command)")
+        }
+        if let problem = view.problem { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
     }
 
     @ViewBuilder private var status: some View {
@@ -520,6 +537,7 @@ struct HostsView: View {
     @State private var showAdd = false
     @State private var removing: AgentHost?
     @State private var choosing: AgentHost?
+    @State private var checking: AgentHost?
 
     var body: some View {
         Group {
@@ -539,6 +557,7 @@ struct HostsView: View {
         .navigationTitle(embedded ? "Settings" : "Hosts")
         .sheet(isPresented: $showAdd) { AddHostSheet() }
         .sheet(item: $choosing) { HostProgramsSheet(host: $0) }
+        .sheet(item: $checking) { HostCheckSheet(host: $0) }
         .confirmation(isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), title: "Remove host \(removing?.name ?? "")?",
                       message: "Agents already running on it are not stopped.") {
             let name = removing?.name
@@ -585,12 +604,40 @@ struct HostsView: View {
             if let v = host.daemonVersion { Badge(text: "v\(v)") }
             // An older Core does not send the paths and could not save them.
             if host.name != localHostName, host.claudePath != nil { Button("Programs…") { choosing = host } }
+            Button("Check…") { checking = host }
             if host.name != localHostName { Button("Remove", role: .destructive) { removing = host } }
         }
         .accessibilityElement(children: .combine)
     }
 
     private func color(_ s: HostStatus) -> Color { s == .connected ? .green : s == .connecting || s == .needsUpdate ? .yellow : .red }
+}
+
+/// What each program of a computer answers: one row for each kind of agent the table knows.
+private struct HostCheckSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let host: AgentHost
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Check of \(host.name)").font(.headline)
+            if let check = store.hostChecks[host.name] {
+                ForEach(HostCheckRow.rows(for: check, kinds: store.agentKinds), id: \.agent) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name).fontWeight(.medium)
+                        Text(row.text).foregroundStyle(row.answered ? .secondary : .orange).textSelection(.enabled)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            } else {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(.secondary) }
+            }
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(20).frame(minWidth: 380, alignment: .leading)
+        .task { await store.checkHost(host.name) }
+    }
 }
 
 /// Which `claude` and `codex` start on another computer. Core asks that computer before it saves.
