@@ -1,7 +1,7 @@
 //! Search old work through Core. The conversations are invented.
 
 mod common;
-use common::direct::{rig, Rig};
+use common::direct::{id_of, rig, Rig};
 use common::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -73,6 +73,44 @@ async fn a_conversation_from_outside_is_found_read_and_continued_in_another_fold
     hit(&mut rig).await;
     let status = rig.ok("search.status", Value::Null).await;
     assert_eq!(status["projects"], json!(["gone"]), "{status}");
+}
+
+/// Sends one request line on a connection of its own and prints the line that comes back.
+const SEND: &str = r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; alarm 20; print scalar <$s>"#;
+
+#[tokio::test]
+async fn a_conversation_continued_by_an_agent_is_told_like_any_other_opening() {
+    let mut rig = rig().await;
+    conversation(&rig, &rig.root.display().to_string());
+    let key = hit(&mut rig).await["key"].clone();
+    let planner = id_of(&rig.scratch(json!({"name": "planner"})).await);
+    // The test process is the planner's run, so its child is a process of that agent.
+    let _run = rig.yard(&planner).await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "search.continue",
+        "params": {"key": key}});
+    let mut perl = std::process::Command::new("perl");
+    perl.args(["-MIO::Socket::UNIX", "-e", SEND])
+        .arg(&rig.cfg.socket_path)
+        .arg(request.to_string());
+    let said = tokio::task::spawn_blocking(move || perl.output().unwrap())
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&said.stdout).unwrap();
+    let opened = &answer["result"];
+    let by_planner = json!({"agent": "planner", "host": "local"});
+    assert_eq!(opened["opened_by"], by_planner, "{answer}");
+    let session = rig.session(&id_of(opened)).await;
+    assert_eq!(session["opened_by"], by_planner, "{session}");
+    assert_eq!(session["conversation_id"], ID, "{session}");
+    let notices = common::direct::notices(&mut listener, "agent_opened", 1).await;
+    let name = session["name"].as_str().unwrap();
+    assert_eq!(
+        notices,
+        [format!("planner opened the Claude Code agent {name}")]
+    );
 }
 
 #[tokio::test]

@@ -2241,7 +2241,9 @@ async fn the_owner_is_told_who_opened_an_agent() {
     listener.call(1, "events.subscribe", Value::Null).await;
     let opener = common::direct::id_of(&rig.scratch(json!({"name": "first"})).await);
     let asked = json!({"opener": opener, "name": "second", "workspace": {"kind": "scratch"}});
-    rig.ok("agents.open", asked).await;
+    let second = rig.ok("agents.open", asked).await;
+    let by_first = json!({"agent": "first", "host": "local"});
+    assert_eq!(second["opened_by"], by_first, "{second}");
     let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
     assert_eq!(said, ["first opened the Claude Code agent second"]);
 
@@ -2249,8 +2251,39 @@ async fn the_owner_is_told_who_opened_an_agent() {
         "workspace": {"kind": "scratch"}});
     let opened = rig.ok("agents.open", asked).await;
     assert_eq!(opened["agent"], "codex", "{opened}");
+    assert_eq!(opened["opened_by"], by_first, "{opened}");
     let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
     assert_eq!(said, ["first opened the Codex agent third"]);
+}
+
+#[tokio::test]
+async fn an_agent_opened_in_an_app_has_no_mark() {
+    let mut rig = common::direct::rig().await;
+    rig.ok("terminals.register", json!({"client_id": "the-app"}))
+        .await;
+    let opened = rig.scratch(json!({})).await;
+    assert!(opened.get("opened_by").is_none(), "{opened}");
+}
+
+#[tokio::test]
+async fn an_agent_opened_by_another_program_is_marked_and_not_told() {
+    let mut rig = common::direct::rig().await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let opened = rig.scratch(json!({})).await;
+    assert_eq!(opened["opened_by"], json!({"host": "local"}), "{opened}");
+    let said = common::direct::notices(&mut listener, "agent_opened", 0).await;
+    assert!(said.is_empty(), "{said:?}");
+}
+
+#[tokio::test]
+async fn the_mark_outlives_a_restart_of_core() {
+    let mut rig = common::direct::rig().await;
+    let id = common::direct::id_of(&rig.scratch(json!({})).await);
+    rig.stop_core().await;
+    rig.start_core().await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["opened_by"], json!({"host": "local"}), "{session}");
 }
 
 const NO_OPENCODE: &str = "An agent cannot open an OpenCode agent. Name another one with \

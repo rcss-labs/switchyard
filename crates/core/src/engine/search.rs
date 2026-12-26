@@ -2,6 +2,7 @@
 //! the background and answers from it. The index itself is `switchyard_search`.
 
 use super::{invalid, not_found, store_err, to_value, ApiResult, Engine};
+use crate::api::Scope;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -277,7 +278,7 @@ impl Engine {
     }
 
     /// Starts an agent that goes on with a conversation, in its folder or in another one.
-    pub(super) async fn search_continue(&self, ask: SearchContinue) -> ApiResult {
+    pub(super) async fn search_continue(&self, scope: &Scope, ask: SearchContinue) -> ApiResult {
         let key = ask.key.clone();
         let about = self
             .with_index(move |index| index.about(&key))
@@ -318,12 +319,13 @@ impl Engine {
             workspace: WorkspaceRequest::Folder { path: folder },
             source_item_id: None,
             agent: Some(about.agent),
-            host: None,
+            // Where the conversation is, whoever asks.
+            host: Some(LOCAL_HOST.to_string()),
             first_prompt: None,
             remote_control: None,
             attachments: Vec::new(),
         };
-        self.sessions_create_resuming(request, Some(about.conversation))
+        self.create_for_caller(scope, request, Some(about.conversation))
             .await
     }
 }
