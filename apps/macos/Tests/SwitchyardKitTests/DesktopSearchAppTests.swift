@@ -271,6 +271,37 @@ private struct Quiet: Notifying {
         }
     }
 
+    @Test func aQuestionOpenedByAPlaceTakesNoKeyAtOnce() async throws {
+        try await withCore { _, store in
+            PlaceOpener(store: store, writer: nil).open(.ask("s1"))
+            #expect(store.questionOpen)
+            let key = try #require(store.ask(for: "s1")).key
+            let now = ProcessInfo.processInfo.systemUptime
+            // As GNOME arms its answer keys: a Return held over from the search sends no draft and no Yes.
+            let atOnce = store.questions.accepts("s1", key, now: now), later = store.questions.accepts("s1", key, now: now + 1)
+            #expect(!atOnce && later)
+            store.questions.held = .init(began: now - 5, isRepeat: false)
+            let pressedBefore = store.questions.accepts("s1", key, now: now + 1)
+            store.questions.held = .init(began: now + 2, isRepeat: true)
+            let repeated = store.questions.accepts("s1", key, now: now + 3)
+            #expect(!pressedBefore && !repeated)
+        }
+    }
+
+    @Test func namesSwitchedOffElsewhereLeaveTheIndex() async throws {
+        let recorder = Recorder()
+        try await withCore { _, store in
+            let feed = SearchIndexFeed(store: store, keeper: SearchIndexKeeper(writer: recorder))
+            defer { feed.stop() }
+            let indexed = await holds(recorder) { !$0.isEmpty }
+            #expect(indexed)
+            _ = try await store.client.saveSettings(changes: ["launcher": .object(["agents": .bool(false), "inbox": .bool(false)])])
+            store.apply(.connectorsChanged)
+            let emptied = await holds(recorder) { $0.isEmpty }
+            #expect(emptied)
+        }
+    }
+
     @Test func aGoneAgentIsSaidAndItsItemDeleted() async throws {
         let recorder = Recorder()
         try await withCore { _, store in
@@ -335,6 +366,10 @@ private struct Quiet: Notifying {
         var prompt = ""
         linked.take("fix the login page of the webshop", into: &prompt, hidden: false)
         for typed in [prompt + "\n", "\n" + prompt, prompt + "  \n\n"] {
+            let ask = linked.mayAsk(typed)
+            #expect(!ask && linked.isAsGiven, "\(typed.debugDescription)")
+        }
+        for typed in ["fix the  login page of the webshop", "fix the\nlogin page of the webshop", "fix the login page of the web shop"] {
             let ask = linked.mayAsk(typed)
             #expect(!ask && linked.isAsGiven, "\(typed.debugDescription)")
         }

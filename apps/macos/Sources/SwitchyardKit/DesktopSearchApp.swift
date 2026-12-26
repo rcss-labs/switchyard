@@ -146,6 +146,9 @@ extension AppStore {
         case .ask(let id):
             guard store.session(id) != nil else { return gone(place) }
             store.openFromNotice(kind: .waitingOnYou, sessionId: id)
+            // A program or a link opened it, not a click: like a question the dropdown moved on to, it takes
+            // nothing for half a second and nothing that was already pressed.
+            if let ask = store.ask(for: id) { store.questions.moved(id, to: ask.key) }
         case .item(let id):
             if store.sourceItem(id) != nil { store.jump(.inbox(id)) }
             else {
@@ -208,10 +211,11 @@ public struct LinkedPrompt: Equatable {
         prompt = text
     }
 
-    /// Call when the text changes: whether it may be sent for a suggestion. Space and line breaks around the
-    /// link's text are no edit: a stray Return must not send it.
+    /// Call when the text changes: whether it may be sent for a suggestion. White space, wherever it is, is no
+    /// edit: a stray Return or space must not send a link's text.
     public mutating func mayAsk(_ prompt: String) -> Bool {
-        if prompt.trimmingCharacters(in: .whitespacesAndNewlines) == given { return false }
+        let bare = { (text: String) in text.filter { !$0.isWhitespace } }
+        if let given, bare(prompt) == bare(given) { return false }
         given = nil
         return true
     }
