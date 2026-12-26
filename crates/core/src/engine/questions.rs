@@ -759,6 +759,33 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
+/// Each mark that is invisible or turns the direction of the text after it, written out as `\u{…}`.
+fn spelled(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_mark(c) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x061C
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0xFEFF
+            | 0xE0000..=0xE007F
+    )
+}
+
 /// Plain text of at most 16 KB, marked where it was cut.
 fn capped(text: &str) -> String {
     let mut text = plain(text);

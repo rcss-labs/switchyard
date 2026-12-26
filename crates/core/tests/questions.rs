@@ -817,3 +817,113 @@ async fn tell_is_refused_while_a_dialog_is_open() {
     rig.event(&id, "Notification", notice).await;
     assert_eq!(rig.err("sessions.tell", words).await.0, -32005);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn direction_and_invisible_marks_are_spelled_on_a_permission() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let payload = call_of(
+        "Shell\u{2066}",
+        json!({"command": "echo \u{202e}dcba", "description": "Show \u{2066}x\u{2069} and \u{200b}y\u{feff}"}),
+    );
+    ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["title"], "Wants to use Shell\\u{2066}");
+    assert_eq!(shown["text"], "Show \\u{2066}x\\u{2069} and \\u{200b}y\\u{feff}");
+    assert_eq!(shown["detail"], "echo \\u{202e}dcba");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_shows_its_marks_spelled_too() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    ask(&mut rig, &id, call_of("ExitPlanMode", json!({"plan": "Step \u{202e}one"}))).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["kind"], "plan");
+    assert_eq!(shown["text"], "Step \\u{202e}one");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letters_of_right_to_left_scripts_stay() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let payload = call_of("Bash", json!({"command": "echo שלום", "description": "שלום"}));
+    ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["detail"], "echo שלום");
+    assert_eq!(shown["text"], "שלום");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_with_a_mark_in_its_label_is_answered_with_that_label() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let label = "Post\u{200b}gres";
+    let input = json!({"questions": [
+        {"question": "Which database?", "header": "DB", "multiSelect": false,
+         "options": [{"label": "SQLite"}, {"label": label}]},
+    ]});
+    let q = ask(&mut rig, &id, call_of("AskUserQuestion", input.clone())).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["questions"][0]["options"][1]["label"], label);
+    let hook = Hook::wait(&rig, &id, &q).await;
+    let chosen = json!({"Which database?": label});
+    answer(&mut rig, &id, &q, json!({"choices": chosen})).await;
+    let mut updated = input;
+    updated["answers"] = chosen;
+    assert_eq!(
+        decision(&hook.told().await),
+        json!({"behavior": "allow", "updatedInput": updated})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_dialog_command_is_not_spelled() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    rig.event(&id, "PermissionRequest", call_of("shell", json!({"command": "echo \u{202e}x"})))
+        .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["dialog_command"], "echo \u{202e}x");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_with_a_joiner_is_unchanged() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let message = "I changed the parser.\n\nShould I push\u{200d} it?";
+    rig.event(&id, "Stop", json!({"last_assistant_message": message}))
+        .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["text"], "Should I push\u{200d} it?");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_grows_past_16_kb_by_spelling_takes_no_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    // 6 300 bytes as sent, 16 800 once each mark is written out.
+    let command = "\u{202e}".repeat(2100);
+    let q = ask(&mut rig, &id, bash(&command)).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false);
+    assert!(shown["detail"].as_str().unwrap().ends_with('…'));
+    assert_eq!(refused(&mut rig, &id, json!(q), json!({"yes": {}})).await, -32602);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_never_leaves_part_of_a_mark_on_screen() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    // The cut would fall inside the mark that starts at byte 16 377 of the spelled command.
+    let command = format!("{}\u{202e}{}", "a".repeat(16377), "b".repeat(10));
+    let q = ask(&mut rig, &id, bash(&command)).await;
+    let shown = rig.session(&id).await["question"].clone();
+    let detail = shown["detail"].as_str().unwrap();
+    assert!(detail.len() <= 16 << 10, "{}", detail.len());
+    assert!(detail.ends_with('…'), "{detail}");
+    assert!(detail.trim_end_matches('…').ends_with('a'), "{detail}");
+    assert_eq!(refused(&mut rig, &id, json!(q), json!({"yes": {}})).await, -32602);
+}
