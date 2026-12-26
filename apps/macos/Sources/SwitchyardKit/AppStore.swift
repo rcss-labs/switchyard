@@ -304,6 +304,21 @@ public final class AppStore {
     public var showNewAgent = false
     /// What the New agent sheet starts with, when it was opened with a task.
     public var newAgentTask = ""
+    /// What an address brought for the New agent sheet, until the sheet takes it (see `LinkedPrompt`).
+    public var newAgentLinkText: String?
+
+    // MARK: Desktop search (docs/api.md)
+
+    /// Core has `launcher`: the section in Settings is shown and the index is fed.
+    public internal(set) var launcherSupported = false
+    /// The agents, the Inbox and the settings were all read at least once.
+    public private(set) var listsLoaded = false
+    /// Set by the app that writes the index; nil in every other run.
+    @ObservationIgnored public var searchKeeper: SearchIndexKeeper?
+    @ObservationIgnored public var placeKeys = PlaceKeys()
+    /// Why a switch of the search did not change.
+    public internal(set) var launcherProblem: String?
+    public internal(set) var launcherSaving = false
     /// The Cmd-K field is open.
     public var jumpShown = false
     /// The agent whose Finish sheet to open; taken by the screen that does it.
@@ -426,6 +441,7 @@ public final class AppStore {
         if plan.supported { Task { await plan.connected() } }
         else if route == .plan { route = .inbox }
         takeReach(caps)
+        launcherSupported = caps.contains(Capabilities.launcher)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -716,6 +732,8 @@ public final class AppStore {
     @ObservationIgnored private var sheetWork: [UUID: String] = [:]
     /// nil: nothing of this sheet would be lost.
     public func keepTyped(_ sentence: String?, of sheet: UUID) { sheetWork[sheet] = sentence }
+    /// An open sheet holds something typed or attached.
+    public var hasTypedSheet: Bool { !sheetWork.isEmpty }
 
     /// What quitting would lose, one sentence each.
     public var unsavedWork: [String] {
@@ -829,6 +847,7 @@ public final class AppStore {
         if let cv { credentials = cv }
         if let rv { repos = rv }
         if let stv { settings = stv }
+        if sv != nil && iv != nil && stv != nil { listsLoaded = true }
         await reloadProjects()
         await templates.reload()
         ticketChecks.reset()

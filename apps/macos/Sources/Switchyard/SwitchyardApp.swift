@@ -7,11 +7,15 @@ final class AppModel {
     let store: AppStore
     let terminals: TerminalRegistry
     let notifier: SystemNotifier
+    /// Opens what Spotlight or a `switchyard://` address asks for.
+    let places: PlaceOpener
+    @ObservationIgnored private var searchFeed: SearchIndexFeed?
 
     init(store: AppStore, terminals: TerminalRegistry) {
         self.store = store
         self.terminals = terminals
         notifier = SystemNotifier { _ in }
+        places = PlaceOpener(store: store, writer: nil)
         connectAnswers()
     }
 
@@ -19,6 +23,7 @@ final class AppModel {
     private func connectAnswers() {
         store.questions.terminal = { [terminals] id in terminals.existing(id) }
         terminals.onAnswerKey = { [store] id in store.ownerPressedAnswerKey(id) }
+        terminals.passesKey = { [store] isRepeat in store.placeKeys.passes(isRepeat: isRepeat) }
         terminals.dialogOpen = { [store] id in store.dialogIsOpen(id) }
         terminals.takesFiles = { [store] in store.attachmentsSupported }
         terminals.onFiles = { [store] id, content in Task { await store.give(content, to: id) } }
@@ -47,6 +52,10 @@ final class AppModel {
         store = AppStore(client: client, notifier: notifier, viewState: viewState,
                          appVersion: AppVersion.current, relaunchRecord: UserDefaultsRelaunchRecord(defaults: relaunchDefaults))
         box.store = store
+        // Nil in a run with made-up agents (the fake Core, scenarios, snapshots, tests).
+        let index: SpotlightIndex? = SearchIndexFeed.mayIndex(environment: ProcessInfo.processInfo.environment,
+                                                              bundleId: Bundle.main.bundleIdentifier) ? SpotlightIndex() : nil
+        places = PlaceOpener(store: store, writer: index)
         // Direct terminals: Core offers a launch, this app creates the terminal (shown or not) and runs `yard run`.
         connectAnswers()
         terminals.clientId = store.terminalClientId
@@ -58,6 +67,11 @@ final class AppModel {
         store.wasInFront = { front.wasInFront }
         store.tunnels.openPage = { NSWorkspace.shared.open($0) }
         store.relaunchHandler = { [unowned self] in AppRelauncher.relaunch(self) }
+        if let index {
+            let keeper = SearchIndexKeeper(writer: index)
+            store.searchKeeper = keeper
+            searchFeed = SearchIndexFeed(store: store, keeper: keeper)
+        }
         store.start()
     }
 }
@@ -120,7 +134,15 @@ enum LiveRuns {
     }
 }
 
+/// Before the app: the uninstaller's one command must open no window and start no Core.
 @main
+enum SwitchyardMain {
+    @MainActor static func main() {
+        if CommandLine.arguments.contains("--clear-search-index") { SpotlightIndex.clearAndExit() }
+        SwitchyardApp.main()
+    }
+}
+
 struct SwitchyardApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model: AppModel

@@ -215,6 +215,7 @@ SettingsPane {
             hint: "Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first. A terminal you typed in since the agent's last message gets nothing."
         }
     }
+    DesktopSearchSection {}
     Card {
         title: "Folders"
         SettingRow {

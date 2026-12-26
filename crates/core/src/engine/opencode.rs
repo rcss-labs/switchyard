@@ -7,7 +7,7 @@ use switchyard_proto::{
 use switchyard_workspace::launch::opencode_server;
 
 /// The first release whose `yard` and Runner start an OpenCode agent.
-const OPENCODE_BROUGHT_IN: (u32, u32, u32) = (0, 1, 24);
+const OPENCODE_BROUGHT_IN: (u32, u32, u32) = (0, 1, 28);
 
 /// Why a computer gets no OpenCode launch.
 pub(super) const UPDATE_FOR_OPENCODE: &str = "Update Switchyard on this computer to use OpenCode.";

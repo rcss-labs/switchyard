@@ -15,7 +15,7 @@ Usage: build-deb.sh --desktop gnome|kde --bin-dir DIR --runner-dir DIR --app-roo
                     --out-dir DIR [--version X.Y.Z] [--stage-only]
 
   --desktop NAME   Which app the package contains
-  --bin-dir DIR    Release binaries: switchyard-core, yard and switchyard-update-helper
+  --bin-dir DIR    Release binaries: switchyard-core, yard, switchyard-update-helper and switchyard-launcher
   --runner-dir DIR Output of packaging/build-runner.sh
   --app-root DIR   DESTDIR that the app was installed into
   --out-dir DIR    Where to write the .deb
@@ -60,7 +60,7 @@ version="${version:-$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)
 
 depends_file="$repo_root/apps/$desktop/runtime-depends.txt"
 for input in "$bin_dir/switchyard-core" "$bin_dir/yard" "$bin_dir/switchyard-update-helper" \
-    "$app_root/usr/bin/switchyard" "$depends_file" \
+    "$bin_dir/switchyard-launcher" "$app_root/usr/bin/switchyard" "$depends_file" \
     "$runner_dir/switchyard-runner-linux-amd64" "$runner_dir/switchyard-runner-linux-arm64"; do
     if [[ ! -f $input ]]; then
         echo "build-deb.sh: missing $input" >&2
@@ -77,6 +77,14 @@ cp -a "$app_root/." "$root/"
 install -D -m 0755 -t "$root/usr/bin" "$bin_dir/switchyard-core" "$bin_dir/yard"
 install -D -m 0755 -t "$root/usr/lib/switchyard/runner" "$runner_dir"/switchyard-runner-linux-{amd64,arm64}
 install -D -m 0755 -t "$root/usr/lib/switchyard" "$bin_dir/switchyard-update-helper"
+# The desktop search helper: its service file in both packages, and this desktop's own search file.
+install -D -m 0755 -t "$root/usr/lib/switchyard" "$bin_dir/switchyard-launcher"
+strip --strip-unneeded "$root/usr/lib/switchyard/switchyard-launcher"
+install -D -m 0644 -t "$root/usr/share/dbus-1/services" "$script_dir/launcher/com.rcsslabs.switchyard.Launcher.service"
+case "$desktop" in
+    kde) install -D -m 0644 "$script_dir/launcher/com.rcsslabs.switchyard.krunner.desktop" "$root/usr/share/krunner/dbusplugins/com.rcsslabs.switchyard.desktop" ;;
+    gnome) install -D -m 0644 -t "$root/usr/share/gnome-shell/search-providers" "$script_dir/launcher/com.rcsslabs.switchyard.search-provider.ini" ;;
+esac
 install -D -m 0644 -t "$root/usr/share/polkit-1/actions" "$script_dir/com.rcsslabs.switchyard.update.policy"
 # Tells the updater which of the two packages to fetch.
 echo "$desktop" >"$root/usr/lib/switchyard/desktop"
@@ -93,7 +101,7 @@ install -m 0755 "$script_dir/deb/postinst" "$script_dir/deb/prerm" "$script_dir/
 
 # dpkg-shlibdeps insists on a debian/control in the working directory.
 printf 'Source: switchyard\n\nPackage: switchyard-app\nArchitecture: any\n' >"$work_dir/debian/control"
-libraries="$(cd "$work_dir" && dpkg-shlibdeps -O root/usr/bin/switchyard root/usr/bin/switchyard-core root/usr/bin/yard root/usr/lib/switchyard/switchyard-update-helper | sed -n 's/^shlibs:Depends=//p')"
+libraries="$(cd "$work_dir" && dpkg-shlibdeps -O root/usr/bin/switchyard root/usr/bin/switchyard-core root/usr/bin/yard root/usr/lib/switchyard/switchyard-update-helper root/usr/lib/switchyard/switchyard-launcher | sed -n 's/^shlibs:Depends=//p')"
 modules="$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$depends_file" | paste -sd, - | sed 's/,/, /g')"
 
 arch="$(dpkg --print-architecture)"

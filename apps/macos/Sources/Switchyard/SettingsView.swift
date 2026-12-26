@@ -104,6 +104,7 @@ private struct GeneralPane: View {
                     LabeledContent("The index of your conversations on this computer") { DeleteIndexButton() }
                 }
             }
+            DesktopSearchSection()
             Section("Core") {
                 LabeledContent("Status") {
                     switch store.connection {

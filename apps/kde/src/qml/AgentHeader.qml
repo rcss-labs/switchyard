@@ -250,7 +250,11 @@ Item {
     RemoveDialog { id: remove }
     /// "Finish" of the jump field: what the header's own button does.
     function finishAgent() { if (agent.isScratch) discard.open(); else finish.open() }
-    GraduateDialog { id: graduate; agent: header.agent }
-    DiscardDialog { id: discard; agent: header.agent }
-    FinishDialog { id: finish; agent: header.agent }
+    // Each keeps the agent it was opened for: the page can turn under an open dialog (a place from the desktop's search).
+    GraduateDialog { id: graduate }
+    DiscardDialog { id: discard }
+    FinishDialog { id: finish }
+    Binding { target: graduate; property: "agent"; value: header.agent; when: !graduate.visible; restoreMode: Binding.RestoreNone }
+    Binding { target: discard; property: "agent"; value: header.agent; when: !discard.visible; restoreMode: Binding.RestoreNone }
+    Binding { target: finish; property: "agent"; value: header.agent; when: !finish.visible; restoreMode: Binding.RestoreNone }
 }
