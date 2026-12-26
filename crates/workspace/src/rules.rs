@@ -36,7 +36,10 @@ fn read(scope: RuleScope, agent: AgentKind, path: PathBuf) -> Option<RuleFile> {
 
 /// A file that two kinds read is listed once, for the first of them.
 fn add(found: &mut Vec<RuleFile>, scope: RuleScope, agent: AgentKind, path: PathBuf) {
-    if !found.iter().any(|f| Path::new(&f.path) == path) {
+    if !found
+        .iter()
+        .any(|f| f.scope == scope && Path::new(&f.path) == path)
+    {
         found.extend(read(scope, agent, path));
     }
 }
@@ -138,6 +141,19 @@ mod tests {
         let codex = discover(AgentKind::Codex, &home, &repo, &repo);
         assert_eq!(codex.len(), 1, "the other CLI's file is listed alongside");
         assert_eq!(codex[0].agent, AgentKind::Claude);
+    }
+
+    #[test]
+    fn a_tools_own_folder_as_the_repository_is_listed_in_both_scopes() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let repo = home.join(".codex");
+        write(&repo.join("AGENTS.md"), "both");
+        let scopes: Vec<_> = discover(AgentKind::Codex, &home, &repo, &repo)
+            .iter()
+            .map(|file| file.scope)
+            .collect();
+        assert_eq!(scopes, [RuleScope::Global, RuleScope::Repo]);
     }
 
     #[test]

@@ -59,6 +59,7 @@ fn a_helper_shows_no_argument_in_debug() {
         kind: switchyard_proto::HELPER_OPENCODE_SERVER.into(),
         argv: vec!["/bin/opencode".into(), "private-argument".into()],
         first_message: None,
+        next_message: None,
     };
     let with = Launch {
         helper: Some(helper.clone()),
@@ -129,13 +130,14 @@ fn opencode_is_a_word_on_the_wire() {
 }
 
 #[test]
-fn a_first_message_is_written_only_when_there_is_one_and_never_shown() {
+fn the_messages_are_written_only_when_there_are_any_and_never_shown() {
     let bare = json!({"kind": "opencode_server", "argv": ["opencode", "serve"]});
     let read: LaunchHelper = serde_json::from_value(bare.clone()).unwrap();
     assert_eq!(serde_json::to_value(&read).unwrap(), bare);
 
     let mut told = bare;
     told["first_message"] = json!("private words of the owner");
+    told["next_message"] = json!("more private words");
     let helper: LaunchHelper = serde_json::from_value(told.clone()).unwrap();
     assert_eq!(serde_json::to_value(&helper).unwrap(), told);
     let with = Launch {
@@ -146,6 +148,6 @@ fn a_first_message_is_written_only_when_there_is_one_and_never_shown() {
         format!("{helper:?} {helper:#?}"),
         format!("{with:?} {with:#?}"),
     ] {
-        assert!(!shown.contains("private words"), "{shown}");
+        assert!(!shown.contains("private"), "{shown}");
     }
 }
