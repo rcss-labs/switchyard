@@ -1,26 +1,187 @@
 //! "Try" and "Open", and the RDP program of Core's computer.
 
 use super::super::*;
-use super::not_built;
-use crate::call::ServersRefParams;
-use switchyard_proto::{RdpProgram, Servers};
+use crate::call::{ServersRefParams, ServersResultParams};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use switchyard_proto::{
+    RdpProgram, Server, Servers, DETAIL_TIMEOUT, OUTCOME_FAILED, OUTCOME_UNREACHABLE, PROTOCOL_RDP,
+};
+
+/// How long the RDP program that was found is taken to be there still.
+const RDP_KEPT: Duration = Duration::from_secs(60);
+
+/// The names of FreeRDP, in the order in which `yard` looks for them.
+const FREERDP: &[&str] = &["xfreerdp3", "sdl-freerdp3", "xfreerdp", "sdl-freerdp"];
 
 #[derive(Default)]
-pub(crate) struct Kept {}
+pub(crate) struct Kept {
+    /// The servers, as (session, id), whose check runs.
+    trying: Mutex<HashSet<(String, String)>>,
+    rdp: Mutex<Option<(Instant, Option<RdpProgram>)>>,
+}
+
+/// Holds a server as being tried until it is dropped.
+struct Trying<'a>(&'a Engine, (String, String));
+
+impl Drop for Trying<'_> {
+    fn drop(&mut self) {
+        let trying = &self.0.servers.check.trying;
+        trying.lock().unwrap().remove(&self.1);
+    }
+}
 
 impl Engine {
-    pub(crate) async fn servers_try(&self, _p: ServersRefParams) -> Result<Servers, RpcError> {
-        Err(not_built())
+    /// Whether a check that the owner asked for runs: its result tells nobody.
+    #[allow(dead_code)]
+    pub(crate) fn servers_is_trying(&self, session_id: &str, id: &str) -> bool {
+        let key = (session_id.to_string(), id.to_string());
+        self.servers.check.trying.lock().unwrap().contains(&key)
+    }
+
+    pub(crate) async fn servers_try(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
+        let session = self.session(&p.session_id)?;
+        if let Some(refusal) = self.servers_refusal(&session) {
+            return Err(refusal);
+        }
+        let name = self.server_of(&p).await?.name;
+        let key = (p.session_id.clone(), p.id.clone());
+        if !self
+            .servers
+            .check
+            .trying
+            .lock()
+            .unwrap()
+            .insert(key.clone())
+        {
+            return Err(conflict("A try of this server is under way."));
+        }
+        let _trying = Trying(self, key);
+        self.servers_clear_refusal(&p.session_id, &p.id)?;
+        let before = self.server_of(&p).await?;
+        let ws = self.workspace(&session.host)?;
+        if let Err(e) = ws.server_check(&p.session_id, &name).await {
+            self.check_broke(&p, &before, &e.0).await?;
+        }
+        self.servers_list(&p.session_id).await
+    }
+
+    /// A check that did not end has left the server as it was; this says what became of it.
+    async fn check_broke(
+        &self,
+        p: &ServersRefParams,
+        before: &Server,
+        why: &str,
+    ) -> Result<(), RpcError> {
+        let now = self.server_of(p).await?;
+        let reported = now.state != before.state
+            || now.problem != before.problem
+            || now.worked_at != before.worked_at
+            || now.host_key != before.host_key;
+        if reported {
+            return Ok(());
+        }
+        let (outcome, detail) = match why.contains("did not end within") {
+            true => (OUTCOME_UNREACHABLE, DETAIL_TIMEOUT.to_string()),
+            false => {
+                let plain = why.chars().filter(|c| !c.is_control()).take(200);
+                (OUTCOME_FAILED, plain.collect())
+            }
+        };
+        self.servers_result(ServersResultParams {
+            session_id: p.session_id.clone(),
+            id: p.id.clone(),
+            revision: now.revision,
+            outcome: outcome.into(),
+            detail: Some(detail),
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn server_of(&self, p: &ServersRefParams) -> Result<Server, RpcError> {
+        let list = self.servers_list(&p.session_id).await?;
+        let found = list.servers.into_iter().find(|s| s.id == p.id);
+        found.ok_or_else(|| not_found("server"))
     }
 
     /// `{argv}`.
-    pub(crate) async fn servers_open(&self, _p: ServersRefParams) -> ApiResult {
-        Err(not_built())
+    pub(crate) async fn servers_open(&self, p: ServersRefParams) -> ApiResult {
+        let session = self.session(&p.session_id)?;
+        if self.server_of(&p).await?.protocol != PROTOCOL_RDP {
+            return Err(invalid("Only an RDP server has a desktop to open."));
+        }
+        // The desktop is opened from this computer, so the agent's host does not matter.
+        if !super::super::runs::is_live(session.state) {
+            return Err(conflict("Start the agent to open the desktop."));
+        }
+        if self.servers_rdp_program().await.is_none() {
+            return Err(conflict(no_program()));
+        }
+        let yard = self.cfg.yard_binary.to_string_lossy();
+        Ok(json!({"argv": [yard, "servers", "open", "--session", p.session_id, p.id]}))
     }
 
-    /// `Servers.rdp_program`.
-    #[allow(dead_code)]
+    /// `Servers.rdp_program`: what `yard servers open` would start on Core's computer.
     pub(crate) async fn servers_rdp_program(&self) -> Option<RdpProgram> {
-        None
+        let kept = self.servers.check.rdp.lock().unwrap().clone();
+        if let Some((at, found)) = kept {
+            if at.elapsed() < RDP_KEPT {
+                return found;
+            }
+        }
+        let (programs, home) = (self.cfg.programs.clone(), self.cfg.home.clone());
+        // Asking the owner's shell takes a while.
+        let found = tokio::task::spawn_blocking(move || find_rdp(&programs, home))
+            .await
+            .unwrap_or(None);
+        *self.servers.check.rdp.lock().unwrap() = Some((Instant::now(), found.clone()));
+        found
     }
+}
+
+fn find_rdp(
+    programs: &switchyard_runner::programs::ProgramFinder,
+    home: PathBuf,
+) -> Option<RdpProgram> {
+    let env = programs.environment();
+    let found = |name: &str| programs.find_known(name).is_some();
+    let program = |name: &str, takes_password| {
+        Some(RdpProgram {
+            name: name.into(),
+            takes_password,
+        })
+    };
+    if FREERDP.iter().any(|name| found(name)) {
+        return program("FreeRDP", true);
+    }
+    if cfg!(target_os = "macos") {
+        let folders = [PathBuf::from("/Applications"), home.join("Applications")];
+        return ["Windows App", "Microsoft Remote Desktop"]
+            .into_iter()
+            .find(|app| {
+                folders
+                    .iter()
+                    .any(|f| f.join(format!("{app}.app")).is_dir())
+            })
+            .and_then(|app| program(app, false));
+    }
+    let desktop = env.get("XDG_CURRENT_DESKTOP").cloned().unwrap_or_default();
+    let kde = desktop.to_ascii_uppercase().contains("KDE");
+    let own: &[(&str, &str)] = match kde {
+        true => &[("krdc", "KRDC")],
+        false => &[("gnome-connections", "Connections"), ("remmina", "Remmina")],
+    };
+    own.iter()
+        .find(|(command, _)| found(command))
+        .and_then(|(_, name)| program(name, false))
+}
+
+fn no_program() -> String {
+    let install = match cfg!(target_os = "macos") {
+        true => "brew install freerdp",
+        false => "sudo apt install freerdp3-x11",
+    };
+    format!("No RDP program was found. Install FreeRDP, for example with `{install}`.")
 }

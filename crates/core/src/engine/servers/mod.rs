@@ -4,13 +4,12 @@
 pub(crate) mod book;
 mod check;
 mod keys;
-mod life;
+pub(crate) mod life;
 mod secret;
-mod told;
+pub(crate) mod told;
 
 /// The first release whose Runner passes the server methods on and runs a try.
 // The coordinator sets it to the release that carries this.
-#[allow(dead_code)]
 pub(crate) const SERVERS_BROUGHT_IN: (u32, u32, u32) = (0, 1, 23);
 
 /// What the servers keep in memory; each part belongs to the file it is named after.
