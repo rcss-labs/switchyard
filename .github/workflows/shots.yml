@@ -35,7 +35,22 @@ jobs:
 
       - name: Build
         id: build
-        run: cd apps/macos && swift build --build-tests
+        run: cd apps/macos && swift build
+
+      # As test.sh builds them, so that a test that does not compile is seen now and test.sh has less to do.
+      - name: Build the tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          cd apps/macos
+          options=()
+          developer="$(xcode-select -p)"
+          if [[ $developer == */CommandLineTools ]]; then
+            library="$developer/Library/Developer"
+            options=(-Xswiftc -F -Xswiftc "$library/Frameworks" -Xlinker -F -Xlinker "$library/Frameworks"
+              -Xlinker -rpath -Xlinker "$library/Frameworks" -Xlinker -rpath -Xlinker "$library/usr/lib")
+          fi
+          swift build --build-tests ${options[@]+"${options[@]}"}
 
       - name: Take the pictures
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
