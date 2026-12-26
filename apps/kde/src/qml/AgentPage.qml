@@ -88,6 +88,20 @@ Rectangle {
             quiet: true
             small: true
         }
+        // Always on the page: what the kind does without asking, then who opened the agent. Hidden when both are empty.
+        Words {
+            objectName: "agentNotes"
+            visible: text !== ""
+            Layout.fillWidth: true
+            Layout.leftMargin: Look.xl
+            Layout.rightMargin: Look.xl
+            Layout.bottomMargin: Look.s
+            text: [app.kindByWire[page.agent.agent] ? app.kindByWire[page.agent.agent].asks_less || "" : "", page.agent.openedByNote || ""]
+                .filter(line => line !== "").join("\n")
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            quiet: true
+            small: true
+        }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
         AgentBanner {
             Layout.fillWidth: true

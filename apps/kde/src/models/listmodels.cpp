@@ -182,6 +182,13 @@ QString otherAgentsLine(const QStringList &names)
     return (clean.size() == 1 ? QStringLiteral("Another agent works in this folder too: ") : QStringLiteral("Other agents work in this folder too: ")) + list;
 }
 
+QString openedByLine(const Session &session)
+{
+    if (!session.openedBy) return {};
+    const QString agent = session.openedBy->agent.simplified();
+    return agent.isEmpty() ? QStringLiteral("Not opened in the app") : QStringLiteral("Opened by the agent %1").arg(agent);
+}
+
 // ---- hosts -------------------------------------------------------------------------------------------
 
 namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status, UpdateCommand, HasPrograms, ClaudePath, CodexPath, OpencodePath }; }

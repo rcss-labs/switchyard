@@ -1078,6 +1078,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
     m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents);
+    m["openedByNote"] = sy::openedByLine(s);
     m["repoPath"] = s.repoPath;
     m["branch"] = s.branch;
     m["baseBranch"] = s.baseBranch;

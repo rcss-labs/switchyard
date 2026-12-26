@@ -127,6 +127,17 @@ private slots:
         QCOMPARE(Session::fromJson(obj((base + R"(,"other_agents":["A","B"]})").constData()))->otherAgents, QStringList({"A", "B"}));
     }
 
+    void aSessionSaysWhoOpenedIt()
+    {
+        const auto base = QByteArray(R"({"id":"s","name":"n","agent":"opencode","host":"local","workspace_kind":"scratch","path":"/p",
+            "state":"running","usage":{})");
+        QVERIFY(!Session::fromJson(obj((base + "}").constData()))->openedBy);
+        QCOMPARE(Session::fromJson(obj((base + R"(,"opened_by":{"agent":"Rotate certificates","host":"local"}})")))->openedBy->agent,
+                 QString("Rotate certificates"));
+        // An object without an agent name: opened in the app, by the owner.
+        QVERIFY(Session::fromJson(obj((base + R"(,"opened_by":{"host":"local"}})")))->openedBy->agent.isEmpty());
+    }
+
     void anItemKeepsItsLayoutAsCoreSentIt()
     {
         const auto item = SourceItem::fromJson(obj(R"({"id":"i","source":"jira","detail":{"type_label":"Bug","chips":[{"text":"Open","tone":"new_tone"}],"later":1}})"));
