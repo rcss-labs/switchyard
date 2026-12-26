@@ -185,6 +185,14 @@ impl Engine {
         Ok(rows.into_iter().filter_map(Row::read).collect())
     }
 
+    /// Whether the session has rows that this version cannot read.
+    pub(super) fn server_rows_unread(&self, session_id: &str) -> bool {
+        let all = self.store.servers_of(session_id);
+        all.map_or(true, |all| {
+            all.into_iter().any(|row| Row::read(row).is_none())
+        })
+    }
+
     pub(super) fn server_row(&self, session_id: &str, id: &str) -> Result<Row, RpcError> {
         self.server_rows(session_id)?
             .into_iter()
@@ -239,7 +247,7 @@ impl Engine {
             secret_store: self.broker.secret_store_name().into(),
             usable,
             note,
-            rdp_program: self.servers_rdp_program().await,
+            rdp_program: self.servers_rdp_program(Some(session_id)).await,
         })
     }
 
@@ -320,7 +328,8 @@ impl Engine {
                     let before = row.stored.server.revision;
                     let replaced = row.stored.entry.take();
                     // The agent may have finished meanwhile: nothing of it is kept.
-                    let entry = if self.session(session_id).map_or(true, done) {
+                    // Removed meanwhile: its row would stay until the next start.
+                    let entry = if done(self.session(session_id)?) {
                         None
                     } else if written {
                         Some(account.clone())

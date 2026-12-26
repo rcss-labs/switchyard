@@ -1322,6 +1322,50 @@ async fn reached_is_neither_a_login_nor_an_unfinished_one() {
     assert_eq!(w.first(&s).await["state"], "ready");
 }
 
+#[tokio::test]
+async fn a_server_that_lets_the_user_in_without_asking_is_said() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    let open = attempt();
+    w.offer(&s, &id, &open, KEY_A).await;
+    assert!(!w.ended(&s, &id, &open, "ok", None).await);
+    let row = w.first(&s).await;
+    assert_eq!(row["state"], "new", "{row}");
+    assert_eq!(row["problem"]["kind"], "reached");
+    assert_eq!(
+        row["problem"]["text"],
+        "It let this user in without asking for the password."
+    );
+    // The login did happen: how the connection ends says nothing about it.
+    assert!(w.ended(&s, &id, &open, "failed", None).await);
+    assert_eq!(w.first(&s).await, row);
+
+    // It ends no refusal.
+    w.refused_login(&s, &id).await;
+    let again = attempt();
+    w.offer(&s, &id, &again, KEY_A).await;
+    w.ended(&s, &id, &again, "ok", None).await;
+    assert_eq!(w.first(&s).await["problem"]["kind"], "refused");
+}
+
+#[tokio::test]
+async fn a_save_for_an_agent_that_is_removed_meanwhile_leaves_nothing() {
+    let mut w = world().await;
+    let s = id_of(&w.rig.scratch(json!({})).await);
+    w.set_state(&s, SessionState::Failed);
+    w.keychain.slow_set.store(600, Ordering::SeqCst);
+    let mut second = w.other_client().await;
+    let params = json!({"session_id": s, "server": server("late"), "secret": PASSWORD});
+    let saving = tokio::spawn(async move { second.call(1, "servers.save", params).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    w.rig.ok("sessions.remove", json!({"ids": [s]})).await;
+    let answer = saving.await.unwrap();
+    assert_eq!(error(&answer).0, error_code::NOT_FOUND, "{answer}");
+    assert_eq!(w.rig.store().servers_of(&s).unwrap().len(), 0);
+    assert_eq!(w.keychain.server_entries(), []);
+}
+
 // ---- the list ----
 
 #[tokio::test]
