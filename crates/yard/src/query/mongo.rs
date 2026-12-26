@@ -16,7 +16,7 @@ use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read as _};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -526,10 +526,9 @@ impl Session {
         password: &Secret,
     ) -> Result<(), Failed> {
         let mut random = [0u8; 24];
-        // SAFETY: the buffer is ours and its length is given; at most 256 bytes are allowed.
-        if unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } != 0 {
-            return Err(Failed::Unsupported("no random numbers"));
-        }
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut source| source.read_exact(&mut random))
+            .map_err(|_| Failed::Unsupported("no random numbers"))?;
         let nonce = STANDARD.encode(random);
         let name = user.replace('=', "=3D").replace(',', "=2C");
         let first = format!("n={name},r={nonce}");
