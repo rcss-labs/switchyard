@@ -89,10 +89,10 @@ fn process(launch: &Launch) -> Command {
 
 /// Starts the app and does not wait, neither for it nor for systemd.
 ///
-/// Where the bus starts each service in a unit of its own (dbus-broker), systemd ends what
-/// is left in the unit when the idle helper exits, and with it the app and its agents. So the
-/// app gets a scope of its own, and until that scope is known to be there the helper stays
-/// for as long as the app runs.
+/// dbus-broker starts each service in a unit of its own. Version 37 leaves alone what is still
+/// in the unit when the helper exits (`KillMode=process`), but systemd's default would end it,
+/// and with it the app and its agents. So the app gets a scope of its own, and until that scope
+/// is known to be there the helper stays for as long as the app runs.
 pub fn start(launch: Launch, connection: &Connection, idle: &Arc<Idle>) {
     let Some((pid, mut exited)) = spawn(&launch) else {
         return;
