@@ -8,7 +8,9 @@ use switchyard_proto::method;
 
 /// Set for the `ssh` of `yard connect`, as `<server id>:<attempt>`.
 pub const VARIABLE: &str = "SWITCHYARD_ASKPASS";
-const TIMEOUT: Duration = Duration::from_secs(20);
+/// More than the 20 s Core gives its key store, which may wait for the owner to unlock it.
+/// `ssh` sets no limit of its own on a helper: `ConnectTimeout` ends with the key exchange.
+const TIMEOUT: Duration = Duration::from_secs(30);
 /// The process of the `yard connect` above the `ssh` that asks.
 pub const YARD_VARIABLE: &str = "SWITCHYARD_ASKPASS_YARD";
 /// The start of the line with which the helper tells `yard` that it ended an `ssh`:
@@ -16,6 +18,8 @@ pub const YARD_VARIABLE: &str = "SWITCHYARD_ASKPASS_YARD";
 pub(crate) const MARK: &str = "switchyard-askpass:";
 pub(crate) const OF_THE_SERVER: &str = "refused";
 pub(crate) const OF_A_JUMP_HOST: &str = "jump";
+/// From the host key helper: Core gave no answer, so `ssh` got no key.
+pub(crate) const NO_KEY_ANSWER: &str = "core";
 /// The longest question Core takes, in characters.
 const MAX_PROMPT: usize = 300;
 
