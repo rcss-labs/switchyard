@@ -1591,15 +1591,16 @@ impl Workspace {
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await
     }
-    /// The owner's choices for Claude Code and Codex, when there are any.
+    /// The owner's choices for Claude Code, Codex and OpenCode, when there are any. An OpenCode
+    /// of "" is looked up; `None` does not ask about it.
     pub async fn check_clis(
         &self,
-        [claude, codex]: [Option<String>; 2],
+        [claude, codex, opencode]: [Option<String>; 3],
     ) -> OpResult<Vec<switchyard_proto::CliCheck>> {
         self.typed(Op::CheckClis {
             claude,
             codex,
-            opencode: None,
+            opencode,
         })
         .await
     }

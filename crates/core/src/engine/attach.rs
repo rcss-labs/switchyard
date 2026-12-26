@@ -47,6 +47,8 @@ struct Copied {
 pub(super) struct FirstFiles {
     paths: Vec<String>,
     images: Vec<String>,
+    /// A picture is among them, and the kind of agent is given none with a message.
+    unpassed: bool,
 }
 
 impl FirstFiles {
@@ -54,7 +56,10 @@ impl FirstFiles {
         if self.paths.is_empty() {
             return;
         }
-        let list = format!("Attached files:\n{}", self.paths.join("\n"));
+        let mut list = format!("Attached files:\n{}", self.paths.join("\n"));
+        if self.unpassed {
+            list.push_str("\nPictures are not passed to you with this message: open their files.");
+        }
         options.first_prompt = Some(match options.first_prompt.take() {
             Some(prompt) => format!("{prompt}\n\n{list}"),
             None => list,
@@ -441,6 +446,8 @@ impl Engine {
                 // It opens a picture by its path, which its first message names.
                 AgentKind::Claude | AgentKind::Opencode => false,
             };
+            files.unpassed |=
+                session.agent == AgentKind::Opencode && copy.kind == AttachmentKind::Image;
             if image && copy.kind == AttachmentKind::Image {
                 files.images.push(copy.path.clone());
             }

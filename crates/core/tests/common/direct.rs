@@ -112,7 +112,8 @@ pub fn config(root: &Path) -> CoreConfig {
         yard_binary: PathBuf::from("/usr/bin/true"),
         ssh_binary: PathBuf::from("/usr/bin/ssh"),
         claude_executable: Some(cli.clone()),
-        codex_executable: Some(cli),
+        codex_executable: Some(cli.clone()),
+        opencode_executable: Some(cli),
         programs: Arc::new(switchyard_runner::programs::ProgramFinder::new(
             root.join("home"),
             None,
