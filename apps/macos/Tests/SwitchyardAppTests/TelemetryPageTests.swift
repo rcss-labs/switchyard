@@ -115,6 +115,7 @@ private struct QuietNotifier: Notifying { func post(kind: NoticeKind, title: Str
             view.frame = NSRect(origin: .zero, size: size)
             store.route = .settings
             for _ in 0..<20 { try await Task.sleep(for: .milliseconds(100)); view.layoutSubtreeIfNeeded() }
+            #expect(server.receivedMethods.contains("telemetry.status"), "it is this page that was measured")
             #expect(try #require(view.subviews.map(\.frame.height).max()) == size.height)
             // The picture of the page, when a folder for it is named.
             if let folder = ProcessInfo.processInfo.environment["SWITCHYARD_TELEMETRY_PICTURE"] {

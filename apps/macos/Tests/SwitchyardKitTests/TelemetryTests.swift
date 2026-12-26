@@ -224,6 +224,18 @@ import FakeCoreKit
         #expect(store.toast == nil && store.settingsError == nil)
     }
 
+    @Test func aRefusedAddressStaysWithItsReasonWhileTelemetryIsOff() async throws {
+        let (server, store, _) = try await loaded()
+        defer { store.stop(); server.stop() }
+        var draft = store.settings
+        draft.telemetry?.endpoint = "http://example.com"
+        store.settingsDrafts.edit(.telemetry, draft, stored: store.settings)
+        await store.save(.telemetry)
+        #expect(store.hasUnsaved(.telemetry), "what was typed stays")
+        #expect(store.settingsDrafts.bar(.telemetry, stored: store.settings)?.text == "Use https, or http to this computer.")
+        #expect(store.settings.telemetry?.endpoint == "http://localhost:4318")
+    }
+
     @Test func aLongPreviewIsCutForTheViewOnly() {
         let short = TelemetryPageModel.shownBody("{}")
         #expect(short.text == "{}" && !short.cut)

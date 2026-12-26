@@ -139,7 +139,8 @@ extension AppStore {
         await settingsDrafts.save(page, stored: settings) { sent in
             if await saveSettings(sent) { return (settings, nil) }
             // Switching telemetry off must not depend on a typed address Core refuses: the stored one is kept.
-            if page == .telemetry, sent.telemetry?.on == false, let refusal = settingsError,
+            // While it is off already the address stays in the field, with Core's reason.
+            if page == .telemetry, settings.telemetry?.on == true, sent.telemetry?.on == false, let refusal = settingsError,
                TelemetryPageModel.addressProblem(SaveBarState(text: refusal, bad: true)) != nil {
                 var kept = sent
                 kept.telemetry?.endpoint = TelemetryPageModel.draft(of: settings).endpoint
