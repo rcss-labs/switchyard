@@ -95,7 +95,7 @@ struct Form {
     address: gtk::Entry,
     port: gtk::Entry,
     user: gtk::Entry,
-    auths: Vec<(&'static str, gtk::CheckButton)>,
+    auths: Vec<(&'static str, gtk::ToggleButton)>,
     key_file: gtk::Entry,
     choose: gtk::Button,
     secret: gtk::PasswordEntry,
@@ -137,13 +137,18 @@ pub fn present(tab: &Rc<ServersTab>, session: &str, list: &Servers, server: Opti
     port.set_input_purpose(gtk::InputPurpose::Digits);
     let user = entry(Field::User, "User name");
 
-    let radios = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let mut auths: Vec<(&str, gtk::CheckButton)> = vec![];
+    let radios = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    // Segments, as `util::segmented` draws them.
+    let segments = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    segments.add_css_class("linked");
+    segments.set_halign(gtk::Align::Start);
+    radios.append(&segments);
+    let mut auths: Vec<(&str, gtk::ToggleButton)> = vec![];
     for (word, label) in servers::auths(PROTOCOL_SSH) {
-        let radio = gtk::CheckButton::with_label(label);
+        let radio = gtk::ToggleButton::with_label(label);
         radio.set_widget_name(&format!("sy-server-form-auth-{word}"));
         radio.set_group(auths.first().map(|first| &first.1));
-        radios.append(&radio);
+        segments.append(&radio);
         auths.push((word, radio));
     }
     let own = text("", "sy-conn-quiet caption");
@@ -209,8 +214,18 @@ pub fn present(tab: &Rc<ServersTab>, session: &str, list: &Servers, server: Opti
     content.set_margin_top(8);
     content.set_margin_bottom(18);
     crate::aws_card::wraps_like_a_column(&content);
-    for (_, block) in &blocks {
-        content.append(&block.root);
+    // Name and protocol share a line, as in the other apps.
+    let first = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    for (field, block) in &blocks {
+        match field {
+            Field::Name => {
+                block.root.set_hexpand(true);
+                first.append(&block.root);
+                content.append(&first);
+            }
+            Field::Protocol => first.append(&block.root),
+            _ => content.append(&block.root),
+        }
     }
 
     // Below the fields and always on screen: what none of them is about, and the buttons.
@@ -325,7 +340,7 @@ impl Form {
             let offered = servers::auths(protocol).iter().find(|a| a.0 == *word);
             radio.set_visible(offered.is_some());
             if let Some((_, label)) = offered {
-                radio.set_label(Some(label));
+                radio.set_label(label);
             }
         }
         self.own.set_visible(draft.auth == AUTH_OWN);

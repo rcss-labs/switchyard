@@ -128,7 +128,7 @@ fn text_of(page: &Page, name: &str) -> String {
 }
 
 fn choose(page: &Page, name: &str) {
-    get::<gtk::CheckButton>(page, name).set_active(true);
+    get::<gtk::ToggleButton>(page, name).set_active(true);
     pump_until_idle();
 }
 
@@ -312,7 +312,7 @@ fn the_form_sends_what_it_shows_and_then_tries() {
     pump_until_idle();
     assert_eq!(text_of(&page, "sy-server-form-port-help"), "Empty: 3389");
     assert!(!there(&page, "sy-server-form-auth-key_file"));
-    let own: gtk::CheckButton = get(&page, "sy-server-form-auth-own");
+    let own: gtk::ToggleButton = get(&page, "sy-server-form-auth-own");
     assert_eq!(own.label().unwrap(), "The RDP program asks");
     protocol.set_selected(0);
     choose(&page, "sy-server-form-auth-password");
@@ -594,6 +594,8 @@ fn open_runs_what_core_answers() {
     until(&page, "the held button", |p| {
         !sensitive(p, "sy-server-open:s3")
     });
+    let held: gtk::Button = get(&page, "sy-server-open:s3");
+    assert_eq!(held.label().unwrap(), "Opening\u{2026}");
     let started = std::time::Instant::now();
     until(&page, "the button again", |p| {
         sensitive(p, "sy-server-open:s3")

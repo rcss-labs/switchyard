@@ -16,7 +16,7 @@ use app_core::RpcResult;
 use chrono::Utc;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -54,6 +54,8 @@ pub struct ServersTab {
     /// What takes the dialog of this panel away when the agent goes; it holds what the dialog
     /// needs while it is open.
     leave: RefCell<Option<Box<dyn Fn()>>>,
+    /// The servers whose desktop was asked for, by agent and server, while "Open" is held.
+    opening: Rc<RefCell<HashSet<String>>>,
 }
 
 /// Everything a row shows: it is drawn again when this changes.
@@ -62,6 +64,7 @@ struct Card {
     server: Server,
     state: (String, Tone),
     busy: bool,
+    opening: bool,
     /// The offered key is too new to be accepted.
     accept_waits: bool,
     usable: bool,
@@ -160,6 +163,7 @@ impl ServersTab {
             drawn: RefCell::default(),
             offered: RefCell::default(),
             leave: RefCell::default(),
+            opening: Rc::default(),
         });
         let weak = Rc::downgrade(&tab);
         tab.add.connect_clicked(move |_| {
@@ -257,6 +261,10 @@ impl ServersTab {
                     let card = Card {
                         state: servers::state_words(server, trying, now),
                         busy: part.is_busy(&id, &server.id),
+                        opening: self
+                            .opening
+                            .borrow()
+                            .contains(&format!("{id}/{}", server.id)),
                         accept_waits: self.accept_waits(&format!("{id}/{}", server.id), server),
                         server: server.clone(),
                         usable: list.usable && servers::usable_protocol(list, &server.protocol),
@@ -368,7 +376,12 @@ impl ServersTab {
             offered.push((Act::Accept, key.button, "accept", !card.accept_waits));
         }
         if known && rdp {
-            offered.push((Act::Open, "Open", "open", usable && card.rdp_program));
+            let open = if card.opening {
+                "Opening\u{2026}"
+            } else {
+                "Open"
+            };
+            offered.push((Act::Open, open, "open", usable && card.rdp_program));
         }
         if known {
             offered.push((Act::Try, "Try", "try", usable));
@@ -503,13 +516,19 @@ impl ServersTab {
     /// Runs what Core answers, on this computer, and says the line it writes when it fails.
     fn open(&self, session: &str, id: &str) {
         let controller = self.ctx.controller.clone();
+        let (opening, key) = (self.opening.clone(), format!("{session}/{id}"));
+        opening.borrow_mut().insert(key.clone());
         if !controller.hold_server(session, id) {
+            opening.borrow_mut().remove(&key);
             return;
         }
         let (ctx, session, id) = (self.ctx.clone(), session.to_string(), id.to_string());
         let release = {
             let (controller, session, id) = (controller.clone(), session.clone(), id.clone());
-            move || controller.release_server(&session, &id)
+            move || {
+                opening.borrow_mut().remove(&key);
+                controller.release_server(&session, &id)
+            }
         };
         on_main(
             move |done| controller.open_server(&session, &id, done),
