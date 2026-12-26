@@ -26,7 +26,11 @@ wire_enum!(SourceKind {
     /// Firing CloudWatch alarms and unusual costs.
     Aws
 });
-wire_enum!(AgentKind { Claude, Codex });
+wire_enum!(AgentKind {
+    Claude,
+    Codex,
+    Opencode
+});
 wire_enum!(WorkspaceKind {
     Worktree,
     Folder,
@@ -727,6 +731,9 @@ pub const HELPER_OPENCODE_SERVER: &str = "opencode_server";
 pub struct LaunchHelper {
     pub kind: String,
     pub argv: Vec<String>,
+    /// Switchyard's words for the agent, then the owner's message. Not in `Debug`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<String>,
 }
 
 impl std::fmt::Debug for LaunchHelper {

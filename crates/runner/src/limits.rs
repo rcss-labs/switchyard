@@ -50,6 +50,7 @@ pub fn log_written(
             .into_iter()
             .collect(),
         AgentKind::Codex => rollouts_of(codex_home, id),
+        AgentKind::Opencode => Vec::new(),
     });
     logs.filter_map(|path| written(&path)).max().map(Into::into)
 }

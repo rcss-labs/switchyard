@@ -520,7 +520,7 @@ impl Engine {
                         .map(str::to_string);
                 }
             }
-            AgentKind::Claude => {}
+            AgentKind::Claude | AgentKind::Opencode => {}
         }
         let id = shown.id.clone();
         self.add_question(session, shown, Some(call)).then_some(id)
@@ -672,7 +672,17 @@ fn answer_one(
         asked.remove(question);
         return Ok(Vec::new());
     }
-    let through = can(agent).answers == Answers::Hook && kind != QuestionKind::Message;
+    let through = match can(agent).answers {
+        Answers::Hook => kind != QuestionKind::Message,
+        Answers::Keys => false,
+        // Nothing is typed into the terminal for it, and nothing of it waits for a reply yet.
+        Answers::Api => {
+            return Err(rpc(
+                error_code::NO_WAITING_HOOK,
+                "the agent waits for this answer in its terminal only",
+            ))
+        }
+    };
     let (output, steps) = if through {
         let (output, steps) = through_hook(open, answer)?;
         if !open.hook_waits() {

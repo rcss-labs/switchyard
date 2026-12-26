@@ -73,6 +73,8 @@ impl Engine {
                 Ok(path) => match agent {
                     AgentKind::Claude => chosen[0] = path,
                     AgentKind::Codex => chosen[1] = path,
+                    // The Runner cannot be asked about it yet.
+                    AgentKind::Opencode => {}
                 },
                 Err(problem) => problems.push((agent, problem)),
             }

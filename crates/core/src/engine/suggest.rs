@@ -5,6 +5,7 @@
 //! Codex call picks among them by id; ids that are not in the list are dropped, so text written
 //! by other people can never produce a path.
 
+use super::kinds::can;
 use super::*;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
@@ -470,6 +471,7 @@ impl Headless {
                 let extras = self.codex_extras(launch, &env, &cwd, left);
                 codex_args(&schema_file, &extras)
             }
+            AgentKind::Opencode => return Err(format!("{name}: cannot be asked")),
         };
         let spec = CommandSpec {
             program: launch.program.clone(),
@@ -511,7 +513,7 @@ impl Headless {
                         }
                     }
                 }
-                AgentKind::Codex => {}
+                AgentKind::Codex | AgentKind::Opencode => {}
             }
             let line = out.stderr.lines().find(|l| !l.trim().is_empty());
             return Err(match line {
@@ -526,6 +528,7 @@ impl Headless {
         let parsed = match ask.agent {
             AgentKind::Claude => claude_answer(&out.stdout),
             AgentKind::Codex => codex_answer(&out.stdout),
+            AgentKind::Opencode => Err("cannot be asked".into()),
         };
         parsed.map_err(|e| format!("{name}: {e}"))
     }
@@ -1246,6 +1249,11 @@ impl Engine {
 
         let engine = self.arc();
         let suggestion = tokio::task::spawn_blocking(move || {
+            // An agent that answers no short question is not asked: fall back as the digest does.
+            let agent = match can(agent).short_questions {
+                true => agent,
+                false => engine.summary_launch().map_or(agent, |(other, _)| other),
+            };
             let candidates = discover(&seeds);
             let launch = || engine.ai_launch(agent);
             engine.suggest.suggest(&Ask {

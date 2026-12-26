@@ -147,6 +147,13 @@ pub struct DayBar {
     pub deleted: Totals,
 }
 
+const NO_TOTALS: Totals = Totals {
+    cost_usd: 0.0,
+    tokens: 0,
+    priced: false,
+    unpriced: false,
+};
+
 pub const DELETED_AGENTS: &str = "Deleted agents";
 
 impl DayBar {
@@ -154,6 +161,8 @@ impl DayBar {
         match kind {
             AgentKind::Claude => &self.claude,
             AgentKind::Codex => &self.codex,
+            // It has no bar of its own yet.
+            AgentKind::Opencode => &NO_TOTALS,
         }
     }
     pub fn value(&self, kind: AgentKind, metric: Metric) -> f64 {
@@ -219,7 +228,7 @@ pub struct UsageReport {
     pub unpriced_models: Vec<String>,
     pub times_since: Option<DateTime<Utc>>,
     has_entries: bool,
-    tool_totals: [Figures; 2],
+    tool_totals: [Figures; 3],
     deleted_totals: Figures,
     entries: Vec<EntryView>,
 }
@@ -267,7 +276,7 @@ impl UsageReport {
         }
 
         let mut totals = Figures::default();
-        let mut tool_totals = [Figures::default(); 2];
+        let mut tool_totals = [Figures::default(); 3];
         let mut deleted_totals = Figures::default();
         let mut unpriced: Vec<String> = vec![];
         let mut per_session: BTreeMap<&str, (Figures, Vec<String>)> = BTreeMap::new();
@@ -543,6 +552,7 @@ fn tool_index(kind: AgentKind) -> usize {
     match kind {
         AgentKind::Claude => 0,
         AgentKind::Codex => 1,
+        AgentKind::Opencode => 2,
     }
 }
 
@@ -770,6 +780,7 @@ impl CmpKey for AgentKind {
         match self {
             AgentKind::Claude => 0,
             AgentKind::Codex => 1,
+            AgentKind::Opencode => 2,
         }
     }
 }

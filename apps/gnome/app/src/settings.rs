@@ -992,6 +992,7 @@ impl SettingsView {
         let writer = match s.default_agent {
             AgentKind::Claude => "Claude Code",
             AgentKind::Codex => "Codex",
+            AgentKind::Opencode => switchyard_proto::kinds::of(s.default_agent).name,
         };
         let marking = dim_label(&format!(
             "React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that {writer} writes. Messages you marked before Slack was connected, or before you changed the emoji, stay out."

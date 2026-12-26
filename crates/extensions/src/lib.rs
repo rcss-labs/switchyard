@@ -115,6 +115,19 @@ fn kinds_with(pick: impl Fn(&kinds::Abilities) -> bool) -> Vec<AgentKind> {
         .collect()
 }
 
+/// The refusal for a kind whose skills and plugins are not listed, else nothing.
+fn has_skills(agent: AgentKind) -> Result<()> {
+    match kinds::of(agent).abilities.skills {
+        true => Ok(()),
+        false => Err(no_skills(agent)),
+    }
+}
+
+fn no_skills(agent: AgentKind) -> ExtensionsError {
+    let name = agent_name(agent);
+    ExtensionsError::Unsupported(format!("{name} has no skills and plugins in Switchyard."))
+}
+
 /// The folder of a tool in the home of the computer, without the `~/`.
 fn tool_home(agent: AgentKind) -> &'static str {
     kinds::of(agent).home.trim_start_matches("~/")
@@ -267,6 +280,8 @@ impl Extensions {
         match agent {
             AgentKind::Claude => &self.claude,
             AgentKind::Codex => &self.codex,
+            // Never run: every call that would is refused first.
+            AgentKind::Opencode => kinds::of(agent).program,
         }
     }
 
@@ -374,6 +389,7 @@ impl Extensions {
     }
 
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Extension>> {
+        filter.agent.map_or(Ok(()), has_skills)?;
         let listing = self.list_with_warnings(filter);
         self.shared().warnings = listing.warnings.clone();
         if let Some(agent) = filter.agent {
@@ -388,6 +404,12 @@ impl Extensions {
 
     /// Both agents are asked at the same time, so a slow one does not delay the other.
     pub fn list_with_warnings(&self, filter: &ListFilter) -> Listing {
+        if let Some(Err(why)) = filter.agent.map(has_skills) {
+            return Listing {
+                warnings: vec![why.to_string()],
+                ..Default::default()
+            };
+        }
         let agents: Vec<AgentKind> = match filter.agent {
             Some(a) => vec![a],
             None => kinds_with(|abilities| abilities.skills),
@@ -453,6 +475,7 @@ impl Extensions {
         match agent {
             AgentKind::Claude => Ok((self.claude_plugins(repo)?, vec![])),
             AgentKind::Codex => self.codex_plugins(),
+            AgentKind::Opencode => Err(no_skills(agent)),
         }
     }
 
@@ -813,6 +836,7 @@ impl Extensions {
                     ));
                 }
             }
+            AgentKind::Opencode => {}
         }
         let mut seen: HashSet<PathBuf> = HashSet::new();
         let mut ids: HashSet<String> = HashSet::new();
@@ -863,6 +887,7 @@ impl Extensions {
 
     fn locate(&self, id: &str) -> Result<Extension> {
         let parsed = parse_id(id)?;
+        has_skills(parsed.agent)?;
         let repo = hex_decode_path(&parsed.loc);
         let filter = ListFilter {
             agent: Some(parsed.agent),
@@ -941,6 +966,7 @@ impl Extensions {
                     "Codex has no command to enable or disable a plugin; remove it instead.".into()
                 }
                 AgentKind::Claude => "This plugin is managed and cannot be switched here.".into(),
+                AgentKind::Opencode => return Err(no_skills(parsed.agent)),
             }));
         }
         if ext.enabled == enabled {
@@ -983,6 +1009,7 @@ impl Extensions {
         validate_name("marketplace", marketplace)?;
         let reference = format!("{name}@{marketplace}");
         match agent {
+            AgentKind::Opencode => return Err(no_skills(agent)),
             AgentKind::Claude => self.cli(
                 agent,
                 &["plugin", "install", &reference, "--scope", "user", "--json"],
@@ -1045,6 +1072,7 @@ impl Extensions {
                     CHANGE_TIMEOUT,
                 )?;
             }
+            AgentKind::Opencode => return Err(no_skills(parsed.agent)),
         }
         self.after_change(id)
     }
@@ -1093,6 +1121,7 @@ impl Extensions {
                             CHANGE_TIMEOUT,
                         )?;
                     }
+                    AgentKind::Opencode => return Err(no_skills(parsed.agent)),
                 }
                 Ok(())
             }
@@ -1145,6 +1174,7 @@ impl Extensions {
         agent: Option<AgentKind>,
         query: Option<&str>,
     ) -> Result<Vec<AvailablePlugin>> {
+        agent.map_or(Ok(()), has_skills)?;
         let agents = match agent {
             Some(a) => vec![a],
             None => kinds_with(|abilities| abilities.skills),
@@ -1157,6 +1187,7 @@ impl Extensions {
                         let args: &[&str] = match a {
                             AgentKind::Claude => &["plugin", "list", "--json", "--available"],
                             AgentKind::Codex => &["plugin", "list", "--available", "--json"],
+                            AgentKind::Opencode => return (a, Err(no_skills(a))),
                         };
                         let found = self.list_json(a, args).map(|json| {
                             // A failed marketplace listing only costs the pre-install warning
@@ -1358,10 +1389,12 @@ impl Extensions {
     }
 
     fn marketplace_entries(&self, agent: AgentKind) -> Result<Vec<serde_json::Value>> {
+        has_skills(agent)?;
         let json = self.list_json(agent, &["plugin", "marketplace", "list", "--json"])?;
         let list = match agent {
             AgentKind::Claude => json,
             AgentKind::Codex => json.get("marketplaces").cloned().unwrap_or_default(),
+            AgentKind::Opencode => return Err(no_skills(agent)),
         };
         Ok(list.as_array().cloned().unwrap_or_default())
     }
@@ -1388,6 +1421,7 @@ impl Extensions {
                         .and_then(|v| v.as_str())
                         .map(String::from)
                         .or_else(|| str_of(e, "root")),
+                    AgentKind::Opencode => None,
                 }
                 .unwrap_or_default();
                 Some(Marketplace {
@@ -1400,6 +1434,7 @@ impl Extensions {
     }
 
     pub fn add_marketplace(&self, agent: AgentKind, source: &str) -> Result<Marketplace> {
+        has_skills(agent)?;
         validate_marketplace_source(source)?;
         let stdout = self.cli(
             agent,
@@ -1410,6 +1445,7 @@ impl Extensions {
         let key = match agent {
             AgentKind::Claude => "marketplace",
             AgentKind::Codex => "marketplaceName",
+            AgentKind::Opencode => return Err(no_skills(agent)),
         };
         let name = last_json_line(&stdout)
             .and_then(|v| v.get(key).and_then(|n| n.as_str()).map(String::from))
@@ -1429,6 +1465,7 @@ impl Extensions {
     }
 
     pub fn remove_marketplace(&self, agent: AgentKind, name: &str) -> Result<()> {
+        has_skills(agent)?;
         validate_name("marketplace", name)?;
         self.cli(
             agent,
@@ -1470,6 +1507,7 @@ impl Extensions {
         let catalog_path = match agent {
             AgentKind::Claude => ".claude-plugin/marketplace.json",
             AgentKind::Codex => ".agents/plugins/marketplace.json",
+            AgentKind::Opencode => return Err(no_skills(agent)),
         };
         let mut out = HashMap::new();
         for entry in self.marketplace_entries(agent)? {
