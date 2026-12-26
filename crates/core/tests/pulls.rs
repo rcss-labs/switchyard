@@ -1,7 +1,7 @@
 //! The pull request of an agent. GitHub and the programs are stand-ins; all data is invented.
 
 mod common;
-use common::direct::config;
+use common::direct::{config, Yard};
 use common::{private_tempdir, Client};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -561,6 +561,59 @@ async fn an_agent_that_ended_is_continued_with_the_message() {
     assert_eq!(sent["type"], json!([]));
     let session = rig.ok("sessions.get", json!({"id": id})).await;
     assert_eq!(session["state"], "running", "{session}");
+}
+
+const TWENTY_OPEN: &str = "Agents on this computer already have 20 open agents that they opened. \
+     Go on with those, or ask the owner to open one in Switchyard.";
+
+/// Sends one request line to Core from a child process of the test, which is below its run.
+const SEND_BELOW_RUN: &str = r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; alarm 20; print scalar <$s>"#;
+
+#[tokio::test]
+async fn an_agent_cannot_continue_an_ended_agent_it_opened_here_past_the_twenty() {
+    let mut rig = rig().await;
+    let conversation = "11111111-2222-3333-4444-555555555555";
+    let id = "99999999-2222-3333-4444-555555555555";
+    let planner = "aaaaaaaa-2222-3333-4444-555555555555";
+    let project = rig.dir.join("home/.claude/projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
+    let opened_by_planner = json!({"agent": "planner", "host": "local"});
+    rig.agent(
+        id,
+        json!({"pr_url": URL, "conversation_id": conversation, "agent_started": true,
+            "state": "done", "opened_by": opened_by_planner}),
+    );
+    rig.agent(planner, json!({"name": "planner", "state": "running"}));
+    for n in 0..20 {
+        rig.agent(
+            &format!("open-by-planner-{n}"),
+            json!({"state": "running", "opened_by": opened_by_planner}),
+        );
+    }
+
+    let _run = Yard::claim(&rig.cfg, planner, json!({})).await.unwrap();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "pulls.send",
+        "params": {"id": id, "all": true}});
+    let mut perl = std::process::Command::new("perl");
+    perl.args(["-MIO::Socket::UNIX", "-e", SEND_BELOW_RUN])
+        .arg(&rig.cfg.socket_path)
+        .arg(request.to_string());
+    let said = tokio::task::spawn_blocking(move || perl.output().unwrap())
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&said.stdout).unwrap();
+    assert_eq!(
+        answer["error"]["message"].as_str(),
+        Some(TWENTY_OPEN),
+        "the agent's send: {answer}"
+    );
+    let session = rig.ok("sessions.get", json!({"id": id})).await;
+    assert_eq!(session["state"], "done", "{session}");
+
+    // The owner is not held to the twenty.
+    let sent = rig.ok("pulls.send", json!({"id": id, "all": true})).await;
+    assert_eq!(sent["continued"], true, "{sent}");
 }
 
 /// A server with a stored password for an agent that ended and has a pull request, which is in
