@@ -29,6 +29,8 @@ const ATTEMPTS: usize = 64;
 const TRY_TIME: TimeDelta = TimeDelta::seconds(60);
 /// So many logins with the secret and without `ok` hold it back.
 const UNFINISHED: usize = 3;
+/// The reads of one server's secret that wait for the key store at a time.
+const READS: usize = 8;
 
 /// A session and a server of it.
 type Of = (String, String);
@@ -36,8 +38,11 @@ type Of = (String, String);
 #[derive(Default)]
 struct Attempt {
     id: String,
-    /// The accepted key, as it was offered in this attempt, and when first.
-    key: Option<(FullKey, DateTime<Utc>)>,
+    /// When it was first heard of.
+    at: DateTime<Utc>,
+    /// The accepted key, as it was offered in this attempt, when first, and the revision of
+    /// the server then.
+    key: Option<(FullKey, DateTime<Utc>, u64)>,
     /// Another key than the accepted one was offered: nothing goes out.
     other_key: bool,
     /// The secret was asked for.
@@ -67,6 +72,33 @@ struct Memory {
     unreadable: HashSet<Of>,
     /// The servers the owner tries now, since when.
     tried: HashMap<Of, DateTime<Utc>>,
+    /// The key store reads under way.
+    reading: HashMap<Of, usize>,
+}
+
+/// One read of a server's secret; it is counted until this is dropped.
+struct Reading<'a>(&'a Kept, Of);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let mut memory = self.0 .0.lock().unwrap();
+        if let Some(count) = memory.reading.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                memory.reading.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// An attempt that is over comes off first, then one that never got anywhere in time: two
+/// connections that run beside each other do not push each other out.
+fn to_evict(attempts: &VecDeque<Attempt>, now: DateTime<Utc>) -> usize {
+    let first = |is: &dyn Fn(&Attempt) -> bool| attempts.iter().position(is);
+    first(&|a| a.ok || a.settled || (a.ended && a.given.is_none()))
+        .or_else(|| first(&|a| a.given.is_none() && now - a.at > YOUNG))
+        .or_else(|| first(&|a| a.given.is_none()))
+        .unwrap_or(0)
 }
 
 #[derive(Default)]
@@ -77,17 +109,17 @@ fn of(session_id: &str, id: &str) -> Of {
 }
 
 impl Memory {
-    fn attempt(&mut self, of: Of, id: &str) -> &mut Attempt {
+    fn attempt(&mut self, of: Of, id: &str, now: DateTime<Utc>) -> &mut Attempt {
         let attempts = self.attempts.entry(of).or_default();
         let at = match attempts.iter().position(|a| a.id == id) {
             Some(at) => at,
             None => {
                 if attempts.len() >= ATTEMPTS {
-                    let oldest = attempts.iter().position(|a| !a.used);
-                    attempts.remove(oldest.unwrap_or(0));
+                    attempts.remove(to_evict(attempts, now));
                 }
                 attempts.push_back(Attempt {
                     id: id.to_string(),
+                    at: now,
                     ..Default::default()
                 });
                 attempts.len() - 1
@@ -116,6 +148,11 @@ fn kept_back(why: &str) -> RpcError {
     rpc(error_code::CREDENTIALS_UNAVAILABLE, why)
 }
 
+/// The connection was made to what the server was before.
+pub(super) fn changed_since() -> RpcError {
+    kept_back("The server has changed since this connection was made.")
+}
+
 /// What the stored server itself says against giving its secret.
 fn closed(stored: &Stored) -> Option<&'static str> {
     if stored.server.host_key.state != HOST_KEY_ACCEPTED {
@@ -135,9 +172,18 @@ impl Engine {
     /// `{secret}`.
     pub(crate) async fn servers_secret(&self, p: ServersSecretParams) -> ApiResult {
         let session = self.session(&p.session_id)?;
-        self.server_row(&p.session_id, &p.id)?;
+        if self
+            .server_row(&p.session_id, &p.id)?
+            .stored
+            .server
+            .revision
+            != p.revision
+        {
+            return Err(changed_since());
+        }
         let which = of(&p.session_id, &p.id);
-        self.memory().attempt(which.clone(), &p.attempt).asked = true;
+        let now = self.now();
+        self.memory().attempt(which.clone(), &p.attempt, now).asked = true;
         self.server_hold_unfinished(&session, &p.id)?;
         let stored = self.server_row(&p.session_id, &p.id)?.stored;
         if !is_live(session.state) {
@@ -149,12 +195,13 @@ impl Engine {
         if !expected(&stored.server, &p.prompt) {
             return Err(kept_back("This question is not answered."));
         }
-        let now = self.now();
-        {
+        let _reading = {
             let mut memory = self.memory();
-            let attempt = memory.attempt(which.clone(), &p.attempt);
-            let shown = attempt.key.as_ref().is_some_and(|(key, at)| {
+            let reading = memory.reading.get(&which).copied().unwrap_or(0);
+            let attempt = memory.attempt(which.clone(), &p.attempt, now);
+            let shown = attempt.key.as_ref().is_some_and(|(key, at, revision)| {
                 stored.accepted.as_ref() == Some(key)
+                    && *revision == stored.server.revision
                     && (TimeDelta::zero()..=YOUNG).contains(&(now - *at))
             });
             if !shown || attempt.other_key || attempt.used {
@@ -167,13 +214,19 @@ impl Engine {
                 attempt.no_passphrase = stored.server.auth == AUTH_KEY_FILE;
                 return Err(kept_back("No password is saved for this server."));
             }
+            if reading >= READS {
+                return Err(kept_back(
+                    "The key store has not answered the reads before.",
+                ));
+            }
             attempt.used = true;
-        }
+            *memory.reading.entry(which.clone()).or_default() += 1;
+            Reading(&self.servers.secret, which.clone())
+        };
         let account = server_account(&p.session_id, &p.id).ok_or_else(|| not_found("server"))?;
 
-        // Not while the owner saves: the key store may already hold the next password.
-        let _edit = self.servers.book.edit.lock().await;
-        self.unchanged(&p.session_id, &p.id, &stored)?;
+        // Nothing is held while the key store answers: a save first changes the revision and
+        // then writes, so what is read for another revision is seen below and dropped.
         let broker = self.broker.clone();
         let read = super::super::blocking(self.cfg.secret_timeout, move || {
             broker.server_secret(&account)
@@ -192,13 +245,13 @@ impl Engine {
                 let now = self.now();
                 let mut memory = self.memory();
                 memory.unreadable.remove(&which);
-                memory.attempt(which, &p.attempt).given = Some(now);
+                memory.attempt(which, &p.attempt, now).given = Some(now);
                 Ok(json!({"secret": secret.expose()}))
             }
             Err(why) => {
                 let first = {
                     let mut memory = self.memory();
-                    memory.attempt(which.clone(), &p.attempt).unreadable = true;
+                    memory.attempt(which.clone(), &p.attempt, now).unreadable = true;
                     memory.unreadable.insert(which)
                 };
                 if first {
@@ -253,19 +306,40 @@ impl Engine {
     /// `{logged_in}`.
     pub(crate) async fn servers_result(&self, p: ServersResultParams) -> ApiResult {
         let session = self.session(&p.session_id)?;
-        let server = self.server_row(&p.session_id, &p.id)?.stored.server;
+        let stored = self.server_row(&p.session_id, &p.id)?.stored;
+        let server = &stored.server;
+        if p.revision != server.revision {
+            return Err(changed_since());
+        }
         let which = of(&p.session_id, &p.id);
         let outcome = p.outcome.as_str();
-        let older = p.revision < server.revision;
+        let now = self.now();
         // Whether "refused" is the server's word on a login it was given, and why not.
         let (logged_in, counts, no_passphrase, withheld) = {
             let mut memory = self.memory();
-            let attempt = memory.attempt(which.clone(), &p.attempt);
+            let attempt = memory.attempt(which.clone(), &p.attempt, now);
             let logged_in = attempt.ok;
+            let seen = attempt.key.as_ref().is_some_and(|(key, _, revision)| {
+                stored.accepted.as_ref() == Some(key) && *revision == server.revision
+            });
+            // `ok` is believed only from a login that could have worked: it ends a refusal.
+            let needs_secret = server.auth == AUTH_PASSWORD
+                || (server.auth == AUTH_KEY_FILE
+                    && (attempt.asked || (stored.refused.is_some() && server.has_secret)));
+            if outcome == OUTCOME_OK
+                && (!seen
+                    || attempt.other_key
+                    || attempt.ended
+                    || (needs_secret && attempt.given.is_none()))
+            {
+                return to_value(&ServerResult { logged_in });
+            }
             let counts = attempt.given.is_some()
-                || server.auth == AUTH_OWN
-                // A key without a passphrase is offered without a question.
-                || (server.auth == AUTH_KEY_FILE && !attempt.asked);
+                // A login of the owner's own setup, or a key without a passphrase, asks for
+                // nothing; the server's key shows that the server was spoken to.
+                || (seen
+                    && (server.auth == AUTH_OWN
+                        || (server.auth == AUTH_KEY_FILE && !attempt.asked)));
             let withheld = if attempt.unreadable {
                 format!(
                     "The password could not be read from {}.",
@@ -278,13 +352,11 @@ impl Engine {
                     .into()
             };
             let no_passphrase = attempt.no_passphrase;
-            if !older {
-                if outcome == OUTCOME_OK {
-                    attempt.ok = true;
-                    memory.settle(&which);
-                } else {
-                    attempt.ended = true;
-                }
+            if outcome == OUTCOME_OK {
+                attempt.ok = true;
+                memory.settle(&which);
+            } else {
+                attempt.ended = true;
             }
             (logged_in, counts, no_passphrase, withheld)
         };
@@ -292,14 +364,13 @@ impl Engine {
         // These say how the login went. After one that worked they are about the connection.
         let about_the_login =
             ![OUTCOME_KEY_FILE, OUTCOME_NO_PROGRAM, OUTCOME_OLD_PROGRAM].contains(&outcome);
-        if older || (logged_in && about_the_login) {
+        if logged_in && about_the_login {
             return answer;
         }
         let computer = computer_of(&session);
-        let now = self.now();
         let detail = p.detail.as_deref();
         let stored = self.change_server(&p.session_id, &p.id, |stored| {
-            if stored.server.revision > p.revision {
+            if stored.server.revision != p.revision {
                 return false;
             }
             let before = stored.clone();
@@ -408,16 +479,16 @@ impl Engine {
         session_id: &str,
         id: &str,
         attempt: &str,
-        key: &FullKey,
+        (key, revision): (&FullKey, u64),
         accepted: bool,
     ) {
         let now = self.now();
         let mut memory = self.memory();
-        let attempt = memory.attempt(of(session_id, id), attempt);
+        let attempt = memory.attempt(of(session_id, id), attempt, now);
         if !accepted {
             attempt.other_key = true;
         } else if attempt.key.is_none() {
-            attempt.key = Some((key.clone(), now));
+            attempt.key = Some((key.clone(), now, revision));
         }
     }
 
@@ -441,6 +512,15 @@ impl Engine {
         memory.attempts.remove(&which);
         memory.unreadable.remove(&which);
         memory.tried.remove(&which);
+    }
+
+    /// Nothing of a removed session's servers is remembered.
+    pub(super) fn server_memory_forget_session(&self, session_id: &str) {
+        let mut memory = self.memory();
+        memory.attempts.retain(|of, _| of.0 != session_id);
+        memory.told.retain(|(of, _)| of.0 != session_id);
+        memory.unreadable.retain(|of| of.0 != session_id);
+        memory.tried.retain(|of, _| of.0 != session_id);
     }
 
     /// The owner acts on the server by a try: what it reports next is not told as a notice.

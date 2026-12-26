@@ -31,6 +31,13 @@ const REFUSED: i64 = error_code::CREDENTIALS_UNAVAILABLE;
 struct Keychain {
     entries: Mutex<HashMap<(String, String), Secret>>,
     broken: AtomicBool,
+    /// Milliseconds the next writes, reads or deletions take.
+    slow_set: AtomicU64,
+    slow_get: AtomicU64,
+}
+
+fn wait(slow: &AtomicU64) {
+    std::thread::sleep(Duration::from_millis(slow.load(Ordering::SeqCst)));
 }
 
 impl Keychain {
@@ -55,6 +62,7 @@ impl Keychain {
 
 impl KeychainBackend for Keychain {
     fn get(&self, service: &str, account: &str) -> Result<Option<Secret>, KeychainError> {
+        wait(&self.slow_get);
         self.check()?;
         let key = (service.to_string(), account.to_string());
         Ok(self.entries.lock().unwrap().get(&key).cloned())
@@ -63,6 +71,7 @@ impl KeychainBackend for Keychain {
         self.get(service, account).map(|v| v.is_some())
     }
     fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
+        wait(&self.slow_set);
         self.check()?;
         let key = (service.to_string(), account.to_string());
         self.entries.lock().unwrap().insert(key, value.clone());
@@ -221,10 +230,19 @@ impl World {
         answer["error"].clone()
     }
 
+    async fn revision(&mut self, session: &str, id: &str) -> u64 {
+        let all = self.list(session).await;
+        let list = all["servers"].as_array().unwrap();
+        let server = list.iter().find(|s| s["id"] == id);
+        server.map_or(1, |s| s["revision"].as_u64().unwrap())
+    }
+
     /// `servers.host_key` as the helper of `ssh` sends it.
     async fn offer(&mut self, session: &str, id: &str, attempt: &str, key: &str) -> Value {
-        let params = json!({"session_id": session, "id": id, "attempt": attempt,
-            "asked": "[db1.internal]:22", "key_type": "ssh-ed25519", "key": key});
+        let revision = self.revision(session, id).await;
+        let params = json!({"session_id": session, "id": id, "revision": revision,
+            "attempt": attempt, "asked": "[db1.internal]:22", "key_type": "ssh-ed25519",
+            "key": key});
         self.rig.ok("servers.host_key", params).await
     }
 
@@ -254,7 +272,9 @@ impl World {
         attempt: &str,
         prompt: &str,
     ) -> Result<String, i64> {
-        let params = json!({"session_id": session, "id": id, "attempt": attempt, "prompt": prompt});
+        let revision = self.revision(session, id).await;
+        let params = json!({"session_id": session, "id": id, "revision": revision,
+            "attempt": attempt, "prompt": prompt});
         let answer = self.rig.client.call(1, "servers.secret", params).await;
         match answer.get("error") {
             Some(_) => Err(error(&answer).0),
@@ -279,9 +299,7 @@ impl World {
         outcome: &str,
         detail: Option<&str>,
     ) -> bool {
-        let all = self.list(session).await;
-        let list = all["servers"].as_array().unwrap();
-        let revision = list.iter().find(|s| s["id"] == id).unwrap()["revision"].clone();
+        let revision = self.revision(session, id).await;
         let mut params = json!({"session_id": session, "id": id, "attempt": attempt,
             "revision": revision, "outcome": outcome});
         if let Some(detail) = detail {
@@ -305,12 +323,30 @@ impl World {
         self.ended(session, id, &attempt(), outcome, detail).await;
     }
 
+    /// A login that got the password and worked.
+    async fn worked(&mut self, session: &str, id: &str) {
+        let attempt = self.given(session, id).await;
+        self.ended(session, id, &attempt, "ok", None).await;
+    }
+
+    /// A refusal of a login that asked for nothing, after the key was seen.
+    async fn refused_without_question(&mut self, session: &str, id: &str) {
+        let attempt = attempt();
+        self.offer(session, id, &attempt, KEY_A).await;
+        self.ended(session, id, &attempt, "refused", None).await;
+    }
+
     /// A login that got the password and was refused by the server.
     async fn refused_login(&mut self, session: &str, id: &str) {
         let attempt = attempt();
         self.offer(session, id, &attempt, KEY_A).await;
         assert!(self.ask(session, id, &attempt, PROMPT).await.is_ok());
         self.ended(session, id, &attempt, "refused", None).await;
+    }
+
+    /// A second app or agent, for calls that run beside the first.
+    async fn other_client(&self) -> Client {
+        Client::connect(&self.rig.cfg.socket_path).await
     }
 
     async fn listener(&self) -> Client {
@@ -405,7 +441,8 @@ async fn a_secret_needs_the_accepted_key_in_the_same_attempt() {
     let first = attempt();
     assert_eq!(w.ask(&s, &id, &first, PROMPT).await, Err(REFUSED));
     // A program that only asks which key to expect has shown none.
-    let params = json!({"session_id": s, "id": id, "attempt": first, "asked": "db1.internal"});
+    let params = json!({"session_id": s, "id": id, "revision": 1, "attempt": first,
+        "asked": "db1.internal"});
     w.rig.ok("servers.host_key", params).await;
     assert_eq!(w.ask(&s, &id, &first, PROMPT).await, Err(REFUSED));
     // The key of another attempt, or of another server.
@@ -569,7 +606,15 @@ async fn a_refusal_counts_only_for_its_attempt() {
     let own = w
         .add(&s, with(server("own"), json!({"auth": "own"})), None)
         .await;
+    w.trust(&s, &own).await;
     w.result(&s, &own, "refused", None).await;
+    let all = w.list(&s).await;
+    assert_eq!(
+        named(&all, "own")["problem"]["kind"],
+        "failed",
+        "no key was seen"
+    );
+    w.refused_without_question(&s, &own).await;
     let all = w.list(&s).await;
     assert_eq!(named(&all, "own")["problem"]["kind"], "refused");
 }
@@ -622,7 +667,7 @@ async fn a_host_asks_only_about_its_own_sessions() {
         .await;
     assert_eq!(listed["result"]["computer"], "box", "{listed}");
     for (session, id) in [("s-far", &theirs), (here.as_str(), &local)] {
-        let of = json!({"session_id": session, "id": id, "attempt": attempt()});
+        let of = json!({"session_id": session, "id": id, "revision": 1, "attempt": attempt()});
         for (method, params) in [
             ("servers.list", json!({"session_id": session})),
             (
@@ -636,10 +681,7 @@ async fn a_host_asks_only_about_its_own_sessions() {
                     json!({"asked": "h", "key_type": "ssh-ed25519", "key": KEY_A}),
                 ),
             ),
-            (
-                "servers.result",
-                with(of.clone(), json!({"revision": 1, "outcome": "ok"})),
-            ),
+            ("servers.result", with(of.clone(), json!({"outcome": "ok"}))),
         ] {
             let answer = yard.call(1, method, params).await;
             assert_eq!(error(&answer).0, error_code::NOT_FOUND, "{method} {answer}");
@@ -692,8 +734,10 @@ async fn the_secret_is_in_no_log_event_or_notice() {
     let logged = String::from_utf8_lossy(&log().lock().unwrap()).into_owned();
     assert!(logged.contains("the log of the servers works"));
     told.push(logged);
-    let database = std::fs::read(w.rig.cfg.data_dir.join("switchyard.db")).unwrap();
-    told.push(String::from_utf8_lossy(&database).into_owned());
+    for file in ["switchyard.db", "switchyard.db-wal"] {
+        let database = std::fs::read(w.rig.cfg.data_dir.join(file)).unwrap();
+        told.push(String::from_utf8_lossy(&database).into_owned());
+    }
     for text in &told {
         for secret in [PASSWORD, OTHER_PASSWORD] {
             assert!(!text.contains(secret), "a password was shown");
@@ -801,6 +845,228 @@ async fn a_new_name_ends_no_attempt() {
     assert_eq!(w.ask(&s, &id, &open, PROMPT).await, Ok(PASSWORD.into()));
 }
 
+// ---- a slow or hung key store ----
+
+fn leftovers(w: &World) -> Vec<String> {
+    w.rig.store().secret_leftovers().unwrap()
+}
+
+#[tokio::test]
+async fn a_late_write_is_undone() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    w.keychain.slow_set.store(1600, Ordering::SeqCst);
+    let moved = with(server("db1"), json!({"id": id, "address": "elsewhere"}));
+    let params = json!({"session_id": s, "server": moved, "secret": OTHER_PASSWORD});
+    let refused = w.failure("servers.save", params).await;
+    assert_eq!(refused["code"], REFUSED, "{refused}");
+    // Closed before the write began: the old server is not given the new password.
+    let shown = w.first(&s).await;
+    assert_eq!(shown["address"], "db1.internal");
+    assert_eq!(shown["has_secret"], false);
+    assert_eq!(leftovers(&w), [format!("{s}.{id}")]);
+    assert_eq!(w.login(&s, &id, PROMPT).await, Err(REFUSED));
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert_eq!(w.keychain.server_entries(), [], "the late write is deleted");
+    assert_eq!(leftovers(&w), Vec::<String>::new());
+    assert_eq!(w.first(&s).await["has_secret"], false);
+}
+
+#[tokio::test]
+async fn a_late_write_over_a_newer_one_leaves_neither() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, server("db1"), None).await;
+    w.keychain.slow_set.store(1600, Ordering::SeqCst);
+    let same = with(server("db1"), json!({"id": id}));
+    let params = json!({"session_id": s, "server": same, "secret": PASSWORD});
+    w.failure("servers.save", params).await;
+    w.keychain.slow_set.store(0, Ordering::SeqCst);
+    w.save(&s, same, Some(OTHER_PASSWORD)).await;
+    assert_eq!(w.first(&s).await["has_secret"], true);
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert_eq!(w.keychain.server_entries(), []);
+    assert_eq!(w.first(&s).await["has_secret"], false);
+}
+
+#[tokio::test]
+async fn remove_waits_for_no_save_and_save_for_no_other_server() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let stuck = w.add(&s, server("stuck"), Some(PASSWORD)).await;
+    let other = w.add(&s, server("other"), None).await;
+    w.keychain.slow_set.store(600, Ordering::SeqCst);
+    let mut second = w.other_client().await;
+    let same = with(server("stuck"), json!({"id": stuck}));
+    let params = json!({"session_id": s, "server": same, "secret": OTHER_PASSWORD});
+    let saving = tokio::spawn(async move { second.call(1, "servers.save", params).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let before = std::time::Instant::now();
+    let changed = with(server("other"), json!({"id": other, "port": 2222}));
+    w.save(&s, changed, None).await;
+    let params = json!({"session_id": s, "id": stuck});
+    w.rig.ok("servers.remove", params).await;
+    assert!(
+        before.elapsed() < Duration::from_millis(400),
+        "{:?}",
+        before.elapsed()
+    );
+
+    // The save that was under way finds its server gone and leaves nothing.
+    let answer = saving.await.unwrap();
+    assert_eq!(error(&answer).0, error_code::NOT_FOUND, "{answer}");
+    assert_eq!(w.keychain.server_entries(), []);
+    assert_eq!(names(&w.list(&s).await), ["other"]);
+}
+
+#[tokio::test]
+async fn a_secret_that_is_being_read_is_not_given_after_a_change_or_a_removal() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    for change in ["save", "remove"] {
+        let id = w.trusted(&s, change).await;
+        let attempt = attempt();
+        w.offer(&s, &id, &attempt, KEY_A).await;
+        let revision = w.revision(&s, &id).await;
+        w.keychain.slow_get.store(500, Ordering::SeqCst);
+        let mut second = w.other_client().await;
+        let params = json!({"session_id": s, "id": id, "revision": revision,
+            "attempt": attempt, "prompt": PROMPT});
+        let asking = tokio::spawn(async move { second.call(1, "servers.secret", params).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let before = std::time::Instant::now();
+        if change == "save" {
+            let same = with(server(change), json!({"id": id}));
+            w.save(&s, same, Some(OTHER_PASSWORD)).await;
+        } else {
+            let params = json!({"session_id": s, "id": id});
+            w.rig.ok("servers.remove", params).await;
+        }
+        assert!(
+            before.elapsed() < Duration::from_millis(400),
+            "{change} waited"
+        );
+        let answer = asking.await.unwrap();
+        assert!(answer.get("error").is_some(), "{change}: {answer}");
+        w.keychain.slow_get.store(0, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn only_so_many_reads_of_one_server_wait_for_the_key_store() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    let mut attempts = Vec::new();
+    for _ in 0..12 {
+        let attempt = attempt();
+        w.offer(&s, &id, &attempt, KEY_A).await;
+        attempts.push(attempt);
+    }
+    let revision = w.revision(&s, &id).await;
+    w.keychain.slow_get.store(400, Ordering::SeqCst);
+    let mut asking = Vec::new();
+    for attempt in attempts {
+        let mut client = w.other_client().await;
+        let params = json!({"session_id": s, "id": id, "revision": revision,
+            "attempt": attempt, "prompt": PROMPT});
+        asking.push(tokio::spawn(async move {
+            client.call(1, "servers.secret", params).await
+        }));
+    }
+    let mut given = 0;
+    for answer in asking {
+        given += usize::from(answer.await.unwrap().get("result").is_some());
+    }
+    assert_eq!(given, 8);
+}
+
+// ---- attempts and revisions ----
+
+#[tokio::test]
+async fn a_connection_to_what_the_server_was_before_gets_and_says_nothing() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    let listed = w.revision(&s, &id).await;
+    // The owner changes the address between the list and the key.
+    let moved = with(server("db1"), json!({"id": id, "address": "elsewhere"}));
+    w.save(&s, moved, None).await;
+    let old = json!({"session_id": s, "id": id, "revision": listed, "attempt": attempt()});
+    for (method, extra) in [
+        (
+            "servers.host_key",
+            json!({"asked": "h", "key_type": "ssh-ed25519", "key": KEY_A}),
+        ),
+        ("servers.secret", json!({"prompt": PROMPT})),
+        ("servers.result", json!({"outcome": "unreachable"})),
+    ] {
+        let (code, _) = w.rig.err(method, with(old.clone(), extra)).await;
+        assert_eq!(code, REFUSED, "{method}");
+    }
+    let shown = w.first(&s).await;
+    assert_eq!(shown["host_key"], json!({"state": "none"}), "{shown}");
+    assert_eq!(shown["state"], "new");
+}
+
+#[tokio::test]
+async fn many_logins_do_not_push_two_running_connections_out() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    for _ in 0..70 {
+        w.worked(&s, &id).await;
+    }
+    let (first, second) = (attempt(), attempt());
+    w.offer(&s, &id, &first, KEY_A).await;
+    w.offer(&s, &id, &second, KEY_A).await;
+    assert_eq!(w.ask(&s, &id, &first, PROMPT).await, Ok(PASSWORD.into()));
+    assert_eq!(w.ask(&s, &id, &second, PROMPT).await, Ok(PASSWORD.into()));
+}
+
+#[tokio::test]
+async fn an_ok_is_believed_only_from_a_login_that_could_have_worked() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    w.refused_login(&s, &id).await;
+    // No key; the key and no password; a password, and already over.
+    let bare = attempt();
+    let shown = attempt();
+    w.offer(&s, &id, &shown, KEY_A).await;
+    for claimed in [bare, shown] {
+        assert!(!w.ended(&s, &id, &claimed, "ok", None).await);
+        assert!(!w.ended(&s, &id, &claimed, "ok", None).await);
+        assert_eq!(w.first(&s).await["problem"]["kind"], "refused");
+        assert_eq!(w.login(&s, &id, PROMPT).await, Err(REFUSED));
+    }
+
+    // Nor does it start the count of unfinished logins again.
+    let other = w.trusted(&s, "db2").await;
+    for _ in 0..3 {
+        let login = w.given(&s, &other).await;
+        w.ended(&s, &other, &login, "failed", None).await;
+        w.ended(&s, &other, &login, "ok", None).await;
+        w.result(&s, &other, "ok", None).await;
+    }
+    assert_eq!(w.login(&s, &other, PROMPT).await, Err(REFUSED));
+}
+
+#[tokio::test]
+async fn a_finished_agents_key_cannot_be_accepted() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, server("db1"), None).await;
+    w.offer(&s, &id, &attempt(), KEY_A).await;
+    w.set_state(&s, SessionState::Done);
+    let params = json!({"session_id": s, "id": id, "fingerprint": PRINT_A});
+    let (code, _) = w.rig.err("servers.accept_key", params).await;
+    assert_eq!(code, error_code::CONFLICT);
+    assert_eq!(w.first(&s).await["host_key"]["state"], "offered");
+}
+
 // ---- the list ----
 
 #[tokio::test]
@@ -883,7 +1149,8 @@ async fn a_secret_is_stored_replaced_forgotten_and_never_answered_by_the_list() 
     let same = with(server("db1"), json!({"id": id}));
     let all = w.save(&s, same.clone(), Some(OTHER_PASSWORD)).await;
     assert_eq!(w.keychain.server_entries(), entry(OTHER_PASSWORD));
-    assert_eq!(named(&all, "db1")["revision"], 2);
+    let second = named(&all, "db1")["revision"].as_u64().unwrap();
+    assert!(second > 1);
     // Without one, or with an empty one, it stays.
     w.save(&s, same.clone(), Some("")).await;
     let all = w.save(&s, same.clone(), None).await;
@@ -894,7 +1161,7 @@ async fn a_secret_is_stored_replaced_forgotten_and_never_answered_by_the_list() 
     let params = json!({"session_id": s, "server": same, "forget_secret": true});
     let all = w.rig.ok("servers.save", params).await;
     assert_eq!(named(&all, "db1")["has_secret"], false);
-    assert_eq!(named(&all, "db1")["revision"], 3);
+    assert!(named(&all, "db1")["revision"].as_u64().unwrap() > second);
     assert_eq!(w.keychain.server_entries(), []);
 
     // A key store that fails saves nothing.
@@ -932,7 +1199,7 @@ async fn changing_the_address_or_port_forgets_the_key() {
     let mut w = world().await;
     let s = w.agent().await;
     let id = w.trusted(&s, "db1").await;
-    w.result(&s, &id, "ok", None).await;
+    w.worked(&s, &id).await;
     let mut renamed = with(server("db9"), json!({"id": id}));
     let all = w.save(&s, renamed.clone(), None).await;
     let kept = &all["servers"][0];
@@ -987,8 +1254,8 @@ async fn the_fingerprint_is_the_one_ssh_shows() {
 
     let desk = with(server("desk"), json!({"protocol": "rdp"}));
     let desk = w.add(&s, desk, None).await;
-    let params = json!({"session_id": s, "id": desk, "attempt": attempt(), "asked": "desk",
-        "key_type": "x509", "key": "YWJj"});
+    let params = json!({"session_id": s, "id": desk, "revision": 1, "attempt": attempt(),
+        "asked": "desk", "key_type": "x509", "key": "YWJj"});
     w.rig.ok("servers.host_key", params).await;
     let all = w.list(&s).await;
     let shown = named(&all, "desk");
@@ -1141,7 +1408,8 @@ async fn what_only_the_owner_can_mend_has_its_sentence() {
     let own = w
         .add(&s, with(server("own"), json!({"auth": "own"})), None)
         .await;
-    w.result(&s, &own, "refused", None).await;
+    w.trust(&s, &own).await;
+    w.refused_without_question(&s, &own).await;
     let all = w.list(&s).await;
     assert_eq!(
         named(&all, "second")["problem"]["text"],
@@ -1160,7 +1428,7 @@ async fn ok_makes_it_ready_and_clears_the_problem() {
     let s = w.agent().await;
     let id = w.trusted(&s, "db1").await;
     w.result(&s, &id, "unreachable", None).await;
-    w.result(&s, &id, "ok", None).await;
+    w.worked(&s, &id).await;
     let shown = w.first(&s).await;
     assert_eq!(shown["state"], "ready");
     assert_eq!(shown.get("problem"), None);
@@ -1179,7 +1447,8 @@ async fn a_result_of_an_older_revision_is_ignored() {
     w.save(&s, changed, Some(OTHER_PASSWORD)).await;
     let params = json!({"session_id": s, "id": id, "attempt": old, "revision": 1,
         "outcome": "refused"});
-    w.rig.ok("servers.result", params).await;
+    let (code, _) = w.rig.err("servers.result", params).await;
+    assert_eq!(code, REFUSED);
     let shown = w.first(&s).await;
     assert_eq!(shown["state"], "new");
     assert_eq!(shown.get("problem"), None);
@@ -1207,8 +1476,11 @@ async fn the_owner_is_told_once_for_a_server_and_a_reason() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("has changed"), "{said:?}");
     // And again after it worked.
+    // A login that worked beside the refused one; after the owner's new password.
+    let changed = with(server("db1"), json!({"id": id}));
+    w.save(&s, changed, Some(PASSWORD)).await;
     w.offer(&s, &id, &attempt(), KEY_A).await;
-    w.result(&s, &id, "ok", None).await;
+    w.worked(&s, &id).await;
     w.refused_login(&s, &id).await;
     let said = notices(&mut listener, "server_needs_you", 1).await;
     assert_eq!(said.len(), 1, "{said:?}");
