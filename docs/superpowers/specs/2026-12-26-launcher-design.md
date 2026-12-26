@@ -51,7 +51,7 @@ Today this needs the window first: the jump field lives inside it.
 **The Mac starts with a trial, because two things there are in doubt.**
 
 - Apple's tool that makes the metadata for App Intents runs as a step of Xcode's build; a plain `swift build` does not run it (Apple Developer Forums, threads 759160 and 766501). Our app is built with `swift build` and signed ad hoc.
-- A report of June 2026 says that on macOS 27 items written with plain Core Spotlight (`CSSearchableItem`) are stored but not shown by Spotlight, while entities of App Intents (`IndexedEntity`) are shown (Apple Developer Forums, thread 835514; no answer from Apple). The Mac that builds Switchyard runs macOS 27.
+- A report of June 2026 says that on macOS 27 items written with plain Core Spotlight (`CSSearchableItem`) are stored but not shown by Spotlight, while entities of App Intents (`IndexedEntity`) are shown (Apple Developer Forums, thread 835514; no answer from Apple). Our release machine runs macOS 26 (see "Trial result"); the owner's Mac may be newer.
 
 So a trial of three hours, with a throwaway app built and signed as ours is, comes before any Mac code, and picks one of three outcomes by the owner's rule:
 
@@ -62,6 +62,19 @@ So a trial of three hours, with a throwaway app built and signed as ours is, com
 | **C. Address scheme only** | Neither. | `switchyard://…`, no section in Settings, and the owner hears why. |
 
 The address scheme and the pure part (what the items are, what an address means) are the same in all three and are built without waiting for the trial.
+
+### Trial result
+
+Run on 2026-12-26 as a job on the runner `switchyard-mac`, with nobody at the screen: a virtual machine with macOS 26.6.2, Swift 6.3.3 and only the command line tools, no Xcode. This is the machine that builds the releases.
+
+| Question | Answer |
+|---|---|
+| An ad hoc signed app gets `switchyard-trial://agent/x`, running and closed | Yes. |
+| It writes items to a `CSSearchableIndex` of its own name, finds them with `CSSearchQuery`, and deletes them all | Yes, each without an error; no entitlement or Developer ID was asked for. |
+| The metadata of App Intents after `swift build` | No. `appintentsmetadataprocessor` is not in the command line tools; it comes with Xcode. |
+| What Spotlight's window shows, and whether Return hands the item to the app | Not seen: nobody looked, and indexing is off on that machine. |
+
+**Outcome: not A.** The releases are built without Xcode, and the owner's rule is no App Intents when they need it. **B is built, and not yet confirmed**: the index is accepted, but nobody has seen an item in Spotlight, and the report about macOS 27 stands. Until somebody has looked on the owner's Mac, the guide promises only the address scheme. If the look finds nothing, this becomes outcome C and the index and its section in Settings are taken out.
 
 ## Which half runs
 
