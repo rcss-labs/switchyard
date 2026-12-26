@@ -36,7 +36,7 @@ host_key first
 # while. Each time is a line in /run/sy-slow.
 cat >"$dir/slow.sh" <<'S'
 #!/bin/sh
-[ "$PAM_USER" != slow ] || { echo asked >>/run/sy-slow; sleep 8; }
+[ "$PAM_USER" != slow ] || { echo asked >>/run/sy-slow; sleep 20; }
 S
 chmod 755 "$dir/slow.sh"
 sed -i "1i auth optional pam_exec.so quiet $dir/slow.sh" /etc/pam.d/sshd
