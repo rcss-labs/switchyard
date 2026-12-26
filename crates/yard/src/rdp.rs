@@ -619,7 +619,7 @@ fn checked(ctx: &Ctx, server: &Server, setup: &Setup) -> Result<String, String> 
     };
 
     let not_tried = |why: &str| {
-        attempt.report(proto::OUTCOME_OK, "");
+        attempt.report(proto::OUTCOME_REACHED, "");
         Ok(format!(
             "{name} answers over RDP. The login was not tried: {why}."
         ))

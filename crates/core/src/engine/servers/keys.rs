@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::book::{settle, FullKey, Stored};
+use super::secret::changed_since;
 use crate::call::{ServersAcceptParams, ServersHostKeyParams};
 use base64::Engine as _;
 use switchyard_proto::{
@@ -13,7 +14,9 @@ impl Engine {
         &self,
         p: ServersAcceptParams,
     ) -> Result<Servers, RpcError> {
-        self.session(&p.session_id)?;
+        if self.session(&p.session_id)?.state == SessionState::Done {
+            return Err(conflict("This agent is finished."));
+        }
         let mut another = false;
         let mut accepted = false;
         self.change_server(&p.session_id, &p.id, |stored| {
@@ -59,12 +62,23 @@ impl Engine {
             _ => None,
         };
         let shown = offered.as_ref().map(|(key, _)| key.clone());
+        let mut stale = false;
         let stored = self.change_server(&p.session_id, &p.id, |stored| {
-            offered.is_some_and(|(key, print)| offer(stored, key, print))
+            stale = stored.server.revision != p.revision;
+            !stale && offered.is_some_and(|(key, print)| offer(stored, key, print))
         })?;
+        if stale {
+            return Err(changed_since());
+        }
         if let Some(key) = shown {
             let is_accepted = stored.accepted.as_ref() == Some(&key);
-            self.server_key_seen(&p.session_id, &p.id, &p.attempt, &key, is_accepted);
+            self.server_key_seen(
+                &p.session_id,
+                &p.id,
+                &p.attempt,
+                (&key, p.revision),
+                is_accepted,
+            );
             if !is_accepted {
                 self.server_tell_owner(&session, &stored.server);
             }

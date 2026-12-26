@@ -39,6 +39,8 @@ pub const PROBLEM_UNREACHABLE: &str = "unreachable";
 pub const PROBLEM_NO_PROGRAM: &str = "no_program";
 pub const PROBLEM_OLD_PROGRAM: &str = "old_program";
 pub const PROBLEM_FAILED: &str = "failed";
+/// The server answered and no login was tried. The only problem of a `new` server.
+pub const PROBLEM_REACHED: &str = "reached";
 
 pub const OUTCOME_OK: &str = "ok";
 pub const OUTCOME_REFUSED: &str = "refused";
@@ -48,6 +50,8 @@ pub const OUTCOME_KEY_FILE: &str = "key_file";
 pub const OUTCOME_NO_PROGRAM: &str = "no_program";
 pub const OUTCOME_OLD_PROGRAM: &str = "old_program";
 pub const OUTCOME_FAILED: &str = "failed";
+/// The accepted key was shown, and the login was not tried.
+pub const OUTCOME_REACHED: &str = "reached";
 
 /// `servers.result.detail` with `unreachable`.
 pub const DETAIL_REFUSED: &str = "refused";
