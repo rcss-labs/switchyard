@@ -6143,6 +6143,7 @@ private slots:
     {
         Question q;
         q.id = id; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.detail = detail; q.yesNo = true;
+        q.brief = true; // one short line shown whole: the only permission that gets a Yes away from the card
         return q;
     }
     static Question messageQuestion()
