@@ -286,8 +286,8 @@ private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
         await settle()
         #expect(await index.calls == ["put agent:b"])
         await index.release()
-        await first.value
-        await second.value
+        _ = await first.value
+        _ = await second.value
         #expect(await index.names == ["second", "three"])
     }
 
@@ -318,7 +318,7 @@ private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
         let off = Task { await keeper.turnOff() }
         await settle()
         await index.release()
-        await write.value
+        _ = await write.value
         _ = await off.value
         #expect(await index.names == [])
     }
@@ -336,7 +336,7 @@ private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
         await settle()
         await index.release()
         _ = await turningOff.value
-        await during.value
+        _ = await during.value
         await keeper.follow(sessions: [agent("c", "three")], items: [], settings: on)
         #expect(await index.names == [])
 
@@ -383,7 +383,7 @@ private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
         await index.release()
         _ = await turningOff.value
         await index.fail()
-        await during.value
+        _ = await during.value
         await keeper.follow(sessions: [agent("a", "one"), agent("b", "two")], items: [], settings: on)
         #expect(await index.names == ["one", "two"])
     }

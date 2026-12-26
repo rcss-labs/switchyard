@@ -73,6 +73,7 @@ public enum Capabilities {
     public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let servers = "servers"
+    public static let launcher = "launcher"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
