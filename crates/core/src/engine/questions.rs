@@ -791,7 +791,6 @@ fn capped(text: &str) -> String {
     capped_cut(text).0
 }
 
-/// What `capped` gives, and whether the text was cut.
 /// What a permission or a plan shows: plain, its marks written out, then cut at 16 KB. A cut never
 /// splits a written-out mark, and a text that grows past 16 KB by being spelled counts as cut.
 fn shown_cut(text: &str) -> (String, bool) {
@@ -813,6 +812,7 @@ fn shown_cut(text: &str) -> (String, bool) {
     (text, true)
 }
 
+/// What `capped` gives, and whether the text was cut.
 fn capped_cut(text: &str) -> (String, bool) {
     let mut text = plain(text);
     if text.len() <= LONGEST_TEXT {
