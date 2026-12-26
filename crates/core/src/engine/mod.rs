@@ -661,7 +661,7 @@ impl Api for Engine {
             Call::CopiesBuildNames(p) => self.copies_build_names(p.project, p.names).await,
             Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),
             Call::HookAnswer(p) => self.hook_answer(scope, p).await,
-            Call::SessionsCreate(req) => self.sessions_create(req).await,
+            Call::SessionsCreate(req) => self.create_for_caller(scope, req, None).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),
             Call::SessionsContinue(p) => self.sessions_continue(&p.id).await,
             // From a Runner's link: the dispatcher checked that the session is on that host.
@@ -800,7 +800,7 @@ impl Api for Engine {
             Call::PullsMerge(p) => self.pulls_merge(p).await,
             Call::SearchQuery(p) => self.search_query(p).await,
             Call::SearchConversation(p) => self.search_conversation(p).await,
-            Call::SearchContinue(p) => self.search_continue(p).await,
+            Call::SearchContinue(p) => self.search_continue(scope, p).await,
             Call::LauncherQuery(p) => self.launcher_query(p).await,
             Call::SearchStatus => self.search_status().await,
             Call::SearchRebuild => self.search_rebuild().await,

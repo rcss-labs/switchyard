@@ -1403,6 +1403,14 @@ impl Engine {
         Some((client.conn.id, client_id.clone()))
     }
 
+    /// Whether this process is a registered client: an app.
+    pub(super) fn is_an_app(&self, pid: u32) -> bool {
+        self.runs()
+            .clients
+            .iter()
+            .any(|c| c.conn.peer_pid == Some(pid))
+    }
+
     fn terminals_register(&self, conn: &Conn, p: RegisterTerminal) -> ApiResult {
         // An app registers again when its screen changes: it is told once.
         let new = !self.runs().clients.iter().any(|c| c.conn.id == conn.id);

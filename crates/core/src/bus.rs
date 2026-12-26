@@ -11,6 +11,8 @@ pub type Line = Arc<str>;
 struct Subscriber {
     tx: mpsc::Sender<Line>,
     kill: Arc<watch::Sender<bool>>,
+    /// The process of the connection, where the kernel named it.
+    pid: Option<u32>,
 }
 
 /// Stands in front of the notices: one that it keeps is not sent (the hold).
@@ -31,10 +33,27 @@ impl EventBus {
 
     /// Registers a connection's outbound queue. `kill` is signalled if the queue overflows.
     pub fn subscribe(&self, conn_id: u64, tx: mpsc::Sender<Line>, kill: Arc<watch::Sender<bool>>) {
+        self.subscribe_process(conn_id, None, tx, kill);
+    }
+
+    /// `subscribe` for the connection of the process `pid`.
+    pub fn subscribe_process(
+        &self,
+        conn_id: u64,
+        pid: Option<u32>,
+        tx: mpsc::Sender<Line>,
+        kill: Arc<watch::Sender<bool>>,
+    ) {
         self.subs
             .lock()
             .unwrap()
-            .insert(conn_id, Subscriber { tx, kill });
+            .insert(conn_id, Subscriber { tx, kill, pid });
+    }
+
+    /// Whether the process `pid` has a connection that is subscribed.
+    pub fn has_subscriber_of(&self, pid: u32) -> bool {
+        let subs = self.subs.lock().unwrap();
+        subs.values().any(|sub| sub.pid == Some(pid))
     }
 
     pub fn unsubscribe(&self, conn_id: u64) {

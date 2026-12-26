@@ -151,8 +151,12 @@ impl Dispatcher {
                         "subscriptions need a connection",
                     )
                 })?;
-                self.bus
-                    .subscribe(conn.id, conn.out.clone(), conn.kill.clone());
+                self.bus.subscribe_process(
+                    conn.id,
+                    conn.peer_pid,
+                    conn.out.clone(),
+                    conn.kill.clone(),
+                );
                 Ok(json!({}))
             }
             other if *scope == Scope::Local && other.belongs_to_connection() => {
