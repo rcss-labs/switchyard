@@ -3550,7 +3550,7 @@ private slots:
         auto *inbox = s.itemNamed("searchInboxBox");
         QCOMPARE(names->property("text").toString(), QString("Find agents from the desktop's search"));
         QCOMPARE(inbox->property("text").toString(), QString("Also Inbox items"));
-        QCOMPARE(::textOf(s, "searchAgentsNote"), QString("Their names, ticket keys, projects and branches show as you type."));
+        QCOMPARE(::textOf(s, "searchAgentsNote"), QString("Their names, ticket keys, projects and branches show as you type. A name can be a ticket's title that somebody else wrote."));
         QCOMPARE(::textOf(s, "searchInboxNote"), QString("Titles of tickets and messages from other people."));
         QCOMPARE(::textOf(s, "searchDesktopLine"), QString("Switch the whole search off in: System Settings, Search, Plasma Search"));
         QCOMPARE(s.itemNamed("desktopSearchSection")->property("note").toString(), QString("Applies at once"));
@@ -3746,25 +3746,63 @@ private slots:
     }
 
     // A place is a program's wish, not a click: the Return that chose it in the search may still be down.
+    void a_return_held_over_after_a_place_sends_no_draft_data()
+    {
+        QTest::addColumn<QString>("place");
+        QTest::newRow("at the question") << "ask:s3";
+        QTest::newRow("an agent that waits") << "agent:s3";
+    }
     void a_return_held_over_after_a_place_sends_no_draft()
     {
+        QFETCH(QString, place);
         Harness s;
         QTemporaryDir out;
         openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(out.filePath("typed")));
         s.daemon.ask("s3", messageQuestion());
         QTRY_VERIFY(shown(s, "askBar"));
         s.controller.showInbox();
-        s.window->openPlace(parsePlace("ask:s3"), {});
+        s.window->openPlace(parsePlace(place), {});
         QTRY_VERIFY(s.itemNamed("answerField") && s.itemNamed("answerField")->hasActiveFocus());
         s.itemNamed("answerField")->setProperty("text", "a saved draft");
-        QKeyEvent held(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true); // the key repeating
-        QCoreApplication::sendEvent(s.window->quickWidget(), &held);
-        s.settle(400);
+        const auto repeat = [&s] {
+            QKeyEvent held(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true); // the key repeating
+            QCoreApplication::sendEvent(s.window->quickWidget(), &held);
+        };
+        repeat();
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return); // too soon to be meant for this question
+        repeat();
+        s.settle(700);
+        repeat(); // still the same key, however long it is down
+        s.settle(300);
         QVERIFY(s.daemon.answers.isEmpty());
         QCOMPARE(::textOf(s, "answerField"), QString("a saved draft"));
-        // A Return pressed anew is the owner's, at once: there is no waiting time.
         QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
         QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(fileContent(out.filePath("typed")), QByteArray());
+    }
+
+    void a_return_held_over_after_a_place_does_not_reach_the_terminal()
+    {
+        Harness s;
+        QTemporaryDir out;
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(out.filePath("typed")));
+        s.controller.showInbox();
+        s.window->openPlace(parsePlace("agent:s3"), {});
+        TerminalHost *host = s.window->terminalHost();
+        QTRY_VERIFY(host->isVisible() && host->isAncestorOf(QApplication::focusWidget()));
+        const auto repeat = [] {
+            QKeyEvent held(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true);
+            QCoreApplication::sendEvent(QApplication::focusWidget(), &held);
+        };
+        repeat();
+        s.settle(700);
+        repeat();
+        s.settle(300);
+        QCOMPARE(fileContent(out.filePath("typed")), QByteArray());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        QTRY_COMPARE(fileContent(out.filePath("typed")), QByteArray("\r"));
+        repeat(); // the owner's own key, held
+        QTRY_COMPARE(fileContent(out.filePath("typed")), QByteArray("\r\r"));
     }
 
     // The dialog was opened for one agent: a place that turns the page must not give it another.
