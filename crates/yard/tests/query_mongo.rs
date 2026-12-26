@@ -4,9 +4,11 @@
 mod mongo_script;
 
 use bson::{doc, Bson, Document};
-use mongo_script::{connect, md5_password, Cheat, Fake, Log, PASSWORD, USER};
+use mongo_script::{connect, md5_password, Cheat, Fake, Log, Scripted, PASSWORD, USER};
 use std::io::{Cursor, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use yard::query::mongo::{command, privileges, run, start, Session};
 use yard::query::{Ended, Failed, Go, Limits, Login, Refusal, RowSink, Secret};
 
@@ -189,6 +191,19 @@ fn a_writing_or_scripting_key_is_found_at_any_depth() {
     ] {
         assert_eq!(refused(text), Refusal::Script(key.into()), "{text}");
     }
+    // What the server itself uses runs JavaScript from plain strings.
+    for key in [
+        "$_internalJsEmit",
+        "$_internalJsReduce",
+        "$_internalAnything",
+    ] {
+        for text in [
+            format!(r#"{{"find":"o","filter":{{"a":[{{"{key}":{{"eval":"f"}}}}]}}}}"#),
+            format!(r#"{{"aggregate":"o","pipeline":[{{"{key}":{{}}}}]}}"#),
+        ] {
+            assert_eq!(refused(&text), Refusal::Script(key.into()), "{text}");
+        }
+    }
     // It waits for changes on a cursor that stays open.
     assert!(matches!(
         refused(r#"{"aggregate":"o","pipeline":[{"$changeStream":{}}]}"#),
@@ -234,6 +249,14 @@ fn what_is_checked_is_what_is_sent() {
 
 #[test]
 fn options_that_write_or_keep_a_cursor_are_not_the_agents() {
+    for text in [
+        r#"{"find":"o","$db":"other"}"#,
+        r#"{"$db":"other","find":"o"}"#,
+        r#"{"listDatabases":1,"$db":"shop"}"#,
+        r#"{"explain":{"find":"o","$db":"other"}}"#,
+    ] {
+        assert_eq!(refused(text), Refusal::Key("$db".into()), "{text}");
+    }
     for key in [
         "$readPreference",
         "$clusterTime",
@@ -266,7 +289,8 @@ fn the_limit_is_ours() {
             Some(Bson::Int64(n)) => *n,
             other => panic!("{key} is {other:?}"),
         };
-        assert!(document.get_bool("singleBatch").unwrap());
+        // With it a server hides that its 16 MB cut the answer.
+        assert!(!document.contains_key("singleBatch"));
         assert_eq!(number("limit"), number("batchSize"));
         assert_eq!(number("maxTimeMS"), 30_000);
         number("limit")
@@ -274,14 +298,14 @@ fn the_limit_is_ours() {
     assert_eq!(limit(r#"{"find":"o","limit":1000000}"#), 501);
     assert_eq!(limit(r#"{"find":"o"}"#), 501);
     assert_eq!(
-        limit(r#"{"find":"o","limit":3,"singleBatch":false,"batchSize":9}"#),
+        limit(r#"{"find":"o","limit":3,"singleBatch":true,"batchSize":9}"#),
         3
     );
     assert_eq!(limit(r#"{"find":"o","limit":0,"maxTimeMS":0}"#), 501);
     assert_eq!(limit(r#"{"find":"o","limit":-1}"#), 501);
 
     let document = sent(
-        r#"{"aggregate":"o","pipeline":[{"$limit":100000}],"cursor":{"batchSize":100000},"$db":"admin","maxTimeMS":999999}"#,
+        r#"{"aggregate":"o","pipeline":[{"$limit":100000}],"cursor":{"batchSize":100000},"maxTimeMS":999999}"#,
     );
     let stages = document.get_array("pipeline").unwrap();
     assert_eq!(stages.len(), 2);
@@ -296,6 +320,17 @@ fn the_limit_is_ours() {
         refused(r#"{"aggregate":"o","pipeline":{}}"#),
         Refusal::Invalid(_)
     ));
+    let explained = sent(r#"{"explain":{"find":"o","singleBatch":true}}"#);
+    assert!(!explained
+        .get_document("explain")
+        .unwrap()
+        .contains_key("singleBatch"));
+    // 0 would be no limit at all.
+    let document = command(r#"{"count":"o"}"#, 500, 0)
+        .unwrap()
+        .document()
+        .clone();
+    assert_eq!(document.get_i64("maxTimeMS").unwrap(), 1000);
     for name in ["listCollections", "listIndexes"] {
         let document = sent(&format!(r#"{{"{name}":"o"}}"#));
         assert_eq!(
@@ -309,16 +344,12 @@ fn the_limit_is_ours() {
 #[allow(non_snake_case)]
 fn listDatabases_goes_to_admin() {
     assert_eq!(
-        sent(r#"{"listDatabases":1,"$db":"shop"}"#)
-            .get_str("$db")
-            .unwrap(),
+        sent(r#"{"listDatabases":1}"#).get_str("$db").unwrap(),
         "admin"
     );
     let (mut session, log) = session(Fake::default());
     ask(&mut session, r#"{"listDatabases":1}"#, 500).0.unwrap();
-    ask(&mut session, r#"{"count":"o","$db":"other"}"#, 500)
-        .0
-        .unwrap();
+    ask(&mut session, r#"{"count":"o"}"#, 500).0.unwrap();
     let log = log.lock().unwrap();
     let dbs: Vec<&str> = log
         .requests
@@ -407,6 +438,7 @@ fn a_deployment_without_login_is_not_asked() {
 #[test]
 fn a_server_that_cannot_prove_itself_is_not_believed() {
     for (cheat, iterations) in [
+        (Cheat::No, 4095),
         (Cheat::Signature, 4096),
         (Cheat::Silent, 4096),
         (Cheat::Nonce, 4096),
@@ -414,6 +446,15 @@ fn a_server_that_cannot_prove_itself_is_not_believed() {
         (Cheat::No, 1_000_001),
         (Cheat::No, u32::MAX),
     ] {
+        for mechanisms in [vec!["SCRAM-SHA-256"], vec!["SCRAM-SHA-1"]] {
+            let (session, _, _) = login(Fake {
+                mechanisms,
+                cheat,
+                iterations,
+                ..Fake::default()
+            });
+            assert!(matches!(session, Err(Failed::Protocol)), "{iterations}");
+        }
         let (session, log, _) = login(Fake {
             cheat,
             iterations,
@@ -579,4 +620,184 @@ fn a_message_longer_than_it_says_is_a_protocol_error() {
     }
     let old = mongo_script::message(1, &doc! {"ok": 1.0, "maxWireVersion": 5});
     assert!(matches!(of(old), Some(Failed::Unsupported(_))));
+}
+
+#[test]
+fn the_password_is_prepared_and_a_longer_exchange_is_finished() {
+    let (stream, _) = connect(Fake {
+        mechanisms: vec!["SCRAM-SHA-256"],
+        password: "IX",
+        ..Fake::default()
+    });
+    let who = Login {
+        user: USER.into(),
+        database: "shop".into(),
+    };
+    // A soft hyphen is nothing to SASLprep.
+    let typed = || Ok(Secret::new("I\u{ad}X".into()));
+    assert!(start(stream, &who, &mut { typed }, &Limits::default()).is_ok());
+
+    let (session, log, _) = login(Fake {
+        unfinished: true,
+        ..Fake::default()
+    });
+    assert!(session.is_ok(), "{:?}", session.err());
+    let names = log.lock().unwrap().names();
+    assert_eq!(names.iter().filter(|n| *n == "saslContinue").count(), 2);
+}
+
+#[test]
+fn a_secondary_may_be_read() {
+    let (mut session, log) = session(Fake::default());
+    ask(&mut session, r#"{"count":"o"}"#, 500).0.unwrap();
+    privileges(&mut session).unwrap();
+    let log = log.lock().unwrap();
+    let asked: Vec<&Document> = log
+        .requests
+        .iter()
+        .filter(|request| {
+            ["listCollections", "count", "connectionStatus"]
+                .iter()
+                .any(|name| request.contains_key(name))
+        })
+        .collect();
+    assert_eq!(asked.len(), 3);
+    for request in asked {
+        assert_eq!(
+            request.get_document("$readPreference").unwrap(),
+            &doc! {"mode": "primaryPreferred"}
+        );
+    }
+}
+
+#[test]
+fn only_a_missing_login_asks_for_the_password() {
+    let (session, _, asked) = login(Fake {
+        refusal: (18, "AuthenticationFailed"),
+        ..Fake::default()
+    });
+    assert!(session.is_ok());
+    assert_eq!(asked, 1);
+    let (session, log, asked) = login(Fake {
+        refusal: (13435, "NotPrimaryNoSecondaryOk"),
+        ..Fake::default()
+    });
+    assert!(
+        matches!(session, Err(Failed::Database { code, .. }) if code == "NotPrimaryNoSecondaryOk")
+    );
+    assert_eq!(asked, 0);
+    assert!(!log
+        .lock()
+        .unwrap()
+        .names()
+        .contains(&"saslStart".to_owned()));
+}
+
+#[test]
+fn a_server_cannot_make_yard_hold_much() {
+    let who = Login {
+        user: USER.into(),
+        database: "shop".into(),
+    };
+    // Before the login no answer is large.
+    let big = doc! {"ok": 1.0, "maxWireVersion": 25, "padding": "x".repeat(1 << 20)};
+    let stream = Box::new(Canned(Cursor::new(mongo_script::message(1, &big))));
+    let started = start(stream, &who, &mut || panic!("asked"), &Limits::default());
+    assert!(matches!(started, Err(Failed::Protocol)));
+    // Nor may a small message become a great many values.
+    let (mut session, _) = session(Fake {
+        answer: Box::new(|request| match request.keys().next().unwrap().as_str() {
+            "count" => doc! {"ok": 1.0, "values": vec![Bson::Null; 2_000_001]},
+            "distinct" => doc! {"ok": 1.0, "values": vec![Bson::Null; 100_000]},
+            "dbStats" => doc! {"ok": 1.0, "text": "x".repeat(2 << 20)},
+            _ => doc! {"ok": 1.0},
+        }),
+        ..Fake::default()
+    });
+    ask(&mut session, r#"{"distinct":"o"}"#, 500).0.unwrap();
+    ask(&mut session, r#"{"dbStats":1}"#, 500).0.unwrap();
+    assert!(matches!(
+        ask(&mut session, r#"{"count":"o"}"#, 500).0,
+        Err(Failed::Unsupported(_))
+    ));
+}
+
+#[test]
+fn the_servers_error_is_cut() {
+    let (mut session, _) = session(Fake {
+        answer: Box::new(|_| {
+            doc! {"ok": 0.0, "codeName": "c".repeat(5000), "errmsg": "\u{e9}".repeat(5000)}
+        }),
+        ..Fake::default()
+    });
+    let Err(Failed::Database { code, message }) = ask(&mut session, r#"{"count":"o"}"#, 500).0
+    else {
+        panic!("not the database's error");
+    };
+    assert_eq!(message, "\u{e9}".repeat(2000));
+    assert_eq!(code, "c".repeat(64));
+}
+
+#[test]
+fn a_checksum_is_passed_over() {
+    let mut hello = mongo_script::message(1, &doc! {"ok": 1.0, "maxWireVersion": 25});
+    hello[16] = 1;
+    hello.extend([0xab; 4]);
+    let length = hello.len() as i32;
+    hello[..4].copy_from_slice(&length.to_le_bytes());
+    hello.extend(mongo_script::message(2, &doc! {"ok": 1.0}));
+    let who = Login {
+        user: USER.into(),
+        database: "shop".into(),
+    };
+    let stream = Box::new(Canned(Cursor::new(hello)));
+    assert!(start(stream, &who, &mut || panic!("asked"), &Limits::default()).is_ok());
+}
+
+/// Once switched on, a byte at a time and slowly.
+struct Trickle(Box<Scripted>, Arc<AtomicBool>);
+
+impl Read for Trickle {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if !self.1.load(Ordering::Relaxed) {
+            return self.0.read(out);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let most = out.len().min(1);
+        self.0.read(&mut out[..most])
+    }
+}
+
+impl Write for Trickle {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.write(data)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_server_that_trickles_is_left_in_time() {
+    let (stream, _) = connect(Fake {
+        open: true,
+        answer: Box::new(|_| doc! {"ok": 1.0, "text": "x".repeat(1000)}),
+        ..Fake::default()
+    });
+    let slow = Arc::new(AtomicBool::new(false));
+    let who = Login {
+        user: USER.into(),
+        database: "shop".into(),
+    };
+    let stream = Box::new(Trickle(stream, slow.clone()));
+    let mut session = start(stream, &who, &mut || panic!("asked"), &Limits::default())
+        .unwrap_or_else(|f| panic!("{f:?}"));
+    session.set_patience(Duration::from_millis(200));
+    slow.store(true, Ordering::Relaxed);
+    let started = Instant::now();
+    assert_eq!(
+        ask(&mut session, r#"{"count":"o"}"#, 500).0,
+        Err(Failed::Timeout)
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
 }

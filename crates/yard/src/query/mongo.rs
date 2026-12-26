@@ -16,7 +16,8 @@ use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const READING: [&str; 9] = [
@@ -58,6 +59,20 @@ const MAX_MESSAGE: usize = 48_000_000;
 const MAX_ANSWER_DEPTH: usize = 250;
 /// The header, the flags, the kind of the section and the smallest document.
 const MIN_MESSAGE: usize = 26;
+/// Before the login the server is anybody.
+const MAX_LOGIN_MESSAGE: usize = 1 << 20;
+/// Values in an answer, at any depth: a small one in the message is a large one in memory.
+const MAX_VALUES: usize = 2_000_000;
+/// The server's own words about an error, in characters.
+const MOST_CODE: usize = 64;
+const MOST_MESSAGE: usize = 2000;
+const LOGIN_TIME: Duration = Duration::from_secs(30);
+/// What a command may take beyond its `maxTimeMS`.
+const GRACE: Duration = Duration::from_secs(5);
+/// For `killCursors`, when the answer is already here.
+const LAST_WAIT: Duration = Duration::from_secs(1);
+/// The codes of a command that needs a login.
+const NEEDS_LOGIN: [i64; 2] = [13, 18];
 const OP_MSG: i32 = 2013;
 const CHECKSUM_PRESENT: u32 = 1;
 /// `OP_MSG`.
@@ -101,6 +116,9 @@ pub fn command(text: &str, rows: u32, seconds: u32) -> Result<Command, Refusal> 
         ))
     })?;
 
+    if document.contains_key("$db") {
+        return Err(Refusal::Key("$db".into()));
+    }
     let mut name = first_key(&document)?;
     let explained = name == EXPLAIN;
     if explained {
@@ -116,18 +134,20 @@ pub fn command(text: &str, rows: u32, seconds: u32) -> Result<Command, Refusal> 
     check_options(&document)?;
     if let Ok(inner) = document.get_document_mut(EXPLAIN) {
         check_options(inner)?;
-        inner.remove("$db");
+        inner.remove("singleBatch");
         inner.remove("maxTimeMS");
         if name == "aggregate" && !inner.contains_key("cursor") {
             inner.insert("cursor", Document::new());
         }
     }
 
-    document.remove("$db");
+    // With it a server hides that its 16 MB cut the answer. `limit` ends the cursor too.
+    document.remove("singleBatch");
     if name == "listDatabases" {
         document.insert("$db", "admin");
     }
-    document.insert("maxTimeMS", i64::from(seconds) * 1000);
+    // 0 would be no limit.
+    document.insert("maxTimeMS", i64::from(seconds.max(1)) * 1000);
     if !explained {
         limit(&mut document, &name, i64::from(rows) + 1)?;
     }
@@ -177,7 +197,8 @@ fn check_document(document: &Document) -> Result<(), Refusal> {
         if WRITING.contains(&key) {
             return Err(Refusal::Writes(key.into()));
         }
-        if SCRIPTING.contains(&key) {
+        // What the server itself uses, some of which runs JavaScript from plain strings.
+        if SCRIPTING.contains(&key) || key.starts_with("$_internal") {
             return Err(Refusal::Script(key.into()));
         }
         if key == "$changeStream" {
@@ -202,9 +223,10 @@ fn check_value(value: &Bson) -> Result<(), Refusal> {
 }
 
 fn check_options(command: &Document) -> Result<(), Refusal> {
-    match command.keys().find(|key| {
-        NOT_THE_AGENTS.contains(&key.as_str()) || (key.starts_with('$') && *key != "$db")
-    }) {
+    match command
+        .keys()
+        .find(|key| NOT_THE_AGENTS.contains(&key.as_str()) || key.starts_with('$'))
+    {
         Some(key) => Err(Refusal::Key(key.clone())),
         None => Ok(()),
     }
@@ -223,7 +245,6 @@ fn limit(command: &mut Document, name: &str, most: i64) -> Result<(), Refusal> {
             let ours = if asked > 0 { asked.min(most) } else { most };
             command.insert("limit", ours);
             command.insert("batchSize", ours);
-            command.insert("singleBatch", true);
         }
         "aggregate" => {
             let Ok(pipeline) = command.get_array_mut("pipeline") else {
@@ -245,6 +266,19 @@ pub struct Session {
     stream: Box<dyn Stream>,
     database: String,
     request: i32,
+    /// The largest message that is taken now.
+    most: usize,
+    /// The stream times out when the server says nothing; this one ends a server that says a
+    /// little now and then.
+    deadline: Instant,
+    patience: Duration,
+}
+
+impl Session {
+    /// How long a command may take here, instead of its limit and a few seconds more.
+    pub fn set_patience(&mut self, patience: Duration) {
+        self.patience = patience;
+    }
 }
 
 /// `hello`, then SCRAM where the deployment wants a login.
@@ -252,12 +286,15 @@ pub fn start(
     stream: Box<dyn Stream>,
     login: &Login,
     ask: AskSecret,
-    _limits: &Limits,
+    limits: &Limits,
 ) -> Result<Session, Failed> {
     let mut session = Session {
         stream,
         database: login.database.clone(),
         request: 0,
+        most: MAX_LOGIN_MESSAGE,
+        deadline: Instant::now() + LOGIN_TIME,
+        patience: Duration::from_secs(u64::from(limits.seconds.max(1))) + GRACE,
     };
     let hello = session.call(&doc! {
         "hello": 1,
@@ -269,17 +306,23 @@ pub fn start(
         return Err(Failed::Unsupported("MongoDB older than 3.6"));
     }
     // `hello` does not say whether a login is needed: a command that needs one does.
-    let open = session.call(&doc! {
+    let probe = session.call(&readable(doc! {
         "listCollections": 1,
         "filter": {"name": ""},
         "nameOnly": true,
         "$db": &login.database,
-    })?;
-    if answered(&open).is_err() {
+    }))?;
+    if let Err(refused) = answered(&probe) {
+        if !number(&probe, "code").is_some_and(|code| NEEDS_LOGIN.contains(&code)) {
+            return Err(refused);
+        }
         let mechanism = Mechanism::offered(&hello)?;
         let password = ask()?;
+        // Getting the password may have taken the owner a while.
+        session.deadline = Instant::now() + LOGIN_TIME;
         session.log_in(mechanism, &login.user, &password)?;
     }
+    session.most = MAX_MESSAGE;
     Ok(session)
 }
 
@@ -292,7 +335,8 @@ pub fn run(
     if !document.contains_key("$db") {
         document.insert("$db", &session.database);
     }
-    let mut reply = session.call(&document)?;
+    session.deadline = Instant::now() + session.patience;
+    let mut reply = session.call(&readable(document))?;
     answered(&reply)?;
 
     let rows = command.rows as usize;
@@ -324,13 +368,20 @@ pub fn run(
 
 /// `connectionStatus` with `showPrivileges`, for the check of the login.
 pub fn privileges(session: &mut Session) -> Result<Document, Failed> {
-    let reply = session.call(&doc! {
+    session.deadline = Instant::now() + session.patience;
+    let reply = session.call(&readable(doc! {
         "connectionStatus": 1,
         "showPrivileges": true,
         "$db": "admin",
-    })?;
+    }))?;
     answered(&reply)?;
     Ok(reply)
+}
+
+/// Also on a secondary, which refuses a read that does not say so.
+fn readable(mut command: Document) -> Document {
+    command.insert("$readPreference", doc! {"mode": "primaryPreferred"});
+    command
 }
 
 fn number(document: &Document, key: &str) -> Option<i64> {
@@ -351,11 +402,12 @@ fn answered(reply: &Document) -> Result<(), Failed> {
     if code == TIME_EXPIRED {
         return Err(Failed::Timeout);
     }
+    let cut = |text: &str, most: usize| text.chars().take(most).collect::<String>();
     Err(Failed::Database {
         code: reply
             .get_str("codeName")
-            .map_or_else(|_| code.to_string(), str::to_owned),
-        message: reply.get_str("errmsg").unwrap_or_default().to_owned(),
+            .map_or_else(|_| code.to_string(), |name| cut(name, MOST_CODE)),
+        message: cut(reply.get_str("errmsg").unwrap_or_default(), MOST_MESSAGE),
     })
 }
 
@@ -384,21 +436,34 @@ impl Session {
         self.receive()
     }
 
+    fn fill(&mut self, mut buffer: &mut [u8]) -> Result<(), Failed> {
+        while !buffer.is_empty() {
+            if Instant::now() > self.deadline {
+                return Err(Failed::Timeout);
+            }
+            match self.stream.read(buffer) {
+                Ok(0) => return Err(Failed::Closed),
+                Ok(read) => buffer = &mut buffer[read..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(lost(error)),
+            }
+        }
+        Ok(())
+    }
+
     fn receive(&mut self) -> Result<Document, Failed> {
         let mut length = [0; 4];
-        self.stream.read_exact(&mut length).map_err(lost)?;
+        self.fill(&mut length)?;
         let length = usize::try_from(i32::from_le_bytes(length)).map_err(|_| Failed::Protocol)?;
-        if !(MIN_MESSAGE..=MAX_MESSAGE).contains(&length) {
+        if !(MIN_MESSAGE..=self.most).contains(&length) {
             return Err(Failed::Protocol);
         }
         // Grows with what arrives: the length is only the server's word.
         let mut message = Vec::new();
-        (&mut self.stream)
-            .take(length as u64 - 4)
-            .read_to_end(&mut message)
-            .map_err(lost)?;
-        if message.len() != length - 4 {
-            return Err(Failed::Closed);
+        while message.len() < length - 4 {
+            let have = message.len();
+            message.resize(have + (length - 4 - have).min(64 * 1024), 0);
+            self.fill(&mut message[have..])?;
         }
         let word = |at: usize| i32::from_le_bytes(message[at..at + 4].try_into().expect("4 bytes"));
         let flags = word(12) as u32;
@@ -413,9 +478,7 @@ impl Session {
         let end = message.len() - if flags & CHECKSUM_PRESENT != 0 { 4 } else { 0 };
         let body = message.get(17..end).ok_or(Failed::Protocol)?;
         let raw = RawDocument::from_bytes(body).map_err(|_| Failed::Protocol)?;
-        if !shallow(raw, MAX_ANSWER_DEPTH) {
-            return Err(Failed::Protocol);
-        }
+        bounded(raw, MAX_ANSWER_DEPTH, &mut 0)?;
         // A text that is not UTF-8 in somebody's data must not hide the rest.
         Utf8Lossy::<Document>::try_from(raw)
             .map(|document| document.0)
@@ -425,6 +488,7 @@ impl Session {
     /// Ends a cursor that stayed open. The answer is read and not looked at.
     fn kill(&mut self, namespace: &str, id: i64) {
         if let Some((database, collection)) = namespace.split_once('.') {
+            self.deadline = Instant::now() + LAST_WAIT;
             let _ = self.call(&doc! {"killCursors": collection, "cursors": [id], "$db": database});
         }
     }
@@ -529,17 +593,31 @@ impl Session {
     }
 }
 
-/// Whether an answer is nested little enough to be read.
-fn shallow(document: &RawDocument, levels: usize) -> bool {
-    levels > 0
-        && document.iter().all(|element| match element {
-            Ok((_, RawBsonRef::Document(inner))) => shallow(inner, levels - 1),
+/// That an answer is nested little enough and holds few enough values to be read.
+fn bounded(document: &RawDocument, levels: usize, values: &mut usize) -> Result<(), Failed> {
+    if levels == 0 {
+        return Err(Failed::Protocol);
+    }
+    for element in document.iter() {
+        let (_, value) = element.map_err(|_| Failed::Protocol)?;
+        *values += 1;
+        if *values > MAX_VALUES {
+            return Err(Failed::Unsupported(
+                "an answer with more than 2,000,000 values",
+            ));
+        }
+        let inner = match value {
+            RawBsonRef::Document(inner) => inner,
             // An array is written as a document.
-            Ok((_, RawBsonRef::Array(inner))) => RawDocument::from_bytes(inner.as_bytes())
-                .is_ok_and(|inner| shallow(inner, levels - 1)),
-            Ok((_, RawBsonRef::JavaScriptCodeWithScope(code))) => shallow(code.scope, levels - 1),
-            other => other.is_ok(),
-        })
+            RawBsonRef::Array(inner) => {
+                RawDocument::from_bytes(inner.as_bytes()).map_err(|_| Failed::Protocol)?
+            }
+            RawBsonRef::JavaScriptCodeWithScope(code) => code.scope,
+            _ => continue,
+        };
+        bounded(inner, levels - 1, values)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -587,8 +665,9 @@ impl Mechanism {
         }
     }
 
-    /// The client's proof and the server's. Every buffer here that holds the password, or what
-    /// is as good as it, is wiped; the hash states inside the crates cannot be.
+    /// The client's proof and the server's. The password, its MD5 form, the salted password
+    /// and the keys are kept in buffers that are wiped. Not wiped: what SASLprep allocates for
+    /// itself, the hash states, and the arrays that the crates hand over by value.
     fn sums(
         self,
         user: &str,

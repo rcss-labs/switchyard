@@ -35,6 +35,12 @@ pub struct Fake {
     pub open: bool,
     pub iterations: u32,
     pub cheat: Cheat,
+    /// What the server holds for the user: SASLprep's form of the password.
+    pub password: &'static str,
+    /// The login takes one exchange more, as without `skipEmptyExchange`.
+    pub unfinished: bool,
+    /// How the probe for a login is refused.
+    pub refusal: (i32, &'static str),
     pub wire: i32,
     /// The answer of a command that is not part of the login.
     pub answer: Answer,
@@ -47,6 +53,9 @@ impl Default for Fake {
             open: false,
             iterations: 4096,
             cheat: Cheat::No,
+            password: PASSWORD,
+            unfinished: false,
+            refusal: (13, "Unauthorized"),
             wire: 25,
             answer: Box::new(|_| doc! {"ok": 1.0}),
         }
@@ -186,7 +195,8 @@ impl Server {
             Some("saslStart") => self.sasl_start(request),
             Some("saslContinue") => self.sasl_continue(request),
             _ if !self.fake.open && !self.logged_in => {
-                failure(13, "Unauthorized", "command requires authentication")
+                let (code, name) = self.fake.refusal;
+                failure(code, name, "command requires authentication")
             }
             _ => (self.fake.answer)(request),
         }
@@ -216,6 +226,10 @@ impl Server {
     }
 
     fn sasl_continue(&mut self, request: &Document) -> Document {
+        if self.logged_in {
+            assert!(request.get_binary_generic("payload").unwrap().is_empty());
+            return doc! {"ok": 1.0, "conversationId": 1, "done": true, "payload": binary("")};
+        }
         let exchange = self.exchange.take().unwrap();
         let payload = String::from_utf8(request.get_binary_generic("payload").unwrap().clone());
         let payload = payload.unwrap();
@@ -228,7 +242,8 @@ impl Server {
         let iterations = self.fake.iterations;
         let (salted, mac, hash): Sums = if exchange.sha256 {
             let mut salted = vec![0; 32];
-            pbkdf2::pbkdf2_hmac::<Sha256>(PASSWORD.as_bytes(), SALT, iterations, &mut salted);
+            let password = self.fake.password.as_bytes();
+            pbkdf2::pbkdf2_hmac::<Sha256>(password, SALT, iterations, &mut salted);
             (salted, hmac256, |data| Sha256::digest(data).to_vec())
         } else {
             let mut salted = vec![0; 20];
@@ -252,6 +267,7 @@ impl Server {
             _ => {}
         }
         let last = format!("v={}", STANDARD.encode(server));
-        doc! {"ok": 1.0, "conversationId": 1, "done": true, "payload": binary(&last)}
+        let done = !self.fake.unfinished;
+        doc! {"ok": 1.0, "conversationId": 1, "done": done, "payload": binary(&last)}
     }
 }
