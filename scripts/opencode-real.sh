@@ -11,7 +11,7 @@ folder=${TMPDIR:-/tmp}/$name
 
 usage() {
   cat <<U
-usage: scripts/opencode-real.sh [run [--keep-image] | down [--keep-image] | check | -h|--help]
+usage: scripts/opencode-real.sh [run | test | down [--keep-image] | check | -h|--help] [--keep-image]
 
 Tries the real OpenCode 2 (the version and checksum are in opencode-real/Dockerfile) with no
 account and no key.
@@ -21,6 +21,11 @@ account and no key.
                      opencode-real/record.sh in it, which drives OpenCode against provider.py;
                      copies the recorded events to crates/yard/tests/fixtures/opencode; then
                      does down.
+  test               builds the image and the Core and yard of this checkout (debug); starts a
+                     container with --network none and no mount; copies in the binaries, the
+                     provider and opencode-real/session.py; runs the scenario there: OpenCode
+                     from the first message to the stop, through Core and yard run. Prints
+                     "ok" or "FAILED" per check; exit 1 when one failed. Then does down.
   down               removes the container, the image (unless --keep-image) and the folder
                      $folder.
   check              fails when something of the above is left.
@@ -58,6 +63,25 @@ check() {
   echo "opencode-real: nothing left"
 }
 
+test_run() {
+  local keep=${1:-} status=0
+  down --keep-image
+  trap 'down '"$keep" EXIT
+  trap 'exit 130' INT TERM
+  (cd "$root" && CARGO_BUILD_JOBS=4 cargo +1.94.1 build -p switchyard-core -p yard)
+  docker build -t "$image" "$files"
+  docker run -d --init --name "$name" --network none "$image" >/dev/null
+  docker exec "$name" mkdir -p /home/tester/switchyard /home/tester/.config/opencode
+  docker cp "$root/target/debug/switchyard-core" "$name:/home/tester/switchyard/switchyard-core"
+  docker cp "$root/target/debug/yard" "$name:/home/tester/switchyard/yard"
+  docker cp "$files/provider.py" "$name:/home/tester/provider.py"
+  docker cp "$files/session.py" "$name:/home/tester/session.py"
+  docker cp "$files/opencode.jsonc" "$name:/home/tester/.config/opencode/opencode.jsonc"
+  docker exec "$name" mkdir -p /home/tester/logs
+  docker exec "$name" python3 -I /home/tester/session.py || status=$?
+  return "$status"
+}
+
 run() {
   local keep=${1:-} status=0
   down --keep-image
@@ -81,7 +105,7 @@ keep=""
 command=run
 for argument in "$@"; do
   case $argument in
-    run | down | check) command=$argument ;;
+    run | test | down | check) command=$argument ;;
     --keep-image) keep=--keep-image ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
@@ -90,6 +114,7 @@ done
 command -v docker >/dev/null || { echo "opencode-real: Docker is needed" >&2; exit 3; }
 case $command in
   run) run "$keep" ;;
+  test) test_run "$keep" ;;
   down) down "$keep" ;;
   check) check ;;
 esac
