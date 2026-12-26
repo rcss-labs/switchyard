@@ -157,6 +157,20 @@ pub struct RdpProgram {
 /// The sentence for an address that holds a user name, a port or a scheme.
 pub const ADDRESS_IN_PARTS: &str = "Put the user name and the port into their own fields.";
 
+/// Why `servers.save` refuses a server: the field an app shows the sentence beside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldProblem {
+    pub field: &'static str,
+    pub message: String,
+}
+
+fn refused(field: &'static str, message: impl Into<String>) -> Result<(), FieldProblem> {
+    Err(FieldProblem {
+        field,
+        message: message.into(),
+    })
+}
+
 fn plain(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
 }
@@ -191,41 +205,44 @@ pub fn user_ok(protocol: &str, user: &str) -> bool {
         && user.chars().all(|c| plain(c) || matches!(c, '\\' | '@'))
 }
 
-/// A full path or one below the home folder.
+/// A full path or one below the home folder, without `%` and `${`: `ssh` expands those in `-i`
+/// and would open another file than the one that was checked.
 pub fn key_file_ok(path: &str) -> bool {
     path.len() <= 1024
         && (path.starts_with('/') || path.starts_with("~/"))
         && !path.chars().any(char::is_control)
+        && !path.contains('%')
+        && !path.contains("${")
 }
 
 impl ServerInput {
-    /// Every rule of `servers.save` that needs no stored state. The error names the field.
-    pub fn validate(&self) -> Result<(), String> {
+    /// Every rule of `servers.save` that needs no stored state.
+    pub fn validate(&self) -> Result<(), FieldProblem> {
         if !name_ok(&self.name) {
-            return Err(
-                "The name is 1 to 40 letters, digits, \"-\", \"_\" or \".\", and begins \
-                        with a letter or digit."
-                    .into(),
+            return refused(
+                "name",
+                "The name is 1 to 40 letters, digits, \"-\", \"_\" or \".\", and begins with \
+                 a letter or digit.",
             );
         }
         if !PROTOCOLS.contains(&self.protocol.as_str()) {
-            return Err("The protocol is ssh or rdp.".into());
+            return refused("protocol", "The protocol is ssh or rdp.");
         }
         if let Some(problem) = address_problem(&self.address) {
-            return Err(problem.into());
+            return refused("address", problem);
         }
         if self.port == Some(0) {
-            return Err("The port is 1 to 65535.".into());
+            return refused("port", "The port is 1 to 65535.");
         }
         if self
             .user
             .as_deref()
             .is_some_and(|user| !user_ok(&self.protocol, user))
         {
-            return Err(
-                "The user name is at most 64 letters, digits, \".\", \"_\" or \"-\", \
-                        and does not begin with \"-\"."
-                    .into(),
+            return refused(
+                "user",
+                "The user name is at most 64 letters, digits, \".\", \"_\" or \"-\", and does \
+                 not begin with \"-\".",
             );
         }
         let auth = self.auth.as_str();
@@ -235,18 +252,24 @@ impl ServerInput {
             _ => false,
         };
         if !auth_fits {
-            return Err(format!(
-                "This way of signing in (auth) is not one of {}.",
-                self.protocol
-            ));
+            return refused(
+                "auth",
+                format!(
+                    "This way of signing in (auth) is not one of {}.",
+                    self.protocol
+                ),
+            );
         }
         match &self.key_file {
             Some(path) if auth == AUTH_KEY_FILE && key_file_ok(path) => Ok(()),
             None if auth != AUTH_KEY_FILE => Ok(()),
             Some(_) if auth != AUTH_KEY_FILE => {
-                Err("A key file goes with \"Key file\" only.".into())
+                refused("key_file", "A key file goes with \"Key file\" only.")
             }
-            _ => Err("The key file is a full path or one that begins with ~/.".into()),
+            _ => refused(
+                "key_file",
+                "The key file is a full path or one that begins with ~/, without % and ${.",
+            ),
         }
     }
 }
@@ -444,7 +467,12 @@ mod tests {
             )
             .validate()
         };
-        for path in ["/k", "~/.ssh/id deploy", &format!("/{}", "k".repeat(1023))] {
+        for path in [
+            "/k",
+            "~/.ssh/id deploy",
+            "/k$HOME",
+            &format!("/{}", "k".repeat(1023)),
+        ] {
             assert_eq!(key(path), Ok(()), "{path}");
         }
         for path in [
@@ -455,6 +483,9 @@ mod tests {
             "~other/k",
             "",
             "/a\nb",
+            "~/%d/k",
+            "/k%",
+            "/${HOME}/k",
             &format!("/{}", "k".repeat(1024)),
         ] {
             assert!(key(path).is_err(), "{path:?}");
