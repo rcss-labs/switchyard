@@ -466,7 +466,9 @@ fn server<'a>(list: &'a Value, id: &str) -> &'a Value {
 
 fn result(session: &str, id: &str, list: &Value, outcome: &str) -> Value {
     let revision = server(list, id)["revision"].clone();
-    json!({"session_id": session, "id": id, "revision": revision, "outcome": outcome})
+    let attempt = "0123456789abcdef0123456789abcdef";
+    json!({"session_id": session, "id": id, "attempt": attempt, "revision": revision,
+           "outcome": outcome})
 }
 
 /// Sends `servers.try` on a connection of its own, and gives it once the check runs.

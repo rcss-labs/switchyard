@@ -92,6 +92,8 @@ impl Engine {
         self.servers_result(ServersResultParams {
             session_id: p.session_id.clone(),
             id: p.id.clone(),
+            // Core's own word on the check, of no connection `yard` made.
+            attempt: uuid::Uuid::new_v4().simple().to_string(),
             revision: now.revision,
             outcome: outcome.into(),
             detail: Some(detail),
