@@ -247,7 +247,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS session_servers (
                 session_id TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL,
                 data TEXT NOT NULL, PRIMARY KEY (session_id, id));
-             CREATE TABLE IF NOT EXISTS server_secret_leftovers (account TEXT PRIMARY KEY);",
+             CREATE TABLE IF NOT EXISTS server_secret_leftovers (account TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS agent_usage_seen (
+                session_id TEXT NOT NULL, conversation_id TEXT NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY (session_id, conversation_id));",
         )?;
         let store = Self {
             conn: Mutex::new(conn),
