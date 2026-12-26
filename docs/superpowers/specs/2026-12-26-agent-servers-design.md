@@ -225,7 +225,7 @@ The key helper gets the attempt as an argument and reports it with the key; for 
 | removed, or forgotten with its host | deleted | deleted |
 | opened by another agent | none: an agent gets no servers from its opener | |
 
-A key store entry is `SESSION.SERVER` under the service `switchyard-server`. One that could not be deleted is written down and deleted at the next start of Core. At every start Core also deletes the entries and rows of sessions that are gone, which covers a crash and a return from an older version.
+A key store entry is `SESSION.SERVER.PART` under the service `switchyard-server`. Every saved secret gets a new one, named in the row of the server once it is written, so that a late or cut-off write is never read. An entry that no row names is written down until it is deleted. One that could not be deleted is written down and deleted at the next start of Core. At every start Core also deletes the entries and rows of sessions that are gone, which covers a crash and a return from an older version.
 
 ## "Try the connection"
 

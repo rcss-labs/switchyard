@@ -34,6 +34,11 @@ struct Keychain {
     /// Milliseconds the next writes, reads or deletions take.
     slow_set: AtomicU64,
     slow_get: AtomicU64,
+    /// The next writes store and then do not answer for this long: what a stop of Core
+    /// between a write and the row leaves.
+    stuck_after_set: AtomicU64,
+    /// Nothing can be deleted.
+    keeps: AtomicBool,
 }
 
 fn wait(slow: &AtomicU64) {
@@ -75,10 +80,14 @@ impl KeychainBackend for Keychain {
         self.check()?;
         let key = (service.to_string(), account.to_string());
         self.entries.lock().unwrap().insert(key, value.clone());
+        wait(&self.stuck_after_set);
         Ok(())
     }
     fn delete(&self, service: &str, account: &str) -> Result<(), KeychainError> {
         self.check()?;
+        if self.keeps.load(Ordering::SeqCst) {
+            return Err(KeychainError("the entry cannot be deleted".into()));
+        }
         let key = (service.to_string(), account.to_string());
         self.entries.lock().unwrap().remove(&key);
         Ok(())
@@ -851,30 +860,69 @@ fn leftovers(w: &World) -> Vec<String> {
     w.rig.store().secret_leftovers().unwrap()
 }
 
+/// The key store entry each row names, with the address of the row.
+fn entries_named(w: &World, s: &str) -> Vec<(String, String)> {
+    let rows = w.rig.store().servers_of(s).unwrap();
+    rows.iter()
+        .filter_map(|row| {
+            let data: Value = serde_json::from_str(&row.data).unwrap();
+            let entry = data["entry"].as_str()?.to_string();
+            Some((entry, data["server"]["address"].as_str()?.to_string()))
+        })
+        .collect()
+}
+
+/// No entry of the key store is without a row or a note, and what a row can be read with is
+/// the password that was typed for its address.
+fn accounted(w: &World, s: &str, typed_for: &[(&str, &str)]) {
+    let rows = entries_named(w, s);
+    let notes = leftovers(w);
+    for (account, value) in w.keychain.server_entries() {
+        let row = rows.iter().find(|(entry, _)| *entry == account);
+        assert!(
+            row.is_some() || notes.contains(&account),
+            "{account} has no row and no note"
+        );
+        if let Some((_, address)) = row {
+            assert!(
+                typed_for.contains(&(address.as_str(), value.as_str())),
+                "the password under {address} was typed for another address"
+            );
+        }
+    }
+}
+
+fn values(w: &World) -> Vec<String> {
+    let entries = w.keychain.server_entries();
+    entries.into_iter().map(|(_, value)| value).collect()
+}
+
+async fn after_the_late_write() {
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+}
+
 #[tokio::test]
-async fn a_late_write_is_undone() {
+async fn a_write_that_times_out_changes_nothing() {
     let mut w = world().await;
     let s = w.agent().await;
     let id = w.trusted(&s, "db1").await;
+    let before = w.first(&s).await;
     w.keychain.slow_set.store(1600, Ordering::SeqCst);
     let moved = with(server("db1"), json!({"id": id, "address": "elsewhere"}));
     let params = json!({"session_id": s, "server": moved, "secret": OTHER_PASSWORD});
     let refused = w.failure("servers.save", params).await;
     assert_eq!(refused["code"], REFUSED, "{refused}");
-    // Closed before the write began: the old server is not given the new password.
-    let shown = w.first(&s).await;
-    assert_eq!(shown["address"], "db1.internal");
-    assert_eq!(shown["has_secret"], false);
-    assert_eq!(leftovers(&w), [format!("{s}.{id}")]);
-    assert_eq!(w.login(&s, &id, PROMPT).await, Err(REFUSED));
-    tokio::time::sleep(Duration::from_millis(1800)).await;
-    assert_eq!(w.keychain.server_entries(), [], "the late write is deleted");
+    assert_eq!(w.first(&s).await, before);
+    assert_eq!(w.login(&s, &id, PROMPT).await, Ok(PASSWORD.into()));
+    assert_eq!(leftovers(&w).len(), 1, "the entry that is being written");
+    assert_ne!(leftovers(&w)[0], entries_named(&w, &s)[0].0);
+    after_the_late_write().await;
+    assert_eq!(values(&w), [PASSWORD], "the late write is deleted");
     assert_eq!(leftovers(&w), Vec::<String>::new());
-    assert_eq!(w.first(&s).await["has_secret"], false);
 }
 
 #[tokio::test]
-async fn a_late_write_over_a_newer_one_leaves_neither() {
+async fn a_first_save_that_times_out_leaves_the_second() {
     let mut w = world().await;
     let s = w.agent().await;
     let id = w.add(&s, server("db1"), None).await;
@@ -884,10 +932,79 @@ async fn a_late_write_over_a_newer_one_leaves_neither() {
     w.failure("servers.save", params).await;
     w.keychain.slow_set.store(0, Ordering::SeqCst);
     w.save(&s, same, Some(OTHER_PASSWORD)).await;
+    after_the_late_write().await;
+    assert_eq!(values(&w), [OTHER_PASSWORD]);
     assert_eq!(w.first(&s).await["has_secret"], true);
-    tokio::time::sleep(Duration::from_millis(1800)).await;
+    accounted(&w, &s, &[("db1.internal", OTHER_PASSWORD)]);
+}
+
+#[tokio::test]
+async fn a_removal_while_a_write_runs_leaves_nothing() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, server("db1"), Some(PASSWORD)).await;
+    w.keychain.slow_set.store(1600, Ordering::SeqCst);
+    let same = with(server("db1"), json!({"id": id}));
+    let params = json!({"session_id": s, "server": same, "secret": OTHER_PASSWORD});
+    w.failure("servers.save", params).await;
+    let params = json!({"session_id": s, "id": id});
+    w.rig.ok("servers.remove", params).await;
+    assert_eq!(leftovers(&w).len(), 1, "it stays noted until written");
+    after_the_late_write().await;
     assert_eq!(w.keychain.server_entries(), []);
-    assert_eq!(w.first(&s).await["has_secret"], false);
+    assert_eq!(leftovers(&w), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn no_step_of_a_save_leaves_an_entry_unaccounted() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, server("db1"), Some(PASSWORD)).await;
+    let typed = [("db1.internal", PASSWORD), ("elsewhere", OTHER_PASSWORD)];
+    let moved = with(server("db1"), json!({"id": id, "address": "elsewhere"}));
+    let params = json!({"session_id": s, "server": moved, "secret": OTHER_PASSWORD});
+
+    // Stops before the write: nothing was stored.
+    w.keychain.broken.store(true, Ordering::SeqCst);
+    w.failure("servers.save", params.clone()).await;
+    w.keychain.broken.store(false, Ordering::SeqCst);
+    accounted(&w, &s, &typed);
+
+    // Stops after the write and before the row.
+    w.keychain.stuck_after_set.store(1600, Ordering::SeqCst);
+    w.failure("servers.save", params.clone()).await;
+    assert_eq!(values(&w).len(), 2);
+    accounted(&w, &s, &typed);
+    w.keychain.stuck_after_set.store(0, Ordering::SeqCst);
+    after_the_late_write().await;
+    accounted(&w, &s, &typed);
+
+    // Stops after the row and before the old entry is gone.
+    let noted = leftovers(&w).len();
+    w.keychain.keeps.store(true, Ordering::SeqCst);
+    w.save(&s, moved, Some(OTHER_PASSWORD)).await;
+    assert_eq!(values(&w).len(), 2);
+    assert_eq!(leftovers(&w).len(), noted + 1);
+    accounted(&w, &s, &typed);
+}
+
+#[tokio::test]
+async fn an_edit_that_keeps_the_password_keeps_its_entry() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.add(&s, server("db1"), Some(PASSWORD)).await;
+    let first = entries_named(&w, &s)[0].0.clone();
+    let changed = with(server("db9"), json!({"id": id, "port": 2222}));
+    w.save(&s, changed.clone(), None).await;
+    assert_eq!(entries_named(&w, &s)[0].0, first);
+    w.save(&s, changed.clone(), Some(OTHER_PASSWORD)).await;
+    assert_ne!(entries_named(&w, &s)[0].0, first);
+    assert_eq!(values(&w), [OTHER_PASSWORD]);
+    let params = json!({"session_id": s, "server": changed, "forget_secret": true});
+    w.rig.ok("servers.save", params).await;
+    assert_eq!(entries_named(&w, &s), []);
+    assert_eq!(values(&w), Vec::<String>::new());
+    assert_eq!(leftovers(&w), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -1061,6 +1178,9 @@ async fn a_finished_agents_key_cannot_be_accepted() {
     let id = w.add(&s, server("db1"), None).await;
     w.offer(&s, &id, &attempt(), KEY_A).await;
     w.set_state(&s, SessionState::Done);
+    let params = json!({"session_id": s, "server": server("late"), "secret": PASSWORD});
+    let (code, _) = w.rig.err("servers.save", params).await;
+    assert_eq!(code, error_code::CONFLICT);
     let params = json!({"session_id": s, "id": id, "fingerprint": PRINT_A});
     let (code, _) = w.rig.err("servers.accept_key", params).await;
     assert_eq!(code, error_code::CONFLICT);
@@ -1118,6 +1238,88 @@ async fn an_answer_without_a_login_is_not_ready() {
             assert_eq!(w.first(&s).await["state"], "needs_you");
         }
     }
+}
+
+#[tokio::test]
+async fn after_a_refusal_no_older_login_clears_it() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    let first = w.given(&s, &id).await;
+    let second = w.given(&s, &id).await;
+    w.ended(&s, &id, &first, "refused", None).await;
+    w.ended(&s, &id, &second, "ok", None).await;
+    assert_eq!(w.first(&s).await["problem"]["kind"], "refused");
+    assert_eq!(w.login(&s, &id, PROMPT).await, Err(REFUSED));
+
+    // One that asks for nothing and began before the refusal.
+    let desk = w
+        .add(&s, with(server("own"), json!({"auth": "own"})), None)
+        .await;
+    w.trust(&s, &desk).await;
+    let early = attempt();
+    w.offer(&s, &desk, &early, KEY_A).await;
+    w.refused_without_question(&s, &desk).await;
+    w.ended(&s, &desk, &early, "ok", None).await;
+    let all = w.list(&s).await;
+    assert_eq!(named(&all, "own")["problem"]["kind"], "refused");
+}
+
+#[tokio::test]
+async fn a_refusal_from_a_login_that_is_over_changes_nothing() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    let ended = w.given(&s, &id).await;
+    w.ended(&s, &id, &ended, "unreachable", None).await;
+    w.ended(&s, &id, &ended, "refused", None).await;
+    assert_eq!(w.first(&s).await["problem"]["kind"], "unreachable");
+
+    // Settled by a login that worked since.
+    let settled = w.given(&s, &id).await;
+    w.worked(&s, &id).await;
+    w.ended(&s, &id, &settled, "refused", None).await;
+    assert_eq!(w.first(&s).await["state"], "ready");
+    assert_eq!(w.login(&s, &id, PROMPT).await, Ok(PASSWORD.into()));
+}
+
+#[tokio::test]
+async fn an_answer_without_a_login_leaves_a_waiting_key() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    let early = attempt();
+    w.offer(&s, &id, &early, KEY_A).await;
+    w.offer(&s, &id, &attempt(), KEY_B).await;
+    w.ended(&s, &id, &early, "reached", None).await;
+    let row = w.first(&s).await;
+    assert_eq!(row["problem"]["kind"], "host_key_changed", "{row}");
+    assert_eq!(row["state"], "needs_you");
+}
+
+#[tokio::test]
+async fn reached_is_neither_a_login_nor_an_unfinished_one() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let desk = with(server("desk"), json!({"protocol": "rdp"}));
+    let id = w.add(&s, desk, Some(PASSWORD)).await;
+    w.trust(&s, &id).await;
+    let mut last = String::new();
+    for _ in 0..4 {
+        last = attempt();
+        w.offer(&s, &id, &last, KEY_A).await;
+        assert!(w.ask(&s, &id, &last, "rdp").await.is_ok());
+        assert!(!w.ended(&s, &id, &last, "reached", None).await);
+    }
+    // Long after, none of them counts as a login that did not finish.
+    w.rig.cfg.clock_ahead.fetch_add(120, Ordering::SeqCst);
+    let next = attempt();
+    w.offer(&s, &id, &next, KEY_A).await;
+    assert!(w.ask(&s, &id, &next, "rdp").await.is_ok());
+    w.ended(&s, &id, &next, "reached", None).await;
+    // The desktop appeared after all.
+    w.ended(&s, &id, &last, "ok", None).await;
+    assert_eq!(w.first(&s).await["state"], "ready");
 }
 
 // ---- the list ----
@@ -1196,18 +1398,22 @@ async fn a_secret_is_stored_replaced_forgotten_and_never_answered_by_the_list() 
     let mut w = world().await;
     let s = w.agent().await;
     let id = w.add(&s, server("db1"), Some(PASSWORD)).await;
-    let account = format!("{s}.{id}");
-    let entry = |value: &str| vec![(account.clone(), value.to_string())];
-    assert_eq!(w.keychain.server_entries(), entry(PASSWORD));
+    let of_server = format!("{s}.{id}.");
+    let entry = |w: &World, value: &str| {
+        let account = entries_named(w, &s)[0].0.clone();
+        assert!(account.starts_with(&of_server), "{account}");
+        vec![(account, value.to_string())]
+    };
+    assert_eq!(w.keychain.server_entries(), entry(&w, PASSWORD));
     let same = with(server("db1"), json!({"id": id}));
     let all = w.save(&s, same.clone(), Some(OTHER_PASSWORD)).await;
-    assert_eq!(w.keychain.server_entries(), entry(OTHER_PASSWORD));
+    assert_eq!(w.keychain.server_entries(), entry(&w, OTHER_PASSWORD));
     let second = named(&all, "db1")["revision"].as_u64().unwrap();
     assert!(second > 1);
     // Without one, or with an empty one, it stays.
     w.save(&s, same.clone(), Some("")).await;
     let all = w.save(&s, same.clone(), None).await;
-    assert_eq!(w.keychain.server_entries(), entry(OTHER_PASSWORD));
+    assert_eq!(w.keychain.server_entries(), entry(&w, OTHER_PASSWORD));
     assert_eq!(named(&all, "db1")["has_secret"], true);
     assert!(!all.to_string().contains(OTHER_PASSWORD));
 
