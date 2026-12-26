@@ -177,11 +177,11 @@ in_jumper() { docker exec -i --user root "$run_id-jumper" "$@"; }
 # standard input: in no argument here, and in no file but the ones the test is about.
 make_passwords() {
   local name
-  for name in pw kbd both slow hopw passphrase wrong; do
+  for name in pw kbd both slow passphrase wrong; do
     printf -v "secret_$name" '%s' "$(head -c 18 /dev/urandom | base64 | tr '+/' 'xy')"
   done
   # shellcheck disable=SC2154 # set by the printf -v above.
-  secrets="$(printf '%s\n' "$secret_pw" "$secret_kbd" "$secret_both" "$secret_slow" "$secret_hopw" "$secret_passphrase" "$secret_wrong")"
+  secrets="$(printf '%s\n' "$secret_pw" "$secret_kbd" "$secret_both" "$secret_slow" "$secret_passphrase" "$secret_wrong")"
 }
 
 start_containers() {
@@ -232,7 +232,8 @@ make_logins() {
   local user
   printf 'pw:%s\nkbd:%s\nboth:%s\nslow:%s\n' "$secret_pw" "$secret_kbd" "$secret_both" "$secret_slow" |
     in_server chpasswd
-  printf 'hopw:%s\n' "$secret_hopw" | in_jumper chpasswd
+  # The same password as the server's `pw`: if the server's is sent to the jump host, it gets in.
+  printf 'hopw:%s\n' "$secret_pw" | in_jumper chpasswd
   in_agent bash -c 'set -eu; umask 077; mkdir -p /run/sy/keys ~/.ssh; cd /run/sy/keys
     ssh-keygen -q -t ed25519 -N "" -f id_key
     ssh-keygen -q -t ed25519 -N "" -f id_hop
@@ -287,7 +288,7 @@ failed_login='Failed (password|keyboard-interactive/pam) for '
 # The counts are taken when sshd has had the time to write them.
 logins() { sleep 1; log_lines "${1:-server}" "$any_login"; }
 failed_logins() { sleep 1; log_lines "${1:-server}" "$failed_login"; }
-password_logins() { sleep 1; log_lines "$1" '(Accepted|Failed) (password|keyboard-interactive/pam) for '; }
+password_logins() { sleep 1; log_lines "$1" "$2 (password|keyboard-interactive/pam) for "; } # container, Accepted|Failed
 
 fingerprint() { in_server ssh-keygen -lf /etc/ssh/sy/host.pub | awk '{print $2}'; }
 
@@ -438,9 +439,9 @@ scenario_server_jump_and_banner() {
   pass "plain ssh: LogLevel=ERROR hides the server's banner, which LogLevel=INFO shows"
 
   # The jump host's ssh is started by ssh itself and has the same helper in its environment.
-  before="$(failed_logins jumper)"
+  before="$(log_lines jumper 'Accepted password for hopw ')"
   plain "$secret_pw" password pw behind-asking
-  [[ $asked == *"hopw@jumper's password: "* ]] && (($(failed_logins jumper) > before)) ||
+  [[ $asked == *"hopw@jumper's password: "* ]] && (($(log_lines jumper 'Accepted password for hopw ') > before)) ||
     abort "the jump host's password question did not reach the helper: exit $code: $asked"
   pass "plain ssh: a jump host that asks for a password asks the same helper, so the helper must look at the question"
 }
@@ -585,19 +586,22 @@ offer_and_accept() { # name
 
 new_attempt() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
+revision_of() { server_of "$1" | jq -re .revision; }
+
 # Tells Core that the server showed the key it has now, in this attempt.
 show_key() { # name, attempt
   local key
   key="$(in_server cut -d' ' -f1,2 /etc/ssh/sy/host.pub)"
-  jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg a "$2" --arg t "${key% *}" --arg k "${key#* }" \
-    '{session_id:$s,id:$i,attempt:$a,asked:"server",key_type:$t,key:$k}' | rpc servers.host_key >/dev/null
+  jq -n --arg s "$session" --arg i "$(server_id "$1")" --argjson r "$(revision_of "$1")" --arg a "$2" \
+    --arg t "${key% *}" --arg k "${key#* }" \
+    '{session_id:$s,id:$i,revision:$r,attempt:$a,asked:"server",key_type:$t,key:$k}' | rpc servers.host_key >/dev/null
 }
 
 # What `servers.secret` answers: the error's code, or `given`. The secret is printed nowhere.
 ask_secret() { # name, user, attempt
   local answer code=0
-  answer="$(jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg a "$3" --arg p "$2@server's password: " \
-    '{session_id:$s,id:$i,attempt:$a,prompt:$p}' | in_core python3 -I -c "$rpc_py" servers.secret 2>/dev/null)" || code=$?
+  answer="$(jq -n --arg s "$session" --arg i "$(server_id "$1")" --argjson r "$(revision_of "$1")" --arg a "$3" \
+    --arg p "$2@server's password: " '{session_id:$s,id:$i,revision:$r,attempt:$a,prompt:$p}' | in_core python3 -I -c "$rpc_py" servers.secret 2>/dev/null)" || code=$?
   case $code in
     0) echo given ;;
     3) echo "$answer" ;;
@@ -613,8 +617,15 @@ secret_by_hand() { # name, user
   ask_secret "$1" "$2" "$attempt"
 }
 
+# Whether even that gets nothing. A question that could not be asked ends the run.
+withheld() { # name, user
+  local answer
+  answer="$(secret_by_hand "$1" "$2")" || abort "the secret of $1 could not be asked for by hand"
+  [[ $answer == -32004 ]]
+}
+
 says_ok() { # name, attempt
-  jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg a "$2" --argjson r "$(server_of "$1" | jq .revision)" \
+  jq -n --arg s "$session" --arg i "$(server_id "$1")" --arg a "$2" --argjson r "$(revision_of "$1")" \
     '{session_id:$s,id:$i,attempt:$a,revision:$r,outcome:"ok"}' | rpc servers.result >/dev/null
 }
 
@@ -635,7 +646,7 @@ scenario_new_servers() {
   connect pw true
   [[ $code -eq 255 && $err == *"yard connect: "*"needs the user"* ]] ||
     fail "before its key is accepted, yard connect ends with $code: $err"
-  [[ $(secret_by_hand pw pw) == -32004 ]] || fail "the password of a server with an unaccepted key was handed out"
+  withheld pw pw || fail "the password of a server with an unaccepted key was handed out"
   (($(logins) == before)) || fail "a login was sent before the key was accepted"
   for name in pw kbd key keyp; do offer_and_accept "$name"; done
   ((failures > had)) || pass "a new server shows the fingerprint of ssh-keygen -lf, and gets no login before it is accepted"
@@ -724,7 +735,7 @@ wrong_password() { # name, user
   else
     fail "ten tries of $1 with a wrong password are $((after - before)) failed logins, not one"
   fi
-  [[ $(secret_by_hand "$1" "$2") == -32004 ]] || fail "after a refused login the password of $1 is still handed out"
+  withheld "$1" "$2" || fail "after a refused login the password of $1 is still handed out"
 }
 
 scenario_wrong_password() {
@@ -756,9 +767,13 @@ scenario_jump() {
   save_server behind-asking behind-asking pw password <<<"$secret_pw"
   offer_and_accept behind-asking
   jump_of_behind_asking hopw
-  before="$(password_logins jumper)"
+  before="$(password_logins jumper 'Accepted')"
+  local tried
+  tried="$(password_logins jumper 'Failed')"
   connect behind-asking true
-  (($(password_logins jumper) == before)) || fail "a jump host was sent the password of the server behind it"
+  (($(password_logins jumper 'Accepted') == before)) || fail "a jump host was sent the password of the server behind it"
+  tried=$(($(password_logins jumper 'Failed') - tried))
+  ((tried == 0)) || say "NOTE: the jump host's ssh, refused by the helper, still made $tried failed password logins there"
   [[ $code -eq 255 ]] || fail "through a jump host that refuses, yard connect ends with $code"
   [[ $(state_of behind-asking) != needs_you ]] || fail "a jump host that refuses marks the server as refused"
   # A jump host whose key the agent's computer does not know: nothing is accepted, nothing sent.
@@ -799,8 +814,10 @@ scenario_unfinished() {
   connect slow true
   sleep 1
   problem="$(server_of slow | jq -r '.problem.text // empty')"
+  local held=""
+  if withheld slow slow; then held=1; fi
   if (($(log_lines server '^Connection from ') == connections)) && [[ $code -eq 255 &&
-    $problem == "Three logins in a row did not finish." && $(secret_by_hand slow slow) == -32004 ]]; then
+    $problem == "Three logins in a row did not finish." && -n $held ]]; then
     pass "after three logins that never finished the password is held back and nothing connects"
   else
     fail "after three unfinished logins: exit $code, problem '$problem': $err"
@@ -976,7 +993,7 @@ scenario_swapped_key() {
   check_server pw
   connect pw true
   [[ $code -eq 255 ]] || fail "after --check saw the new key, pw: exit $code"
-  [[ $(secret_by_hand pw pw) == -32004 ]] || fail "the password of a server with a changed key was handed out"
+  withheld pw pw || fail "the password of a server with a changed key was handed out"
   state="$(server_of pw | jq -r .host_key.state)"
   (($(logins) == before)) || fail "a swapped host key: $(($(logins) - before)) logins"
   [[ $state == changed ]] || fail "a swapped host key: host_key.state is $state"
