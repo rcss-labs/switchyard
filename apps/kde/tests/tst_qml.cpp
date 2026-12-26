@@ -24,7 +24,6 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
-#include <QQuickText>
 #include <QQuickTextDocument>
 #include <QQuickStyle>
 #include <QTemporaryDir>
@@ -6895,7 +6894,7 @@ private slots:
         auto *box = s.itemNamed("page_questionDetail");
         QVERIFY(box);
         QCOMPARE(box->property("text").toString(), detail);
-        QCOMPARE(box->property("effectiveHorizontalAlignment").toInt(), int(QQuickText::AlignLeft));
+        QCOMPARE(box->property("effectiveHorizontalAlignment").toInt(), int(Qt::AlignLeft));
         auto *document = box->property("textDocument").value<QQuickTextDocument *>();
         QVERIFY(document);
         QCOMPARE(document->textDocument()->defaultTextOption().textDirection(), Qt::LeftToRight);
