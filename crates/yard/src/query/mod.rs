@@ -25,7 +25,7 @@ use output::Table;
 use postgres::CancelKey;
 use serde_json::{json, Value};
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -270,6 +270,8 @@ pub trait Way: Send + Sync {
     }
     /// From now on a signal is only noted, for [`Way::signalled`].
     fn watch_signals(&self) {}
+    /// From now on a signal ends `yard` at once again: nothing is left that it has to end.
+    fn restore_signals(&self) {}
     /// Whether `yard` was told to end.
     fn signalled(&self) -> bool {
         false
@@ -301,6 +303,10 @@ pub trait Session {
         None
     }
     fn check(&mut self) -> Result<AccessReport, Failed>;
+    /// Opens what the statement runs in, so that its refusal is not taken for the statement's.
+    fn begin(&mut self) -> Result<(), Failed> {
+        Ok(())
+    }
     fn run(
         &mut self,
         statement: Statement,
@@ -526,8 +532,10 @@ struct Job {
 struct Shared {
     /// The call is over: nothing is sent or reported any more.
     ended: bool,
-    /// Core has been told how this attempt ended.
+    /// Core is being told, or has been told, how this attempt ended.
     reported: bool,
+    /// The telling is over.
+    told: bool,
     /// The statement is on its way.
     sent: bool,
     /// The `ssh`: ends when taken from here.
@@ -551,7 +559,7 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 /// How the thread of the database ended.
 enum End {
     /// The statement's rows, and whether there are more.
-    Rows(Table, bool),
+    Rows(Box<Table>, bool),
     Checked,
     Time,
     Statement {
@@ -626,6 +634,7 @@ impl Job {
             shared.reported = true;
         }
         self.tell(outcome, detail, access, CALL_TIMEOUT);
+        lock(shared).told = true;
     }
 
     fn tell(&self, outcome: &str, detail: &str, access: Option<&AccessReport>, limit: Duration) {
@@ -676,6 +685,11 @@ impl Job {
     fn through_failed(&self, shared: &Mutex<Shared>, message: String) -> Stop {
         let detail: String = plain(&message).chars().take(MOST_DETAIL).collect();
         self.report(shared, OUTCOME_FAILED, &detail, None);
+        self.on_the_way(message)
+    }
+
+    /// A sentence of the way: the database's name goes in front where it is not already.
+    fn on_the_way(&self, message: String) -> Stop {
         if message.starts_with(&format!("{} goes through ", plain(&self.server.name))) {
             Stop::Said(message)
         } else {
@@ -1025,6 +1039,10 @@ impl Job {
         let Some(statement) = statement else {
             return Err(named("There is no statement."));
         };
+        // Refused here, it is the session that was refused and not the agent's statement.
+        session
+            .begin()
+            .map_err(|failed| self.login_failed(shared, failed))?;
         {
             let mut held = lock(shared);
             if held.ended {
@@ -1033,8 +1051,16 @@ impl Job {
             held.sent = true;
         }
         let mut table = Table::new(self.json, &self.server.hide);
+        if let Statement::Mongo(command) = &statement {
+            let command = command.document();
+            if command.keys().next().is_some_and(|name| name == "distinct") {
+                if let Ok(key) = command.get_str("key") {
+                    table.distinct(key);
+                }
+            }
+        }
         match session.run(statement, self.limits.rows, &mut table) {
-            Ok(ended) => Ok(End::Rows(table, ended.more)),
+            Ok(ended) => Ok(End::Rows(Box::new(table), ended.more)),
             Err(Failed::Database { code, message }) => Ok(End::Statement { code, message }),
             Err(Failed::Timeout) => Ok(End::Time),
             Err(failed) => Err(match self.tunnel_failure(shared) {
@@ -1157,6 +1183,16 @@ impl Job {
             }
         };
         drop(watcher);
+        // A report of the other thread that is under way would be lost with the process.
+        let until = Instant::now() + LAST_CALL;
+        while Instant::now() < until {
+            let held = lock(&shared);
+            if !held.reported || held.told {
+                break;
+            }
+            drop(held);
+            std::thread::sleep(TICK);
+        }
         let (sent, reported, tunnel, cancel) = {
             let mut held = lock(&shared);
             held.ended = true;
@@ -1183,11 +1219,22 @@ impl Job {
         if end.is_none() {
             way.stop_token();
         }
+        // Printing may block for ever on a reader that stopped. A signal that was noted before
+        // this is looked at once more.
+        way.restore_signals();
+        if end.is_some() && way.signalled() {
+            return say(err, command, &format!("{name}: Told to end."));
+        }
 
         match end {
             Some(End::Rows(table, more)) => {
                 let (cut, rows) = (table.cut(), table.rows());
-                let _ = table.finish(out).and_then(|()| out.flush());
+                if let Err(error) = table.finish(out).and_then(|()| out.flush()) {
+                    // A reader that has enough and left is no failure.
+                    if error.kind() != ErrorKind::BrokenPipe {
+                        return unwritten(err, command, &name, &error);
+                    }
+                }
                 if cut {
                     let _ = writeln!(err, "Cut at 1 MB.");
                 } else if more {
@@ -1196,8 +1243,12 @@ impl Job {
                 0
             }
             Some(End::Checked) => {
-                let _ = writeln!(out, "{}: Reads only.", plain(&name));
-                0
+                match writeln!(out, "{}: Reads only.", plain(&name)).and_then(|()| out.flush()) {
+                    Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+                        unwritten(err, command, &name, &e)
+                    }
+                    _ => 0,
+                }
             }
             Some(End::Statement { code, message }) => {
                 let text: String = plain(&format!("{code}: {message}"))
@@ -1228,7 +1279,7 @@ impl Job {
                     job.tell(OUTCOME_FAILED, detail, None, LAST_CALL);
                 }
                 if let Some(failure) = on_the_way {
-                    say(err, command, &failure.message)
+                    finish_stopped(err, command, &name, job.on_the_way(failure.message))
                 } else if sent && matches!(why, Ending::Time) {
                     let _ = writeln!(
                         err,
@@ -1293,6 +1344,14 @@ enum Ending {
     Removed,
 }
 
+fn unwritten(err: &mut dyn Write, command: &str, name: &str, error: &std::io::Error) -> i32 {
+    say(
+        err,
+        command,
+        &format!("{name}: The answer could not be written: {error}"),
+    )
+}
+
 fn finish_stopped(err: &mut dyn Write, command: &str, name: &str, stop: Stop) -> i32 {
     match stop {
         Stop::Named(sentence) => say(err, command, &format!("{name}: {sentence}")),
@@ -1321,8 +1380,9 @@ fn send_cancel(way: Arc<dyn Way>, address: String, port: u16, cancel: Cancel) {
             let (stream, _) = way
                 .direct(&address, port, CANCEL_WAIT)
                 .map_err(|_| Failed::Closed)?;
+            // The key of the query goes only to the server that showed the accepted certificate.
             let (Some(trust), Some(accepted)) = (cancel.trust.clone(), &cancel.certificate) else {
-                return Ok(stream);
+                return Err(Failed::Closed);
             };
             let mut same = |leaf: &[u8]| {
                 Ok(if leaf == accepted.as_slice() {
@@ -1350,6 +1410,9 @@ impl Way for Real {
     fn watch_signals(&self) {
         signals::watch();
     }
+    fn restore_signals(&self) {
+        signals::restore();
+    }
     fn signalled(&self) -> bool {
         signals::received()
     }
@@ -1376,6 +1439,10 @@ impl Database for Real {
 impl Session for postgres::Session {
     fn cancel_key(&self) -> Option<CancelKey> {
         postgres::Session::cancel_key(self)
+    }
+
+    fn begin(&mut self) -> Result<(), Failed> {
+        postgres::begin(self)
     }
 
     fn check(&mut self) -> Result<AccessReport, Failed> {
@@ -1443,6 +1510,23 @@ mod signals {
                 act.sa_flags = libc::SA_RESTART;
                 libc::sigemptyset(&mut act.sa_mask);
                 libc::sigaction(signal, &act, std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// The default again for what [`watch`] took.
+    pub fn restore() {
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: a zeroed sigaction is the default one.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal, std::ptr::null(), &mut old);
+                if old.sa_sigaction == on_signal as *const () as usize {
+                    let mut act: libc::sigaction = std::mem::zeroed();
+                    act.sa_sigaction = libc::SIG_DFL;
+                    libc::sigemptyset(&mut act.sa_mask);
+                    libc::sigaction(signal, &act, std::ptr::null_mut());
+                }
             }
         }
     }

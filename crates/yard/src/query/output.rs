@@ -25,6 +25,8 @@ const NO_VALUE: &str = "\\N";
 pub struct Table {
     json: bool,
     hide: Vec<String>,
+    /// The key of a `distinct`: what its `values` are the values of.
+    distinct: Option<String>,
     /// Postgres: the names of the columns, cleaned, and whether each is hidden.
     columns: Vec<(String, bool)>,
     header: Option<String>,
@@ -45,6 +47,7 @@ impl Table {
         Table {
             json,
             hide: hide.to_vec(),
+            distinct: None,
             columns: Vec::new(),
             header: None,
             lines: Vec::new(),
@@ -98,25 +101,44 @@ impl Table {
         Go::More
     }
 
-    fn hidden(&self, name: &str) -> bool {
-        hides(&self.hide, name)
+    /// The answer is that of a `distinct` of `key`.
+    pub fn distinct(&mut self, key: &str) {
+        self.distinct = Some(clean(key));
+    }
+
+    /// A pattern is held against the key alone, against the dotted path from the top, and
+    /// against each part of a key that has dots.
+    fn hidden(&self, key: &str, path: &str) -> bool {
+        hides(&self.hide, key)
+            || (path != key && hides(&self.hide, path))
+            || (key.contains('.') && key.split('.').any(|part| hides(&self.hide, part)))
+    }
+
+    /// Whether a field at the top is hidden, and the path that its own fields go on from.
+    fn top(&self, key: &str) -> (bool, String) {
+        match &self.distinct {
+            Some(of) if key == "values" => {
+                (self.hidden(key, key) || self.hidden(of, of), of.clone())
+            }
+            _ => (self.hidden(key, key), key.to_string()),
+        }
     }
 
     /// Writes `value` as JSON, with the fields hidden at any depth. It gives up once the text is
     /// longer than all that is printed.
-    fn json_of(&self, value: &Bson, to: &mut String) {
+    fn json_of(&self, value: &Bson, path: &str, to: &mut String) {
         if to.len() > MOST_BYTES {
             return;
         }
         match value {
-            Bson::Document(document) => self.json_of_document(document, to),
+            Bson::Document(document) => self.json_of_document(document, path, to),
             Bson::Array(list) => {
                 to.push('[');
                 for (at, value) in list.iter().enumerate() {
                     if at > 0 {
                         to.push(',');
                     }
-                    self.json_of(value, to);
+                    self.json_of(value, path, to);
                 }
                 to.push(']');
             }
@@ -125,14 +147,15 @@ impl Table {
                 to.push_str("{\"$code\":");
                 string(&code.code, to);
                 to.push_str(",\"$scope\":");
-                self.json_of_document(&code.scope, to);
+                self.json_of_document(&code.scope, path, to);
                 to.push('}');
             }
             other => self.json_of_value(&extended(other), to),
         }
     }
 
-    fn json_of_document(&self, document: &bson::Document, to: &mut String) {
+    /// `path` leads to the document; it is empty for a whole row.
+    fn json_of_document(&self, document: &bson::Document, path: &str, to: &mut String) {
         to.push('{');
         for (at, (key, value)) in document.iter().enumerate() {
             if to.len() > MOST_BYTES {
@@ -144,10 +167,16 @@ impl Table {
             let key = clean(key);
             string(&key, to);
             to.push(':');
-            if self.hidden(&key) {
+            let (hidden, path) = if path.is_empty() {
+                self.top(&key)
+            } else {
+                let path = format!("{path}.{key}");
+                (self.hidden(&key, &path), path)
+            };
+            if hidden {
                 string(HIDDEN, to);
             } else {
-                self.json_of(value, to);
+                self.json_of(value, &path, to);
             }
         }
         to.push('}');
@@ -185,7 +214,8 @@ impl Table {
 
     /// One value of a document in a table.
     fn cell(&self, key: &str, value: &Bson) -> String {
-        if self.hidden(key) {
+        let (hidden, path) = self.top(key);
+        if hidden {
             return HIDDEN.into();
         }
         match value {
@@ -193,7 +223,7 @@ impl Table {
             Bson::String(text) => escaped(text),
             other => {
                 let mut json = String::new();
-                self.json_of(other, &mut json);
+                self.json_of(other, &path, &mut json);
                 escaped(&json)
             }
         }
@@ -251,7 +281,7 @@ impl RowSink for Table {
             .iter()
             .map(|name| {
                 let name = clean(name);
-                let hidden = self.hidden(&name);
+                let hidden = self.hidden(&name, &name);
                 (name, hidden)
             })
             .collect();
@@ -313,7 +343,7 @@ impl RowSink for Table {
             return self.table_row(document);
         }
         let mut line = String::new();
-        self.json_of_document(document, &mut line);
+        self.json_of_document(document, "", &mut line);
         self.line(line)
     }
 }

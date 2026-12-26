@@ -11,7 +11,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use switchyard_proto::AwsLogin;
@@ -62,10 +62,13 @@ pub enum AwsFailed {
 
 /// The group of the `aws` that runs, or 0.
 static RUNNING: AtomicI32 = AtomicI32::new(0);
+/// The call is over: no `aws` is started or kept any more.
+static STOPPED: AtomicBool = AtomicBool::new(false);
 
 /// Ends an `aws` that runs, for a `yard` that ends before it has answered: it is in a group of its
 /// own, which nothing else would end.
 pub(crate) fn stop() {
+    STOPPED.store(true, Ordering::SeqCst);
     let group = RUNNING.load(Ordering::SeqCst);
     if group > 0 {
         // SAFETY: a signal to the group of our own child.
@@ -234,6 +237,9 @@ fn run(aws: &Path, arguments: &[&str], deadline: Instant) -> Result<Answer, AwsF
             command.env_remove(&name);
         }
     }
+    if STOPPED.load(Ordering::SeqCst) {
+        return Err(AwsFailed::Failed);
+    }
     let mut child = command
         .envs(SET_VARIABLES)
         .args(arguments)
@@ -244,6 +250,11 @@ fn run(aws: &Path, arguments: &[&str], deadline: Instant) -> Result<Answer, AwsF
         .spawn()
         .map_err(|_| AwsFailed::NoProgram)?;
     RUNNING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
+    // Looked at after the number is written: `stop` sees the number, or this sees `stop`.
+    if STOPPED.load(Ordering::SeqCst) {
+        end(&mut child);
+        return Err(AwsFailed::Failed);
+    }
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         end(&mut child);
         return Err(AwsFailed::Failed);
@@ -272,5 +283,22 @@ fn run(aws: &Path, arguments: &[&str], deadline: Instant) -> Result<Answer, AwsF
                 return Err(AwsFailed::Failed);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn after_the_stop_no_aws_is_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("started");
+        super::stop();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let made = super::run(
+            std::path::Path::new("/usr/bin/touch"),
+            &[file.to_str().unwrap()],
+            deadline,
+        );
+        assert!(made.is_err() && !file.exists());
     }
 }

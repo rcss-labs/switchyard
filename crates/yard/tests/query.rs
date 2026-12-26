@@ -59,6 +59,8 @@ struct Core {
     /// What `servers.host_key` says of the certificate that is shown.
     certificate: &'static str,
     withholds: bool,
+    /// How long `servers.result` takes to be answered.
+    slow_result: Duration,
 }
 
 struct World {
@@ -80,6 +82,8 @@ struct WayScript {
     broke: Option<&'static str>,
     /// What never answers: `token`, `direct` or `tls`.
     hangs: &'static str,
+    /// TLS that gives a stream without having shown a certificate.
+    unshown: bool,
     watch: Duration,
     /// The far ends of the streams that were given.
     far: Vec<UnixStream>,
@@ -95,6 +99,7 @@ impl Default for WayScript {
             through: None,
             broke: None,
             hangs: "",
+            unshown: false,
             watch: Duration::from_millis(100),
             far: Vec::new(),
         }
@@ -105,6 +110,7 @@ impl Default for WayScript {
 enum Answer {
     Rows(Vec<Vec<Option<&'static str>>>, bool),
     Fails(Failed),
+    Documents(Vec<bson::Document>),
     Never,
 }
 
@@ -114,6 +120,7 @@ struct DatabaseScript {
     due: Option<bool>,
     check: Result<AccessReport, Failed>,
     check_never: bool,
+    begin: Option<Failed>,
     answer: Answer,
 }
 
@@ -128,6 +135,7 @@ impl Default for DatabaseScript {
                 findings: Vec::new(),
             }),
             check_never: false,
+            begin: None,
             answer: Answer::Rows(vec![vec![Some("1"), Some("a@b")]], false),
         }
     }
@@ -249,6 +257,9 @@ impl Way for FakeWay {
         if let Some(failed) = self.script.lock().unwrap().tls {
             return Err(failed());
         }
+        if self.script.lock().unwrap().unshown {
+            return Ok(stream);
+        }
         match show(LEAF).map_err(TlsFailed::NotShown)? {
             Shown::Accepted => Ok(stream),
             other => Err(TlsFailed::NotAccepted(other)),
@@ -333,14 +344,21 @@ impl Session for FakeSession {
         }
         check
     }
+    fn begin(&mut self) -> Result<(), Failed> {
+        match self.script.lock().unwrap().begin.clone() {
+            Some(failed) => Err(failed),
+            None => Ok(()),
+        }
+    }
     fn run(
         &mut self,
         statement: Statement,
         rows: u32,
         sink: &mut dyn RowSink,
     ) -> Result<Ended, Failed> {
-        let Statement::Sql(statement) = statement else {
-            panic!("not SQL");
+        let statement = match statement {
+            Statement::Sql(statement) => statement,
+            Statement::Mongo(command) => command.document().to_string(),
         };
         note(
             &self.log,
@@ -360,6 +378,12 @@ impl Session for FakeSession {
                 Ok(Ended { more })
             }
             Answer::Fails(failed) => Err(failed),
+            Answer::Documents(documents) => {
+                for document in documents {
+                    sink.document(&document);
+                }
+                Ok(Ended { more: false })
+            }
             Answer::Never => {
                 std::thread::sleep(Duration::from_secs(60));
                 Err(Failed::Closed)
@@ -380,6 +404,7 @@ fn world(servers: Vec<Value>) -> World {
         servers,
         certificate: "accepted",
         withholds: false,
+        slow_result: Duration::ZERO,
     }));
     let (seen, held) = (log.clone(), core.clone());
     std::thread::spawn(move || {
@@ -416,6 +441,12 @@ fn world(servers: Vec<Value>) -> World {
                 "servers.result" => Ok(json!({"logged_in": false})),
                 _ => Err("no such method"),
             };
+            let slow = core.slow_result;
+            drop(core);
+            if method == "servers.result" && !slow.is_zero() {
+                std::thread::sleep(slow);
+                note(&seen, json!({"event": "result answered"}));
+            }
             let out = match result {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
                 Err(message) => json!({"jsonrpc": "2.0", "id": request["id"],
@@ -1204,6 +1235,153 @@ fn a_signal_ends_the_call() {
     assert!(ran.err.contains("Told to end"), "{}", ran.err);
 }
 
+#[test]
+fn a_transaction_that_is_refused_is_no_wrong_statement() {
+    let w = orders(json!({}));
+    w.database().begin = Some(Failed::Database {
+        code: "55000".into(),
+        message: "no".into(),
+    });
+    let ran = w.query(&[]);
+    assert_eq!(ran.code, 255, "{}", ran.err);
+    assert!(
+        ran.err.starts_with("yard query: orders: ") && ran.err.contains("55000: no"),
+        "{}",
+        ran.err
+    );
+    assert!(w.all("statement").is_empty());
+}
+
+#[test]
+fn a_report_under_way_is_waited_for() {
+    let w = orders(json!({}));
+    w.database().login = Some(Failed::Refused);
+    w.core().slow_result = Duration::from_millis(800);
+    let (log, signal) = (w.log.clone(), w.signal.clone());
+    let told = std::thread::spawn(move || {
+        let asked = || {
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e["event"] == "servers.result")
+        };
+        while !asked() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        signal.store(true, Ordering::SeqCst);
+    });
+    w.query(&[]);
+    told.join().unwrap();
+    assert_eq!(w.all("result answered").len(), 1);
+}
+
+#[test]
+fn a_cancel_is_never_sent_without_the_certificate() {
+    let w = orders(json!({}));
+    w.way().unshown = true;
+    w.database().answer = Answer::Never;
+    assert_eq!(w.query(&["--timeout", "1"]).code, 1);
+    let mut far = w.way().far.pop().unwrap();
+    far.set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let mut sent = Vec::new();
+    let _ = far.read_to_end(&mut sent);
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn a_forward_that_fails_when_the_time_is_up_names_the_database() {
+    let w = orders(json!({"through": "j-1"}));
+    w.way().hangs = "tls";
+    w.way().broke = Some("db1 did not forward to orders.internal:5432.");
+    let ran = w.query(&["--timeout", "1"]);
+    assert_eq!(
+        ran.err,
+        "yard query: orders: db1 did not forward to orders.internal:5432.\n"
+    );
+}
+
+// ---------------------------------------------------------------- the real binary
+
+/// A database behind a server whose `ssh` is a stand-in that is the database too.
+fn behind_a_fake_ssh() -> World {
+    orders(json!({"through": "j-1", "tls": {"mode": "none"},
+        "access": {"checked_at": Utc::now(), "reads_only": true}}))
+}
+
+impl World {
+    fn real(&self, statement: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_yard"));
+        command
+            .args(["query", "orders", statement])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("SWITCHYARD_SOCKET", &self.socket)
+            .env("SWITCHYARD_SESSION_ID", "agent-1")
+            .env(
+                "SWITCHYARD_SSH",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-pg-ssh.py"),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_answer_that_cannot_be_written_is_said() {
+    let w = behind_a_fake_ssh();
+    let out = w.real("SELECT 1").output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.starts_with(b"v\nxxx"));
+
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = w.real("SELECT 1").stdout(full).output().unwrap();
+    assert_eq!(out.status.code(), Some(255));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.starts_with("yard query: orders: The answer could not be written: "),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_yard_whose_reader_stopped_can_be_ended() {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let w = behind_a_fake_ssh();
+        let mut child = w.real("SELECT big").spawn().unwrap();
+        let mut first = [0; 1];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut first)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: a signal to our own child.
+        unsafe { libc::kill(child.id() as libc::pid_t, signal) };
+        let end = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > end {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("yard did not end");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 // ---------------------------------------------------------------- the output
 
 fn printed(table: Table) -> String {
@@ -1323,6 +1501,51 @@ fn hidden_columns_are_hidden_by_name_at_any_depth() {
 
     let w = orders(json!({"hide": ["email"]}));
     assert_eq!(w.query(&[]).out, "id\temail\n1\t[hidden]\n");
+}
+
+#[test]
+fn a_hidden_name_is_a_key_a_path_or_a_part_of_a_flat_key() {
+    for json in [true, false] {
+        let mut table = Table::new(json, &["customer.email".into()]);
+        table.document(&doc! {"customer": {"email": "s1", "id": "k1"},
+        "list": [{"customer.email": "s2"}], "email": "k2"});
+        table.document(&doc! {"customer": [{"email": "s3"}]});
+        let out = printed(table);
+        assert!(
+            !out.contains("s1") && !out.contains("s2") && !out.contains("s3"),
+            "{out}"
+        );
+        assert!(out.contains("k1") && out.contains("k2"), "{out}");
+
+        let mut table = Table::new(json, &["email".into()]);
+        table.document(&doc! {"customer.email": "s4", "a": {"old.email.x": "s5"}, "emails": "k3"});
+        let out = printed(table);
+        assert!(
+            !out.contains("s4") && !out.contains("s5") && out.contains("k3"),
+            "{out}"
+        );
+    }
+    let out = filled(false, &["email"], &["c.email"], &[&[Some(b"s6")]]);
+    assert_eq!(out, "c.email\n[hidden]\n");
+}
+
+#[test]
+fn a_distinct_of_a_hidden_key_hides_its_values() {
+    for (hide, key, values, secret) in [
+        ("email", "email", json!(["s1", "s2"]), true),
+        ("customer.email", "customer.email", json!(["s1"]), true),
+        ("email", "customer.email", json!(["s1"]), true),
+        ("customer.email", "customer", json!([{"email": "s1"}]), true),
+        ("email", "state", json!(["s1"]), false),
+    ] {
+        let w = orders(json!({"protocol": "mongodb", "hide": [hide]}));
+        let values: Vec<bson::Bson> = serde_json::from_value(values).unwrap();
+        w.database().answer = Answer::Documents(vec![doc! {"values": values}]);
+        let command = json!({"distinct": "t", "key": key}).to_string();
+        let ran = w.run(parsed(&["orders", &command]), b"");
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        assert_eq!(!ran.out.contains("s1"), secret, "{hide} {key}: {}", ran.out);
+    }
 }
 
 #[test]
