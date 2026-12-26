@@ -9,7 +9,8 @@ namespace sy {
 inline bool isSpelledMark(char32_t u)
 {
     return u == 0x00AD || u == 0x034F || u == 0x061C || u == 0x115F || u == 0x1160 || u == 0x180E
-        || (u >= 0x200B && u <= 0x200F) || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2060 && u <= 0x206F)
+        // Not the joiners 200C and 200D: names and logs hold them in emoji and in Persian or Indic words.
+        || u == 0x200B || u == 0x200E || u == 0x200F || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2060 && u <= 0x206F)
         || u == 0x2800 || u == 0x3164 || u == 0xFEFF || u == 0xFFA0
         || (u >= 0xE0000 && u <= 0xE007F) || (u >= 0xE0100 && u <= 0xE01EF);
 }
