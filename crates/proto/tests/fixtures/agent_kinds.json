@@ -52,7 +52,8 @@
         "short_questions": false,
         "skills": false,
         "instructions": "first_message"
-      }
+      },
+      "asks_less": "OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise."
     }
   ]
 }
