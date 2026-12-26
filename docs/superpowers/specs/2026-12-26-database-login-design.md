@@ -1,7 +1,11 @@
 # Read-only database login for an agent
 
-**Status.** For the owner to approve, 2026-12-26. Nothing is built. It builds on "Servers of an agent"
-(`2026-12-26-agent-servers-design.md`) and uses its words.
+**Status.** Reviewed against the code of `feat/agent-servers` on 2026-12-26 and corrected; to be built by
+`docs/superpowers/plans/2026-12-26-database-login.md`. Nothing is built. It builds on "Servers of an agent"
+(`2026-12-26-agent-servers-design.md`) and uses its words. The owner answered three questions: a login that can
+write is always refused; the pure Rust TLS library may be used after a time-boxed trial, and what happens when the
+trial fails is planned; DocumentDB's AWS login comes a release later. What the review decided beyond that is
+marked "our call".
 
 **What the owner gets, and why.** An agent that looks for a bug needs to look at data. Today that means a
 connection string with its password in a chat, and a full client. Instead: a database beside the
@@ -10,7 +14,7 @@ servers in the agent's "Servers" panel, Postgres or MongoDB, with a name. The ag
 cuts the answer, and says whether the login itself can write.
 
 **Goals**
-- Postgres and MongoDB; also RDS, Aurora and DocumentDB.
+- Postgres and MongoDB; also RDS and Aurora (password or AWS login) and DocumentDB (password; its AWS login a release later).
 - The agent asks by name and is never shown the password.
 - Read only twice over: a login that can only read, checked by Switchyard, and a query that Switchyard runs itself.
 - Limits on time, rows and size; verified TLS; a database behind an SSH server the agent has; agents on other computers.
@@ -53,7 +57,7 @@ port, user, a secret in the key store, a certificate to accept, a state, a life 
  Name         [orders         ]  The agent uses this name: yard query orders
  Kind         [Postgres v]   Address [orders.internal]   Port [    ]
  Database     [shop           ]  User name [agent_ro    ]
- Sign in with (o) Password  ( ) AWS login (SSO profile)
+ Sign in with (o) Password  ( ) AWS login (SSO profile)      (AWS login: Postgres only)
  Password     [********       ]  Kept in KWallet. The agent is not shown it.
  Reach it     [through db1 v]    Directly, or through an SSH server of this agent
  Certificate  [A CA file v]      Public authority · A CA file · This certificate only · None (only through a server)
@@ -62,9 +66,10 @@ port, user, a secret in the key store, a certificate to accept, a state, a life 
  How to make a login that can only read             [Cancel] [Save and try]
 ```
 
-- "How to make…" shows a text to copy (`GRANT pg_read_all_data`, or `SELECT` on chosen tables; the role `read`). Switchyard never runs it.
-- "AWS login": a profile and a region; SSO profiles only, as in the AWS Inbox.
+- "How to make…" shows a text to copy (`GRANT pg_read_all_data`, or `SELECT` on chosen tables; for PostgreSQL 14 and older also `REVOKE CREATE ON SCHEMA public FROM PUBLIC`; the role `read`). The text is Core's (`Servers.database_howto`), the same in the three apps. Switchyard never runs it.
+- "AWS login": a profile and a region, typed (the profile is one of the computer where the agent runs, which may be a host). SSO profiles only, as in the AWS Inbox; `yard` checks that there.
 - "Try" logs in and checks the login. The row never shows data.
+- "Certificate → A CA file": the app reads the file and sends its text; afterwards the row shows the file's name and how many certificates it holds, never the text.
 
 ## How an agent asks
 
@@ -75,8 +80,12 @@ yard query NAME '{"find":"orders","filter":{"state":"stuck"}}'    MongoDB: one c
    --rows N  --timeout S   up to the owner's limits      --json   one object per row
 ```
 
-Output: a header line and rows, separated by tabs; stderr says how it ended. Exit code 0, or 255 with `yard query:`
-and a sentence. `yard connect orders` answers "orders is a database. Use `yard query orders`."
+Output: a header line and rows, separated by tabs (a tab, a line end and `\` inside a value are written `\t`, `\n`,
+`\\`; no value is `\N`; other control characters are dropped); stderr says how it ended. Exit code 0; 1 when the
+database refused the statement, with the database's own message on stderr (our call: an agent has to tell a wrong
+statement from a database it cannot use); 255 with `yard query:` and a sentence when nothing ran.
+`yard connect orders` answers "orders is a database. Use `yard query orders`." `yard connect orders --check` is the
+try: a host's Runner starts exactly that for `servers.try` today, so the try needs no new call.
 
 Agents are told: "A database is read with `yard query NAME 'STATEMENT'`: one statement, read only, answers
 are cut. Ask for counts and the columns you need, not whole rows of people."
@@ -98,28 +107,33 @@ What `yard` does holds for an agent that uses it.
 **The check of the login**, at every "Try", and before a query when the last check is older than a day:
 - *Postgres*: one fixed query on `pg_roles` and the `has_*_privilege` functions. It names: superuser, `CREATEROLE`, `CREATEDB`, replication, predefined roles other than the reading ones, `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on any table, `CREATE` on a schema or the database, objects it owns.
 - *MongoDB*: `connectionStatus` with `showPrivileges`. Every action outside a list of reading actions is named.
-- A login that can write is `needs_you`, and `yard query` refuses it. Noted without refusing: definer functions it may call, `dblink` or `postgres_fdw` installed.
+- The Postgres check follows every role the login is a member of, also where the membership is not inherited: around `yard` a `SET ROLE` is enough. Reading roles are `pg_read_all_data`, `pg_read_all_settings`, `pg_read_all_stats`, `pg_stat_scan_tables`, `pg_monitor`, and `rds_iam`. `TEMPORARY` on the database (everybody has it) is not named.
+- PostgreSQL 14 and older let everybody create in the schema `public`. The check names that; the text to copy has the `REVOKE`.
+- A login that can write is `needs_you` with the problem `can_write`, and `yard query` refuses it. There is no "use it anyway" (the owner's answer). Core then holds the password back as after a refused login, until the owner presses "Try" or changes the login. Noted without refusing: definer functions it may call, `dblink` or `postgres_fdw` installed.
+- The check and the statement use one connection: when the check finds a login that can write, the statement is not sent.
 - The check sees that moment, not what a function does. The row says "Reads only", never "safe".
 
 ## Limits
 
 - **Time**: 10 seconds to connect; 30 for the statement (`statement_timeout`, `maxTimeMS`), then `yard` cancels. Tried: a statement cannot lift its own timeout.
 - **Rows**: 500, asked for in the protocol (`Execute`, `limit`, a last `$limit`), so the rest is never sent. **Size**: 1 MB; a value over 2,000 characters is cut with `…`.
-- The owner sets time and rows per database, at most 600 seconds and 10,000 rows. One connection per call, 4 at once.
+- The owner sets time and rows per database, at most 600 seconds and 10,000 rows. One connection per call. There is no count of calls at once (our call: `yard` is one process per call and nothing counts them; Core's limit of 8 waiting reads of one secret applies as for servers).
 - **No limit on load.** A 30-second scan is a scan, and a read makes an `ALTER TABLE` wait, with everything behind it. The form says: "Use a replica if you have one."
 
 ## Certificates, and the way there
 
-- **Public authority**: the usual roots, built in. **A CA file**: Core keeps the text of a PEM file the owner chooses; the way for RDS and DocumentDB. Both verify chain and name.
-- **This certificate only**: accepted in the app by its fingerprint, as for RDP.
+- **Public authority**: the usual roots, built in. **A CA file**: Core keeps the certificates of a PEM file the owner chooses, at most 512 KB (Amazon's bundle for all regions fits; https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem, or the one of a region); the way for RDS and DocumentDB. Both verify chain and name. The text is in no list: `yard` gets the certificates when it connects.
+- **This certificate only**: accepted in the app by its fingerprint, as for RDP. `yard` completes the TLS handshake first, so the server has proved that it owns the certificate, and sends no login before Core says it is the accepted one.
+- **None**: only together with "through a server", and only with SCRAM, which never sends the password. What the database answers is then readable on the network between that server and the database. An AWS login cannot use it.
 - **Passwords**: SCRAM where offered. MD5 or a clear password (an AWS token is one) only inside verified TLS.
-- **Through a server** (a jump host of the owner's SSH configuration works as today): `yard` starts the `ssh` of `yard connect` with `-W ADDRESS:PORT` and speaks through it. That server's key, password and refusal rules apply unchanged; TLS runs inside. The server must allow TCP forwarding.
+- A processor too old for the TLS library (see "Calls we made") is said in a sentence; `yard` never crashes on it.
+- **Through a server** (a jump host of the owner's SSH configuration works as today): `yard` starts the `ssh` of `yard connect` with `-W ADDRESS:PORT` and speaks through it. That is a connection to that server like any other: an attempt of its own, its key, password and refusal rules unchanged, its result reported. A server that needs the owner stops the query with that server's sentence. TLS runs inside. The server must allow TCP forwarding. Only an SSH server of the same agent can be chosen.
 
 ## AWS
 
 - **RDS and Aurora Postgres**: `yard` runs `aws rds generate-db-auth-token … --profile NAME --region REGION` where the agent runs and uses the answer as the password. It lives 15 minutes and is never stored. The database user needs the role `rds_iam`.
-- Only SSO profiles. No role is assumed; `aws sso login` is never run.
-- **DocumentDB**: by password first. Its AWS login (`MONGODB-AWS`, 5.0 instance clusters only) needs AWS keys in `yard`'s memory and request signing of our own: the last task, perhaps a release later.
+- Only SSO profiles: `yard` refuses a profile without `sso_session` or `sso_start_url`, or with `role_arn` or `credential_process`. No role is assumed; `aws sso login` is never run. The token is read from the standard output of `aws` and is in no argument. It needs verified TLS.
+- **DocumentDB**: by password. Its AWS login (`MONGODB-AWS`) needs AWS keys in `yard`'s memory and request signing of our own: a release later (the owner's answer), and not in the plan.
 - DocumentDB answers inside its VPC only: "through a server" gets there.
 
 ## Personal data
@@ -131,11 +145,27 @@ indexes of it. Switchyard cannot tell a name from a product.
 
 ## Data and calls (all additive)
 
-- `Server` and `ServerInput` gain `database`, `tls: {mode, ca?}`, `through?` (a server's id), `aws?: {profile, region}`, `limits: {seconds, rows}`, `hide: string[]`; `Server` also `access?: {checked_at, reads_only, findings: string[]}`. `auth` gains `aws_sso`.
-- `Servers` gains `database_protocols`; `protocols` stays, so an older app offers nothing it cannot fill in.
-- `servers.secret` with the prompt `postgres` or `mongodb`; `servers.host_key` carries a pinned certificate; `servers.result` gains `access`.
-- Capability `databases`. The same row of `session_servers`; nothing to migrate. Names and the limit of 20 are shared with the servers. A server that a database goes through cannot be removed.
-- Hosts: the four methods the Runner passes on today suffice. An older Runner: "Update Switchyard on COMPUTER to use databases."
+- `ServerInput` gains `database?`, `tls?: {mode, ca?}` (`ca`: the PEM text; left out on a change, the stored one stays), `through?` (a server's id), `aws?: {profile, region}`, `limits?: {seconds, rows}`, `hide?: string[]`. `Server` gains the same, with `tls: {mode, ca?: {name, certificates, sha256}}` in place of the text, and `access?: {checked_at, reads_only, findings: string[]}`. `auth` gains `aws_sso`.
+- `tls.mode`: `public`, `ca`, `pinned`, `none`. A database without `tls` is refused: so a change from an app that does not know databases cannot strip a database of its fields.
+- `Servers` gains `database_protocols` and `database_howto`; `protocols` stays `["ssh", "rdp"]`, so an older app offers nothing it cannot fill in.
+- `servers.secret` with the prompt `postgres` or `mongodb`; `servers.host_key` gains `trust`; `servers.result` gains `access` and two outcomes. No new method.
+- Capability `databases`. The same row of `session_servers`; nothing to migrate. Names and the limit of 20 are shared with the servers. A server that a database goes through cannot be removed, and cannot become an RDP server.
+- Hosts: the four methods the Runner passes on today suffice, and so does its try. An older Runner: "Update Switchyard on COMPUTER to use databases."
+
+## How it fits the servers' rules
+
+Checked against `crates/core/src/engine/servers` and `crates/yard/src` as they are on `feat/agent-servers`.
+
+- **Core gives a secret only to an attempt that showed the accepted key.** A database with `pinned` fits as it is: the certificate is the key, as for RDP. With `public` and `ca` the owner accepted an authority, not a key. So `yard` first asks `servers.host_key` without a key and reads the CA certificates from `lines` (`ASKED x509-ca BASE64`, one a line; none for `public`), verifies chain and name itself, and then shows the server's certificate with `trust: "authority"`. Core takes that as the accepted key of this attempt: `host_key.state` is `accepted` and `host_key.accepted` is the print of the certificate last verified, which may change without the owner. With `none`, `yard` sends `trust: "none"` and no key. Core takes `trust` only for a database whose `tls.mode` says so (-32602 otherwise). All else of the attempt rule holds: once, within 60 seconds, the same revision.
+- This is no more of a barrier than the rule is for SSH: Core believes `yard` that it verified. It keeps an attempt that never made a TLS connection from being given the password by mistake.
+- **The password is asked for only when the database asks.** A database that lets the user in without one is then shown as servers are: "It let this user in without asking for the password."
+- **A refused login** is reported as `refused` and holds the password back, by the rule as it is: an agent cannot lock the account by asking again. Three logins that never finish do the same.
+- **`can_write` is held like a refusal**: `servers.secret` answers -32004 while `access.reads_only` is false; `servers.try` clears `access` as it clears a refusal.
+- **The revision** grows when `database`, `tls`, `through`, `aws`, the user, the login or the secret change, and then `access` is forgotten. Another `tls` also forgets the accepted certificate, as another address does. `limits`, `hide` and the name change no revision.
+- **What Core stores** of a row lists the fields it knows and keeps every other one as a newer version's. The new fields join that list, or a field the owner cleared would come back.
+- **Key store**: the same service `switchyard-server` and the same account `SESSION.ID.PART`; nothing new. The CA is no secret and stays in the row. An `aws_sso` login has no entry.
+- **When the agent ends**, the password goes as a server's does.
+- **What `yard` reports**: the outcomes that exist, and `aws_login` (the AWS login has expired; the next try may work) and `no_tls` (this `yard` cannot speak TLS here: `detail` `cpu` or `build`). An older Core counts both as `failed`.
 
 ## Failures
 
@@ -146,40 +176,39 @@ Owner and agent read the same sentence.
 | Login refused | The database refused the login. |
 | The login can write | This login can write: WHAT. Use a login that can only read. |
 | Certificate | The certificate of ADDRESS is not signed by the chosen authority. / The certificate has changed. / ADDRESS offers no TLS. Nothing was sent. |
+| No TLS, and the database wants the password itself | ADDRESS asks for the password in the clear. Use a certificate. |
+| The server on the way | NAME goes through SERVER: and that server's own sentence. / SERVER does not allow forwarding. |
+| No TLS in this `yard` | The processor of COMPUTER is too old for Switchyard's TLS. / Switchyard on COMPUTER cannot speak TLS yet. |
+| An old PostgreSQL | This login can write: it may create in the schema public. … |
 | Not one reading statement | One statement at a time. / `$out` writes. yard query only reads. |
 | Time, rows, size | Stopped after 30 seconds. / 500 rows shown; there are more. / Cut at 1 MB. |
-| AWS | The AWS login of NAME has expired. Run `aws sso login --profile NAME` on COMPUTER. |
+| AWS | The AWS login of NAME has expired. Run `aws sso login --profile NAME` on COMPUTER. / NAME is not an SSO profile. / There is no `aws` program on COMPUTER. |
 
 ## Tests
 
 - **Throwaway containers** of Postgres and MongoDB, as `scripts/servers-real.sh` does it: every row of the tables above, with a login that can write and one that cannot; the secret in no argument, variable, file or log; a CA, a pinned and a changed certificate; through an `sshd`.
-- **Recorded conversations** where no container helps: an RDS token (a stand-in `aws`), DocumentDB, `MONGODB-AWS`.
+- **A stand-in `aws`** for the token of RDS: that `yard` asks for it rightly and sends it as the password, inside TLS only.
+- **Not tested before the owner tries it**: that RDS takes the token, and DocumentDB at all. Nothing here may use an AWS account, and a conversation with DocumentDB cannot be recorded without one. If Floci (which the AWS tests use) offers either, the container test uses it; the plan's last task finds that out.
 - The form and rows in pictures, alike in the three apps. Never a real database, AWS account or the owner's Core.
 
 **Done when** those pass and the owner has seen an agent count rows in a database of their own.
 
 ## Size
 
-Twelve tasks. 1 first; then 2 to 11 side by side; 12 last.
-
-1. Try TLS without a C compiler. Half a day; it decides task 5.
-2. Contract and Core: fields, rules, `access`, the told text, the version gate.
-3. `yard`: the Postgres client, the read-only run, limits, output. 4. The MongoDB client and its command list.
-5. `yard`: TLS, the certificate ways, "through a server". 6. The two checks of the login, and the texts to copy.
-7. AWS login for Postgres. 8. AWS login for DocumentDB. 9, 10, 11. KDE, GNOME, macOS: form and rows.
-12. The container tests and the docs.
-
-**Shared with other work:** `crates/proto`; `crates/core/src/engine/servers/{book,secret}.rs`, `taught.rs`;
-`crates/yard/src/{commands,connect,servers}.rs`; `Cargo.lock`; each app's Servers form, row and tab (the servers
-release, the macOS settings branch); docs/api.md (all five designs).
+Thirteen tasks and a trial, in `docs/superpowers/plans/2026-12-26-database-login.md`. The trial of TLS and the
+contract come first, side by side; then ten tasks side by side; then the container test, the guide and one run on the Mac.
 
 ## Calls we made
 
 | Call | If it is wrong |
 |---|---|
 | Databases are protocols in the Servers list. | A panel of their own is a new view on the same rows. |
-| A login that can write is refused; there is no "use it anyway". | The owner makes a second login. |
-| TLS in pure Rust: `rustls` with `rustls-graviola`, which calls itself "very new" and needs a 64-bit Intel or ARM processor of about 2015 or later; else `rustls-rustcrypto`, a pre-release. | If task 1 finds neither good enough, TLS moves into Core (approach C) for agents on this computer, and hosts wait. |
+| A login that can write is refused; there is no "use it anyway". The owner's answer. | The owner makes a second login. |
+| TLS in pure Rust, after a trial of half a day (the owner's answer): `rustls` with `rustls-graviola`, which calls itself "very new" and needs a 64-bit Intel processor with AVX2, ADX and BMI2 (about 2015 or later) or a 64-bit ARM one with AES and SHA-2; else `rustls-rustcrypto`, a pre-release. | **If the trial finds neither good enough** (our call, smaller than approach C): the same code with `ring`, which the tree has for Core already, behind a build feature. The `yard` of this computer and of the Mac is built with it; the Runner's `yard`, which must build without a C compiler, is built without. Agents on hosts then reach only databases with "None, through a server", and read "Switchyard on COMPUTER cannot speak TLS yet." for the others. Approach C stays possible later. |
+| DocumentDB's AWS login is left out of this release. The owner's answer. | It is the last task of the old list, unchanged. |
+| The try is `yard connect NAME --check`; no call of its own. | A Runner op of its own, later. |
+| An authority's word is taken from `yard` (`trust`). | Core verifies the chain itself; it has the libraries. |
+| The statement's own failure is exit code 1. | 255 for both. |
 
 ## Facts
 
@@ -196,11 +225,18 @@ Read on 2026-12-26:
 - DocumentDB: `MONGODB-AWS` on 5.0 instance clusters only; no `$where`, `$function`, `$accumulator`; `connectionStatus` supported: https://docs.aws.amazon.com/documentdb/latest/developerguide/iam-identity-auth.html, `mongo-apis.html`
 - `postgres-protocol` 0.6.13 (MIT or Apache-2.0), `bson` 3.1.0 (MIT), `rustls-graviola` 0.4.6 (Apache-2.0, ISC or MIT-0; "no C compiler, assembler or other tooling needed"), `rustls-rustcrypto` 0.1.0-pre.0: crates.io, https://github.com/ctz/graviola
 
+Read at the review, 2026-12-26:
+- `ssh -W` "implies -N, -T, ExitOnForwardFailure and ClearAllForwardings", and `-o` options still count: https://man.openbsd.org/ssh. `yard connect` sets `ClearAllForwardings=yes` already.
+- DocumentDB supports `connectionStatus`, `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `collStats`, `dbStats`, `explain`; it has no `$where`, `$function`, `$accumulator`; `$merge` only in 8.0: `mongo-apis.html` as above.
+- RDS signs with RSA 2048, RSA 4096 or ECC 384 roots; the bundles: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html
+- Graviola: x86_64 needs `aes`, `ssse3`, `avx`, `avx2`, `adx`, `bmi2`, `pclmulqdq`; aarch64 `aes`, `sha2`, `pmull`, `neon`; RSA, ECDSA P-256 and P-384, Ed25519; "very new": https://github.com/ctz/graviola
+
 ## Not verified
 
-- That two statements fail through the extended protocol: read, not tried.
-- MongoDB and DocumentDB: read, not tried. The actions of `read`; that `$out` needs write rights; `showPrivileges` on DocumentDB.
-- `dblink` from a read-only transaction; Aurora and RDS Proxy; where Amazon's CA bundle is.
-- That `rustls` with either provider builds for the Runner's targets and speaks to both databases: task 1.
-- `ssh -W` with the options of `yard connect` (ssh(1) says it implies `ClearAllForwardings`).
-- TypeSafe did not score the approaches: live calls need the owner's leave.
+- That two statements fail through the extended protocol: read, not tried. The container test tries it.
+- MongoDB: read, not tried. The actions of `read`; that `$out` needs write rights. The container test tries both.
+- DocumentDB (`showPrivileges` there, its SCRAM), Aurora, RDS Proxy, that RDS takes the token: only the owner's first try shows it.
+- `dblink` from a read-only transaction.
+- That `rustls` with either provider builds for the Runner's targets, verifies Amazon's three kinds of roots and speaks to both databases; what Graviola does on an older processor: the trial.
+- That `ssh` runs `LocalCommand` (how a login is reported) with `-W`: the trial tries it; if not, `yard` reports the login itself once the first byte comes back.
+- TypeSafe scored neither the approaches nor this review: its calls send text of the design out, and need the owner's leave.
