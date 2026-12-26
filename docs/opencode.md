@@ -63,7 +63,7 @@ If you want a repository's plugin, MCP server or permission rule, put it into yo
 
 An agent can open other agents with `yard new`, but not an OpenCode agent, because OpenCode asks nothing by default. It is told to name another kind or to ask you. This also holds when OpenCode is the default agent of the repository or of Switchyard.
 
-This closes the usual way, not every way: an agent runs as you, and a program that talks to Switchyard's socket itself can still do what you can do.
+This closes the usual way, not every way: an agent runs as you, and a program that talks to Switchyard's socket itself, or runs `yard new` as if you had typed it, can still do what you can do.
 
 ## Ask before it acts
 
