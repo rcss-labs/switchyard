@@ -112,7 +112,9 @@ extension AppStore {
         switch key {
         case .yes, .no:
             // Every kind that yes or no answers; a plan is not put into auto mode by one letter.
-            if ask.kind == .permission || ask.kind == .plan || (ask.kind == .message && ask.yesNo) {
+            let answersYesOrNo = ask.kind == .permission || ask.kind == .plan || (ask.kind == .message && ask.yesNo)
+            // A partial permission takes no Yes; its No goes.
+            if answersYesOrNo, key == .no || !ask.incomplete {
                 answer = key == .yes ? .yes(auto: false) : .no
             }
         case .digit(let digit):

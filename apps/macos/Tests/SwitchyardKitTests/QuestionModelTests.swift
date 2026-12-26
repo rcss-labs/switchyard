@@ -55,6 +55,28 @@ import Testing
         }
     }
 
+    private let partial = Question(id: "q8", kind: .permission, title: "Wants to run a command; only its parts are known", text: "Runs two commands",
+                                   detail: "rm -rf build\nmake", incomplete: true)
+
+    @Test func aMissingIncompleteFlagDecodesAsFalse() throws {
+        let plain = try CoreJSON.decoder.decode(Question.self, from: Data(#"{"id":"q","kind":"permission","title":"t","text":"x"}"#.utf8))
+        let flagged = try CoreJSON.decoder.decode(Question.self, from: Data(#"{"id":"q","kind":"permission","title":"t","text":"x","incomplete":true}"#.utf8))
+        #expect(!plain.incomplete && flagged.incomplete)
+    }
+
+    @Test func aPartialPermissionHasNoYesButNoAndTheSentenceToAnswerInTheTerminal() throws {
+        let answer = try ask(partial)
+        #expect(answer.incomplete)
+        let c = controls(answer)
+        #expect(c.buttons.map(\.title) == ["No"])
+        #expect(c.hint == AnswerControls.answerYesInTerminal)
+    }
+
+    @Test func anOrdinaryPermissionKeepsItsYesWhateverYesNoSays() throws {
+        let c = controls(try ask(Question(id: "q9", kind: .permission, title: "Wants to run a command", text: "ls", yesNo: false)))
+        #expect(c.buttons.map(\.title) == ["Yes", "No"] && c.hint == nil)
+    }
+
     @Test func aClaudePermissionStillHasTheTypingField() throws {
         let c = controls(try ask(permission))
         #expect(c.field?.placeholder == "No, do this instead…" && !c.opensTerminal)
@@ -215,6 +237,13 @@ import Testing
         let question = Question(id: "q1", kind: .permission, title: "Wants to run a command", text: "ls", yesNo: true)
         let n = try notice(question, answers: .api)
         #expect(n.choices.map(\.title) == ["Yes", "No"] && !n.reply && !n.open)
+    }
+
+    @Test func aPartialPermissionNoticeHasNoYesAndSaysToAnswerYesInTheTerminal() throws {
+        let question = Question(id: "q1", kind: .permission, title: "Wants to run a command; only its parts are known", text: "ls", detail: "rm -rf build", incomplete: true)
+        let n = try notice(question, answers: .hook)
+        #expect(n.choices.map(\.title) == ["No"])
+        #expect(n.body.contains(AnswerControls.answerYesInTerminal))
     }
 
     @Test func anUnknownAnswerWayNoticeHasNoChoicesAndOpensTheQuestion() throws {

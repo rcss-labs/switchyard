@@ -288,7 +288,10 @@ struct QuestionCard: View {
             case .sending: note("paperplane", "Sending…").foregroundStyle(palette.quietText)
             case .sent: note("checkmark", "Sent. Waiting for the agent…").foregroundStyle(palette.quietText)
             // A card of the screen leaves out what needs typing, and says nothing about it.
-            case .ready: if inline == nil, let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(palette.quietText) }
+            case .ready:
+                if inline == nil, let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(palette.quietText) }
+                // Said in every view, a card of the screen too; one line, as the area above the terminal is small.
+                if let hint = controls.hint { note("terminal", hint).foregroundStyle(palette.quietText).lineLimit(2) }
             }
             if let inline {
                 inlineAnswers(controls, inline)

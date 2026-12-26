@@ -38,13 +38,15 @@ public struct AskNotice: Equatable, Sendable {
         case .terminal, .unknown: nil
         }
         // A choice and a message say what they ask themselves.
-        let body = (ask.kind == .choice || ask.kind == .message) ? what ?? ask.title : [ask.title, what].compactMap { $0 }.joined(separator: ": ")
+        var body = (ask.kind == .choice || ask.kind == .message) ? what ?? ask.title : [ask.title, what].compactMap { $0 }.joined(separator: ": ")
+        if ask.incomplete { body += "\n" + AnswerControls.answerYesInTerminal }
         var notice = AskNotice(id: id, sessionId: session.id, key: ask.key, title: name, body: body)
         let typed = AnswerControls.needsTyping(.choices([:]), kind: ask.kind, agent: session.agent)
         guard canType || !typed, ask.kind != .terminal, ask.kind != .unknown, answers != .unknown else { notice.open = true; return notice }
-        let yesNo = [Choice(title: "Yes", answer: .yes(auto: false)), Choice(title: "No", answer: .no)]
+        let no = Choice(title: "No", answer: .no)
+        let yesNo = [Choice(title: "Yes", answer: .yes(auto: false)), no]
         switch ask.kind {
-        case .permission, .plan: notice.choices = yesNo; notice.reply = canType && answers != .api
+        case .permission, .plan: notice.choices = ask.incomplete ? [no] : yesNo; notice.reply = canType && answers != .api
         case .message: notice.choices = ask.yesNo ? yesNo : []; notice.reply = true
         case .finished: notice.reply = true
         case .choice:
