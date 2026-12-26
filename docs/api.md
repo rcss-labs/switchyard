@@ -913,7 +913,7 @@ servers.list       {session_id} -> Servers
 servers.save       {session_id, server: ServerInput, secret?, forget_secret?} -> Servers
 servers.remove     {session_id, id} -> Servers
 servers.accept_key {session_id, id, fingerprint} -> Servers
-servers.try        {session_id, id} -> Servers                (answers when the try is over; the check is ended after 45 s)
+servers.try        {session_id, id} -> Servers                (answers when the try is over; the check is ended after 52 s)
 servers.open       {session_id, id} -> {argv: string[]}       (RDP only: what the app runs to open the desktop)
 
 servers.secret     {session_id, id, revision, attempt, prompt} -> {secret}       (for `yard`)

@@ -233,7 +233,7 @@ A key store entry is `SESSION.SERVER.PART` under the service `switchyard-server`
 
 ## "Try the connection"
 
-Core starts `yard connect NAME --check` where the agent runs (on a host through the Runner): it logs in, runs nothing, and reports. So the try is exactly what the agent would get. It needs the agent to be running, takes at most 45 seconds, and clears a refused login first.
+Core starts `yard connect NAME --check` where the agent runs (on a host through the Runner): it logs in, runs nothing, and reports. So the try is exactly what the agent would get. It needs the agent to be running, takes at most 52 seconds, and clears a refused login first.
 
 | What happens | The owner reads | The agent reads (`yard connect: NAME` …) |
 |---|---|---|

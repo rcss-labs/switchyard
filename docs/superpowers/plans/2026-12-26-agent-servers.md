@@ -162,7 +162,7 @@ Every task has a worktree and a branch `servers/tN-name` from `feat/agent-server
 
 **Files:** `crates/runner/src/{ops,server}.rs`, `docs/remote.md`; test `crates/runner/tests/servers.rs`.
 
-**Produces:** the four methods relayed from `agent.sock` like `creds.aws`; `Op::ServerCheck { session_id, name }`: starts the Runner's own program as `yard connect NAME --check` with `SWITCHYARD_SOCKET` (the agent socket), `SWITCHYARD_SESSION_ID` and the `PATH` a launch there gets, waits at most 45 seconds, answers its exit code. For Core's own computer the same code runs in-process, with Core's socket.
+**Produces:** the four methods relayed from `agent.sock` like `creds.aws`; `Op::ServerCheck { session_id, name }`: starts the Runner's own program as `yard connect NAME --check` with `SWITCHYARD_SOCKET` (the agent socket), `SWITCHYARD_SESSION_ID` and the `PATH` a launch there gets, waits at most 52 seconds, answers its exit code. For Core's own computer the same code runs in-process, with Core's socket.
 
 - [ ] **Step 1:** Tests: `the_four_server_calls_reach_core_and_no_other_does` (`servers.save`, `servers.accept_key`, `servers.try`, `servers.open`, `servers.remove` are -32601 at `agent.sock`); `a_secret_passes_through_and_is_in_no_log_of_the_runner`; `a_check_runs_yard_for_that_session_and_answers_its_code`; `a_check_ends_after_its_time`; `a_name_that_is_not_a_plain_name_starts_nothing`; `without_a_core_link_the_calls_fail_at_once`.
 - [ ] **Step 2:** `cargo test -p switchyard-runner --test servers`: fails. **Step 3:** Implement; add the methods and the op to `docs/remote.md` ("Who may call what", the table of ops). **Step 4:** `cargo test -p switchyard-runner` passes.
