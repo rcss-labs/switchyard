@@ -864,6 +864,7 @@ impl SettingsView {
         folders.add(&scratch);
         folders.add(&graduate);
         side.append(&folders);
+        side.append(&crate::desktop_search::group(&self.ctx, state));
         column.append(&two_columns(&main, &side, 900.0, 440));
 
         let base = Rc::new(RefCell::new(s.clone()));

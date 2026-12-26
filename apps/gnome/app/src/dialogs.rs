@@ -158,6 +158,22 @@ pub fn new_agent(
     task: &str,
     template: Option<&str>,
 ) -> adw::Dialog {
+    new_agent_form(ctx, parent, task, template, false)
+}
+
+/// The form with words that came from outside the app, as a place of the desktop's search brings
+/// them: they reach no program until the owner edits them or presses a button.
+pub fn new_agent_held(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) -> adw::Dialog {
+    new_agent_form(ctx, parent, task, None, true)
+}
+
+fn new_agent_form(
+    ctx: &Rc<Ctx>,
+    parent: &impl IsA<gtk::Widget>,
+    task: &str,
+    template: Option<&str>,
+    held: bool,
+) -> adw::Dialog {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
     let mut defaults = NewAgentForm::new(&settings);
@@ -266,9 +282,14 @@ pub fn new_agent(
     content.append(&setup);
     suggest.set_agent_source(&agent);
     // Typing that pauses is sent for a suggestion; the owner's own choices always win.
+    // The words as they were given; any change of them ends this.
+    let held = Rc::new(std::cell::Cell::new(held));
     prompt.buffer().connect_changed({
-        let (suggest, prompt) = (suggest.clone(), prompt.clone());
-        move |_| suggest.text_changed(&text_of(&prompt))
+        let (suggest, prompt, held) = (suggest.clone(), prompt.clone(), held.clone());
+        move |_| {
+            held.set(false);
+            suggest.text_changed(&text_of(&prompt))
+        }
     });
     workspace.connect_selected_notify({
         let suggest = suggest.clone();
@@ -279,7 +300,7 @@ pub fn new_agent(
         move |h| {
             let name = hosts.borrow().get(h.selected() as usize).cloned();
             if let Some(name) = name {
-                suggest.host_changed(&name, Some(text_of(&prompt)));
+                suggest.host_changed(&name, (!held.get()).then(|| text_of(&prompt)));
             }
         }
     });

@@ -1,0 +1,191 @@
+//! The places the desktop's search opens ("Desktop search" in `docs/api.md`): at a first start from
+//! the environment, in the running app through the action `open-place`. Opening only shows
+//! something: nothing is started, answered or saved.
+
+use crate::ctx::UiCommand;
+use crate::window::MainWindow;
+use adw::prelude::*;
+use app_core::controller::Controller;
+use app_core::state::AppState;
+use gtk::{gio, glib};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use switchyard_proto::{clean_text, Place};
+
+pub const ACTION: &str = "open-place";
+const OPEN: &str = "SWITCHYARD_OPEN";
+const TEXT: &str = "SWITCHYARD_OPEN_TEXT";
+const GONE: &str = "That agent is not there any more.";
+
+/// Between two looks at what has arrived from Core.
+const TICK: Duration = Duration::from_millis(150);
+/// Looks for an item or the settings after the agents are there, before opening without them.
+const PATIENCE: u32 = 40;
+/// A place that could not be opened by then is dropped: the page does not turn much later.
+pub const WAIT: Duration = Duration::from_secs(60);
+
+thread_local! {
+    /// The number of the newest place asked for. An older one that still waits gives up.
+    static NEWEST: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The place this process was started for. Both variables are taken out of the environment, so that
+/// no terminal and no restart of the app inherits them: call it while there is only one thread.
+pub fn from_env() -> Option<(Place, String)> {
+    let take = |name: &str| {
+        let value = std::env::var_os(name);
+        std::env::remove_var(name);
+        value
+    };
+    let (place, text) = (take(OPEN), take(TEXT));
+    let text = text.map(|t| t.to_string_lossy().into_owned());
+    read(place?.to_str()?, &text.unwrap_or_default())
+}
+
+/// A place and its words as a reader takes them; `None` for what is no place.
+pub fn read(place: &str, text: &str) -> Option<(Place, String)> {
+    Some((Place::parse(place)?, clean_text(text)))
+}
+
+/// What the window is told for a place; nothing where showing the window is all of it.
+pub fn command(place: &Place, text: &str) -> Vec<UiCommand> {
+    match place {
+        Place::Agent(id) => vec![UiCommand::OpenAgent(id.clone(), None)],
+        Place::Ask(id) => vec![UiCommand::AskAgent(id.clone())],
+        Place::Item(id) => vec![UiCommand::OpenItem(id.clone())],
+        Place::New => vec![UiCommand::NewAgentWith(text.to_string())],
+        Place::Questions => vec![UiCommand::OpenQuestions],
+        Place::Show => vec![],
+    }
+}
+
+/// The parameter of the action.
+pub fn parameter(place: &Place, text: &str) -> glib::Variant {
+    (place.to_string(), text).to_variant()
+}
+
+/// The activation token this process was started with. A constructor of GTK takes it out of the
+/// environment before `main`, so it is read from what the kernel kept of the start.
+pub fn activation_token() -> Option<String> {
+    let started_with = std::fs::read("/proc/self/environ").ok()?;
+    let value = started_with
+        .split(|byte| *byte == 0)
+        .find_map(|one| one.strip_prefix(b"XDG_ACTIVATION_TOKEN="))?;
+    String::from_utf8(value.to_vec()).ok()
+}
+
+/// What a second start says to the running app: `org.gtk.Actions.Activate` for `open-place`, with
+/// the `token` that lets the window come to the front. GTK 4.14 sends none for a second start, so
+/// the call is made here and not by `GApplication`.
+pub fn hand_over(place: &Place, text: &str, token: Option<String>) -> glib::Variant {
+    let mut data: HashMap<String, glib::Variant> = HashMap::new();
+    if let Some(token) = token.filter(|t| !t.is_empty()) {
+        for key in ["activation-token", "desktop-startup-id"] {
+            data.insert(key.into(), token.to_variant());
+        }
+    }
+    (ACTION, vec![parameter(place, text)], data).to_variant()
+}
+
+/// `open-place` with `(ss)`. Anyone on the session bus can send it, so it is read as the
+/// environment is, and what is no place only shows the window.
+pub fn action(run: impl Fn(Place, String) + 'static) -> gio::SimpleAction {
+    let action =
+        gio::SimpleAction::new(ACTION, Some(glib::VariantTy::new("(ss)").expect("a type")));
+    action.connect_activate(move |_, parameter| {
+        if let Some((place, text)) = parameter.and_then(|p| p.get::<(String, String)>()) {
+            let (place, text) = read(&place, &text).unwrap_or((Place::Show, String::new()));
+            run(place, text);
+        }
+    });
+    action
+}
+
+/// Whether what the place shows has arrived from Core.
+fn arrived(state: &AppState, place: &Place) -> bool {
+    match place {
+        Place::Item(id) => state.inbox.iter().any(|item| &item.id == id),
+        Place::New => state.settings.is_some(),
+        _ => true,
+    }
+}
+
+/// Shows the window and, once Core has said what there is, the place in it. At a `first_start` this
+/// also picks the page the app starts with, unless the place is a page of its own. A place still
+/// waiting is dropped by a newer one, by closing the window and after [`WAIT`].
+pub fn open(
+    win: &Rc<MainWindow>,
+    controller: &Controller,
+    place: Place,
+    text: String,
+    first_start: bool,
+) {
+    open_within(win, controller, place, text, first_start, WAIT);
+}
+
+/// [`open`] with another limit on the waiting.
+pub fn open_within(
+    win: &Rc<MainWindow>,
+    controller: &Controller,
+    place: Place,
+    text: String,
+    first_start: bool,
+    wait: Duration,
+) {
+    let number = NEWEST.get() + 1;
+    NEWEST.set(number);
+    win.present();
+    if place == Place::Show {
+        if first_start {
+            win.start_selection(None);
+        }
+        return;
+    }
+    let (win, controller) = (Rc::downgrade(win), controller.clone());
+    let (asked, mut waited) = (Instant::now(), 0);
+    let mut look = move || {
+        let Some(win) = win.upgrade().filter(|w| w.window.is_visible()) else {
+            return glib::ControlFlow::Break;
+        };
+        if NEWEST.get() != number || asked.elapsed() >= wait {
+            return glib::ControlFlow::Break;
+        }
+        let state = controller.snapshot();
+        // Without Core there is nothing to open yet; the words are kept until there is.
+        if !state.is_connected() || !state.loaded_once {
+            return glib::ControlFlow::Continue;
+        }
+        if !arrived(&state, &place) && waited < PATIENCE {
+            waited += 1;
+            return glib::ControlFlow::Continue;
+        }
+        let gone = matches!(&place, Place::Agent(id) | Place::Ask(id)
+            if !state.agents.contains_key(id));
+        // The form and the sentence lie over the page the app would have started with anyway.
+        if first_start && (gone || place == Place::New) {
+            win.start_selection(None);
+        }
+        if gone {
+            say(&win, GONE);
+        } else {
+            for command in command(&place, &text) {
+                win.command(command);
+            }
+        }
+        glib::ControlFlow::Break
+    };
+    if look() == glib::ControlFlow::Continue {
+        glib::timeout_add_local(TICK, look);
+    }
+}
+
+/// A toast in the main window, whose content is the toast overlay.
+fn say(win: &MainWindow, words: &str) {
+    if let Some(toasts) = win.window.content().and_downcast::<adw::ToastOverlay>() {
+        let toast = adw::Toast::new(words);
+        toast.set_use_markup(false);
+        toasts.add_toast(toast);
+    }
+}

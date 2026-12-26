@@ -553,6 +553,13 @@ impl MainWindow {
             UiCommand::NewAgent => {
                 dialogs::new_agent(&self.ctx, &self.window, "", None);
             }
+            UiCommand::OpenItem(id) => {
+                self.select(Selection::Inbox, None);
+                self.inbox.show_item(&id);
+            }
+            UiCommand::NewAgentWith(task) => {
+                dialogs::new_agent_held(&self.ctx, &self.window, &task);
+            }
             UiCommand::NewAgentFromTemplate(id) => {
                 dialogs::new_agent(&self.ctx, &self.window, "", Some(&id));
             }
