@@ -388,6 +388,22 @@ async fn cost_is_opencodes_figure_and_zero_without_one() {
 }
 
 #[tokio::test]
+async fn figures_beyond_belief_are_capped() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "Usage", totals("ses_1", 100, Some(-5.0)))
+        .await;
+    assert_eq!(used(&mut rig, &id).await, (100, 10, 200, 0.0));
+    let mut huge = totals("ses_2", 1, Some(1e300));
+    huge["input_tokens"] = json!(u64::MAX);
+    huge["cache_read_tokens"] = json!(u64::MAX);
+    rig.event(&id, "Usage", huge).await;
+    let most = 1_000_000_000_000_000;
+    let (input, _, read, cost) = used(&mut rig, &id).await;
+    assert_eq!((input, read, cost), (most + 100, most + 200, 1e9));
+}
+
+#[tokio::test]
 async fn usage_history_lists_an_opencode_agent_like_any_other() {
     let mut rig = rig().await;
     let id = agent(&mut rig).await;
