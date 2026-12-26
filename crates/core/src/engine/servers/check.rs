@@ -2,7 +2,7 @@
 
 use super::super::*;
 use crate::call::{ServersRefParams, ServersResultParams};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -19,9 +19,17 @@ const FREERDP: &[&str] = &["xfreerdp3", "sdl-freerdp3", "xfreerdp", "sdl-freerdp
 
 #[derive(Default)]
 pub(crate) struct Kept {
-    /// The servers, as (session, id), whose check runs.
-    trying: Mutex<HashSet<(String, String)>>,
-    rdp: Mutex<Option<(Instant, Option<RdpProgram>)>>,
+    /// The servers, as (session, id), whose check runs, and whether a result came in since.
+    trying: Mutex<HashMap<(String, String), bool>>,
+    rdp: Arc<Rdp>,
+}
+
+/// The RDP program of this computer as it was last found.
+#[derive(Default)]
+struct Rdp {
+    found: Mutex<Option<(Instant, Option<RdpProgram>)>>,
+    /// Held while it is looked for.
+    looking: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Holds a server as being tried until it is dropped.
@@ -42,39 +50,46 @@ impl Engine {
         }
         let name = self.server_of(&p).await?.name;
         let key = (p.session_id.clone(), p.id.clone());
-        if !self
-            .servers
-            .check
-            .trying
-            .lock()
-            .unwrap()
-            .insert(key.clone())
         {
-            return Err(conflict("A try of this server is under way."));
+            let mut trying = self.servers.check.trying.lock().unwrap();
+            if trying.contains_key(&key) {
+                return Err(conflict("A try of this server is under way."));
+            }
+            trying.insert(key.clone(), false);
         }
-        let _trying = Trying(self, key);
+        let trying = Trying(self, key);
         self.servers_clear_refusal(&p.session_id, &p.id)?;
         let before = self.server_of(&p).await?;
         let ws = self.workspace(&session.host)?;
-        if let Err(e) = ws.server_check(&p.session_id, &name).await {
-            self.check_broke(&p, &before, &e.0).await?;
+        let ended = ws.server_check(&p.session_id, &name).await;
+        let reported = self.servers.check.trying.lock().unwrap().get(&trying.1) == Some(&true);
+        if !reported {
+            let why = match ended {
+                Ok(_) => "The check ended without saying how it went.".to_string(),
+                Err(e) => e.0,
+            };
+            self.check_broke(&p, before.revision, &why).await?;
         }
         self.servers_list(&p.session_id).await
     }
 
-    /// A check that did not end has left the server as it was; this says what became of it.
+    /// A result of the server came in: its try, if one runs, has been answered.
+    pub(super) fn servers_check_reported(&self, session_id: &str, id: &str) {
+        let key = (session_id.to_string(), id.to_string());
+        if let Some(reported) = self.servers.check.trying.lock().unwrap().get_mut(&key) {
+            *reported = true;
+        }
+    }
+
+    /// A check that reported nothing has left the server as it was; this says what became of it.
     async fn check_broke(
         &self,
         p: &ServersRefParams,
-        before: &Server,
+        revision: u64,
         why: &str,
     ) -> Result<(), RpcError> {
-        let now = self.server_of(p).await?;
-        let reported = now.state != before.state
-            || now.problem != before.problem
-            || now.worked_at != before.worked_at
-            || now.host_key != before.host_key;
-        if reported {
+        // Changed meanwhile: the check was of what the server was before.
+        if self.server_of(p).await?.revision != revision {
             return Ok(());
         }
         let (outcome, detail) = match why.contains("did not end within") {
@@ -89,7 +104,7 @@ impl Engine {
             id: p.id.clone(),
             // Core's own word on the check, of no connection `yard` made.
             attempt: uuid::Uuid::new_v4().simple().to_string(),
-            revision: now.revision,
+            revision,
             outcome: outcome.into(),
             detail: Some(detail),
         })
@@ -113,29 +128,49 @@ impl Engine {
         if !super::super::runs::is_live(session.state) {
             return Err(conflict("Start the agent to open the desktop."));
         }
-        if self.servers_rdp_program().await.is_none() {
+        if look_for_rdp(self.rdp_lookup()).await.is_none() {
             return Err(conflict(no_program()));
         }
         let yard = self.cfg.yard_binary.to_string_lossy();
         Ok(json!({"argv": [yard, "servers", "open", "--session", p.session_id, p.id]}))
     }
 
-    /// `Servers.rdp_program`: what `yard servers open` would start on Core's computer.
+    /// `Servers.rdp_program`: what `yard servers open` would start on Core's computer, as last
+    /// found. Looking asks the owner's shell, which can take seconds, so that goes on beside.
     pub(crate) async fn servers_rdp_program(&self) -> Option<RdpProgram> {
-        let kept = self.servers.check.rdp.lock().unwrap().clone();
-        if let Some((at, found)) = kept {
-            if at.elapsed() < RDP_KEPT {
-                return found;
-            }
+        let kept = self.servers.check.rdp.found.lock().unwrap().clone();
+        if !matches!(&kept, Some((at, _)) if at.elapsed() < RDP_KEPT) {
+            tokio::spawn(look_for_rdp(self.rdp_lookup()));
         }
-        let (programs, home) = (self.cfg.programs.clone(), self.cfg.home.clone());
-        // Asking the owner's shell takes a while.
-        let found = tokio::task::spawn_blocking(move || find_rdp(&programs, &home))
-            .await
-            .unwrap_or(None);
-        *self.servers.check.rdp.lock().unwrap() = Some((Instant::now(), found.clone()));
-        found
+        kept.and_then(|(_, found)| found)
     }
+
+    fn rdp_lookup(&self) -> RdpLookup {
+        let (programs, home) = (self.cfg.programs.clone(), self.cfg.home.clone());
+        (self.servers.check.rdp.clone(), programs, home)
+    }
+}
+
+type RdpLookup = (
+    Arc<Rdp>,
+    Arc<switchyard_runner::programs::ProgramFinder>,
+    PathBuf,
+);
+
+/// The kept answer when it is new enough, else what is there now.
+async fn look_for_rdp((rdp, programs, home): RdpLookup) -> Option<RdpProgram> {
+    let _looking = rdp.looking.lock().await;
+    let kept = rdp.found.lock().unwrap().clone();
+    if let Some((at, found)) = kept {
+        if at.elapsed() < RDP_KEPT {
+            return found;
+        }
+    }
+    let found = tokio::task::spawn_blocking(move || find_rdp(&programs, &home))
+        .await
+        .unwrap_or(None);
+    *rdp.found.lock().unwrap() = Some((Instant::now(), found.clone()));
+    found
 }
 
 /// What `yard` would start, looked for as it looks: FreeRDP in the trusted folders only, the

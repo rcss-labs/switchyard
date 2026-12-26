@@ -307,6 +307,7 @@ impl Engine {
     pub(crate) async fn servers_result(&self, p: ServersResultParams) -> ApiResult {
         let session = self.session(&p.session_id)?;
         let stored = self.server_row(&p.session_id, &p.id)?.stored;
+        self.servers_check_reported(&p.session_id, &p.id);
         let server = &stored.server;
         if p.revision != server.revision {
             return Err(changed_since());

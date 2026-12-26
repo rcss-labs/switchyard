@@ -6,7 +6,10 @@
 
 use super::super::*;
 use super::SERVERS_BROUGHT_IN;
-use switchyard_proto::{HostStatus, LOCAL_HOST};
+use switchyard_proto::{
+    HostStatus, ServerProblem, AUTH_KEY_FILE, HOST_KEY_CHANGED, HOST_KEY_OFFERED, LOCAL_HOST,
+    PROBLEM_FAILED, STATE_NEEDS_YOU,
+};
 
 #[derive(Default)]
 pub(crate) struct Kept {
@@ -14,10 +17,10 @@ pub(crate) struct Kept {
     turn: tokio::sync::Mutex<()>,
 }
 
-/// The agent has been finished or discarded and cannot run again. One whose pull request is
-/// being reviewed is finished too.
+/// The agent has been finished or discarded, so its passwords go. Not `review`: such an agent is
+/// taken up again with `pulls.send`, which can take up a `done` one with a pull request too.
 pub(crate) fn finished(state: SessionState) -> bool {
-    matches!(state, SessionState::Done | SessionState::Review)
+    state == SessionState::Done
 }
 
 impl Engine {
@@ -70,22 +73,31 @@ impl Engine {
     /// same again, for what a stop left undone.
     pub(crate) async fn servers_of_done(&self, session_id: &str) {
         let _turn = self.servers.life.turn.lock().await;
-        self.end_secrets(session_id);
+        // Read again: it may have been taken up while this waited for its turn.
+        if let Ok(Some(session)) = self.store.get_session(session_id) {
+            if finished(session.state) {
+                self.end_secrets(session_id);
+            }
+        }
     }
 
     /// The session is removed: rows and secrets.
     pub(crate) async fn servers_forget(&self, session_id: &str) {
         let _turn = self.servers.life.turn.lock().await;
-        // The rows name the entries, so the entries go first.
-        self.end_secrets(session_id);
-        if let Err(e) = self.store.delete_servers_of(session_id) {
-            tracing::warn!(session = %session_id, "servers not deleted: {e}");
+        // The rows name the entries, so the entries go first, and the rows stay for the next
+        // start when they could not.
+        if self.end_secrets(session_id) {
+            if let Err(e) = self.store.delete_servers_of(session_id) {
+                tracing::warn!(session = %session_id, "servers not deleted: {e}");
+            }
         }
         self.servers_forget_session(session_id);
     }
 
     /// At Core's start: leftovers, then what belongs to no session or to a finished one.
     pub(crate) async fn servers_sweep(&self) {
+        // Looked for now, so that the first list shows it.
+        self.servers_rdp_program().await;
         {
             let _turn = self.servers.life.turn.lock().await;
             self.delete_leftovers().await;
@@ -100,10 +112,48 @@ impl Engine {
         }
     }
 
-    fn end_secrets(&self, session_id: &str) {
+    /// False when the secrets could not be deleted.
+    fn end_secrets(&self, session_id: &str) -> bool {
+        let had: Vec<(String, String)> = self
+            .server_rows(session_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.stored.server)
+            .filter(|server| server.has_secret)
+            .map(|server| (server.id, server.auth))
+            .collect();
         if let Err(e) = self.servers_secrets_gone(session_id) {
             tracing::warn!(session = %session_id, "server secrets not deleted: {}", e.message);
+            return false;
         }
+        for (id, auth) in had {
+            // Fails when the session is being removed with its rows.
+            let _ = self.say_secret_deleted(session_id, &id, &auth);
+        }
+        true
+    }
+
+    /// An agent that is taken up again shows why a server has no password any more.
+    fn say_secret_deleted(&self, session_id: &str, id: &str, auth: &str) -> Result<(), RpcError> {
+        let what = match auth == AUTH_KEY_FILE {
+            true => "passphrase",
+            false => "password",
+        };
+        self.change_server(session_id, id, |stored| {
+            let server = &mut stored.server;
+            // A key that waits for the owner is what stays shown.
+            let key = [HOST_KEY_OFFERED, HOST_KEY_CHANGED];
+            if key.contains(&server.host_key.state.as_str()) {
+                return false;
+            }
+            server.state = STATE_NEEDS_YOU.into();
+            server.problem = Some(ServerProblem {
+                kind: PROBLEM_FAILED.into(),
+                text: format!("Its {what} was deleted when the agent finished. Type it again."),
+            });
+            true
+        })?;
+        Ok(())
     }
 
     /// Deletes the entries that are noted, and strikes off each one that is gone.

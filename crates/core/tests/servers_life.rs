@@ -122,7 +122,8 @@ fn stand_in_yard(path: &Path) {
         "[ \"$1\" = connect ] || exit 0\n\
          echo \"$* $SWITCHYARD_SESSION_ID\" >> {dir}/checks\n\
          echo \"$SWITCHYARD_SOCKET\" >> {dir}/sockets\n\
-         while [ -e {dir}/hold ]; do sleep 0.05; done"
+         while [ -e {dir}/hold ]; do sleep 0.05; done\n\
+         [ ! -e {dir}/code ] || exit \"$(cat {dir}/code)\""
     );
     script(path, &body);
 }
@@ -258,15 +259,15 @@ async fn a_start_clears_what_belongs_to_no_session() {
         .unwrap();
     set_state(&rig, &done, "done");
     set_state(&rig, &failed, "failed");
-    // One whose pull request waits for review is finished too.
+    // One whose pull request waits for review can be taken up again.
     set_state(&rig, &reviewed, "review");
     keychain.put("older-session.left");
     rig.store()
         .note_secret_leftover("older-session.left")
         .unwrap();
     rig.start_core().await;
-    until("only the failed agent's passwords are left", || {
-        keychain.accounts().len() == 2
+    until("only the passwords of agents that go on are left", || {
+        keychain.accounts().len() == 4
     })
     .await;
     until("the rows of the session that is gone are deleted", || {
@@ -283,6 +284,36 @@ async fn a_start_clears_what_belongs_to_no_session() {
     rig.start_core().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(keychain.deletes.load(Ordering::SeqCst), deletes);
+}
+
+/// While this holds, no row of a server can be written.
+fn rows_locked(rig: &Rig, locked: bool) {
+    let db = rusqlite::Connection::open(rig.cfg.db_path()).unwrap();
+    let sql = match locked {
+        true => {
+            "CREATE TRIGGER locked BEFORE UPDATE ON session_servers
+                 BEGIN SELECT RAISE(ABORT, 'locked'); END"
+        }
+        false => "DROP TRIGGER locked",
+    };
+    db.execute_batch(sql).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_stay_until_their_passwords_could_be_deleted() {
+    let (mut rig, keychain) = rig().await;
+    let id = agent(&mut rig).await;
+    two_servers(&mut rig, &id).await;
+    set_state(&rig, &id, "failed");
+    rows_locked(&rig, true);
+    rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    // The rows name the entries: without them nothing would ever delete these.
+    assert_eq!(rows(&rig, &id), 2);
+    rig.stop_core().await;
+    rows_locked(&rig, false);
+    rig.start_core().await;
+    gone("the passwords are deleted", &keychain).await;
+    until("the rows are deleted", || rows(&rig, &id) == 0).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -680,6 +711,90 @@ async fn a_check_that_does_not_end_reads_as_no_answer_in_time() {
     let said = tried["problem"]["text"].as_str().unwrap();
     assert!(said.contains("no answer in"), "{said}");
     std::fs::remove_file(dir.join("hold")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_fails_without_a_word_reads_as_failed() {
+    let (mut rig, _keychain) = rig_with(yard_in).await;
+    let dir = rig.root.clone();
+    let (id, _yard) = running(&mut rig).await;
+    let server_id = save(&mut rig, &id, "db1", "ssh").await;
+    for code in ["2", "0"] {
+        std::fs::write(dir.join("code"), code).unwrap();
+        let params = json!({"session_id": id, "id": server_id});
+        let list = rig.ok("servers.try", params).await;
+        let tried = server(&list, &server_id);
+        assert_eq!(tried["problem"]["kind"], "failed", "{code}: {list}");
+        assert_eq!(tried["state"], "unreachable", "{code}: {list}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_check_reported_is_not_written_over() {
+    let (mut rig, _keychain) = rig_with(yard_in).await;
+    let dir = rig.root.clone();
+    let (id, _yard) = running(&mut rig).await;
+    let server_id = save(&mut rig, &id, "db1", "ssh").await;
+    std::fs::write(dir.join("code"), "1").unwrap();
+    // The second time the report says what the row already says.
+    for attempt in [ATTEMPT[0], ATTEMPT[1]] {
+        let mut client = trying(&rig, &dir, &id, &server_id).await;
+        let list = rig.ok("servers.list", json!({"session_id": id})).await;
+        let mut silent = result(&id, &server_id, &list, "unreachable");
+        silent["attempt"] = json!(attempt);
+        rig.ok("servers.result", silent).await;
+        std::fs::remove_file(dir.join("hold")).unwrap();
+        let answer = client.recv().await.unwrap();
+        let tried = server(&answer["result"], &server_id);
+        assert_eq!(tried["problem"]["kind"], "unreachable", "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_changed_during_its_check_gets_no_word_of_it() {
+    let (mut rig, _keychain) = rig_with(yard_in).await;
+    let dir = rig.root.clone();
+    let (id, _yard) = running(&mut rig).await;
+    let server_id = save(&mut rig, &id, "db1", "ssh").await;
+    std::fs::write(dir.join("code"), "1").unwrap();
+    let mut client = trying(&rig, &dir, &id, &server_id).await;
+    let changed = json!({"id": server_id, "name": "db1", "protocol": "ssh",
+        "address": "192.0.2.8", "user": "deployer", "auth": "password"});
+    rig.ok("servers.save", json!({"session_id": id, "server": changed}))
+        .await;
+    std::fs::remove_file(dir.join("hold")).unwrap();
+    let answer = client.recv().await.unwrap();
+    let tried = server(&answer["result"], &server_id);
+    assert_eq!(tried["state"], "new", "{answer}");
+    assert!(tried.get("problem").is_none(), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_does_not_wait_for_the_owners_shell() {
+    let (mut rig, _keychain) = rig_with(|c| {
+        let shell = c.home.parent().unwrap().join("slow-shell");
+        script(&shell, "sleep 4");
+        c.programs = Arc::new(
+            switchyard_runner::programs::ProgramFinder::new(
+                c.home.clone(),
+                Some(shell),
+                "/usr/bin:/bin".into(),
+            )
+            .with_timeout(Duration::from_secs(8)),
+        );
+    })
+    .await;
+    let session = json!({"id": "s1", "name": "n", "source_item_id": null, "host": "local",
+        "workspace_kind": "folder", "repo_path": null, "path": "/nowhere", "branch": null,
+        "base_branch": null, "agent": "claude", "state": "failed", "waiting_reason": null,
+        "pr_url": null, "created_at": "2026-12-20T00:00:00Z",
+        "updated_at": "2026-12-20T00:00:00Z", "ended_at": null, "tmux_target": ""});
+    let session = serde_json::from_value(session).unwrap();
+    rig.store().upsert_session(&session).unwrap();
+    let asked = std::time::Instant::now();
+    rig.ok("servers.list", json!({"session_id": "s1"})).await;
+    let waited = asked.elapsed();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
 }
 
 /// A shell whose `PATH` is one folder, so that no program of this computer is found.

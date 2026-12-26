@@ -790,13 +790,14 @@ yard plan show         what Switchyard holds for this agent, as JSON
 
 ### How an agent hears of it
 
-An agent that is started or continued is told of up to three things, each on its own condition, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
+An agent that is started or continued is told of up to four things, each on its own condition, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
 
 | Part | Told when |
 |---|---|
 | Plan | the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on and its Runner knows `yard plan` |
 | Other agents | the setting `teach_open_agents` ("Tell agents how to open other agents", on unless switched off) is on and its Runner relays `agents.*` |
 | Yumdrake | the agent got Switchyard's `YUMDRAKE_SERVER` and `YUMDRAKE_TOKEN`, and the `yumdrake` command is found on its computer (asked there; a Runner that cannot say counts as not) |
+| Servers | its Runner knows `yard servers`, also when it has none (see "Servers") |
 
 The text about the plan, about 100 words, with `yard` for the full path:
 
