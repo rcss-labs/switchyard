@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::direct::{rig_on, until, RemoteHost, Rig, Services};
+use common::direct::{notices, rig_on, until, RemoteHost, Rig, Services};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -255,6 +255,7 @@ async fn a_start_clears_what_belongs_to_no_session() {
     let (mut rig, keychain) = rig().await;
     let done = agent(&mut rig).await;
     let failed = agent(&mut rig).await;
+    let reviewed = agent(&mut rig).await;
     rig.stop_core().await;
     plant(&rig, &keychain, "no-such-session");
     // As after a stop between the end of an agent and the deleting.
@@ -262,6 +263,9 @@ async fn a_start_clears_what_belongs_to_no_session() {
     set_state(&rig, &done, "done");
     plant(&rig, &keychain, &failed);
     set_state(&rig, &failed, "failed");
+    // One whose pull request waits for review is finished too.
+    plant(&rig, &keychain, &reviewed);
+    set_state(&rig, &reviewed, "review");
     keychain.put("older-session.left");
     rig.store()
         .note_secret_leftover("older-session.left")
@@ -560,27 +564,104 @@ async fn a_try_needs_a_running_agent_a_connected_host_and_a_runner_that_knows_it
     assert_eq!(message, "Update Switchyard on box to use servers.");
 }
 
+const ATTEMPT: [&str; 3] = [
+    "11111111111111111111111111111111",
+    "22222222222222222222222222222222",
+    "33333333333333333333333333333333",
+];
+const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIELajWiqnTmqoJmHWch79Clwd75crDhOHYVz2PbFWZDx";
+
+/// The server shows its key, as `yard` reports it in one connection.
+async fn offers_key(rig: &mut Rig, session: &str, id: &str, attempt: &str) {
+    let params = json!({"session_id": session, "id": id, "attempt": attempt,
+        "asked": "192.0.2.7", "key_type": "ssh-ed25519", "key": KEY});
+    rig.ok("servers.host_key", params).await;
+}
+
+async fn accept_key(rig: &mut Rig, session: &str, id: &str) {
+    // A connection that saw a key before it was accepted gets nothing later.
+    offers_key(rig, session, id, "00000000000000000000000000000000").await;
+    let list = rig.ok("servers.list", json!({"session_id": session})).await;
+    let print = server(&list, id)["host_key"]["offered"]["fingerprint"].clone();
+    let params = json!({"session_id": session, "id": id, "fingerprint": print});
+    rig.ok("servers.accept_key", params).await;
+}
+
+/// The password, asked for in one connection that was shown the accepted key.
+async fn ask(rig: &mut Rig, session: &str, id: &str, attempt: &str) -> Value {
+    offers_key(rig, session, id, attempt).await;
+    let params = json!({"session_id": session, "id": id, "attempt": attempt,
+        "prompt": "deployer@192.0.2.7's password: "});
+    rig.client.call(1, "servers.secret", params).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_try_lets_a_refused_server_be_tried_once_and_only_one_at_a_time() {
     let (mut rig, _keychain) = rig_with(yard_in).await;
     let dir = rig.root.clone();
     let (id, _yard) = running(&mut rig).await;
     let server_id = save(&mut rig, &id, "db1", "ssh").await;
+    accept_key(&mut rig, &id, &server_id).await;
+    let given = ask(&mut rig, &id, &server_id, ATTEMPT[0]).await;
+    assert!(
+        given.get("error").is_none(),
+        "no password: {}",
+        given["error"]
+    );
     let list = rig.ok("servers.list", json!({"session_id": id})).await;
-    rig.ok("servers.result", result(&id, &server_id, &list, "refused"))
-        .await;
+    let mut refused = result(&id, &server_id, &list, "refused");
+    refused["attempt"] = json!(ATTEMPT[0]);
+    rig.ok("servers.result", refused).await;
+    let kept_back = ask(&mut rig, &id, &server_id, ATTEMPT[1]).await;
+    assert_eq!(
+        kept_back["error"]["code"],
+        error_code::CREDENTIALS_UNAVAILABLE
+    );
+
     let mut client = trying(&rig, &dir, &id, &server_id).await;
     let during = rig.ok("servers.list", json!({"session_id": id})).await;
     assert!(
         server(&during, &server_id).get("problem").is_none(),
         "{during}"
     );
+    let again = ask(&mut rig, &id, &server_id, ATTEMPT[2]).await;
+    assert!(
+        again.get("error").is_none(),
+        "no password: {}",
+        again["error"]
+    );
     let params = json!({"session_id": id, "id": server_id});
-    let (code, _) = rig.err("servers.try", params).await;
-    assert_eq!(code, error_code::CONFLICT);
+    let (code, message) = rig.err("servers.try", params).await;
+    assert_eq!(code, error_code::CONFLICT, "{message}");
     std::fs::remove_file(dir.join("hold")).unwrap();
     assert!(client.recv().await.unwrap().get("error").is_none());
     assert_eq!(checks(&dir).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_try_finds_is_shown_on_the_row_and_told_in_no_notice() {
+    let (mut rig, _keychain) = rig_with(yard_in).await;
+    let dir = rig.root.clone();
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let (id, _yard) = running(&mut rig).await;
+    let tried = save(&mut rig, &id, "tried", "ssh").await;
+    let other = save(&mut rig, &id, "other", "ssh").await;
+
+    let mut client = trying(&rig, &dir, &id, &tried).await;
+    offers_key(&mut rig, &id, &tried, ATTEMPT[0]).await;
+    let list = rig.ok("servers.list", json!({"session_id": id})).await;
+    rig.ok("servers.result", result(&id, &tried, &list, "host_key"))
+        .await;
+    std::fs::remove_file(dir.join("hold")).unwrap();
+    let answer = client.recv().await.unwrap();
+    let row = server(&answer["result"], &tried);
+    assert_eq!(row["problem"]["kind"], "host_key_new", "{answer}");
+
+    // The same of a connection of the agent's own is told.
+    offers_key(&mut rig, &id, &other, ATTEMPT[1]).await;
+    let said = notices(&mut listener, "server_needs_you", 1).await;
+    assert_eq!(said, ["other: Check the server's key."]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -617,7 +698,8 @@ async fn open_answers_yards_command_only_for_rdp() {
         script(&bare_path(c).join("xfreerdp3"), "exit 0");
     })
     .await;
-    let (id, _yard) = running(&mut rig).await;
+    let id = agent(&mut rig).await;
+    set_state(&rig, &id, "running");
     let desktop = save(&mut rig, &id, "win", "rdp").await;
     let shell = save(&mut rig, &id, "db1", "ssh").await;
     let argv = rig
@@ -644,7 +726,8 @@ async fn open_without_a_program_says_so() {
         bare_path(c);
     })
     .await;
-    let (id, _yard) = running(&mut rig).await;
+    let id = agent(&mut rig).await;
+    set_state(&rig, &id, "running");
     let desktop = save(&mut rig, &id, "win", "rdp").await;
     let (code, message) = rig
         .err("servers.open", json!({"session_id": id, "id": desktop}))

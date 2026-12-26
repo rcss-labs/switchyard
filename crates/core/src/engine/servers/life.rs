@@ -9,21 +9,16 @@ use super::SERVERS_BROUGHT_IN;
 use switchyard_proto::{HostStatus, LOCAL_HOST};
 use switchyard_secrets::server_account;
 
-#[derive(Default)]
-pub(crate) struct Kept {
-    /// One end of an agent at a time: the sweep at start may meet one that happens now.
-    turn: tokio::sync::Mutex<()>,
-}
-
 /// The agent has been finished or discarded and cannot run again. One whose pull request is
 /// being reviewed is finished too.
 pub(crate) fn finished(state: SessionState) -> bool {
     matches!(state, SessionState::Done | SessionState::Review)
 }
 
+// What follows holds the list's edit lock: a password that is being saved is not deleted under
+// another's name, nor left behind by an agent that ends at the same moment.
 impl Engine {
     /// `Servers.usable` and `Servers.note`.
-    #[allow(dead_code)] // called by the list
     pub(crate) fn servers_usable(&self, session: &Session) -> (bool, Option<String>) {
         match self.servers_refusal(session) {
             Some(refusal) => (false, Some(refusal.message)),
@@ -70,7 +65,7 @@ impl Engine {
 
     /// The session became `done`: its secrets are deleted, its list stays.
     pub(crate) async fn servers_of_done(&self, session_id: &str) {
-        let _turn = self.servers.life.turn.lock().await;
+        let _edit = self.servers.book.edit.lock().await;
         let accounts = self.server_accounts(session_id);
         self.end_secrets(session_id, &accounts).await;
     }
@@ -78,7 +73,7 @@ impl Engine {
     /// The same at a start, for what a stop left undone. Only what is still there is touched:
     /// a key store can ask the owner to unlock it before it is written to.
     async fn servers_of_done_before(&self, session_id: &str) {
-        let _turn = self.servers.life.turn.lock().await;
+        let _edit = self.servers.book.edit.lock().await;
         let mut there = Vec::new();
         for account in self.server_accounts(session_id) {
             let (broker, entry) = (self.broker.clone(), account.clone());
@@ -106,7 +101,7 @@ impl Engine {
 
     /// The session is removed: rows and secrets.
     pub(crate) async fn servers_forget(&self, session_id: &str) {
-        let _turn = self.servers.life.turn.lock().await;
+        let _edit = self.servers.book.edit.lock().await;
         let accounts = self.server_accounts(session_id);
         self.note_leftovers(&accounts);
         if let Err(e) = self.store.delete_servers_of(session_id) {
@@ -118,7 +113,7 @@ impl Engine {
     /// At Core's start: leftovers, then what belongs to no session or to a finished one.
     pub(crate) async fn servers_sweep(&self) {
         {
-            let _turn = self.servers.life.turn.lock().await;
+            let _edit = self.servers.book.edit.lock().await;
             let leftovers = self.store.secret_leftovers().unwrap_or_default();
             self.delete_server_secrets(&leftovers).await;
         }

@@ -33,13 +33,6 @@ impl Drop for Trying<'_> {
 }
 
 impl Engine {
-    /// Whether a check that the owner asked for runs: its result tells nobody.
-    #[allow(dead_code)]
-    pub(crate) fn servers_is_trying(&self, session_id: &str, id: &str) -> bool {
-        let key = (session_id.to_string(), id.to_string());
-        self.servers.check.trying.lock().unwrap().contains(&key)
-    }
-
     pub(crate) async fn servers_try(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
         let session = self.session(&p.session_id)?;
         if let Some(refusal) = self.servers_refusal(&session) {
