@@ -1035,10 +1035,11 @@ impl Engine {
                 run.record.proven = proven;
             }
         }
-        self.slot_changed(&id);
-        // What the run before this one could not see is not what this run sees.
+        // What the run before this one asked or could not see is over before anybody hears that
+        // this one runs.
         self.forget_blind(&id);
         self.note_run_started(&id);
+        self.slot_changed(&id);
         let _ = self.update_session(&id, |s| s.interruption.take().is_some());
         empty()
     }
