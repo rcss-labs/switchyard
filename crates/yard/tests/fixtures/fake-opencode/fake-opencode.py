@@ -203,6 +203,7 @@ class State:
         self.sessions, self.messages = {}, {}  # kept across servers, as the database keeps them
         self.inbox = {}  # session -> messages that were taken and whose turn has not begun
         self.lists_refused = False
+        self.permission_failures = int(switch("PERMISSION_FAILS") or 0)
         if switch("RECORD"):
             try:
                 kept = json.loads((Path(switch("RECORD")) / "db.json").read_text())
@@ -469,6 +470,9 @@ class Handler(BaseHTTPRequestHandler):
             if how:
                 raise NoAnswer()
             return 200, {"data": {}}
+        if rest == ["permission"] and method == "GET" and state.permission_failures > 0:
+            state.permission_failures -= 1
+            return 500, error("UnknownError", "the database is busy")
         if rest in (["permission"], ["form"]) and method == "GET":
             return 200, {"data": [v[2] for v in state.open.values() if v[:2] == (sid, rest[0])]}
         if len(rest) == 3 and rest[0] == "permission" and rest[2] == "reply" and method == "POST":

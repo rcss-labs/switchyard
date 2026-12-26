@@ -35,6 +35,10 @@ const OWED_PAUSE_MAX: Duration = Duration::from_secs(5);
 const MAX_WAITS: usize = 16;
 /// At the end of a run the reporter has this long to finish what it is sending.
 const LEAVE_LIMIT: Duration = Duration::from_secs(3);
+/// At the end of a run a notice that is on its way has this long to arrive.
+const NOTICE_LIMIT: Duration = Duration::from_secs(1);
+/// Looks at a conversation that exists before a list that cannot be read is gone without.
+const JOIN_TRIES: u32 = 3;
 /// Core waits 10 s for a run to end. The screen, the reporter and the server together are kept
 /// under 8 s: what the screen took of this is not there for the other two.
 const STOP_BUDGET: Duration = Duration::from_millis(7500);
@@ -108,7 +112,22 @@ impl Alone {
         screen
     }
 
-    pub fn tell(&self, core: &Core) {
+    /// Tells Core, on a thread of its own, that the agent cannot be seen, until Core has heard.
+    pub fn keep_telling(&self, core: Core) -> Telling {
+        let (again, asked) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let notice = self.notice();
+        std::thread::spawn(move || {
+            keep_telling(&core, &notice, &asked);
+            let _ = finished.send(());
+        });
+        Telling {
+            again: Some(again),
+            done,
+        }
+    }
+
+    fn notice(&self) -> Value {
         let mut payload = json!({
             "session_id": self.conversation, "notification_type": "blind",
             "until_seeing": true,
@@ -116,7 +135,49 @@ impl Alone {
         if self.unsent {
             payload["unsent"] = json!(true);
         }
-        core.tell("Notification", payload);
+        payload
+    }
+}
+
+/// Says `notice` again and again until Core has answered it, and once more for each word on
+/// `again`. Ends when the sender is dropped.
+fn keep_telling(core: &Core, notice: &Value, again: &Receiver<()>) {
+    let mut pause = OWED_PAUSE;
+    loop {
+        // Only an answer counts: a Runner whose link to Core is down gives an error.
+        let heard = core.event("Notification", notice.clone()).is_some();
+        let next = if heard {
+            again.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            again.recv_timeout(pause)
+        };
+        match next {
+            Ok(()) => pause = OWED_PAUSE,
+            Err(RecvTimeoutError::Timeout) => pause = (pause * 2).min(OWED_PAUSE_MAX),
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// The telling of a screen that runs alone. Dropping it ends the telling.
+pub struct Telling {
+    again: Option<mpsc::Sender<()>>,
+    done: Receiver<()>,
+}
+
+impl Telling {
+    /// Core took the run again: it may know nothing of what was said before.
+    pub fn adopted(&self) {
+        if let Some(again) = &self.again {
+            let _ = again.send(());
+        }
+    }
+}
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        self.again = None;
+        let _ = self.done.recv_timeout(NOTICE_LIMIT);
     }
 }
 
@@ -320,11 +381,20 @@ impl Opencode {
         }];
         // A conversation that exists has children and totals already.
         if !empty {
-            let mut known = BTreeSet::from([id.to_string()]);
-            let asking = api.clone();
-            let snapshot = unless_stopped(stop, move || events::snapshot(&asking, &mut known))
-                .ok_or(Unjoined::Stopped)?
-                .ok_or_else(failed)?;
+            let mut tries = 0;
+            let snapshot = loop {
+                let mut known = BTreeSet::from([id.to_string()]);
+                let asking = api.clone();
+                let now = unless_stopped(stop, move || events::snapshot(&asking, &mut known))
+                    .ok_or(Unjoined::Stopped)?
+                    .ok_or_else(failed)?;
+                tries += 1;
+                // A server that never gives a list still gets an agent that is followed.
+                if !now.unread || tries == JOIN_TRIES {
+                    break now;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            };
             active = snapshot.active.contains(id);
             first.extend(conversation.to_hook(&Seen::Resync(snapshot), Instant::now()));
         }

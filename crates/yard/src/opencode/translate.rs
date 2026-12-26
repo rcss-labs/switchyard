@@ -41,6 +41,8 @@ pub struct Snapshot {
     /// The sessions that run.
     pub active: BTreeSet<String>,
     pub sessions: Vec<SessionNow>,
+    /// What a session that runs asks could not be read: a request may wait unseen.
+    pub unread: bool,
 }
 
 /// One session now. What could not be asked is `None`: nothing is concluded from it.
@@ -722,8 +724,13 @@ impl Conversation {
             self.note(&sid).text = None;
             self.ended(&sid, end, steps);
         }
-        // Core takes "blind" back with the word that the stream is back.
-        if was_blind {
+        // Core takes "blind" back with the word that the stream is back, which needs all of it.
+        if snapshot.unread {
+            self.blind = true;
+            if !was_blind {
+                steps.push(self.blind_notice());
+            }
+        } else if was_blind {
             steps.push(self.seeing_notice());
         }
     }
@@ -918,6 +925,7 @@ mod tests {
                     permissions: Some(vec![request]),
                     ..SessionNow::default()
                 }],
+                unread: false,
             };
             let steps = sum.conversation.to_hook(&Seen::Resync(snapshot), sum.now);
             let [Step::Ask { payload, .. }] = &steps[..] else {
@@ -1019,6 +1027,24 @@ mod tests {
     }
 
     #[test]
+    fn a_state_with_a_list_that_was_not_read_is_blind_until_all_is_read() {
+        let mut sum = Sum::new();
+        let unread = Seen::Resync(Snapshot {
+            unread: true,
+            ..Snapshot::default()
+        });
+        let steps = sum.conversation.to_hook(&unread, sum.now);
+        assert_eq!(last_tell(&steps).1["notification_type"], "blind");
+        // said once
+        assert!(sum.conversation.to_hook(&unread, sum.now).is_empty());
+        let again = sum.conversation.present(false);
+        assert_eq!(last_tell(&again).1["notification_type"], "blind");
+        let read = Seen::Resync(Snapshot::default());
+        let steps = sum.conversation.to_hook(&read, sum.now);
+        assert_eq!(last_tell(&steps).1["notification_type"], "seeing");
+    }
+
+    #[test]
     fn what_is_told_again_ends_with_blind_or_seeing() {
         let mut sum = Sum::new();
         sum.of(ROOT, "started");
@@ -1059,6 +1085,7 @@ mod tests {
                 forms: Some(Vec::new()),
                 ..SessionNow::default()
             }],
+            unread: false,
         };
         let steps = sum.conversation.to_hook(&Seen::Resync(snapshot), sum.now);
         assert_eq!(names(&steps), ["UserPromptSubmit"]);
