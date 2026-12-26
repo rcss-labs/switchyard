@@ -1,6 +1,8 @@
 //! Everything the UI shows, kept in one place and updated from list results and pushed events.
 //! No GTK and no I/O: the controller feeds it, the views read snapshots of it.
 
+use crate::agent_kinds::{CliRow, Defaults, Kind, ProgramRow};
+use crate::api_types::Template;
 use crate::api_types::{Credential, ToolFile, UsageHistory};
 use crate::questions::finished_turn;
 use crate::updates::{self, Banner, UpdateMenuEntry, UpdateUi};
@@ -80,7 +82,7 @@ pub enum Programs {
     /// Core predates `agents.programs`; Settings hides the line, not the path entries.
     Unsupported,
     Failed(String),
-    Loaded(Vec<AgentProgram>),
+    Loaded(Vec<ProgramRow>),
 }
 
 /// What only the fake Core says it can do.
@@ -193,6 +195,12 @@ pub struct AppState {
     /// The number of the question `connectors` answers.
     pub(crate) connectors_at: u64,
     pub programs: Programs,
+    /// What `agents.kinds` said; empty for a Core without OpenCode (see `agent_kinds::offered`).
+    pub agent_kinds: Vec<Kind>,
+    /// The default agents the shared types cannot name.
+    pub kind_defaults: Defaults,
+    /// What `hosts.check` said about this computer, asked with `programs` by a Core with OpenCode.
+    pub local_check: Option<Vec<CliRow>>,
     pub usage: Option<UsageSummary>,
     pub extensions: Vec<Extension>,
     pub marketplaces: Vec<Marketplace>,
@@ -304,6 +312,9 @@ impl Default for AppState {
             connect_supported: true,
             connectors_at: 0,
             programs: Programs::Unknown,
+            agent_kinds: Vec::new(),
+            kind_defaults: Defaults::default(),
+            local_check: None,
             usage: None,
             extensions: vec![],
             marketplaces: vec![],
@@ -342,6 +353,12 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// The agent a new one gets unless its repository says otherwise.
+    pub fn default_agent(&self) -> Kind {
+        let settings = self.settings.clone().unwrap_or_default();
+        self.kind_defaults.of_settings(&settings)
+    }
+
     /// Core runs agents in the app's own terminals . Without this the app can only say that the Core is too old.
     pub fn has(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|c| c == capability)

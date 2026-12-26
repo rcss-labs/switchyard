@@ -5,6 +5,7 @@ use crate::limits_view::LimitsCard;
 use crate::theme::state_css;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::kind_of;
 use app_core::grouping::{
     color_name, project_path, sections, Grouping, Section, SectionKind, COLORS,
 };
@@ -983,7 +984,7 @@ fn row_detail(agent: &Session) -> String {
         }
         _ => state_label(agent.state).to_string(),
     };
-    format!("{} · {what}", agent_kind_label(agent.agent))
+    format!("{} · {what}", agent_kind_label(kind_of(agent)))
 }
 
 fn circles_offered(state: &AppState) -> bool {
@@ -1111,7 +1112,7 @@ fn agent_row(
     row.update_property(&[gtk::accessible::Property::Label(&format!(
         "{}, {}, {}",
         name,
-        agent_kind_label(agent.agent),
+        agent_kind_label(kind_of(agent)),
         state_label(agent.state)
     ))]);
     row

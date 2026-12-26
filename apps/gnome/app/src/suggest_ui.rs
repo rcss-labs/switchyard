@@ -6,6 +6,7 @@
 use crate::ctx::{on_main, Ctx};
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::Kind;
 use app_core::suggest::{
     Answer, SuggestRequest, SuggestView, SuggestionField, LOOKING, TYPING_PAUSE,
 };
@@ -27,7 +28,7 @@ pub struct SuggestUi {
     candidates: gtk::Label,
     problem: gtk::Label,
     /// The agent chosen in the sheet, read when a question is asked.
-    agent: RefCell<Option<adw::ComboRow>>,
+    agent: RefCell<Option<(adw::ComboRow, Vec<Kind>)>>,
 }
 
 fn quiet(text: &str) -> gtk::Label {
@@ -89,8 +90,8 @@ impl SuggestUi {
         self.field.borrow_mut().close();
     }
 
-    pub fn set_agent_source(&self, agent: &adw::ComboRow) {
-        *self.agent.borrow_mut() = Some(agent.clone());
+    pub fn set_agent_source(&self, agent: &adw::ComboRow, choices: &[Kind]) {
+        *self.agent.borrow_mut() = Some((agent.clone(), choices.to_vec()));
     }
 
     /// Another kind of workspace is the owner's own decision about where the agent works.
@@ -140,7 +141,7 @@ impl SuggestUi {
             .agent
             .borrow()
             .as_ref()
-            .map(|c| [AgentKind::Claude, AgentKind::Codex][c.selected() as usize % 2]);
+            .map(|(row, choices)| crate::kind_notes::chosen(choices, row.selected()));
         let controller = self.ctx.controller.clone();
         let ticket = request.ticket;
         let weak = Rc::downgrade(self);

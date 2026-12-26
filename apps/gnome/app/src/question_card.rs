@@ -4,6 +4,7 @@
 use crate::answering::Answering;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, Answers};
 use app_core::questions::*;
 use gtk::{gdk, glib, pango};
 use std::cell::Cell;
@@ -210,14 +211,10 @@ impl Card {
             note.set_wrap(true);
             note.set_wrap_mode(pango::WrapMode::WordChar);
             footer.append(&note);
-            let nothing = AnswerControls::of(
-                &ask,
-                switchyard_proto::AgentKind::Claude,
-                true,
-                false,
-                false,
-                &draft,
-            );
+            let kind = answering
+                .session(session)
+                .map_or(agent_kinds::Kind::CLAUDE, |s| agent_kinds::kind_of(&s));
+            let nothing = AnswerControls::of(&ask, kind, true, false, false, &draft);
             let answers = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let buttons: Vec<gtk::Button> = nothing
                 .buttons
@@ -407,14 +404,22 @@ impl Card {
         let can_type = self.answering.can_type(&self.session);
         let terminal_only = matches!(phase, Phase::TerminalOnly(_));
         // On the page, what needs a terminal that is not here is not shown at all.
-        let claude = session.agent == switchyard_proto::AgentKind::Claude;
-        let hook_takes = claude
-            && matches!(
+        // What needs no terminal: a waiting hook takes these, a server only a permission.
+        let hook_takes = match agent_kinds::answers(agent_kinds::kind_of(&session)) {
+            Answers::Hook => matches!(
                 self.ask.kind,
                 AskKind::Permission | AskKind::Plan | AskKind::Choice
-            );
+            ),
+            Answers::Api => self.ask.kind == AskKind::Permission,
+            Answers::Keys | Answers::Unknown => false,
+        };
+        // A way of answering this app does not know is answered in the terminal only.
+        let unknown_way = agent_kinds::answers(agent_kinds::kind_of(&session)) == Answers::Unknown;
         let unreachable = self.open_here.is_some()
-            && (terminal_only || self.ask.kind == AskKind::Terminal || (!can_type && !hook_takes));
+            && (terminal_only
+                || self.ask.kind == AskKind::Terminal
+                || unknown_way
+                || (!can_type && !hook_takes));
         let typing_off = self.open_here.is_some() && !can_type;
         if let Some(open) = &self.open_here {
             open.set_visible(unreachable);
@@ -422,6 +427,7 @@ impl Card {
         let note = match &phase {
             Phase::Failed(s) | Phase::TerminalOnly(s) => Some(s.clone()),
             Phase::Waiting | Phase::Sending => Some("Sending…".into()),
+            Phase::Ready if unknown_way => Some("Answer it in its terminal.".into()),
             Phase::Sent => Some("Sent. Waiting for the agent…".into()),
             Phase::Ready => controls
                 .reason

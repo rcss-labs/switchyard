@@ -1,6 +1,7 @@
 //! Validation and request building for the sheets and settings forms. Pure, so the rules are tested
 //! without a display.
 
+use crate::agent_kinds::{self, Kind};
 use crate::api_types::Credential;
 use switchyard_proto::*;
 
@@ -19,7 +20,7 @@ pub struct NewAgentForm {
     pub branch: String,
     pub base_branch: String,
     pub folder_path: String,
-    pub agent: AgentKind,
+    pub agent: Kind,
     pub host: String,
     pub first_prompt: String,
     /// What the switch says; None when Core has no such setting, so nothing is sent.
@@ -35,7 +36,7 @@ impl NewAgentForm {
             branch: String::new(),
             base_branch: String::new(),
             folder_path: String::new(),
-            agent: settings.default_agent,
+            agent: settings.default_agent.into(),
             host: LOCAL_HOST.into(),
             first_prompt: String::new(),
             remote_control: Some(settings.remote_control),
@@ -82,7 +83,7 @@ impl NewAgentForm {
             name: Some(non_empty(&self.name).unwrap_or_else(|| "Untitled agent".into())),
             workspace,
             source_item_id: None,
-            agent: Some(self.agent),
+            agent: self.agent.shared(),
             host: Some(self.host.clone()),
             remote_control: remote_control_for(self.agent, self.remote_control),
             first_prompt,
@@ -96,7 +97,7 @@ pub struct SendToAgentForm {
     pub name: String,
     pub repo_path: String,
     pub branch: String,
-    pub agent: AgentKind,
+    pub agent: Kind,
     pub host: String,
     /// What the switch says; None when Core has no such setting, so nothing is sent.
     pub remote_control: Option<bool>,
@@ -111,21 +112,23 @@ pub const REMOTE_CONTROL_CODEX: &str = "Codex cannot do this for a single agent 
 pub const REMOTE_CONTROL_SETTING: &str = "Remote control for new Claude Code agents";
 
 /// The words under the switch for the chosen agent.
-pub fn remote_control_note(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => REMOTE_CONTROL_NOTE,
-        AgentKind::Codex => REMOTE_CONTROL_CODEX,
-        // Nothing is said of it yet.
-        AgentKind::Opencode => "",
+pub fn remote_control_note(agent: impl Into<Kind>) -> &'static str {
+    match agent_kinds::can(agent.into(), "remote_control") {
+        true => REMOTE_CONTROL_NOTE,
+        false => REMOTE_CONTROL_CODEX,
     }
 }
 
-/// Remote control is a Claude Code option; Codex cannot do it for a single agent, so nothing is sent for it.
-fn remote_control_for(agent: AgentKind, chosen: Option<bool>) -> Option<bool> {
-    match agent {
-        AgentKind::Claude => chosen,
-        AgentKind::Codex | AgentKind::Opencode => None,
-    }
+/// Whether a form shows the switch at all: for a kind that has remote control, and for Codex,
+/// which says why it has not.
+pub fn shows_remote_control(agent: impl Into<Kind>) -> bool {
+    let agent = agent.into();
+    agent == Kind::CODEX || agent_kinds::can(agent, "remote_control")
+}
+
+/// Nothing is sent for a kind that cannot do remote control for a single agent.
+fn remote_control_for(agent: Kind, chosen: Option<bool>) -> Option<bool> {
+    chosen.filter(|_| agent_kinds::can(agent, "remote_control"))
 }
 
 impl SendToAgentForm {
@@ -138,7 +141,8 @@ impl SendToAgentForm {
             branch: String::new(),
             agent: repo
                 .map(|r| r.default_agent)
-                .unwrap_or(settings.default_agent),
+                .unwrap_or(settings.default_agent)
+                .into(),
             host: LOCAL_HOST.into(),
             remote_control: Some(settings.remote_control),
         }
@@ -147,7 +151,7 @@ impl SendToAgentForm {
     /// Selecting another repo brings its own defaults for the agent.
     pub fn choose_repo(&mut self, repo: &RepoConfig) {
         self.repo_path = repo.path.clone();
-        self.agent = repo.default_agent;
+        self.agent = repo.default_agent.into();
     }
 
     pub fn to_request(&self) -> Result<CreateSession, String> {
@@ -165,7 +169,7 @@ impl SendToAgentForm {
                 base_branch: None,
             },
             source_item_id: Some(self.source_item_id.clone()),
-            agent: Some(self.agent),
+            agent: self.agent.shared(),
             host: Some(self.host.clone()),
             first_prompt: None,
             remote_control: remote_control_for(self.agent, self.remote_control),
@@ -199,12 +203,22 @@ pub fn validate_host(name: &str, ssh_target: &str) -> Result<(), String> {
 }
 
 /// What saves the programs of a host. None: this Core cannot choose them, so nothing is offered.
-pub fn host_programs(host: &Host, claude: &str, codex: &str) -> Option<serde_json::Value> {
+/// `opencode`: None for a Core that does not have the kind.
+pub fn host_programs(
+    host: &Host,
+    claude: &str,
+    codex: &str,
+    opencode: Option<&str>,
+) -> Option<serde_json::Value> {
     host.claude_path.as_ref()?;
-    Some(serde_json::json!({
+    let mut params = serde_json::json!({
         "name": host.name, "ssh_target": host.ssh_target,
         "claude_path": claude.trim(), "codex_path": codex.trim(),
-    }))
+    });
+    if let Some(path) = opencode {
+        params["opencode_path"] = path.trim().into();
+    }
+    Some(params)
 }
 
 pub fn validate_repo(repo: &RepoConfig) -> Result<(), String> {
@@ -340,16 +354,16 @@ mod tests {
 
         let mut f = form();
         f.workspace = WorkspaceChoice::EmptyScratch;
-        f.agent = AgentKind::Claude;
+        f.agent = Kind::CLAUDE;
         f.remote_control = Some(false);
         assert_eq!(f.to_request().unwrap().remote_control, Some(false));
         f.remote_control = Some(true);
         assert_eq!(f.to_request().unwrap().remote_control, Some(true));
         // Codex cannot do it for one agent, whatever the switch said before the agent was changed.
-        f.agent = AgentKind::Codex;
+        f.agent = Kind::CODEX;
         assert_eq!(f.to_request().unwrap().remote_control, None);
         // A Core without the setting is not asked.
-        f.agent = AgentKind::Claude;
+        f.agent = Kind::CLAUDE;
         f.remote_control = None;
         assert_eq!(f.to_request().unwrap().remote_control, None);
     }
@@ -371,12 +385,12 @@ mod tests {
         let item = crate::testing::sample_data().inbox.remove(0);
         let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
         send.repo_path = "/home/u/code/app".into();
-        send.agent = AgentKind::Claude;
+        send.agent = Kind::CLAUDE;
         assert_eq!(send.remote_control, Some(true));
         assert_eq!(send.to_request().unwrap().remote_control, Some(true));
         send.remote_control = Some(false);
         assert_eq!(send.to_request().unwrap().remote_control, Some(false));
-        send.agent = AgentKind::Codex;
+        send.agent = Kind::CODEX;
         assert_eq!(send.to_request().unwrap().remote_control, None);
     }
 
@@ -395,7 +409,7 @@ mod tests {
             ..Settings::default()
         };
         let f = NewAgentForm::new(&settings);
-        assert_eq!(f.agent, AgentKind::Codex);
+        assert_eq!(f.agent, Kind::CODEX);
     }
 
     #[test]

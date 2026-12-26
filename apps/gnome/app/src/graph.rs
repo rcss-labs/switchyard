@@ -5,13 +5,13 @@
 //! so fonts, scaling and right-to-left follow the desktop.
 
 use adw::prelude::*;
+use app_core::agent_kinds::Kind;
 use app_core::machine::{self, Resource, Series};
 use app_core::usage::{self, DayBar, Metric};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gtk::cairo;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use switchyard_proto::AgentKind;
 
 type Rgb = (f64, f64, f64);
 
@@ -37,12 +37,21 @@ pub fn blue() -> Rgb {
     }
 }
 
-pub fn tool_colour(tool: AgentKind) -> Rgb {
+pub fn tool_colour(tool: Kind) -> Rgb {
     match tool {
-        AgentKind::Claude => orange(),
-        AgentKind::Codex => blue(),
-        // No colour of its own yet.
-        AgentKind::Opencode => (0.5, 0.5, 0.5),
+        Kind::CLAUDE => orange(),
+        Kind::CODEX => blue(),
+        Kind::OPENCODE => green(),
+        _ => (0.5, 0.5, 0.5),
+    }
+}
+
+/// The green of OpenCode.
+fn green() -> Rgb {
+    if is_dark() {
+        (0.341, 0.890, 0.537)
+    } else {
+        (0.149, 0.635, 0.412)
     }
 }
 
@@ -442,7 +451,7 @@ impl RoundGauge {
 /// What a part of a bar is painted with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fill {
-    Tool(AgentKind),
+    Tool(Kind),
     /// Agents deleted before Core kept their tool, in neutral grey.
     Deleted,
     /// A model: its own colour, or the neutral one for a model without.
@@ -608,7 +617,9 @@ impl BarChart {
             .iter()
             .map(|day| {
                 let mut parts = vec![];
-                for tool in [AgentKind::Claude, AgentKind::Codex] {
+                // Every tool that has totals, so that a day adds up to what it says.
+                let others = day.others.iter().map(|(tool, _)| *tool);
+                for tool in [Kind::CLAUDE, Kind::CODEX].into_iter().chain(others) {
                     parts.push((Fill::Tool(tool), day.value(tool, metric)));
                 }
                 // Deleted agents, stacked last in neutral grey.

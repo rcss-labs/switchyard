@@ -93,6 +93,8 @@ pub struct ViewState {
     pub relaunched_for: Option<String>,
     /// Whose plan the owner picked on the Plan screen: "all", "none" or an agent's id.
     pub plan_agent: Option<String>,
+    /// The owner has started an OpenCode agent, and so has read that it asks less than others.
+    pub opencode_told: bool,
 }
 
 pub fn default_path() -> PathBuf {

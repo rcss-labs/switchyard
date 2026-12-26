@@ -118,10 +118,11 @@ fn stylesheet(dark: bool) -> String {
     };
     let panel_shadow = if dark { "0.5" } else { "0.14" };
     // The orange of Claude Code and the blue of Codex (and of the chosen agent), deeper on light backgrounds.
-    let (tool_orange, tool_blue) = if dark {
-        (SIGNAL_ORANGE, "#62a0ea")
+    // OpenCode's is a green, for the same reason.
+    let (tool_orange, tool_blue, tool_green) = if dark {
+        (SIGNAL_ORANGE, "#62a0ea", "#57e389")
     } else {
-        ("#D96100", "#1c71d8")
+        ("#D96100", "#1c71d8", "#26a269")
     };
     let ink = |i: connectors::Ink| format!("#{:06x}", if dark { i.dark } else { i.light });
     let (ok, problem, quiet_ink) = (
@@ -247,6 +248,7 @@ progressbar.sy-limit-high > trough > progress {{ background: @error_bg_color; }}
 /* Narrow enough for a window of 360. */
 #sy-servers button, .sy-servers-form .linked button {{ padding-left: 8px; padding-right: 8px; }}
 #sy-aws-card .dim-label {{ color: {quiet_ink}; opacity: 1; }}
+.dim-label.sy-kind-note, .sy-kind-line .subtitle {{ color: {quiet_ink}; opacity: 1; }}
 #sy-telemetry .dim-label, #sy-telemetry row .subtitle, #sy-telemetry-preview .dim-label {{ color: {quiet_ink}; opacity: 1; }}
 #sy-aws-card row .subtitle {{ color: {quiet_ink}; opacity: 1; }}
 #sy-aws-card row.error .subtitle, #sy-aws-card row.sy-conn-problem .subtitle {{ color: {problem}; }}
@@ -334,6 +336,7 @@ button.sy-worker.selected {{ border: 2px solid {accent_text}; padding: 0 8px; }}
 .sy-swatch {{ min-width: 9px; min-height: 9px; border-radius: 3px; }}
 .sy-swatch.sy-claude {{ background: {tool_orange}; }}
 .sy-swatch.sy-codex {{ background: {tool_blue}; }}
+.sy-swatch.sy-opencode {{ background: {tool_green}; }}
 .sy-swatch.sy-grey {{ background: alpha(currentColor, 0.55); }}
 .sy-swatch.sy-neutral {{ background: alpha(currentColor, 0.45); }}
 .sy-swatch.sy-m-opus {{ background: #D96500; }}
@@ -352,6 +355,7 @@ progressbar.sy-share > trough {{ min-height: 4px; }}
 progressbar.sy-share > trough > progress {{ min-height: 4px; }}
 progressbar.sy-claude > trough > progress {{ background: {tool_orange}; }}
 progressbar.sy-codex > trough > progress {{ background: {tool_blue}; }}
+progressbar.sy-opencode > trough > progress {{ background: {tool_green}; }}
 progressbar.sy-neutral > trough > progress {{ background: alpha(currentColor, 0.45); }}
 columnview.sy-table {{ background: transparent; }}
 columnview.sy-table > listview > row {{ min-height: 30px; }}

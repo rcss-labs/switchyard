@@ -276,6 +276,12 @@ impl FilesPart {
         });
     }
 
+    /// The kind that is chosen takes no pictures: they stay listed and say so.
+    pub fn no_pictures_for(self: &Rc<Self>, name: Option<&'static str>) {
+        self.set.borrow_mut().no_pictures_for(name);
+        self.draw();
+    }
+
     /// What a start names; the call is counted until `sent`.
     pub fn take_paths(self: &Rc<Self>) -> Vec<String> {
         self.written(None);

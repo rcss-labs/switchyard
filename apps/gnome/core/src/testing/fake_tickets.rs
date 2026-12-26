@@ -1,6 +1,7 @@
 //! What the fake Core does for changing items (docs/api.md).
 
 use super::fake_core::{inbox_changed, FakeData};
+use crate::api_types::Template;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -162,7 +163,7 @@ fn templates(
             id: String::new(),
             name: session.name.chars().take(100).collect(),
             color: "grey".into(),
-            agent: Some(session.agent),
+            agent: Some(crate::agent_kinds::kind_of(session)),
             host: Some(session.host.clone()).filter(|h| h != LOCAL_HOST),
             workspace: session.workspace_kind,
             repo_path: session.repo_path.clone(),

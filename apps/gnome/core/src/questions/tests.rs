@@ -3,7 +3,7 @@
 
 use super::*;
 use chrono::Utc;
-use switchyard_proto::{Question, QuestionOption};
+use switchyard_proto::{AgentKind, Question, QuestionOption};
 
 fn question(id: &str, kind: QuestionKind, title: &str, text: &str) -> Question {
     Question {

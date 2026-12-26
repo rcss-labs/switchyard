@@ -2,6 +2,8 @@
 
 mod account_marks;
 mod agent;
+#[cfg(test)]
+mod agent_kinds_tests;
 mod answering;
 mod attach_ui;
 mod aws_card;
@@ -42,6 +44,7 @@ mod item_view_tests;
 mod jump;
 #[cfg(test)]
 mod jump_tests;
+mod kind_notes;
 #[cfg(test)]
 mod later_tests;
 mod leaving;

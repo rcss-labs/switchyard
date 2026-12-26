@@ -245,6 +245,7 @@ pub struct FakeData {
     pub telemetry: Option<super::FakeTelemetry>,
     pub later: super::FakeLater,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
+    pub kinds: super::FakeKinds,
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
     pub failing_methods: Vec<String>,
@@ -310,6 +311,7 @@ impl Default for FakeData {
             telemetry: None,
             later: Default::default(),
             insight: Default::default(),
+            kinds: Default::default(),
             workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -1110,11 +1112,14 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
         data.served_once.push(method_name.to_string());
     }
     let mut events = Vec::new();
-    let outcome = super::fake_plan::answer(data, method_name, params)
+    let mut outcome = super::fake_plan::answer(data, method_name, params)
         .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_servers::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_telemetry::answer(data, method_name, params))
         .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
+    if let Ok(value) = &mut outcome {
+        data.kinds.say(value);
+    }
     (outcome, events)
 }
 
@@ -1149,6 +1154,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             let mut can = vec![];
             if data.direct_terminal {
                 can.extend([CAPABILITY_DIRECT_TERMINAL, crate::state::CAPABILITY_FAKE]);
+            }
+            if data.kinds.on {
+                can.push(switchyard_proto::CAPABILITY_AGENT_OPENCODE);
             }
             let mut connectors = data.connectors.iter().flatten();
             if data.direct_terminal && connectors.any(|c| c.name == "yumdrake") {
@@ -1323,7 +1331,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!(s))
         }
         SESSIONS_CREATE => {
-            let request: CreateSession = serde_json::from_value(params.clone())
+            let mut params = params.clone();
+            let word = super::fake_kinds::set_aside(&mut params, "agent");
+            let request: CreateSession = serde_json::from_value(params)
                 .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             if !request.attachments.is_empty() {
                 if let Some(failure) = data.later.attach_failure.clone() {
@@ -1336,6 +1346,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             data.next_id += 1;
             let id = format!("new-{}", data.next_id);
+            if let Some(word) = word {
+                data.kinds.words.insert(id.clone(), word);
+            }
             let (kind, path, repo_path, branch) = match &request.workspace {
                 WorkspaceRequest::Worktree {
                     repo_path, branch, ..
@@ -1695,6 +1708,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     map.remove("remote_control");
                 }
             }
+            if let Some(word) = &data.kinds.default_agent {
+                answer["default_agent"] = json!(word);
+            }
             ok(answer)
         }
         SETTINGS_SAVE => {
@@ -1710,6 +1726,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ) {
                 all.extend(sent.clone());
             }
+            if params.pointer("/settings/default_agent").is_some() {
+                data.kinds.default_agent =
+                    super::fake_kinds::set_aside(&mut merged, "default_agent");
+            }
             let new: Settings = serde_json::from_value(merged)
                 .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
             if let Some(problem) = path_setting_problem("Claude Code", &new.claude_path)
@@ -1723,7 +1743,24 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 super::aws_sample::apply_settings(data);
                 events.push(Event::ConnectorsChanged {});
             }
-            ok(json!(data.settings))
+            let mut answer = json!(data.settings);
+            if let Some(word) = &data.kinds.default_agent {
+                answer["default_agent"] = json!(word);
+            }
+            ok(answer)
+        }
+        AGENTS_KINDS if data.kinds.on => {
+            let mut answer = json!(data.kinds.kinds());
+            if let Some(list) = answer["kinds"].as_array_mut() {
+                list.extend(data.kinds.raw.clone());
+            }
+            ok(answer)
+        }
+        HOSTS_CHECK => {
+            let host = str_param(params, "name")?;
+            let rows = data.kinds.checks.get(host).cloned();
+            ok(json!({"host": host, "connected": rows.is_some(),
+                "clis": rows.unwrap_or_default()}))
         }
         AGENTS_PROGRAMS => {
             let Some(found) = &data.programs else {
@@ -1749,7 +1786,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     }
                 })
                 .collect();
-            ok(json!(list))
+            let mut list = json!(list);
+            if let Some(list) = list.as_array_mut() {
+                list.extend(data.kinds.programs.iter().cloned());
+            }
+            ok(list)
         }
         CREDENTIALS_LIST => ok(json!(data.credentials)),
         CREDENTIALS_SAVE => {
@@ -1787,6 +1828,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             if let Ok(path) = str_param(params, "codex_path") {
                 host.codex_path = Some(path.into());
+            }
+            if let Ok(path) = str_param(params, "opencode_path") {
+                host.opencode_path = Some(path.into()).filter(|p: &String| !p.is_empty());
             }
             data.hosts.push(host.clone());
             events.push(Event::HostChanged(host.clone()));
