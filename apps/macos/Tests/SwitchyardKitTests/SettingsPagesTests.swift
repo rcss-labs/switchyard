@@ -184,6 +184,28 @@ import FakeCoreKit
         #expect(drafts.bar(.agents, stored: store.settings) == nil)
     }
 
+    @Test func aRefusedSaveDoesNotSendBackWhatChangedMeanwhile() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.delays = ["settings.save": .milliseconds(300)]
+        type(store, .agents) { $0.codexPath = "/no/such/codex" }
+        async let save: Void = store.save(.agents)
+        #expect(await waitUntil { server.receivedMethods.contains("settings.save") })
+        // Only that one is slow: the change below is here before the refusal.
+        server.delays = [:]
+        // Another app, or a connect: a key this page did not touch.
+        var elsewhere = store.settings
+        elsewhere.scratchRoot = "~/from-elsewhere"
+        #expect(await store.saveSettings(elsewhere))
+        #expect(store.settingsDrafts.isSaving(.agents))
+        store.settingsDrafts.follow(.agents, stored: store.settings)
+        await save
+        #expect(store.settingsDrafts.bar(.agents, stored: store.settings)?.bad == true)
+        #expect(store.settingsDrafts.draft(.agents, stored: store.settings).scratchRoot == "~/from-elsewhere")
+        type(store, .agents) { $0.codexPath = ""; $0.pollIntervalSeconds += 30 }
+        await store.save(.agents)
+        #expect(store.settings.scratchRoot == "~/from-elsewhere")
+    }
+
     @Test func theBarOfATemplateWithoutANameSaysWhySaveIsOff() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         let key = store.templates.add(AgentTemplate(name: "  ", firstPrompt: "go"))

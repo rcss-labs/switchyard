@@ -9,6 +9,10 @@ struct ServerForm: View {
     let session: Session
     @FocusState private var focused: ServerField?
     @State private var revealed = false
+    /// The sheet's own window: the key window can be another by the time the form goes.
+    @State private var anchor = WindowReader.Ref()
+    @State private var sheet: NSWindow?
+    @State private var fieldsHeight: CGFloat = 0
 
     private var view: AgentServers { store.servers.of(editor.session) ?? AgentServers() }
     private var remote: Bool { session.host != localHostName }
@@ -17,6 +21,32 @@ struct ServerForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(editor.draft.id == nil ? "Add server" : "Edit server").font(.headline).accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 20)
+            // The fields scroll in a small window, so that the buttons stay.
+            ScrollView { fields.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 } }
+                .frame(height: fieldsHeight == 0 ? nil : min(fieldsHeight, room))
+            buttons.padding(.horizontal, 20)
+        }
+        .padding(.vertical, 20).frame(width: 480)
+        .background(WindowReader(ref: anchor))
+        .onAppear {
+            if editor.draft.id == nil { focused = .name }
+            Task { sheet = anchor.view?.window }
+        }
+        // "Show" was for what was typed before, not for what comes next.
+        .onChange(of: editor.draft.auth) { revealed = false; forgetUndo() }
+        // A refusal takes the keyboard to its field, once the fields can be used again.
+        .onChange(of: editor.saving) { _, saving in
+            if !saving, let field = editor.refusedField { Task { focused = field } }
+        }
+        .onDisappear { forgetUndo() }
+    }
+
+    /// The height the fields can have in the window the sheet is over, with the title and the buttons around them.
+    private var room: CGFloat { max(200, (sheet?.sheetParent?.contentLayoutRect.height ?? 600) - 130) }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 16) {
                 BoxedField(label: "Name", value: $editor.draft.name, key: ServerField.name, focus: $focused, error: refusal(.name)) {
                     hint("The agent uses this name.")
@@ -38,13 +68,10 @@ struct ServerForm: View {
             if editor.draft.showsKeyFile { keyFile }
             secret
             if let refusal = editor.refusal, !shownBesideAField { ProblemLine(text: CopyText.visible(refusal)) }
-            buttons
         }
-        .padding(20).frame(width: 480)
-        .onAppear { if editor.draft.id == nil { focused = .name } }
-        // "Show" was for what was typed before, not for what comes next.
-        .onChange(of: editor.draft.auth) { revealed = false; forgetUndo() }
-        .onDisappear { forgetUndo() }
+        // Room for the focus ring, which the scrolling would cut.
+        .padding(.horizontal, 20).padding(.vertical, 4)
+        .disabled(editor.saving)
     }
 
     private var protocolPicker: some View {
@@ -105,7 +132,7 @@ struct ServerForm: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if editor.draft.isReplacing {
                         hint("Left empty, the saved \(label.lowercased()) stays.")
-                        Button("Keep the saved one") { editor.draft.keepSecret() }.controlSize(.small)
+                        Button("Keep the saved one") { editor.draft.keepSecret(); forgetUndo() }.controlSize(.small)
                     } else {
                         hint((editor.draft.auth == "key_file" ? "Empty when the key has none, or your ssh-agent holds it. " : "") + keptIn)
                     }
@@ -125,7 +152,7 @@ struct ServerForm: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.callout.weight(.medium))
             HStack(spacing: 8) {
-                Text(words).foregroundStyle(.secondary).accessibilityLabel("\(label): \(words)")
+                Text(words).foregroundStyle(Brand.quietInk).accessibilityLabel("\(label): \(words)")
                 Spacer(minLength: 8)
                 buttons()
             }
@@ -136,8 +163,9 @@ struct ServerForm: View {
 
     /// Undo must not bring back a password that was cleared.
     private func forgetUndo() {
-        (NSApp.keyWindow?.firstResponder as? NSTextView)?.undoManager?.removeAllActions()
-        NSApp.keyWindow?.undoManager?.removeAllActions()
+        let window = anchor.view?.window ?? sheet
+        (window?.firstResponder as? NSTextView)?.undoManager?.removeAllActions()
+        window?.undoManager?.removeAllActions()
     }
 
     private var buttons: some View {
@@ -147,7 +175,7 @@ struct ServerForm: View {
             Button("Cancel", role: .cancel) { store.servers.closeEditor() }.keyboardShortcut(.cancelAction)
             // A list that cannot be used now is saved and not tried.
             Button(view.usable ? "Save and try" : "Save") { Task { await store.servers.save(editor) } }
-                .keyboardShortcut(.defaultAction).disabled(!editor.draft.complete || editor.saving)
+                .buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction).disabled(!editor.draft.complete || editor.saving)
         }
     }
 

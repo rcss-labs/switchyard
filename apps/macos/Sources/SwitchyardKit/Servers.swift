@@ -125,10 +125,15 @@ public final class ServersModel {
         errors[session] = nil
     }
 
-    /// An answer to a change holds what Core has at the time it arrives.
-    private func take(_ new: AgentServers, of session: String) {
+    /// Sends a change, which answers with the list. It is numbered at sending, as a read is: one that was overtaken
+    /// may be older than what is shown, so the list is read again instead.
+    @discardableResult
+    private func change(_ session: String, _ send: () async throws -> AgentServers) async throws -> AgentServers {
         asked += 1
-        apply(new, to: session, asked)
+        let number = asked
+        let answer = try await send()
+        if number > taken[session, default: 0] { apply(answer, to: session, number) } else { await load(session) }
+        return answer
     }
 
     /// Core's sentence alone, without what `CoreError` puts before some codes.
@@ -158,9 +163,12 @@ public final class ServersModel {
         editor.saving = true
         editor.refusal = nil; editor.refusedField = nil
         let input = editor.draft.input, secret = editor.draft.secretToSend
+        let forget = editor.draft.forgets && secret == nil
         let answer: AgentServers
         do {
-            answer = try await store.client.saveServer(input, secret: secret, forgetSecret: editor.draft.forgets && secret == nil, of: editor.session)
+            answer = try await change(editor.session) {
+                try await store.client.saveServer(input, secret: secret, forgetSecret: forget, of: editor.session)
+            }
         } catch {
             editor.saving = false
             let words = Self.words(of: error)
@@ -169,7 +177,6 @@ public final class ServersModel {
             return
         }
         editor.saving = false
-        take(answer, of: editor.session)
         editor.draft.secret = ""
         if self.editor === editor { self.editor = nil }
         // A new one has an id only now; names of one agent differ in more than case.
@@ -187,7 +194,7 @@ public final class ServersModel {
         busy.insert(key); trying.insert(key)
         rowProblems[key] = nil
         defer { busy.remove(key); trying.remove(key) }
-        do { take(try await store.client.tryServer(id, of: session), of: session) }
+        do { try await change(session) { try await store.client.tryServer(id, of: session) } }
         catch { rowProblems[key] = Self.words(of: error) }
     }
 
@@ -236,7 +243,7 @@ public final class ServersModel {
         busy.insert(key)
         defer { busy.remove(key) }
         rowProblems[key] = nil
-        do { take(try await store.client.acceptServerKey(id, fingerprint: fingerprint, of: session), of: session) }
+        do { try await change(session) { try await store.client.acceptServerKey(id, fingerprint: fingerprint, of: session) } }
         catch {
             // The server shows another key by now: the list has it.
             await load(session)
@@ -276,8 +283,10 @@ public final class ServersModel {
 
     public func remove(_ id: String, of session: String) async {
         let key = "\(session)/\(id)"
-        guard let store else { return }
-        do { take(try await store.client.removeServer(id, of: session), of: session); rowProblems[key] = nil }
+        guard let store, !busy.contains(key) else { return }
+        busy.insert(key)
+        defer { busy.remove(key) }
+        do { try await change(session) { try await store.client.removeServer(id, of: session) }; rowProblems[key] = nil }
         catch { rowProblems[key] = Self.words(of: error) }
     }
 }
