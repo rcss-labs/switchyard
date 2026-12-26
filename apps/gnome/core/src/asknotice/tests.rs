@@ -1,4 +1,5 @@
 use super::*;
+use crate::questions::OPEN_FOR_YES;
 use crate::testing::{enable_questions, sample_data};
 use switchyard_proto::AgentKind;
 
@@ -18,7 +19,7 @@ fn titles(notice: &AskNotice) -> Vec<&str> {
 
 #[test]
 fn a_permission_and_a_plan_offer_yes_and_no_and_show_the_command_whole() {
-    let command = session("q-command");
+    let command = session("q-tests");
     let out = notice(&command, true);
     assert_eq!(titles(&out), ["Yes", "No"]);
     assert_eq!(out.choices[0].1, Answer::Yes { mode: None });
@@ -26,6 +27,39 @@ fn a_permission_and_a_plan_offer_yes_and_no_and_show_the_command_whole() {
     assert!(out.body.ends_with(&detail), "{}", out.body);
     assert!(out.stays && !out.open);
     assert_eq!(titles(&notice(&session("q-plan"), true)), ["Yes", "No"]);
+}
+
+#[test]
+fn a_permission_that_is_not_brief_notifies_with_no_and_open() {
+    let command = session("q-command");
+    for can_type in [true, false] {
+        let out = notice(&command, can_type);
+        assert_eq!(titles(&out), ["No"]);
+        assert!(out.open && out.stays);
+        assert!(out.body.ends_with(OPEN_FOR_YES), "{}", out.body);
+    }
+}
+
+#[test]
+fn a_brief_permission_notifies_with_yes_and_no() {
+    let command = session("q-tests");
+    let out = notice(&command, true);
+    assert_eq!(titles(&out), ["Yes", "No"]);
+    assert!(out.body.ends_with("cargo test"), "{}", out.body);
+    assert!(!out.open);
+}
+
+#[test]
+fn a_yes_from_the_jump_field_is_refused_once_the_permission_is_no_longer_brief() {
+    let mut command = session("q-tests");
+    assert_eq!(jump_yes_refusal(Some(&command), "qt"), None);
+    command.question.as_mut().unwrap().brief = false;
+    assert_eq!(jump_yes_refusal(Some(&command), "qt"), Some(OPEN_FOR_YES));
+    assert_eq!(
+        jump_yes_refusal(Some(&command), "other"),
+        Some(ALREADY_ANSWERED)
+    );
+    assert_eq!(jump_yes_refusal(None, "qt"), Some(ALREADY_ANSWERED));
 }
 
 #[test]
@@ -46,7 +80,7 @@ fn an_incomplete_permission_notifies_with_no_yes_and_the_terminal() {
 
 #[test]
 fn an_ordinary_permission_notifies_with_yes_whatever_yes_no_says() {
-    let mut command = session("q-command");
+    let mut command = session("q-tests");
     command.question.as_mut().unwrap().yes_no = false;
     assert_eq!(titles(&notice(&command, true)), ["Yes", "No"]);
 }
@@ -81,8 +115,8 @@ fn choices_are_the_options_up_to_three_else_two_and_open() {
 
 #[test]
 fn without_a_terminal_only_what_claudes_hook_takes_is_offered() {
-    assert_eq!(titles(&notice(&session("q-command"), false)), ["Yes", "No"]);
-    let mut codex = session("q-command");
+    assert_eq!(titles(&notice(&session("q-tests"), false)), ["Yes", "No"]);
+    let mut codex = session("q-tests");
     codex.agent = AgentKind::Codex;
     let out = notice(&codex, false);
     assert!(out.choices.is_empty() && out.open);

@@ -100,6 +100,20 @@ pub fn enable_questions(data: &mut FakeData) {
         None,
     );
     add(
+        "q-tests",
+        "Run the tests",
+        Some(Question {
+            brief: true,
+            ..permission(
+                "qt",
+                "Wants to run a command",
+                "Run the tests",
+                "cargo test",
+            )
+        }),
+        None,
+    );
+    add(
         "q-edit",
         "Raise the node group size",
         Some(permission(

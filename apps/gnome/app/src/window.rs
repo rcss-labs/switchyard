@@ -644,17 +644,23 @@ impl MainWindow {
             }
             JumpAction::NewFromTemplate(id) => self.command(UiCommand::NewAgentFromTemplate(id)),
             JumpAction::AnswerYes { session_id, key } => {
-                let ctx = self.ctx.clone();
-                self.answering.answer(
-                    &session_id,
-                    &key,
-                    switchyard_proto::Answer::Yes { mode: None },
-                    move |outcome| match outcome {
-                        Outcome::Sent => {}
-                        Outcome::Over => ctx.toast(app_core::asknotice::ALREADY_ANSWERED),
-                        Outcome::Failed(sentence) => ctx.toast(&sentence),
-                    },
-                );
+                let state = self.ctx.controller.snapshot();
+                match app_core::asknotice::jump_yes_refusal(state.agents.get(&session_id), &key) {
+                    Some(sentence) => self.ctx.toast(sentence),
+                    None => {
+                        let ctx = self.ctx.clone();
+                        self.answering.answer(
+                            &session_id,
+                            &key,
+                            switchyard_proto::Answer::Yes { mode: None },
+                            move |outcome| match outcome {
+                                Outcome::Sent => {}
+                                Outcome::Over => ctx.toast(app_core::asknotice::ALREADY_ANSWERED),
+                                Outcome::Failed(sentence) => ctx.toast(&sentence),
+                            },
+                        );
+                    }
+                }
             }
             JumpAction::Teach(project) => self.command(UiCommand::Teach(project)),
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),

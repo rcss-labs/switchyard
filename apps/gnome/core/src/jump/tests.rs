@@ -137,6 +137,37 @@ fn an_incomplete_permission_gets_no_answer_yes_entry() {
 }
 
 #[test]
+fn a_permission_that_is_not_brief_gets_no_answer_yes_entry() {
+    let mut state = state();
+    let long = "aws docdb create-db-cluster ".repeat(12);
+    for detail in [long.as_str(), "ls\nrm x"] {
+        let question = state
+            .agents
+            .get_mut("q-command")
+            .unwrap()
+            .question
+            .as_mut()
+            .unwrap();
+        question.detail = Some(detail.into());
+        let found = results(&state, "answer yes documentdb", &[], &SETTINGS, |_| true);
+        assert!(found
+            .iter()
+            .all(|e| !matches!(e.action, JumpAction::AnswerYes { .. })));
+    }
+}
+
+#[test]
+fn a_brief_permission_keeps_answer_yes_with_its_whole_command() {
+    let state = state();
+    let found = find(&state, "answer yes tests");
+    let entry = found
+        .iter()
+        .find(|e| matches!(e.action, JumpAction::AnswerYes { .. }))
+        .unwrap();
+    assert_eq!(entry.command.as_deref(), Some("cargo test"));
+}
+
+#[test]
 fn yes_is_offered_only_for_a_yes_or_no_question_that_can_be_answered_from_here() {
     let state = state();
     let yes = |query: &str, can_type: bool| -> Vec<String> {
@@ -148,12 +179,12 @@ fn yes_is_offered_only_for_a_yes_or_no_question_that_can_be_answered_from_here()
     };
     // Claude's waiting hook takes it; no terminal is needed.
     assert_eq!(
-        yes("answer yes documentdb", false),
-        ["Answer Yes to Create the dev DocumentDB cluster"]
+        yes("answer yes tests", false),
+        ["Answer Yes to Run the tests"]
     );
-    let found = find(&state, "answer yes documentdb");
+    let found = find(&state, "answer yes tests");
     let command = found[preferred(&found).unwrap()].command.clone().unwrap();
-    assert!(command.starts_with("aws docdb"), "{command}");
+    assert_eq!(command, "cargo test");
     // A message is answered by typing; a choice is not a yes or no question.
     assert!(yes("answer yes NAT", false).is_empty());
     assert_eq!(yes("answer yes NAT", true).len(), 1);
