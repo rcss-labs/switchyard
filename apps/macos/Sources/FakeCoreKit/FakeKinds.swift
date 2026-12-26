@@ -14,7 +14,8 @@ public enum FakeKinds {
                      "remote_control": false, "short_questions": true, "skills": true, "instructions": "config"}},
       {"wire": "opencode", "name": "OpenCode", "program": "opencode", "rules_file": "AGENTS.md", "home": "~/.config/opencode",
        "abilities": {"answers": "api", "steps": false, "limits": false, "search": false, "reads_known": false,
-                     "remote_control": false, "short_questions": false, "skills": false, "instructions": "first_message"}}
+                     "remote_control": false, "short_questions": false, "skills": false, "instructions": "first_message"},
+       "asks_less": "OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise."}
     ]}
     """#
 

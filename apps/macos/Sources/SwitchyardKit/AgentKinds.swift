@@ -104,14 +104,18 @@ public struct AgentKindInfo: Codable, Sendable, Equatable {
     public var rulesFile: String
     public var home: String
     public var abilities: AgentAbilities
+    /// A sentence for the owner when agents of this kind act without asking by default; nil when there is none.
+    public var asksLess: String?
 
-    public init(wire: AgentKind, name: String, program: String = "", rulesFile: String = "", home: String = "", abilities: AgentAbilities = AgentAbilities()) {
+    public init(wire: AgentKind, name: String, program: String = "", rulesFile: String = "", home: String = "", abilities: AgentAbilities = AgentAbilities(),
+                asksLess: String? = nil) {
         self.wire = wire; self.name = name; self.program = program; self.rulesFile = rulesFile; self.home = home; self.abilities = abilities
+        self.asksLess = asksLess
     }
 
     private enum CodingKeys: String, CodingKey {
         case wire, name, program, home, abilities
-        case rulesFile = "rules_file"
+        case rulesFile = "rules_file", asksLess = "asks_less"
     }
 
     public init(from decoder: Decoder) throws {
@@ -120,7 +124,8 @@ public struct AgentKindInfo: Codable, Sendable, Equatable {
                   program: try c.decodeIfPresent(String.self, forKey: .program) ?? "",
                   rulesFile: try c.decodeIfPresent(String.self, forKey: .rulesFile) ?? "",
                   home: try c.decodeIfPresent(String.self, forKey: .home) ?? "",
-                  abilities: try c.decodeIfPresent(AgentAbilities.self, forKey: .abilities) ?? AgentAbilities())
+                  abilities: try c.decodeIfPresent(AgentAbilities.self, forKey: .abilities) ?? AgentAbilities(),
+                  asksLess: (try? c.decodeIfPresent(String.self, forKey: .asksLess)) ?? nil)
     }
 }
 
