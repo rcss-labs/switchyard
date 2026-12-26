@@ -34,7 +34,7 @@ struct TelemetryPage: View {
         .background(WindowShown { visible = $0 })
         .onDisappear { model.closePreview() }
         .sheet(isPresented: Binding(get: { model.preview != nil }, set: { if !$0 { model.closePreview() } })) {
-            TelemetryPreviewSheet(model: model)
+            TelemetryPreviewSheet(model: model, unsaved: store.hasUnsaved(.telemetry))
         }
     }
 
@@ -74,7 +74,7 @@ struct TelemetryPage: View {
             ForEach((model.status?.tools ?? []).filter { !["claude", "codex"].contains($0.agent) }, id: \.agent) { found in
                 words(model.toolLines(found))
             }
-            quiet("What a tool sends itself is left out, so that nothing is counted twice. On hosts Switchyard could not look.")
+            quiet("What a tool sends itself is left out, unless you choose otherwise. On hosts Switchyard could not look.")
         }
     }
 
@@ -111,7 +111,7 @@ struct TelemetryPage: View {
                 Button("Show what would be sent") { Task { await model.showPreview(store.client) } }
                     .disabled(!connected)
             }
-            if telemetry.wrappedValue.endpoint != stored.endpoint { quiet("Test uses the saved address.") }
+            if store.hasUnsaved(.telemetry) { quiet(TelemetryPageModel.usesSaved) }
             if let answer = model.answer { plain(answer) }
             // No row before the first answer: an empty one would stand in the card.
             if model.status?.state.isEmpty == false {
@@ -138,6 +138,8 @@ struct TelemetryPage: View {
 /// The next request as text, to select and copy. Nothing was sent.
 struct TelemetryPreviewSheet: View {
     let model: TelemetryPageModel
+    /// The page holds something that is not saved, so this is not built from it.
+    var unsaved = false
     @Environment(\.dismiss) private var dismiss
 
     private var built: TelemetryPreview? { if case .built(let preview) = model.preview { preview } else { nil } }
@@ -151,9 +153,13 @@ struct TelemetryPreviewSheet: View {
             case .built(let preview)?:
                 Text(verbatim: "Nothing was sent. This is the next request, to \(CopyText.visible(preview.path)) at your address:")
                     .fixedSize(horizontal: false, vertical: true)
+                if unsaved { Text(TelemetryPageModel.usesSaved).font(.caption).foregroundStyle(Brand.quietInk) }
                 // As it came: it is what would be sent.
-                TextEditor(text: .constant(preview.body)).font(.system(.callout, design: .monospaced))
-                    .accessibilityLabel("The request that would be sent")
+                let shown = TelemetryPageModel.shownBody(preview.body)
+                CodeEditor(text: .constant(shown.text), editable: false).accessibilityLabel("The request that would be sent")
+                if shown.cut {
+                    Text("Only the start is shown here. Copy takes all of it.").font(.caption).foregroundStyle(Brand.quietInk)
+                }
             case .failed(let why)?:
                 ProblemLine(text: why)
             case nil:

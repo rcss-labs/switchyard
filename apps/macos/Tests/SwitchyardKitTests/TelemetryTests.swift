@@ -204,6 +204,33 @@ import FakeCoreKit
         #expect(store.settings.telemetry?.on == false && store.settings.telemetry?.endpoint == "http://example.com")
     }
 
+    @Test func aRefusedTypedAddressDoesNotKeepTelemetryOn() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        var stored = TelemetrySettings()
+        stored.on = true
+        server.offerTelemetry(stored)
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server); store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        var draft = store.settings
+        draft.telemetry?.on = false
+        draft.telemetry?.endpoint = "http://example.com"
+        draft.telemetry?.names.hosts = true
+        store.settingsDrafts.edit(.telemetry, draft, stored: store.settings)
+        await store.save(.telemetry)
+        #expect(store.settings.telemetry?.on == false && store.settings.telemetry?.names.hosts == true)
+        #expect(store.settings.telemetry?.endpoint == "http://localhost:4318")
+        #expect(!store.hasUnsaved(.telemetry) && store.settingsDrafts.bar(.telemetry, stored: store.settings) == nil)
+        #expect(store.toast == nil && store.settingsError == nil)
+    }
+
+    @Test func aLongPreviewIsCutForTheViewOnly() {
+        let short = TelemetryPageModel.shownBody("{}")
+        #expect(short.text == "{}" && !short.cut)
+        let long = TelemetryPageModel.shownBody(String(repeating: "x", count: 1_000_000))
+        #expect(long.text.count == TelemetryPageModel.previewLimit && long.cut)
+    }
+
     @Test func testAndPreviewSayWhatCameBack() async throws {
         let (server, store, model) = try await loaded()
         defer { store.stop(); server.stop() }

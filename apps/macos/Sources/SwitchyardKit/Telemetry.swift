@@ -277,6 +277,16 @@ public enum TelemetryPreviewState: Equatable, Sendable {
         preview = nil
     }
 
+    // MARK: The preview
+
+    /// The request can be 1 MB in one line, which a text view would lay out whole: only its start is shown.
+    nonisolated public static let previewLimit = 50_000
+
+    nonisolated public static func shownBody(_ body: String) -> (text: String, cut: Bool) {
+        let text = String(body.prefix(previewLimit))
+        return (text, text.utf8.count < body.utf8.count)
+    }
+
     // MARK: The draft
 
     nonisolated public static func draft(of settings: CoreSettings) -> TelemetrySettings { settings.telemetry ?? TelemetrySettings() }
@@ -287,6 +297,9 @@ public enum TelemetryPreviewState: Equatable, Sendable {
     }
 
     // MARK: Words
+
+    /// Said while the page holds something that is not saved.
+    nonisolated public static let usesSaved = "Test and the preview use what is saved."
 
     /// Core's sentence for an address it does not take (docs/api.md, "Telemetry").
     nonisolated private static let addressRefused = "Use https, or http to this computer."
