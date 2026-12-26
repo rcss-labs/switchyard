@@ -238,12 +238,7 @@ pub trait Way: Send + Sync {
     }
     /// Ends an `aws` that still runs when the call is over.
     fn stop_token(&self) {}
-    fn direct(
-        &self,
-        address: &str,
-        port: u16,
-        limit: Duration,
-    ) -> Result<Dialed, NotReached> {
+    fn direct(&self, address: &str, port: u16, limit: Duration) -> Result<Dialed, NotReached> {
         transport::direct(address, port, limit)
     }
     fn through(
@@ -700,6 +695,14 @@ impl Job {
                 format!("no answer in {} seconds", CONNECT_LIMIT.as_secs()),
             ),
             NotReached::Name => (DETAIL_NAME, "the name was not found".into()),
+            NotReached::NoRoute => {
+                return self.failed(
+                    shared,
+                    OUTCOME_UNREACHABLE,
+                    "",
+                    format!("There is no way to {address} from here."),
+                )
+            }
         };
         self.failed(
             shared,
@@ -747,6 +750,15 @@ impl Job {
                 "The certificate of {address} is itself an authority: use \"This certificate \
                  only\"."
             ),
+            TlsFailed::Timeout => {
+                return self.failed(
+                    shared,
+                    OUTCOME_UNREACHABLE,
+                    DETAIL_TIMEOUT,
+                    format!("{address} did not answer in time."),
+                )
+            }
+            TlsFailed::Closed => format!("{address} closed the connection during TLS."),
             TlsFailed::Handshake => format!("TLS with {address} failed."),
         };
         self.gave_up(shared, sentence)
@@ -1161,6 +1173,11 @@ impl Job {
                 send_cancel(way.clone(), job.server.address.clone(), job.port, cancel);
             }
         }
+        let mut tunnel = tunnel;
+        let on_the_way = match (&end, why, &mut tunnel) {
+            (None, Ending::Time, Some(tunnel)) if !sent => tunnel.failure(),
+            _ => None,
+        };
         drop(tunnel);
         drop(release);
         if end.is_none() {
@@ -1210,7 +1227,9 @@ impl Job {
                 if !reported {
                     job.tell(OUTCOME_FAILED, detail, None, LAST_CALL);
                 }
-                if sent && matches!(why, Ending::Time) {
+                if let Some(failure) = on_the_way {
+                    say(err, command, &failure.message)
+                } else if sent && matches!(why, Ending::Time) {
                     let _ = writeln!(
                         err,
                         "Stopped after {}.",
@@ -1233,11 +1252,12 @@ impl Job {
             socket: self.socket.clone(),
             session: None,
         };
-        let (session, id, revision) = (
-            self.session.clone(),
-            self.server.id.clone(),
-            self.server.revision,
-        );
+        let session = self.session.clone();
+        // The database, and the server on the way: a change of either ends the call.
+        let watched: Vec<(String, u64)> = std::iter::once(&self.server)
+            .chain(&self.jump)
+            .map(|s| (s.id.clone(), s.revision))
+            .collect();
         let raised = gone.clone();
         std::thread::spawn(move || {
             while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
@@ -1245,8 +1265,11 @@ impl Job {
                 let Ok((_, list)) = servers::fetch(&ctx, &session, CALL_TIMEOUT) else {
                     continue;
                 };
-                let there = |s: &Server| s.id == id && s.revision == revision;
-                if !list.servers.iter().any(there) {
+                let there = |(id, revision): &(String, u64)| {
+                    let same = |s: &Server| s.id == *id && s.revision == *revision;
+                    list.servers.iter().any(same)
+                };
+                if !watched.iter().all(there) {
                     raised.store(true, Ordering::SeqCst);
                     return;
                 }

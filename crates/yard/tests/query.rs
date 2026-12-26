@@ -763,7 +763,25 @@ fn a_certificate_core_does_not_accept_ends_before_the_login() {
 #[test]
 fn what_cannot_be_reached_is_said_and_reported() {
     type Case = (fn(&mut WayScript), &'static str, &'static str, &'static str);
-    let cases: [Case; 5] = [
+    let cases: [Case; 8] = [
+        (
+            |w| w.unreached = Some(NotReached::NoRoute),
+            "unreachable",
+            "",
+            "There is no way to orders.internal from here.",
+        ),
+        (
+            |w| w.tls = Some(|| TlsFailed::Timeout),
+            "unreachable",
+            "timeout",
+            "orders.internal did not answer in time.",
+        ),
+        (
+            |w| w.tls = Some(|| TlsFailed::Closed),
+            "failed",
+            "orders.internal closed the connection during TLS.",
+            "closed the connection",
+        ),
         (
             |w| w.unreached = Some(NotReached::Refused),
             "unreachable",
@@ -1120,6 +1138,19 @@ fn a_connection_that_never_answers_is_ended_in_time() {
         assert_eq!(w.outcomes()[0].0, "failed");
         assert!(w.all("statement").is_empty());
     }
+}
+
+#[test]
+fn a_server_that_has_not_logged_in_in_time_is_named() {
+    let w = orders(json!({"through": "j-1"}));
+    w.way().hangs = "tls";
+    w.way().broke = Some("orders goes through db1: db1 has not logged in yet.");
+    let ran = w.query(&["--timeout", "1"]);
+    assert_eq!(ran.code, 255);
+    assert_eq!(
+        ran.err,
+        "yard query: orders goes through db1: db1 has not logged in yet.\n"
+    );
 }
 
 #[test]

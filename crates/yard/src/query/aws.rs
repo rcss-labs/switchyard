@@ -264,7 +264,7 @@ fn run(aws: &Path, arguments: &[&str], deadline: Instant) -> Result<Answer, AwsF
                     status,
                     stdout,
                     stderr,
-                })
+                });
             }
             Ok(None) if !left().is_zero() => std::thread::sleep(Duration::from_millis(10)),
             _ => {
