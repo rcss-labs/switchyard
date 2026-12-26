@@ -464,6 +464,12 @@ async fn running_agent(rig: &mut Rig) -> (Value, String, Yard) {
     let y = yard(rig, &["run", &id], None);
     until("the CLI is up", || starts(&s) == 1).await;
     rig.wait_terminal(&id, "elsewhere").await;
+    // Core forgets the questions of a session when its run is reported as started.
+    let record = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    until("the CLI is reported", || {
+        std::fs::read_to_string(&record).is_ok_and(|text| text.contains("\"pid\""))
+    })
+    .await;
     (s, id, y)
 }
 
@@ -557,11 +563,6 @@ async fn an_adopted_run_can_still_wait() {
     let (s, id, _y) = running_agent(&mut rig).await;
     rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
         .await;
-    until("the CLI is reported", || {
-        let text = std::fs::read_to_string(rig.cfg.data_dir.join(format!("runs/{id}.json")));
-        text.unwrap().contains("\"pid\"")
-    })
-    .await;
     rig.stop_core().await;
     rig.start_core().await;
     // Longer than the adoption window.
