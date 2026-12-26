@@ -143,7 +143,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 `Session.other_agents` (omitted when empty; set when the session is created, so it is in the answer of `sessions.create`) names the other agents on the same host that have this session's folder, or one inside or around it. It only informs the owner.
 
-`Session.opened_by` `{agent?, host}` (left out for an agent opened in an app): `agent` is the name of the agent that opened it; without it, another program did, such as `yard new` in a shell. `host` is the computer that asked: `local` or a host's name. Kept for the life of the agent.
+`Session.opened_by` `{agent?, host}` (left out for an agent opened in an app, which is a client that registered with `terminals.register` or listens to events): `agent` is the name of the agent that opened it; without it, another program did, such as `yard new` in a shell. `host` is the computer that asked: `local` or a host's name. Kept for the life of the agent.
 
 ### Events
 
@@ -840,7 +840,7 @@ Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary ho
 
 `agents.open` is `sessions.create` asked by an agent: `opener` is its session, and the other fields are those of `CreateSession`. It answers the new `Session`; without `host` the new agent runs where its opener runs, and as every agent it starts when an app is open. `agents.list` answers the sessions. An agent cannot open an OpenCode agent: when the kind that would start (`agent`, else the repository's default, else the owner's) is OpenCode, the call is refused with -32005 and nothing is made, from any computer and whatever the opener is; the owner's `sessions.create` is not held to it. `yard new` and `yard list` use these two inside an agent (`SWITCHYARD_SESSION_ID` is set), and `sessions.create` and `sessions.list` otherwise or with a Core that does not know them. On Core's own socket they also fall back when the id is of no session (a terminal left from a removed one); over a host's link that is an error. The owner gets an `agent_opened` notice, which names the kind, for each agent opened.
 
-A `sessions.create` or `search.continue` on Core's socket by a process of a running agent is treated as `agents.open` by that agent. Agents of Core's computer can open 10 agents in 10 minutes and have 20 that are not over; the next is refused with -32005. The owner's own calls are not counted.
+A `sessions.create` or `search.continue` on Core's socket by a process of a running agent is treated as `agents.open` by that agent. Agents of Core's computer can open 10 agents in 10 minutes and have 20 that are not over; the next is refused with -32005, and so is an agent's `sessions.retry` beyond the 20. A program that ended before Core looked at its call opens nothing. The owner's own calls are not counted.
 
 On Core's computer any host may be named and all sessions are listed. Over a host's link an agent opens and lists agents of its own host only, within limits: docs/remote.md, "Who may call what".
 
@@ -1536,7 +1536,7 @@ The stream does not send again what was missed. After each new connection `yard 
 | The server dies | `yard run` ends the open questions and stops the screen, which does not end by itself; the agent is interrupted and comes back |
 | A newer major version | The check: "Tried with OpenCode 2. This is 3; some of its state may be missing." |
 
-**`blind` in the app.** Core sets `Session.failure_reason` to the whole sentence of the table and leaves `state` as it is; `Notification` with `notification_type` `seeing` takes it away, and so does the end of the run; no other event does. Core takes `blind` and `seeing` only from the run of that session. A `blind` without `until_seeing: true` (from an older `yard`) is taken back by any event. A client shows `failure_reason` of a session that has not failed and is not `interrupted` as a banner, as it is written. Core leaves no other reason on such a session.
+**`blind` in the app.** Core sets `Session.failure_reason` to the whole sentence of the table and leaves `state` as it is; `Notification` with `notification_type` `seeing` takes it away, and so do the end of the run and the start of a new one; no other event does. Core takes `blind` and `seeing` only from the run of that session. A `blind` without `until_seeing: true` (from an older `yard`) is taken back by any event. A client shows `failure_reason` of a session that has not failed and is not `interrupted` as a banner, as it is written. Core leaves no other reason on such a session.
 
 **Missing at first:** limits of plans, search, steps, the workers diagram, remote control, the skills and plugins page, Core's short questions, and the pictures of a first message. A form is answered in the terminal.
 

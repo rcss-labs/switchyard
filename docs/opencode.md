@@ -65,7 +65,7 @@ An agent can open other agents with `yard new`, but not an OpenCode agent, becau
 
 The same holds when a process of an agent uses `yard new` or the API.
 
-This closes the usual way and is not a wall: an agent runs as you, and a program that talks to Switchyard's socket itself can do what you can do.
+This closes the usual ways and is not a wall: an agent runs as you and can do what you can do.
 
 ## Ask before it acts
 

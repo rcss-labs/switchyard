@@ -186,7 +186,9 @@ QString openedByLine(const Session &session)
 {
     if (!session.openedBy) return {};
     const QString agent = session.openedBy->agent.simplified();
-    return agent.isEmpty() ? QStringLiteral("Not opened in the app") : QStringLiteral("Opened by the agent %1").arg(agent);
+    if (!agent.isEmpty()) return QStringLiteral("Opened by the agent %1").arg(agent);
+    // A name of blanks says nothing true of who opened it.
+    return session.openedBy->agent.isEmpty() ? QStringLiteral("Not opened in the app") : QString();
 }
 
 // ---- hosts -------------------------------------------------------------------------------------------
