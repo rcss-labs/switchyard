@@ -395,12 +395,22 @@ fn accepted_key(answers: &Answers) -> String {
     STANDARD.encode(cert)
 }
 
-/// A link to the stand-in under `name` in `dir`.
+/// The stand-in under `name` in `dir`, writable by its owner only, as an installed program is.
+/// `cp` writes it: a descriptor of this process could keep it from being run.
 fn program(dir: &Path, name: &str) -> PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-freerdp.sh");
-    let link = dir.join(name);
-    std::os::unix::fs::symlink(script, &link).unwrap();
-    link
+    let copy = dir.join(name);
+    let copied = std::process::Command::new("cp")
+        .arg(script)
+        .arg(&copy)
+        .status();
+    assert!(copied.unwrap().success());
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    copy
+}
+
+fn owners_only(folder: &Path) {
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn beside(program: &Path, what: &str) -> Option<String> {
@@ -430,7 +440,10 @@ fn world_of(answers: Answers, change: impl FnOnce(&mut Book)) -> World {
     change(&mut book);
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
+    owners_only(&bin);
     let setup = Setup {
+        trusted: vec![bin.clone()],
+        in_agent: false,
         folders: vec![bin],
         system: System::Kde,
         opener: dir.path().join("bin/open"),
@@ -438,7 +451,7 @@ fn world_of(answers: Answers, change: impl FnOnce(&mut Book)) -> World {
         keep_file: Duration::from_millis(100),
         display: true,
         login_limit: Duration::from_secs(10),
-        settle: Duration::from_secs(30),
+        line_limit: Duration::from_secs(30),
         connect_limit: Duration::from_secs(3),
     };
     World {
@@ -845,61 +858,326 @@ fn open_gives_freerdp_the_desktop_and_the_password_on_stdin() {
     }
 }
 
-#[test]
-fn every_open_that_got_the_password_says_how_the_login_went() {
-    for (exit, code, outcome) in [
-        // closed by the user or ended by the server
-        (0, 0, "ok"),
-        (2, 0, "ok"),
-        (11, 0, "ok"),
-        (132, 1, "refused"),
-        (154, 1, "refused"),
-        (131, 1, "failed"),
-        (143, 1, "failed"),
-        (145, 1, "failed"),
-    ] {
-        let w = world();
-        let freerdp = w.program("xfreerdp3");
-        answer_with(&freerdp, "exit", &exit.to_string());
-        let (got, err) = w.open();
-        assert_eq!(got, code, "{exit} {err}");
-        assert_eq!(err.lines().count(), code as usize, "{err}");
-        assert_eq!(w.outcome(), outcome, "{exit}");
+/// What a FreeRDP writes once the desktop is there.
+const DESKTOP: &str = "[INFO][com.freerdp.gdi] - [gdi_init_ex]: Local framebuffer format  X\n";
+
+fn plain() -> Answers {
+    Answers {
+        x224: PLAIN_X224.to_vec(),
+        tls: PLAIN_TLS.to_vec(),
+        silent: false,
     }
 }
 
 #[test]
-fn open_says_ok_while_the_desktop_is_still_open() {
-    // what a FreeRDP writes once the desktop is there
-    let marker = "[INFO][com.freerdp.gdi] - [gdi_init_ex]: Local framebuffer format  X\n";
-    for (says, settle) in [
-        (Some(marker), Duration::from_secs(30)),
-        // or it has not ended for a while: a refusal ends it at once
-        (None, Duration::from_millis(200)),
+fn every_open_that_got_the_password_says_how_the_login_went() {
+    // (NLA, the line, exit code) -> (yard's exit code, outcome)
+    for (nla_server, line, exit, code, outcome) in [
+        // closed by the user or ended by the server, after a desktop
+        (true, true, 0, 0, "ok"),
+        (true, true, 1, 0, "ok"),
+        (true, true, 4, 0, "ok"),
+        (true, true, 11, 0, "ok"),
+        (true, true, 145, 0, "ok"),
+        // without the line nothing says that the login worked
+        (true, false, 0, 0, "reached"),
+        (true, false, 11, 0, "reached"),
+        (true, false, 1, 1, "failed"),
+        (true, false, 4, 1, "failed"),
+        (true, false, 132, 1, "refused"),
+        (true, false, 154, 1, "refused"),
+        (true, false, 131, 1, "failed"),
+        (true, false, 143, 1, "failed"),
+        (true, false, 145, 1, "failed"),
+        // without NLA the desktop comes before the login: never "ok"
+        (false, true, 0, 0, "reached"),
+        (false, true, 145, 0, "reached"),
+        (false, false, 1, 1, "failed"),
+        (false, false, 132, 1, "refused"),
     ] {
-        let mut w = world();
-        w.setup.settle = settle;
+        let w = world_of(if nla_server { nla() } else { plain() }, |_| {});
         let freerdp = w.program("xfreerdp3");
-        if let Some(says) = says {
-            answer_with(&freerdp, "out", says);
+        answer_with(&freerdp, "exit", &exit.to_string());
+        if line {
+            answer_with(&freerdp, "out", DESKTOP);
         }
-        answer_with(&freerdp, "sleep", "3");
-        // closing the window of a session that was there is no failure
-        answer_with(&freerdp, "exit", "145");
-        std::thread::scope(|scope| {
-            let open = scope.spawn(|| w.open());
-            let started = Instant::now();
-            while w.outcomes().is_empty() && started.elapsed() < Duration::from_secs(2) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            assert_eq!(w.outcomes(), [("ok".to_string(), None)], "{says:?}");
-            assert!(!open.is_finished());
-            assert_eq!(open.join().unwrap(), (0, String::new()));
-        });
-        // and the end is told too
-        assert_eq!(w.outcomes().len(), 2);
-        assert_eq!(w.outcomes()[1].0, "ok");
+        let (got, err) = w.open();
+        assert_eq!(got, code, "{nla_server} {line} {exit} {err}");
+        assert_eq!(err.lines().count(), code as usize, "{err}");
+        let outcomes = w.outcomes();
+        assert!(
+            !outcomes.is_empty() && outcomes.iter().all(|o| o.0 == outcome),
+            "{nla_server} {line} {exit}: {outcomes:?}"
+        );
     }
+}
+
+fn wait_for(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let started = Instant::now();
+    while !done() {
+        if started.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[test]
+fn open_says_ok_while_the_desktop_is_still_open() {
+    let w = world();
+    let freerdp = w.program("xfreerdp3");
+    answer_with(&freerdp, "out", DESKTOP);
+    answer_with(&freerdp, "sleep", "3");
+    std::thread::scope(|scope| {
+        let open = scope.spawn(|| w.open());
+        assert!(wait_for(Duration::from_secs(2), || !w
+            .outcomes()
+            .is_empty()));
+        assert_eq!(w.outcomes(), [("ok".to_string(), None)]);
+        assert!(!open.is_finished());
+        assert_eq!(open.join().unwrap(), (0, String::new()));
+    });
+}
+
+#[test]
+fn a_desktop_without_the_line_says_reached_before_core_counts_it() {
+    let mut w = world();
+    w.setup.line_limit = Duration::from_millis(300);
+    let freerdp = w.program("xfreerdp3");
+    answer_with(&freerdp, "sleep", "1");
+    answer_with(&freerdp, "late", DESKTOP);
+    std::thread::scope(|scope| {
+        let open = scope.spawn(|| w.open());
+        assert!(wait_for(Duration::from_millis(900), || !w
+            .outcomes()
+            .is_empty()));
+        assert_eq!(w.outcomes(), [("reached".to_string(), None)]);
+        // the line comes after all: now the login is known to have worked
+        assert!(wait_for(Duration::from_secs(3), || w.outcomes().len() > 1));
+        assert_eq!(w.outcomes()[1].0, "ok");
+        assert!(!open.is_finished());
+        assert_eq!(open.join().unwrap().0, 0);
+    });
+    // Core counts 60 seconds from the password
+    assert!(Setup::from_env().line_limit <= Duration::from_secs(45));
+}
+
+#[test]
+fn freerdp_2_tries_the_login_alone_before_it_opens_a_desktop() {
+    for (auth_exit, code, outcome, runs) in [(147, 1, "refused", 1), (0, 0, "ok", 2)] {
+        let w = world();
+        let freerdp = w.program("xfreerdp");
+        answer_with(
+            &freerdp,
+            "version",
+            "This is FreeRDP version 2.11.7 (2.11.7)\n",
+        );
+        answer_with(&freerdp, "auth-exit", &auth_exit.to_string());
+        answer_with(&freerdp, "out", DESKTOP);
+        let (got, err) = w.open();
+        assert_eq!(got, code, "{err}");
+        let ran = beside(&freerdp, "runs").unwrap();
+        let ran: Vec<&str> = ran.lines().collect();
+        assert_eq!(ran.len(), runs, "{ran:?}");
+        assert!(ran[0].contains("+auth-only"), "{ran:?}");
+        assert!(ran[1..].iter().all(|r| !r.contains("auth-only")), "{ran:?}");
+        // one password of Core for both
+        assert_eq!(w.core.of("servers.secret").len(), 1);
+        assert_eq!(
+            beside(&freerdp, "stdins").unwrap(),
+            format!("{PASSWORD}\n").repeat(runs)
+        );
+        assert!(
+            w.outcomes().iter().all(|o| o.0 == outcome),
+            "{:?}",
+            w.outcomes()
+        );
+    }
+    // without NLA there is no login to try alone
+    let w = world_of(plain(), |_| {});
+    let freerdp = w.program("xfreerdp");
+    answer_with(
+        &freerdp,
+        "version",
+        "This is FreeRDP version 2.11.7 (2.11.7)\n",
+    );
+    assert_eq!(w.open().0, 0);
+    assert_eq!(beside(&freerdp, "runs").unwrap().lines().count(), 1);
+}
+
+#[test]
+fn an_agent_is_told_that_only_the_owner_opens_a_desktop() {
+    let mut w = world();
+    w.setup.in_agent = true;
+    let freerdp = w.program("xfreerdp3");
+    let (code, err) = w.open();
+    assert_eq!(
+        (code, err.as_str()),
+        (1, "yard: Only the owner opens a desktop.\n")
+    );
+    assert!(w.core.methods().is_empty());
+    assert!(beside(&freerdp, "args").is_none());
+}
+
+#[test]
+fn a_freerdp_on_the_path_gets_nothing() {
+    let mut w = world();
+    let freerdp = w.program("xfreerdp3");
+    w.setup.trusted.clear();
+    let (code, out, _) = w.check();
+    assert_eq!(code, 0);
+    assert!(out.contains("there is no FreeRDP"), "{out}");
+    assert_eq!(w.open().0, 1);
+    assert!(beside(&freerdp, "args").is_none());
+    assert_eq!(w.core.of("servers.secret"), Vec::<Value>::new());
+}
+
+#[test]
+fn a_freerdp_that_others_can_change_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("bin");
+    std::fs::create_dir(&folder).unwrap();
+    owners_only(&folder);
+    let freerdp = program(&folder, "xfreerdp3");
+    let found = |folder: &Path| {
+        let folders = [folder.to_path_buf()];
+        rdp_open::programs(&folders, &[], System::Kde).is_some()
+    };
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    assert!(found(&folder));
+    for (path, open, closed) in [(&freerdp, 0o757, 0o755), (&folder, 0o757, 0o755)] {
+        mode(path, open);
+        assert!(!found(&folder), "{path:?}");
+        mode(path, closed);
+    }
+    // a link from a good folder to a file in a bad one
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    program(&other, "real");
+    mode(&other, 0o757);
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&linked).unwrap();
+    owners_only(&linked);
+    std::os::unix::fs::symlink(other.join("real"), linked.join("xfreerdp3")).unwrap();
+    assert!(!found(&linked));
+    mode(&other, 0o755);
+    assert!(found(&linked));
+}
+
+#[test]
+fn freerdp_is_looked_for_in_fixed_folders() {
+    let folders = |system| {
+        let folders = rdp_open::freerdp_folders(system);
+        folders
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        folders(System::Kde),
+        ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"]
+    );
+    assert_eq!(
+        folders(System::MacOs),
+        ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+    );
+}
+
+#[test]
+fn a_version_that_is_never_said_is_given_up() {
+    let mut w = world();
+    let freerdp = w.program("xfreerdp");
+    answer_with(&freerdp, "slow-version", "");
+    w.setup.display = false;
+    let started = Instant::now();
+    let (code, out, _) = w.check();
+    assert_eq!(code, 0);
+    assert!(out.contains("needs a display"), "{out}");
+    assert!(started.elapsed() < Duration::from_secs(12));
+}
+
+#[test]
+fn a_warning_of_tls_is_no_refusal() {
+    // unrecognized_name, as a warning, before the server's hello
+    let warned = [&[21, 3, 3, 0, 2, 1, 112][..], NLA_TLS].concat();
+    let cert = read(Answers {
+        tls: warned,
+        ..nla()
+    })
+    .unwrap();
+    assert_eq!(hex_pairs(&Sha256::digest(&cert)), NLA_PIN);
+}
+
+/// Not a test of its own: the `yard` that the two tests below kill. It runs a check or an
+/// "Open" against the programs in the folder they name.
+#[test]
+fn a_yard_to_be_killed() {
+    let Ok(what) = std::env::var("YARD_TEST_KILLED") else {
+        return;
+    };
+    let mut w = world();
+    let bin = PathBuf::from(std::env::var("YARD_TEST_BIN").unwrap());
+    w.setup.trusted = vec![bin.clone()];
+    w.setup.folders = vec![bin];
+    match what.as_str() {
+        "check" => drop(w.check()),
+        _ => drop(w.open()),
+    }
+}
+
+/// Starts that `yard`, kills it once FreeRDP runs, and answers FreeRDP's pid.
+fn kill_yard_during(what: &str, bin: &Path, freerdp: &Path) -> i32 {
+    let mut yard = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_yard_to_be_killed", "--nocapture"])
+        .env("YARD_TEST_KILLED", what)
+        .env("YARD_TEST_BIN", bin)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(wait_for(Duration::from_secs(10), || beside(
+        freerdp, "stdin"
+    )
+    .is_some_and(|s| !s.is_empty())));
+    let pid = beside(freerdp, "pid").unwrap().trim().parse().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    yard.kill().unwrap();
+    yard.wait().unwrap();
+    pid
+}
+
+fn alive(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_killed_check_leaves_no_freerdp() {
+    let dir = tempfile::tempdir().unwrap();
+    owners_only(dir.path());
+    let freerdp = program(dir.path(), "xfreerdp3");
+    answer_with(&freerdp, "sleep", "20");
+    let pid = kill_yard_during("check", dir.path(), &freerdp);
+    assert!(
+        wait_for(Duration::from_secs(8), || !alive(pid)),
+        "{pid} runs on"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_lives_on_when_yard_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    owners_only(dir.path());
+    let freerdp = program(dir.path(), "xfreerdp3");
+    answer_with(&freerdp, "sleep", "2");
+    kill_yard_during("open", dir.path(), &freerdp);
+    // it writes to its output after that, and ends by itself
+    let done = PathBuf::from(format!("{}.done", freerdp.display()));
+    assert!(wait_for(Duration::from_secs(8), || done.exists()));
 }
 
 #[test]
@@ -997,6 +1275,7 @@ fn freerdp_wins_and_the_desktops_own_is_next() {
     let folder = |name: &str, programs: &[&str]| {
         let folder = dir.path().join(name);
         std::fs::create_dir(&folder).unwrap();
+        owners_only(&folder);
         for p in programs {
             if let Some(app) = p.strip_suffix('/') {
                 std::fs::create_dir(folder.join(app)).unwrap();
@@ -1021,15 +1300,17 @@ fn freerdp_wins_and_the_desktops_own_is_next() {
 
     let all = [System::MacOs, System::Kde, System::Gnome];
     for system in all {
-        assert_eq!(
-            rdp_open::programs(&[empty.clone(), plain.clone()], system),
-            None
-        );
-        assert_eq!(rdp_open::programs(&[PathBuf::from("bin")], system), None);
+        let none = [empty.clone(), plain.clone()];
+        assert_eq!(rdp_open::programs(&none, &none, system), None);
+        let relative = [PathBuf::from("bin")];
+        assert_eq!(rdp_open::programs(&relative, &relative, system), None);
+        // a FreeRDP on the path only is none: an agent can write its path
+        let path = [new.clone(), old.clone()];
+        assert_eq!(rdp_open::programs(&[], &path, system), None);
     }
     let found = |folders: &[&PathBuf], system| {
         let folders: Vec<PathBuf> = folders.iter().map(|f| (*f).clone()).collect();
-        let found = rdp_open::programs(&folders, system)?;
+        let found = rdp_open::programs(&folders, &folders, system)?;
         let name = found
             .path
             .file_name()

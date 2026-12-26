@@ -10,15 +10,18 @@
 
 use crate::client::{self, CallError};
 use crate::commands::Ctx;
+use crate::connect;
 use crate::paths;
 use crate::rdp_open::{self, System};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use switchyard_proto::{self as proto, error_code, method, Server};
@@ -274,6 +277,8 @@ fn certificate_of(wire: &mut Wire) -> Result<Vec<u8>, RdpError> {
         match header[0] {
             // handshake messages may span records, and share them
             22 => handshake.extend(body),
+            // a warning, such as "unrecognized name": the handshake goes on
+            21 if body.first() == Some(&1) => {}
             21 if body.get(1) == Some(&70) => return Err(failed(ONLY_TLS_13)),
             21 => {
                 let alert = body.get(1).copied().unwrap_or_default();
@@ -317,8 +322,12 @@ fn first_certificate(message: &[u8]) -> Option<Vec<u8>> {
 /// What a check or an "Open" needs of this computer.
 #[derive(Debug, Clone)]
 pub struct Setup {
-    /// Where programs are looked for.
+    /// Where FreeRDP, which is given the password, is looked for: never the `PATH`.
+    pub trusted: Vec<PathBuf>,
+    /// Where the desktop's own programs are looked for.
     pub folders: Vec<PathBuf>,
+    /// This `yard` runs for an agent (`SWITCHYARD_SESSION_ID` is set).
+    pub in_agent: bool,
     pub system: System,
     /// macOS: what opens a `.rdp` file with an application.
     pub opener: PathBuf,
@@ -329,8 +338,8 @@ pub struct Setup {
     /// There is a display to draw on.
     pub display: bool,
     pub login_limit: Duration,
-    /// A desktop that is still open after this has logged in.
-    pub settle: Duration,
+    /// How long a desktop may go on without saying that it is there before Core is told.
+    pub line_limit: Duration,
     pub connect_limit: Duration,
 }
 
@@ -340,6 +349,8 @@ impl Setup {
         let system = System::current();
         let home = set("HOME").map(PathBuf::from);
         Self {
+            trusted: rdp_open::freerdp_folders(system),
+            in_agent: set("SWITCHYARD_SESSION_ID").is_some(),
             folders: rdp_open::search_folders(set("PATH").as_deref(), home.as_deref(), system),
             system,
             opener: "/usr/bin/open".into(),
@@ -348,7 +359,8 @@ impl Setup {
             display: set("DISPLAY").is_some() || set("WAYLAND_DISPLAY").is_some(),
             // with the certificate's 10 seconds, inside the 30 of a try
             login_limit: Duration::from_secs(15),
-            settle: Duration::from_secs(20),
+            // inside the 60 seconds after which Core counts a login as never finished
+            line_limit: Duration::from_secs(45),
             connect_limit: Duration::from_secs(10),
         }
     }
@@ -514,39 +526,32 @@ pub(crate) fn login_of(code: i32, old: impl Fn() -> bool) -> Login {
     }
 }
 
-/// The main version FreeRDP says it has. FreeRDP 2 says nothing without a display.
-pub(crate) fn version(program: &Path) -> Option<u32> {
-    let version = Command::new(program)
-        .arg("/version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let said = String::from_utf8_lossy(&version.ok()?.stdout).into_owned();
-    let (_, after) = said.split_once("FreeRDP version ")?;
-    after.split('.').next()?.parse().ok()
+/// What would change where FreeRDP sends the password, or what it writes of it.
+fn unwanted(variable: &OsStr) -> bool {
+    let name = variable.to_string_lossy();
+    name == "FREERDP_ASKPASS"
+        || name.starts_with("WLOG_")
+        || ["http_proxy", "https_proxy", "all_proxy"]
+            .iter()
+            .any(|proxy| name.eq_ignore_ascii_case(proxy))
 }
 
-/// A login try: FreeRDP with `input` on its standard input. `None`: it did not end within
-/// `limit`, or could not be run.
-fn run_freerdp(program: &Path, args: &[String], input: &[u8], limit: Duration) -> Option<i32> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        // what it prints holds text of the server
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input);
+/// FreeRDP with the environment of `yard`, less what is [`unwanted`].
+pub(crate) fn freerdp_program(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os().filter(|(name, _)| unwanted(name)) {
+        command.env_remove(name);
     }
+    command
+}
+
+/// The exit code, or `None` when the program did not end within `limit` and was ended.
+fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
     let deadline = Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status.code().unwrap_or(-1)),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -554,6 +559,64 @@ fn run_freerdp(program: &Path, args: &[String], input: &[u8], limit: Duration) -
             }
         }
     }
+}
+
+/// The main version FreeRDP says it has. FreeRDP 2 says nothing without a display.
+pub(crate) fn version(program: &Path) -> Option<u32> {
+    let mut child = freerdp_program(program)
+        .arg("/version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // a few lines fit into the pipe, so it can end before they are read
+    wait(&mut child, Duration::from_secs(5))?;
+    let mut said = [0; 512];
+    let count = child.stdout.take()?.read(&mut said).ok()?;
+    let said = String::from_utf8_lossy(&said[..count]).into_owned();
+    let (_, after) = said.split_once("FreeRDP version ")?;
+    after.split('.').next()?.parse().ok()
+}
+
+/// A login try: FreeRDP with `input` on its standard input. It ends with `yard`, also when
+/// `yard` is killed. `Ok(None)`: it did not end within `limit`.
+pub(crate) fn try_login(
+    program: &Path,
+    args: &[String],
+    input: &[u8],
+    limit: Duration,
+) -> std::io::Result<Option<i32>> {
+    let mut command = freerdp_program(program);
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        // what it prints holds text of the server
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGTERM as libc::c_ulong,
+                0,
+                0,
+                0,
+            );
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
+    let supervisor = connect::supervise(-(child.id() as libc::pid_t)).ok();
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let code = wait(&mut child, limit);
+    connect::dismiss(supervisor);
+    Ok(code)
 }
 
 /// What `yard connect NAME` does for an RDP server.
@@ -630,9 +693,7 @@ fn checked(ctx: &Ctx, server: &Server, setup: &Setup) -> Result<String, String> 
     if !shown.nla {
         return not_tried("the server has no login before the desktop");
     }
-    let Some(found) =
-        rdp_open::programs(&setup.folders, setup.system).filter(|found| found.kind.is_freerdp())
-    else {
+    let Some(found) = rdp_open::programs(&setup.trusted, &[], setup.system) else {
         return not_tried("there is no FreeRDP on this computer");
     };
     if server.user.is_none() {
@@ -660,9 +721,13 @@ fn checked(ctx: &Ctx, server: &Server, setup: &Setup) -> Result<String, String> 
         attempt.report(proto::OUTCOME_FAILED, &sentence);
         Err(format!("{name}: {sentence}"))
     };
-    let Some(code) = run_freerdp(&found.path, &args, &stdin.bytes(), limit) else {
-        let seconds = limit.as_secs();
-        return failed(format!("FreeRDP did not finish in {seconds} seconds."));
+    let code = match try_login(&found.path, &args, &stdin.bytes(), limit) {
+        Ok(Some(code)) => code,
+        Ok(None) => {
+            let seconds = limit.as_secs();
+            return failed(format!("FreeRDP did not finish in {seconds} seconds."));
+        }
+        Err(e) => return failed(format!("FreeRDP could not be started: {e}")),
     };
     match login_of(code, || version(&found.path) == Some(2)) {
         Login::Works => {
@@ -695,4 +760,27 @@ pub fn takes_no_command(server: &Server) -> String {
          or to add the machine as an SSH server.",
         server.name
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freerdp_gets_no_proxy_no_askpass_and_no_log_settings() {
+        for name in [
+            "FREERDP_ASKPASS",
+            "WLOG_LEVEL",
+            "WLOG_APPENDER",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            assert!(unwanted(OsStr::new(name)), "{name}");
+        }
+        for name in ["PATH", "HOME", "DISPLAY", "XAUTHORITY", "no_proxy", "LANG"] {
+            assert!(!unwanted(OsStr::new(name)), "{name}");
+        }
+    }
 }
