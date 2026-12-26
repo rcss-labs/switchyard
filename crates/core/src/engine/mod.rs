@@ -145,8 +145,6 @@ pub struct Engine {
     servers: servers::State,
     // Calendar and held notifications
     calendar: calendar::CalendarState,
-    // Read by Task 5, which removes this.
-    #[allow(dead_code)]
     hold: hold::Holder,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,

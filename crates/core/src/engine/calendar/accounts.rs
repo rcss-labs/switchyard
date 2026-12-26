@@ -127,8 +127,6 @@ fn key_store(e: impl std::fmt::Display) -> RpcError {
 
 impl Engine {
     /// Whether an account is signed in, for a hold that waits for the calendar after a start.
-    // Used by Task 5, which removes this.
-    #[allow(dead_code)]
     pub(crate) fn calendar_has_accounts(&self) -> bool {
         !CalendarFile::load(&self.cfg.data_dir).accounts.is_empty()
     }

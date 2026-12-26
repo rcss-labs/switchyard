@@ -33,7 +33,6 @@ pub enum CalendarError {
 /// await, and no two of them at once.
 #[derive(Default)]
 // Read and written by Tasks 2 to 4; they remove this.
-#[allow(dead_code)]
 pub(crate) struct CalendarState {
     /// What was last seen, which several parts read.
     pub(crate) seen: Mutex<Seen>,
@@ -49,7 +48,6 @@ pub(crate) struct CalendarState {
 
 #[derive(Default)]
 // Filled by Tasks 2 to 4; they remove this.
-#[allow(dead_code)]
 pub(crate) struct Seen {
     /// By the account's name. One without an entry was not asked yet.
     pub(crate) accounts: BTreeMap<String, AccountSeen>,
@@ -61,7 +59,6 @@ pub(crate) struct Seen {
 
 #[derive(Default)]
 // Filled by Tasks 2 to 4; they remove this.
-#[allow(dead_code)]
 pub(crate) struct AccountSeen {
     pub(crate) state: ConnectorState,
     pub(crate) problem: Option<String>,
@@ -70,7 +67,6 @@ pub(crate) struct AccountSeen {
 
 /// One calendar of an account's list.
 // Filled by Tasks 3 and 4; they remove this.
-#[allow(dead_code)]
 pub(crate) struct CalendarSeen {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -80,7 +76,6 @@ pub(crate) struct CalendarSeen {
 impl Engine {
     /// Tells the apps to ask again.
     // Used by Tasks 2 to 4; they remove this.
-    #[allow(dead_code)]
     pub(crate) fn calendar_changed(&self) {
         self.bus.publish(&Event::CalendarChanged {});
     }
