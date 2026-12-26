@@ -5,7 +5,7 @@
 
 /// Claude Code: the table of <https://code.claude.com/docs/en/tools-reference>, then names of
 /// earlier versions.
-const CLAUDE_TOOLS: &[&str] = &[
+pub(super) const CLAUDE_TOOLS: &[&str] = &[
     "Agent",
     "Artifact",
     "AskUserQuestion",
@@ -79,7 +79,7 @@ const CLAUDE_TOOLS: &[&str] = &[
 /// Codex: what its hooks report (<https://learn.chatgpt.com/docs/hooks>: `Bash`,
 /// `apply_patch`, functions by their name). That page lists no full set; the other names are
 /// those of its functions that this repository and public descriptions of its source know.
-const CODEX_TOOLS: &[&str] = &[
+pub(super) const CODEX_TOOLS: &[&str] = &[
     "apply_patch",
     "update_plan",
     "view_image",
@@ -109,7 +109,7 @@ const CODEX_TOOLS: &[&str] = &[
 /// Claude Code: <https://code.claude.com/docs/en/sub-agents>. Codex:
 /// <https://learn.chatgpt.com/docs/agent-configuration/subagents>, and `monitor` and `awaiter`
 /// of its other versions.
-const SUBAGENTS: &[&str] = &[
+pub(super) const SUBAGENTS: &[&str] = &[
     "Explore",
     "Plan",
     "general-purpose",
@@ -125,10 +125,15 @@ const SUBAGENTS: &[&str] = &[
     "awaiter",
 ];
 
+/// A name that an MCP server gave.
+fn is_mcp(name: &str) -> bool {
+    name.starts_with("mcp__")
+}
+
 pub(crate) fn is_tool(name: &str) -> bool {
-    CLAUDE_TOOLS.contains(&name) || CODEX_TOOLS.contains(&name)
+    !is_mcp(name) && (CLAUDE_TOOLS.contains(&name) || CODEX_TOOLS.contains(&name))
 }
 
 pub(crate) fn is_subagent(name: &str) -> bool {
-    SUBAGENTS.contains(&name)
+    !is_mcp(name) && SUBAGENTS.contains(&name)
 }

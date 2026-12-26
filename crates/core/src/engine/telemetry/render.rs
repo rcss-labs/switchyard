@@ -89,6 +89,28 @@ fn word(value: impl Serialize) -> String {
     }
 }
 
+/// A sum of seconds at the recorder's precision, whole milliseconds. The last digit of a float
+/// sum depends on the order of its parts, which folding a removed agent changes, and a total
+/// that falls by it is a restart to Prometheus.
+fn milliseconds(sum: f64) -> f64 {
+    (sum * 1000.0).round() / 1000.0
+}
+
+/// A model's name can be a path or an ARN with an account's number: only its last part leaves.
+fn model_name(model: &str) -> String {
+    let last = model.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name: String = last
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MODEL_LENGTH)
+        .collect();
+    if name.is_empty() {
+        "unknown".into()
+    } else {
+        name
+    }
+}
+
 fn key_values(attributes: &[(&str, String)]) -> Value {
     attributes
         .iter()
@@ -136,14 +158,20 @@ impl Metrics {
         self.push(name, unit, "gauge", json!({"dataPoints": points}));
     }
 
-    /// A point of a running total: its start is strictly before its time.
+    /// A point of a running total: its start is strictly before its time. A series that began
+    /// after the time of the copy (the clock went back) gets no start: one made up from the
+    /// time would move with every send.
     fn running(&self, attributes: &Attributes, since: DateTime<Utc>) -> Value {
-        let start = nanos(since).min(self.at - 1_000_000);
-        json!({
+        let mut point = json!({
             "attributes": key_values(attributes),
-            "startTimeUnixNano": start.to_string(),
             "timeUnixNano": self.at.to_string(),
-        })
+        });
+        let since = nanos(since);
+        if since <= self.at {
+            let start = since.min(self.at - 1_000_000);
+            point["startTimeUnixNano"] = json!(start.to_string());
+        }
+        point
     }
 
     fn sum<T: Number>(&mut self, name: &str, unit: &str, series: BTreeMap<Attributes, Total<T>>) {
@@ -178,7 +206,7 @@ impl Metrics {
                 let mut point = self.running(&attributes, histogram.since);
                 point["count"] = json!(histogram.count.to_string());
                 if histogram.sum.is_finite() {
-                    point["sum"] = json!(histogram.sum);
+                    point["sum"] = json!(milliseconds(histogram.sum));
                 }
                 point["bucketCounts"] = histogram.buckets.iter().map(u64::to_string).collect();
                 point["explicitBounds"] = json!(bounds);
@@ -209,6 +237,8 @@ impl Filter<'_> {
     /// would count it twice.
     fn of(&self, key: &Key, more: &[(&'static str, &str)]) -> Option<Attributes> {
         let mut attributes = vec![("agent", word(key.agent))];
+        // Two live agents with the same name, host and repository share one series. That is
+        // accepted; removing one of them then makes the series fall.
         if self.names.agents {
             attributes.push(("agent_name", key.session.as_ref()?.name.clone()));
         }
@@ -281,6 +311,9 @@ fn agent_figures(metrics: &mut Metrics, copy: &Copy, filter: &Filter) {
             add(&mut time, attributes, total);
         }
     }
+    for total in time.values_mut() {
+        total.value = milliseconds(total.value);
+    }
     metrics.sum("switchyard.agent.time", "s", time);
 
     let mut waits = BTreeMap::new();
@@ -344,7 +377,7 @@ fn token_figures(metrics: &mut Metrics, rows: &[TokenRow], filter: &Filter) {
     for row in rows {
         let leaves = filter.leaves(row.agent);
         let agent = word(row.agent);
-        let model: String = row.model.chars().take(MODEL_LENGTH).collect();
+        let model = model_name(&row.model);
         let part = |value| Total {
             since: row.since,
             value,
@@ -1171,5 +1204,196 @@ mod tests {
         let body = rendered(&Copy::default(), &extra, &TelemetryNames::default()).body;
         assert!(body.contains(&"é".repeat(100)));
         assert!(!body.contains(&"é".repeat(101)));
+    }
+
+    #[test]
+    fn a_sum_does_not_fall_when_an_agent_is_folded() {
+        let part = |id: &str| key(AgentKind::Claude, id, id, "local", "repo");
+        let written = |keys: [Key; 3]| {
+            let mut copy = Copy {
+                at: at(30),
+                ..Default::default()
+            };
+            for (key, seconds) in keys.into_iter().zip([0.1, 0.2, 0.3]) {
+                copy.time
+                    .insert((key.clone(), AgentState::Working), total(seconds));
+                copy.waits
+                    .insert((key, WaitReason::Question), histogram(12, 0, seconds));
+            }
+            let body = rendered(&copy, &Extra::default(), &TelemetryNames::default()).body;
+            [
+                points(&body, "switchyard.agent.time")[0]["asDouble"].clone(),
+                points(&body, "switchyard.wait.duration")[0]["sum"].clone(),
+            ]
+        };
+        let before = written([part("a"), part("b"), part("c")]);
+        let folded = Key {
+            session: None,
+            ..part("c")
+        };
+        // The folded part sorts first, so the parts add up in another order.
+        assert_eq!(written([part("a"), part("b"), folded]), before);
+        assert_eq!(before, [json!(0.6), json!(0.6)]);
+    }
+
+    #[test]
+    fn a_model_leaves_without_its_path_or_account() {
+        let mut extra = extra();
+        let row = extra.tokens.remove(0);
+        extra.tokens = [
+            "/home/MARKER/x.gguf",
+            r"C:\Users\MARKER\x.gguf",
+            "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/eu.anthropic.claude",
+            "MARKER/\u{7}\n",
+        ]
+        .map(|model| TokenRow {
+            model: model.into(),
+            ..row.clone()
+        })
+        .into();
+        let body = rendered(&Copy::default(), &extra, &TelemetryNames::default()).body;
+        for mark in ["MARKER", "123456789012", "arn:"] {
+            assert!(!body.contains(mark), "{mark}: {body}");
+        }
+        let cost: Vec<_> = points(&body, "switchyard.cost")
+            .iter()
+            .map(|p| {
+                (
+                    attribute(p, "model").unwrap().to_string(),
+                    p["asDouble"].clone(),
+                )
+            })
+            .collect();
+        // Rows that look alike are added up.
+        assert_eq!(
+            cost,
+            [
+                ("eu.anthropic.claude".into(), json!(0.25)),
+                ("unknown".into(), json!(0.25)),
+                ("x.gguf".into(), json!(0.5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_combination_of_switches_keeps_series_apart_and_sums_whole() {
+        let base = || key(AgentKind::Claude, "id-1", "name-a", "local", "repo-a");
+        let keys = [
+            base(),
+            Key {
+                agent: AgentKind::Codex,
+                ..base()
+            },
+            Key {
+                host: "box".into(),
+                ..base()
+            },
+            Key {
+                repository: Some("repo-b".into()),
+                ..base()
+            },
+            key(AgentKind::Claude, "id-2", "name-b", "local", "repo-a"),
+            Key {
+                session: None,
+                ..base()
+            },
+        ];
+        let mut copy = copy(&[]);
+        for (n, key) in keys.iter().enumerate() {
+            // Each part has its own bit, so a sum says which parts are in it.
+            let bit = 1u64 << n;
+            let k = || key.clone();
+            let histogram = |bounds| Histogram {
+                count: bit,
+                ..histogram(bounds, 0, bit as f64)
+            };
+            copy.agents.insert((k(), AgentState::Working), bit);
+            copy.agents.insert((k(), AgentState::Done), 0);
+            copy.time
+                .insert((k(), AgentState::Working), total(bit as f64));
+            copy.waits
+                .insert((k(), WaitReason::Question), histogram(12));
+            copy.turns.insert((k(), TurnOutcome::Ok), histogram(12));
+            copy.turn_tool_calls.insert(k(), histogram(9));
+            copy.tool_calls
+                .insert((k(), "Bash".into(), false), total(bit));
+            copy.subagents.insert((k(), "Explore".into()), total(bit));
+            copy.failures.insert((k(), FailureKind::Turn), total(bit));
+            copy.limit_stops.insert(k(), total(bit));
+        }
+        for switches in 0..16 {
+            let names = TelemetryNames {
+                agents: switches & 1 != 0,
+                repositories: switches & 2 != 0,
+                hosts: switches & 4 != 0,
+                custom_tools: switches & 8 != 0,
+            };
+            // All six bits, without the removed agent's when agents are named.
+            let expected = if names.agents { 31 } else { 63 };
+            let body = rendered(&copy, &Extra::default(), &names).body;
+            assert_eq!(metrics(&body).len(), 9, "{names:?}");
+            for metric in metrics(&body) {
+                let name = metric["name"].as_str().unwrap();
+                let points = points(&body, name);
+                let mut sets: Vec<String> =
+                    points.iter().map(|p| p["attributes"].to_string()).collect();
+                sets.sort();
+                sets.dedup();
+                assert_eq!(sets.len(), points.len(), "{name} with {names:?}");
+                let number = |v: &Value| match v.as_str() {
+                    Some(text) => text.parse::<f64>().unwrap(),
+                    None => v.as_f64().unwrap(),
+                };
+                let fields: &[&str] = if metric.get("histogram").is_some() {
+                    &["count", "sum"]
+                } else if name == "switchyard.agent.time" {
+                    &["asDouble"]
+                } else {
+                    &["asInt"]
+                };
+                for field in fields {
+                    let sum: f64 = points.iter().map(|p| number(&p[*field])).sum();
+                    assert_eq!(sum, f64::from(expected), "{name} {field} with {names:?}");
+                }
+            }
+            let done: Vec<_> = points(&body, "switchyard.agents")
+                .into_iter()
+                .filter(|p| attribute(p, "state") == Some("done"))
+                .collect();
+            assert!(!done.is_empty());
+            assert!(done.iter().all(|p| p["asInt"] == "0"));
+        }
+    }
+
+    #[test]
+    fn no_mcp_name_is_built_in() {
+        for name in builtin::CLAUDE_TOOLS.iter().chain(builtin::CODEX_TOOLS) {
+            assert!(!name.starts_with("mcp__"), "{name}");
+        }
+        for name in builtin::SUBAGENTS {
+            assert!(!name.starts_with("mcp__"), "{name}");
+        }
+        assert!(!builtin::is_tool("mcp__server__tool"));
+        assert!(!builtin::is_subagent("mcp__server__agent"));
+    }
+
+    #[test]
+    fn a_start_after_its_point_is_left_out() {
+        let mut copy = copy(&[claude()]);
+        copy.at = at(10);
+        copy.limit_stops.insert(
+            claude(),
+            Total {
+                since: at(20),
+                value: 1,
+            },
+        );
+        for second in [10, 11] {
+            copy.at = at(second);
+            let body = rendered(&copy, &Extra::default(), &TelemetryNames::default()).body;
+            let stops = points(&body, "switchyard.limit.stops");
+            // The clock went back: a start made up from the time would move with every send.
+            assert!(stops[0].get("startTimeUnixNano").is_none(), "{body}");
+        }
     }
 }
