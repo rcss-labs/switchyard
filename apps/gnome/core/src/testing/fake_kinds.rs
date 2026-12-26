@@ -15,6 +15,8 @@ pub struct FakeKinds {
     pub on: bool,
     /// Kinds after the three of the contract, for a Core newer than the app.
     pub extra: Vec<KindOnWire>,
+    /// Rows of `agents.kinds` as written, also ones the app cannot read.
+    pub raw: Vec<Value>,
     /// The `agent` of these sessions, by their id.
     pub words: HashMap<String, String>,
     /// `default_agent` of the settings, when it is a kind the shared types do not list.
@@ -42,6 +44,9 @@ impl FakeKinds {
                 });
                 if let Some(Some(word)) = word {
                     map.insert("agent".into(), json!(word));
+                    if let Some(stop) = map.get_mut("limit_stop").filter(|s| s.is_object()) {
+                        stop["agent"] = json!(word);
+                    }
                 }
                 map.values_mut().for_each(|v| self.say(v));
             }

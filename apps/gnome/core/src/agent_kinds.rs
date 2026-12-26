@@ -377,3 +377,8 @@ pub fn check_line(kind: Kind, row: Option<&CliRow>) -> Option<ProgramLine> {
 pub fn check_local() -> Value {
     json!({"name": LOCAL_HOST})
 }
+
+/// A list of Core's, read row by row.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct Rows<T>(pub Vec<T>);

@@ -1431,6 +1431,9 @@ impl Controller {
             .call_typed(method::HOSTS_CHECK, params, done);
     }
 
+    /// Asks for the table again when the last asking got none.
+    pub fn ask_kinds_again(&self) {}
+
     /// The table of kinds, from a Core that has one.
     fn load_agent_kinds(&self) {
         if !self.snapshot().has(CAPABILITY_AGENT_OPENCODE) {

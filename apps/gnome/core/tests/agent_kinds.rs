@@ -129,38 +129,49 @@ fn a_session_of_an_unknown_kind_is_listed_under_the_name_core_gave_and_continued
 
 #[test]
 fn a_new_agent_of_an_unknown_kind_is_sent_by_its_word() {
-    let rig = rig(enable_kinds);
-    let state = rig.until("the kinds", |s| agent_kinds::offered(s).len() == 3);
+    let rig = rig(|data| {
+        enable_kinds(data);
+        data.kinds.extra = vec![aider()];
+    });
+    let state = rig.until("the kinds", |s| agent_kinds::offered(s).len() == 4);
     let mut form = NewAgentForm::new(state.settings.as_ref().unwrap());
     form.repo_path = "/srv/app".into();
-    form.agent = Kind::from_word("opencode");
+    form.agent = Kind::from_word("aider");
     let request = form.to_request().unwrap();
     assert_eq!(request.remote_control, None);
     let sent = agent_kinds::create_params(&request, form.agent);
-    assert_eq!(sent["agent"], "opencode");
+    assert_eq!(sent["agent"], "aider");
 }
 
 #[test]
 fn a_default_agent_of_an_unknown_kind_is_read_and_saved_by_its_word() {
     let rig = rig(|data| {
         enable_kinds(data);
-        data.kinds.default_agent = Some("opencode".into());
+        data.kinds.extra = vec![aider()];
+        data.kinds.default_agent = Some("aider".into());
     });
     let state = rig.until("the settings", |s| s.settings.is_some());
-    assert_eq!(state.default_agent().word(), "opencode");
+    assert_eq!(state.default_agent().word(), "aider");
 
     let settings = state.settings.clone().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    rig.app.save_settings_with_agent(
-        settings.clone(),
-        settings,
-        Some(Kind::from_word("codex")),
-        move |r| {
-            let _ = tx.send(r);
-        },
+    let save = |draft: Settings, agent: Option<Kind>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        rig.app
+            .save_settings_with_agent(draft, settings.clone(), agent, move |r| {
+                let _ = tx.send(r);
+            });
+        rx.recv_timeout(WAIT).unwrap().expect("saved");
+        rig.core.last_params("settings.save").unwrap()
+    };
+    // Another setting is saved: the default agent stays as it is.
+    let mut draft = settings.clone();
+    draft.poll_interval_seconds += 30;
+    let sent = save(draft.clone(), None);
+    assert_eq!(
+        sent["settings"],
+        json!({"poll_interval_seconds": draft.poll_interval_seconds})
     );
-    rx.recv_timeout(WAIT).unwrap().expect("saved");
-    let sent = rig.core.last_params("settings.save").unwrap();
+    let sent = save(settings.clone(), Some(Kind::from_word("codex")));
     assert_eq!(sent["settings"], json!({"default_agent": "codex"}));
 }
 
@@ -325,8 +336,163 @@ fn opencodes_usage_is_counted_under_its_own_name_with_the_note_about_cost() {
     assert_eq!(words(&report.tools()), ["claude", "codex", "opencode"]);
     assert_eq!(
         report.counted_note().as_deref(),
-        Some("OpenCode's cost: As OpenCode counts it.")
+        Some("As OpenCode counts it.")
     );
     let text = app_core::usage::day_summary(&report.days[0], app_core::usage::Metric::Cost, false);
     assert!(text.contains("OpenCode $1.50"), "{text}");
+}
+
+/// A kind of which nothing says how it is answered.
+fn mute() -> Kind {
+    Kind::from_word("mute")
+}
+
+#[test]
+fn a_kind_whose_way_of_answering_is_not_known_is_answered_in_its_terminal() {
+    for kind in [AskKind::Permission, AskKind::Message, AskKind::Finished] {
+        let ask = AgentAsk {
+            kind,
+            yes_no: true,
+            ..permission()
+        };
+        let controls = AnswerControls::of(&ask, mute(), true, false, false, &Default::default());
+        assert!(controls.buttons.is_empty(), "{kind:?}");
+        assert!(controls.field.is_none() && controls.send.is_none(), "{kind:?}");
+        assert_eq!(controls.reason, Some("Answer it in its terminal."), "{kind:?}");
+    }
+}
+
+fn mute_and_asking(data: &mut FakeData) {
+    enable_kinds(data);
+    let session = &mut data.sessions[0];
+    session.state = SessionState::WaitingOnMe;
+    session.waiting_reason = Some(WaitingReason::Question);
+    let question = serde_json::from_value(json!({
+        "id": "q1", "kind": "permission", "title": "Run a command", "text": "",
+        "yes_no": true, "position": 1, "count": 1, "asked_at": "2026-12-20T10:00:00Z"
+    }))
+    .unwrap();
+    session.question = Some(question);
+    let id = session.id.clone();
+    data.kinds.words.insert(id, "mute".into());
+}
+
+#[test]
+fn nothing_offers_yes_for_a_way_of_answering_that_is_not_known() {
+    let rig = rig(mute_and_asking);
+    let id = rig.core.data().sessions[0].id.clone();
+    let mut state = rig.until("the kinds", |s| agent_kinds::offered(s).len() == 3);
+    state.answers_supported = true;
+    let session = &state.agents[&id];
+    let ask = AgentAsk::of(session).expect("asks");
+    let notice = app_core::asknotice::AskNotice::of(session, &ask, "x", true);
+    assert!(notice.choices.is_empty(), "{:?}", notice.choices);
+    let found = app_core::jump::results(&state, "yes", &[], &[], |_| true);
+    let yes = found.iter().filter(|e| e.title.starts_with("Answer Yes"));
+    assert!(!yes.into_iter().any(|e| e.title.contains(&session.name)));
+}
+
+#[test]
+fn a_limit_stop_of_an_unknown_kind_does_not_lose_the_list() {
+    let rig = rig(|data| {
+        enable_kinds(data);
+        data.kinds.extra = vec![aider()];
+        data.sessions[0].limit_stop = Some(LimitStop {
+            agent: AgentKind::Claude,
+            window: None,
+            resets_at: None,
+            continued: 0,
+        });
+        let id = data.sessions[0].id.clone();
+        data.kinds.words.insert(id, "aider".into());
+    });
+    let id = rig.core.data().sessions[0].id.clone();
+    assert!(rig.app.snapshot().agents.contains_key(&id));
+}
+
+#[test]
+fn an_interrupted_agent_keeps_continue_and_any_other_reason_is_shown_as_written() {
+    let mut session = sample_data().sessions[0].clone();
+    session.failure_reason = Some(BLIND.into());
+    session.state = SessionState::WaitingOnMe;
+    session.waiting_reason = Some(WaitingReason::Interrupted);
+    assert_eq!(banner_for(&session), Some(Banner::Interrupted));
+    session.state = SessionState::Running;
+    session.waiting_reason = None;
+    session.failure_reason = Some("Core said it otherwise.".into());
+    assert_eq!(
+        banner_for(&session),
+        Some(Banner::Blind("Core said it otherwise.".into()))
+    );
+}
+
+#[test]
+fn the_blind_banner_goes_with_the_next_event() {
+    let rig = rig(|data| {
+        data.sessions[0].state = SessionState::Running;
+        data.sessions[0].waiting_reason = None;
+        data.sessions[0].question = None;
+        data.sessions[0].failure_reason = Some(BLIND.into());
+    });
+    let id = rig.core.data().sessions[0].id.clone();
+    let state = rig.app.snapshot();
+    assert_eq!(
+        banner_for(&state.agents[&id]),
+        Some(Banner::Blind(BLIND.into()))
+    );
+    let mut next = rig.core.data().sessions[0].clone();
+    next.failure_reason = None;
+    rig.core.push_event(&Event::SessionChanged(next));
+    rig.until("the event", |s| banner_for(&s.agents[&id]).is_none());
+}
+
+#[test]
+fn a_table_that_could_not_be_read_is_asked_for_again() {
+    let rig = rig(|data| {
+        enable_kinds(data);
+        data.failing_methods = vec!["agents.kinds".into()];
+    });
+    assert_eq!(agent_kinds::offered(&rig.app.snapshot()).len(), 2);
+    rig.core.data().failing_methods.clear();
+    rig.app.ask_kinds_again();
+    rig.until("the kinds", |s| agent_kinds::offered(s).len() == 3);
+}
+
+#[test]
+fn one_row_that_cannot_be_read_costs_only_itself() {
+    let rig = rig(|data| {
+        enable_kinds(data);
+        data.kinds.raw = vec![json!({"wire": "odd", "name": 7})];
+        data.kinds
+            .programs
+            .push(json!({"agent": "odd", "source": "teleport"}));
+        let local = data.kinds.checks.get_mut("local").unwrap();
+        local.push(json!({"agent": "odd", "found": "perhaps"}));
+    });
+    rig.app.load_programs();
+    let state = rig.until("the lists", |s| {
+        agent_kinds::offered(s).len() == 3
+            && matches!(s.programs, Programs::Loaded(_))
+            && s.local_check.is_some()
+    });
+    assert_eq!(state.local_check.unwrap().len(), 3);
+}
+
+#[test]
+fn a_rule_file_of_an_unknown_kind_does_not_cost_the_others() {
+    let rows: agent_kinds::Rows<RuleFile> = serde_json::from_value(json!([
+        {"scope": "repo", "path": "/a/CLAUDE.md", "agent": "claude", "content": ""},
+        {"scope": "repo", "path": "/a/AIDER.md", "agent": "aider", "content": ""}
+    ]))
+    .expect("the list reads");
+    assert_eq!(rows.0.len(), 1);
+}
+
+#[test]
+fn a_lane_of_an_unknown_kind_does_not_cost_the_timeline() {
+    let answer = app_core::timeline::read(json!({
+        "from": "2026-12-20T10:00:00Z", "to": "2026-12-20T11:00:00Z",
+        "lanes": [{"session_id": "s", "agent": "aider", "pieces": [], "marks": []}]
+    }));
+    assert!(answer.is_ok(), "{:?}", answer.err());
 }

@@ -1742,7 +1742,13 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             ok(answer)
         }
-        AGENTS_KINDS if data.kinds.on => ok(json!(data.kinds.kinds())),
+        AGENTS_KINDS if data.kinds.on => {
+            let mut answer = json!(data.kinds.kinds());
+            if let Some(list) = answer["kinds"].as_array_mut() {
+                list.extend(data.kinds.raw.clone());
+            }
+            ok(answer)
+        }
         HOSTS_CHECK => {
             let host = str_param(params, "name")?;
             let rows = data.kinds.checks.get(host).cloned();
