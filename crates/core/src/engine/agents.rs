@@ -95,8 +95,14 @@ impl Engine {
         } = asked;
         // What a process of an agent asks for, that agent asks for, whatever the call names.
         if *scope == Scope::Local {
-            if let Asker::Below(below) = self.asker() {
-                opener = below;
+            match self.asker() {
+                Asker::Below(below) => opener = below,
+                // A shell of the owner may keep the id of an agent that is over: that is an
+                // ordinary opening of the owner, not one by the agent.
+                _ if self.session(&opener).is_ok_and(|s| !super::runs::is_live(s.state)) => {
+                    return self.create_for_caller(scope, session, None).await;
+                }
+                _ => {}
             }
         }
         let opener = self.opener(scope, &opener)?;
