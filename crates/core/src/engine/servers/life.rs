@@ -6,7 +6,7 @@
 
 use super::super::*;
 use super::SERVERS_BROUGHT_IN;
-use switchyard_proto::{HostStatus, LOCAL_HOST};
+use switchyard_proto::{Host, HostStatus, LOCAL_HOST};
 
 #[derive(Default)]
 pub(crate) struct Kept {
@@ -56,6 +56,22 @@ impl Engine {
         }
         (!super::super::runs::is_live(session.state))
             .then(|| conflict("Start the agent to try the connection."))
+    }
+
+    /// `Servers.update_command`: when `servers_refusal` asks for an update of the host.
+    pub(crate) fn servers_update_command(&self, session: &Session) -> Option<String> {
+        let name = session.host.as_str();
+        if finished(session.state) || name == LOCAL_HOST {
+            return None;
+        }
+        let hosts = self.links()?.hosts();
+        let host = hosts.into_iter().find(|h| h.name == name)?;
+        let old = match host.status {
+            HostStatus::NeedsUpdate => true,
+            HostStatus::Connected => !self.runner_is_new_enough(name, SERVERS_BROUGHT_IN),
+            _ => false,
+        };
+        old.then(|| Host::update_command_for(name, &host.ssh_target))
     }
 
     /// The session became finished; does what has to follow, without holding up who made it so.

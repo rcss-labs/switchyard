@@ -589,12 +589,19 @@ async fn a_try_needs_a_running_agent_a_connected_host_and_a_runner_that_knows_it
     assert_eq!(code, error_code::CONNECTOR_UNREACHABLE, "{message}");
     assert_eq!(message, "box is not connected.");
 
+    let of_agent = json!({"session_id": id});
+    let list = rig.ok("servers.list", of_agent.clone()).await;
+    assert_eq!(list.get("update_command"), None, "{list}");
+
     host.version = Some("0.1.1".into());
     host.start_runner();
     rig.wait_host("box", "connected").await;
     let (code, message) = rig.err("servers.try", params).await;
     assert_eq!(code, error_code::CONFLICT);
     assert_eq!(message, "Update Switchyard on box to use servers.");
+    let list = rig.ok("servers.list", of_agent).await;
+    let command = list["update_command"].as_str().unwrap_or_default();
+    assert!(command.starts_with("yard host add box "), "{list}");
 }
 
 const ATTEMPT: [&str; 3] = [

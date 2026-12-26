@@ -82,6 +82,10 @@ pub struct Servers {
     /// Why nothing can be tried or used now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Only when the agent's host is too old for servers: the exact command that updates it,
+    /// for the owner to run. Apps show this text and make none of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdp_program: Option<RdpProgram>,
 }
