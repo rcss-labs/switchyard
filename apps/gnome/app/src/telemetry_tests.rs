@@ -100,8 +100,15 @@ fn the_tabs_make_room_for_every_page_there_is() {
         .unwrap()
     };
     let at = |width: i32| {
-        host.window.set_default_size(width, 800);
-        pump_until("the width", || host.view.root.width() == width);
+        // The view comes out 10 px narrower than the window that is asked for.
+        host.window.set_default_size(width + 10, 800);
+        let started = Instant::now();
+        pump_until("the width", || {
+            if started.elapsed() > Duration::from_secs(5) {
+                panic!("asked {width}, the view is {}", host.view.root.width());
+            }
+            host.view.root.width() == width
+        });
         pump_until_idle();
         pause(300);
         strip()
@@ -170,8 +177,17 @@ fn an_older_status_never_replaces_a_newer_one() {
     });
     host.status(json!({"state": "paused", "figures": 0, "without_names": false, "tools": []}));
     pump_until("the newer one", || host.text("sy-telemetry-status") == "paused");
+    // Everything the line says from now on: a later look would put an old answer right again.
+    let said: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+    let sink = said.clone();
+    host.widget::<gtk::Label>("sy-telemetry-status")
+        .connect_label_notify(move |label| sink.borrow_mut().push(label.text().into()));
     pause(2000);
-    assert_eq!(host.text("sy-telemetry-status"), "paused");
+    assert!(
+        said.borrow().iter().all(|s| s == "paused"),
+        "{:?}",
+        said.borrow()
+    );
     host.close();
 }
 
