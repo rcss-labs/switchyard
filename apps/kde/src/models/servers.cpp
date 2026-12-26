@@ -279,7 +279,7 @@ void ServersController::tryServer(const QString &id)
         if (!r.ok) m_problems.insert(key, shownText(r.errorMessage));
         if (agent != m_agent) return;
         rebuild();
-        // A try takes up to half a minute: a list read meanwhile may be older than its answer, or newer.
+        // A try takes up to 50 seconds: a list read meanwhile may be older than its answer, or newer.
         if (r.ok) take(agent, asked, r.result.toObject());
     });
 }

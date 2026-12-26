@@ -711,8 +711,9 @@ async fn a_check_that_does_not_end_reads_as_no_answer_in_time() {
     let (id, _yard) = running(&mut rig).await;
     let server_id = save(&mut rig, &id, "db1", "ssh").await;
     let mut client = trying(&rig, &dir, &id, &server_id).await;
-    // Longer than the 30 seconds a check has.
-    let answer = client.recv().await.unwrap();
+    // The 45 seconds a check has are longer than what `recv` waits.
+    let line = tokio::time::timeout(Duration::from_secs(90), client.recv_forever()).await;
+    let answer = line.unwrap().unwrap();
     let tried = server(&answer["result"], &server_id);
     assert_eq!(tried["state"], "unreachable", "{answer}");
     let said = tried["problem"]["text"].as_str().unwrap();
@@ -947,4 +948,64 @@ async fn rows_of_a_newer_version_stay_when_their_agent_is_removed() {
     // Only they say which entries of the key store are theirs.
     assert!(rows(&rig, &id) > 0);
     gone("the entries this version knows are deleted", &keychain).await;
+}
+
+/// Waits for `servers_changed` of the session, then reads its list.
+async fn told_of(rig: &mut Rig, listener: &mut common::Client, id: &str) -> Value {
+    loop {
+        let event = listener.recv().await.unwrap();
+        let event = event["params"].to_string();
+        if event.contains("servers_changed") && event.contains(id) {
+            break;
+        }
+    }
+    rig.ok("servers.list", json!({"session_id": id})).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_starts_tells_that_its_servers_can_be_used() {
+    let (mut rig, _keychain) = rig().await;
+    let id = agent(&mut rig).await;
+    set_state(&rig, &id, "failed");
+    let list = rig.ok("servers.list", json!({"session_id": id})).await;
+    assert_eq!(list["usable"], false, "{list}");
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+
+    rig.ok("sessions.retry", json!({"id": id})).await;
+    rig.wait_for(&id, "retried", |s| {
+        s["state"] != "preparing" && s["state"] != "failed"
+    })
+    .await;
+    let _yard = rig.yard(&id).await;
+    let mut list = told_of(&mut rig, &mut listener, &id).await;
+    while list["usable"] != true {
+        list = told_of(&mut rig, &mut listener, &id).await;
+    }
+    assert_eq!(list.get("note"), None, "{list}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_goes_and_comes_back_older_tells_its_agents_panel() {
+    let (mut rig, mut host, _keychain) = remote().await;
+    let id = id_of(
+        &rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+            .await,
+    );
+    set_state(&rig, &id, "running");
+    let list = rig.ok("servers.list", json!({"session_id": id})).await;
+    assert_eq!(list["usable"], true, "{list}");
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+
+    host.stop_runner().await;
+    let list = told_of(&mut rig, &mut listener, &id).await;
+    assert_eq!(list["note"], "box is not connected.", "{list}");
+
+    host.version = Some("0.1.1".into());
+    host.start_runner();
+    let mut list = told_of(&mut rig, &mut listener, &id).await;
+    while list.get("update_command").is_none() {
+        list = told_of(&mut rig, &mut listener, &id).await;
+    }
 }

@@ -188,7 +188,9 @@ impl HostLinks {
         let bus = self.dispatcher.bus().clone();
         let (host_name, target) = (name.to_string(), ssh_target.to_string());
         let programs = self.programs.clone();
+        let dispatcher = self.dispatcher.clone();
         let on_status = Arc::new(move |status: LinkStatus| {
+            dispatcher.api().host_changed(&host_name);
             bus.publish(&Event::HostChanged(host_record(
                 &host_name, &target, &status, &programs,
             )));
@@ -341,6 +343,13 @@ impl switchyard_runner::ops::OpCaller for HostCaller {
 #[cfg(test)]
 mod limit_tests {
     use super::*;
+
+    #[test]
+    fn a_check_is_waited_for_longer_than_it_runs() {
+        // 45 seconds, and what the Runner waits until the program is gone.
+        let waited = op_limit("server_check", &json!({}), Duration::from_secs(1));
+        assert!(waited >= Duration::from_secs(55), "{waited:?}");
+    }
 
     #[test]
     fn a_size_is_waited_for_longer_than_it_is_measured() {

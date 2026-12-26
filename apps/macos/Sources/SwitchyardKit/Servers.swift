@@ -21,9 +21,9 @@ extension CoreClient {
         try await call("servers.accept_key", params: ["session_id": .string(session), "id": .string(id), "fingerprint": .string(fingerprint)])
     }
 
-    /// Core answers when the try is over, after at most 30 s: on a connection of its own, so that nothing else waits.
+    /// Core answers when the try is over, after at most about 50 s: on a connection of its own, so that nothing else waits.
     public func tryServer(_ id: String, of session: String) async throws -> AgentServers {
-        try await callAlone("servers.try", params: ["session_id": .string(session), "id": .string(id)], timeout: .seconds(45))
+        try await callAlone("servers.try", params: ["session_id": .string(session), "id": .string(id)], timeout: .seconds(75))
     }
 
     /// What the app runs to open the desktop of an RDP server.

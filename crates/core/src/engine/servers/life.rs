@@ -12,7 +12,12 @@ use switchyard_proto::{Host, HostStatus, LOCAL_HOST};
 pub(crate) struct Kept {
     /// One end of an agent at a time: the sweep at start may meet one that happens now.
     turn: tokio::sync::Mutex<()>,
+    /// What the last list of each session said about using its servers.
+    told: Mutex<HashMap<String, Use>>,
 }
+
+/// `usable`, `note` and `update_command` of a list.
+pub(super) type Use = (bool, Option<String>, Option<String>);
 
 /// The agent has been finished or discarded, so its passwords go. Not `review`: such an agent is
 /// taken up again with `pulls.send`, which can take up a `done` one with a pull request too.
@@ -74,6 +79,57 @@ impl Engine {
         old.then(|| Host::update_command_for(name, &host.ssh_target))
     }
 
+    pub(super) fn servers_use(&self, session: &Session) -> Use {
+        let (usable, note) = self.servers_usable(session);
+        (usable, note, self.servers_update_command(session))
+    }
+
+    /// A list goes out. One that says something else than the one before is told to the others.
+    pub(super) fn servers_listed(&self, session_id: &str, said: &Use) {
+        let told = &self.servers.life.told;
+        let before = told
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), said.clone());
+        if before.is_some_and(|before| before != *said) {
+            self.server_changed(session_id);
+        }
+    }
+
+    /// The session or its host changed: `servers_changed` when the last list of the session
+    /// would say something else now. Nothing is asked of a session whose list nobody read.
+    pub(crate) fn servers_session_changed(&self, session: &Session) {
+        let told = &self.servers.life.told;
+        let Some(before) = told.lock().unwrap().get(&session.id).cloned() else {
+            return;
+        };
+        let now = self.servers_use(session);
+        if now != before {
+            told.lock().unwrap().insert(session.id.clone(), now);
+            self.server_changed(&session.id);
+        }
+    }
+
+    /// The status or the version of a host changed.
+    pub(crate) fn servers_host_changed(&self, host: &str) {
+        let listed: Vec<String> = self
+            .servers
+            .life
+            .told
+            .lock()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        for id in listed {
+            if let Ok(session) = self.session(&id) {
+                if session.host == host {
+                    self.servers_session_changed(&session);
+                }
+            }
+        }
+    }
+
     /// The session became finished; does what has to follow, without holding up who made it so.
     pub(crate) fn servers_session_finished(&self, session_id: &str) {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -106,6 +162,7 @@ impl Engine {
             }
         }
         self.servers_forget_session(session_id);
+        self.servers.life.told.lock().unwrap().remove(session_id);
     }
 
     /// At Core's start: leftovers, then what belongs to no session or to a finished one.

@@ -430,6 +430,7 @@ impl Engine {
         self.timeline.observe(&shown, self.now());
         self.plan.touch();
         self.bus.publish(&Event::SessionChanged(shown.clone()));
+        self.servers_session_changed(&shown);
         if shown.state == SessionState::WaitingOnMe {
             if let Some(question) = &shown.question {
                 if self.questions.first_notice(&shown.id, &question.id) {
@@ -548,6 +549,14 @@ impl Api for Engine {
         match call {
             Call::ConnectorsConnect(p) => self.connectors_connect(conn, p).await,
             call => self.runs_call(conn, call).await,
+        }
+    }
+
+    fn host_changed(&self, name: &str) {
+        // Off the link's own task, which may hold what the answer needs.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (engine, name) = (self.arc(), name.to_string());
+            runtime.spawn(async move { engine.servers_host_changed(&name) });
         }
     }
 

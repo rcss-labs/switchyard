@@ -80,7 +80,7 @@ A server that was set up again has a new key. A Windows server also makes itself
 
 ## Try
 
-**Try** connects the way the agent would, from the computer where it runs, and runs nothing. It takes up to 30 seconds. The row then says **Ready** with the time, or what is wrong. For RDP it can also say **It answers. The password was not tried.**
+**Try** connects the way the agent would, from the computer where it runs, and runs nothing. It takes up to 45 seconds. The row then says **Ready** with the time, or what is wrong. For RDP it can also say **It answers. The password was not tried.**
 
 Try needs a running agent. It also ends the hold after a [refused login](#after-a-refused-login).
 

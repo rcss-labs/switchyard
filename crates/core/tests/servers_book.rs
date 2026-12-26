@@ -1366,6 +1366,29 @@ async fn a_save_for_an_agent_that_is_removed_meanwhile_leaves_nothing() {
     assert_eq!(w.keychain.server_entries(), []);
 }
 
+#[tokio::test]
+async fn a_password_read_too_late_for_its_helper_is_not_a_login() {
+    let mut w = world().await;
+    let s = w.agent().await;
+    let id = w.trusted(&s, "db1").await;
+    for _ in 0..3 {
+        let attempt = attempt();
+        w.offer(&s, &id, &attempt, KEY_A).await;
+        let revision = w.revision(&s, &id).await;
+        w.keychain.slow_get.store(400, Ordering::SeqCst);
+        let mut helper = w.other_client().await;
+        let params = json!({"session_id": s, "id": id, "revision": revision,
+            "attempt": attempt, "prompt": PROMPT});
+        helper.send(1, "servers.secret", params).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(helper);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    w.keychain.slow_get.store(0, Ordering::SeqCst);
+    w.rig.cfg.clock_ahead.fetch_add(120, Ordering::SeqCst);
+    w.given(&s, &id).await;
+}
+
 // ---- the list ----
 
 #[tokio::test]
