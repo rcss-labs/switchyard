@@ -2,23 +2,26 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use switchyard_proto::{AgentKind, RuleFile, RuleScope};
+use switchyard_proto::{kinds, AgentKind, RuleFile, RuleScope};
 
 /// Rule files larger than this are skipped rather than loaded into the UI.
 const MAX_RULE_BYTES: u64 = 1024 * 1024;
 
 fn file_name(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => "CLAUDE.md",
-        AgentKind::Codex => "AGENTS.md",
-    }
+    kinds::of(agent).rules_file
 }
 
 fn global_path(agent: AgentKind, home: &Path) -> PathBuf {
-    match agent {
-        AgentKind::Claude => home.join(".claude").join("CLAUDE.md"),
-        AgentKind::Codex => home.join(".codex").join("AGENTS.md"),
-    }
+    let row = kinds::of(agent);
+    home.join(row.home.trim_start_matches("~/"))
+        .join(row.rules_file)
+}
+
+/// The agent's own kind first, then the other kinds in the order of `AgentKind::ALL`.
+fn agents_in_order(agent: AgentKind) -> Vec<AgentKind> {
+    std::iter::once(agent)
+        .chain(AgentKind::ALL.iter().copied().filter(|&kind| kind != agent))
+        .collect()
 }
 
 fn read(scope: RuleScope, agent: AgentKind, path: PathBuf) -> Option<RuleFile> {
@@ -39,15 +42,12 @@ fn read(scope: RuleScope, agent: AgentKind, path: PathBuf) -> Option<RuleFile> {
 /// `repo` is the checkout the agent runs in (the worktree, for worktree agents).
 /// A `cwd` outside `repo` yields only the global and repo layers.
 pub fn discover(agent: AgentKind, home: &Path, repo: &Path, cwd: &Path) -> Vec<RuleFile> {
-    let other = match agent {
-        AgentKind::Claude => AgentKind::Codex,
-        AgentKind::Codex => AgentKind::Claude,
-    };
+    let order = agents_in_order(agent);
     let mut found = Vec::new();
-    for kind in [agent, other] {
+    for &kind in &order {
         found.extend(read(RuleScope::Global, kind, global_path(kind, home)));
     }
-    for kind in [agent, other] {
+    for &kind in &order {
         found.extend(read(RuleScope::Repo, kind, repo.join(file_name(kind))));
     }
 
@@ -57,7 +57,7 @@ pub fn discover(agent: AgentKind, home: &Path, repo: &Path, cwd: &Path) -> Vec<R
         let mut dir = repo.to_path_buf();
         for component in relative.components() {
             dir.push(component);
-            for kind in [agent, other] {
+            for &kind in &order {
                 found.extend(read(RuleScope::Folder, kind, dir.join(file_name(kind))));
             }
         }
@@ -121,6 +121,33 @@ mod tests {
         let codex = discover(AgentKind::Codex, &home, &repo, &repo);
         assert_eq!(codex.len(), 1, "the other CLI's file is listed alongside");
         assert_eq!(codex[0].agent, AgentKind::Claude);
+    }
+
+    #[test]
+    fn the_rules_file_of_a_kind_is_the_tables() {
+        let tmp = TempDir::new().unwrap();
+        let (home, repo) = (tmp.path().join("home"), tmp.path().join("repo"));
+        let global = |kind: AgentKind| {
+            let row = kinds::of(kind);
+            home.join(row.home.trim_start_matches("~/"))
+                .join(row.rules_file)
+        };
+        let project = |kind: AgentKind| repo.join(kinds::of(kind).rules_file);
+        for &kind in AgentKind::ALL {
+            write(&global(kind), "global");
+            write(&project(kind), "repo");
+        }
+        for &kind in AgentKind::ALL {
+            let other = AgentKind::ALL.iter().copied().find(|&k| k != kind).unwrap();
+            let paths: Vec<PathBuf> = discover(kind, &home, &repo, &repo)
+                .iter()
+                .map(|f| PathBuf::from(&f.path))
+                .collect();
+            assert_eq!(
+                paths,
+                vec![global(kind), global(other), project(kind), project(other)]
+            );
+        }
     }
 
     #[test]

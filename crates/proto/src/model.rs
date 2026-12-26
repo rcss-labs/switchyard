@@ -714,6 +714,29 @@ pub struct Launch {
     pub cwd: String,
     #[serde(default)]
     pub stop: StopPlan,
+    /// A second program that `yard run` starts beside the CLI. A `yard` that does not know it
+    /// would start the CLI alone, so Core sends it only to one that does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<LaunchHelper>,
+}
+
+/// The `kind` of the helper that is OpenCode's server.
+pub const HELPER_OPENCODE_SERVER: &str = "opencode_server";
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchHelper {
+    pub kind: String,
+    pub argv: Vec<String>,
+}
+
+impl std::fmt::Debug for LaunchHelper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchHelper")
+            .field("kind", &self.kind)
+            .field("program", &self.argv.first())
+            .field("argc", &self.argv.len())
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for Launch {
@@ -729,6 +752,7 @@ impl std::fmt::Debug for Launch {
             .field("env_names", &self.env.keys().collect::<Vec<_>>())
             .field("cwd", &self.cwd)
             .field("stop", &self.stop)
+            .field("helper", &self.helper)
             .finish()
     }
 }
@@ -778,6 +802,9 @@ pub struct Host {
     pub claude_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_path: Option<String>,
+    /// The `opencode` the owner chose there; absent: found automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_path: Option<String>,
 }
 
 impl Host {
@@ -942,6 +969,9 @@ pub struct Settings {
     pub claude_path: String,
     /// Full path of `codex` on this computer (`~/` allowed). Empty: found automatically.
     pub codex_path: String,
+    /// Full path of `opencode` on this computer (`~/` allowed). Empty: found automatically.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub opencode_path: String,
     /// Ask a headless Claude Code or Codex which repository a new agent needs (see
     /// `workspace.suggest`). Off: only a link in the text can name it, and nothing is sent.
     pub suggest_workspace: bool,
@@ -1074,6 +1104,7 @@ impl Default for Settings {
             check_for_updates: true,
             claude_path: String::new(),
             codex_path: String::new(),
+            opencode_path: String::new(),
             suggest_workspace: true,
             remote_control: true,
             notice_circles: true,
@@ -1253,6 +1284,7 @@ mod direct_terminal_tests {
                 term_wait_ms: 5000,
                 kill_wait_ms: 2000,
             },
+            helper: None,
         }
     }
 

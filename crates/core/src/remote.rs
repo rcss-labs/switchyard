@@ -87,6 +87,7 @@ fn host_record(
             .then(|| Host::update_command_for(name, ssh_target)),
         claude_path: Some(claude_path),
         codex_path: Some(codex_path),
+        opencode_path: None,
     }
 }
 
