@@ -120,6 +120,12 @@ impl GoogleCalendar {
         list.push((id.into(), name.into(), false));
     }
 
+    /// The list names the calendars the other way round, the primary one last.
+    pub fn reverse(&self, account: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.calendars.get_mut(account).unwrap().reverse();
+    }
+
     pub fn put(&self, account: &str, calendar: &str, events: Vec<Value>) {
         let key = (account.to_string(), calendar.to_string());
         self.state.lock().unwrap().events.insert(key, events);

@@ -498,6 +498,17 @@ async fn an_api_that_is_off_is_named_and_asked_again() {
 }
 
 #[tokio::test]
+async fn saving_the_client_takes_back_what_was_said_of_the_api() {
+    let mut w = world().await;
+    w.calendar.fail(None, None, Failure::NotEnabled);
+    w.sign_in(DANA).await;
+    assert_eq!(w.account(DANA).await["state"], "unreachable");
+    let params = json!({"client_id": CLIENT, "secret": CLIENT_SECRET});
+    let answer = w.rig.ok("calendar.set_client", params).await;
+    assert_eq!(answer["accounts"][0]["state"], "connected", "{answer}");
+}
+
+#[tokio::test]
 async fn an_answer_cut_after_its_first_page_counts_as_not_read() {
     let w = world().await;
     w.sign_in(DANA).await;
@@ -846,6 +857,7 @@ async fn a_start_waits_for_the_calendar_that_is_not_read_yet() {
 async fn each_calendar_is_tried_once_before_one_is_tried_again() {
     let mut w = world().await;
     w.calendar.calendar(DANA, TEAM, "Team");
+    w.calendar.reverse(DANA);
     w.settings(|c| c["calendars"] = json!([{"account": DANA, "id": TEAM, "on": true}]))
         .await;
     w.sign_in(DANA).await;
@@ -882,7 +894,9 @@ async fn a_list_that_cannot_be_read_leaves_the_known_one() {
     w.sign_in(DANA).await;
     w.meeting(DANA, "a", "Sprint review", -MINUTE, 30 * MINUTE);
     w.calendar.fail_list(Failure::Down);
+    let events = w.calendar.asked(DANA, DANA);
     w.step(61 * MINUTE).await;
+    assert!(w.calendar.asked(DANA, DANA) > events, "with the known list");
     w.round().await;
     w.round().await;
     assert!(w.calendar.lists(DANA) > 1);

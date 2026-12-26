@@ -160,7 +160,7 @@ pub(crate) async fn calendar_loop(engine: Arc<Engine>) {
     loop {
         tokio::select! {
             _ = every.tick() => engine.calendar_tick(),
-            _ = engine.calendar.wanted.notified() => engine.calendar_ask(),
+            _ = engine.calendar.wanted.notified() => engine.calendar_start_round(),
             _ = &mut stop => return,
         }
     }
@@ -182,7 +182,7 @@ impl Engine {
                     .is_none_or(|at| now - at >= every.unwrap_or(EVERY))
         };
         if due {
-            self.calendar_ask();
+            self.calendar_start_round();
         } else {
             self.calendar_evaluate();
         }
@@ -215,7 +215,7 @@ impl Engine {
 
     /// A round now. Each account by itself: one that is still asked is asked once more after,
     /// and delays no other.
-    fn calendar_ask(&self) {
+    fn calendar_start_round(&self) {
         // A switch or a removed account counts at once.
         self.calendar_evaluate();
         let asked = self.calendar_to_ask();
@@ -751,5 +751,118 @@ impl Engine {
             connector: Some("calendar".into()),
             question_id: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use switchyard_intake::{HttpClient, HttpResponse, IntakeError};
+    use switchyard_proto::RemoveAccountParams;
+    use switchyard_secrets::{
+        KeychainBackend, KeychainError, Platform, Secret, SystemRunner, CALENDAR_CLIENT_KEY,
+    };
+
+    const DANA: &str = "dana@example.com";
+
+    /// Every entry is there and is the same made-up text.
+    struct Keys;
+    impl KeychainBackend for Keys {
+        fn get(&self, _: &str, _: &str) -> Result<Option<Secret>, KeychainError> {
+            Ok(Some(Secret::new("marker".into())))
+        }
+        fn exists(&self, _: &str, _: &str) -> Result<bool, KeychainError> {
+            Ok(true)
+        }
+        fn set(&self, _: &str, _: &str, _: &Secret) -> Result<(), KeychainError> {
+            Ok(())
+        }
+        fn delete(&self, _: &str, _: &str) -> Result<(), KeychainError> {
+            Ok(())
+        }
+    }
+
+    /// Google, which keeps the events back while `held`.
+    #[derive(Default)]
+    struct Net {
+        held: watch::Sender<bool>,
+        waiting: AtomicUsize,
+        answered: AtomicBool,
+    }
+
+    #[async_trait]
+    impl HttpClient for Net {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+            let body = if request.url.ends_with("/token") {
+                json!({"access_token": "a", "expires_in": 3599})
+            } else if request.url.contains("calendarList") {
+                json!({"items": [{"id": DANA, "summary": DANA, "primary": true}]})
+            } else {
+                let mut held = self.held.subscribe();
+                self.waiting.fetch_add(1, Ordering::SeqCst);
+                let _ = held.wait_for(|held| !held).await;
+                self.answered.store(true, Ordering::SeqCst);
+                let at = |minutes| (Utc::now() + TimeDelta::minutes(minutes)).to_rfc3339();
+                json!({"items": [{"iCalUID": "a", "summary": "Sprint review",
+                    "start": {"dateTime": at(-1)}, "end": {"dateTime": at(30)},
+                    "hangoutLink": "https://meet.google.com/abc-defg-hij"}]})
+            };
+            Ok(HttpResponse::json(200, &body))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_removed_while_its_events_are_asked_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = CoreConfig::from_env().unwrap();
+        cfg.home = dir.path().join("home");
+        cfg.data_dir = dir.path().join("data");
+        cfg.aws_config_file = dir.path().join("home/.aws/config");
+        cfg.google = Default::default();
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let file = json!({"client_id": "x.apps.googleusercontent.com",
+            "accounts": [{"account": DANA, "since": "2026-12-01T00:00:00Z"}]});
+        std::fs::write(cfg.data_dir.join("calendar.json"), file.to_string()).unwrap();
+        let broker = Broker::new(Arc::new(SystemRunner))
+            .with_platform(Platform::MacOs)
+            .with_keychain(Arc::new(Keys));
+        assert!(broker.calendar_secret(CALENDAR_CLIENT_KEY).is_ok());
+        let net = Arc::new(Net::default());
+        let engine = Engine::new(
+            cfg,
+            Arc::new(Store::open_in_memory().unwrap()),
+            Arc::new(broker),
+            net.clone(),
+            EventBus::new(),
+        );
+        let kept = |engine: &Engine| engine.calendar.rounds.accounts.lock().unwrap().len();
+
+        engine.calendar_tick();
+        engine.calendar_settle().await;
+        assert!(engine.calendar_now().meeting.is_some(), "it was read");
+        assert_eq!(kept(&engine), 1);
+
+        net.held.send_replace(true);
+        net.answered.store(false, Ordering::SeqCst);
+        engine
+            .cfg
+            .clock_ahead
+            .fetch_add(301, std::sync::atomic::Ordering::SeqCst);
+        engine.calendar_tick();
+        while net.waiting.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        let params = RemoveAccountParams {
+            account: DANA.into(),
+        };
+        engine.calendar_remove_account(params).await.unwrap();
+        net.held.send_replace(false);
+        engine.calendar_settle().await;
+        assert!(net.answered.load(Ordering::SeqCst));
+        assert_eq!(kept(&engine), 0);
+        assert_eq!(engine.calendar_now(), Default::default());
     }
 }
