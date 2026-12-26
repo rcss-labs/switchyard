@@ -1006,6 +1006,7 @@ pub struct Settings {
     pub account_marks: Vec<crate::account::AccountMark>,
     pub aws: AwsSettings,
     pub telemetry: crate::telemetry::TelemetrySettings,
+    pub launcher: crate::launcher::LauncherSettings,
 }
 
 /// `Settings.aws`. `settings.save` replaces the whole of it.
@@ -1122,6 +1123,7 @@ impl Default for Settings {
             account_marks: Vec::new(),
             aws: AwsSettings::default(),
             telemetry: Default::default(),
+            launcher: Default::default(),
         }
     }
 }

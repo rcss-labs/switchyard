@@ -219,7 +219,8 @@ Item {
         onSaveAsTemplate: (values) => templateDialog.propose(values)
         onCreated: (id) => app.section = "inbox"
     }
-    LinkTicketDialog { id: linkDialog; agent: app.selectedAgent }
+    LinkTicketDialog { id: linkDialog }
+    Binding { target: linkDialog; property: "agent"; value: app.selectedAgent; when: !linkDialog.visible; restoreMode: Binding.RestoreNone }
     UnsavedGuard { id: unsaved }
     QuitDialog { id: quitDialog }
     Connections { target: app; function onQuitAsked(names, reason) { quitDialog.ask(names, reason) } }

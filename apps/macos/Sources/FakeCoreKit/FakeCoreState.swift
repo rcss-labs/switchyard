@@ -91,6 +91,8 @@ public final class FakeCoreState: @unchecked Sendable {
     public var collisionDiffs: [String: CollisionDiff] = [:]
     /// `copies.*`, offered when set.
     public var copiesEnabled = false
+    /// False: a Core without the desktop's search.
+    public var launcherEnabled = true
     var instruments = FakeInstruments()
     public let reach = FakeReach()
     public let servers = FakeServers()
@@ -393,6 +395,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
             if copiesEnabled { capabilities.append(.string(Capabilities.copies)) }
+            if launcherEnabled { capabilities.append(.string(Capabilities.launcher)) }
             capabilities += lock.withLock { instruments.offered.sorted() }.map(JSONValue.string)
             if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
             if planEnabled { capabilities.append(.string(Capabilities.plan)) }

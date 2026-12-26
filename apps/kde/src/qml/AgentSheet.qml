@@ -9,6 +9,16 @@ SyDialog {
     id: sheet
     /// The task, as the jump field fills it in.
     property alias task: prompt.text
+    /// Words that came with a place from the desktop's search, as the field holds them; empty once the owner changed
+    /// them. Until then they reach no program and no AI: no repository is suggested for them.
+    property string given: ""
+    property bool giving: false
+    function give(text) {
+        giving = true
+        task = text
+        given = prompt.text // as the field has it: it turns a no-break space into a plain one
+        giving = false
+    }
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false
@@ -151,10 +161,15 @@ SyDialog {
         applyRepoDefaults()
     }
     Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
-    Connections { target: prompt.area; function onTextChanged() { if (sheet.visible && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName) } }
+    Connections { target: prompt.area; function onTextChanged() {
+        // White space alone is no edit: a stray Return must not send words the owner has not read.
+        if (sheet.giving || (sheet.given !== "" && prompt.text.replace(/\s/g, "") === sheet.given.replace(/\s/g, ""))) return
+        sheet.given = ""
+        if (sheet.visible && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName)
+    } }
     Connections { target: repo.contentItem; function onTextEdited() { repo.kept = repo.editText; app.suggest.ownerChose() } }
     onClosed: app.suggest.reset()
-    onOpened: if (!sourced && templateKey === "" && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
+    onOpened: if (given === "" && !sourced && templateKey === "" && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
     // Before the sheet slides in: what is put into it from then on (the task of the jump field, typing) stays.
     onAboutToShow: {
         app.suggest.reset()
@@ -164,6 +179,7 @@ SyDialog {
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
         base.text = ""
+        given = ""
         prompt.text = ""
         folder.text = ""
         workspace.current = "worktree"
