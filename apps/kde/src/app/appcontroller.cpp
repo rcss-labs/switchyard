@@ -659,7 +659,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
         agent.used = int(m_recent.indexOf(s.id)) + 1;
         agent.latest = s.lastEventAt.isValid() ? s.lastEventAt : s.createdAt;
         const auto ask = askOf(s);
-        if (ask && ask->yesNo && (ask->kind == AgentAsk::Kind::Permission || ask->kind == AgentAsk::Kind::Message)) {
+        if (ask && ask->yesNo && !ask->incomplete && (ask->kind == AgentAsk::Kind::Permission || ask->kind == AgentAsk::Kind::Message)) {
             const QVariantList buttons = m_questions.controlsOf(s.id).value("buttons").toList();
             if (!buttons.isEmpty() && buttons.first().toMap().value("enabled").toBool()) {
                 // The question too: the yes goes to the one that was shown.
@@ -732,7 +732,7 @@ void AppController::answerYes(const QString &entry)
 {
     const QString id = entry.section('/', 0, 0);
     const auto ask = m_questions.ask(id);
-    if (ask && ask->yesNo && ask->questionId == entry.section('/', 1)) m_questions.answerAgent(sy::answer::yes(), id);
+    if (ask && ask->yesNo && !ask->incomplete && ask->questionId == entry.section('/', 1)) m_questions.answerAgent(sy::answer::yes(), id);
 }
 
 void AppController::answerFromNotice(const QString &id, const QJsonObject &answer)

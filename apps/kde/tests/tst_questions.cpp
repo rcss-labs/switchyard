@@ -305,6 +305,29 @@ private slots:
         QVERIFY(t.send->enabled && t.send->answer == answer::text("use ls[31m\nplease"));
     }
 
+    void aPartialPermissionHasNoYesAndSaysTheTerminalAnswersIt()
+    {
+        Question partial = permission();
+        partial.incomplete = true;
+        partial.yesNo = false;
+        const auto c = controls(asked(partial));
+        QCOMPARE(titles(c), QStringList{"No"});
+        QVERIFY(c.buttons[0].answer == answer::no() && c.buttons[0].enabled);
+        QCOMPARE(c.reason, QString("Answer Yes in the terminal."));
+        Question withYesNo = partial;
+        withYesNo.yesNo = true;
+        QCOMPARE(titles(controls(asked(withYesNo))), QStringList{"No"});
+    }
+
+    void anOrdinaryPermissionKeepsYesWhateverYesNoSays()
+    {
+        Question q = permission();
+        q.yesNo = false;
+        const auto c = controls(asked(q));
+        QCOMPARE(titles(c), (QStringList{"Yes", "No"}));
+        QVERIFY(c.reason.isEmpty());
+    }
+
     void aPlanOffersTheTwoWaysToGoOn()
     {
         const auto c = controls(asked(plan()));
@@ -1257,6 +1280,25 @@ private slots:
         QCOMPARE(t.core.answers.size(), 2);
     }
 
+    void aPartialPermissionTakesNoYesFromTheKeys()
+    {
+        Setup t;
+        QuestionsPage page(t.c, [&] { return t.core.sessions.values(); }, [](const Session &s) { return QVariantMap{{"name", s.name}}; });
+        QObject::connect(&t.c, &QuestionsController::changed, &page, &QuestionsPage::refresh);
+        Question partial = permission("p1");
+        partial.incomplete = true;
+        partial.yesNo = false;
+        t.core.ask("s1", partial);
+        page.refresh();
+        QCOMPARE(int(page.buttons().size()), 1);
+        QCOMPARE(page.buttons()[0].toMap().value("title").toString(), QString("No"));
+        page.press(true);
+        QVERIFY(t.core.answers.isEmpty());
+        page.press(false);
+        QCOMPARE(t.core.answers.size(), 1);
+        QVERIFY(t.core.answers[0].second.contains("no"));
+    }
+
     void everyAgentThatWaitsIsOnThePageAndOneWithoutAQuestionOnlyOpens()
     {
         Setup t;
@@ -1301,6 +1343,19 @@ private slots:
         QCOMPARE(chosen.value("What to add?").toString(), QString("Logs"));
     }
 
+
+    void aNotificationOfAPartialPermissionHasNoYes()
+    {
+        Question partial = permission();
+        partial.incomplete = true;
+        partial.yesNo = true;
+        const NoticePlan plan = noticePlan(waitingSession(partial), "p1", "body", true);
+        QStringList labels;
+        for (const auto &b : plan.buttons) labels << b.label;
+        QVERIFY(labels.contains("No"));
+        QVERIFY(!labels.contains("Yes"));
+        QVERIFY(plan.body.contains("Answer Yes in the terminal."));
+    }
 
     void aNotificationOffersWhatTheQuestionCanBeAnsweredWith()
     {

@@ -146,6 +146,8 @@ struct Question {
     QString dialog; // the terminal takes the answer only once this shows (Codex)
     QString dialogCommand; // the first line of the command that dialog must show; only for commands
     bool yesNo = false;
+    /// Only parts of what is asked are known: no Yes is offered, in any place, and the terminal answers it.
+    bool incomplete = false;
     QList<ChoiceQuestion> questions;
     int position = 1, count = 1;
     QDateTime askedAt;
