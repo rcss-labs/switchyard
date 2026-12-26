@@ -650,6 +650,9 @@ pub struct Question {
     /// The first line of the command that this dialog must show, when it is about a command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog_command: Option<String>,
+    /// Only parts of what is asked are known. Core takes no Yes for it; that is given in the terminal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     pub position: u32,
     pub count: u32,
     pub asked_at: DateTime<Utc>,

@@ -17,6 +17,7 @@ fn base(id: &str, kind: QuestionKind, title: &str, text: &str) -> Question {
         from: None,
         dialog: None,
         dialog_command: None,
+        incomplete: false,
         position: 1,
         count: 1,
         asked_at: Utc::now(),
