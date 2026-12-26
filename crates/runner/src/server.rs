@@ -6,7 +6,9 @@ use crate::caller;
 use crate::peer::{rpc_error, Handler, Peer, WeakPeer};
 use crate::programs::ProgramFinder;
 use crate::runs::{Hub, NoSweeper, RunTimings, Sweeper};
-use crate::secure_socket::{bind_secure, current_uid, peer_uid_matches, BindError, SocketGuard};
+use crate::secure_socket::{
+    bind_secure, current_uid, peer_pid, peer_uid_matches, BindError, SocketGuard,
+};
 use crate::AGENT_METHODS;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -229,6 +231,26 @@ fn supervise_conn(
 struct AgentHandler {
     controller: Controller,
     timeout: Duration,
+    /// The process at the other end of this connection, when the system named it.
+    asker: Option<u32>,
+    hub: Arc<Hub>,
+}
+
+impl AgentHandler {
+    /// Core cannot tell the callers of this host apart, so the run of the session is checked
+    /// here: a waiting or closing `hook.answer` comes only from that run or a process below it.
+    /// A session with no known run is not checked, as before.
+    fn may_answer(&self, params: &Value) -> bool {
+        let Some(run) = params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .and_then(|session| self.hub.run_pid(session))
+        else {
+            return true;
+        };
+        self.asker
+            .is_some_and(|pid| switchyard_proto::process::at_or_below(pid, run))
+    }
 }
 
 #[async_trait]
@@ -238,6 +260,12 @@ impl Handler for AgentHandler {
             return Err(rpc_error(
                 error_code::METHOD_NOT_FOUND,
                 format!("unknown method {method}"),
+            ));
+        }
+        if method == "hook.answer" && !self.may_answer(&params) {
+            return Err(rpc_error(
+                error_code::CALLER_REFUSED,
+                "Only the agent's own run can wait for this answer.",
             ));
         }
         let peer = self.controller.lock().unwrap().clone();
@@ -331,8 +359,10 @@ impl Runner {
                 accepted = self.run.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
                     if !peer_uid_matches(&stream, uid) { continue }
+                    let pid = peer_pid(&stream);
                     let (r, w) = stream.into_split();
                     let conn = hub.new_conn();
+                    hub.conn_started_by(conn, pid);
                     let conn_hub = hub.clone();
                     let peer = Peer::start_cyclic(r, w, move |me| {
                         Arc::new(RunConn { hub: conn_hub, conn, me })
@@ -351,6 +381,8 @@ impl Runner {
                     let handler = Arc::new(AgentHandler {
                         controller: self.controller.clone(),
                         timeout: self.config.upstream_timeout,
+                        asker: peer_pid(&stream),
+                        hub: hub.clone(),
                     });
                     let (r, w) = stream.into_split();
                     let peer = Peer::start(r, w, handler, None);
