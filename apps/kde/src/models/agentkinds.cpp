@@ -6,7 +6,7 @@ namespace sy {
 
 QVariantMap KindInfo::toMap() const
 {
-    return {{"wire", wire}, {"name", name}, {"program", program}, {"abilities", abilities.toVariantMap()}, {"rules_file", rulesFile}};
+    return {{"wire", wire}, {"name", name}, {"program", program}, {"abilities", abilities.toVariantMap()}, {"rules_file", rulesFile}, {"asks_less", asksLess}};
 }
 
 namespace agent_kinds {
@@ -38,7 +38,7 @@ QList<KindInfo> parse(const QJsonValue &kinds)
         if (wire.isEmpty()) continue;
         const QString name = o.value("name").toString();
         out << KindInfo{wire, name.isEmpty() ? wire : name, o.value("program").toString(), o.value("abilities").toObject(),
-                        o.value("rules_file").toString()};
+                        o.value("rules_file").toString(), o.value("asks_less").toString()};
     }
     return out;
 }

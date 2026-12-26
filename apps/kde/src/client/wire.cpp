@@ -254,6 +254,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.lastMessage = str(o, "last_message");
     s.lastEventAt = parseTime(o.value("last_event_at"));
     s.otherAgents = stringList(o, "other_agents");
+    if (const auto by = o.value("opened_by"); by.isObject()) s.openedBy = OpenedBy{str(by.toObject(), "agent"), str(by.toObject(), "host")};
     s.pinned = flag(o, "pinned", false);
     s.copyRemovedAt = parseTime(o.value("copy_removed_at"));
     if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
@@ -289,6 +290,11 @@ QJsonObject Session::toJson() const
     putIf(o, "last_message", lastMessage);
     putTime(o, "last_event_at", lastEventAt);
     if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
+    if (openedBy) {
+        QJsonObject by{{"host", openedBy->host}};
+        if (!openedBy->agent.isEmpty()) by.insert("agent", openedBy->agent);
+        o.insert("opened_by", by);
+    }
     if (question) o.insert("question", question->toJson());
     if (pinned) o.insert("pinned", true);
     if (files) o.insert("files", *files);
