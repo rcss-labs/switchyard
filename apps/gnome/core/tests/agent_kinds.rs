@@ -533,14 +533,14 @@ fn session_of(agent: AgentKind) -> Session {
 
 #[test]
 fn the_notes_of_an_opencode_agent_say_that_it_does_not_ask() {
-    let open = session_of(AgentKind::OpenCode);
+    let open = session_of(AgentKind::Opencode);
     assert_eq!(agent_notes(&open).as_deref(), Some(OPENCODE_ASKS_LESS));
     assert_eq!(agent_notes(&session_of(AgentKind::Claude)), None);
 }
 
 #[test]
 fn an_agent_says_who_opened_it() {
-    let mut by_agent = session_of(AgentKind::OpenCode);
+    let mut by_agent = session_of(AgentKind::Opencode);
     by_agent.opened_by = Some(OpenedBy {
         agent: Some("planner".into()),
         host: "local".into(),

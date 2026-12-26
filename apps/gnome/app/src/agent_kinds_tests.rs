@@ -383,10 +383,10 @@ fn the_page_of_every_opencode_agent_says_that_it_does_not_ask() {
     const WORDS: &str = "OpenCode runs commands and edits files without asking, \
                          unless your OpenCode configuration says otherwise.";
     let page = Page::new(900, |data| {
-        data.sessions[0].agent = switchyard_proto::AgentKind::OpenCode;
+        data.sessions[0].agent = switchyard_proto::AgentKind::Opencode;
     });
     page.ctx.view.borrow_mut().opencode_told = true;
-    set_session(&page, |s| s.agent = switchyard_proto::AgentKind::OpenCode);
+    set_session(&page, |s| s.agent = switchyard_proto::AgentKind::Opencode);
     pump_until("the note of the page", || {
         shown(&page.root()).contains(WORDS)
     });
