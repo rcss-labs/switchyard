@@ -13,7 +13,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::ErrorKind;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile, WorkerDetail, Workers};
 use switchyard_usage::DayTable;
@@ -523,6 +525,25 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
     }
 }
 
+/// What `yard` gets to end its check in, once it is asked to.
+const CHECK_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How the child ended, unless it still runs after `limit`.
+fn ended_within(
+    child: &mut std::process::Child,
+    limit: std::time::Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait()? {
+            None if started.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            status => return Ok(status),
+        }
+    }
+}
+
 /// Held while a copy is removed.
 static REMOVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -531,6 +552,7 @@ pub struct LocalBackend {
     home: PathBuf,
     agent_socket: PathBuf,
     yard: PathBuf,
+    check_limit: std::time::Duration,
     programs: Arc<ProgramFinder>,
     data_dir: PathBuf,
     workers: Arc<WorkerCache>,
@@ -553,6 +575,7 @@ impl LocalBackend {
             home,
             agent_socket: PathBuf::new(),
             yard: PathBuf::from("yard"),
+            check_limit: std::time::Duration::from_secs(30),
         }
     }
 
@@ -584,6 +607,12 @@ impl LocalBackend {
         self
     }
 
+    /// How long `server_check` waits for `yard`.
+    pub fn with_check_limit(mut self, limit: std::time::Duration) -> Self {
+        self.check_limit = limit;
+        self
+    }
+
     /// Git with the environment of the owner's terminal.
     fn git(&self) -> Git {
         Git::new(self.programs.environment())
@@ -602,6 +631,50 @@ impl LocalBackend {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
             read => read,
         }
+    }
+
+    /// Runs `yard connect NAME --check` as the session's agent would, and answers its exit code.
+    /// `yard` reports to Core by itself; what it prints is thrown away.
+    fn server_check(&self, session_id: &str, name: &str) -> OpResult<i32> {
+        if session_dir(&self.data_dir, session_id).is_none() {
+            return Err(OpError("that is not the id of a session".into()));
+        }
+        if !switchyard_proto::name_ok(name) {
+            return Err(OpError("that is not the name of a server".into()));
+        }
+        // The whole of it, as a launch gets: a login with the owner's own SSH setup needs more
+        // than `PATH`.
+        let mut command = Command::new(&self.yard);
+        command
+            .args(["connect", name, "--check"])
+            .env_clear()
+            .envs(self.programs.environment())
+            .env("SWITCHYARD_SOCKET", &self.agent_socket)
+            .env("SWITCHYARD_SESSION_ID", session_id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        switchyard_proto::process::close_inherited_fds(&mut command);
+        let mut child = command
+            .spawn()
+            .map_err(|e| OpError(format!("cannot start {}: {e}", self.yard.display())))?;
+        if let Some(status) = ended_within(&mut child, self.check_limit)? {
+            return Ok(status.code().unwrap_or(255));
+        }
+        // Asked first, so that `yard` can pass it on to its `ssh`, which has a group of its own.
+        // SAFETY: the group of a child that is not reaped yet.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) };
+        let reaped = ended_within(&mut child, CHECK_GRACE);
+        // SAFETY: as above; a group with members keeps its number after its leader is reaped.
+        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+        if !matches!(reaped, Ok(Some(_))) {
+            child.wait()?;
+        }
+        Err(OpError(format!(
+            "the check did not end within {} seconds",
+            self.check_limit.as_secs()
+        )))
     }
 
     /// Where the conversation is, looked for in the session's old `CODEX_HOME` first. That one had
@@ -639,7 +712,7 @@ impl LocalBackend {
             | Op::LogClose { .. }) => {
                 crate::logs::run(&self.logs, &self.data_dir.join("log-cache"), op)?
             }
-            Op::ServerCheck { .. } => return Err(OpError("not built".into())),
+            Op::ServerCheck { session_id, name } => json!(self.server_check(&session_id, &name)?),
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
             Op::YardPath => json!(self.yard.to_string_lossy()),
