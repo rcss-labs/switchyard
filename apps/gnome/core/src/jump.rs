@@ -115,7 +115,11 @@ pub fn results(
                 matches!(answers, Answers::Hook | Answers::Api) && ask.kind == AskKind::Permission;
             let yes_or_no =
                 ask.kind == AskKind::Permission || (ask.kind == AskKind::Message && ask.yes_no);
-            if !yes_or_no || !state.answers_supported || !(by_hook || can_type(&session.id)) {
+            if answers == Answers::Unknown
+                || !yes_or_no
+                || !state.answers_supported
+                || !(by_hook || can_type(&session.id))
+            {
                 continue;
             }
             let mut yes = entry(
