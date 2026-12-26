@@ -47,6 +47,7 @@ struct TelemetryPage: View {
                 TextField("Address", text: telemetry.endpoint, prompt: Text(TelemetrySettings().endpoint))
                     .labelsHidden().textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
                     .accessibilityLabel("Address of the collector")
+                    .accessibilityIdentifier("telemetryAddress")
                 if let refused = TelemetryPageModel.addressProblem(store.settingsDrafts.bar(.telemetry, stored: store.settings)) {
                     ProblemLine(text: refused).accessibilityIdentifier("telemetryAddressProblem")
                 }
@@ -69,8 +70,8 @@ struct TelemetryPage: View {
         Section("The tools' own telemetry") {
             tool("claude", own: telemetry.own.claude, kept: stored.own.claude)
             tool("codex", own: telemetry.own.codex, kept: stored.own.codex)
-            // A kind of a newer Core: what was found, without an overrule.
-            ForEach((model.status?.tools ?? []).filter { AgentKind(rawValue: $0.agent) == nil }, id: \.agent) { found in
+            // A further tool: what was found, without an overrule.
+            ForEach((model.status?.tools ?? []).filter { !["claude", "codex"].contains($0.agent) }, id: \.agent) { found in
                 words(model.toolLines(found))
             }
             quiet("What a tool sends itself is left out, so that nothing is counted twice. On hosts Switchyard could not look.")
@@ -112,9 +113,9 @@ struct TelemetryPage: View {
             }
             if telemetry.wrappedValue.endpoint != stored.endpoint { quiet("Test uses the saved address.") }
             if let answer = model.answer { plain(answer) }
-            TimelineView(.everyMinute) { time in
-                let line = model.statusLine(now: time.date)
-                if !line.isEmpty { plain(line, ink: Brand.quietInk) }
+            // No row before the first answer: an empty one would stand in the card.
+            if model.status?.state.isEmpty == false {
+                TimelineView(.everyMinute) { time in plain(model.statusLine(now: time.date), ink: Brand.quietInk) }
             }
             // One row, in the collector's words as plain text.
             if let problem = model.status?.problem {

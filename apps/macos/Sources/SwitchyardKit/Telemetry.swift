@@ -8,46 +8,86 @@ extension Capabilities {
     public static let telemetry = "telemetry"
 }
 
-public struct TelemetryNames: Codable, Sendable, Equatable, Hashable {
+/// `Settings.telemetry`. `settings.save` replaces it whole, so it is kept as it came, with what this app does not
+/// know, and only what the owner changes is written into it.
+public struct TelemetrySettings: Codable, Sendable, Equatable, Hashable {
+    private var fields: [String: JSONValue]
+
+    private static let groups: [String: [String: JSONValue]] = [
+        "names": ["agents": false, "repositories": false, "hosts": false, "custom_tools": false],
+        "own": ["claude": "auto", "codex": "auto"],
+    ]
+    private static let defaults: [String: JSONValue] = groups.mapValues(JSONValue.object)
+        .merging(["on": false, "endpoint": "http://localhost:4318"]) { $1 }
+
+    public init() { fields = Self.defaults }
+    public init(from d: Decoder) throws {
+        fields = Self.defaults.merging(try d.singleValueContainer().decode([String: JSONValue].self)) { $1 }
+        // What is left out of `names` and `own` takes its default too.
+        for (group, values) in Self.groups { fields[group] = .object(values.merging(object(group)) { $1 }) }
+    }
+    public func encode(to e: Encoder) throws {
+        var c = e.singleValueContainer()
+        try c.encode(fields)
+    }
+
+    private func object(_ key: String) -> [String: JSONValue] { if case .object(let o)? = fields[key] { o } else { [:] } }
+    private mutating func put(_ group: String, _ values: [String: JSONValue]) {
+        fields[group] = .object(object(group).merging(values) { $1 })
+    }
+
+    public var on: Bool { get { fields["on"]?.boolValue ?? false } set { fields["on"] = .bool(newValue) } }
+    public var endpoint: String {
+        get { fields["endpoint"]?.stringValue ?? "http://localhost:4318" }
+        set { fields["endpoint"] = .string(newValue) }
+    }
+    public var names: TelemetryNames {
+        get {
+            let o = object("names")
+            var names = TelemetryNames()
+            names.agents = o["agents"]?.boolValue ?? false
+            names.repositories = o["repositories"]?.boolValue ?? false
+            names.hosts = o["hosts"]?.boolValue ?? false
+            names.customTools = o["custom_tools"]?.boolValue ?? false
+            return names
+        }
+        set {
+            put("names", ["agents": .bool(newValue.agents), "repositories": .bool(newValue.repositories),
+                          "hosts": .bool(newValue.hosts), "custom_tools": .bool(newValue.customTools)])
+        }
+    }
+    public var own: TelemetryOwn {
+        get {
+            var own = TelemetryOwn()
+            own.claude = object("own")["claude"]?.stringValue ?? "auto"
+            own.codex = object("own")["codex"]?.stringValue ?? "auto"
+            return own
+        }
+        set { put("own", ["claude": .string(newValue.claude), "codex": .string(newValue.codex)]) }
+    }
+
+    /// This draft, made from `old`, moved onto `new`: field by field, also inside `names` and `own`. So a save of a
+    /// name does not switch telemetry back on after it was switched off elsewhere.
+    func rebased(from old: TelemetrySettings, onto new: TelemetrySettings) -> TelemetrySettings {
+        var out = new
+        for (key, value) in fields where Self.groups[key] == nil && value != old.fields[key] { out.fields[key] = value }
+        for group in Self.groups.keys {
+            out.put(group, object(group).filter { $0.value != old.object(group)[$0.key] })
+        }
+        return out
+    }
+}
+
+/// Which names may leave; all off until the owner switches them on.
+public struct TelemetryNames: Sendable, Equatable {
     public var agents = false, repositories = false, hosts = false, customTools = false
     public init() {}
-    enum CodingKeys: String, CodingKey { case agents, repositories, hosts, customTools = "custom_tools" }
-    public init(from d: Decoder) throws {
-        let c = try d.container(keyedBy: CodingKeys.self)
-        agents = try c.decodeIfPresent(Bool.self, forKey: .agents) ?? false
-        repositories = try c.decodeIfPresent(Bool.self, forKey: .repositories) ?? false
-        hosts = try c.decodeIfPresent(Bool.self, forKey: .hosts) ?? false
-        customTools = try c.decodeIfPresent(Bool.self, forKey: .customTools) ?? false
-    }
 }
 
 /// The overrule for a tool that may send its own telemetry: `auto`, `send`, `leave`, or a word of a newer Core.
-public struct TelemetryOwn: Codable, Sendable, Equatable, Hashable {
+public struct TelemetryOwn: Sendable, Equatable {
     public var claude = "auto", codex = "auto"
     public init() {}
-    enum CodingKeys: String, CodingKey { case claude, codex }
-    public init(from d: Decoder) throws {
-        let c = try d.container(keyedBy: CodingKeys.self)
-        claude = try c.decodeIfPresent(String.self, forKey: .claude) ?? "auto"
-        codex = try c.decodeIfPresent(String.self, forKey: .codex) ?? "auto"
-    }
-}
-
-/// `Settings.telemetry`. `settings.save` replaces the whole of it.
-public struct TelemetrySettings: Codable, Sendable, Equatable, Hashable {
-    public var on = false
-    public var endpoint = "http://localhost:4318"
-    public var names = TelemetryNames()
-    public var own = TelemetryOwn()
-    public init() {}
-    enum CodingKeys: String, CodingKey { case on, endpoint, names, own }
-    public init(from d: Decoder) throws {
-        let c = try d.container(keyedBy: CodingKeys.self)
-        on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? false
-        endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? TelemetrySettings().endpoint
-        names = try c.decodeIfPresent(TelemetryNames.self, forKey: .names) ?? TelemetryNames()
-        own = try c.decodeIfPresent(TelemetryOwn.self, forKey: .own) ?? TelemetryOwn()
-    }
 }
 
 /// What Core found about one tool's own telemetry. `agent` is a word: a kind of a newer Core stays readable.
@@ -287,7 +327,7 @@ public enum TelemetryPreviewState: Equatable, Sendable {
     }
 
     nonisolated public static func toolName(_ agent: String) -> String {
-        AgentKind(rawValue: agent)?.label ?? CopyText.visible(agent)
+        AgentKind.allCases.first { $0.rawValue == agent }?.label ?? CopyText.visible(agent)
     }
 
     public func toolLines(_ tool: TelemetryTool) -> TelemetryToolLines {

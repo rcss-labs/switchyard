@@ -61,11 +61,11 @@ import FakeCoreKit
         #expect(TelemetryPageModel.ownChoices(current: "auto", stored: "auto").map(\.label) == ["By itself", "Send anyway", "Leave out"])
 
         // A tool and a state this app has never heard of.
-        let newer = try status(["state": "paused", "tools": [["agent": "opencode", "sends_itself": false, "why": "", "leaves": []]]])
+        let newer = try status(["state": "paused", "tools": [["agent": "zeta", "sends_itself": false, "why": "", "leaves": []]]])
         let model = TelemetryPageModel()
         model.took(newer)
         #expect(model.statusLine(now: Date()) == "paused")
-        #expect(model.toolLines(try #require(newer.tools.first)).name == "opencode")
+        #expect(model.toolLines(try #require(newer.tools.first)).name == "zeta")
     }
 
     @Test func thePageIsOfferedOnlyWithTheCapability() async throws {
@@ -150,6 +150,42 @@ import FakeCoreKit
         #expect(TelemetryPageModel.addressProblem(bar) == "Use https, or http to this computer.")
         #expect(store.settings.telemetry?.endpoint == "http://localhost:4318")
         #expect(TelemetryPageModel.addressProblem(SaveBarState(text: "You have unsaved changes", bad: false)) == nil)
+    }
+
+    /// Switched off elsewhere while the page holds an edit of a name: the save must not switch it on again.
+    @Test func aSaveOfANameDoesNotSwitchTelemetryBackOn() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        var stored = TelemetrySettings()
+        stored.on = true
+        server.offerTelemetry(stored)
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server); store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        var draft = store.settings
+        draft.telemetry?.names.agents = true
+        store.settingsDrafts.edit(.telemetry, draft, stored: store.settings)
+        stored.on = false
+        server.offerTelemetry(stored) // no event: the app has not heard of it
+        await store.save(.telemetry)
+        #expect(store.settings.telemetry?.on == false)
+        #expect(store.settings.telemetry?.names.agents == true)
+    }
+
+    @Test func keysOfANewerCoreAreKeptAndEachFieldIsRebased() throws {
+        let old = try read(TelemetrySettings.self, ["sampling": 5, "names": ["tickets": true]])
+        #expect(try JSONValue(encoding: old)["sampling"] == 5)
+        var draft = old
+        draft.names.hosts = true
+        draft.own.codex = "leave"
+        #expect(try JSONValue(encoding: draft)["names"]?["tickets"] == true)
+        var new = old
+        new.endpoint = "https://otel.example.com"
+        new.names.agents = true
+        new.own.claude = "send"
+        let merged = draft.rebased(from: old, onto: new)
+        #expect(merged.endpoint == "https://otel.example.com" && merged.names.agents && merged.names.hosts)
+        #expect(merged.own.claude == "send" && merged.own.codex == "leave")
+        #expect(try JSONValue(encoding: merged)["sampling"] == 5)
     }
 
     /// An address stored by another version that Core would refuse today must not keep telemetry on.

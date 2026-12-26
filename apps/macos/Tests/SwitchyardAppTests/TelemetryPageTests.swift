@@ -55,13 +55,17 @@ private struct QuietNotifier: Notifying { func post(kind: NoticeKind, title: Str
     }
 
     @Test func thePageShowsARefusedAddressBesideTheField() async throws {
-        try await withStore { _, store in
+        try await withStore { server, store in
             let window = opened(NSSize(width: 1100, height: 800), SettingsView().environment(store))
             defer { window.close() }
             let content = try #require(window.contentView)
             func address() -> NSTextField? { views(NSTextField.self, content).first { $0.isEditable && $0.stringValue == "http://localhost:4318" } }
             try await wait { address() != nil }
             let field = try #require(address(), "the page is not shown")
+            try await wait { server.receivedMethods.contains("telemetry.status") }
+            #expect(server.receivedMethods.contains("telemetry.status"), "the page asks while it is shown")
+            // The walk finds the field, so not finding the problem means something.
+            try #require(has("telemetryAddress", in: content))
             #expect(!has("telemetryAddressProblem", in: content))
             #expect(window.makeFirstResponder(field))
             let editor = try #require(window.firstResponder as? NSTextView)
