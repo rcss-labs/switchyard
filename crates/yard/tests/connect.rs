@@ -221,12 +221,12 @@ fn wait_for(what: impl Fn() -> bool) {
 // ---------------------------------------------------------------- the command line of ssh
 
 const COMMON: &[&str] = &[
-    // First, or OpenSSH 8.5 and 8.6 stop at the options they do not know.
-    "IgnoreUnknown=ForkAfterAuthentication,SessionType,StdinNull,UseKeychain",
+    // First, or ssh stops at an option it does not know, ours or the configuration's.
+    "IgnoreUnknown=*",
     "StrictHostKeyChecking=yes",
     "UserKnownHostsFile=/dev/null",
     "GlobalKnownHostsFile=/dev/null",
-    "KnownHostsCommand=\"/opt/s y/100%%/yard\" servers host-key s-1 \
+    "KnownHostsCommand=\"/opt/s y/100%/yard\" servers host-key s-1 \
      0123456789abcdef0123456789abcdef %H %t %K",
     "UpdateHostKeys=no",
     "VerifyHostKeyDNS=no",
@@ -565,7 +565,8 @@ fn how_a_login_ended_is_told_apart() {
     let table: &[(i32, &str, &str, Option<&str>)] = &[
         (0, "", "ok", None),
         (7, "u@h: Permission denied (publickey).\n", "ok", None),
-        (255, "", "ok", None),
+        // LogLevel=ERROR hides "Connection closed by": a silent 255 is no login.
+        (255, "", "failed", Some("ssh ended with 255")),
         (
             255,
             "tester@127.0.0.1: Permission denied (publickey,password,keyboard-interactive).\n",
@@ -578,6 +579,15 @@ fn how_a_login_ended_is_told_apart() {
              Disconnected from 10.0.0.1 port 22\n",
             "refused",
             None,
+        ),
+        // Said by a jump host: the line of the connection to the server itself follows.
+        (
+            255,
+            "Received disconnect from 10.0.0.9 port 22:2: Too many authentication failures\n\
+             Disconnected from 10.0.0.9 port 22\n\
+             Connection closed by UNKNOWN port 65535\n",
+            "failed",
+            Some("ssh: the connection was closed"),
         ),
         (
             255,
@@ -640,7 +650,7 @@ fn how_a_login_ended_is_told_apart() {
         ),
     ];
     for (exit, tail, want, detail) in table {
-        let (got, why) = outcome(*exit, tail, None);
+        let (got, why) = outcome(*exit, tail, &[]);
         assert_eq!((got, why), (*want, *detail), "{tail}");
     }
     // Where `ssh` says who refused, it has to be the server.
@@ -651,7 +661,20 @@ fn how_a_login_ended_is_told_apart() {
         ("deploy@db1.internal", "failed"),
         ("root@10.0.0.1", "failed"),
     ] {
-        assert_eq!(outcome(255, line, Some(server)).0, want, "{server}");
+        assert_eq!(outcome(255, line, &[server.into()]).0, want, "{server}");
+    }
+    for (from, want) in [
+        ("10.0.0.1", "refused"),
+        // Through a jump host `ssh` has no address of the server to name.
+        ("UNKNOWN", "refused"),
+        ("10.0.0.9", "failed"),
+    ] {
+        let tail = format!(
+            "Received disconnect from {from} port 22:2: Too many authentication failures\n\
+             Disconnected from {from} port 22\n"
+        );
+        let server = ["deploy@db1".to_string(), "deploy@10.0.0.1".to_string()];
+        assert_eq!(outcome(255, &tail, &server).0, want, "{from}");
     }
 }
 
@@ -721,6 +744,32 @@ fn what_a_command_says_after_the_login_blocks_nothing() {
         stderr(&out),
         "u@db1.internal: Permission denied (publickey).\n\
          yard connect: db1: the command ended with 255, or the connection broke.\n"
+    );
+}
+
+#[test]
+fn a_silent_255_without_a_login_is_not_a_login() {
+    let w = world(vec![server(json!({}))]);
+    w.write("behave", "exit 255\n");
+    let out = w.connect();
+    assert_eq!(out.status.code(), Some(255));
+    assert_eq!(stderr(&out), "yard connect: db1: the connection failed.\n");
+    assert_eq!(w.results()[0].0, "failed");
+}
+
+#[test]
+fn a_commands_words_about_a_host_key_are_not_swallowed() {
+    let w = world(vec![server(json!({}))]);
+    w.write("logs-in", "");
+    w.write(
+        "behave",
+        "echo 'Host key verification failed.' >&2; exit 255\n",
+    );
+    let out = w.connect();
+    assert!(
+        stderr(&out).starts_with("Host key verification failed.\n"),
+        "{}",
+        stderr(&out)
     );
 }
 
