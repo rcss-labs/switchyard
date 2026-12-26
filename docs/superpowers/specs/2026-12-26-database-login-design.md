@@ -113,9 +113,16 @@ What `yard` does holds for an agent that uses it.
 - The check and the statement use one connection: when the check finds a login that can write, the statement is not sent.
 - The check sees that moment, not what a function does. The row says "Reads only", never "safe".
 
+**Corrected by the container test (2026-12-26, PostgreSQL 14 and 19), and binding:**
+- *A statement can outlive its timeout.* A `DO` block that catches `query_canceled` runs past `statement_timeout`, past a cancel and past a client that is gone. `ANALYZE` writes statistics that a `ROLLBACK` keeps, for an owner or a login with `MAINTAIN`; `LOCK TABLE` and `COPY … TO PROGRAM` are no table writes. So `yard` looks at the first word too, as for MongoDB: after white space, comments and opening brackets it must be `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`. Anything else is refused before anything is sent: "yard query only reads: WORD is not one of …". This stands beside the read-only transaction and never in its place.
+- What stays: a function that already exists on the database and catches `query_canceled` itself can run on after the limit. `yard` ends its own call in time and sends the cancel; only the owner can end such a backend.
+- The check also names: `MAINTAIN` (PostgreSQL 17 and newer), a write right on single columns (`has_any_column_privilege`), and `UPDATE` or `USAGE` on a sequence (`setval`, `nextval` change it).
+- `dblink` with a login of its own writes from a read-only transaction and the `ROLLBACK` does not take it back: it stays a note of the check, and the guide says it.
+- MongoDB's own role `read` holds `killCursors`, and `performRawDataOperations` from 8.3; both count as reading.
+
 ## Limits
 
-- **Time**: 10 seconds to connect; 30 for the statement (`statement_timeout`, `maxTimeMS`), then `yard` cancels. Tried: a statement cannot lift its own timeout.
+- **Time**: 10 seconds to connect; 30 for the statement (`statement_timeout`, `maxTimeMS`), then `yard` cancels. A statement that starts with a reading word cannot lift its own timeout (see the correction above).
 - **Rows**: 500, asked for in the protocol (`Execute`, `limit`, a last `$limit`), so the rest is never sent. **Size**: 1 MB; a value over 2,000 characters is cut with `…`.
 - The owner sets time and rows per database, at most 600 seconds and 10,000 rows. One connection per call. There is no count of calls at once (our call: `yard` is one process per call and nothing counts them; Core's limit of 8 waiting reads of one secret applies as for servers).
 - **No limit on load.** A 30-second scan is a scan, and a read makes an `ALTER TABLE` wait, with everything behind it. The form says: "Use a replica if you have one."
