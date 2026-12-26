@@ -246,6 +246,15 @@ public struct SourceItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+/// Who opened an agent that was not opened in an app: the name of the agent that opened it (absent when another
+/// program did, such as `yard new` in a shell), and the computer that asked.
+public struct OpenedBy: Codable, Sendable, Equatable, Hashable {
+    public var agent: String?
+    public var host: String
+
+    public init(agent: String?, host: String) { self.agent = agent; self.host = host }
+}
+
 public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var name: String
@@ -295,6 +304,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
     /// Names of the other running agents that already have this agent's folder. Information only; absent from an older Core.
     public var otherAgents: [String] = []
+    /// Who opened an agent that was not opened in an app. nil for one opened in an app, and from an older Core.
+    public var openedBy: OpenedBy?
     /// The oldest open question; nil when none, and from an older Core.
     public var question: Question?
     /// The owner keeps it on top of the list. False from an older Core.
@@ -327,7 +338,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
-        case otherAgents = "other_agents", question, pinned, progress, pullNeedsYou = "pull_needs_you"
+        case otherAgents = "other_agents", openedBy = "opened_by", question, pinned, progress, pullNeedsYou = "pull_needs_you"
         case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop", copyRemovedAt = "copy_removed_at", files, running, account
     }
     public func encode(to e: Encoder) throws {
@@ -350,6 +361,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encodeIfPresent(lastMessage, forKey: .lastMessage)
         try c.encodeIfPresent(lastEventAt, forKey: .lastEventAt)
         if !otherAgents.isEmpty { try c.encode(otherAgents, forKey: .otherAgents) }
+        try c.encodeIfPresent(openedBy, forKey: .openedBy)
         try c.encodeIfPresent(question, forKey: .question)
         if pinned { try c.encode(pinned, forKey: .pinned) }
         try c.encodeIfPresent(progress, forKey: .progress)
@@ -389,6 +401,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         lastMessage = (try? c.decodeIfPresent(String.self, forKey: .lastMessage)) ?? nil
         lastEventAt = (try? c.decodeIfPresent(Date.self, forKey: .lastEventAt)) ?? nil
         otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
+        openedBy = (try? c.decodeIfPresent(OpenedBy.self, forKey: .openedBy)) ?? nil
         question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
         pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
         progress = (try? c.decodeIfPresent(RunProgress.self, forKey: .progress)) ?? nil

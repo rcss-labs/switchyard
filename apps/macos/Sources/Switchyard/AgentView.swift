@@ -18,6 +18,13 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityLabel(line)
             }
+            let notes = AgentNotes.lines(for: session, kinds: store.agentKinds)
+            if !notes.isEmpty {
+                Text(verbatim: notes.joined(separator: "\n")).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+                    .accessibilityLabel(notes.joined(separator: " "))
+                    .accessibilityIdentifier("agentNotes")
+            }
             // Its height is kept from the start: what arrives later never changes the size of the terminal.
             if store.accounts.supported {
                 AccountLine(parts: store.accountParts(of: session))

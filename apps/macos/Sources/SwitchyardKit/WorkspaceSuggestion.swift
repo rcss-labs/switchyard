@@ -194,10 +194,29 @@ public enum OtherAgentsNote {
     }
     /// At most three names, then how many more. Names come from outside and stay plain text on one line.
     private static func line(_ names: [String], one: String, many: String) -> String? {
-        let clean = names.map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }.filter { !$0.isEmpty }
+        let clean = names.map(oneLine).filter { !$0.isEmpty }
         guard !clean.isEmpty else { return nil }
         var list = clean.prefix(3).joined(separator: ", ")
         if clean.count > 3 { list += " and \(clean.count - 3) more" }
         return "\(clean.count == 1 ? one : many): \(list)"
+    }
+    /// A name from outside, as one line of plain text.
+    static func oneLine(_ name: String) -> String { name.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+}
+
+/// The lines on the page of an agent that stay for as long as it runs: what its kind does without asking, then who opened it.
+public enum AgentNotes {
+    public static func lines(for session: Session, kinds: AgentKinds) -> [String] {
+        var lines: [String] = []
+        if let sentence = kinds.info(session.agent)?.asksLess, !sentence.isEmpty { lines.append(sentence) }
+        if let opened = session.openedBy {
+            if let agent = opened.agent {
+                let name = OtherAgentsNote.oneLine(agent)
+                if !name.isEmpty { lines.append("Opened by the agent \(name)") }
+            } else {
+                lines.append("Not opened in the app")
+            }
+        }
+        return lines
     }
 }
