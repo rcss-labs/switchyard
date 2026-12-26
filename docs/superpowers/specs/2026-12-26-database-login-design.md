@@ -184,7 +184,7 @@ Owner and agent read the same sentence.
 | The login can write | This login can write: WHAT. Use a login that can only read. |
 | Certificate | The certificate of ADDRESS is not signed by the chosen authority. / The certificate has changed. / ADDRESS offers no TLS. Nothing was sent. |
 | No TLS, and the database wants the password itself | ADDRESS asks for the password in the clear. Use a certificate. |
-| The server on the way | NAME goes through SERVER: and that server's own sentence. / SERVER does not allow forwarding. |
+| The server on the way | NAME goes through SERVER: and that server's own sentence. / SERVER did not forward to ADDRESS:PORT. It does not allow forwarding, or cannot reach it. |
 | No TLS in this `yard` | The processor of COMPUTER is too old for Switchyard's TLS. / Switchyard on COMPUTER cannot speak TLS yet. |
 | An old PostgreSQL | This login can write: it may create in the schema public. … |
 | Not one reading statement | One statement at a time. / `$out` writes. yard query only reads. |
