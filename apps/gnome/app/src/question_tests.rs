@@ -935,3 +935,38 @@ fn return_sends_and_shift_return_does_not() {
     assert_eq!(answers(&page)[0].2, serde_json::json!({"text": "go on"}));
     page.close();
 }
+
+#[test]
+fn the_card_starts_right_below_the_bar() {
+    gtk::init().expect("this test needs a display: run it under xvfb-run");
+    adw::init().unwrap();
+    gtk::Settings::default()
+        .unwrap()
+        .set_gtk_enable_animations(false);
+    let page = page("q-command", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    let bar = page.bounds(&mapped(&page, "sy-ask-bar").unwrap());
+    let card = page.bounds(&mapped(&page, "sy-ask-card").unwrap());
+    let bar_bottom = bar.1 + bar.3;
+    for widget in all(&page.root(), &|w| w.is_mapped()) {
+        if let Some(r) = widget.compute_bounds(&page.root()) {
+            let top = r.y().round() as i32;
+            if top >= bar_bottom && top < card.1 {
+                eprintln!(
+                    "BETWEEN type={} name={:?} y={} h={}",
+                    widget.type_(),
+                    widget.widget_name(),
+                    top,
+                    r.height().round() as i32
+                );
+            }
+        }
+    }
+    assert!(
+        card.1 - bar_bottom <= 2,
+        "the card {card:?} starts {} px below the bar {bar:?}",
+        card.1 - bar_bottom
+    );
+    page.close();
+}
