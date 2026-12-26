@@ -1441,7 +1441,7 @@ The stream does not send again what was missed. After each new connection `yard 
 
 **The check.** `CliCheck.providers` names the providers that are connected (names only, never a key); `too_old` is true for OpenCode 1. `Settings.opencode_path` and `Host.opencode_path` name the program like the other two; they are left out when empty.
 
-**The model of each step** reaches Core with the events (`model`, `provider/id`). When the provider is `opencode`, OpenCode's own hosted models, and the check did not name it as connected, Core says once for a session: "This turn went to OpenCode's hosted model, not your configured one."
+**The model of each step** reaches Core with the events (`model`, `provider/id`). When the provider is `opencode`, OpenCode's own hosted models, and the check did not name it as connected (without a check yet, Core runs `hosts.check` for that computer first and says it only when the answer does not name it), Core says once for a session: "This turn went to OpenCode's hosted model, not your configured one."
 
 **Failures**
 

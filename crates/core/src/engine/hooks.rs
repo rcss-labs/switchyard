@@ -35,13 +35,12 @@ const HOSTED_PROVIDER: &str = "opencode";
 const HOSTED_MODEL_USED: &str =
     "This turn went to OpenCode's hosted model, not your configured one.";
 
-/// Did the last check of the computer name OpenCode's own provider as connected? Unknown is no.
-fn hosted_is_connected(clis: Option<&Vec<switchyard_proto::CliCheck>>) -> bool {
-    clis.into_iter()
-        .flatten()
-        .filter(|c| c.agent == AgentKind::Opencode)
-        .flat_map(|c| c.providers.iter().flatten())
-        .any(|p| p == HOSTED_PROVIDER)
+/// Did the last check of the computer name OpenCode's own provider as connected? `None` when
+/// no check has looked at OpenCode there.
+fn hosted_is_connected(clis: Option<&Vec<switchyard_proto::CliCheck>>) -> Option<bool> {
+    let check = clis?.iter().find(|c| c.agent == AgentKind::Opencode)?;
+    let mut names = check.providers.iter().flatten();
+    Some(names.any(|p| p == HOSTED_PROVIDER))
 }
 
 /// What a session says when its turn was interrupted.
@@ -106,9 +105,32 @@ impl Engine {
         } else {
             &session.host
         };
-        if hosted_is_connected(self.host_clis.lock().unwrap().get(host))
-            || !self.store.first_hosted_model(&session.id).unwrap_or(false)
-        {
+        let known = hosted_is_connected(self.host_clis.lock().unwrap().get(host));
+        match known {
+            Some(connected) => self.say_hosted(session, connected),
+            None => self.check_for_hosted(session.id.clone(), host.to_string()),
+        }
+    }
+
+    /// The owner may have connected that provider, and no app has asked for a check yet.
+    fn check_for_hosted(&self, id: String, host: String) {
+        if !self.hosted_checks.lock().unwrap().insert(id.clone()) {
+            return;
+        }
+        let engine = self.arc();
+        tokio::spawn(async move {
+            let _ = engine.hosts_check(&host).await;
+            engine.hosted_checks.lock().unwrap().remove(&id);
+            let known = hosted_is_connected(engine.host_clis.lock().unwrap().get(&host));
+            if let (Some(connected), Ok(session)) = (known, engine.session(&id)) {
+                engine.say_hosted(&session, connected);
+            }
+        });
+    }
+
+    /// The one notice of a session is used up only when it is given.
+    fn say_hosted(&self, session: &Session, connected: bool) {
+        if connected || !self.store.first_hosted_model(&session.id).unwrap_or(false) {
             return;
         }
         // No kind of notice is made for this; every app shows the words of this one as they are.
