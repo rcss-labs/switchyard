@@ -129,7 +129,29 @@ fn the_notice_of_an_opened_agent_opens_it() {
     assert_eq!(target.unwrap().get::<String>().unwrap(), "new-agent");
 }
 
+fn the_notice_of_a_server_shows_its_words_and_opens_the_agent() {
+    let rig = rig(|_| {});
+    rig.notifications.show(
+        &Notice {
+            kind: NoticeKind::ServerNeedsYou,
+            title: "infra".into(),
+            body: "db1: The server refused the password.".into(),
+            session_id: Some("ag-1".into()),
+            connector: None,
+            question_id: None,
+        },
+        None,
+    );
+    let (_, posted) = rig.last();
+    assert_eq!(posted.title, "infra");
+    assert_eq!(posted.body, "db1: The server refused the password.");
+    let (action, target) = posted.default.expect("it opens something");
+    assert_eq!(action, "open-agent");
+    assert_eq!(target.unwrap().get::<String>().unwrap(), "ag-1");
+}
+
 pub fn the_notifications_of_questions() {
+    the_notice_of_a_server_shows_its_words_and_opens_the_agent();
     the_notice_of_an_opened_agent_opens_it();
     a_button_answers_the_question_shown_and_the_notification_goes();
     a_question_that_ends_takes_its_notification_and_its_buttons_send_nothing();

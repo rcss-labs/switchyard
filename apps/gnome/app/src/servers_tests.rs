@@ -189,6 +189,22 @@ fn the_list_shows_each_server_and_its_buttons() {
     });
     let intro = text_of(&page, "sy-servers-intro");
     assert_eq!(intro, "This agent reaches them by name: yard connect NAME");
+    // The tag stands right after the name in every row, and the state at the right edge.
+    for id in ["s1", "s2", "s3"] {
+        let row: gtk::Widget = get(&page, &format!("sy-server:{id}"));
+        let of = |name: &str| named(&row, name).compute_bounds(&row).unwrap();
+        let (name, tag, state) = (
+            of("sy-server-name"),
+            of("sy-server-protocol"),
+            of("sy-server-state"),
+        );
+        // Measured from the words, not from the room the label was given.
+        let said: gtk::Label = named(&row, "sy-server-name").downcast().unwrap();
+        let gap = tag.x() - (name.x() + said.layout().pixel_size().0 as f32);
+        assert!((gap - 8.0).abs() < 1.0, "{id}: {gap} between name and tag");
+        let right = row.width() as f32 - (state.x() + state.width());
+        assert!(right < 20.0, "{id}: {right} right of the state");
+    }
     let db = row(&page, "s1");
     for said in ["db1", "SSH", "deploy@db1.example", "Ready \u{b7} "] {
         assert!(db.contains(said), "{said}: {db}");
@@ -811,6 +827,12 @@ fn twenty_long_names_fit_a_narrow_panel() {
             );
         }
     }
+    // A long name is cut before the tag, on one line.
+    let long: gtk::Label = named(&named(&page.root(), "sy-server:s2"), "sy-server-name")
+        .downcast()
+        .unwrap();
+    assert!(long.layout().is_ellipsized(), "the name is cut");
+    assert_eq!(long.layout().line_count(), 1);
     // Every button takes the keyboard and has words.
     for button in all(&tab, &|w| w.is::<gtk::Button>() && w.is_mapped()) {
         let button = button.downcast::<gtk::Button>().unwrap();
