@@ -417,23 +417,23 @@ pub fn session_other_agents_line(names: &[String]) -> Option<String> {
     Some(format!("{lead}: {list}"))
 }
 
-/// How both sentences of an agent Switchyard cannot see begin (docs/api.md, "OpenCode").
-const BLIND: &str = "Switchyard cannot see what this agent does.";
-
 pub fn banner_for(session: &Session) -> Option<Banner> {
     let asking = || Banner::AskingInTerminal {
         agent: agent_kind_label(agent_kinds::kind_of(session)),
     };
-    // Core's words for an agent it cannot see: it goes on in whatever state it was.
-    let blind = session.failure_reason.as_deref();
-    if let Some(reason) = blind.filter(|r| r.starts_with(BLIND)) {
-        if session.state != SessionState::Failed {
-            return Some(Banner::Blind(reason.into()));
-        }
+    if session.waiting_reason == Some(WaitingReason::Interrupted) {
+        return Some(Banner::Interrupted);
+    }
+    // Core's reason for a session that has not failed, as written: it goes on in whatever state it was.
+    if let Some(reason) = session
+        .failure_reason
+        .as_deref()
+        .filter(|_| session.state != SessionState::Failed)
+    {
+        return Some(Banner::Blind(reason.into()));
     }
     match session.waiting_reason {
         Some(WaitingReason::Question) => return Some(Banner::Question),
-        Some(WaitingReason::Interrupted) => return Some(Banner::Interrupted),
         Some(WaitingReason::Terminal) => return Some(asking()),
         _ => {}
     }
