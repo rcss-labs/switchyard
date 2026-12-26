@@ -9,6 +9,7 @@
 #include "appcontroller.h"
 #include "themeapplier.h"
 #include "mainwindow.h"
+#include "place.h"
 #include "singleinstance.h"
 #include "client/coreclient.h"
 #include "viewstate.h"
@@ -18,6 +19,8 @@ int main(int argc, char **argv)
 {
     // Read first: the window system takes it away when it uses it, and a second start has to pass it on.
     const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
+    // Taken out before anything is started: no agent's terminal may inherit them.
+    const PlaceAsked asked = takePlaceFromEnvironment();
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("RCSS Labs"));
     QApplication::setApplicationName(QStringLiteral("switchyard"));
@@ -42,7 +45,7 @@ int main(int argc, char **argv)
     // Before anything is read or written: a second copy would have its own tray icon and overwrite the saved view.
     const QString socket = parser.value(socketOption);
     SingleInstance instance(QDBusConnection::sessionBus(), socket.isEmpty() ? sy::CoreClient::defaultSocketPath() : socket);
-    if (!instance.start(activationToken)) return 0;
+    if (!instance.start(activationToken, asked.place, asked.text)) return 0;
 
     // Plasma sets the icon theme. Elsewhere (a plain GNOME or minimal session) fall back to Breeze, which ships
     // with this package's dependencies, so icons never silently disappear.
@@ -61,6 +64,7 @@ int main(int argc, char **argv)
     MainWindow window(&controller);
     window.setInstance(&instance);
     window.show();
+    if (!asked.place.isEmpty()) window.openPlace(parsePlace(asked.place), cleanText(asked.text)); // once Core has answered
     controller.connectToCore(socket);
     return app.exec();
 }

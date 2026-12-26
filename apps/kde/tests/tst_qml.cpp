@@ -34,6 +34,7 @@
 
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
+#include "app/place.h"
 #include "app/singleinstance.h"
 #include "privatebus.h"
 #include "app/terminalslot.h"
@@ -3518,6 +3519,183 @@ private slots:
         QCOMPARE(connectors::changes(paramsOf(s, "settings.save").value("settings").toObject(), before).keys(), QStringList{"teach_open_agents"});
         QTRY_VERIFY(!toggle->property("checked").toBool() && !shown(s, "generalSave"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- the desktop's search (docs/api.md "Desktop search")
+
+    void the_section_saves_only_its_key()
+    {
+        Harness s(true, false);
+        s.daemon.capabilities << "launcher";
+        s.daemon.settings.launcher = LauncherSettings{true, false};
+        QVERIFY(s.server.listen());
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "desktopSearchSection"));
+        auto *names = s.itemNamed("searchAgentsBox");
+        auto *inbox = s.itemNamed("searchInboxBox");
+        QCOMPARE(names->property("text").toString(), QString("Find agents from the desktop's search"));
+        QCOMPARE(inbox->property("text").toString(), QString("Also Inbox items"));
+        QCOMPARE(::textOf(s, "searchAgentsNote"), QString("Their names, ticket keys, projects and branches show as you type."));
+        QCOMPARE(::textOf(s, "searchInboxNote"), QString("Titles of tickets and messages from other people."));
+        QCOMPARE(::textOf(s, "searchDesktopLine"), QString("Switch the whole search off in: System Settings, Search, Plasma Search"));
+        QVERIFY(names->property("checked").toBool() && !inbox->property("checked").toBool() && inbox->isEnabled());
+        pictures(s, "desktop-search", "desktopSearchSection");
+        s.window->resize(1360, 860);
+        const auto press = [&](QQuickItem *toggle) {
+            QMetaObject::invokeMethod(toggle, "toggle");
+            QMetaObject::invokeMethod(toggle, "toggled");
+        };
+        const auto saved = [&] { return paramsOf(s, "settings.save").value("settings").toObject(); };
+
+        auto before = s.daemon.settings.toJson();
+        press(inbox);
+        QTRY_VERIFY(s.daemon.settings.launcher->inbox);
+        QCOMPARE(connectors::changes(saved(), before).keys(), QStringList{"launcher"});
+        QCOMPARE(saved().value("launcher").toObject(), (QJsonObject{{"agents", true}, {"inbox", true}}));
+        QTRY_VERIFY(names->isEnabled() && inbox->property("checked").toBool());
+        QVERIFY(!shown(s, "generalSave")); // nothing of it waits for Save
+
+        // Names off: the second switch goes off with them, and is greyed.
+        before = s.daemon.settings.toJson();
+        press(names);
+        QTRY_VERIFY(!s.daemon.settings.launcher->agents);
+        QCOMPARE(saved().value("launcher").toObject(), (QJsonObject{{"agents", false}, {"inbox", false}}));
+        QCOMPARE(connectors::changes(saved(), before).keys(), QStringList{"launcher"});
+        QTRY_VERIFY(names->isEnabled());
+        QVERIFY(!names->property("checked").toBool() && !inbox->property("checked").toBool() && !inbox->isEnabled());
+        QVERIFY(inbox->opacity() < 1);
+        pictures(s, "desktop-search-off", "desktopSearchSection");
+        s.window->resize(1360, 860);
+
+        press(names);
+        QTRY_VERIFY(s.daemon.settings.launcher->agents && names->isEnabled() && inbox->isEnabled());
+        QVERIFY(!inbox->property("checked").toBool() && !s.daemon.settings.launcher->inbox);
+        s.smallestWindow();
+        s.scrollTo("desktopSearchSection");
+        QVERIFY2(cutOff(s.itemNamed("desktopSearchSection")).isEmpty(), qPrintable(cutOff(s.itemNamed("desktopSearchSection")).join(", ")));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void it_is_hidden_for_an_older_core()
+    {
+        Harness s; // no capability `launcher`, though settings of its own would say something
+        s.daemon.settings.launcher = LauncherSettings{true, false};
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "settingPoll"));
+        s.settle(400);
+        QVERIFY(s.itemNamed("desktopSearchSection"));
+        QVERIFY(!shown(s, "desktopSearchSection"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void a_place_opens_the_agent_and_one_that_asks_at_its_question()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        s.window->hide();
+        s.window->openPlace(parsePlace("agent:s2"), {});
+        QTRY_COMPARE(s.controller.selectedAgentId(), QString("s2"));
+        QVERIFY(s.window->isVisible());
+        const QString asking = "s3";
+        QVERIFY(s.daemon.sessions.contains(asking));
+        Question question;
+        question.id = "q1";
+        question.kind = "choice";
+        s.daemon.ask(asking, question);
+        QTRY_VERIFY(s.controller.session(asking)->question.has_value());
+        const int answers = s.server.countOf("sessions.answer"); // the probe at every connect is one
+        s.window->openPlace(parsePlace("ask:" + asking), {});
+        QTRY_COMPARE(s.controller.selectedAgentId(), asking);
+        QTRY_VERIFY(s.controller.question()->open());
+        s.settle(300);
+        QCOMPARE(s.server.countOf("sessions.answer"), answers);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void a_gone_agent_is_said()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QSignalSpy said(&s.controller, &AppController::errorMessage);
+        s.window->hide();
+        s.window->openPlace(parsePlace("ask:gone-7"), {});
+        QTRY_COMPARE(said.size(), 1);
+        QCOMPARE(said.at(0).at(0).toString(), QString("That agent is not there any more."));
+        QVERIFY(s.window->isVisible());
+        QCOMPARE(s.controller.selectedAgentId(), QString());
+        QTRY_VERIFY(shown(s, "errorBar"));
+    }
+
+    void a_place_given_before_core_answers_waits_for_it()
+    {
+        Harness s(true, false);
+        QSignalSpy said(&s.controller, &AppController::errorMessage);
+        s.window->openPlace(parsePlace("agent:s2"), {});
+        s.settle(200);
+        QCOMPARE(s.controller.selectedAgentId(), QString());
+        QVERIFY(s.server.listen());
+        QTRY_COMPARE_WITH_TIMEOUT(s.controller.selectedAgentId(), QString("s2"), 30000);
+        for (const auto &words : std::as_const(said)) QVERIFY(words.at(0).toString() != "That agent is not there any more.");
+    }
+
+    void a_place_opens_the_inbox_on_its_item_and_the_questions()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.inboxModel()->rowCount() > 1);
+        const QString id = s.controller.inboxModel()->all().at(1).id;
+        s.openSettings("general");
+        s.window->openPlace(parsePlace("item:" + id), {});
+        QTRY_COMPARE(s.controller.section(), QString("inbox"));
+        QTRY_VERIFY(s.itemNamed("inboxList") && s.itemNamed("inboxList")->property("chosenId").toString() == id);
+        s.window->openPlace(parsePlace("questions"), {});
+        QTRY_COMPARE(s.controller.section(), QString("questions"));
+        s.window->openPlace(parsePlace("show"), {});
+        QCOMPARE(s.controller.section(), QString("questions"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void new_agent_fills_the_form_and_starts_nothing()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        const int saves = s.server.countOf("settings.save");
+        s.window->openPlace(parsePlace("new"), "fix the login");
+        QTRY_COMPARE(::textOf(s, "promptField"), QString("fix the login"));
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        s.settle(300);
+        QCOMPARE(::textOf(s, "promptField"), QString("fix the login"));
+        QCOMPARE(s.server.countOf("sessions.create"), 0);
+        QCOMPARE(s.server.countOf("settings.save"), saves);
+    }
+
+    void a_draft_in_the_new_agent_form_is_kept()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.newAgent();
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        QTRY_VERIFY(sheet->property("opened").toBool());
+        QSignalSpy said(&s.controller, &AppController::errorMessage);
+        // An empty form takes the words.
+        s.window->openPlace(parsePlace("new"), "first words");
+        QTRY_COMPARE(sheet->property("task").toString(), QString("first words"));
+        QCOMPARE(said.size(), 0);
+        sheet->setProperty("task", "my own long draft");
+        s.window->openPlace(parsePlace("new"), "other words");
+        QTRY_COMPARE(said.size(), 1);
+        QCOMPARE(sheet->property("task").toString(), QString("my own long draft"));
+        QCOMPARE(said.at(0).at(0).toString(),
+                 QString::fromUtf8("Your draft in the New agent form was kept. Not put in: \xE2\x80\x9Cother words\xE2\x80\x9D"));
+        s.window->openPlace(parsePlace("new"), {});
+        s.settle(200);
+        QCOMPARE(sheet->property("task").toString(), QString("my own long draft"));
+        QCOMPARE(said.size(), 1);
+        QCOMPARE(s.server.countOf("sessions.create"), 0);
     }
 
     void slackSettingsAreTheSwitchAndTheTriggerEmojiOnly()

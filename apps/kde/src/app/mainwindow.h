@@ -12,6 +12,7 @@
 #include <functional>
 
 #include "appcontroller.h"
+#include "place.h"
 #include "singleinstance.h"
 #include "terminalbridge.h"
 #include "terminalhost.h"
@@ -49,6 +50,9 @@ public:
     void showAgent(const QString &id, const QString &tab);
     /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.
     void showMainWindow();
+    /// Where the desktop's search leads: the window comes to the front on that place, once Core has said what there is.
+    /// Nothing is started, answered or saved. `text` is the first prompt of the New agent form.
+    void openPlace(const Place &place, const QString &text);
     /// Starts `exe` as a separate process; false when that failed. Replaced in tests.
     using Launcher = std::function<bool(const QString &exe, const QStringList &arguments)>;
     void setLauncher(Launcher launcher) { m_launcher = std::move(launcher); }
@@ -84,6 +88,9 @@ protected:
 
 private:
     void toggleFromTray();
+    /// Opens the place that waits, when what it needs has been read.
+    void openPendingPlace();
+    void openNewAgent(QObject *view, const QString &text);
     void quitNow();
     void stopAgentsForSessionEnd();
     void relaunchNow(const QString &version);
@@ -150,6 +157,8 @@ private:
     std::function<bool()> m_trayAvailable;
     std::function<bool()> m_sessionEnding;
     SingleInstance *m_instance = nullptr;
+    std::optional<std::pair<Place, QString>> m_place; ///< asked for and not opened yet
+    bool m_agentsRead = false, m_inboxRead = false, m_settingsRead = false; ///< see openPendingPlace
     QStringList m_arguments; // the command line this run started with, passed on to the new one
     QTimer m_geometryTimer;
 };
