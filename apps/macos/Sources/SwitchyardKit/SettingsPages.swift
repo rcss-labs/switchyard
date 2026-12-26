@@ -5,19 +5,19 @@ import Observation
 public enum SettingsPage: String, CaseIterable, Identifiable, Hashable, Sendable {
     case general = "General", sources = "Sources", agents = "Agents", repositories = "Repositories"
     case credentials = "Credentials", hosts = "Hosts", finish = "Finishing work", templates = "Templates"
-    case obsidian = "Obsidian export", disk = "Disk"
+    case obsidian = "Obsidian export", telemetry = "Telemetry", disk = "Disk"
 
     public var id: String { rawValue }
 
-    /// Templates and Disk are not offered by a Core that cannot do them; `templates` is nil until Core has answered.
-    public static func shown(templates: Bool?, disk: Bool) -> [SettingsPage] {
-        allCases.filter { ($0 != .templates || templates != false) && ($0 != .disk || disk) }
+    /// Templates, Telemetry and Disk are not offered by a Core that cannot do them; `templates` is nil until Core has answered.
+    public static func shown(templates: Bool?, disk: Bool, telemetry: Bool = false) -> [SettingsPage] {
+        allCases.filter { ($0 != .templates || templates != false) && ($0 != .disk || disk) && ($0 != .telemetry || telemetry) }
     }
 
     /// The page a stored name opens. Also a name from before a page was renamed.
-    public static func chosen(_ name: String, templates: Bool?, disk: Bool) -> SettingsPage {
+    public static func chosen(_ name: String, templates: Bool?, disk: Bool, telemetry: Bool = false) -> SettingsPage {
         let page = name == "Finish defaults" ? .finish : SettingsPage(rawValue: name) ?? .general
-        return shown(templates: templates, disk: disk).contains(page) ? page : .general
+        return shown(templates: templates, disk: disk, telemetry: telemetry).contains(page) ? page : .general
     }
 
     /// The page `by` rows further down the menu, or the last one in that direction.
@@ -138,6 +138,16 @@ extension AppStore {
     public func save(_ page: SettingsPage) async {
         await settingsDrafts.save(page, stored: settings) { sent in
             if await saveSettings(sent) { return (settings, nil) }
+            // Switching telemetry off must not depend on a typed address Core refuses: the stored one is kept.
+            if page == .telemetry, sent.telemetry?.on == false, let refusal = settingsError,
+               TelemetryPageModel.addressProblem(SaveBarState(text: refusal, bad: true)) != nil {
+                var kept = sent
+                kept.telemetry?.endpoint = TelemetryPageModel.draft(of: settings).endpoint
+                if await saveSettings(kept) {
+                    if toast?.message == refusal { toast = nil }
+                    return (settings, nil)
+                }
+            }
             defer { settingsError = nil }
             return (settings, settingsError ?? "The settings could not be saved.")
         }

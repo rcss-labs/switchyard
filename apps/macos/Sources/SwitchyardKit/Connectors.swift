@@ -616,6 +616,10 @@ extension CoreSettings {
         if aws != old.aws, let value = try? JSONValue(encoding: (aws ?? AwsSettings()).rebased(from: old.aws ?? AwsSettings(), onto: new.aws ?? AwsSettings())) {
             merged["aws"] = value
         }
+        // Telemetry too: a draft of one name must not put `on` back.
+        if telemetry != old.telemetry, let value = try? JSONValue(encoding: (telemetry ?? TelemetrySettings()).rebased(from: old.telemetry ?? TelemetrySettings(), onto: new.telemetry ?? TelemetrySettings())) {
+            merged["telemetry"] = value
+        }
         guard let data = try? CoreJSON.encoder.encode(JSONValue.object(merged)),
               let result = try? CoreJSON.decoder.decode(CoreSettings.self, from: data) else { return self }
         return result
