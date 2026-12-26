@@ -22,7 +22,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use switchyard_proto::rpc::method;
-use switchyard_proto::{Launch, LaunchHelper};
+use switchyard_proto::{Launch, LaunchHelper, MessageFate};
 use translate::{is_id, Conversation, Seen, Step};
 
 /// The server's event stream has this long to open.
@@ -148,14 +148,18 @@ pub fn start(
     terminal_env: &[(String, String)],
     stop: &mut dyn FnMut() -> bool,
     say: &dyn Fn(&str),
+    // What became of the launch's message, for the report of the run's end.
+    fate: &mut Option<MessageFate>,
 ) -> Start {
+    // Until it is posted, it is not in the conversation.
+    let message = helper.first_message.is_some() || helper.next_message.is_some();
+    *fate = message.then_some(MessageFate::NotSent);
     if let Err(why) = server::check(helper) {
         return Start::Refused(why);
     }
     let Some(conversation) = conversation_of(&launch.argv) else {
         return Start::Refused("the launch of OpenCode names no conversation".into());
     };
-    let message = helper.first_message.is_some() || helper.next_message.is_some();
     let content = rules::content_for(launch, terminal_env, say);
     let alone = |unsent| {
         Start::Alone(Alone {
@@ -181,7 +185,7 @@ pub fn start(
         reporting: None,
         stopping: None,
     };
-    match opencode.join(helper, launch, &conversation, stop) {
+    match opencode.join(helper, launch, &conversation, stop, fate) {
         Ok(()) => Start::Joined(Box::new(opencode)),
         Err(Unjoined::Stopped) => Start::Stopped,
         Err(Unjoined::Failed) => {
@@ -266,6 +270,7 @@ impl Opencode {
         launch: &Launch,
         id: &str,
         stop: &mut dyn FnMut() -> bool,
+        fate: &mut Option<MessageFate>,
     ) -> Result<(), Unjoined> {
         let failed = || Unjoined::Failed;
         let api = self.server.api().clone();
@@ -327,6 +332,9 @@ impl Opencode {
             Some(first) if empty => Some(first),
             _ => helper.next_message.as_ref(),
         };
+        if message.is_none() {
+            *fate = None;
+        }
         // The first message is left out: without a word from here Core would take the agent for
         // working until a turn that does not come.
         if message.is_none() && helper.first_message.is_some() && !active {
@@ -342,6 +350,8 @@ impl Opencode {
             if stop() {
                 return Err(Unjoined::Stopped);
             }
+            // From here on only the server's word says where the message is.
+            *fate = None;
             let sent = {
                 let api = api.clone();
                 unless_stopped(stop, move || {
@@ -353,11 +363,13 @@ impl Opencode {
                 // It may have been taken all the same: the server is asked before it is stopped.
                 let after = ask_held(&api, id, stop)?;
                 if after.ids.is_subset(&before.ids) {
+                    *fate = after.whole.then_some(MessageFate::NotSent);
                     return Err(Unjoined::Unanswered {
                         unsent: after.whole,
                     });
                 }
             }
+            *fate = Some(MessageFate::Taken);
             conversation.expect_turn();
         }
         self.told_first = Some((conversation, first, events));

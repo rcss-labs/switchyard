@@ -500,7 +500,7 @@ impl Engine {
         let whole = (session.host == LOCAL_HOST).then(|| env.clone());
         self.agent_envs.started(&session.id, added, whole);
         self.account_at_start(&session.id);
-        let mut replaced = false;
+        let replaced;
         let restart = {
             let mut inner = self.runs();
             let slot = inner.slot(&session.id);

@@ -430,8 +430,7 @@ impl Yard {
             again,
             launches.clone(),
             causes.clone(),
-            pid.clone(),
-            message.clone(),
+            (pid.clone(), message.clone()),
             told,
         ));
         let yard = Yard {
@@ -520,8 +519,8 @@ async fn serve(
     claim: Value,
     launches: Arc<Mutex<Vec<Launch>>>,
     causes: Arc<Mutex<Vec<String>>>,
-    pid: Arc<Mutex<u32>>,
-    message: Arc<Mutex<Option<&'static str>>>,
+    // What the test reads and sets: the CLI's pid, and the word on the message.
+    (pid, message): (Arc<Mutex<u32>>, Arc<Mutex<Option<&'static str>>>),
     mut told: mpsc::UnboundedReceiver<Do>,
 ) {
     let session = launch.env["SWITCHYARD_SESSION_ID"].clone();

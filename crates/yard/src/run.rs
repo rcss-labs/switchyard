@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
-    error_code, method, ExitCause, Launch, LaunchKind, RpcError, RunExit, StopPlan,
+    error_code, method, ExitCause, Launch, LaunchKind, MessageFate, RpcError, RunExit, StopPlan,
 };
 
 /// Looked at every this often while a CLI runs.
@@ -517,13 +517,14 @@ enum Next {
     Done(i32),
 }
 
-/// The end of a run whose CLI was never started.
-fn not_started() -> RunExit {
+/// The end of a run whose CLI was never started. Its message may have gone to the server all the
+/// same.
+fn not_started(message: Option<MessageFate>) -> RunExit {
     RunExit {
         exit_code: Some(127),
         signal: None,
         cause: ExitCause::Exited,
-        next_message: None,
+        next_message: message,
     }
 }
 
@@ -650,10 +651,13 @@ impl Runner {
 
     /// Tells Core the run ended. Bounded: the terminal may be going away.
     fn report_exit(&mut self, run_id: &str, exit: &RunExit) {
-        let params = json!({
+        let mut params = json!({
             "session_id": self.session, "run_id": run_id,
             "exit_code": exit.exit_code, "signal": exit.signal, "cause": exit.cause,
         });
+        if let Some(fate) = exit.next_message {
+            params["next_message"] = json!(fate);
+        }
         let end = Instant::now() + Duration::from_secs(4);
         loop {
             if self.link.as_mut().is_some_and(|l| l.pump()) {
@@ -683,6 +687,7 @@ impl Runner {
         let mut server = None;
         let mut alone = None;
         let mut screen = None;
+        let mut message = None;
         if let Some(helper) = &launch.helper {
             // Until the screen has the terminal, Ctrl-C reaches this process. It ends what was
             // started like SIGTERM: on a Mac nothing else ends the server.
@@ -697,7 +702,15 @@ impl Runner {
                 }
                 told.is_some() || stop_requested().is_some() || terminal_hung_up()
             };
-            match opencode::start(helper, launch, &self.terminal_env, &mut stop, &say) {
+            let started = opencode::start(
+                helper,
+                launch,
+                &self.terminal_env,
+                &mut stop,
+                &say,
+                &mut message,
+            );
+            match started {
                 opencode::Start::Joined(joined) => {
                     screen = Some(joined.screen(launch, &self.terminal_env));
                     server = Some(joined);
@@ -713,7 +726,7 @@ impl Runner {
                         exit_code: None,
                         signal: None,
                         cause,
-                        next_message: None,
+                        next_message: message,
                     };
                     self.report_exit(&launch.run_id, &exit);
                     return Ok(match cause {
@@ -724,7 +737,7 @@ impl Runner {
                     });
                 }
                 opencode::Start::Refused(why) => {
-                    self.report_exit(&launch.run_id, &not_started());
+                    self.report_exit(&launch.run_id, &not_started(message));
                     return Err(Failure::new(why));
                 }
             }
@@ -735,7 +748,7 @@ impl Runner {
                 // Only the program and the system's reason: not the arguments (a prompt) and
                 // not the environment.
                 drop(server);
-                self.report_exit(&launch.run_id, &not_started());
+                self.report_exit(&launch.run_id, &not_started(message));
                 return Err(Failure::new(format!("could not start {program}: {e}")));
             }
         };
@@ -854,7 +867,7 @@ impl Runner {
             }
         };
 
-        let exit = match natural {
+        let mut exit = match natural {
             Some((exit_code, signal)) => {
                 // The CLI ended by itself; what it started may still run.
                 if let Some(server) = &mut server {
@@ -901,6 +914,7 @@ impl Runner {
                 say(line);
             }
         }
+        exit.next_message = message;
         self.report_exit(&launch.run_id, &exit);
         Ok(match exit.cause {
             _ if restart => Next::Restart,
