@@ -26,7 +26,10 @@ stand-in. It plays the apps and the browser and checks:
   - the row says how long the owner is free before the next meeting
   - in a meeting a notice does not arrive; "Show them now" sends one summary, and the same
     meeting does not hold again
+  - a restart of Core in a meeting loses no held notice, and the summary comes once
   - the same with a hold by hand and no meeting
+  - before a meeting one notice names the agent that waits (scripts/fake-agent.sh stands in for
+    Claude)
   - a login that ended is told by a notice and in the row, and its meetings hold nothing
   - no token, code, client secret or meeting title is in a file or log line of Core
 
@@ -54,6 +57,10 @@ core_socket=""
 google_pid=""
 listener_pid=""
 signin_pid=""
+terminal_pid=""
+contained=()
+listeners=0
+flip=true
 page=""
 failures=0
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -115,6 +122,7 @@ cleanup() {
   # A second Ctrl-C, or a reader that is gone, must not leave half of it behind.
   trap '' INT TERM HUP PIPE
   stop "$signin_pid"
+  stop "$terminal_pid"
   stop "$listener_pid"
   stop "$core_pid"
   stop "$google_pid"
@@ -138,13 +146,14 @@ require_tools() {
 
 # Built with nothing of the caller's environment but what cargo needs.
 build_core() {
-  say "building Switchyard's Core"
+  say "building Switchyard's Core and yard"
   local keep=(HOME="$HOME" PATH="$PATH" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}") name
   for name in CARGO_HOME RUSTUP_HOME CARGO_TARGET_DIR; do
     [[ -z ${!name:-} ]] || keep+=("$name=${!name}")
   done
-  (cd "$root" && env -i "${keep[@]}" cargo build -q -p switchyard-core) || abort "Core did not build"
+  (cd "$root" && env -i "${keep[@]}" cargo build -q -p switchyard-core -p yard) || abort "Core did not build"
   core_bin="${CARGO_TARGET_DIR:-$root/target}/debug/switchyard-core"
+  yard_bin="${CARGO_TARGET_DIR:-$root/target}/debug/yard"
 }
 
 # ---- the stand-in ----------------------------------------------------------------
@@ -168,6 +177,9 @@ start_google() {
   google="http://127.0.0.1:$(cat "$work/google.port")"
   say "the stand-in of Google answers on $google"
 }
+
+# jq reads ~/.jq, so it gets the home of this run.
+jq() { env HOME="$work/home" jq "$@"; }
 
 # Nothing of the caller's curl settings or proxy.
 web() { curl -q --noproxy '*' -sS --max-time 20 "$@"; }
@@ -196,20 +208,29 @@ esac
 E
   printf '#!/bin/sh\necho "b false"\n' >"$work/bin/busctl"
   printf '#!/bin/sh\nexit 1\n' >"$work/bin/kwallet-query"
-  # Core asks it for its version; no agent is started.
-  printf '#!/bin/sh\necho "2.1.300 (Claude Code)"\n' >"$work/bin/fake-agent"
+  # Claude for the one agent of the run: it says its version to Core and else is fake-agent.sh.
+  cat >"$work/bin/fake-agent" <<E
+#!/bin/sh
+[ "\$1" != --version ] || { echo "2.1.300 (Claude Code)"; exit 0; }
+exec "$root/scripts/fake-agent.sh" "\$@"
+E
+  printf '[user]\n\tname = e2e\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n' >"$work/home/.gitconfig"
   chmod 700 "$work/bin/"*
+}
+
+# What runs a program of this run with nothing of the caller's environment: no token, no session
+# bus and a home of its own. An array, not a function, so that `&` gives the program's own pid.
+set_contained() {
+  contained=(env -i HOME="$work/home" USER=e2e SHELL=/bin/sh PATH="$work/bin:/usr/bin:/bin" TERM=xterm-256color
+    XDG_RUNTIME_DIR="$work/run" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent DOCKER_HOST=unix:///nonexistent
+    SWITCHYARD_SOCKET="$work/run/core.sock" SWITCHYARD_DATA_DIR="$work/data" SWITCHYARD_AGENT_SOCKET_DIR="$work/agents"
+    SWITCHYARD_SECRET_STORE=secret-service SWITCHYARD_CLAUDE="$work/bin/fake-agent" SWITCHYARD_CODEX=/bin/false
+    SWITCHYARD_GOOGLE_URL="$google")
 }
 
 start_core() {
   core_socket="$work/run/core.sock"
-  # Nothing of the caller's: no token, no session bus, and a home of its own.
-  env -i HOME="$work/home" USER=e2e SHELL=/bin/sh PATH="$work/bin:/usr/bin:/bin" TERM=xterm-256color \
-    XDG_RUNTIME_DIR="$work/run" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent DOCKER_HOST=unix:///nonexistent \
-    SWITCHYARD_SOCKET="$core_socket" SWITCHYARD_DATA_DIR="$work/data" SWITCHYARD_AGENT_SOCKET_DIR="$work/agents" \
-    SWITCHYARD_SECRET_STORE=secret-service SWITCHYARD_CLAUDE="$work/bin/fake-agent" SWITCHYARD_CODEX=/bin/false \
-    SWITCHYARD_GOOGLE_URL="$google" \
-    "$core_bin" >>"$work/core.log" 2>&1 </dev/null &
+  "${contained[@]}" "$core_bin" >>"$work/core.log" 2>&1 </dev/null &
   core_pid=$!
   local _
   for _ in $(seq 1 100); do
@@ -263,6 +284,14 @@ with open(sys.argv[3], "ab", buffering=0) as out:
   abort "Core did not answer $1"
 }
 
+# The events, on a connection of its own for each Core.
+listen() {
+  stop "$listener_pid"
+  listeners=$((listeners + 1))
+  hold_open events.subscribe "$work/events.$listeners.jsonl"
+  listener_pid=$held_pid
+}
+
 # wait_for SECONDS "what is waited for" COMMAND...
 wait_for() {
   local deadline=$((SECONDS + $1)) what="$2"
@@ -282,13 +311,20 @@ core_says() { # method, filter
 
 # The notices that arrived, one JSON object a line.
 notices() {
-  jq -c 'select(.method == "event") | .params | select(.type == "notice") | .data' "$work/events.jsonl"
+  cat "$work"/events.*.jsonl | jq -c 'select(.method == "event") | .params | select(.type == "notice") | .data'
 }
 count_notices() { notices | jq -s "[.[] | select($1)] | length"; }
 has_notices() { (($(count_notices "$1") >= $2)); }
 
-# What the card does when it opens: Core asks Google at once.
-open_card() { rpc calendar.accounts </dev/null >/dev/null; }
+# Core asks Google at once when a calendar setting is saved with another value. The one flipped
+# here changes nothing of these events, which all have guests. The card (calendar.accounts) asks
+# too, but only once a minute.
+ask_now() {
+  local calendar
+  calendar="$(rpc settings.get </dev/null | jq -c --argjson on "$flip" '.calendar | .without_guests = $on')"
+  rpc settings.save >/dev/null <<<"{\"settings\":{\"calendar\":$calendar}}"
+  if [[ $flip == true ]]; then flip=false; else flip=true; fi
+}
 
 # A Yumdrake token that the stand-in refuses makes Core send one "is not connected any more".
 make_notice() {
@@ -358,7 +394,7 @@ scenario_sign_in() {
 # ---- the meeting and the hold ----------------------------------------------------
 
 scenario_free() {
-  open_card
+  ask_now
   wait_for 90 "the next meeting" core_says calendar.now '.next.title == "Sprint review"'
   core_says calendar.now '.meeting == null and .problem == null and (.free_minutes | . >= 40 and . <= 48) and
       (.next.join_url | startswith("https://"))' ||
@@ -381,7 +417,7 @@ scenario_notice_arrives() {
 scenario_meeting() {
   local before
   move_meeting -60
-  open_card
+  ask_now
   wait_for 90 "the hold of the meeting" core_says hold.get '.on and .reason == "meeting"'
   core_says calendar.now '.meeting.title == "Sprint review"' || abort "the row is $(rpc calendar.now </dev/null)"
   before="$(count_notices "$refused_yumdrake")"
@@ -395,20 +431,116 @@ scenario_meeting() {
   rpc hold.release </dev/null >/dev/null
   wait_for 10 "the summary" has_notices '.kind == "hold_summary"' 1
   has_notices '.kind == "hold_summary" and .title == "While you were in Sprint review" and
-      (.body | contains("Yumdrake is not connected any more"))' 1 ||
+      (.body | contains("Yumdrake") and contains("is not connected any more"))' 1 ||
     abort "the summary is $(notices | grep hold_summary)"
   # Longer than a tick of the calendar, which finds the same meeting again.
-  open_card
+  ask_now
   sleep 35
   core_says hold.get '.on == false' || abort "the meeting holds again after \"Show them now\""
   (($(count_notices '.kind == "hold_summary"') == 1)) || abort "there is more than one summary"
   pass "\"Show them now\" sends one summary and the same meeting does not hold again"
 }
 
+scenario_restart() {
+  local before held
+  # "Show them now" holds again only for a meeting that starts after it: this one begins now.
+  move_meeting -5
+  ask_now
+  wait_for 90 "the hold of the next meeting" core_says hold.get '.on and .reason == "meeting"'
+  before="$(count_notices "$refused_yumdrake")"
+  make_notice
+  wait_for 10 "the notice to be kept" core_says hold.get '.held >= 1'
+  held="$(rpc hold.get </dev/null | jq .held)"
+  [[ -s $work/data/held_notices.json ]] || abort "there is no file of held notices"
+  stop "$core_pid"
+  core_pid=""
+  rm -f "$core_socket" # so that the new Core is waited for, not the old one's socket
+  start_core
+  listen
+  # Core waits for the calendar before it decides; the meeting still runs, so the hold goes on.
+  wait_for 90 "the meeting after the restart" core_says calendar.now '.meeting.title == "Sprint review"'
+  sleep 35
+  core_says hold.get ".on and .reason == \"meeting\" and .held >= $held" ||
+    abort "after the restart hold.get is $(rpc hold.get </dev/null), $held were held"
+  (($(count_notices '.kind == "hold_summary"') == 1)) || abort "a summary came at the restart"
+  (($(count_notices "$refused_yumdrake") == before)) || abort "a held notice arrived at the restart"
+  rpc hold.release </dev/null >/dev/null
+  wait_for 10 "the summary after the restart" has_notices '.kind == "hold_summary"' 2
+  sleep 20
+  (($(count_notices '.kind == "hold_summary"') == 2)) || abort "the summary of the restart came more than once"
+  (($(count_notices '.kind == "hold_summary" and .title == "While you were in Sprint review" and
+      (.body | contains("Yumdrake") and contains("is not connected any more"))') == 2)) ||
+    abort "the summary is $(notices | grep hold_summary | tail -n 1)"
+  pass "a restart in a meeting keeps the held notice, and the summary comes once"
+}
+
+# One agent, run by `yard run` on a pty as an app runs it, with a question in its terminal.
+start_waiting_agent() {
+  local session
+  session="$("${contained[@]}" "$yard_bin" new --json --scratch --name e2e-waits 2>>"$work/yard.err" | jq -re .id)" ||
+    abort "no agent was made: $(cat "$work/yard.err")"
+  wait_for 60 "the agent's folder" core_says_of "$session" '.state != "preparing"'
+  mkfifo "$work/keys"
+  "${contained[@]}" "$(command -v python3)" -I -c '
+import os, pty, select, sys
+yard, session, keys_path, screen_path = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(yard, [yard, "run", session])
+keys = os.open(keys_path, os.O_RDWR)
+with open(screen_path, "ab", buffering=0) as screen:
+    while True:
+        for ready in select.select([fd, keys], [], [])[0]:
+            try:
+                data = os.read(ready, 65536)
+            except OSError:
+                data = b""
+            if ready == keys:
+                os.write(fd, data)
+            elif data:
+                screen.write(data)
+            else:
+                sys.exit(0)
+' "$yard_bin" "$session" "$work/keys" "$work/screen" </dev/null >/dev/null 2>"$work/terminal.err" &
+  terminal_pid=$!
+  wait_for 30 "the agent in its terminal" grep -qsF "fake agent ready" "$work/screen"
+  printf 'ask May I run make?\r' >"$work/keys"
+  wait_for 30 "the agent to wait for the owner" core_says_of "$session" '.state == "waiting_on_me"'
+}
+
+core_says_of() { # session, filter
+  local answer
+  answer="$(rpc sessions.get <<<"{\"id\":\"$1\"}")"
+  jq -e "$2" <<<"$answer" >/dev/null
+}
+
+# Nothing holds here: the last meeting was released and none runs.
+scenario_word_before() {
+  local until
+  move_meeting 10800
+  ask_now
+  wait_for 90 "the meeting to be gone" core_says calendar.now '.meeting == null and .next == null'
+  start_waiting_agent
+  (($(count_notices '.kind == "meeting_soon"') == 0)) || abort "a word before came with no meeting near"
+  move_meeting 300
+  ask_now
+  wait_for 90 "the word before the meeting" has_notices '.kind == "meeting_soon"' 1
+  # It lasts 30 minutes.
+  until="$(rpc calendar.now </dev/null | jq -re .next.end)"
+  until="$(date -d "$until" +%H:%M)"
+  has_notices ".kind == \"meeting_soon\" and (.title | test(\"^Sprint review in [45] minutes$\")) and
+      .body == \"1 agent waits for you: e2e-waits. They wait until $until.\"" 1 ||
+    abort "the word before is $(notices | grep meeting_soon)"
+  # Longer than a tick.
+  sleep 35
+  (($(count_notices '.kind == "meeting_soon"') == 1)) || abort "the word before came more than once"
+  pass "before the meeting one notice names the agent that waits"
+}
+
 scenario_by_hand() {
   local before
   move_meeting 10800
-  open_card
+  ask_now
   wait_for 90 "the meeting to be gone" core_says calendar.now '.meeting == null and .next == null'
   rpc hold.start <<<'{"minutes":60}' >/dev/null
   core_says hold.get '.on and .reason == "manual" and .held == 0' || abort "hold.get is $(rpc hold.get </dev/null)"
@@ -418,7 +550,7 @@ scenario_by_hand() {
   sleep 2
   (($(count_notices "$refused_yumdrake") == before)) || abort "a notice arrived during the hold by hand"
   rpc hold.release </dev/null >/dev/null
-  wait_for 10 "the second summary" has_notices '.kind == "hold_summary"' 2
+  wait_for 10 "the third summary" has_notices '.kind == "hold_summary"' 3
   has_notices '.kind == "hold_summary" and .title == "While notifications were held"' 1 ||
     abort "the summary is $(notices | grep hold_summary | tail -n 1)"
   core_says hold.get '.on == false' || abort "the hold did not end"
@@ -427,15 +559,16 @@ scenario_by_hand() {
 
 scenario_login_ended() {
   control end-logins '{}'
-  open_card
+  ask_now
   wait_for 90 "the account to be refused" core_says calendar.accounts '.accounts[0].state == "refused"'
   # The login is a few minutes old, so the notice names a project in "Testing".
   wait_for 10 "the notice of the ended login" has_notices \
     '.kind == "connector_refused" and .connector == "calendar" and (.body | contains("Testing"))' 1
   wait_for 40 "the row to say it" core_says calendar.now \
     '(.problem // "") | contains("dana@example.com") and contains("hold nothing")'
-  move_meeting -60
-  open_card
+  # One that would hold: it starts after the last click.
+  move_meeting -5
+  ask_now
   sleep 35
   core_says hold.get '.on == false' || abort "the meeting of an ended login holds"
   (($(count_notices '.connector == "calendar"') == 1)) || abort "the ended login was told more than once"
@@ -472,16 +605,18 @@ main() {
   build_core
   write_secret_store
   start_google
+  set_contained
   start_core
-  hold_open events.subscribe "$work/events.jsonl"
-  listener_pid=$held_pid
+  listen
   scenario_client
   scenario_refused_sign_ins
   scenario_sign_in
   scenario_free
   scenario_notice_arrives
   scenario_meeting
+  scenario_restart
   scenario_by_hand
+  scenario_word_before
   scenario_login_ended
   scenario_nothing_written
 }

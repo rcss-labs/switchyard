@@ -54,8 +54,8 @@ class Google:
         self.refresh_tokens = {}  # token -> granted scopes
         self.access_tokens = {}  # token -> when it ends
         self.started = now()
-        # "Free for 48 minutes", with the seconds a sign-in takes to spare.
-        self.meeting = (self.started + datetime.timedelta(minutes=48, seconds=50), 30)
+        # "Free for 48 minutes": Core counts a started minute, and a sign-in takes some seconds.
+        self.meeting = (self.started + datetime.timedelta(minutes=47, seconds=50), 30)
 
     def events(self, calendar):
         def at(minutes):
