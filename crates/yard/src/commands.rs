@@ -113,6 +113,7 @@ pub enum ServersCommand {
     #[command(hide = true)]
     HostKey {
         id: String,
+        attempt: String,
         asked: String,
         key_type: String,
         key: String,
@@ -458,10 +459,14 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             }
             Some(ServersCommand::HostKey {
                 id,
+                attempt,
                 asked,
                 key_type,
                 key,
-            }) => crate::servers::host_key(&id, &asked, &key_type, &key),
+            }) => {
+                crate::servers::host_key(&ctx, &id, &attempt, &asked, &key_type, &key, out);
+                Ok(())
+            }
         },
         Command::Connect(args) => {
             let _ = out.flush();
