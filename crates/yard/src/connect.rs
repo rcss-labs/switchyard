@@ -46,7 +46,9 @@ const MAX_HELD: usize = 8192;
 pub struct ConnectArgs {
     /// The server's name
     pub name: String,
-    /// Seconds until the command is ended (0: never). Without a terminal: 600
+    /// Seconds until ssh is ended (0: never). Without a terminal: 600. The command
+    /// may still run on the server after that, after Ctrl-C or after a kill, as with
+    /// plain ssh. To end it there: `timeout 60 COMMAND` (Linux)
     #[arg(long, value_name = "SECONDS")]
     pub timeout: Option<u64>,
     /// Log in, run nothing, report
@@ -919,7 +921,7 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
     match ended.stopped {
         Some(Stopped::Time) => {
             say(&format!(
-                "{name}: stopped after {} seconds. What it started on the server may go on there.",
+                "{name}: stopped after {} seconds. The command may still run on the server. To end it there, run it as `timeout 60 COMMAND` (Linux).",
                 args.timeout.unwrap_or(DEFAULT_LIMIT)
             ));
             return Ok(NOT_RUN);

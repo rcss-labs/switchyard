@@ -1146,10 +1146,19 @@ fn the_time_limit_ends_ssh() {
     assert!(began.elapsed() < Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(255));
     assert!(
-        stderr(&out).starts_with("yard connect: db1: stopped after 1 seconds."),
+        stderr(&out).starts_with(
+            "yard connect: db1: stopped after 1 seconds. The command may still run on the server."
+        ),
         "{}",
         stderr(&out)
     );
+    let help = w.yard(&["connect", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(help.contains("may still run on the server"), "{help}");
+    assert!(help.contains("timeout 60 COMMAND"), "{help}");
     let stopped = json!("yard: stopped at the time limit");
     assert_eq!(w.results(), [("failed".to_string(), stopped)]);
 
