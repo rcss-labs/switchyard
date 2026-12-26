@@ -61,6 +61,8 @@ struct CoreState {
     away: AtomicBool,
     /// What an agent reports is taken and never answered.
     hangs: AtomicBool,
+    /// Core takes a permission request and gives it no question id.
+    no_question: AtomicBool,
     changed: Condvar,
     questions: Mutex<u32>,
 }
@@ -111,6 +113,12 @@ fn serve(stream: UnixStream, state: Arc<CoreState>) {
                         continue;
                     }
                 },
+                "hook.event"
+                    if params["event"] == "PermissionRequest"
+                        && state.no_question.load(Ordering::SeqCst) =>
+                {
+                    json!({})
+                }
                 "hook.event" if params["event"] == "PermissionRequest" => {
                     let mut n = state.questions.lock().unwrap();
                     *n += 1;
@@ -1626,6 +1634,83 @@ fn an_answer_of_core_that_cannot_be_read_is_not_asked_for_in_a_loop() {
     let asked = rig.all("hook.answer").len();
     assert!((2..=6).contains(&asked), "{asked}");
     assert!(rig.replies().is_empty());
+    yard.end();
+    rig.all_gone();
+}
+
+/// Threads of the `yard run` process (Linux only: the count is read from /proc).
+#[cfg(target_os = "linux")]
+fn threads_of(yard: &Yard) -> usize {
+    std::fs::read_dir(format!("/proc/{}/task", yard.pid()))
+        .unwrap()
+        .count()
+}
+
+#[test]
+fn many_requests_are_asked_sixteen_at_a_time() {
+    let rig = Rig::new();
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "500")]);
+    rig.wait_event("PermissionRequest", 16);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rig.count("PermissionRequest"), 16);
+    #[cfg(target_os = "linux")]
+    assert!(threads_of(&yard) < 60, "{} threads", threads_of(&yard));
+    let began = Instant::now();
+    // SAFETY: our own child.
+    unsafe { libc::kill(yard.pid(), libc::SIGTERM) };
+    yard.wait(20);
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    rig.all_gone();
+}
+
+#[test]
+fn when_one_is_answered_the_next_is_asked() {
+    let rig = Rig::new();
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "20")]);
+    rig.wait_event("PermissionRequest", 16);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(rig.count("PermissionRequest"), 16);
+    rig.answer("q1", "once");
+    let next = rig.wait_event("PermissionRequest", 17);
+    assert_eq!(next["tool_input"]["resources"], json!(["per_17"]));
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn all_requests_are_asked_in_the_end() {
+    let rig = Rig::new();
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "250")]);
+    rig.wait_event("PermissionRequest", 16);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(rig.count("PermissionRequest"), 16);
+    #[cfg(target_os = "linux")]
+    assert!(threads_of(&yard) < 60, "{} threads", threads_of(&yard));
+    for n in 1..=250 {
+        rig.wait_event("PermissionRequest", n);
+        rig.answer(&format!("q{n}"), "once");
+    }
+    wait_until("every reply", 60, || rig.replies().len() == 250);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_request_core_takes_without_a_question_is_told_once() {
+    let rig = Rig::new();
+    rig.core.no_question.store(true, Ordering::SeqCst);
+    let case = rig.case(&[of_root("session.execution.started")]);
+    let mut yard = rig.play(&case, &[("REQUESTS", "1")]);
+    rig.wait_event("PermissionRequest", 1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(rig.count("PermissionRequest"), 1);
     yard.end();
     rig.all_gone();
 }

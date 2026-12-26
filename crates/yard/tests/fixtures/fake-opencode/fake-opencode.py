@@ -220,6 +220,7 @@ class State:
         self.next_turn = 0
         self.sent = 0
         self.cut_done, self.down_until = False, 0.0
+        self.asked_many = False  # FAKE_OPENCODE_REQUESTS is sent once, after the first prompt
 
     def keep(self):
         if switch("RECORD"):
@@ -344,6 +345,11 @@ class State:
                 {"id": "msg_" + os.urandom(8).hex(), "type": "user", "text": text}
             )
             self.keep()
+            if switch("REQUESTS") and not self.asked_many:
+                self.asked_many = True
+                for n in range(1, int(switch("REQUESTS")) + 1):
+                    request = {"id": "per_%d" % n, "sessionID": sid, "action": "shell", "resources": ["per_%d" % n]}
+                    self.send(json.dumps({"id": "evt", "type": "permission.asked", "data": request}))
         self.turns.put(None)
 
 
