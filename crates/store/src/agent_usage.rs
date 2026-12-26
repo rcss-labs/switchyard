@@ -34,6 +34,24 @@ fn put(conn: &Connection, session_id: &str, totals: &Totals) -> Result<()> {
     Ok(())
 }
 
+/// The totals are another program's word: figures beyond any real one would end the sums.
+fn capped(totals: &Totals) -> Totals {
+    const TOKENS: u64 = 1_000_000_000_000_000;
+    const COST: f64 = 1e9;
+    let cost = |c: f64| match c.is_finite() {
+        true => c.clamp(0.0, COST),
+        false => 0.0,
+    };
+    Totals {
+        input_tokens: totals.input_tokens.min(TOKENS),
+        output_tokens: totals.output_tokens.min(TOKENS),
+        cache_read_tokens: totals.cache_read_tokens.min(TOKENS),
+        cache_write_tokens: totals.cache_write_tokens.min(TOKENS),
+        cost_usd: totals.cost_usd.map(cost),
+        ..totals.clone()
+    }
+}
+
 /// What the totals grew by: input, output, cache read, cache write and cost. `None` when one of
 /// the token totals went down.
 fn growth(before: &Totals, now: &Totals) -> Option<([u64; 4], f64)> {
@@ -67,6 +85,7 @@ impl Store {
     /// they name, and keeps them, in one step. Totals that went down are a new base and add
     /// nothing.
     pub fn count_usage(&self, session_id: &str, day: NaiveDate, totals: &Totals) -> Result<()> {
+        let totals = &capped(totals);
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = seen(&tx, session_id, &totals.conversation_id)?.unwrap_or_default();
