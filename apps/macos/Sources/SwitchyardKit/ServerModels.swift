@@ -173,22 +173,9 @@ public struct ServerInput: Equatable, Sendable {
     }
 }
 
-/// The field of the form a refusal of Core's is about.
-public enum ServerField: Hashable, Sendable {
-    case name, protocolField, address, port, user, auth, keyFile, secret
-
-    /// Core names the field in its sentence, and in no other way.
-    public static func named(in message: String) -> ServerField? {
-        let text = message.lowercased()
-        // Its end is the server's name, which can hold any of the words below.
-        if text.contains("already has a server named") { return .name }
-        if text.contains("their own fields") { return .address }
-        if text.contains("key file") || text.contains("key_file") { return .keyFile }
-        let words = Set(text.split { !$0.isLetter }.map(String.init))
-        let order: [(String, ServerField)] = [("password", .secret), ("passphrase", .secret), ("secret", .secret), ("user", .user),
-                                              ("protocol", .protocolField), ("auth", .auth), ("port", .port), ("address", .address), ("name", .name)]
-        return order.first { words.contains($0.0) }?.1
-    }
+/// The field of the form a refusal of Core's is about, as its `data.field` names it.
+public enum ServerField: String, Hashable, Sendable {
+    case name, protocolField = "protocol", address, port, user, auth, keyFile = "key_file", secret
 }
 
 /// What is typed into "Add server" and "Edit".

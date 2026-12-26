@@ -142,7 +142,7 @@ public final class ServersModel {
             editor.saving = false
             let words = Self.words(of: error)
             editor.refusal = words
-            editor.refusedField = ServerField.named(in: words)
+            if case CoreError.refused(let field, _) = error { editor.refusedField = ServerField(rawValue: field) }
             return
         }
         editor.saving = false

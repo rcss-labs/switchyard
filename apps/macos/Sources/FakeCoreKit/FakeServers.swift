@@ -59,9 +59,9 @@ public final class FakeServers: @unchecked Sendable {
             var port: Int?
             if case .number(let n)? = input["port"] { port = Int(n) }
             if list.contains(where: { $0.name.lowercased() == name.lowercased() && $0.id != field("id") }) {
-                throw RPCFailure(CoreError.conflictCode, "This agent already has a server named \(list.first { $0.name.lowercased() == name.lowercased() }!.name).")
+                throw RPCFailure(CoreError.conflictCode, "This agent already has a server named \(list.first { $0.name.lowercased() == name.lowercased() }!.name).", data: ["field": "name"])
             }
-            if address.contains("@") || address.contains("://") { throw RPCFailure(-32602, "Put the user name and the port into their own fields.") }
+            if address.contains("@") || address.contains("://") { throw RPCFailure(-32602, "Put the user name and the port into their own fields.", data: ["field": "address"]) }
             made += 1
             var server = AgentServer(id: "srv\(made)", name: name, proto: field("protocol") ?? "", address: address, port: port,
                                      user: field("user"), auth: auth, keyFile: field("key_file"))

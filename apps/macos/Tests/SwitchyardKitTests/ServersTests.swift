@@ -297,21 +297,23 @@ import FakeCoreKit
         #expect(!server.receivedMethods.contains("servers.try"))
     }
 
-    @Test func theFieldARefusalNamesIsFound() {
-        let cases: [(String, ServerField?)] = [
-            ("This agent already has a server named user-port.", .name),
-            ("Put the user name and the port into their own fields.", .address),
-            ("the name must be 1 to 40 letters, digits, - _ or .", .name),
-            ("the user name may not begin with -", .user),
-            ("the address may hold letters and digits", .address),
-            ("the port must be 1 to 65535", .port),
-            ("key_file is required with auth key_file", .keyFile),
-            ("The password could not be written to the key store.", .secret),
-            ("the secret is longer than 8192 bytes", .secret),
-            ("an unsupported protocol", .protocolField),
-            ("This agent already has 20 servers.", nil),
-        ]
-        for (message, field) in cases { #expect(ServerField.named(in: message) == field, "\(message)") }
+    @Test func theFieldIsTheOneCoreNamesInTheRefusal() async throws {
+        let (server, store) = try await shown()
+        defer { store.stop(); server.stop() }
+        let cases: [(String, ServerField?)] = [("name", .name), ("protocol", .protocolField), ("address", .address), ("port", .port),
+                                               ("user", .user), ("auth", .auth), ("key_file", .keyFile), ("secret", .secret), ("jump_host", nil)]
+        store.servers.add(to: "s1")
+        let editor = try #require(store.servers.editor)
+        editor.draft.name = "a"; editor.draft.address = "b"
+        for (field, expected) in cases {
+            server.override = { method, _ in method == "servers.save" ? .failure(RPCFailure(-32602, "Not taken.", data: ["field": .string(field)])) : nil }
+            await store.servers.save(editor)
+            #expect(editor.refusedField == expected && editor.refusal == "Not taken.", "\(field)")
+        }
+        // No field: the words are not searched.
+        server.override = { method, _ in method == "servers.save" ? .failure(RPCFailure(-32005, "This name, port and password are too much.")) : nil }
+        await store.servers.save(editor)
+        #expect(editor.refusedField == nil && editor.refusal == "This name, port and password are too much.")
     }
 
     // MARK: Try, open, remove
