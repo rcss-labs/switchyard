@@ -144,7 +144,7 @@ Core answers only when all of this holds:
 
 `ssh` asks once (`NumberOfPasswordPrompts=1`).
 
-**After a refused login nothing is tried again.** `yard connect` reports how a login ended. After "refused" the server is `needs_you`, the owner gets one notice, and Core gives the password to nobody until the owner presses "Try" or saves the login again. An agent that tries again and again therefore cannot lock the account on the server.
+**After a refused login nothing is tried again.** `yard connect` reports how a login ended, with the attempt. A login in which Core withheld the password also reads as refused to `ssh`; it does not count as one. After "refused" the server is `needs_you`, the owner gets one notice, and Core gives the password to nobody until the owner presses "Try" or saves the login again. An agent that tries again and again therefore cannot lock the account on the server.
 
 **What an agent could still do. Said openly, because none of this is a lock:**
 - It runs as the owner. It can read the key store with the system's own tool, as any program of the owner can.
