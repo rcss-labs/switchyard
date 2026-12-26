@@ -1264,7 +1264,7 @@ Not tested: a real plan limit of either service, and a Team plan.
 
 | `kind` | When | `title`, `text`, `detail`, `yes_no` |
 |---|---|---|
-| `permission` | `PermissionRequest` | "Wants to run a command" / "Wants to edit a file" / "Wants to use X"; "The agent says: " and the call's description, else the title; the command or path, below it the other fields that change what runs (the texts of an edit are named with their size), else the input; true |
+| `permission` | `PermissionRequest` | "Wants to run a command" / "Wants to edit a file" / "Wants to use X" / "Wants permission: ACTION" when OpenCode asks for something else than the call, such as `external_directory`; "The agent says: " and the call's description, else the title; the command or path, below it the other fields that change what runs (the texts of an edit are named with their size), else the input; of "Wants permission" first a line `For: RESOURCE` for each resource; true |
 | `choice` | `PermissionRequest` of Claude's `AskUserQuestion` | the first question twice; all of them in `questions`; false |
 | `plan` | `PermissionRequest` of Claude's `ExitPlanMode` | "Has a plan for you"; the plan; false |
 | `message` | `Stop` whose message ends with a question | the question; from its paragraph to the end of the message; whether "yes" or "no" answers it |
