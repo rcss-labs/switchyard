@@ -185,6 +185,7 @@ mod tests {
             agent_started: false,
             remote_control: false,
             other_agents: Vec::new(),
+            opened_by: None,
             earlier_conversations: Vec::new(),
             circles: None,
             circles_quiet: false,
