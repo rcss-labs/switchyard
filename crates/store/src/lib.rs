@@ -23,9 +23,11 @@ use switchyard_proto::*;
 mod history;
 mod schema;
 mod servers;
+mod telemetry;
 mod timeline;
 
 pub use servers::StoredServer;
+pub use telemetry::UsageOfModel;
 pub use timeline::{Recorded, RecordedLane, StateSpan};
 
 #[derive(Debug, thiserror::Error)]

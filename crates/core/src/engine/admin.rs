@@ -32,6 +32,12 @@ impl Engine {
         if keys.iter().any(|key| key == "aws") && !(amount.is_finite() && amount >= 0.0) {
             return Err(invalid("the amount is a number of US dollars, 0 or more"));
         }
+        let telemetry = keys.iter().any(|key| key == "telemetry");
+        if let Some(problem) =
+            super::telemetry::settings_problem(&sent.telemetry).filter(|_| telemetry)
+        {
+            return Err(invalid(problem));
+        }
         let guard = self.settings_lock.lock().unwrap();
         // What the request did not send stays as it is stored.
         let mut merged = serde_json::to_value(self.settings()).map_err(internal)?;
