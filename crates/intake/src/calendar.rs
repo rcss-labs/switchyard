@@ -13,7 +13,8 @@ use crate::http::{percent_encode, HttpRequest};
 
 const SERVICE: &str = "Google Calendar";
 const LONGEST_TITLE: usize = 80;
-const LONGEST_SENTENCE: usize = 200;
+/// Of a block; long, so that who shows it can take out what was sent before cutting it short.
+const LONGEST_SENTENCE: usize = 2000;
 const LONGEST_UID: usize = 1024;
 const LONGEST_LINK: usize = 2000;
 const NO_TITLE: &str = "(No title)";

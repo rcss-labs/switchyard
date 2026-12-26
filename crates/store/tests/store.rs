@@ -163,6 +163,7 @@ fn other_entities_roundtrip() {
         update_command: None,
         claude_path: None,
         codex_path: None,
+        opencode_path: None,
     };
     store.upsert_host(&host).unwrap();
     assert_eq!(store.list_hosts().unwrap(), vec![host.clone()]);
@@ -1066,6 +1067,7 @@ fn host() -> Host {
         update_command: None,
         claude_path: None,
         codex_path: None,
+        opencode_path: None,
     }
 }
 

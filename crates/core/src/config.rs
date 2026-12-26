@@ -56,6 +56,9 @@ pub struct CoreConfig {
     /// A round of AWS checks this often, and no look in between; `Duration::MAX`: no round at
     /// all. `None` but in tests: the rounds then keep their own times.
     pub aws_round_every: Option<Duration>,
+    /// A round of the calendar this often; `Duration::MAX`: no loop of the calendar at all.
+    /// `None` but in tests: every 5 minutes.
+    pub calendar_round_every: Option<Duration>,
     /// How long one old copy is measured before it shows as "more than".
     pub copy_measure_limit: Duration,
     /// How long the removal of a copy on a host is waited for before its outcome counts as
@@ -227,6 +230,7 @@ impl CoreConfig {
             monitor_interval: Duration::from_secs(2),
             yumdrake_check_every: Duration::from_secs(3600),
             aws_round_every: None,
+            calendar_round_every: None,
             copy_measure_limit: Duration::from_secs(60),
             copy_remove_limit: Duration::from_secs(1800),
             progress_interval: Duration::from_secs(2),

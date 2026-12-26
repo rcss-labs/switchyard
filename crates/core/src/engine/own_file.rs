@@ -53,5 +53,11 @@ pub(super) fn write(file: &Path, text: &[u8]) -> std::io::Result<()> {
         .open(&new)?;
     out.write_all(text)?;
     out.sync_all()?;
-    std::fs::rename(&new, file)
+    std::fs::rename(&new, file)?;
+    // The rename too is on the disk only once its folder is. Not every filesystem can do that, and
+    // the new file is in place either way.
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
 }
