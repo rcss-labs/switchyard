@@ -39,6 +39,9 @@ AppController::AppController(QObject *parent)
                 [this](const QString &id) { return m_agents.find(id); }),
       m_connectorCards([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                        [this] { return m_client.socketPath(); }),
+      m_hold([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_calendar([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                 [this] { return m_client.socketPath(); }, &m_hold),
       m_workers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_questions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                   [this](const QString &id) { return m_agents.find(id); }),
@@ -143,6 +146,10 @@ AppController::AppController(QObject *parent)
     connect(&m_connectorCards, &ConnectorsController::loadFailed, this, [this](const QString &message) { setLoadError(QStringLiteral("connectors"), message); });
     connect(&m_connectorCards, &ConnectorsController::failed, this, &AppController::errorMessage);
     connect(&m_connectorCards, &ConnectorsController::copyRequested, this, [](const QString &text) { QGuiApplication::clipboard()->setText(text); });
+    // Calendar and held notifications
+    connect(this, &AppController::settingsChanged, this, [this] { m_calendar.setSettings(m_settings.received.value("calendar").toObject()); });
+    connect(&m_calendar, &Calendar::openRequested, this, [this](const QString &url) { m_opener->openUrl(QUrl(url)); });
+    connect(&m_hold, &Hold::failed, this, &AppController::errorMessage);
     connect(&m_connectorCards, &ConnectorsController::openLink, this, [this](const QString &url, const QString &yumdrake) {
         // The form's server may be a plain-http one on this computer that is not stored yet.
         if (const QString allowed = linkToOpen(url, jiraBase(), yumdrake); !allowed.isEmpty()) m_opener->openUrl(QUrl(allowed));
@@ -190,6 +197,10 @@ AppController::AppController(QObject *parent)
             setRestarting(true);
         }
         if (m_client.state() != CoreClient::State::Connected) m_copies.connectionLost();
+        if (m_client.state() != CoreClient::State::Connected) {
+            m_calendar.setSupported(false);
+            m_hold.setSupported(false);
+        }
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
@@ -221,6 +232,8 @@ AppController::AppController(QObject *parent)
         m_account.setSupported(m_client.hasCapability(QStringLiteral("account")));
         m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
         m_servers.setSupported(m_client.hasCapability(QStringLiteral("servers")));
+        m_hold.setSupported(m_client.hasCapability(QStringLiteral("hold")));
+        m_calendar.setSupported(m_client.hasCapability(QStringLiteral("calendar")));
         m_attachments.setBundles(m_bundles.supported(), [this](const QString &agent, const QString &path) {
             m_bundles.add(agent, path);
             if (agent == m_selected) setPanel(QStringLiteral("bundles"));
@@ -438,6 +451,16 @@ void AppController::showConnector(const QString &service)
     else show();
 }
 
+void AppController::showWaiting()
+{
+    const auto show = [this] {
+        selectAgent({});
+        setSection(QStringLiteral("questions"));
+    };
+    if (m_toolFiles.dirty()) requestLeave(show);
+    else show();
+}
+
 /// Told only when something differs, so that a reload does not disturb an open page.
 void AppController::applySettings(const QJsonObject &stored)
 {
@@ -461,8 +484,12 @@ void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callb
         if (!stored.ok) { report(false, stored.errorMessage); return; }
         const QJsonObject fresh = stored.result.toObject();
         // The whole object with the changes on top: an older Core may store what it is sent as all of the settings.
-        const QJsonObject merged = sy::connectors::rebased(wanted, base, fresh);
-        if (merged == fresh) {
+        QJsonObject merged = sy::connectors::rebased(wanted, base, fresh);
+        // `calendar` is replaced whole and has its own switches (calendar.h): Core keeps what it is not sent.
+        QJsonObject kept = fresh;
+        merged.remove("calendar");
+        kept.remove("calendar");
+        if (merged == kept) {
             applySettings(fresh);
             report(true, {});
             return;
@@ -819,6 +846,12 @@ void AppController::onEvent(const Event &event)
     case Event::Type::HostChanged:
         m_hosts.upsert(event.host);
         Q_EMIT configChanged();
+        break;
+    case Event::Type::CalendarChanged:
+        m_calendar.refresh();
+        break;
+    case Event::Type::HoldChanged:
+        m_hold.refresh();
         break;
     case Event::Type::ConnectorsChanged:
         refreshConnectors();

@@ -54,3 +54,10 @@ set_tests_properties(tst_direct PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscree
 # The real Core with the direct terminal on; driven by scripts/e2e-core.sh (skips without that setup), so not a ctest test.
 add_executable(tst_e2e_direct tst_e2e_direct.cpp)
 target_link_libraries(tst_e2e_direct PRIVATE switchyard_kde switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
+
+# Calendar and held notifications
+add_executable(tst_calendar tst_calendar.cpp)
+target_link_libraries(tst_calendar PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
+target_compile_definitions(tst_calendar PRIVATE SY_PROTO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/proto/tests/fixtures")
+add_test(NAME tst_calendar COMMAND tst_calendar)
+set_tests_properties(tst_calendar PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 120)
