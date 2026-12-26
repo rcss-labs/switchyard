@@ -6,12 +6,12 @@
 
 use super::render::{self, Rendered, Resource};
 use super::tokens::Counted;
-use super::{own, Extra, Leaves, LimitRow, TokenRow};
-use crate::engine::{internal, store_err, Engine};
+use super::{own, Copy, Extra, Leaves, LimitRow, TokenRow};
+use crate::engine::{internal, Engine};
 use chrono::{DateTime, Local, Utc};
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use switchyard_proto::{
     endpoint_base, AgentKind, Limits, RpcError, Session, TelemetryPreview, TelemetrySettings,
@@ -37,16 +37,33 @@ const MOST_TEXT: usize = 200;
 
 const PATH: &str = "/v1/metrics";
 const NOT_ALLOWED: &str = "Use https, or http to this computer.";
+const NOT_BUILT: &str = "Switchyard could not put the figures together.";
+const NOT_READ: &str = "Switchyard could not read its own figures.";
+const TOO_MUCH: &str = "There are too many figures to send: more than 1 MB.";
+const NOT_SAVED: &str =
+    "Switchyard cannot save telemetry.json; after a restart tokens could be counted wrongly.";
 
-/// What the sender remembers for the apps: the last send and answer, and the client.
+/// What the sender remembers, also for the apps.
 #[derive(Default)]
 pub(crate) struct SenderState {
     client: OnceLock<reqwest::Client>,
     told: Mutex<Told>,
+    book: Mutex<Book>,
+    /// The switch was off since tokens were last counted: what grew since is not counted. A
+    /// start of Core with the switch on counts what grew meanwhile; only an `off` skips it.
+    was_off: AtomicBool,
+    /// Run between listing the agents and the recorder's copy.
+    #[cfg(test)]
+    between: Mutex<Option<Hook>>,
 }
+
+#[cfg(test)]
+type Hook = Box<dyn FnMut(&Engine) + Send>;
 
 #[derive(Default, Clone)]
 struct Told {
+    /// The address that all of this is about.
+    endpoint: String,
     /// None: nothing was refused yet.
     state: Option<&'static str>,
     problem: Option<String>,
@@ -55,15 +72,49 @@ struct Told {
     figures: u32,
     without_names: bool,
     next_try_at: Option<DateTime<Utc>>,
-    /// The token totals as of the last send.
-    rows: Vec<TokenRow>,
-    /// The switch was off since tokens were last counted: what grew since is not sent.
-    past_skipped: bool,
+}
+
+/// The counting of tokens. Only the sender changes it; the preview takes a clone.
+#[derive(Default)]
+struct Book {
+    counted: Option<Counted>,
+    /// The totals as they are in the file.
+    saved: Vec<TokenRow>,
+    /// The last save did not work.
+    unsaved: bool,
+}
+
+impl Book {
+    fn counted(&mut self) -> &mut Counted {
+        self.counted.get_or_insert_with(Counted::default)
+    }
+
+    fn save(&mut self, rows: Vec<TokenRow>) {
+        match self.counted().save() {
+            Ok(()) => {
+                self.saved = rows;
+                self.unsaved = false;
+            }
+            Err(e) => {
+                tracing::warn!("telemetry.json not saved: {e}");
+                self.unsaved = true;
+            }
+        }
+    }
+}
+
+/// A panic elsewhere must not stop telemetry: what these locks guard is replaced whole.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SenderState {
     fn told<T>(&self, with: impl FnOnce(&mut Told) -> T) -> T {
-        with(&mut self.told.lock().unwrap())
+        with(&mut lock(&self.told))
+    }
+
+    fn book(&self) -> MutexGuard<'_, Book> {
+        lock(&self.book)
     }
 }
 
@@ -119,7 +170,7 @@ pub(crate) fn outcome(
             "This address takes no OTLP. It should end before /v1/\u{2026}.".into(),
         ),
         _ => {
-            let mut text = plain(&message_of(body));
+            let mut text = in_a_sentence(&message_of(body));
             if text.is_empty() {
                 text = format!("HTTP {status}");
             }
@@ -146,6 +197,8 @@ fn asked_wait(value: &str, now: DateTime<Utc>) -> Option<Duration> {
             (at.with_timezone(&Utc) - now).to_std().unwrap_or_default()
         }
     };
+    // "At once" would be a send for every tick.
+    let wait = if wait.is_zero() { PERIOD } else { wait };
     Some(wait.min(SLOWEST))
 }
 
@@ -165,7 +218,7 @@ fn dropped(body: &str, figures: u32) -> Option<String> {
         .or_else(|| rejected.as_str()?.parse().ok())
         .filter(|n| *n > 0)?;
     let text = partial.get("errorMessage").and_then(|m| m.as_str());
-    let text = plain(text.unwrap_or_default());
+    let text = in_a_sentence(text.unwrap_or_default());
     let said = format!("The collector dropped {rejected} of {figures} figures");
     Some(match text.is_empty() {
         true => format!("{said}."),
@@ -181,12 +234,29 @@ fn message_of(body: &str) -> String {
         .unwrap_or_else(|| body.to_string())
 }
 
-/// A collector's text as it may be shown: no control characters, and not long.
+/// A collector's text as it may be shown: nothing that cannot be seen or that turns the reading
+/// direction, and not long.
 fn plain(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control())
+    let unseen = |c: char| {
+        c.is_control()
+            || matches!(c,
+                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let shown: String = text
+        .chars()
+        .filter(|c| !unseen(*c))
         .take(MOST_TEXT)
-        .collect()
+        .collect();
+    shown.trim().to_string()
+}
+
+/// `plain` without its own full stop: the sentence around it brings one.
+fn in_a_sentence(text: &str) -> String {
+    plain(text)
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string()
 }
 
 /// The client for the collector: 10 seconds, no redirect, no proxy.
@@ -196,6 +266,8 @@ pub(crate) fn client() -> reqwest::Client {
         .timeout(ANSWER_LIMIT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
+        // Once a minute: no connection is kept for that long.
+        .pool_max_idle_per_host(0)
         .build()
         // Only a broken TLS setup; a default client would follow redirects and use a proxy.
         .expect("the client for the collector")
@@ -272,30 +344,17 @@ async fn off_thread<T: Send + 'static>(
     tokio::task::spawn_blocking(work).await.map_err(internal)
 }
 
-/// What Core finds of each tool's own telemetry, after the owner's overrule.
-async fn findings(
-    engine: &Engine,
-    settings: &TelemetrySettings,
-) -> Result<Vec<(AgentKind, own::Finding)>, RpcError> {
-    let engine = engine.arc();
-    let overrules = settings.own.clone();
-    off_thread(move || {
-        let env: BTreeMap<String, String> = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .collect();
-        let [claude, codex] = own::look(&engine.cfg.home, &engine.cfg.programs, &env);
-        vec![
-            (
-                AgentKind::Claude,
-                own::decide(AgentKind::Claude, claude, &overrules.claude),
-            ),
-            (
-                AgentKind::Codex,
-                own::decide(AgentKind::Codex, codex, &overrules.codex),
-            ),
-        ]
-    })
-    .await
+/// What Core finds of each tool's own telemetry, after the owner's overrule. Reads files.
+fn findings(engine: &Engine, settings: &TelemetrySettings) -> [(AgentKind, own::Finding); 2] {
+    let env: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let [claude, codex] = own::look(&engine.cfg.home, &engine.cfg.programs, &env);
+    let decide = |agent, found, overrule| (agent, own::decide(agent, found, overrule));
+    [
+        decide(AgentKind::Claude, claude, &settings.own.claude),
+        decide(AgentKind::Codex, codex, &settings.own.codex),
+    ]
 }
 
 fn tool(agent: AgentKind, found: own::Finding) -> TelemetryTool {
@@ -347,23 +406,75 @@ async fn limit_rows(engine: &Engine) -> Vec<LimitRow> {
         .collect()
 }
 
-/// The request with the figures of `now`.
-async fn request(
+/// The recorder's figures of now. The time is taken before the agents are listed, so that one
+/// seen after the list is not taken for a removed one; nothing is awaited in between.
+fn copy_now(engine: &Engine) -> Result<(Copy, Vec<Session>), &'static str> {
+    let now = engine.now();
+    // Without the list every agent would be taken for removed.
+    let sessions = engine.store.list_sessions().map_err(|e| {
+        tracing::warn!("telemetry: the agents were not read: {e}");
+        NOT_READ
+    })?;
+    #[cfg(test)]
+    if let Some(hook) = lock(&engine.telemetry.sender.between).as_mut() {
+        hook(engine);
+    }
+    let alive: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
+    Ok((engine.telemetry.recorder.copy(now, &alive), sessions))
+}
+
+/// The totals of the tokens with the store's growth, and the installation's id.
+///
+/// `send` counts for good. Without it, for the preview, a clone counts and nothing is changed.
+fn tokens(engine: &Engine, send: bool) -> Result<(Vec<TokenRow>, String), &'static str> {
+    let state = &engine.telemetry.sender;
+    // The id is made in the sender's own, so that the preview shows the one that will be sent.
+    let (mut counted, id) = {
+        let mut book = state.book();
+        let counted = book
+            .counted
+            .get_or_insert_with(|| Counted::load(&engine.cfg.data_dir));
+        let id = counted.installation_id();
+        (counted.clone(), id)
+    };
+    let forget = state.was_off.load(Ordering::SeqCst) || (!send && !engine.settings().telemetry.on);
+    if forget {
+        counted.forget();
+    }
+    // Never grown with what could not be read: that would forget what was counted.
+    let totals = engine.store.usage_by_agent_and_model().map_err(|e| {
+        tracing::warn!("telemetry: the usage was not read: {e}");
+        NOT_READ
+    })?;
+    let rows = counted.grow(&totals, engine.now());
+    if send {
+        state.was_off.store(false, Ordering::SeqCst);
+        let mut book = state.book();
+        book.counted = Some(counted);
+        // Saved at once when the collector has nothing to take first: the first look, also
+        // after the switch was off. Growth waits until the collector took it.
+        if forget || rows == book.saved {
+            book.save(rows.clone());
+        }
+    }
+    Ok((rows, id))
+}
+
+struct Built {
+    rendered: Rendered,
+    without_names: bool,
+    tokens: Vec<TokenRow>,
+}
+
+/// The request with the figures of now. Reads files and the store.
+fn build(
     engine: &Engine,
     settings: &TelemetrySettings,
-    now: DateTime<Utc>,
-    sessions: &[Session],
-    tokens: Vec<TokenRow>,
-    installation_id: String,
-) -> Result<(Rendered, bool), RpcError> {
-    let alive: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
-    let copy = engine.telemetry.recorder.copy(now, &alive);
-    let extra = Extra {
-        tokens,
-        limits: limit_rows(engine).await,
-    };
+    limits: Vec<LimitRow>,
+    send: bool,
+) -> Result<Built, &'static str> {
+    let (rows, installation_id) = tokens(engine, send)?;
     let leaves: BTreeMap<AgentKind, Leaves> = findings(engine, settings)
-        .await?
         .into_iter()
         .map(|(agent, found)| (agent, found.leaves))
         .collect();
@@ -376,98 +487,40 @@ async fn request(
         installation_id,
         os: os.into(),
     };
-    Ok(render::render_within(
+    let (copy, _) = copy_now(engine)?;
+    let extra = Extra {
+        tokens: rows.clone(),
+        limits,
+    };
+    let (rendered, without_names) = render::render_within(
         &copy,
         &extra,
         &settings.names,
         &leaves,
         &resource,
         MOST_BYTES,
-    ))
+    );
+    Ok(Built {
+        rendered,
+        without_names,
+        tokens: rows,
+    })
 }
 
-/// Adds `more` to the rows of the same tool and model.
-fn add_rows(mut rows: Vec<TokenRow>, more: &[TokenRow]) -> Vec<TokenRow> {
-    for row in more {
-        let same = |r: &&mut TokenRow| r.agent == row.agent && r.model == row.model;
-        match rows.iter_mut().find(same) {
-            Some(to) => {
-                to.since = to.since.min(row.since);
-                to.input += row.input;
-                to.output += row.output;
-                to.cache_read += row.cache_read;
-                to.cache_write += row.cache_write;
-                to.cost_usd += row.cost_usd;
-            }
-            None => rows.push(row.clone()),
-        }
-    }
-    rows
-}
-
-/// What the sender counts tokens with. It is its alone.
-///
-/// Switching on counts from that moment, but a start of Core with the switch on counts what grew
-/// meanwhile. So only a switch that was seen off skips the past.
-#[derive(Default)]
-struct Tally {
-    counted: Option<Counted>,
-    /// The totals from before the switch went off: they never go down while Core runs.
-    carried: Vec<TokenRow>,
-    /// The totals as of the last count.
-    rows: Vec<TokenRow>,
-    skip_past: bool,
-}
-
-impl Tally {
-    fn switched_off(&mut self) {
-        if self.counted.take().is_some() {
-            self.carried = self.rows.clone();
-        }
-        self.skip_past = true;
-    }
-}
-
-/// The growth of the store's totals since the last look, counted and saved. Gives the totals
-/// and the installation's id; runs off the async threads.
-fn count(
-    mut tally: Tally,
-    data_dir: PathBuf,
+/// Builds off the async threads; a panic in it is a failure like another.
+async fn built(
     engine: &Engine,
-    sessions: &[Session],
-    now: DateTime<Utc>,
-) -> (Tally, Option<String>) {
-    let totals = match engine.store.usage_by_agent_and_model() {
-        Ok(totals) => totals,
-        Err(e) => {
-            // Not grown with nothing: that would forget what was counted.
-            tracing::warn!("telemetry: the usage was not read: {e}");
-            return (tally, None);
-        }
-    };
-    let kinds: HashMap<String, AgentKind> =
-        sessions.iter().map(|s| (s.id.clone(), s.agent)).collect();
-    if tally.skip_past {
-        // What grew while the switch was off is noted as counted and given to nobody.
-        let mut past = Counted::load(&data_dir);
-        past.installation_id();
-        past.grow(&totals, &kinds, now);
-        if let Err(e) = past.save() {
-            tracing::warn!("telemetry.json not saved: {e}");
-            return (tally, None);
-        }
-        tally.skip_past = false;
-    }
-    let counted = tally
-        .counted
-        .get_or_insert_with(|| Counted::load(&data_dir));
-    let id = counted.installation_id();
-    let grown = counted.grow(&totals, &kinds, now);
-    if let Err(e) = counted.save() {
-        tracing::warn!("telemetry.json not saved: {e}");
-    }
-    tally.rows = add_rows(tally.carried.clone(), &grown);
-    (tally, Some(id))
+    settings: &TelemetrySettings,
+    send: bool,
+) -> Result<Built, &'static str> {
+    let limits = limit_rows(engine).await;
+    let (engine, settings) = (engine.arc(), settings.clone());
+    off_thread(move || build(&engine, &settings, limits, send))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("telemetry: the request was not built: {}", e.message);
+            Err(NOT_BUILT)
+        })
 }
 
 /// What the loop keeps from tick to tick.
@@ -477,23 +530,24 @@ struct Sender {
     failures: u32,
     next: Option<DateTime<Utc>>,
     folded_at: Option<DateTime<Utc>>,
-    tally: Tally,
 }
 
 impl Sender {
     async fn tick(&mut self, engine: &Arc<Engine>) {
         // A setting that cannot be read now is not taken for "off".
-        let Ok(stored) = engine.store.get_settings() else {
+        let Some(settings) = setting(engine) else {
             return;
         };
-        let settings = stored.unwrap_or_default().telemetry;
-        let told = &engine.telemetry.sender;
+        let state = &engine.telemetry.sender;
         let now = engine.now();
         if self.settings.as_ref() != Some(&settings) {
-            // The pace and the problem were the old setting's.
+            // The pace and the problem were the old setting's, and the answers the old address's.
             self.failures = 0;
             self.next = None;
-            told.told(|t| {
+            state.told(|t| {
+                if t.endpoint != settings.endpoint {
+                    *t = Told::default();
+                }
                 t.state = None;
                 t.problem = None;
                 t.next_try_at = None;
@@ -501,8 +555,7 @@ impl Sender {
             self.settings = Some(settings.clone());
         }
         if !settings.on {
-            self.tally.switched_off();
-            told.told(|t| t.past_skipped = true);
+            state.was_off.store(true, Ordering::SeqCst);
             self.fold(engine, now);
             return;
         }
@@ -523,13 +576,28 @@ impl Sender {
         {
             return;
         }
-        // Without the list every agent would be taken for removed.
-        let Ok(sessions) = engine.store.list_sessions() else {
-            return;
-        };
-        let alive: Vec<String> = sessions.into_iter().map(|s| s.id).collect();
-        engine.telemetry.recorder.copy(now, &alive);
-        self.folded_at = Some(now);
+        if copy_now(engine).is_ok() {
+            self.folded_at = Some(now);
+        }
+    }
+
+    /// Counts a failure and tells the apps; the next try comes at the slower pace.
+    fn failed(
+        &mut self,
+        engine: &Engine,
+        endpoint: &str,
+        state: &'static str,
+        problem: String,
+        wait: Option<Duration>,
+    ) {
+        self.failures = self.failures.saturating_add(1);
+        self.next = Some(engine.now() + wait.unwrap_or(pace(self.failures)));
+        engine.telemetry.sender.told(|t| {
+            t.endpoint = endpoint.into();
+            t.state = Some(state);
+            t.problem = Some(problem);
+            t.next_try_at = self.next;
+        });
     }
 
     async fn send(
@@ -543,47 +611,22 @@ impl Sender {
             self.next = Some(now + PERIOD);
             return;
         };
-        let sessions = match engine.store.list_sessions() {
-            Ok(sessions) => sessions,
-            Err(e) => {
-                tracing::warn!("telemetry: the agents were not read: {e}");
-                return;
+        let endpoint = &settings.endpoint;
+        let built = match built(engine, settings, true).await {
+            Ok(built) => built,
+            Err(problem) => {
+                return self.failed(engine, endpoint, STATE_PROBLEM, problem.into(), None)
             }
         };
-        let tally = std::mem::take(&mut self.tally);
-        let counter = engine.clone();
-        let counted = off_thread(move || {
-            let data_dir = counter.cfg.data_dir.clone();
-            let (tally, id) = count(tally, data_dir, &counter, &sessions, now);
-            (tally, id, sessions)
-        })
-        .await;
-        let Ok((tally, id, sessions)) = counted else {
-            // Counted anew from the file; the totals of this run begin again.
+        if built.rendered.body.len() > MOST_BYTES {
+            return self.failed(engine, endpoint, STATE_PROBLEM, TOO_MUCH.into(), None);
+        }
+        // Switched off or sent elsewhere meanwhile: the next tick sees to it.
+        if setting(engine).as_ref() != Some(settings) {
             return;
-        };
-        self.tally = tally;
-        let state = &engine.telemetry.sender;
-        state.told(|t| {
-            t.rows = self.tally.rows.clone();
-            t.past_skipped = self.tally.skip_past;
-        });
-        let Some(id) = id else {
-            self.next = Some(now + PERIOD);
-            return;
-        };
-        let rows = self.tally.rows.clone();
-        let (rendered, without_names) =
-            match request(engine, settings, now, &sessions, rows, id).await {
-                Ok(built) => built,
-                Err(e) => {
-                    tracing::warn!("telemetry: the request was not built: {}", e.message);
-                    self.next = Some(now + PERIOD);
-                    return;
-                }
-            };
-        let figures = rendered.figures;
-        let answer = post(engine, url, rendered.body).await;
+        }
+        let figures = built.rendered.figures;
+        let answer = post(engine, url, built.rendered.body).await;
         let answered = engine.now();
         let outcome = outcome(
             answer.status,
@@ -593,27 +636,51 @@ impl Sender {
             pace(self.failures + 1),
             figures,
         );
-        let next_try = if outcome.state == STATE_OK {
-            self.failures = 0;
-            self.next = Some(now + PERIOD);
-            None
-        } else {
-            self.failures = self.failures.saturating_add(1);
-            self.next = Some(answered + outcome.wait.unwrap_or(pace(self.failures)));
-            self.next
-        };
-        state.told(|t| {
-            if answer.status != 0 {
+        let current = setting(engine);
+        let state = &engine.telemetry.sender;
+        // Off writes no file.
+        if outcome.state == STATE_OK && current.as_ref().is_some_and(|s| s.on) {
+            let rows = built.tokens;
+            let engine = engine.clone();
+            let saving = off_thread(move || engine.telemetry.sender.book().save(rows));
+            if saving.await.is_err() {
+                state.book().unsaved = true;
+            }
+        }
+        if current.as_ref() != Some(settings) {
+            return;
+        }
+        if answer.status != 0 {
+            state.told(|t| {
                 t.last_sent_at = Some(answered);
                 t.last_answer = Some(answer.status.to_string());
                 t.figures = figures;
-                t.without_names = without_names;
-            }
-            t.state = Some(outcome.state);
-            t.problem = outcome.problem;
-            t.next_try_at = next_try;
+                t.without_names = built.without_names;
+            });
+        }
+        if outcome.state != STATE_OK {
+            let problem = outcome.problem.unwrap_or_default();
+            return self.failed(engine, endpoint, outcome.state, problem, outcome.wait);
+        }
+        self.failures = 0;
+        self.next = Some(now + PERIOD);
+        let unsaved = state.book().unsaved;
+        state.told(|t| {
+            t.endpoint = endpoint.clone();
+            t.state = Some(if unsaved { STATE_PROBLEM } else { STATE_OK });
+            t.problem = match unsaved {
+                true => Some(NOT_SAVED.into()),
+                false => outcome.problem,
+            };
+            t.next_try_at = None;
         });
     }
+}
+
+/// The setting as it is stored now; None when it cannot be read.
+fn setting(engine: &Engine) -> Option<TelemetrySettings> {
+    let stored = engine.store.get_settings().ok()?;
+    Some(stored.unwrap_or_default().telemetry)
 }
 
 /// Sends while the switch is on. The recorder only knows what `emit_session` told it, so this
@@ -621,7 +688,11 @@ impl Sender {
 pub(in crate::engine) async fn send_loop(engine: Arc<Engine>) {
     match engine.store.list_sessions() {
         Ok(sessions) => {
-            for session in sessions {
+            for listed in sessions {
+                // Read again: it may have changed or gone since the list.
+                let Ok(Some(session)) = engine.store.get_session(&listed.id) else {
+                    continue;
+                };
                 let shown = engine.shown(session);
                 engine.telemetry.recorder.observe(&shown, engine.now());
             }
@@ -646,12 +717,16 @@ pub(in crate::engine) async fn send_loop(engine: Arc<Engine>) {
 
 pub(super) async fn status(engine: &Engine) -> Result<TelemetryStatus, RpcError> {
     let settings = engine.settings().telemetry;
-    let tools = findings(engine, &settings)
+    let (reader, own) = (engine.arc(), settings.clone());
+    let tools = off_thread(move || findings(&reader, &own))
         .await?
-        .into_iter()
         .map(|(agent, found)| tool(agent, found))
-        .collect();
-    let told = engine.telemetry.sender.told(|t| t.clone());
+        .into();
+    let mut told = engine.telemetry.sender.told(|t| t.clone());
+    // Another address's answers are never shown, also before the sender saw the change.
+    if told.endpoint != settings.endpoint {
+        told = Told::default();
+    }
     let (state, problem, next_try_at) = if !settings.on {
         (STATE_OFF, None, None)
     } else if metrics_url(&settings.endpoint).is_none() {
@@ -675,32 +750,10 @@ pub(super) async fn status(engine: &Engine) -> Result<TelemetryStatus, RpcError>
 /// The request the next send would have. Nothing is sent, written or counted.
 pub(super) async fn preview(engine: &Engine) -> Result<TelemetryPreview, RpcError> {
     let settings = engine.settings().telemetry;
-    let now = engine.now();
-    let sessions = engine.store.list_sessions().map_err(store_err)?;
-    let (mut rows, past_skipped) = engine
-        .telemetry
-        .sender
-        .told(|t| (t.rows.clone(), t.past_skipped));
-    // What grew since the last send is sent next, unless the switch was off meanwhile.
-    let growing = settings.on && !past_skipped;
-    let reader = engine.arc();
-    let (grown, id, sessions) = off_thread(move || {
-        // A second reading of the file, which is never saved: the sender's stays as it is.
-        let mut counted = Counted::load(&reader.cfg.data_dir);
-        let id = counted.installation_id();
-        let totals = growing.then(|| reader.store.usage_by_agent_and_model());
-        let grown = totals.and_then(Result::ok).map(|totals| {
-            let kinds = sessions.iter().map(|s| (s.id.clone(), s.agent)).collect();
-            counted.grow(&totals, &kinds, now)
-        });
-        (grown.unwrap_or_default(), id, sessions)
-    })
-    .await?;
-    rows = add_rows(rows, &grown);
-    let (rendered, _) = request(engine, &settings, now, &sessions, rows, id).await?;
+    let built = built(engine, &settings, false).await.map_err(internal)?;
     Ok(TelemetryPreview {
         path: PATH.into(),
-        body: rendered.body,
+        body: built.rendered.body,
     })
 }
 
@@ -717,10 +770,18 @@ pub(super) async fn test(engine: &Engine) -> TelemetryTested {
         ok: (200..300).contains(&answer.status),
         answer: match answer.failed {
             Some(why) => why.into(),
-            None => format!("{} {}", answer.status, plain(&answer.body)),
+            None => format!("{} {}", answer.status, plain(&answer.body))
+                .trim_end()
+                .to_string(),
         },
     }
 }
+
+#[cfg(test)]
+// Shared with the integration tests, which use more of it.
+#[allow(dead_code)]
+#[path = "../../../tests/common/collector.rs"]
+mod collector;
 
 #[cfg(test)]
 mod tests {
@@ -811,46 +872,146 @@ mod tests {
         assert_eq!(wait("30"), Some(30));
         assert_eq!(wait("86400"), Some(600));
         assert_eq!(wait("Sat, 26 Dec 2026 14:08:00 GMT"), Some(180));
-        assert_eq!(wait("Sat, 26 Dec 2026 14:00:00 GMT"), Some(0));
+        // Never at once again, however the collector asks.
+        assert_eq!(wait("0"), Some(60));
+        assert_eq!(wait("Sat, 26 Dec 2026 14:00:00 GMT"), Some(60));
         assert_eq!(wait("soon"), None);
         let later = answered(429, Some("300"), "").problem.unwrap();
         assert!(later.contains(&clock(now() + Duration::from_secs(300))));
     }
 
-    fn row(since: DateTime<Utc>, model: &str, input: u64) -> TokenRow {
-        TokenRow {
-            since,
-            agent: AgentKind::Claude,
-            model: model.into(),
-            input,
-            output: 1,
-            cache_read: 0,
-            cache_write: 0,
-            cost_usd: 0.5,
+    struct NoCommands;
+    impl switchyard_secrets::CommandRunner for NoCommands {
+        fn run(
+            &self,
+            _: &switchyard_secrets::CommandSpec,
+        ) -> std::io::Result<switchyard_secrets::CommandOutput> {
+            Err(std::io::ErrorKind::Unsupported.into())
         }
     }
 
-    #[test]
-    fn a_switch_off_keeps_the_totals_and_skips_what_grows_after() {
-        // A start of Core with the switch on skips nothing: the file's growth counts.
-        assert!(!Tally::default().skip_past);
-        let mut tally = Tally {
-            counted: Some(Counted::default()),
-            rows: vec![row(now(), "a", 10)],
-            ..Default::default()
-        };
-        tally.switched_off();
-        tally.switched_off();
-        assert!(tally.skip_past && tally.counted.is_none());
-        assert_eq!(tally.carried, tally.rows);
-
-        let later = now() + PERIOD;
-        let sum = add_rows(tally.carried, &[row(later, "a", 5), row(later, "b", 2)]);
-        assert_eq!(sum.len(), 2);
-        assert_eq!(
-            (sum[0].since, sum[0].input, sum[0].output, sum[0].cost_usd),
-            (now(), 15, 2, 1.0)
+    /// An engine of its own folder, without its loops, sending to `endpoint`.
+    fn engine(dir: &std::path::Path, endpoint: &str) -> Arc<Engine> {
+        let mut cfg = crate::config::CoreConfig::from_env().unwrap();
+        cfg.home = dir.to_path_buf();
+        cfg.data_dir = dir.to_path_buf();
+        cfg.programs = Arc::new(switchyard_runner::programs::ProgramFinder::new(
+            dir.to_path_buf(),
+            None,
+            "/usr/bin:/bin".into(),
+        ));
+        let store = switchyard_store::Store::open(dir.join("db")).unwrap();
+        let http = switchyard_intake::FakeHttp::new(|_| {
+            switchyard_intake::HttpResponse::json(200, &serde_json::json!({}))
+        });
+        let engine = Engine::new(
+            cfg,
+            Arc::new(store),
+            Arc::new(switchyard_secrets::Broker::new(Arc::new(NoCommands))),
+            Arc::new(http),
+            crate::bus::EventBus::new(),
         );
-        assert_eq!(sum[1], row(later, "b", 2));
+        let mut settings = switchyard_proto::Settings::default();
+        settings.telemetry.on = true;
+        settings.telemetry.endpoint = endpoint.into();
+        settings.telemetry.names.agents = true;
+        engine.store.put_settings(&settings).unwrap();
+        engine
+    }
+
+    fn while_building(engine: &Engine, hook: impl FnMut(&Engine) + Send + 'static) {
+        *lock(&engine.telemetry.sender.between) = Some(Box::new(hook));
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_building_is_a_problem_and_the_sender_goes_on() {
+        let collector = collector::Collector::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), &collector.url);
+        let mut sender = Sender::default();
+        sender.tick(&engine).await;
+        assert_eq!(collector.requests().len(), 1);
+        let id = engine.telemetry.sender.book().counted().installation_id();
+
+        sender.next = None;
+        while_building(&engine, |_| panic!("made by the test"));
+        sender.tick(&engine).await;
+        let told = status(&engine).await.unwrap();
+        assert_eq!(told.state, STATE_PROBLEM);
+        assert_eq!(told.problem.as_deref(), Some(NOT_BUILT));
+        assert!(told.next_try_at.is_some());
+        assert_eq!(collector.requests().len(), 1);
+
+        *lock(&engine.telemetry.sender.between) = None;
+        sender.next = None;
+        sender.tick(&engine).await;
+        assert_eq!(status(&engine).await.unwrap().state, STATE_OK);
+        assert_eq!(collector.requests().len(), 2);
+        assert_eq!(
+            engine.telemetry.sender.book().counted().installation_id(),
+            id
+        );
+    }
+
+    #[tokio::test]
+    async fn switched_off_while_the_request_is_built_nothing_is_sent() {
+        let collector = collector::Collector::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), &collector.url);
+        while_building(&engine, |engine| {
+            let mut settings = engine.settings();
+            settings.telemetry.on = false;
+            engine.store.put_settings(&settings).unwrap();
+        });
+        Sender::default().tick(&engine).await;
+        assert_eq!(collector.connections(), 0);
+        assert_eq!(status(&engine).await.unwrap().state, STATE_OFF);
+    }
+
+    #[tokio::test]
+    async fn an_agent_first_seen_while_the_list_is_read_is_not_taken_for_removed() {
+        let collector = collector::Collector::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), &collector.url);
+        // Not in the store, as one that is made just after the list was read.
+        while_building(&engine, |engine| {
+            let session: Session = serde_json::from_value(serde_json::json!({
+                "id": "late", "name": "late one", "agent": "claude", "host": "local",
+                "workspace_kind": "scratch", "path": "/tmp/x", "tmux_target": "t",
+                "state": "running", "created_at": "2026-12-26T10:00:00Z",
+            }))
+            .unwrap();
+            engine.telemetry.recorder.observe(&session, engine.now());
+        });
+        Sender::default().tick(&engine).await;
+        assert!(collector.requests()[0].body.contains("late one"));
+    }
+
+    /// Run by the test below in a process of its own, whose environment names a proxy.
+    #[tokio::test]
+    async fn proxy_child() {
+        if std::env::var_os("SWY_TEST_PROXY_CHILD").is_none() {
+            return;
+        }
+        let url = "http://collector.invalid/v1/metrics";
+        // The environment counts for a client that is not told otherwise.
+        let usual = reqwest::Client::new().post(url).send().await;
+        assert!(usual.is_ok_and(|answer| answer.status() == 200));
+        assert!(client().post(url).send().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_proxy_of_the_environment_is_not_used() {
+        let proxy = collector::Collector::start().await;
+        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engine::telemetry::send::tests::proxy_child"])
+            .env_clear()
+            .env("SWY_TEST_PROXY_CHILD", "1")
+            .env("http_proxy", &proxy.url)
+            .output()
+            .await
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert_eq!(proxy.requests().len(), 1);
     }
 }

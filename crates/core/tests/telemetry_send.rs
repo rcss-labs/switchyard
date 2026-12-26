@@ -6,8 +6,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 use common::collector::Collector;
 use common::direct::{rig, until, Rig};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
+use switchyard_proto::TokenUsage;
 
 /// Longer than the sender's tick, so that what would happen has happened.
 const THREE_TICKS: Duration = Duration::from_millis(3200);
@@ -234,8 +236,11 @@ async fn test_says_what_the_collector_answered() {
     collector.answer(401, "who are you");
     let tested = r.ok("telemetry.test", json!({})).await;
     assert_eq!(tested, json!({"ok": false, "answer": "401 who are you"}));
+    collector.answer(200, "");
+    let tested = r.ok("telemetry.test", json!({})).await;
+    assert_eq!(tested, json!({"ok": true, "answer": "200"}));
     let sent = collector.requests();
-    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.len(), 3);
     assert_eq!(sent[0].line, "POST /v1/metrics HTTP/1.1");
     assert_eq!(sent[0].body, r#"{"resourceMetrics":[]}"#);
 
@@ -251,7 +256,10 @@ async fn test_says_what_the_collector_answered() {
 #[tokio::test]
 async fn the_collectors_text_is_cut_and_plain() {
     let collector = Collector::start().await;
-    let long = format!("a\u{1b}[31m\nb{}", "x".repeat(100_000));
+    let long = format!(
+        "a\u{1b}[31m\n\u{202e}\u{200b}\u{2066}\u{feff}b{}",
+        "x".repeat(100_000)
+    );
     collector.answer(400, &long);
     let mut r = rig().await;
     save(&mut r, true, &collector.url).await;
@@ -263,6 +271,14 @@ async fn the_collectors_text_is_cut_and_plain() {
     );
     let tested = r.ok("telemetry.test", json!({})).await;
     assert_eq!(tested["answer"], format!("400 {text}"));
+
+    // A sentence of the collector's own ends once.
+    collector.answer(400, "bad point. ");
+    forward(&r, 61);
+    status_when(&mut r, "one full stop", |s| {
+        s["problem"] == "The collector did not accept the data: bad point."
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -308,4 +324,228 @@ async fn a_stored_address_that_is_not_allowed_is_never_connected_to() {
     assert_eq!(tested, json!({"ok": false, "answer": NOT_ALLOWED}));
     let preview = r.ok("telemetry.preview", json!({})).await;
     assert_eq!(preview["path"], "/v1/metrics");
+}
+
+/// The values of `metric` of the points that have all of `with`.
+fn values(body: &str, metric: &str, with: &[(&str, &str)]) -> Vec<String> {
+    let body: Value = serde_json::from_str(body).unwrap();
+    let metrics = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"].as_array();
+    let mut found = Vec::new();
+    for one in metrics.into_iter().flatten() {
+        if one["name"] != metric {
+            continue;
+        }
+        let data = one.get("sum").or_else(|| one.get("gauge")).unwrap();
+        for point in data["dataPoints"].as_array().unwrap() {
+            let attributes = point["attributes"].as_array().unwrap();
+            let has = |(key, value): &(&str, &str)| {
+                attributes
+                    .iter()
+                    .any(|a| a["key"] == *key && a["value"]["stringValue"] == *value)
+            };
+            if with.iter().all(has) {
+                let number = point.get("asInt").or_else(|| point.get("asDouble"));
+                found.push(match number.unwrap() {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The input tokens of Claude Code's agents in a request.
+fn input(body: &str) -> Vec<String> {
+    let with = [("agent", "claude"), ("type", "input")];
+    values(body, "switchyard.tokens", &with)
+}
+
+fn usage(input: u64) -> TokenUsage {
+    TokenUsage {
+        input_tokens: input,
+        output_tokens: 1,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        estimated_cost_usd: 0.5,
+        unpriced_models: Vec::new(),
+    }
+}
+
+/// What the agent has used by now, as the reader of the tools' logs stores it.
+fn used(r: &Rig, agent: &Value, tokens: u64) {
+    let day = Utc::now().date_naive();
+    r.store()
+        .set_usage_total(agent["id"].as_str().unwrap(), day, &usage(tokens))
+        .unwrap();
+}
+
+fn counted_file(r: &Rig) -> String {
+    std::fs::read_to_string(r.cfg.data_dir.join("telemetry.json")).unwrap_or_default()
+}
+
+async fn saved(r: &Rig, what: &str) {
+    until(what, || counted_file(r).contains(what)).await;
+}
+
+/// Waits a minute and gives the request that follows.
+async fn next_send(r: &Rig, collector: &Collector) -> String {
+    let before = collector.requests().len();
+    forward(r, 61);
+    sends(collector, before + 1).await;
+    collector.requests()[before].body.clone()
+}
+
+#[tokio::test]
+async fn tokens_the_collector_did_not_take_are_sent_after_a_restart() {
+    let collector = Collector::start().await;
+    let mut r = rig().await;
+    let agent = r.scratch(json!({})).await;
+    used(&r, &agent, 7);
+    save(&mut r, true, &collector.url).await;
+    sends(&collector, 1).await;
+    // The first look counts nothing and is saved at once.
+    saved(&r, "\"input\":7").await;
+
+    collector.answer(503, "");
+    used(&r, &agent, 107);
+    assert_eq!(input(&next_send(&r, &collector).await), ["100"]);
+    status_when(&mut r, "waiting", |s| s["state"] == "waiting").await;
+    assert!(counted_file(&r).contains("\"input\":7"));
+
+    r.stop_core().await;
+    collector.answer(200, "{}");
+    let before = collector.requests().len();
+    r.start_core().await;
+    sends(&collector, before + 1).await;
+    assert_eq!(input(&collector.requests()[before].body), ["100"]);
+    saved(&r, "\"input\":107").await;
+
+    // Taken by the collector, so not sent again.
+    r.stop_core().await;
+    let before = collector.requests().len();
+    r.start_core().await;
+    sends(&collector, before + 1).await;
+    assert!(input(&collector.requests()[before].body).is_empty());
+}
+
+#[tokio::test]
+async fn tokens_of_the_time_off_are_not_counted() {
+    let collector = Collector::start().await;
+    let mut r = rig().await;
+    let agent = r.scratch(json!({})).await;
+    save(&mut r, true, &collector.url).await;
+    sends(&collector, 1).await;
+    saved(&r, "counted").await;
+    used(&r, &agent, 100);
+    assert_eq!(input(&next_send(&r, &collector).await), ["100"]);
+    saved(&r, "\"input\":100").await;
+
+    save(&mut r, false, &collector.url).await;
+    tokio::time::sleep(THREE_TICKS).await;
+    used(&r, &agent, 150);
+    let file = counted_file(&r);
+    let preview = r.ok("telemetry.preview", json!({})).await;
+    assert_eq!(input(preview["body"].as_str().unwrap()), ["100"]);
+    assert_eq!(counted_file(&r), file);
+
+    let before = collector.requests().len();
+    save(&mut r, true, &collector.url).await;
+    sends(&collector, before + 1).await;
+    assert_eq!(input(&collector.requests()[before].body), ["100"]);
+    saved(&r, "\"input\":150").await;
+    used(&r, &agent, 170);
+    assert_eq!(input(&next_send(&r, &collector).await), ["120"]);
+
+    // Also when Core is started again while the switch is off.
+    saved(&r, "\"input\":170").await;
+    save(&mut r, false, &collector.url).await;
+    r.stop_core().await;
+    r.start_core().await;
+    used(&r, &agent, 300);
+    let before = collector.requests().len();
+    save(&mut r, true, &collector.url).await;
+    sends(&collector, before + 1).await;
+    assert!(input(&collector.requests()[before].body).is_empty());
+}
+
+#[tokio::test]
+async fn the_preview_shows_the_next_request_and_changes_nothing() {
+    let collector = Collector::start().await;
+    let mut r = rig().await;
+    let agent = r.scratch(json!({})).await;
+    save(&mut r, true, &collector.url).await;
+    sends(&collector, 1).await;
+    saved(&r, "counted").await;
+    used(&r, &agent, 40);
+    let file = counted_file(&r);
+    for _ in 0..2 {
+        let preview = r.ok("telemetry.preview", json!({})).await;
+        let body = preview["body"].as_str().unwrap();
+        assert_eq!(input(body), ["40"]);
+        let agents = values(body, "switchyard.agents", &[("agent", "claude")]);
+        assert!(agents.contains(&"1".to_string()), "{body}");
+    }
+    assert_eq!(counted_file(&r), file);
+    assert_eq!(collector.requests().len(), 1);
+    assert_eq!(input(&next_send(&r, &collector).await), ["40"]);
+}
+
+#[tokio::test]
+async fn a_changed_address_shows_nothing_of_the_old_ones_answers() {
+    let old = Collector::start().await;
+    let new = Collector::start().await;
+    new.answer(401, "");
+    let mut r = rig().await;
+    save(&mut r, true, &old.url).await;
+    status_when(&mut r, "answered", |s| s["last_answer"] == "200").await;
+    old.never_answer();
+    forward(&r, 61);
+    sends(&old, 2).await;
+    save(&mut r, true, &new.url).await;
+    let now = status(&mut r).await;
+    assert_eq!(now["state"], "ok");
+    assert_eq!(now["figures"], 0);
+    assert!(now.get("last_answer").is_none() && now.get("last_sent_at").is_none());
+    let refused = status_when(&mut r, "the new one's", |s| s["state"] == "problem").await;
+    assert_eq!(refused["last_answer"], "401");
+    assert_eq!(new.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn more_than_a_megabyte_is_not_posted() {
+    let collector = Collector::start().await;
+    let mut r = rig().await;
+    let agent = r.scratch(json!({})).await;
+    save(&mut r, true, &collector.url).await;
+    sends(&collector, 1).await;
+    saved(&r, "counted").await;
+    let models: BTreeMap<String, TokenUsage> = (0..1500)
+        .map(|n| (format!("model-{n:0>90}"), usage(1)))
+        .collect();
+    let day = Utc::now().date_naive();
+    r.store()
+        .set_usage_day(agent["id"].as_str().unwrap(), day, &usage(1500), &models)
+        .unwrap();
+    forward(&r, 61);
+    let status = status_when(&mut r, "too much", |s| s["state"] == "problem").await;
+    assert_eq!(
+        status["problem"],
+        "There are too many figures to send: more than 1 MB."
+    );
+    assert!(status["next_try_at"].is_string());
+    assert_eq!(collector.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_count_that_cannot_be_saved_is_a_problem_the_status_shows() {
+    let collector = Collector::start().await;
+    let mut r = rig().await;
+    std::fs::create_dir_all(r.cfg.data_dir.join("telemetry.json/in-the-way")).unwrap();
+    save(&mut r, true, &collector.url).await;
+    let status = status_when(&mut r, "not saved", |s| s["state"] == "problem").await;
+    assert_eq!(
+        status["problem"],
+        "Switchyard cannot save telemetry.json; after a restart tokens could be counted wrongly."
+    );
 }
