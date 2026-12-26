@@ -1641,8 +1641,12 @@ mod check_tests {
     fn a_child_that_was_waited_for_is_not_reaped_yet() {
         let mut child = sh("exit 3");
         assert!(exited_within(&child, Duration::from_secs(5)).unwrap());
+        // Linux only: macOS answers signal 0 that nothing is there for a group of a zombie alone,
+        // though the number is held just the same.
+        #[cfg(target_os = "linux")]
         // SAFETY: signal 0 only asks whether the group is there.
         assert_eq!(unsafe { libc::killpg(child.id() as i32, 0) }, 0);
+        // Still ours to collect, on both.
         assert_eq!(child.wait().unwrap().code(), Some(3));
     }
 
