@@ -1,10 +1,12 @@
 //! Agent lifecycle (design section 6): create and prepare, launch, finish,
 //! graduate, discard, retry and restart recovery.
 
+use super::kinds::can;
 use super::*;
 use std::path::Path;
 use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
 use switchyard_intake::{brief, obsidian};
+use switchyard_proto::kinds::Instructions;
 use switchyard_proto::{
     AgentKind, CreateSession, FinishSteps, HostStatus, NoticeKind, SessionState, SourceItem,
     SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers, WorkspaceKind,
@@ -134,8 +136,12 @@ impl Engine {
             pull_needs_you: false,
             failure_reason: None,
             agent_started: resume.is_some(),
-            conversation_id: resume.or((agent == AgentKind::Claude).then(|| id.clone())),
-            remote_control: agent == AgentKind::Claude
+            conversation_id: resume.or(match agent {
+                // Claude takes the id it is given; Codex names its own.
+                AgentKind::Claude => Some(id.clone()),
+                AgentKind::Codex => None,
+            }),
+            remote_control: can(agent).remote_control
                 && req.remote_control.unwrap_or(settings.remote_control),
             terminal: Default::default(),
             interruption: None,
@@ -420,10 +426,7 @@ impl Engine {
         spec.images = options.images.clone();
         spec.resume = options.resume.clone();
         spec.yard = yard.clone();
-        spec.executable = match session.agent {
-            AgentKind::Claude => self.cfg.claude_executable.clone(),
-            AgentKind::Codex => self.cfg.codex_executable.clone(),
-        };
+        spec.executable = self.kind_executable(session.agent);
         // The settings are about this computer; every other one has its own choice.
         let chosen = if session.host == LOCAL_HOST {
             self.chosen_program(session.agent)?
@@ -437,7 +440,7 @@ impl Engine {
         // A Claude that does not know the flag would not start at all: leave it out then, and also
         // when that cannot be told. The choice stays stored, so a later start tries again.
         let mut remote_control_gap = None;
-        if session.agent == AgentKind::Claude && session.remote_control {
+        if can(session.agent).remote_control && session.remote_control {
             match ws
                 .help_names_flag(session.agent, spec.executable.as_deref(), "--remote-control")
                 .await
@@ -459,22 +462,31 @@ impl Engine {
             self.notice(NoticeKind::AgentFailed, session, "no Remote Control", why);
         }
         spec.step_lists = self.settings().step_lists
-            && !(session.agent == AgentKind::Codex
-                && ws
-                    .codex_names_plan_tool(
+            && match session.agent {
+                // Asked for by environment, which takes nothing from the owner.
+                AgentKind::Claude => true,
+                // A configuration of the owner that names the plan tool is left as it is.
+                AgentKind::Codex => {
+                    !ws.codex_names_plan_tool(
                         &session.path,
                         options.codex_home.clone(),
                         spec.executable.clone(),
                     )
-                    .await);
+                    .await
+                }
+            };
         let private = self.private_dir(session, ws).await?;
-        if session.agent == AgentKind::Claude {
-            let path = format!("{private}/claude-settings.json");
-            let settings = reporting::claude_settings(&yard, &session.id);
-            ws.write_file(&path, &settings.to_string(), 0o600)
-                .await
-                .map_err(|e| e.0)?;
-            spec.claude_settings_path = Some(path.into());
+        match session.agent {
+            AgentKind::Claude => {
+                let path = format!("{private}/claude-settings.json");
+                let settings = reporting::claude_settings(&yard, &session.id);
+                ws.write_file(&path, &settings.to_string(), 0o600)
+                    .await
+                    .map_err(|e| e.0)?;
+                spec.claude_settings_path = Some(path.into());
+            }
+            // Its hooks are in its arguments.
+            AgentKind::Codex => {}
         }
         spec.env = self.credentials_env(session, ws, &yard, &private).await;
         // An older Runner does not know some of the commands: its agents are not told of those.
@@ -483,14 +495,19 @@ impl Engine {
         let login = login.then(|| self.signed_in_on(&session.host));
         let parts = self.taught_on(&session.host, login);
         if let Some(text) = super::taught::taught_text(&parts, &yard) {
-            let takes = session.agent == AgentKind::Claude
-                || ws
-                    .codex_takes_instructions(
+            let takes = match can(session.agent).instructions {
+                Instructions::SystemPrompt => true,
+                // Not when the owner's configuration has instructions of its own.
+                Instructions::Config => {
+                    ws.codex_takes_instructions(
                         &session.path,
                         options.codex_home.clone(),
                         spec.executable.clone(),
                     )
-                    .await;
+                    .await
+                }
+                Instructions::FirstMessage => false,
+            };
             if takes {
                 spec.instructions = Some(text);
             } else if spec.resume.is_none() {
@@ -1356,8 +1373,9 @@ impl Engine {
     /// A fresh Codex names its new conversation itself. What the ones before used is still counted.
     fn start_new_conversation(&self, id: &str) {
         let _ = self.update_session(id, |s| {
-            if s.agent != AgentKind::Codex {
-                return false;
+            match s.agent {
+                AgentKind::Codex => {}
+                AgentKind::Claude => return false,
             }
             let earlier = s.conversation_id.take();
             let had = earlier.is_some();

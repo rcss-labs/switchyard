@@ -1,9 +1,6 @@
 //! The figures as an OTLP `ExportMetricsServiceRequest` in JSON. What leaves is built here and
 //! only from the values of the spec's table.
 
-// The sender's task removes this.
-#![allow(dead_code)]
-
 use super::{
     builtin, AgentState, Copy, Extra, FailureKind, Histogram, Key, Leaves, LimitRow, TokenRow,
     Total, TurnOutcome, WaitReason, SECONDS_BOUNDS, TOOL_CALL_BOUNDS,
@@ -227,6 +224,9 @@ struct Filter<'a> {
     leaves: &'a BTreeMap<AgentKind, Leaves>,
 }
 
+/// `repository` of an agent without one.
+const NO_REPOSITORY: &str = "none";
+
 impl Filter<'_> {
     fn leaves(&self, agent: AgentKind) -> Leaves {
         self.leaves.get(&agent).copied().unwrap_or_default()
@@ -242,8 +242,11 @@ impl Filter<'_> {
         if self.names.agents {
             attributes.push(("agent_name", key.session.as_ref()?.name.clone()));
         }
-        if let Some(repository) = key.repository.as_ref().filter(|_| self.names.repositories) {
-            attributes.push(("repository", repository.clone()));
+        if self.names.repositories {
+            // Always there: without it the figures would be the series that holds everything
+            // while the switch is off, and that series would fall.
+            let repository = key.repository.as_deref().unwrap_or(NO_REPOSITORY);
+            attributes.push(("repository", repository.into()));
         }
         attributes.push(("host", self.host(&key.host)));
         attributes.extend(more.iter().map(|(k, v)| (*k, v.to_string())));
@@ -1271,6 +1274,42 @@ mod tests {
                 ("eu.anthropic.claude".into(), json!(0.25)),
                 ("unknown".into(), json!(0.25)),
                 ("x.gguf".into(), json!(0.5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_switch_turned_on_and_off_makes_no_series_fall() {
+        let mut copy = copy(&[]);
+        let scratch = Key {
+            repository: None,
+            ..key(AgentKind::Claude, "id-1", "a", "local", "")
+        };
+        let repo = key(AgentKind::Claude, "id-2", "b", "local", "repo");
+        for (key, seconds) in [(scratch, 10.0), (repo, 90.0)] {
+            copy.time.insert((key, AgentState::Working), total(seconds));
+        }
+        let sent = |repositories| {
+            let names = TelemetryNames {
+                repositories,
+                ..Default::default()
+            };
+            let body = rendered(&copy, &Extra::default(), &names).body;
+            points(&body, "switchyard.agent.time")
+                .iter()
+                .map(|p| {
+                    let repository = attribute(p, "repository").map(|r| r.to_string());
+                    (repository, p["asDouble"].clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sent(false), [(None, json!(100.0))]);
+        // An agent without a repository does not go on in the series of all.
+        assert_eq!(
+            sent(true),
+            [
+                (Some("none".into()), json!(10.0)),
+                (Some("repo".into()), json!(90.0))
             ]
         );
     }

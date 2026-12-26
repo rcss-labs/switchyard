@@ -99,6 +99,7 @@ Desktop clients have separate build requirements and checks:
 - [Yumdrake setup](docs/yumdrake.md)
 - [AWS alarms and unusual costs](docs/aws.md)
 - [Servers for an agent](docs/servers.md)
+- [Telemetry to a collector of your own](docs/telemetry.md)
 - [Releasing](docs/releasing.md)
 - [Design document](docs/design.md) and [build plan](docs/plan.md)
 - [Branding](branding/README.md)

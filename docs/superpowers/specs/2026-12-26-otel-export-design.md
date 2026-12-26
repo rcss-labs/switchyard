@@ -80,9 +80,9 @@ The collector's Prometheus writes these names with `_` for a dot and adds `_tota
 
 `agent` is the AI tool: `claude` or `codex`, or the word of a later kind. A turn is from the owner's message (`UserPromptSubmit`) to the agent's stop (`Stop`, `StopFailure`, `Interrupt`), of the agent itself and not of a subagent.
 
-With "Names of agents" on, the figures of an agent carry `agent_name`; with "Repositories" `repository` (the last part of its path); with "Computers" `host`. Tokens and cost never carry them: they are by tool and model only. Without the switch a computer is `local` or `host`, and there is neither of the other two.
+With "Names of agents" on, the figures of an agent carry `agent_name`; with "Repositories" `repository` (the last part of its path, `none` for an agent without one); with "Computers" `host`. Tokens and cost never carry them: they are by tool and model only. Without the switch a computer is `local` or `host`, and there is neither of the other two.
 
-A total never goes down while Core runs: what a removed agent added stays in it. After a restart of Core the totals begin again with a new start time, as OTLP says; a dashboard reads them with `increase()`. Prometheus ignores the start time unless it runs with `created-timestamp-zero-ingestion`; the collector of `compose.yaml` needs that flag, and a series' start time is the moment it appeared (see the notes).
+A total never goes down while Core runs: what a removed agent added stays in it. With "Names of agents" on, the series of a removed or renamed agent ends, and one that comes back under the name begins again with a new start time. After a restart of Core the totals begin again with a new start time, as OTLP says; a dashboard reads them with `increase()`. Prometheus ignores the start time unless it runs with `created-timestamp-zero-ingestion`; the collector of `compose.yaml` needs that flag, and a series' start time is the moment it appeared (see the notes).
 
 ## Not twice
 

@@ -13,9 +13,9 @@ import FakeCoreKit
 
     @Test func thePagesAndTheirOrder() {
         #expect(SettingsPage.allCases.map(\.rawValue) == ["General", "Sources", "Agents", "Repositories", "Credentials", "Hosts",
-                                                          "Finishing work", "Templates", "Obsidian export", "Disk"])
-        #expect(SettingsPage.shown(templates: nil, disk: true) == SettingsPage.allCases)
-        #expect(SettingsPage.shown(templates: false, disk: false) == SettingsPage.allCases.filter { $0 != .templates && $0 != .disk })
+                                                          "Finishing work", "Templates", "Obsidian export", "Telemetry", "Disk"])
+        #expect(SettingsPage.shown(templates: nil, disk: true, telemetry: true) == SettingsPage.allCases)
+        #expect(SettingsPage.shown(templates: false, disk: false) == SettingsPage.allCases.filter { $0 != .templates && $0 != .disk && $0 != .telemetry })
     }
 
     @Test func aStoredNameOpensItsPageAlsoTheOldOne() {
