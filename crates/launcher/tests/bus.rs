@@ -1,8 +1,9 @@
 //! The helper on a private bus with a stand-in Core. Nothing here may reach the caller's
 //! session bus, Core or app: every process starts with an empty environment whose bus
 //! address, runtime folder, socket, PATH and app are all in a temporary folder.
-//! Linux only, as the helper itself: a Mac has no session bus.
-#![cfg(target_os = "linux")]
+//! Linux only, as the helper itself: a Mac has no session bus. Debug builds only: a release
+//! build of the helper starts the installed app, whatever the test says.
+#![cfg(all(target_os = "linux", debug_assertions))]
 
 use std::collections::HashMap;
 use std::fs;
@@ -1148,6 +1149,11 @@ async fn the_started_app_is_given_a_scope_of_its_own() {
 
     helper.run("show").await;
     let pid: u32 = world.started().await["#pid"].parse().unwrap();
+    // asked after Return was answered
+    let asked = Instant::now();
+    while calls.lock().unwrap().is_empty() && asked.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(

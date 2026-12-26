@@ -1,5 +1,5 @@
-//! The helper ends when nothing has called it for a while: never during a call, and not
-//! while something is held for a call that is still to come.
+//! The helper ends when nothing has called it for a while: never during a call, not while
+//! an app needs it, and not while something is held for a call that is still to come.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -12,10 +12,11 @@ struct State {
     calls: usize,
     since: Instant,
     hold: Option<Instant>,
+    pins: usize,
 }
 
 /// Held for as long as an app needs the helper.
-pub struct Pin;
+pub struct Pin(Arc<Idle>);
 
 /// Held for as long as a call runs.
 pub struct Busy(Arc<Idle>);
@@ -27,6 +28,7 @@ impl Default for Idle {
                 calls: 0,
                 since: Instant::now(),
                 hold: None,
+                pins: 0,
             }),
         }
     }
@@ -49,15 +51,16 @@ impl Idle {
 
     /// Keeps the helper for as long as the answer lives.
     pub fn pin(self: &Arc<Self>) -> Pin {
-        Pin
+        self.state().pins += 1;
+        Pin(self.clone())
     }
 
-    /// Returns when no call has run for `idle` and nothing is held.
+    /// Returns when no call has run for `idle` and nothing is pinned or held.
     pub async fn wait(&self, idle: Duration) {
         self.quiet(idle, true).await
     }
 
-    /// Returns when no call has run for `idle`, whatever is held.
+    /// Returns when no call has run for `idle` and nothing is pinned, whatever is held.
     pub async fn wait_for_calls(&self, idle: Duration) {
         self.quiet(idle, false).await
     }
@@ -68,7 +71,7 @@ impl Idle {
         loop {
             let left = {
                 let state = self.state();
-                if state.calls > 0 {
+                if state.calls > 0 || state.pins > 0 {
                     step
                 } else {
                     let hold = state.hold.filter(|_| held);
@@ -82,6 +85,12 @@ impl Idle {
             }
             tokio::time::sleep(left).await;
         }
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        self.0.state().pins -= 1;
     }
 }
 
