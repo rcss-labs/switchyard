@@ -10,3 +10,4 @@
 {"tool": "websearch", "fields": ["query"]}
 {"tool": "write", "fields": ["path", "content"]}
 {"tool": "execute", "fields": ["code"]}
+{"tool": "patch", "fields": ["patchText"]}
