@@ -400,7 +400,10 @@ fn accepted_key(answers: &Answers) -> String {
 fn program(dir: &Path, name: &str) -> PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-freerdp.sh");
     let copy = dir.join(name);
-    let copied = std::process::Command::new("cp").arg(script).arg(&copy).status();
+    let copied = std::process::Command::new("cp")
+        .arg(script)
+        .arg(&copy)
+        .status();
     assert!(copied.unwrap().success());
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
     copy
@@ -928,7 +931,9 @@ fn open_says_ok_while_the_desktop_is_still_open() {
     answer_with(&freerdp, "sleep", "3");
     std::thread::scope(|scope| {
         let open = scope.spawn(|| w.open());
-        assert!(wait_for(Duration::from_secs(2), || !w.outcomes().is_empty()));
+        assert!(wait_for(Duration::from_secs(2), || !w
+            .outcomes()
+            .is_empty()));
         assert_eq!(w.outcomes(), [("ok".to_string(), None)]);
         assert!(!open.is_finished());
         assert_eq!(open.join().unwrap(), (0, String::new()));
@@ -944,7 +949,9 @@ fn a_desktop_without_the_line_says_reached_before_core_counts_it() {
     answer_with(&freerdp, "late", DESKTOP);
     std::thread::scope(|scope| {
         let open = scope.spawn(|| w.open());
-        assert!(wait_for(Duration::from_millis(900), || !w.outcomes().is_empty()));
+        assert!(wait_for(Duration::from_millis(900), || !w
+            .outcomes()
+            .is_empty()));
         assert_eq!(w.outcomes(), [("reached".to_string(), None)]);
         // the line comes after all: now the login is known to have worked
         assert!(wait_for(Duration::from_secs(3), || w.outcomes().len() > 1));
@@ -961,7 +968,11 @@ fn freerdp_2_tries_the_login_alone_before_it_opens_a_desktop() {
     for (auth_exit, code, outcome, runs) in [(147, 1, "refused", 1), (0, 0, "ok", 2)] {
         let w = world();
         let freerdp = w.program("xfreerdp");
-        answer_with(&freerdp, "version", "This is FreeRDP version 2.11.7 (2.11.7)\n");
+        answer_with(
+            &freerdp,
+            "version",
+            "This is FreeRDP version 2.11.7 (2.11.7)\n",
+        );
         answer_with(&freerdp, "auth-exit", &auth_exit.to_string());
         answer_with(&freerdp, "out", DESKTOP);
         let (got, err) = w.open();
@@ -977,12 +988,20 @@ fn freerdp_2_tries_the_login_alone_before_it_opens_a_desktop() {
             beside(&freerdp, "stdins").unwrap(),
             format!("{PASSWORD}\n").repeat(runs)
         );
-        assert!(w.outcomes().iter().all(|o| o.0 == outcome), "{:?}", w.outcomes());
+        assert!(
+            w.outcomes().iter().all(|o| o.0 == outcome),
+            "{:?}",
+            w.outcomes()
+        );
     }
     // without NLA there is no login to try alone
     let w = world_of(plain(), |_| {});
     let freerdp = w.program("xfreerdp");
-    answer_with(&freerdp, "version", "This is FreeRDP version 2.11.7 (2.11.7)\n");
+    answer_with(
+        &freerdp,
+        "version",
+        "This is FreeRDP version 2.11.7 (2.11.7)\n",
+    );
     assert_eq!(w.open().0, 0);
     assert_eq!(beside(&freerdp, "runs").unwrap().lines().count(), 1);
 }
@@ -993,7 +1012,10 @@ fn an_agent_is_told_that_only_the_owner_opens_a_desktop() {
     w.setup.in_agent = true;
     let freerdp = w.program("xfreerdp3");
     let (code, err) = w.open();
-    assert_eq!((code, err.as_str()), (1, "yard: Only the owner opens a desktop.\n"));
+    assert_eq!(
+        (code, err.as_str()),
+        (1, "yard: Only the owner opens a desktop.\n")
+    );
     assert!(w.core.methods().is_empty());
     assert!(beside(&freerdp, "args").is_none());
 }
@@ -1081,7 +1103,11 @@ fn a_version_that_is_never_said_is_given_up() {
 fn a_warning_of_tls_is_no_refusal() {
     // unrecognized_name, as a warning, before the server's hello
     let warned = [&[21, 3, 3, 0, 2, 1, 112][..], NLA_TLS].concat();
-    let cert = read(Answers { tls: warned, ..nla() }).unwrap();
+    let cert = read(Answers {
+        tls: warned,
+        ..nla()
+    })
+    .unwrap();
     assert_eq!(hex_pairs(&Sha256::digest(&cert)), NLA_PIN);
 }
 
@@ -1112,8 +1138,10 @@ fn kill_yard_during(what: &str, bin: &Path, freerdp: &Path) -> i32 {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    assert!(wait_for(Duration::from_secs(10), || beside(freerdp, "stdin")
-        .is_some_and(|s| !s.is_empty())));
+    assert!(wait_for(Duration::from_secs(10), || beside(
+        freerdp, "stdin"
+    )
+    .is_some_and(|s| !s.is_empty())));
     let pid = beside(freerdp, "pid").unwrap().trim().parse().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     yard.kill().unwrap();
@@ -1122,8 +1150,7 @@ fn kill_yard_during(what: &str, bin: &Path, freerdp: &Path) -> i32 {
 }
 
 fn alive(pid: i32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| !stat.contains(") Z "))
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
 }
 
 #[cfg(target_os = "linux")]
@@ -1134,7 +1161,10 @@ fn a_killed_check_leaves_no_freerdp() {
     let freerdp = program(dir.path(), "xfreerdp3");
     answer_with(&freerdp, "sleep", "20");
     let pid = kill_yard_during("check", dir.path(), &freerdp);
-    assert!(wait_for(Duration::from_secs(8), || !alive(pid)), "{pid} runs on");
+    assert!(
+        wait_for(Duration::from_secs(8), || !alive(pid)),
+        "{pid} runs on"
+    );
 }
 
 #[cfg(target_os = "linux")]

@@ -682,7 +682,7 @@ fn checked(ctx: &Ctx, server: &Server, setup: &Setup) -> Result<String, String> 
     };
 
     let not_tried = |why: &str| {
-        attempt.report("reached", "");
+        attempt.report(proto::OUTCOME_REACHED, "");
         Ok(format!(
             "{name} answers over RDP. The login was not tried: {why}."
         ))
@@ -693,9 +693,7 @@ fn checked(ctx: &Ctx, server: &Server, setup: &Setup) -> Result<String, String> 
     if !shown.nla {
         return not_tried("the server has no login before the desktop");
     }
-    let Some(found) =
-        rdp_open::programs(&setup.trusted, &[], setup.system)
-    else {
+    let Some(found) = rdp_open::programs(&setup.trusted, &[], setup.system) else {
         return not_tried("there is no FreeRDP on this computer");
     };
     if server.user.is_none() {

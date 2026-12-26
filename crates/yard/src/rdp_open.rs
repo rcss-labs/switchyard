@@ -5,8 +5,8 @@ use crate::rdp::{self, Attempt, Certificate, Login, Setup, PORT};
 use crate::tools;
 use serde_json::json;
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -148,11 +148,7 @@ fn absolute(path: &[PathBuf]) -> impl Iterator<Item = &PathBuf> {
     path.iter().filter(|folder| folder.is_absolute())
 }
 
-fn first(
-    path: &[PathBuf],
-    names: &[(&str, Kind)],
-    fits: fn(&Path) -> bool,
-) -> Option<Found> {
+fn first(path: &[PathBuf], names: &[(&str, Kind)], fits: fn(&Path) -> bool) -> Option<Found> {
     names.iter().find_map(|&(name, kind)| {
         let mut runnable = absolute(path)
             .filter_map(|folder| tools::locate_in(name, Some(folder), None))
@@ -352,8 +348,6 @@ fn opened(ctx: &Ctx, session: &str, id: &str, setup: &Setup) -> Result<(), Strin
     }
 }
 
-const TEMP_REACHED: &str = "reached";
-
 /// One FreeRDP that opens a desktop.
 struct Desktop<'a> {
     program: &'a Path,
@@ -443,7 +437,7 @@ impl Desktop<'_> {
             }
             if !told && self.since.elapsed() >= self.setup.line_limit {
                 told = true;
-                self.tell(TEMP_REACHED, "");
+                self.tell(proto::OUTCOME_REACHED, "");
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -455,11 +449,11 @@ impl Desktop<'_> {
         let code = status.code().unwrap_or(-1);
         // Closed by the user, or ended by the server. With the line, so are 1, 4 and 145 (the
         // window was closed); without it they say that there was no desktop.
-        let closed = matches!(code, 0 | 2 | 3 | 5 | 11 | 12)
-            || (shown && matches!(code, 1 | 4 | 145));
+        let closed =
+            matches!(code, 0 | 2 | 3 | 5 | 11 | 12) || (shown && matches!(code, 1 | 4 | 145));
         if closed {
             if !shown {
-                self.tell(TEMP_REACHED, "");
+                self.tell(proto::OUTCOME_REACHED, "");
             }
             return Ok(());
         }
@@ -477,7 +471,7 @@ impl Desktop<'_> {
     fn reached_or_ok(&self) -> &'static str {
         match self.nla {
             true => proto::OUTCOME_OK,
-            false => TEMP_REACHED,
+            false => proto::OUTCOME_REACHED,
         }
     }
 }
