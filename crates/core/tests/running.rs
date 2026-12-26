@@ -5,6 +5,7 @@ mod common;
 
 use common::direct::{rig_with, Rig};
 use common::docker_fake::{Answer, FakeDocker};
+use common::Client;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::net::TcpListener;
@@ -418,4 +419,82 @@ async fn a_mark_of_an_agent_this_core_never_had_is_not_listed() {
     let of_removed = row_of(&list, removed.port).unwrap_or_else(|| panic!("no row: {list}"));
     assert_eq!(of_removed["session_id"], id.as_str());
     assert!(row_of(&list, never.port).is_none(), "{list}");
+}
+
+/// Reading what runs takes as long as the slowest computer or Docker: an agent can change its
+/// state meanwhile, and what is told afterwards must not be the state from before.
+#[tokio::test]
+async fn a_slow_look_tells_no_state_from_before_it() {
+    let docker = FakeDocker::start();
+    let config = common::docker_config(&docker, Duration::from_secs(60), Duration::from_secs(60));
+    let mut rig = rig_with(|c| c.docker = config).await;
+    let (id, folder) = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
+        .await;
+    let container = |ports: Value| {
+        let list = json!([{
+            "Id": "cd".repeat(32), "Names": ["/shop-db"], "Image": "postgres:16.4",
+            "State": "running", "Ports": ports,
+            "Labels": {"com.docker.compose.project.working_dir": folder},
+        }]);
+        Answer::json(&list.to_string())
+    };
+    let port = json!([{"IP": "127.0.0.1", "PrivatePort": 5432, "PublicPort": 15432,
+        "Type": "tcp"}]);
+    docker.route("/version", Answer::json(r#"{"Version":"27.0.0"}"#));
+    docker.route("/info", Answer::json(r#"{"NCPU":4}"#));
+    docker.route("/containers/json", container(port));
+    docker.route("/containers/", Answer::json("{}"));
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let running = rig.ok("running.list", json!({})).await;
+        if row_of(&running, 15432).is_some() {
+            break;
+        }
+        assert!(Instant::now() < until, "no container row: {running}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let mut apps = Client::connect(&rig.cfg.socket_path).await;
+    apps.call(1, "events.subscribe", Value::Null).await;
+    // The port is gone, so the agent's count changes; Docker takes a while to say so.
+    let slow = Duration::from_millis(1500);
+    docker.route("/containers/json", container(json!([])).after(slow));
+    let asked = docker.asked().len();
+    let mut looker = Client::connect(&rig.cfg.socket_path).await;
+    looker.send(2, "running.list", json!({})).await;
+    while !docker.asked()[asked..]
+        .iter()
+        .any(|r| r.contains("/containers/json"))
+    {
+        assert!(Instant::now() < until, "Docker was not asked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    rig.event(
+        &id,
+        "Notification",
+        json!({"notification_type": "permission_prompt"}),
+    )
+    .await;
+    assert_eq!(rig.session(&id).await["state"], "waiting_on_me");
+    looker.recv().await.unwrap();
+
+    let mut states = Vec::new();
+    let quiet = Duration::from_secs(2);
+    while let Ok(Some(line)) = tokio::time::timeout(quiet, apps.recv_forever()).await {
+        let told = &line["params"];
+        if told["type"] == "session_changed" && told["data"]["id"] == id.as_str() {
+            states.push(told["data"]["state"].as_str().unwrap().to_string());
+        }
+    }
+    let waited = states.iter().position(|s| s == "waiting_on_me");
+    let waited = waited.unwrap_or_else(|| panic!("never told that it waits: {states:?}"));
+    assert!(
+        states[waited..].iter().all(|s| s == "waiting_on_me"),
+        "an older state was told afterwards: {states:?}"
+    );
+    assert!(
+        states.len() > waited + 1,
+        "the count was not told: {states:?}"
+    );
 }

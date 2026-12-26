@@ -25,6 +25,7 @@
 #include "models/timeline.h"
 #include "models/tunnels.h"
 #include "models/servers.h"
+#include "models/telemetry.h"
 #include "models/tell.h"
 #include "models/copies.h"
 #include "models/instruments.h"
@@ -406,6 +407,7 @@ public:
     Q_PROPERTY(sy::AccountController *account READ account CONSTANT)
     Q_PROPERTY(sy::BundlesController *bundles READ bundles CONSTANT)
     Q_PROPERTY(sy::ServersController *servers READ servers CONSTANT)
+    Q_PROPERTY(sy::TelemetryController *telemetry READ telemetry CONSTANT)
     sy::BranchesController *branches() { return &m_branches; }
     sy::RunningController *running() { return &m_running; }
     sy::FilesController *files() { return &m_files; }
@@ -413,6 +415,7 @@ public:
     sy::AccountController *account() { return &m_account; }
     sy::BundlesController *bundles() { return &m_bundles; }
     sy::ServersController *servers() { return &m_servers; }
+    sy::TelemetryController *telemetry() { return &m_telemetry; }
     Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
     sy::TeachController *teach() { return &m_teach; }
     Q_PROPERTY(sy::TicketCheckController *ticketCheck READ ticketCheck CONSTANT)
@@ -528,6 +531,7 @@ private:
     sy::AccountController m_account;
     sy::BundlesController m_bundles;
     sy::ServersController m_servers;
+    sy::TelemetryController m_telemetry;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QSet<QString> m_unsavedSettings;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);

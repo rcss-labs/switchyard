@@ -13,6 +13,8 @@ public struct RPCFailure: Error {
 public final class FakeCoreServer: @unchecked Sendable {
     public let socketPath: String
     public let state: FakeCoreState
+    /// The telemetry methods and what goes with them, off until `offerTelemetry`.
+    public let telemetry = FakeTelemetry()
     /// Artificial per-method delay, to exercise out-of-order responses.
     public var delays: [String: Duration] {
         get { lock.withLock { _delays } }
@@ -155,7 +157,7 @@ public final class FakeCoreServer: @unchecked Sendable {
         } else if let o = override?(method, params) {
             outcome = o
         } else {
-            do { outcome = .success(try state.handle(method: method, params: params)) }
+            do { outcome = .success(try telemetry.handle(method, params, state) ?? state.handle(method: method, params: params)) }
             catch let f as RPCFailure { outcome = .failure(f) }
             catch { outcome = .failure(RPCFailure(-32603, "\(error)")) }
         }

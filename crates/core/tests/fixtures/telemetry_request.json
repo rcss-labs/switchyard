@@ -1,0 +1,853 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "switchyard"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "0.0.0-test"
+      }
+     },
+     {
+      "key": "service.instance.id",
+      "value": {
+       "stringValue": "install-1"
+      }
+     },
+     {
+      "key": "os.type",
+      "value": {
+       "stringValue": "linux"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "switchyard"
+     },
+     "metrics": [
+      {
+       "name": "switchyard.agents",
+       "unit": "{agent}",
+       "gauge": {
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "state",
+            "value": {
+             "stringValue": "working"
+            }
+           }
+          ],
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "1"
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.agent.time",
+       "unit": "s",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "state",
+            "value": {
+             "stringValue": "working"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asDouble": 12.5
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.wait.duration",
+       "unit": "s",
+       "histogram": {
+        "aggregationTemporality": 2,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "reason",
+            "value": {
+             "stringValue": "question"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "count": "1",
+          "sum": 10.0,
+          "bucketCounts": [
+           "0",
+           "0",
+           "1",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0"
+          ],
+          "explicitBounds": [
+           1.0,
+           5.0,
+           15.0,
+           30.0,
+           60.0,
+           120.0,
+           300.0,
+           600.0,
+           1800.0,
+           3600.0,
+           7200.0,
+           14400.0
+          ]
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.turn.duration",
+       "unit": "s",
+       "histogram": {
+        "aggregationTemporality": 2,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "outcome",
+            "value": {
+             "stringValue": "ok"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "count": "1",
+          "sum": 40.0,
+          "bucketCounts": [
+           "0",
+           "0",
+           "0",
+           "0",
+           "1",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0"
+          ],
+          "explicitBounds": [
+           1.0,
+           5.0,
+           15.0,
+           30.0,
+           60.0,
+           120.0,
+           300.0,
+           600.0,
+           1800.0,
+           3600.0,
+           7200.0,
+           14400.0
+          ]
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.turn.tool_calls",
+       "unit": "{call}",
+       "histogram": {
+        "aggregationTemporality": 2,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "count": "1",
+          "sum": 3.0,
+          "bucketCounts": [
+           "0",
+           "0",
+           "0",
+           "1",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0",
+           "0"
+          ],
+          "explicitBounds": [
+           0.0,
+           1.0,
+           2.0,
+           5.0,
+           10.0,
+           20.0,
+           50.0,
+           100.0,
+           200.0
+          ]
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.tool.calls",
+       "unit": "{call}",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "tool",
+            "value": {
+             "stringValue": "Bash"
+            }
+           },
+           {
+            "key": "failed",
+            "value": {
+             "stringValue": "false"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "3"
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.subagents",
+       "unit": "{subagent}",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "Explore"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "1"
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.tokens",
+       "unit": "{token}",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-a"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "cache_read"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "50"
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-a"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "cache_write"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "0"
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-a"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "input"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "1200"
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-a"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "output"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "300"
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "codex"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-b"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "cache_read"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "50"
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "codex"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-b"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "cache_write"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "0"
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "codex"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-b"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "input"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "1200"
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "codex"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-b"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "output"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "300"
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.cost",
+       "unit": "{USD}",
+       "description": "Estimated cost in US dollars",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-a"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asDouble": 0.25
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "codex"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "model-b"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asDouble": 0.25
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.failures",
+       "unit": "{failure}",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "kind",
+            "value": {
+             "stringValue": "turn"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "1"
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.limit.stops",
+       "unit": "{stop}",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "agent_name",
+            "value": {
+             "stringValue": "one"
+            }
+           },
+           {
+            "key": "repository",
+            "value": {
+             "stringValue": "repo-one"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           }
+          ],
+          "startTimeUnixNano": "1798279200000000000",
+          "timeUnixNano": "1798279230000000000",
+          "asInt": "1"
+         }
+        ]
+       }
+      },
+      {
+       "name": "switchyard.limit.used",
+       "unit": "1",
+       "gauge": {
+        "dataPoints": [
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "claude"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "local"
+            }
+           },
+           {
+            "key": "window",
+            "value": {
+             "stringValue": "five_hours"
+            }
+           }
+          ],
+          "timeUnixNano": "1798279230000000000",
+          "asDouble": 0.5
+         },
+         {
+          "attributes": [
+           {
+            "key": "agent",
+            "value": {
+             "stringValue": "codex"
+            }
+           },
+           {
+            "key": "host",
+            "value": {
+             "stringValue": "box"
+            }
+           },
+           {
+            "key": "window",
+            "value": {
+             "stringValue": "five_hours"
+            }
+           }
+          ],
+          "timeUnixNano": "1798279230000000000",
+          "asDouble": 0.25
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -49,6 +49,7 @@ pub(super) const INTERRUPTED: &str = "Interrupted.";
 impl Engine {
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
         let session = self.session(&event.session_id)?;
+        self.telemetry.recorder.hook(&session, &event, self.now());
         // Only `yard run` reports by itself what it cannot see, of an agent answered by API.
         if can(session.agent).answers != Answers::Api {
             return self.told(session, &event);

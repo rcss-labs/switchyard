@@ -50,6 +50,7 @@ mod suggest;
 mod taught;
 mod teach;
 mod teach_files;
+mod telemetry;
 mod tell;
 mod templates;
 mod timeline;
@@ -140,6 +141,7 @@ pub struct Engine {
     timeline: timeline_log::TimelineLog,
     tunnels: tunnels::TunnelsState,
     servers: servers::State,
+    telemetry: telemetry::Telemetry,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -285,6 +287,7 @@ impl Engine {
             resuming: Mutex::new(Default::default()),
             old_tmux: Mutex::new(switchyard_proto::oldtmux::OldServer::None),
             servers: Default::default(),
+            telemetry: telemetry::Telemetry::new(Utc::now()),
             runs: runs::RunTable::new(),
             told_credentials: Mutex::default(),
             recovered: tokio::sync::watch::channel(false).0,
@@ -393,6 +396,7 @@ impl Engine {
         tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
         tasks.push(tokio::spawn(plan::plan_loop(self.clone())));
+        tasks.push(tokio::spawn(telemetry::send_loop(self.clone())));
         let engine = self.clone();
         tasks.push(tokio::spawn(async move { engine.servers_sweep().await }));
         // A summary that the last stop cut off.
@@ -435,6 +439,7 @@ impl Engine {
     pub(crate) fn emit_session(&self, session: &Session) -> Session {
         let shown = self.shown(session.clone());
         self.timeline.observe(&shown, self.now());
+        self.telemetry.recorder.observe(&shown, self.now());
         self.plan.touch();
         self.bus.publish(&Event::SessionChanged(shown.clone()));
         self.servers_session_changed(&shown);
@@ -548,6 +553,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_AWS_INBOX,
             switchyard_proto::CAPABILITY_SERVERS,
             switchyard_proto::CAPABILITY_AGENT_OPENCODE,
+            switchyard_proto::CAPABILITY_TELEMETRY,
             switchyard_proto::CAPABILITY_LAUNCHER,
         ]
         .map(str::to_string)
@@ -586,6 +592,9 @@ impl Api for Engine {
             Call::ServersSecret(p) => self.servers_secret(p).await,
             Call::ServersHostKey(p) => self.servers_host_key(p).await,
             Call::ServersResult(p) => self.servers_result(p).await,
+            Call::TelemetryStatus => self.telemetry_status().await,
+            Call::TelemetryPreview => self.telemetry_preview().await,
+            Call::TelemetryTest => self.telemetry_test().await,
             Call::AgentsOpen(p) => self.agents_open(scope, p).await,
             Call::AgentsList(p) => self.agents_list(scope, &p.opener),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
