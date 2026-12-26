@@ -71,7 +71,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(switchyard_agents{agent=~\"$agent\"})",
+          "expr": "sum (max without (service_version) (switchyard_agents{agent=~\"$agent\"}))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -383,10 +383,11 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (state) (switchyard_agents{agent=~\"$agent\"})",
+          "expr": "sum by (state) (max without (service_version) (switchyard_agents{agent=~\"$agent\"}))",
           "legendFormat": "{{state}}",
           "instant": false,
-          "range": true
+          "range": true,
+          "interval": "1m"
         }
       ],
       "fieldConfig": {
@@ -411,8 +412,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "working"
+              "id": "byRegexp",
+              "options": "/(^|.* )working$/"
             },
             "properties": [
               {
@@ -426,8 +427,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "waiting"
+              "id": "byRegexp",
+              "options": "/(^|.* )waiting$/"
             },
             "properties": [
               {
@@ -441,8 +442,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "review"
+              "id": "byRegexp",
+              "options": "/(^|.* )review$/"
             },
             "properties": [
               {
@@ -456,8 +457,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "preparing"
+              "id": "byRegexp",
+              "options": "/(^|.* )preparing$/"
             },
             "properties": [
               {
@@ -471,8 +472,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "limit"
+              "id": "byRegexp",
+              "options": "/(^|.* )limit$/"
             },
             "properties": [
               {
@@ -486,8 +487,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "done"
+              "id": "byRegexp",
+              "options": "/(^|.* )done$/"
             },
             "properties": [
               {
@@ -501,8 +502,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "failed"
+              "id": "byRegexp",
+              "options": "/(^|.* )failed$/"
             },
             "properties": [
               {
@@ -568,8 +569,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "working"
+              "id": "byRegexp",
+              "options": "/(^|.* )working$/"
             },
             "properties": [
               {
@@ -583,8 +584,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "waiting"
+              "id": "byRegexp",
+              "options": "/(^|.* )waiting$/"
             },
             "properties": [
               {
@@ -598,8 +599,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "review"
+              "id": "byRegexp",
+              "options": "/(^|.* )review$/"
             },
             "properties": [
               {
@@ -613,8 +614,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "preparing"
+              "id": "byRegexp",
+              "options": "/(^|.* )preparing$/"
             },
             "properties": [
               {
@@ -628,8 +629,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "limit"
+              "id": "byRegexp",
+              "options": "/(^|.* )limit$/"
             },
             "properties": [
               {
@@ -643,8 +644,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "done"
+              "id": "byRegexp",
+              "options": "/(^|.* )done$/"
             },
             "properties": [
               {
@@ -658,8 +659,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "failed"
+              "id": "byRegexp",
+              "options": "/(^|.* )failed$/"
             },
             "properties": [
               {
@@ -698,6 +699,175 @@
     },
     {
       "id": 9,
+      "type": "timeseries",
+      "title": "Working and waiting time an hour",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (state) (increase(switchyard_agent_time_seconds_total{agent=~\"$agent\",state=~\"working|waiting\"}[1h]))",
+          "legendFormat": "{{state}}",
+          "instant": false,
+          "range": true,
+          "interval": "1m"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^|.* )working$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^|.* )waiting$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^|.* )review$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^|.* )preparing$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^|.* )limit$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^|.* )done$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^|.* )failed$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "dark-red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "At each moment: the time of the hour before it, added up over all agents.",
+      "interval": "1m"
+    },
+    {
+      "id": 10,
       "type": "bargauge",
       "title": "Waits by reason",
       "datasource": {
@@ -706,9 +876,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 12,
-        "w": 6,
-        "h": 7
+        "y": 19,
+        "w": 5,
+        "h": 8
       },
       "targets": [
         {
@@ -728,7 +898,8 @@
           "unit": "none",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -758,18 +929,18 @@
       "description": "Waits that ended in the chosen time range."
     },
     {
-      "id": 10,
+      "id": 11,
       "type": "bargauge",
-      "title": "Average wait",
+      "title": "Wait duration by reason",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 6,
-        "y": 12,
-        "w": 6,
-        "h": 7
+        "x": 5,
+        "y": 19,
+        "w": 9,
+        "h": 8
       },
       "targets": [
         {
@@ -778,8 +949,19 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (reason) (increase(switchyard_wait_duration_seconds_sum{agent=~\"$agent\"}[$__range])) / (sum by (reason) (increase(switchyard_wait_duration_seconds_count{agent=~\"$agent\"}[$__range])) > 0)",
-          "legendFormat": "{{reason}}",
+          "expr": "histogram_quantile(0.5, sum by (reason, le) (increase(switchyard_wait_duration_seconds_bucket{agent=~\"$agent\"}[$__range])))",
+          "legendFormat": "{{reason}} 50%",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.9, sum by (reason, le) (increase(switchyard_wait_duration_seconds_bucket{agent=~\"$agent\"}[$__range])))",
+          "legendFormat": "{{reason}} 90%",
           "instant": true,
           "range": false
         }
@@ -787,9 +969,10 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "0",
+          "noValue": "No data",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -810,15 +993,12 @@
         "namePlacement": "left",
         "minVizHeight": 16,
         "maxVizHeight": 36,
-        "sizing": "manual",
-        "text": {
-          "titleSize": 14,
-          "valueSize": 18
-        }
-      }
+        "sizing": "auto"
+      },
+      "description": "50th (median) and 90th percentile, estimated from buckets."
     },
     {
-      "id": 11,
+      "id": 12,
       "type": "bargauge",
       "title": "Turns by outcome",
       "datasource": {
@@ -826,10 +1006,10 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 12,
-        "w": 6,
-        "h": 7
+        "x": 14,
+        "y": 19,
+        "w": 5,
+        "h": 8
       },
       "targets": [
         {
@@ -849,7 +1029,8 @@
           "unit": "none",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -879,7 +1060,7 @@
       "description": "A turn is from your message to the agent's stop."
     },
     {
-      "id": 12,
+      "id": 13,
       "type": "bargauge",
       "title": "Turn duration",
       "datasource": {
@@ -887,10 +1068,10 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 18,
-        "y": 12,
-        "w": 6,
-        "h": 7
+        "x": 19,
+        "y": 19,
+        "w": 5,
+        "h": 8
       },
       "targets": [
         {
@@ -900,7 +1081,7 @@
             "uid": "${datasource}"
           },
           "expr": "histogram_quantile(0.5, sum by (le) (increase(switchyard_turn_duration_seconds_bucket{agent=~\"$agent\"}[$__range])))",
-          "legendFormat": "median",
+          "legendFormat": "50%",
           "instant": true,
           "range": false
         },
@@ -911,7 +1092,7 @@
             "uid": "${datasource}"
           },
           "expr": "histogram_quantile(0.9, sum by (le) (increase(switchyard_turn_duration_seconds_bucket{agent=~\"$agent\"}[$__range])))",
-          "legendFormat": "90th percentile",
+          "legendFormat": "90%",
           "instant": true,
           "range": false
         }
@@ -921,7 +1102,8 @@
           "unit": "s",
           "noValue": "No data",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -948,10 +1130,10 @@
           "valueSize": 18
         }
       },
-      "description": "Estimated from buckets."
+      "description": "50th (median) and 90th percentile, estimated from buckets."
     },
     {
-      "id": 13,
+      "id": 14,
       "type": "timeseries",
       "title": "Tokens a minute, by model",
       "datasource": {
@@ -960,7 +1142,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 19,
+        "y": 27,
         "w": 12,
         "h": 8
       },
@@ -974,7 +1156,8 @@
           "expr": "sum by (model) (rate(switchyard_tokens_total{agent=~\"$agent\"}[$__rate_interval])) * 60",
           "legendFormat": "{{model}}",
           "instant": false,
-          "range": true
+          "range": true,
+          "interval": "1m"
         }
       ],
       "fieldConfig": {
@@ -1012,7 +1195,7 @@
       "interval": "1m"
     },
     {
-      "id": 14,
+      "id": 15,
       "type": "bargauge",
       "title": "Estimated cost by model",
       "datasource": {
@@ -1021,7 +1204,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 19,
+        "y": 27,
         "w": 6,
         "h": 8
       },
@@ -1043,7 +1226,8 @@
           "unit": "currencyUSD",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "decimals": 2,
           "min": 0
@@ -1074,7 +1258,7 @@
       "description": "An estimate from the tokens, not a bill."
     },
     {
-      "id": 15,
+      "id": 16,
       "type": "bargauge",
       "title": "Tokens by type",
       "datasource": {
@@ -1083,7 +1267,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 19,
+        "y": 27,
         "w": 6,
         "h": 8
       },
@@ -1105,7 +1289,8 @@
           "unit": "short",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -1134,7 +1319,7 @@
       }
     },
     {
-      "id": 16,
+      "id": 17,
       "type": "bargauge",
       "title": "Tool calls by tool",
       "datasource": {
@@ -1143,9 +1328,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 35,
         "w": 8,
-        "h": 7
+        "h": 10
       },
       "targets": [
         {
@@ -1165,68 +1350,8 @@
           "unit": "short",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "horizontal",
-        "displayMode": "basic",
-        "showUnfilled": true,
-        "valueMode": "text",
-        "namePlacement": "auto",
-        "minVizHeight": 22,
-        "maxVizHeight": 22,
-        "sizing": "manual",
-        "text": {
-          "titleSize": 13,
-          "valueSize": 16
-        }
-      },
-      "description": "The ten used most. Without the switch for custom names, a tool that is not built in is 'custom'."
-    },
-    {
-      "id": 17,
-      "type": "bargauge",
-      "title": "Failed tool calls",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "x": 8,
-        "y": 27,
-        "w": 6,
-        "h": 7
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "round(sum by (tool) (increase(switchyard_tool_calls_total{agent=~\"$agent\",failed=\"true\"}[$__range])))",
-          "legendFormat": "{{tool}}",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "noValue": "0",
-          "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -1247,26 +1372,23 @@
         "namePlacement": "left",
         "minVizHeight": 16,
         "maxVizHeight": 36,
-        "sizing": "manual",
-        "text": {
-          "titleSize": 14,
-          "valueSize": 18
-        }
-      }
+        "sizing": "auto"
+      },
+      "description": "The ten used most. Without the switch for custom names, a tool that is not built in is 'custom'."
     },
     {
       "id": 18,
       "type": "bargauge",
-      "title": "Subagents by type",
+      "title": "Failed tool calls",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 14,
-        "y": 27,
+        "x": 8,
+        "y": 35,
         "w": 6,
-        "h": 7
+        "h": 10
       },
       "targets": [
         {
@@ -1275,8 +1397,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "round(sum by (type) (increase(switchyard_subagents_total{agent=~\"$agent\"}[$__range])))",
-          "legendFormat": "{{type}}",
+          "expr": "round(sum by (tool) (increase(switchyard_tool_calls_total{agent=~\"$agent\",failed=\"true\"}[$__range])))",
+          "legendFormat": "{{tool}}",
           "instant": true,
           "range": false
         }
@@ -1286,7 +1408,8 @@
           "unit": "short",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -1316,6 +1439,67 @@
     },
     {
       "id": 19,
+      "type": "bargauge",
+      "title": "Subagents by type",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 35,
+        "w": 6,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "round(sum by (type) (increase(switchyard_subagents_total{agent=~\"$agent\"}[$__range])))",
+          "legendFormat": "{{type}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "text",
+        "namePlacement": "left",
+        "minVizHeight": 16,
+        "maxVizHeight": 36,
+        "sizing": "manual",
+        "text": {
+          "titleSize": 14,
+          "valueSize": 18
+        }
+      }
+    },
+    {
+      "id": 20,
       "type": "stat",
       "title": "Tool calls in a turn",
       "datasource": {
@@ -1324,9 +1508,9 @@
       },
       "gridPos": {
         "x": 20,
-        "y": 27,
+        "y": 35,
         "w": 4,
-        "h": 7
+        "h": 10
       },
       "targets": [
         {
@@ -1368,7 +1552,7 @@
       "description": "Average."
     },
     {
-      "id": 20,
+      "id": 21,
       "type": "bargauge",
       "title": "Failures by kind",
       "datasource": {
@@ -1377,7 +1561,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 45,
         "w": 8,
         "h": 7
       },
@@ -1399,7 +1583,8 @@
           "unit": "none",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -1429,7 +1614,7 @@
       "description": "Turns that ended with an error, and agents that failed."
     },
     {
-      "id": 21,
+      "id": 22,
       "type": "bargauge",
       "title": "Stops by a plan limit",
       "datasource": {
@@ -1438,7 +1623,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 34,
+        "y": 45,
         "w": 8,
         "h": 7
       },
@@ -1460,7 +1645,8 @@
           "unit": "none",
           "noValue": "0",
           "color": {
-            "mode": "palette-classic"
+            "mode": "fixed",
+            "fixedColor": "blue"
           },
           "min": 0
         },
@@ -1489,7 +1675,7 @@
       }
     },
     {
-      "id": 22,
+      "id": 23,
       "type": "bargauge",
       "title": "Plan limit used",
       "datasource": {
@@ -1498,7 +1684,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 34,
+        "y": 45,
         "w": 8,
         "h": 7
       },
@@ -1567,6 +1753,736 @@
         }
       },
       "description": "As the tools say it, now."
+    },
+    {
+      "id": 28,
+      "type": "row",
+      "collapsed": true,
+      "title": "By agent (needs the switch \"Names of agents\")",
+      "description": "Needs the switch \"Names of agents\" in Settings, Telemetry; empty without it.",
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 24,
+          "type": "bargauge",
+          "title": "Time in each state, by agent",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 53,
+            "w": 24,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum by (agent_name, state) (increase(switchyard_agent_time_seconds_total{agent=~\"$agent\",agent_name!=\"\"}[$__range]))",
+              "legendFormat": "{{agent_name}} {{state}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )working$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )waiting$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "orange"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )review$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )preparing$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "purple"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )limit$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )done$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "text"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )failed$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "dark-red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "top",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "auto"
+          },
+          "description": "Needs the switch \"Names of agents\" in Settings, Telemetry; empty without it."
+        },
+        {
+          "id": 25,
+          "type": "bargauge",
+          "title": "Waits by agent",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 62,
+            "w": 8,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "round(sum by (agent_name) (increase(switchyard_wait_duration_seconds_count{agent=~\"$agent\",agent_name!=\"\"}[$__range])))",
+              "legendFormat": "{{agent_name}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "left",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "manual",
+            "text": {
+              "titleSize": 14,
+              "valueSize": 18
+            }
+          },
+          "description": "Needs the switch \"Names of agents\" in Settings, Telemetry; empty without it."
+        },
+        {
+          "id": 26,
+          "type": "bargauge",
+          "title": "Turns by agent",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 62,
+            "w": 8,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "round(sum by (agent_name) (increase(switchyard_turn_duration_seconds_count{agent=~\"$agent\",agent_name!=\"\"}[$__range])))",
+              "legendFormat": "{{agent_name}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "left",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "manual",
+            "text": {
+              "titleSize": 14,
+              "valueSize": 18
+            }
+          },
+          "description": "Needs the switch \"Names of agents\" in Settings, Telemetry; empty without it."
+        },
+        {
+          "id": 27,
+          "type": "bargauge",
+          "title": "Tool calls by agent",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 16,
+            "y": 62,
+            "w": 8,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "round(sum by (agent_name) (increase(switchyard_tool_calls_total{agent=~\"$agent\",agent_name!=\"\"}[$__range])))",
+              "legendFormat": "{{agent_name}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "left",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "manual",
+            "text": {
+              "titleSize": 14,
+              "valueSize": 18
+            }
+          },
+          "description": "Needs the switch \"Names of agents\" in Settings, Telemetry; empty without it."
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "type": "row",
+      "collapsed": true,
+      "title": "By repository (needs the switch \"Repositories\")",
+      "description": "Needs the switch \"Repositories\" in Settings, Telemetry; empty without it.",
+      "gridPos": {
+        "x": 0,
+        "y": 53,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 29,
+          "type": "bargauge",
+          "title": "Time in each state, by repository",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 54,
+            "w": 24,
+            "h": 9
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum by (repository, state) (increase(switchyard_agent_time_seconds_total{agent=~\"$agent\",repository!=\"\"}[$__range]))",
+              "legendFormat": "{{repository}} {{state}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )working$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )waiting$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "orange"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )review$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )preparing$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "purple"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )limit$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )done$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "text"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(^|.* )failed$/"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "dark-red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "top",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "auto"
+          },
+          "description": "Needs the switch \"Repositories\" in Settings, Telemetry; empty without it."
+        },
+        {
+          "id": 30,
+          "type": "bargauge",
+          "title": "Waits by repository",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 63,
+            "w": 8,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "round(sum by (repository) (increase(switchyard_wait_duration_seconds_count{agent=~\"$agent\",repository!=\"\"}[$__range])))",
+              "legendFormat": "{{repository}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "left",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "manual",
+            "text": {
+              "titleSize": 14,
+              "valueSize": 18
+            }
+          },
+          "description": "Needs the switch \"Repositories\" in Settings, Telemetry; empty without it."
+        },
+        {
+          "id": 31,
+          "type": "bargauge",
+          "title": "Turns by repository",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 8,
+            "y": 63,
+            "w": 8,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "round(sum by (repository) (increase(switchyard_turn_duration_seconds_count{agent=~\"$agent\",repository!=\"\"}[$__range])))",
+              "legendFormat": "{{repository}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "left",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "manual",
+            "text": {
+              "titleSize": 14,
+              "valueSize": 18
+            }
+          },
+          "description": "Needs the switch \"Repositories\" in Settings, Telemetry; empty without it."
+        },
+        {
+          "id": 32,
+          "type": "bargauge",
+          "title": "Tool calls by repository",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 16,
+            "y": 63,
+            "w": 8,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "round(sum by (repository) (increase(switchyard_tool_calls_total{agent=~\"$agent\",repository!=\"\"}[$__range])))",
+              "legendFormat": "{{repository}}",
+              "instant": true,
+              "range": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No data",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "blue"
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "valueMode": "text",
+            "namePlacement": "left",
+            "minVizHeight": 16,
+            "maxVizHeight": 36,
+            "sizing": "manual",
+            "text": {
+              "titleSize": 14,
+              "valueSize": 18
+            }
+          },
+          "description": "Needs the switch \"Repositories\" in Settings, Telemetry; empty without it."
+        }
+      ]
     }
   ]
 }
