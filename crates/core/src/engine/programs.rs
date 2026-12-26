@@ -68,14 +68,14 @@ impl Engine {
     ) -> Result<Vec<switchyard_proto::CliCheck>, String> {
         let ws = self.workspace(host).map_err(|e| e.message)?;
         // The Runner is asked with one place for each kind, by name.
-        let (mut chosen, mut problems) = ([None, None], Vec::new());
+        // OpenCode is asked about only when it is named, "" for the one that is found there.
+        let (mut chosen, mut problems) = ([None, None, Some(String::new())], Vec::new());
         for agent in program_kinds() {
             match self.chosen_program_on(host, &ws, agent).await {
                 Ok(path) => match agent {
                     AgentKind::Claude => chosen[0] = path,
                     AgentKind::Codex => chosen[1] = path,
-                    // The Runner cannot be asked about it yet.
-                    AgentKind::Opencode => {}
+                    AgentKind::Opencode => chosen[2] = Some(path.unwrap_or_default()),
                 },
                 Err(problem) => problems.push((agent, problem)),
             }

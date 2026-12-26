@@ -55,3 +55,25 @@ impl Engine {
         self.runner_is_new_enough(host, OPENCODE_BROUGHT_IN)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_that_a_runner_leaves_out_says_to_update_it() {
+        let left_out = check_row(None);
+        assert_eq!(left_out.agent, AgentKind::Opencode);
+        assert!(!left_out.found);
+        assert_eq!(
+            left_out.problem.as_deref(),
+            Some("Update Switchyard on this computer")
+        );
+        let told = CliCheck {
+            found: true,
+            problem: None,
+            ..left_out
+        };
+        assert_eq!(check_row(Some(told.clone())), told);
+    }
+}

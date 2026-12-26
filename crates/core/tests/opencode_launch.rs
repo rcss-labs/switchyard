@@ -362,11 +362,21 @@ async fn the_path_of_the_setting_wins_here_and_on_a_host() {
 }
 
 #[tokio::test]
-async fn a_runner_that_says_nothing_of_opencode_is_shown_as_to_be_updated() {
-    let (mut rig, _host) = remote().await;
+async fn a_host_is_asked_for_its_opencode_and_for_the_owners_choice_there() {
+    let (mut rig, host) = remote().await;
+    let stand_in = "case \"$1\" in --version) echo 2.6.7 ;; *) echo '[]' ;; esac";
+    host.install("opencode", stand_in);
+    host.install("own-opencode", stand_in);
+    let bin = host.home.join(".local/bin");
+
     let check = rig.ok("hosts.check", json!({"name": "box"})).await;
-    let clis = check["clis"].as_array().unwrap();
-    assert_eq!(clis.len(), 3, "{check}");
-    assert_eq!(clis[2]["agent"], "opencode");
-    assert_eq!(clis[2]["problem"], "Update Switchyard on this computer");
+    let found = bin.join("opencode").display().to_string();
+    assert_eq!(check["clis"][2]["agent"], "opencode", "{check}");
+    assert_eq!(check["clis"][2]["path"], found.as_str(), "{check}");
+
+    let own = bin.join("own-opencode").display().to_string();
+    let add = json!({"name": "box", "ssh_target": "u@box", "opencode_path": own});
+    rig.ok("hosts.add", add).await;
+    let check = rig.ok("hosts.check", json!({"name": "box"})).await;
+    assert_eq!(check["clis"][2]["path"], own.as_str(), "{check}");
 }
