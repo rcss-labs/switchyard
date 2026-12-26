@@ -544,7 +544,7 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
     )?;
     if let Ok(session) = serde_json::from_value::<Session>(result.clone()) {
         if let Some(sentence) = kinds::of(session.agent).asks_less {
-            eprintln!("{sentence}");
+            let _ = writeln!(std::io::stderr(), "{sentence}");
         }
     }
     if args.json {
