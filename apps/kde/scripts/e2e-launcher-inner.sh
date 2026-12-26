@@ -126,7 +126,7 @@ core_pid=$!
 pids+=("$core_pid")
 wait_for 20 test -S "$core_socket" || fail "Core did not start"
 
-new_agent() { rpc sessions.create "{\"name\": \"$1\", \"workspace\": \"scratch\", \"agent\": \"claude\", \"host\": \"local\"}" | field id; }
+new_agent() { rpc sessions.create "{\"name\": \"$1\", \"workspace\": {\"kind\": \"scratch\"}, \"agent\": \"claude\", \"host\": \"local\"}" | field id; }
 waiting="$(new_agent harbor-cart)"
 other="$(new_agent harbor-tidy)"
 [[ -n $waiting && -n $other ]] || fail "Core did not create the agents"
@@ -161,7 +161,7 @@ pids+=("$!")
 asks() { [[ $(rpc sessions.get "{\"id\": \"$waiting\"}" | field question.id) != "" ]]; }
 runs_live() { [[ $(rpc sessions.get "{\"id\": \"$1\"}" | field terminal) =~ ^(live|elsewhere)$ ]]; }
 wait_for 60 asks || fail "the first agent does not ask: $(rpc sessions.get "{\"id\": \"$waiting\"}")"
-wait_for 30 runs_live "$other" || fail "the second agent does not run"
+wait_for 30 runs_live "$other" || fail "the second agent does not run: $(rpc sessions.get "{\"id\": \"$other\"}" | field terminal) $(tail -5 "$work/terminals.log")"
 
 # The tap: "<program> <method> <params>" for every request of whoever is not this script.
 cat >"$work/tap.py" <<'PY'
@@ -236,6 +236,7 @@ cmake_minimum_required(VERSION 3.22)
 project(ask_krunner CXX)
 set(CMAKE_CXX_STANDARD 17)
 find_package(Qt6 REQUIRED COMPONENTS Gui)
+find_package(KF6Config REQUIRED)
 find_package(KF6Runner REQUIRED)
 add_executable(ask-krunner main.cpp)
 target_link_libraries(ask-krunner Qt6::Gui KF6::Runner)
@@ -291,7 +292,8 @@ pass "the real app is up on harbor-cart with its question open; command line: $c
 step="3 Run on the other"
 krunner Run "agent:$other" "''" >/dev/null || fail "Run failed"
 wait_for 20 shows_agent "$other" || fail "the app's saved view is on '$(shown_agent)', not on $other"
-dropdown_gone() { local text; text="$(screen_text)" && ! grep -qiF "Show in terminal" <<<"$text" && grep -qiF "harbor-tidy" <<<"$text"; }
+# harbor-tidy has its own "Show in terminal" (it asks in its terminal), so the question of harbor-cart is what must be gone.
+dropdown_gone() { local text; text="$(screen_text)" && ! grep -qiF "git push origin main" <<<"$text" && grep -qiF "harbor-tidy" <<<"$text"; }
 wait_for 20 dropdown_gone || { keep_shot fail; fail "the window does not show harbor-tidy: $(screen_text)"; }
 keep_shot 3-the-other-agent
 [[ $(app_pids) == "$app" ]] || fail "switchyard processes: $(app_pids | xargs), wanted only $app"

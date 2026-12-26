@@ -57,6 +57,6 @@ if [[ -n "${SY_SHOTS:-}" ]]; then
   chmod 777 "$SY_SHOTS"
   shots=(-v "$SY_SHOTS":/shots)
 fi
-docker run --rm --init --name "$container" --cpus 4 -u root -v "$root":/src:ro -v sy-launcher-e2e-kde:/build:ro \
+docker run --rm --init --name "$container" --cpus 4 -u root -v "$root":/src:ro -v sy-launcher-e2e-kde:/build \
   -v sy-launcher-e2e-target:/target:ro "${shots[@]}" "$image" bash /src/apps/kde/scripts/e2e-launcher-inner.sh
 echo "e2e-launcher: all steps passed"
