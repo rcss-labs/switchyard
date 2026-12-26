@@ -146,6 +146,8 @@ Core answers only when all of this holds:
 
 **After a refused login nothing is tried again.** `yard connect` reports how a login ended, with the attempt. A login in which Core withheld the password also reads as refused to `ssh`; it does not count as one. After "refused" the server is `needs_you`, the owner gets one notice, and Core gives the password to nobody until the owner presses "Try" or saves the login again. An agent that tries again and again therefore cannot lock the account on the server.
 
+**The login reports itself.** `yard` says `ok` at the moment the login works (`LocalCommand`), so what happens to the connection afterwards is never taken for a refused login. A login that got the password and never reports is counted: three of them since the last one that worked, or since the owner acted, hold the password back with "Three logins in a row did not finish." Connections that still run are not counted.
+
 **What an agent could still do. Said openly, because none of this is a lock:**
 - It runs as the owner. It can read the key store with the system's own tool, as any program of the owner can.
 - It can call the helper itself, or ask Core's socket as the helper does, and print the answer.
