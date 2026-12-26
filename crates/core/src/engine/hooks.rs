@@ -280,7 +280,12 @@ impl Engine {
                     false => self.end_turn_questions(id, agent_id.as_deref()),
                 }
             }
-            "PostToolUse" | "PostToolUseFailure" => self.tool_call_ended(id, &event.payload),
+            // Where Core answers by API, `yard run` says itself which request is over.
+            "PostToolUse" | "PostToolUseFailure"
+                if can(session.agent).answers != Answers::Api =>
+            {
+                self.tool_call_ended(id, &event.payload)
+            }
             _ => false,
         };
         if event.event == "UserPromptSubmit" && agent_id.is_none() {

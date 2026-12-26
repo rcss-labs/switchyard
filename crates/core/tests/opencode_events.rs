@@ -200,6 +200,21 @@ async fn a_childs_events_do_not_end_or_start_the_agents_turn() {
     assert!(waits(&s, "question"), "{s}");
 }
 
+/// Only the server's word ends a request: the same command may run beside one that asks.
+#[tokio::test]
+async fn a_tool_call_that_ended_leaves_the_question_to_yard() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let question = ask(&mut rig, &id, bash("ls")).await;
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        rig.event(&id, event, bash("ls")).await;
+        let s = rig.session(&id).await;
+        assert_eq!(s["question"]["id"], question.as_str(), "{event}: {s}");
+        assert!(waits(&s, "terminal"), "{event}: {s}");
+    }
+}
+
 #[tokio::test]
 async fn a_form_shows_asks_in_its_terminal() {
     let mut rig = rig().await;
@@ -221,7 +236,10 @@ async fn the_row_follows_the_events() {
     rig.event(&id, "UserPromptSubmit", json!({})).await;
     assert_eq!(rig.session(&id).await["state"], "running");
     ask(&mut rig, &id, bash("ls")).await;
-    assert!(waits(&rig.session(&id).await, "terminal"));
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"));
+    let over = json!({"session_id": id, "question_id": s["question"]["id"], "over": true});
+    rig.ok("hook.answer", over).await;
     rig.event(&id, "PostToolUse", bash("ls")).await;
     assert_eq!(rig.session(&id).await["state"], "running");
 
