@@ -1,33 +1,551 @@
 //! Who gets a secret, how a login ended, and telling the owner.
+//!
+//! A secret goes out once for an attempt (one connection of `yard`), and only after the accepted
+//! key was offered in it. Attempts are kept in memory only.
 
+use super::super::runs::is_live;
 use super::super::*;
-use super::not_built;
+use super::book::{computer_of, settle, FullKey, Stored};
 use crate::call::{ServersResultParams, ServersSecretParams};
-use switchyard_proto::Server;
+use chrono::TimeDelta;
+use std::collections::{HashSet, VecDeque};
+use switchyard_proto::{
+    NoticeKind, Server, ServerProblem, ServerResult, AUTH_KEY_FILE, AUTH_OWN, AUTH_PASSWORD,
+    DETAIL_MISSING, DETAIL_NAME, DETAIL_OPEN, DETAIL_REFUSED, DETAIL_TIMEOUT, HOST_KEY_ACCEPTED,
+    HOST_KEY_CHANGED, HOST_KEY_OFFERED, OUTCOME_HOST_KEY, OUTCOME_KEY_FILE, OUTCOME_NO_PROGRAM,
+    OUTCOME_OK, OUTCOME_OLD_PROGRAM, OUTCOME_REFUSED, OUTCOME_UNREACHABLE, PROBLEM_FAILED,
+    PROBLEM_KEY_FILE, PROBLEM_NO_PROGRAM, PROBLEM_OLD_PROGRAM, PROBLEM_PASSPHRASE, PROBLEM_REFUSED,
+    PROBLEM_UNREACHABLE, PROTOCOL_RDP, PROTOCOL_SSH, STATE_NEEDS_YOU, STATE_READY,
+    STATE_UNREACHABLE,
+};
+use switchyard_secrets::{server_account, Secret};
+
+/// How long after the accepted key the secret of an attempt can be asked for, and how long a
+/// login that got it may take to report.
+const YOUNG: TimeDelta = TimeDelta::seconds(60);
+/// The attempts remembered for one server.
+const ATTEMPTS: usize = 64;
+/// A try takes at most 30 seconds; what it reports within this time is not told to the owner.
+const TRY_TIME: TimeDelta = TimeDelta::seconds(60);
+/// So many logins with the secret and without `ok` hold it back.
+const UNFINISHED: usize = 3;
+
+/// A session and a server of it.
+type Of = (String, String);
 
 #[derive(Default)]
-pub(crate) struct Kept {}
+struct Attempt {
+    id: String,
+    /// The accepted key, as it was offered in this attempt, and when first.
+    key: Option<(FullKey, DateTime<Utc>)>,
+    /// Another key than the accepted one was offered: nothing goes out.
+    other_key: bool,
+    /// The secret was asked for.
+    asked: bool,
+    /// It was let out, once.
+    used: bool,
+    given: Option<DateTime<Utc>>,
+    /// The login itself worked.
+    ok: bool,
+    /// Another result than `ok` came.
+    ended: bool,
+    /// Not counted as unfinished any more: a login worked since, or the owner acted.
+    settled: bool,
+    /// Why the secret was kept back, for the problem of a login that then fails.
+    unreadable: bool,
+    none_saved: bool,
+    /// A passphrase was asked for and none is stored.
+    no_passphrase: bool,
+}
+
+#[derive(Default)]
+struct Memory {
+    attempts: HashMap<Of, VecDeque<Attempt>>,
+    /// The problems the owner was told of, by kind.
+    told: HashSet<(Of, String)>,
+    /// The servers whose key store entry the owner was told of.
+    unreadable: HashSet<Of>,
+    /// The servers the owner tries now, since when.
+    tried: HashMap<Of, DateTime<Utc>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Kept(Mutex<Memory>);
+
+fn of(session_id: &str, id: &str) -> Of {
+    (session_id.to_string(), id.to_string())
+}
+
+impl Memory {
+    fn attempt(&mut self, of: Of, id: &str) -> &mut Attempt {
+        let attempts = self.attempts.entry(of).or_default();
+        let at = match attempts.iter().position(|a| a.id == id) {
+            Some(at) => at,
+            None => {
+                if attempts.len() >= ATTEMPTS {
+                    let oldest = attempts.iter().position(|a| !a.used);
+                    attempts.remove(oldest.unwrap_or(0));
+                }
+                attempts.push_back(Attempt {
+                    id: id.to_string(),
+                    ..Default::default()
+                });
+                attempts.len() - 1
+            }
+        };
+        &mut attempts[at]
+    }
+
+    fn settle(&mut self, of: &Of) {
+        for attempt in self.attempts.get_mut(of).into_iter().flatten() {
+            attempt.settled = true;
+        }
+    }
+
+    fn unfinished(&self, of: &Of, now: DateTime<Utc>) -> usize {
+        let attempts = self.attempts.get(of).into_iter().flatten();
+        attempts
+            .filter(|a| {
+                !a.ok && !a.settled && a.given.is_some_and(|at| a.ended || now - at > YOUNG)
+            })
+            .count()
+    }
+}
+
+fn kept_back(why: &str) -> RpcError {
+    rpc(error_code::CREDENTIALS_UNAVAILABLE, why)
+}
+
+/// What the stored server itself says against giving its secret.
+fn closed(stored: &Stored) -> Option<&'static str> {
+    if stored.server.host_key.state != HOST_KEY_ACCEPTED {
+        Some("The server's key is not accepted.")
+    } else if stored.refused.is_some() {
+        Some("The server refused the last login.")
+    } else {
+        None
+    }
+}
 
 impl Engine {
+    fn memory(&self) -> std::sync::MutexGuard<'_, Memory> {
+        self.servers.secret.0.lock().unwrap()
+    }
+
     /// `{secret}`.
-    pub(crate) async fn servers_secret(&self, _p: ServersSecretParams) -> ApiResult {
-        Err(not_built())
+    pub(crate) async fn servers_secret(&self, p: ServersSecretParams) -> ApiResult {
+        let session = self.session(&p.session_id)?;
+        self.server_row(&p.session_id, &p.id)?;
+        let which = of(&p.session_id, &p.id);
+        self.memory().attempt(which.clone(), &p.attempt).asked = true;
+        self.server_hold_unfinished(&session, &p.id)?;
+        let stored = self.server_row(&p.session_id, &p.id)?.stored;
+        if !is_live(session.state) {
+            return Err(kept_back("The session is not running."));
+        }
+        if let Some(why) = closed(&stored) {
+            return Err(kept_back(why));
+        }
+        if !expected(&stored.server, &p.prompt) {
+            return Err(kept_back("This question is not answered."));
+        }
+        let now = self.now();
+        {
+            let mut memory = self.memory();
+            let attempt = memory.attempt(which.clone(), &p.attempt);
+            let shown = attempt.key.as_ref().is_some_and(|(key, at)| {
+                stored.accepted.as_ref() == Some(key)
+                    && (TimeDelta::zero()..=YOUNG).contains(&(now - *at))
+            });
+            if !shown || attempt.other_key || attempt.used {
+                return Err(kept_back(
+                    "The accepted key was not shown in this attempt, or the attempt is used.",
+                ));
+            }
+            if !stored.server.has_secret {
+                attempt.none_saved = true;
+                attempt.no_passphrase = stored.server.auth == AUTH_KEY_FILE;
+                return Err(kept_back("No password is saved for this server."));
+            }
+            attempt.used = true;
+        }
+        let account = server_account(&p.session_id, &p.id).ok_or_else(|| not_found("server"))?;
+
+        // Not while the owner saves: the key store may already hold the next password.
+        let _edit = self.servers.book.edit.lock().await;
+        self.unchanged(&p.session_id, &p.id, &stored)?;
+        let broker = self.broker.clone();
+        let read = super::super::blocking(self.cfg.secret_timeout, move || {
+            broker.server_secret(&account)
+        })
+        .await;
+        let secret: Result<Secret, String> = match read {
+            Ok(Ok(Some(secret))) => Ok(secret),
+            Ok(Ok(None)) => Err("It is not there.".into()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match secret {
+            Ok(secret) => {
+                // The key store may have taken its time.
+                self.unchanged(&p.session_id, &p.id, &stored)?;
+                let now = self.now();
+                let mut memory = self.memory();
+                memory.unreadable.remove(&which);
+                memory.attempt(which, &p.attempt).given = Some(now);
+                Ok(json!({"secret": secret.expose()}))
+            }
+            Err(why) => {
+                let first = {
+                    let mut memory = self.memory();
+                    memory.attempt(which.clone(), &p.attempt).unreadable = true;
+                    memory.unreadable.insert(which)
+                };
+                if first {
+                    let name = &stored.server.name;
+                    self.bus.publish(&Event::Notice {
+                        kind: NoticeKind::CredentialUnavailable,
+                        title: format!("The password of {name} is not available"),
+                        body: why,
+                        session_id: Some(p.session_id.clone()),
+                        connector: None,
+                        question_id: None,
+                    });
+                }
+                Err(kept_back("The password could not be read."))
+            }
+        }
     }
 
-    /// `{}`.
-    pub(crate) async fn servers_result(&self, _p: ServersResultParams) -> ApiResult {
-        Err(not_built())
+    /// The agent still runs and the server is still the one that was asked about.
+    fn unchanged(&self, session_id: &str, id: &str, before: &Stored) -> Result<(), RpcError> {
+        let now = self.server_row(session_id, id)?.stored;
+        let same = is_live(self.session(session_id)?.state)
+            && closed(&now).is_none()
+            && now.accepted == before.accepted
+            && now.server.revision == before.server.revision
+            && now.server.has_secret;
+        same.then_some(())
+            .ok_or_else(|| kept_back("The server has changed meanwhile."))
     }
 
-    /// What is remembered of a refused login of this server is forgotten.
-    pub(super) fn server_refusal_forgotten(&self, _session_id: &str, _id: &str) {}
+    /// Holds the secret back as after a refusal once too many logins that got it never worked.
+    fn server_hold_unfinished(&self, session: &Session, id: &str) -> Result<(), RpcError> {
+        let now = self.now();
+        if self.memory().unfinished(&of(&session.id, id), now) < UNFINISHED {
+            return Ok(());
+        }
+        let stored = self.change_server(&session.id, id, |stored| {
+            if stored.refused.is_some() {
+                return false;
+            }
+            stored.refused = Some(ServerProblem {
+                kind: PROBLEM_REFUSED.into(),
+                text: "Three logins in a row did not finish.".into(),
+            });
+            settle(stored);
+            true
+        })?;
+        self.server_tell_owner(session, &stored.server);
+        Ok(())
+    }
+
+    /// `{logged_in}`.
+    pub(crate) async fn servers_result(&self, p: ServersResultParams) -> ApiResult {
+        let session = self.session(&p.session_id)?;
+        let server = self.server_row(&p.session_id, &p.id)?.stored.server;
+        let which = of(&p.session_id, &p.id);
+        let outcome = p.outcome.as_str();
+        let older = p.revision < server.revision;
+        // Whether "refused" is the server's word on a login it was given, and why not.
+        let (logged_in, counts, no_passphrase, withheld) = {
+            let mut memory = self.memory();
+            let attempt = memory.attempt(which.clone(), &p.attempt);
+            let logged_in = attempt.ok;
+            let counts = attempt.given.is_some()
+                || server.auth == AUTH_OWN
+                // A key without a passphrase is offered without a question.
+                || (server.auth == AUTH_KEY_FILE && !attempt.asked);
+            let withheld = if attempt.unreadable {
+                format!(
+                    "The password could not be read from {}.",
+                    self.broker.secret_store_name()
+                )
+            } else if attempt.none_saved {
+                "No password is saved for this server.".into()
+            } else {
+                "Switchyard did not give the password in this connection, so the login failed."
+                    .into()
+            };
+            let no_passphrase = attempt.no_passphrase;
+            if !older {
+                if outcome == OUTCOME_OK {
+                    attempt.ok = true;
+                    memory.settle(&which);
+                } else {
+                    attempt.ended = true;
+                }
+            }
+            (logged_in, counts, no_passphrase, withheld)
+        };
+        let answer = to_value(&ServerResult { logged_in });
+        // These say how the login went. After one that worked they are about the connection.
+        let about_the_login =
+            ![OUTCOME_KEY_FILE, OUTCOME_NO_PROGRAM, OUTCOME_OLD_PROGRAM].contains(&outcome);
+        if older || (logged_in && about_the_login) {
+            return answer;
+        }
+        let computer = computer_of(&session);
+        let now = self.now();
+        let detail = p.detail.as_deref();
+        let stored = self.change_server(&p.session_id, &p.id, |stored| {
+            if stored.server.revision > p.revision {
+                return false;
+            }
+            let before = stored.clone();
+            let server = &stored.server;
+            let waiting =
+                [HOST_KEY_OFFERED, HOST_KEY_CHANGED].contains(&server.host_key.state.as_str());
+            let problem = |kind: &str, text: String| {
+                Some(ServerProblem {
+                    kind: kind.into(),
+                    text,
+                })
+            };
+            let (state, shown) = match outcome {
+                OUTCOME_OK => (STATE_READY, None),
+                OUTCOME_REFUSED if no_passphrase => {
+                    let text = "The key needs a passphrase.".into();
+                    stored.refused = problem(PROBLEM_PASSPHRASE, text);
+                    (STATE_NEEDS_YOU, stored.refused.clone())
+                }
+                OUTCOME_REFUSED if counts => {
+                    stored.refused = problem(PROBLEM_REFUSED, refused_text(server, &computer));
+                    (STATE_NEEDS_YOU, stored.refused.clone())
+                }
+                OUTCOME_REFUSED => (STATE_UNREACHABLE, problem(PROBLEM_FAILED, withheld)),
+                OUTCOME_UNREACHABLE => (
+                    STATE_UNREACHABLE,
+                    problem(PROBLEM_UNREACHABLE, unreachable_text(server, detail)),
+                ),
+                OUTCOME_KEY_FILE => (
+                    STATE_NEEDS_YOU,
+                    problem(PROBLEM_KEY_FILE, key_file_text(server, &computer, detail)),
+                ),
+                OUTCOME_NO_PROGRAM => (
+                    STATE_NEEDS_YOU,
+                    problem(PROBLEM_NO_PROGRAM, no_program_text(server, &computer)),
+                ),
+                OUTCOME_OLD_PROGRAM => (
+                    STATE_NEEDS_YOU,
+                    problem(PROBLEM_OLD_PROGRAM, old_program_text(server, &computer)),
+                ),
+                // A waiting key is its own problem; `settle` below says it.
+                OUTCOME_HOST_KEY if waiting => (STATE_NEEDS_YOU, None),
+                // `failed`, and every word this version does not know. What the program
+                // wrote may be the server's words: it is shown nowhere.
+                _ => (
+                    STATE_UNREACHABLE,
+                    problem(PROBLEM_FAILED, "The connection failed.".into()),
+                ),
+            };
+            stored.server.state = state.into();
+            stored.server.problem = shown;
+            if outcome == OUTCOME_OK {
+                stored.refused = None;
+                stored.server.worked_at = Some(now);
+            }
+            // A key that waits for the owner, then a refusal, is what is shown.
+            if waiting || stored.refused.is_some() {
+                settle(stored);
+            }
+            stored.server != before.server || stored.refused != before.refused
+        })?;
+        if outcome == OUTCOME_OK {
+            self.server_told_forget(&p.session_id, &p.id);
+        } else {
+            self.server_hold_unfinished(&session, &p.id)?;
+        }
+        self.server_tell_owner(&session, &stored.server);
+        self.memory().tried.remove(&which);
+        answer
+    }
+
+    /// Tells the owner once that an agent cannot go on with a server without them.
+    pub(super) fn server_tell_owner(&self, session: &Session, server: &Server) {
+        let Some(problem) = server
+            .problem
+            .as_ref()
+            .filter(|_| server.state == STATE_NEEDS_YOU)
+        else {
+            return;
+        };
+        let which = of(&session.id, &server.id);
+        {
+            let now = self.now();
+            let mut memory = self.memory();
+            let tried = memory.tried.get(&which);
+            if tried.is_some_and(|since| now - *since <= TRY_TIME) {
+                return;
+            }
+            if !memory.told.insert((which, problem.kind.clone())) {
+                return;
+            }
+        }
+        self.bus.publish(&Event::Notice {
+            kind: NoticeKind::ServerNeedsYou,
+            title: session.name.clone(),
+            body: format!("{}: {}", server.name, problem.text),
+            session_id: Some(session.id.clone()),
+            connector: None,
+            question_id: None,
+        });
+    }
+
+    /// The server's key was offered in an attempt.
+    pub(super) fn server_key_seen(
+        &self,
+        session_id: &str,
+        id: &str,
+        attempt: &str,
+        key: &FullKey,
+        accepted: bool,
+    ) {
+        let now = self.now();
+        let mut memory = self.memory();
+        let attempt = memory.attempt(of(session_id, id), attempt);
+        if !accepted {
+            attempt.other_key = true;
+        } else if attempt.key.is_none() {
+            attempt.key = Some((key.clone(), now));
+        }
+    }
+
+    /// It worked, or the owner changed something: a problem is worth telling again.
+    pub(super) fn server_told_forget(&self, session_id: &str, id: &str) {
+        let which = of(session_id, id);
+        self.memory().told.retain(|(told, _)| *told != which);
+    }
+
+    /// The owner acted: logins that did not finish before are not counted.
+    pub(super) fn server_owner_acted(&self, session_id: &str, id: &str) {
+        self.server_told_forget(session_id, id);
+        self.memory().settle(&of(session_id, id));
+    }
+
+    /// The server is gone or another one now.
+    pub(super) fn server_memory_forget(&self, session_id: &str, id: &str) {
+        let which = of(session_id, id);
+        self.server_told_forget(session_id, id);
+        let mut memory = self.memory();
+        memory.attempts.remove(&which);
+        memory.unreadable.remove(&which);
+        memory.tried.remove(&which);
+    }
+
+    /// The owner acts on the server by a try: what it reports next is not told as a notice.
+    pub(super) fn server_refusal_forgotten(&self, session_id: &str, id: &str) {
+        let now = self.now();
+        let which = of(session_id, id);
+        let mut memory = self.memory();
+        memory.settle(&which);
+        memory.tried.insert(which, now);
+    }
 
     /// No attempt of this session gets a secret any more.
-    pub(super) fn server_attempts_end(&self, _session_id: &str) {}
+    pub(super) fn server_attempts_end(&self, session_id: &str) {
+        for ((session, _), attempts) in self.memory().attempts.iter_mut() {
+            if session == session_id {
+                attempts.iter_mut().for_each(|a| a.used = true);
+            }
+        }
+    }
 }
 
 /// Whether `prompt` is the question the login of this server expects.
-#[allow(dead_code)]
-pub(crate) fn expected(_server: &Server, _prompt: &str) -> bool {
-    false
+pub(crate) fn expected(server: &Server, prompt: &str) -> bool {
+    match (server.protocol.as_str(), server.auth.as_str()) {
+        (PROTOCOL_SSH, AUTH_PASSWORD) => {
+            let asked = prompt.trim_end().to_lowercase();
+            asked.ends_with("password:") && !asked.contains("passphrase")
+        }
+        (PROTOCOL_SSH, AUTH_KEY_FILE) => prompt.starts_with("Enter passphrase for key"),
+        (PROTOCOL_RDP, AUTH_PASSWORD) => prompt == PROTOCOL_RDP,
+        _ => false,
+    }
+}
+
+fn refused_text(server: &Server, computer: &str) -> String {
+    match server.auth.as_str() {
+        AUTH_PASSWORD => "The server refused the password.".into(),
+        AUTH_KEY_FILE => "The server refused the key, or the passphrase is wrong.".into(),
+        _ if server.protocol == PROTOCOL_SSH => format!(
+            "The server refused your own SSH login. Check that `ssh {}` works in a terminal on \
+             {computer}.",
+            server.address
+        ),
+        _ => "The server refused the login.".into(),
+    }
+}
+
+fn unreachable_text(server: &Server, detail: Option<&str>) -> String {
+    let start = format!("Could not reach {}", server.address);
+    match detail {
+        Some(DETAIL_REFUSED) => match server.port {
+            Some(port) => format!("{start}: nothing answers on port {port}."),
+            None if server.protocol == PROTOCOL_RDP => {
+                format!("{start}: nothing answers on port 3389.")
+            }
+            // The SSH configuration may name another port than 22.
+            None => format!("{start}: nothing answers on its SSH port."),
+        },
+        Some(DETAIL_TIMEOUT) => format!("{start}: no answer in 10 seconds."),
+        Some(DETAIL_NAME) => format!("{start}: the name was not found."),
+        _ => format!("{start}."),
+    }
+}
+
+fn key_file_text(server: &Server, computer: &str, detail: Option<&str>) -> String {
+    let path = server.key_file.as_deref().unwrap_or_default();
+    match detail {
+        Some(DETAIL_MISSING) => format!("There is no file {path} on {computer}."),
+        Some(DETAIL_OPEN) => format!("Others can read {path}. Run `chmod 600 {path}`."),
+        _ => format!("The key file {path} on {computer} cannot be used."),
+    }
+}
+
+fn no_program_text(server: &Server, computer: &str) -> String {
+    if server.protocol == PROTOCOL_SSH {
+        format!("There is no `ssh` program on {computer}.")
+    } else {
+        format!("There is no RDP program on {computer}.")
+    }
+}
+
+fn old_program_text(server: &Server, computer: &str) -> String {
+    if server.protocol == PROTOCOL_SSH {
+        format!("The `ssh` on {computer} is too old: OpenSSH 8.5 or newer is needed.")
+    } else {
+        format!("The RDP program on {computer} is too old.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prompt_is_of_the_login_or_of_nothing() {
+        let server = |protocol: &str, auth: &str| -> Server {
+            serde_json::from_value(json!({"id": "i", "name": "n", "protocol": protocol,
+                "address": "a", "auth": auth, "has_secret": true,
+                "host_key": {"state": "accepted"}, "state": "new", "revision": 1}))
+            .unwrap()
+        };
+        for auth in [AUTH_OWN, "token"] {
+            assert!(!expected(&server("ssh", auth), "Password:"), "{auth}");
+        }
+        assert!(!expected(&server("winrm", "password"), "Password:"));
+        assert!(!expected(&server("rdp", "key_file"), "rdp"));
+    }
 }
