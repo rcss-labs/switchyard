@@ -176,7 +176,7 @@ fn questions_are_withdrawn_at_quit_and_what_an_earlier_run_left_at_start() {
 
 fn a_button_answers_the_question_shown_and_the_notification_goes() {
     let rig = rig(|_| {});
-    rig.waits("q-command");
+    rig.waits("q-tests");
     let (id, posted) = rig.last();
     let labels: Vec<&str> = posted.buttons.iter().map(|b| b.0.as_str()).collect();
     assert_eq!(labels, ["Yes", "No"]);
@@ -184,7 +184,7 @@ fn a_button_answers_the_question_shown_and_the_notification_goes() {
     assert_eq!(rig.desktop.out.borrow().as_slice(), [id]);
     rig.click(0);
     pump_until("the answer", || rig.answers() == 1);
-    assert_eq!(rig.core.data().answers[0].0, "q-command");
+    assert_eq!(rig.core.data().answers[0].0, "q-tests");
     pump_until("the notification to go", || {
         rig.desktop.out.borrow().is_empty()
     });
@@ -223,8 +223,8 @@ fn a_question_that_ends_takes_its_notification_and_its_buttons_send_nothing() {
 }
 
 fn a_failure_is_said() {
-    let rig = rig(|data| data.failing_answers = vec!["q-command".into()]);
-    rig.waits("q-command");
+    let rig = rig(|data| data.failing_answers = vec!["q-tests".into()]);
+    rig.waits("q-tests");
     rig.click(0);
     pump_until("the failure", || rig.desktop.posts.borrow().len() == 2);
     let (_, told) = rig.last();
