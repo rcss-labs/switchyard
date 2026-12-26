@@ -14,8 +14,7 @@ mod tokens;
 use super::*;
 use std::collections::BTreeMap;
 use switchyard_proto::{
-    endpoint_problem, AgentKind, LimitWindowId, TelemetrySettings, TelemetryStatus, OWN_AUTO,
-    OWN_LEAVE, OWN_SEND, STATE_OFF,
+    endpoint_problem, AgentKind, LimitWindowId, TelemetrySettings, OWN_AUTO, OWN_LEAVE, OWN_SEND,
 };
 
 pub(super) use send::send_loop;
@@ -23,8 +22,6 @@ pub(super) use send::send_loop;
 /// What the engine keeps for telemetry.
 pub(crate) struct Telemetry {
     pub(crate) recorder: record::Recorder,
-    // The sender's task removes this.
-    #[allow(dead_code)]
     pub(crate) sender: send::SenderState,
 }
 
@@ -38,19 +35,13 @@ impl Telemetry {
 }
 
 /// Upper bounds of the buckets of `wait.duration` and `turn.duration`, in seconds.
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) const SECONDS_BOUNDS: [f64; 12] = [
     1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0, 14400.0,
 ];
 /// Upper bounds of the buckets of `turn.tool_calls`.
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) const TOOL_CALL_BOUNDS: [f64; 9] = [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0];
 /// The name under which the recorder counts a tool or subagent type once it keeps 200
 /// different names that are not built in.
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) const OTHER_NAME: &str = "other";
 
 /// A running total of one series.
@@ -60,8 +51,6 @@ pub(crate) const OTHER_NAME: &str = "other";
 /// moment that state was first entered, for counts the time of the first event. Rendering
 /// writes it at least 1 ms before the point's time.
 #[derive(Debug, Clone, std::marker::Copy, PartialEq)]
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) struct Total<T> {
     pub since: DateTime<Utc>,
     pub value: T,
@@ -69,8 +58,6 @@ pub(crate) struct Total<T> {
 
 impl<T: std::ops::AddAssign + std::marker::Copy> Total<T> {
     /// Adds another part of the same series; the earliest `since` wins.
-    // The recorder's and the renderer's tasks remove this.
-    #[allow(dead_code)]
     pub(crate) fn add(&mut self, other: &Total<T>) {
         self.since = self.since.min(other.since);
         self.value += other.value;
@@ -79,8 +66,6 @@ impl<T: std::ops::AddAssign + std::marker::Copy> Total<T> {
 
 /// A histogram's running totals.
 #[derive(Debug, Clone, PartialEq)]
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) struct Histogram {
     /// The time of the first value; as in [`Total`].
     pub since: DateTime<Utc>,
@@ -95,8 +80,6 @@ pub(crate) struct Histogram {
 
 impl Histogram {
     /// Adds another part of the same series, with the same bounds; the earliest `since` wins.
-    // The recorder's and the renderer's tasks remove this.
-    #[allow(dead_code)]
     pub(crate) fn merge(&mut self, other: &Histogram) {
         debug_assert_eq!(self.buckets.len(), other.buckets.len());
         self.since = self.since.min(other.since);
@@ -110,8 +93,6 @@ impl Histogram {
 
 /// What the gauge and the time are told apart by. `Done` and `Failed` are in the gauge only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) enum AgentState {
     Preparing,
     Working,
@@ -124,8 +105,6 @@ pub(crate) enum AgentState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) enum WaitReason {
     Question,
     YourTurn,
@@ -134,8 +113,6 @@ pub(crate) enum WaitReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) enum TurnOutcome {
     Ok,
     Error,
@@ -143,8 +120,6 @@ pub(crate) enum TurnOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-// The recorder's task removes this.
-#[allow(dead_code)]
 pub(crate) enum FailureKind {
     Turn,
     Agent,
@@ -152,8 +127,6 @@ pub(crate) enum FailureKind {
 
 /// Which agent it is. This part of a [`Key`] goes when the agent is removed.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-// The recorder's and the renderer's tasks remove this.
-#[allow(dead_code)]
 pub(crate) struct SessionFacts {
     /// For the recorder's bookkeeping only. It never leaves: not in a request, a preview or a
     /// file.
@@ -164,8 +137,6 @@ pub(crate) struct SessionFacts {
 
 /// Whose figure it is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-// The recorder's and the renderer's tasks remove this.
-#[allow(dead_code)]
 pub(crate) struct Key {
     pub agent: AgentKind,
     /// `local` or the host's name; without the switch `hosts` it leaves as `local` or `host`.
@@ -186,8 +157,6 @@ pub(crate) struct Key {
 ///
 /// Several keys can look alike once the switches hid what tells them apart: rendering adds them.
 #[derive(Debug, Clone, Default, PartialEq)]
-// The renderer's task removes this.
-#[allow(dead_code)]
 pub(crate) struct Copy {
     pub at: DateTime<Utc>,
     pub started_at: DateTime<Utc>,
@@ -226,8 +195,6 @@ pub(crate) struct Leaves {
 
 /// What the sender reads beside the recorder.
 #[derive(Debug, Clone, Default, PartialEq)]
-// The renderer's and the sender's tasks remove this.
-#[allow(dead_code)]
 pub(crate) struct Extra {
     pub tokens: Vec<TokenRow>,
     pub limits: Vec<LimitRow>,
@@ -236,8 +203,6 @@ pub(crate) struct Extra {
 /// `switchyard.tokens` and `switchyard.cost` of one tool and model: running totals since Core
 /// started. At most one row for each tool and model.
 #[derive(Debug, Clone, PartialEq)]
-// The tokens' and the renderer's tasks remove this.
-#[allow(dead_code)]
 pub(crate) struct TokenRow {
     /// Where these totals' series begin: the time of the previous look, or one second before
     /// `now` at the first growth after a start of Core. Set when the row first has growth and
@@ -256,8 +221,6 @@ pub(crate) struct TokenRow {
 
 /// `switchyard.limit.used`: one window of one login, when its use is known.
 #[derive(Debug, Clone, PartialEq)]
-// The sender's and the renderer's tasks remove this.
-#[allow(dead_code)]
 pub(crate) struct LimitRow {
     pub agent: AgentKind,
     /// Set for a host whose login differs from this computer's. It leaves as `host` without the
@@ -290,19 +253,15 @@ pub(super) fn settings_problem(
 
 impl Engine {
     pub(super) async fn telemetry_status(&self) -> ApiResult {
-        // Not built yet: it always says off.
-        to_value(&TelemetryStatus {
-            state: STATE_OFF.into(),
-            ..Default::default()
-        })
+        to_value(&send::status(self).await?)
     }
 
     pub(super) async fn telemetry_preview(&self) -> ApiResult {
-        Err(conflict("not built yet"))
+        to_value(&send::preview(self).await?)
     }
 
     pub(super) async fn telemetry_test(&self) -> ApiResult {
-        Err(conflict("not built yet"))
+        to_value(&send::test(self).await)
     }
 }
 
