@@ -46,6 +46,8 @@
 #include "models/pulls.h"
 #include "models/search.h"
 
+class QQuickTextDocument;
+
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionStateChanged)
@@ -250,6 +252,9 @@ public:
     /// `text` that Qt Quick shows as it is even in a control that has no text-format setting (tooltips, messages): text
     /// from outside that begins like markup (`<b>`, `&lt;`) would otherwise be drawn as rich text. Adds invisible characters.
     Q_INVOKABLE static QString plainText(const QString &text);
+    /// The paragraphs of a text in this document read left to right, whatever their first letter (Qt lays a line out from
+    /// its first strong letter otherwise). Called again after each change of the text.
+    Q_INVOKABLE void leftToRight(QQuickTextDocument *document);
     /// A question about leaving or stopping agents is open now; a further request to leave is dropped while it is.
     bool asking() const { return m_leaveProceed || m_quitProceed; }
     Q_INVOKABLE void confirmLeave(); ///< the owner answered the question: go ahead
