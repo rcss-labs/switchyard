@@ -11,6 +11,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use switchyard_proto::AwsLogin;
@@ -57,6 +58,19 @@ pub enum AwsFailed {
     /// The SSO login has expired or is missing.
     Expired,
     Failed,
+}
+
+/// The group of the `aws` that runs, or 0.
+static RUNNING: AtomicI32 = AtomicI32::new(0);
+
+/// Ends an `aws` that runs, for a `yard` that ends before it has answered: it is in a group of its
+/// own, which nothing else would end.
+pub(crate) fn stop() {
+    let group = RUNNING.load(Ordering::SeqCst);
+    if group > 0 {
+        // SAFETY: a signal to the group of our own child.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
 }
 
 /// The token of `aws rds generate-db-auth-token`.
@@ -203,6 +217,7 @@ fn keep(mut pipe: impl Read + Send + 'static) -> Receiver<Zeroizing<Vec<u8>>> {
 
 /// Ends the program with what it started: they are a group of their own.
 fn end(child: &mut Child) {
+    RUNNING.store(0, Ordering::SeqCst);
     if let Ok(group) = i32::try_from(child.id()) {
         // SAFETY: a signal to the group of our own child, which is not yet waited for.
         unsafe { libc::kill(-group, libc::SIGKILL) };
@@ -228,6 +243,7 @@ fn run(aws: &Path, arguments: &[&str], deadline: Instant) -> Result<Answer, AwsF
         .process_group(0)
         .spawn()
         .map_err(|_| AwsFailed::NoProgram)?;
+    RUNNING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         end(&mut child);
         return Err(AwsFailed::Failed);
@@ -243,11 +259,12 @@ fn run(aws: &Path, arguments: &[&str], deadline: Instant) -> Result<Answer, AwsF
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                RUNNING.store(0, Ordering::SeqCst);
                 return Ok(Answer {
                     status,
                     stdout,
                     stderr,
-                })
+                });
             }
             Ok(None) if !left().is_zero() => std::thread::sleep(Duration::from_millis(10)),
             _ => {

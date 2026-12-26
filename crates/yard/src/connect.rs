@@ -6,7 +6,7 @@
 
 use crate::commands::{Ctx, Failure};
 use crate::servers::{self, plain};
-use crate::{askpass, client, paths, rdp, tools};
+use crate::{askpass, client, paths, query, rdp, tools};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -17,6 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+use switchyard_proto::databases::is_database;
 use switchyard_proto::{
     address_problem, key_file_ok, method, user_ok, Server, AUTH_KEY_FILE, AUTH_OWN, AUTH_PASSWORD,
     DETAIL_MISSING, DETAIL_NAME, DETAIL_OPEN, DETAIL_REFUSED, DETAIL_TIMEOUT, OUTCOME_FAILED,
@@ -968,6 +969,14 @@ fn connect(ctx: &Ctx, args: ConnectArgs) -> Result<i32, Failure> {
             .as_deref()
             .unwrap_or("Servers cannot be used now.");
         return Err(Failure::new(format!("{name}: {note}")));
+    }
+    if is_database(&server.protocol) {
+        if args.check {
+            return Ok(query::check(ctx, &session, &list, server));
+        }
+        return Err(Failure::new(format!(
+            "{name} is a database. Use `yard query {name}`."
+        )));
     }
     if server.protocol == PROTOCOL_RDP && !args.command.is_empty() {
         return Err(Failure::new(rdp::takes_no_command(server)));
