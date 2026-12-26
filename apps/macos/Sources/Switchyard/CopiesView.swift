@@ -19,7 +19,7 @@ struct CopiesPane: View {
                     Panel("Old copies of the code") { card(model, now: time.date) }
                     if !model.removed.isEmpty { Panel("Removed in the last 7 days") { removed(model) } }
                 }
-                .padding(16).frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity)
+                .padding(16).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
             }
         }
         .task(id: store.connection) { if store.connection == .connected { await model.load() } }

@@ -3,63 +3,42 @@ import SwitchyardKit
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
-    fileprivate enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", sources = "Sources", agents = "Agents"
-        case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", templates = "Templates", disk = "Disk", obsidian = "Obsidian export"
-        var id: String { rawValue }
-    }
-    @AppStorage("settings.pane") private var paneName = Pane.general.rawValue
-    private var pane: Pane {
-        let chosen = Pane(rawValue: paneName) ?? .general
-        return chosen == .disk && !store.copies.supported ? .general : chosen
-    }
+    @AppStorage("settings.pane") private var paneName = SettingsPage.general.rawValue
+    private var page: SettingsPage { .chosen(paneName, templates: store.templates.supported, disk: store.copies.supported) }
     /// Held here, so that another page does not throw away what was not saved.
     @State private var drafts = SettingsDrafts()
+    @State private var narrow = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("Pane", selection: Binding(get: { pane.rawValue }, set: { paneName = $0 })) { ForEach(Pane.allCases.filter { ($0 != .templates || store.templates.supported != false) && ($0 != .disk || store.copies.supported) }) { Text($0.rawValue).tag($0.rawValue) } }
-                .pickerStyle(.segmented).labelsHidden().padding(10)
-            Divider()
+        HStack(spacing: 0) {
+            SettingsMenu(pages: SettingsPage.shown(templates: store.templates.supported, disk: store.copies.supported), chosen: page,
+                         unsaved: { store.hasUnsaved($0, drafts) }, select: { paneName = $0.rawValue })
+                .frame(width: narrow ? 180 : 216)
+            Brand.line.frame(width: 1)
             Group {
-                switch pane {
+                switch page {
                 case .general: SettingsDraft(page: .general) { GeneralPane(draft: $0) }
                 case .sources: SettingsDraft(page: .sources) { SourcesPane(draft: $0) }
                 case .agents: AgentsPane()
+                case .repositories: RepositoriesPane()
                 case .credentials: CredentialsPane()
                 case .hosts: HostsView(embedded: true)
                 case .finish: SettingsDraft(page: .finish) { FinishPane(draft: $0) }
                 case .templates: TemplatesPane()
-                case .disk: CopiesPane()
                 case .obsidian: SettingsDraft(page: .obsidian) { ObsidianPane(draft: $0) }
+                case .disk: CopiesPane()
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { narrow = $0 }
         .environment(drafts)
         .navigationTitle("Settings")
         // Sent to a card, from the Inbox or a notification.
-        .onChange(of: store.focusedConnector, initial: true) { _, card in if card != nil { paneName = Pane.sources.rawValue } }
+        .onChange(of: store.focusedConnector, initial: true) { _, card in if card != nil { paneName = SettingsPage.sources.rawValue } }
         // Core sends no event when only the times changed.
         .task { await store.reloadConnectors() }
         .sheet(item: Binding(get: { store.connectorForm }, set: { if $0 == nil { store.closeConnectorForm() } })) { ConnectorFormView(model: $0) }
-    }
-}
-
-/// The unsaved edits of the settings pages.
-@MainActor @Observable private final class SettingsDrafts {
-    /// `draft` was made from `base`, the settings as they were then.
-    struct Edit { var draft, base: CoreSettings }
-    var pages: [SettingsView.Pane: Edit] = [:]
-    /// Typed into the AWS card and not left yet. An amount that is none keeps the page from being saved.
-    var awsAmount: String?
-    var awsRegions: String?
-    func whyBlocked(_ page: SettingsView.Pane) -> String? { page == .sources ? AwsAmount.whyNotSaved(awsAmount) : nil }
-    func blocked(_ page: SettingsView.Pane) -> Bool {
-        whyBlocked(page) != nil
-    }
-    func revert(_ page: SettingsView.Pane) {
-        pages[page] = nil
-        if page == .sources { (awsAmount, awsRegions) = (nil, nil) }
     }
 }
 
@@ -67,61 +46,32 @@ struct SettingsView: View {
 private struct SettingsDraft<Content: View>: View {
     @Environment(AppStore.self) private var store
     @Environment(SettingsDrafts.self) private var drafts
-    let page: SettingsView.Pane
+    let page: SettingsPage
     @ViewBuilder let content: (Binding<CoreSettings>) -> Content
     @State private var saving = false
 
-    private var draft: CoreSettings { drafts.pages[page]?.draft ?? store.settings }
+    private var draft: CoreSettings { drafts.draft(page, stored: store.settings) }
     private var binding: Binding<CoreSettings> {
-        Binding(get: { draft }, set: { drafts.pages[page] = .init(draft: $0, base: drafts.pages[page]?.base ?? store.settings) })
-    }
-
-    /// Settings changed elsewhere (a connect, a disconnect, another app) reach the draft; what was edited here stays.
-    private func follow() {
-        guard let edit = drafts.pages[page], edit.base != store.settings else { return }
-        drafts.pages[page] = .init(draft: edit.draft.rebased(from: edit.base, onto: store.settings), base: store.settings)
+        Binding(get: { draft }, set: { drafts.edit(page, $0, stored: store.settings) })
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView { content(binding).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
-            Divider()
-            if let error = store.settingsError {
-                Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6).background(.red.opacity(0.1))
-            }
-            HStack {
-                Spacer()
-                // Why "Save" is off: the field that says it may be out of sight.
-                if let why = drafts.whyBlocked(page) { ProblemLine(text: why).fixedSize() }
-                Button("Revert") { drafts.revert(page) }.disabled(draft == store.settings && !drafts.blocked(page))
-                Button {
+            content(binding).frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let bar = drafts.bar(page, stored: store.settings, saving: saving, error: store.settingsError) {
+                SaveBar(state: bar, saving: saving,
+                        canSave: drafts.differs(page, stored: store.settings) && drafts.whyBlocked(page) == nil && store.connection == .connected) {
                     let sent = draft
                     Task { saving = true; if await store.saveSettings(sent) { drafts.revert(page) }; saving = false }
-                } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save") } }
-                .buttonStyle(SignalButtonStyle()).disabled(draft == store.settings || drafts.blocked(page) || saving || store.connection != .connected)
-                .keyboardShortcut("s")
+                } discard: {
+                    store.settingsError = nil
+                    drafts.revert(page)
+                }
             }
-            .padding(10)
         }
         // Also what changed while another page was shown.
-        .onAppear { store.settingsError = nil; follow() }
-        .onChange(of: store.settings) { follow() }
-    }
-}
-
-/// Two grouped forms next to each other in a wide window, one form in a narrow one.
-struct FormColumns<L: View, R: View>: View {
-    @ViewBuilder var left: () -> L
-    @ViewBuilder var right: () -> R
-    @State private var width: CGFloat = 0
-    var body: some View {
-        Group {
-            if width > 1000 { HStack(alignment: .top, spacing: 0) { Form(content: left); Form(content: right) } }
-            else { Form { left(); right() }.frame(maxWidth: 720) }
-        }
-        .formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden).frame(maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onAppear { store.settingsError = nil; drafts.follow(page, stored: store.settings) }
+        .onChange(of: store.settings) { drafts.follow(page, stored: store.settings) }
     }
 }
 
@@ -133,7 +83,7 @@ private struct GeneralPane: View {
     @AppStorage(ThemePreference.defaultsKey, store: ClientDefaults.current) private var theme = ThemePreference.system.rawValue
 
     var body: some View {
-        FormColumns {
+        SettingsColumn {
             Section("Appearance") {
                 Picker("Theme", selection: $theme) { ForEach(ThemePreference.allCases) { Text($0.rawValue).tag($0.rawValue) } }.pickerStyle(.segmented)
                     .onChange(of: theme) { _, new in ThemePreference(rawValue: new)?.apply() }
@@ -155,7 +105,6 @@ private struct GeneralPane: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-        } right: {
             UpdateSettingsSection(draft: $draft)
             if store.search.supported {
                 Section("Search old work") {
@@ -191,20 +140,8 @@ private struct SourcesPane: View {
 
     var body: some View {
         @Bindable var drafts = drafts
-        FormColumns {
-            Section {
-                Stepper(value: $draft.pollIntervalSeconds, in: 30...3600, step: 30) {
-                    LabeledContent("Poll every") { Text("\(draft.pollIntervalSeconds) seconds").monospacedDigit() }
-                }
-            } header: {
-                Text("Inbox")
-            } footer: {
-                Text("Tokens are never shown again. Core keeps them in your secret store.").font(.caption).foregroundStyle(Brand.quietInk)
-            }
+        SettingsColumn(heading: "Sources", sub: "Where inbox items come from. Tokens are never shown again. Core keeps them in your secret store.") {
             ConnectorCardSection(service: .jira, draft: $draft) { JqlField(jql: $draft.jiraJql) }
-            // Long, so under the short left column and not under the right one.
-            AwsCardSection(draft: $draft, typedAmount: $drafts.awsAmount, typedRegions: $drafts.awsRegions)
-        } right: {
             ConnectorCardSection(service: .github, draft: $draft) {}
             ConnectorCardSection(service: .slack, draft: $draft) {
                 TextField("Trigger emoji", text: $draft.slackTriggerEmoji, prompt: Text("robot_face"))
@@ -212,6 +149,12 @@ private struct SourcesPane: View {
                     .font(.caption).foregroundStyle(Brand.quietInk)
             }
             YumdrakeCardSection(draft: $draft)
+            AwsCardSection(draft: $draft, typedAmount: $drafts.awsAmount, typedRegions: $drafts.awsRegions)
+            Section("Inbox") {
+                Stepper(value: $draft.pollIntervalSeconds, in: 30...3600, step: 30) {
+                    LabeledContent("Poll every") { Text("\(draft.pollIntervalSeconds) seconds").monospacedDigit() }
+                }
+            }
         }
     }
 }
@@ -246,11 +189,10 @@ private struct TaughtTextBlock: View {
 
 private struct AgentsPane: View {
     @Environment(AppStore.self) private var store
-    @State private var editing: RepoConfig?
 
     var body: some View {
         SettingsDraft(page: .agents) { draft in
-            FormColumns {
+            SettingsColumn {
                 Section("Defaults") {
                     Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
                     if draft.wrappedValue.stepLists != nil {
@@ -294,35 +236,44 @@ private struct AgentsPane: View {
                     ProgramRow(agent: .codex, path: draft.codexPath)
                     if let note = OtherComputers.pageNote(store.hosts) { Text(note).font(.caption).foregroundStyle(.secondary) }
                 }
-            } right: {
-                Section("Repositories") {
-                    if store.repos.isEmpty { Text("No repositories yet.").foregroundStyle(.secondary) }
-                    ForEach(store.repos) { repo in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text((repo.path as NSString).lastPathComponent).fontWeight(.medium)
-                                Text(repo.path).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("\(repo.defaultAgent.label), base \(repo.defaultBaseBranch)").font(.caption).foregroundStyle(.secondary)
-                            Button("Edit") { editing = repo }
-                        }
-                    }
-                    Button("Add repository…") {
-                        if let p = pickFolder(message: "Choose a git repository") {
-                            editing = RepoConfig(path: p, defaultBaseBranch: "main", defaultAgent: store.settings.defaultAgent,
-                                                 worktreeRoot: p + "-worktrees")
-                        }
-                    }
-                }
             }
         }
-        .sheet(item: $editing) { RepoEditor(repo: $0) }
         .task { await store.loadPrograms() }
         // What agents are told is read at once only while it can be seen.
         .onAppear { store.plan.taughtShown(true) }
         .onDisappear { store.plan.taughtShown(false) }
         .background(WindowShown { store.plan.taughtShown($0) })
+    }
+}
+
+private struct RepositoriesPane: View {
+    @Environment(AppStore.self) private var store
+    @State private var editing: RepoConfig?
+
+    var body: some View {
+        SettingsColumn(heading: "Repositories", sub: "Repos Switchyard knows about, with the defaults used for new agents.") {
+            Button("Add repository…") {
+                if let path = pickFolder(message: "Choose a git repository") { editing = .added(path: path, agent: store.settings.defaultAgent) }
+            }
+            .buttonStyle(SignalButtonStyle())
+        } content: {
+            Section {
+                if store.repos.isEmpty { SettingsEmptyNote(title: "No repositories yet", message: "Add one to give new agents sensible defaults.") }
+                ForEach(store.repos) { repo in
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder").foregroundStyle(Brand.quietInk).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(repo.path).font(.system(.body, design: .monospaced)).lineLimit(1).truncationMode(.middle).help(repo.path)
+                            Text("Base \(repo.defaultBaseBranch), \(repo.defaultAgent.label), worktrees in \(repo.worktreeRoot)")
+                                .font(.caption).foregroundStyle(Brand.quietInk).lineLimit(1).truncationMode(.middle).help(repo.worktreeRoot)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Edit") { editing = repo }.accessibilityLabel("Edit \((repo.path as NSString).lastPathComponent)")
+                    }
+                }
+            }
+        }
+        .sheet(item: $editing) { RepoEditor(repo: $0) }
     }
 }
 
@@ -395,7 +346,7 @@ private struct RepoEditor: View {
 private struct FinishPane: View {
     @Binding var draft: CoreSettings
     var body: some View {
-        Form {
+        SettingsColumn {
             Section("Steps that are on by default when finishing an agent") {
                 Toggle("Open a draft pull request linked to the source", isOn: $draft.finishDefaults.openDraftPr)
                 Toggle("Comment on the ticket, issue or thread with a summary and PR link", isOn: $draft.finishDefaults.commentBack)
@@ -403,14 +354,14 @@ private struct FinishPane: View {
                 Toggle("Export plan, decisions and summary to Obsidian", isOn: $draft.finishDefaults.exportToObsidian)
             }
             Section { Text("Comments are posted as you and end with \"via Switchyard\". Each step can still be changed when you finish an agent.").font(.caption).foregroundStyle(.secondary) }
-        }.formStyle(.grouped)
+        }
     }
 }
 
 private struct ObsidianPane: View {
     @Binding var draft: CoreSettings
     var body: some View {
-        Form {
+        SettingsColumn {
             Section("Export folder") {
                 HStack {
                     TextField("Folder", text: $draft.obsidianExportDir, prompt: Text("Not set")).font(.system(.body, design: .monospaced))
@@ -421,7 +372,7 @@ private struct ObsidianPane: View {
                 }
             }
             Section { Text("Each agent exports one note with its plan, decisions and summary. Existing files are never overwritten.").font(.caption).foregroundStyle(.secondary) }
-        }.formStyle(.grouped)
+        }
     }
 }
 
@@ -433,35 +384,28 @@ private struct CredentialsPane: View {
     @State private var deleting: CredentialBinding?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("Every agent can use these, in addition to your normal terminal environment and logins.", systemImage: "key")
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(2)
-                Spacer()
-                Button("Add credential…") { editing = CredentialEdit(form: CredentialForm(), isNew: true) }.disabled(store.connection != .connected)
-            }.padding(12)
-            Divider()
-            Form { ConnectorCardSection(service: .onepassword) {} }
-                .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            if store.credentials.isEmpty {
-                EmptyState(title: "No credentials", symbol: "key", message: "Add one to give it to every agent.")
-            } else {
-                List(store.credentials) { c in
+        SettingsColumn(heading: "Credentials", sub: "Every agent can use these, in addition to your normal terminal environment and logins.") {
+            Button("Add credential…") { editing = CredentialEdit(form: CredentialForm(), isNew: true) }
+                .buttonStyle(SignalButtonStyle()).disabled(store.connection != .connected)
+        } content: {
+            Section {
+                if store.credentials.isEmpty { SettingsEmptyNote(title: "No credentials yet", message: "Add one to give it to every agent.") }
+                ForEach(store.credentials) { c in
                     HStack {
-                        Image(systemName: "key.fill").foregroundStyle(.secondary)
+                        Image(systemName: "key.fill").foregroundStyle(.secondary).accessibilityHidden(true)
                         VStack(alignment: .leading) {
                             Text(c.name).fontWeight(.medium)
                             Text(c.reference).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }
                         Spacer()
                         Badge(text: c.kind.label)
-                        if let variable = c.envVar { Text(variable).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary) }
+                        if let variable = c.envVar { Text(variable).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                         Button("Edit") { editing = CredentialEdit(form: CredentialForm(binding: c), isNew: false) }
                         Button("Delete", role: .destructive) { deleting = c }
                     }
                 }
             }
+            ConnectorCardSection(service: .onepassword) {}
         }
         .sheet(item: $editing) { CredentialEditor(form: $0.form, isNew: $0.isNew) }
         .confirmation(isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), title: "Delete \(deleting?.name ?? "")?",
@@ -585,37 +529,18 @@ struct HostsView: View {
     @State private var choosing: AgentHost?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Agents run on this Mac and on the hosts you add, which run Switchyard Runner over SSH.").font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("Add host…") { showAdd = true }.disabled(store.connection != .connected)
-            }.padding(12)
-            Divider()
-            if store.hosts.isEmpty {
-                EmptyState(title: "No other hosts", symbol: "server.rack", message: "Agents run on this Mac. Add a host to run them on another computer too.")
-            } else {
-                List(store.hosts) { host in
-                    HStack {
-                        Circle().fill(color(host.status)).frame(width: 9, height: 9)
-                        VStack(alignment: .leading) {
-                            Text(host.name).fontWeight(.medium)
-                            Text(host.sshTarget.isEmpty ? "This Mac" : host.sshTarget).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                            if let command = host.updateCommand {
-                                // Core's command, selectable so that it can be copied as it is.
-                                Text("Run this on this computer:").font(.caption).foregroundStyle(.secondary)
-                                Text(command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            }
-                        }
-                        Spacer()
-                        Text(host.status.label).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .trailing)
-                        if let v = host.daemonVersion { Badge(text: "v\(v)") }
-                        // An older Core does not send the paths and could not save them.
-                        if host.name != localHostName, host.claudePath != nil { Button("Programs…") { choosing = host } }
-                        if host.name != localHostName { Button("Remove", role: .destructive) { removing = host } }
+        Group {
+            if embedded {
+                SettingsColumn(heading: "Hosts", sub: "Remote machines that run Switchyard Runner. Agents on a remote host appear in the sidebar tagged with its name.") {
+                    addButton.buttonStyle(SignalButtonStyle())
+                } content: {
+                    Section {
+                        if store.hosts.isEmpty { SettingsEmptyNote(title: "No other hosts", message: "Agents run on this Mac. Add a host to run them on another computer too.") }
+                        ForEach(store.hosts) { row($0) }
                     }
-                    .accessibilityElement(children: .combine)
                 }
+            } else {
+                page
             }
         }
         .navigationTitle(embedded ? "Settings" : "Hosts")
@@ -627,6 +552,49 @@ struct HostsView: View {
             return [ConfirmationButton(title: "Remove", role: .destructive) { if let name { Task { await store.removeHost(name) } } },
                     ConfirmationButton(title: "Cancel", role: .cancel) {}]
         }
+    }
+
+    private var addButton: some View {
+        Button("Add host…") { showAdd = true }.disabled(store.connection != .connected)
+    }
+
+    /// The screen of its own.
+    private var page: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Agents run on this Mac and on the hosts you add, which run Switchyard Runner over SSH.").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                addButton
+            }.padding(12)
+            Divider()
+            if store.hosts.isEmpty {
+                EmptyState(title: "No other hosts", symbol: "server.rack", message: "Agents run on this Mac. Add a host to run them on another computer too.")
+            } else {
+                List(store.hosts) { row($0) }
+            }
+        }
+    }
+
+    private func row(_ host: AgentHost) -> some View {
+        HStack {
+            Circle().fill(color(host.status)).frame(width: 9, height: 9)
+            VStack(alignment: .leading) {
+                Text(host.name).fontWeight(.medium)
+                Text(host.sshTarget.isEmpty ? "This Mac" : host.sshTarget).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                if let command = host.updateCommand {
+                    // Core's command, selectable so that it can be copied as it is.
+                    Text("Run this on this computer:").font(.caption).foregroundStyle(.secondary)
+                    Text(command).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                }
+            }
+            Spacer()
+            Text(host.status.label).foregroundStyle(.secondary).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .trailing)
+            if let v = host.daemonVersion { Badge(text: "v\(v)") }
+            // An older Core does not send the paths and could not save them.
+            if host.name != localHostName, host.claudePath != nil { Button("Programs…") { choosing = host } }
+            if host.name != localHostName { Button("Remove", role: .destructive) { removing = host } }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func color(_ s: HostStatus) -> Color { s == .connected ? .green : s == .connecting || s == .needsUpdate ? .yellow : .red }
