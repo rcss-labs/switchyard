@@ -40,12 +40,17 @@ public struct AskNotice: Equatable, Sendable {
         // A choice and a message say what they ask themselves.
         var body = (ask.kind == .choice || ask.kind == .message) ? what ?? ask.title : [ask.title, what].compactMap { $0 }.joined(separator: ": ")
         if ask.incomplete { body += "\n" + AnswerControls.answerYesInTerminal }
+        else if ask.kind == .permission && !ask.brief { body += "\n" + AnswerControls.openToAnswerYes }
         var notice = AskNotice(id: id, sessionId: session.id, key: ask.key, title: name, body: body)
         let typed = AnswerControls.needsTyping(.choices([:]), kind: ask.kind, agent: session.agent)
         guard canType || !typed, ask.kind != .terminal, ask.kind != .unknown, answers != .unknown else { notice.open = true; return notice }
         let no = Choice(title: "No", answer: .no)
         let yesNo = [Choice(title: "Yes", answer: .yes(auto: false)), no]
         switch ask.kind {
+        // Not brief: no Yes here, and no reply box; the open button answers it.
+        case .permission where !ask.brief && !ask.incomplete:
+            notice.choices = [no]
+            notice.open = true
         case .permission, .plan: notice.choices = ask.incomplete ? [no] : yesNo; notice.reply = canType && answers != .api
         case .message: notice.choices = ask.yesNo ? yesNo : []; notice.reply = true
         case .finished: notice.reply = true

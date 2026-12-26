@@ -32,12 +32,56 @@ import FakeCoreKit
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
         server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command; only its parts are known", text: "t", detail: "rm -rf build", incomplete: true))
-        server.state.ask("s2", Question(id: "p2", kind: .permission, title: "Wants to run a command", text: "t", detail: "make", yesNo: false))
+        server.state.ask("s2", Question(id: "p2", kind: .permission, title: "Wants to run a command", text: "t", detail: "make", yesNo: false, brief: true))
         #expect(await waitUntil { store.openQuestions.count == 2 })
         let yes = store.jumpResults("answer").compactMap { entry -> String? in
             if case .answerYes(_, let key) = entry.action { key } else { nil }
         }
         #expect(yes == ["p2"])
+    }
+
+    @Test func aPermissionThatIsNotBriefIsNotOfferedYesInTheJumpField() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        store.questions.terminal = { _ in RecordingTerminal() }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+        server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "t", detail: "make\nrm -rf build"))
+        #expect(await waitUntil { store.ask(for: "s1")?.kind == .permission })
+        #expect(!store.jumpResults("answer").contains { if case .answerYes = $0.action { true } else { false } })
+    }
+
+    @Test func aBriefPermissionIsOfferedYesWithItsWholeCommand() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        store.questions.terminal = { _ in RecordingTerminal() }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+        server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "t", detail: "cargo test", brief: true))
+        #expect(await waitUntil { store.ask(for: "s1")?.kind == .permission })
+        let yes = store.jumpResults("answer").compactMap { entry -> String? in
+            if case .answerYes = entry.action { entry.command } else { nil }
+        }
+        #expect(yes == ["cargo test"])
+    }
+
+    @Test func theJumpYesIsNotSentOnceTheQuestionIsNoLongerBrief() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        store.questions.terminal = { _ in RecordingTerminal() }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+        server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "t", detail: "cargo test", brief: true))
+        #expect(await waitUntil { store.ask(for: "s1")?.kind == .permission })
+        let entry = try #require(store.jumpResults("answer").first { if case .answerYes = $0.action { true } else { false } })
+        server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "t", detail: "rm -rf build\nmake"))
+        #expect(await waitUntil { store.ask(for: "s1")?.detail == "rm -rf build\nmake" })
+        store.jump(entry.action)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(server.state.answers.isEmpty)
     }
 
     @Test func yesIsOfferedOnlyForAYesOrNoQuestionWithItsCommandAndAnswersIt() async throws {
@@ -48,7 +92,7 @@ import FakeCoreKit
         store.questions.terminal = { _ in terminal }
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
-        server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "t", detail: "rm -rf build", yesNo: true))
+        server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "t", detail: "rm -rf build", yesNo: true, brief: true))
         server.state.ask("s2", Question(id: "pl", kind: .plan, title: "Has a plan", text: "1."))
         #expect(await waitUntil { store.openQuestions.count == 2 })
 

@@ -54,6 +54,8 @@ public struct Question: Codable, Sendable, Equatable, Hashable {
     public var yesNo: Bool
     /// Only parts of what is asked are known: a permission then takes no Yes, in any app.
     public var incomplete: Bool
+    /// The command is short enough to be shown whole and answered Yes to: one line of at most 80 characters.
+    public var brief: Bool
     public var questions: [ChoiceQuestion]
     /// The kind of subagent that asks.
     public var from: String?
@@ -66,12 +68,13 @@ public struct Question: Codable, Sendable, Equatable, Hashable {
     public var dialogCommand: String?
 
     public init(id: String, kind: QuestionKind, title: String, text: String, detail: String? = nil, yesNo: Bool = false,
-                questions: [ChoiceQuestion] = [], from: String? = nil, position: Int = 1, count: Int = 1, askedAt: Date? = nil, dialog: String? = nil, dialogCommand: String? = nil, incomplete: Bool = false) {
+                questions: [ChoiceQuestion] = [], from: String? = nil, position: Int = 1, count: Int = 1, askedAt: Date? = nil, dialog: String? = nil, dialogCommand: String? = nil, incomplete: Bool = false, brief: Bool = false) {
         self.id = id; self.kind = kind; self.title = title; self.text = text; self.detail = detail; self.yesNo = yesNo
         self.questions = questions; self.from = from; self.position = position; self.count = count; self.askedAt = askedAt; self.dialog = dialog; self.dialogCommand = dialogCommand
         self.incomplete = incomplete
+        self.brief = brief
     }
-    enum CodingKeys: String, CodingKey { case id, kind, title, text, detail, yesNo = "yes_no", questions, from, position, count, askedAt = "asked_at", dialog, dialogCommand = "dialog_command", incomplete }
+    enum CodingKeys: String, CodingKey { case id, kind, title, text, detail, yesNo = "yes_no", questions, from, position, count, askedAt = "asked_at", dialog, dialogCommand = "dialog_command", incomplete, brief }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -88,6 +91,7 @@ public struct Question: Codable, Sendable, Equatable, Hashable {
         dialog = try c.decodeIfPresent(String.self, forKey: .dialog)
         dialogCommand = try c.decodeIfPresent(String.self, forKey: .dialogCommand)
         incomplete = try c.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
+        brief = try c.decodeIfPresent(Bool.self, forKey: .brief) ?? false
     }
 }
 
