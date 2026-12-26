@@ -51,10 +51,10 @@ jobs:
           socket="/tmp/switchyard-shots-$$.sock"
           core_pid=
           trap '[[ -n $core_pid ]] && kill "$core_pid" 2>/dev/null; rm -f "$socket"' EXIT
-          for scenario in connectors inbox; do
+          for scenario in settings; do
             for look in light dark; do
               out="shots/$look/$scenario"
-              "$root/.build/debug/FakeCore" --socket "$socket" --update none &
+              "$root/.build/debug/FakeCore" --socket "$socket" --update none --copies &
               core_pid=$!
               sleep 1
               mkdir -p "$out"
