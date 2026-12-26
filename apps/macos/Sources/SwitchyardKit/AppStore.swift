@@ -243,6 +243,7 @@ public final class AppStore {
     public let search = SearchModel()
     public let itemActions = ItemActions()
     public let templates = TemplatesModel()
+    public let settingsDrafts = SettingsDrafts()
     /// Core has `progress`.
     public internal(set) var progressSupported = false
     public let ticketChecks = TicketChecks()
