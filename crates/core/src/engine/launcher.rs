@@ -89,7 +89,9 @@ pub(crate) fn entries(
     found.extend(
         items
             .iter()
-            .filter(|item| settings.inbox && !item.dismissed && holds(&item.title))
+            .filter(|item| {
+                settings.agents && settings.inbox && !item.dismissed && holds(&item.title)
+            })
             .map(|item| LauncherEntry {
                 id: Some(item.id.clone()),
                 ..line(KIND_ITEM, &item.title, source_name(item.source).into())
@@ -229,8 +231,8 @@ impl Engine {
                 *session = self.shown(session.clone());
             }
         }
-        // Also for the keys of the agents' names, so read when only names are on.
-        let mut items = if settings.agents || settings.inbox {
+        // For the keys of the agents' names, and with the second switch for their titles.
+        let mut items = if settings.agents {
             self.store.list_source_items().map_err(store_err)?
         } else {
             Vec::new()
@@ -514,6 +516,12 @@ mod tests {
         // Only the title is searched.
         assert!(entries(&[], &items, &BOTH, "do-2", 6).is_empty());
         assert_eq!(kinds(&ask(&all, "login")), ["agent"]);
+        // With names off nothing of the Inbox shows either.
+        let only_inbox = LauncherSettings {
+            agents: false,
+            inbox: true,
+        };
+        assert!(entries(&all, &items, &only_inbox, "login", 6).is_empty());
         let none = LauncherSettings::default();
         assert!(entries(&all, &items, &none, "breaks", 6).is_empty());
     }

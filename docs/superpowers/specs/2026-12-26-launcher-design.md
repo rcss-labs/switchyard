@@ -176,6 +176,8 @@ What follows about the index holds for outcomes A and B; with A an item is an en
 - **No new barrier, and none claimed.** Whatever the helper tells, Core's socket already tells any program of the owner.
 - **One new opening, said plainly.** The helper answers on the session bus. A sandboxed program (Flatpak, Snap) that may talk to that name could read names of agents, though it cannot reach Core's socket. It can read no more than names, and can make the app open a place, not act.
 - **The helper has no method that acts.** It cannot start, answer, finish or change a setting. The Mac's address scheme cannot either: a web page may open `switchyard://new?text=…`, and all it gets is a form the owner must still send, marked as filled in from a link. The text is shown as text, cut at 2,000 characters, without control characters.
+- **A text that came with a place is sent nowhere by itself.** The New agent form normally asks Claude Code or Codex for a fitting repository while the owner types; for a text from the search or from an address it waits until the owner edits the text or presses a button. (Added in the review of the KDE part.)
+- **An `item:` place is a click on that item**: the app marks it seen, reads it from its service and, when the owner has the ticket check on, runs that check.
 - **`SWITCHYARD_OPEN` is no barrier either.** Any program of the owner can set it; it opens a place and nothing more, and an app that reads a place it does not know only shows its window.
 - **Typed words** travel over D-Bus and in the environment of the started app, never on a command line.
 - **What the desktop keeps.** KRunner and GNOME ask live. Spotlight keeps an index on disk; the Mac's extra line says so.

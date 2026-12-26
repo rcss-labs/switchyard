@@ -1494,10 +1494,10 @@ A client skips a kind it does not know, or lets it show the window.
 - The first word `yard` or `agent` is the trigger and is not searched for. The trigger alone answers `questions`, `new`, `open`. The trigger with more answers `new` first, titled "New agent: REST" (REST cleaned as a text, below; the title cut at 120), then what REST finds. Without the trigger there is no `new`.
 - An agent is found when every word occurs in its name, ticket key, project or branch. Removed agents are never found. Agents that wait come first, then the latest; `waiting` is true for those and false in every other entry.
 - `questions` follows the agents when one of those found waits, or after the trigger when any agent waits.
-- With `settings.launcher.inbox`, the Inbox items whose title holds every word follow.
+- With both switches of `settings.launcher` on, the Inbox items whose title holds every word follow.
 - At most `limit` entries in all; `new`, when it is there, is always among them.
 
-**Settings.** `Settings.launcher` is `{"agents": true, "inbox": false}`; a Core or a stored setting without it, or without one of its fields, means these. `settings.save` replaces the whole of it, so send both fields. With `agents` off there is never an `agent` entry, and `questions` comes only after the trigger, with an empty `note`. With `inbox` off there is no `item`.
+**Settings.** `Settings.launcher` is `{"agents": true, "inbox": false}`; a Core or a stored setting without it, or without one of its fields, means these. `settings.save` replaces the whole of it, so send both fields. With `agents` off there is never an `agent` entry, and `questions` comes only after the trigger, with an empty `note`. With `inbox` or `agents` off there is no `item`: names off means that nothing but the app's own lines is shown.
 
 **Places.** What Return opens, as the helper hands it to an app (`SWITCHYARD_OPEN`, KDE's `Open`, GNOME's action):
 
@@ -1505,8 +1505,8 @@ A client skips a kind it does not know, or lets it show the window.
 |---|---|
 | `agent:ID` | the agent |
 | `ask:ID` | the agent at its question (an `agent` entry with `waiting`) |
-| `item:ID` | the Inbox on that item |
-| `new` | the New agent form; the text comes beside it (`SWITCHYARD_OPEN_TEXT`) and nothing is started |
+| `item:ID` | the Inbox on that item, as a click on it does |
+| `new` | the New agent form; the text comes beside it (`SWITCHYARD_OPEN_TEXT`) nothing is started, and the text goes to no program (no repository suggestion either) until the owner edits it or presses a button |
 | `questions` | the Questions screen |
 | `show` | the window (an `open` entry) |
 

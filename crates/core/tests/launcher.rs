@@ -79,14 +79,11 @@ async fn the_two_switches_are_saved_and_kept_by_a_save_that_does_not_send_them()
     let agent = pair("agent", "login fix");
     assert_eq!(found(&mut rig, "login").await, std::slice::from_ref(&agent));
 
-    let switches = json!({"agents": false, "inbox": true});
+    let switches = json!({"agents": true, "inbox": true});
     rig.ok("settings.save", json!({"settings": {"launcher": switches}}))
         .await;
-    let ticket = pair("item", "Login page is blank");
-    assert_eq!(
-        found(&mut rig, "login").await,
-        std::slice::from_ref(&ticket)
-    );
+    let both = [agent.clone(), pair("item", "Login page is blank")];
+    assert_eq!(found(&mut rig, "login").await, both);
 
     rig.ok(
         "settings.save",
@@ -95,9 +92,15 @@ async fn the_two_switches_are_saved_and_kept_by_a_save_that_does_not_send_them()
     .await;
     let settings = rig.ok("settings.get", Value::Null).await;
     assert_eq!(settings["launcher"], switches);
-    assert_eq!(found(&mut rig, "login").await, [ticket]);
+    assert_eq!(found(&mut rig, "login").await, both);
 
     // A dismissed item is not offered.
     rig.ok("inbox.dismiss", json!({"id": "jira:DO-1"})).await;
+    assert_eq!(found(&mut rig, "login").await, [agent]);
+
+    // Names off switches both off.
+    let off = json!({"agents": false, "inbox": true});
+    rig.ok("settings.save", json!({"settings": {"launcher": off}}))
+        .await;
     assert!(found(&mut rig, "login").await.is_empty());
 }
