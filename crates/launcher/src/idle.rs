@@ -14,6 +14,9 @@ struct State {
     hold: Option<Instant>,
 }
 
+/// Held for as long as an app needs the helper.
+pub struct Pin;
+
 /// Held for as long as a call runs.
 pub struct Busy(Arc<Idle>);
 
@@ -42,6 +45,11 @@ impl Idle {
     /// Until then there is something to stay for; `None` takes it back.
     pub fn hold(&self, until: Option<Instant>) {
         self.state().hold = until;
+    }
+
+    /// Keeps the helper for as long as the answer lives.
+    pub fn pin(self: &Arc<Self>) -> Pin {
+        Pin
     }
 
     /// Returns when no call has run for `idle` and nothing is held.
@@ -89,6 +97,24 @@ impl Drop for Busy {
 mod tests {
     use super::*;
     use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn every_pin_holds_and_a_text_given_up_does_not_free_it() {
+        let idle = Arc::new(Idle::default());
+        let short = Duration::from_millis(20);
+        let (first, second) = (idle.pin(), idle.pin());
+        idle.hold(None);
+        assert!(timeout(short * 5, idle.wait(short)).await.is_err());
+        assert!(timeout(short * 5, idle.wait_for_calls(short))
+            .await
+            .is_err());
+        drop(first);
+        assert!(timeout(short * 5, idle.wait(short)).await.is_err());
+        drop(second);
+        timeout(Duration::from_secs(2), idle.wait(short))
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn a_call_in_progress_is_not_cut_off() {

@@ -692,6 +692,7 @@ async fn the_started_app_is_reaped_and_outlives_the_helper() {
     // a second helper's environment cannot be changed, so a new one for the app that stays
     helper.child.kill().unwrap();
     helper.child.wait().unwrap();
+    let _systemd = world.systemd(DONE).await;
     let mut helper = world
         .helper(&[
             ("SWITCHYARD_LAUNCHER_IDLE_MS", "300"),
@@ -924,10 +925,20 @@ async fn a_core_restarted_behind_a_held_connection_is_found_again() {
     assert_eq!(asked.lock().unwrap().len(), 3);
 }
 
+/// What the stand-in for systemd does with a request for a scope.
+#[derive(Clone, Copy)]
+enum Scope {
+    Refused,
+    NoAnswer,
+    /// The job is queued, and ends so after that long.
+    Job(&'static str, Duration),
+}
+
 /// Stands in for systemd's user manager on the private bus.
 struct Systemd {
     calls: Arc<Mutex<Vec<Unit>>>,
-    wait: Duration,
+    scope: Scope,
+    subscribed: bool,
 }
 
 struct Unit {
@@ -936,33 +947,76 @@ struct Unit {
     properties: HashMap<String, OwnedValue>,
 }
 
+fn job(number: u32) -> zbus::zvariant::OwnedObjectPath {
+    zbus::zvariant::ObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{number}"))
+        .unwrap()
+        .into()
+}
+
 #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
 impl Systemd {
+    fn subscribe(&mut self) {
+        self.subscribed = true;
+    }
+
     async fn start_transient_unit(
         &self,
         name: String,
         mode: String,
         properties: Vec<(String, OwnedValue)>,
         _aux: Vec<(String, Vec<(String, OwnedValue)>)>,
-    ) -> zbus::zvariant::OwnedObjectPath {
+        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<zbus::zvariant::OwnedObjectPath> {
         self.calls.lock().unwrap().push(Unit {
-            name,
+            name: name.clone(),
             mode,
             properties: properties.into_iter().collect(),
         });
-        tokio::time::sleep(self.wait).await;
-        zbus::zvariant::ObjectPath::try_from("/job/1")
-            .unwrap()
-            .into()
+        match self.scope {
+            Scope::Refused => return Err(zbus::fdo::Error::AccessDenied("no".into())),
+            Scope::NoAnswer => std::future::pending::<()>().await,
+            // systemd sends job signals only to those who subscribed
+            Scope::Job(result, after) if self.subscribed => {
+                let emitter = emitter.to_owned();
+                let end = async move {
+                    tokio::time::sleep(after).await;
+                    // another one's job, which says nothing about ours
+                    Systemd::job_removed(&emitter, 8, job(8), "other.scope", "done")
+                        .await
+                        .unwrap();
+                    Systemd::job_removed(&emitter, 7, job(7), &name, result)
+                        .await
+                        .unwrap();
+                };
+                if after.is_zero() {
+                    // before the reply, as a quick systemd may
+                    end.await;
+                } else {
+                    tokio::spawn(end);
+                }
+            }
+            Scope::Job(..) => {}
+        }
+        Ok(job(7))
     }
+
+    #[zbus(signal)]
+    async fn job_removed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        job: zbus::zvariant::OwnedObjectPath,
+        unit: &str,
+        result: &str,
+    ) -> zbus::Result<()>;
 }
 
 impl World {
-    async fn systemd(&self, wait: Duration) -> (zbus::Connection, Arc<Mutex<Vec<Unit>>>) {
+    async fn systemd(&self, scope: Scope) -> (zbus::Connection, Arc<Mutex<Vec<Unit>>>) {
         let calls: Arc<Mutex<Vec<Unit>>> = Default::default();
         let systemd = Systemd {
             calls: calls.clone(),
-            wait,
+            scope,
+            subscribed: false,
         };
         let connection = zbus::connection::Builder::address(self.bus.address.as_str())
             .unwrap()
@@ -975,13 +1029,121 @@ impl World {
             .unwrap();
         (connection, calls)
     }
+
+    /// A helper that idles out soon, with an app that stays after Return.
+    async fn helper_with_a_staying_app(&self) -> Helper {
+        self.helper(&[
+            ("SWITCHYARD_LAUNCHER_IDLE_MS", "300"),
+            ("SWITCHYARD_LAUNCHER_FORGET_MS", "100"),
+            ("FAKE_SWITCHYARD_STAY", "20"),
+        ])
+        .await
+    }
+
+    async fn run_a_staying_app(&self, helper: &Helper) -> u32 {
+        helper.run("show").await;
+        self.started().await["#pid"].parse().unwrap()
+    }
+}
+
+const DONE: Scope = Scope::Job("done", Duration::ZERO);
+
+fn alive(pid: u32) -> bool {
+    process(pid).is_some_and(|(state, _)| state != 'Z')
+}
+
+/// Ends a stand-in app that this test started.
+fn end(pid: u32) {
+    let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
+}
+
+/// Under dbus-broker the app would else be ended together with the idle helper.
+#[tokio::test]
+async fn without_a_confirmed_scope_the_helper_stays_as_long_as_the_app() {
+    let cases = [
+        ("no systemd", None),
+        ("refused", Some(Scope::Refused)),
+        ("no answer", Some(Scope::NoAnswer)),
+        ("job failed", Some(Scope::Job("failed", Duration::ZERO))),
+        (
+            "job failed late",
+            Some(Scope::Job("dependency", Duration::from_millis(200))),
+        ),
+    ];
+    for (case, scope) in cases {
+        let world = World::new();
+        let _systemd = match scope {
+            Some(scope) => Some(world.systemd(scope).await),
+            None => None,
+        };
+        let mut helper = world.helper_with_a_staying_app().await;
+        let start = Instant::now();
+        let app = world.run_a_staying_app(&helper).await;
+        assert!(start.elapsed() < Duration::from_millis(500), "{case}");
+        assert!(
+            helper.ended(Duration::from_millis(1200)).await.is_none(),
+            "{case}: the helper left its app"
+        );
+        assert!(alive(app), "{case}");
+        end(app);
+        assert!(
+            helper.ended(Duration::from_secs(3)).await.is_some(),
+            "{case}: the helper stayed without its app"
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_a_confirmed_scope_the_helper_goes_and_the_app_lives_on() {
+    for after in [Duration::ZERO, Duration::from_millis(1200)] {
+        let world = World::new();
+        let _systemd = world.systemd(Scope::Job("done", after)).await;
+        let mut helper = world.helper_with_a_staying_app().await;
+        let start = Instant::now();
+        let app = world.run_a_staying_app(&helper).await;
+        assert!(start.elapsed() < Duration::from_millis(500), "{after:?}");
+        let ended = helper.ended(Duration::from_secs(5)).await;
+        let lived = alive(app);
+        end(app);
+        assert!(ended.is_some(), "{after:?}: the helper stayed");
+        assert!(start.elapsed() >= after, "it left before the job was done");
+        assert!(lived, "the app ended with the helper");
+    }
+}
+
+#[tokio::test]
+async fn a_second_start_that_hands_over_and_ends_lets_the_helper_go() {
+    let world = World::new();
+    let mut helper = world
+        .helper(&[("SWITCHYARD_LAUNCHER_IDLE_MS", "300")])
+        .await;
+    helper.run("show").await;
+    world.started().await;
+    assert!(helper.ended(Duration::from_secs(2)).await.is_some());
+}
+
+#[tokio::test]
+async fn the_helper_stays_until_the_last_of_its_apps_ends() {
+    let world = World::new();
+    world.core(|words| Reply::Entries(new_line(words)));
+    let mut helper = world.helper_with_a_staying_app().await;
+    let first = world.run_a_staying_app(&helper).await;
+    let second = world.run_a_staying_app(&helper).await;
+    // an offered text that comes and is forgotten does not take the apps' hold with it
+    helper.matches("agent something").await;
+    helper.call(KRUNNER, "Teardown", &()).await;
+    end(first);
+    let stayed = helper.ended(Duration::from_millis(1000)).await.is_none();
+    end(second);
+    assert!(stayed, "the helper left the second app");
+    assert!(helper.ended(Duration::from_secs(3)).await.is_some());
 }
 
 /// So that the app lives on when systemd ends the unit of the idle helper.
 #[tokio::test]
 async fn the_started_app_is_given_a_scope_of_its_own() {
     let world = World::new();
-    let (_systemd, calls) = world.systemd(Duration::ZERO).await;
+    let (_systemd, calls) = world.systemd(DONE).await;
     let helper = world.helper(&[]).await;
 
     helper.run("show").await;
@@ -1000,19 +1162,6 @@ async fn the_started_app_is_given_a_scope_of_its_own() {
         "inactive-or-failed"
     );
     assert_eq!(calls[0].properties.len(), 2);
-}
-
-#[tokio::test]
-async fn a_systemd_that_does_not_answer_does_not_hold_up_return() {
-    let world = World::new();
-    let (_systemd, calls) = world.systemd(Duration::from_secs(10)).await;
-    let helper = world.helper(&[]).await;
-
-    let start = Instant::now();
-    helper.run("show").await;
-    assert!(start.elapsed() < Duration::from_millis(1500));
-    world.started().await;
-    assert_eq!(calls.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -38,6 +38,10 @@ pub struct Launch {
     pub env: Vec<(&'static str, String)>,
 }
 
+fn program(_debug: bool, _stand_in: Option<OsString>) -> OsString {
+    OsString::new()
+}
+
 pub fn command(place: &Place, text: Option<&str>, token: Option<&str>) -> Launch {
     let program = std::env::var_os("SWITCHYARD_LAUNCHER_APP")
         .filter(|p| !p.is_empty())
@@ -176,6 +180,16 @@ mod tests {
             OsStr::new("SWITCHYARD_OPEN_TEXT"),
             Some(OsStr::new("--help; rm"))
         )));
+    }
+
+    #[test]
+    fn a_release_build_starts_the_installed_app_and_no_other() {
+        let other = Some(OsString::from("/tmp/other"));
+        assert_eq!(program(false, other.clone()), "/usr/bin/switchyard");
+        assert_eq!(program(false, None), "/usr/bin/switchyard");
+        assert_eq!(program(true, other), "/tmp/other");
+        assert_eq!(program(true, Some(OsString::new())), "switchyard");
+        assert_eq!(program(true, None), "switchyard");
     }
 
     #[test]
