@@ -143,6 +143,7 @@ private struct SourcesPane: View {
             }
             YumdrakeCardSection(draft: $draft)
             AwsCardSection(draft: $draft, typedAmount: $drafts.awsAmount, typedRegions: $drafts.awsRegions)
+            CalendarCardSection()
             Section("Inbox") {
                 Stepper(value: $draft.pollIntervalSeconds, in: 30...3600, step: 30) {
                     LabeledContent("Poll every") { Text("\(draft.pollIntervalSeconds) seconds").monospacedDigit() }
