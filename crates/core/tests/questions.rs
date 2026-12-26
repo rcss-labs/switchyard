@@ -949,6 +949,135 @@ async fn a_cut_never_leaves_part_of_a_mark_on_screen() {
     );
 }
 
+/// Sends one request line on a connection of its own and prints the line that comes back.
+const SEND: &str =
+    r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; print scalar <$s>"#;
+
+fn request(method: &str, params: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string()
+}
+
+fn printed(out: std::process::Output) -> Value {
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        panic!(
+            "no answer: {text:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+/// What a process started by this test, and so below the run it claimed, gets for one call.
+async fn from_below(rig: &Rig, method: &str, params: Value) -> Value {
+    let mut perl = std::process::Command::new("perl");
+    perl.args(["-MIO::Socket::UNIX", "-e", SEND])
+        .arg(&rig.cfg.socket_path)
+        .arg(request(method, params));
+    printed(
+        tokio::task::spawn_blocking(move || perl.output().unwrap())
+            .await
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn a_process_below_a_run_cannot_answer() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let _yard = rig.yard(&id).await;
+    let q = ask(&mut rig, &id, bash("one")).await;
+    let hook = Hook::wait(&rig, &id, &q).await;
+    let params = json!({"id": id, "question_id": q, "answer": {"yes": {}}});
+    // Refused for every form of the answer, and nothing changes.
+    for params in [
+        params,
+        json!({"id": id, "question_id": q, "answer": {"in_terminal": {}}}),
+        json!({"id": id, "question_id": null, "answer": {"text": "go on"}}),
+    ] {
+        let said = from_below(&rig, "sessions.answer", params).await;
+        assert_eq!(said["error"]["code"], -32014, "{said}");
+    }
+    let s = rig.session(&id).await;
+    assert_eq!(s["question"]["id"], q.as_str(), "{s}");
+    answer(&mut rig, &id, &q, json!({"yes": {}})).await;
+    assert_eq!(decision(&hook.told().await)["behavior"], "allow");
+}
+
+#[tokio::test]
+async fn the_run_itself_can_wait_and_close() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "opencode").await;
+    let _yard = rig.yard(&id).await;
+    let q = ask(&mut rig, &id, bash("one")).await;
+    let hook = Hook::wait(&rig, &id, &q).await;
+    answer(&mut rig, &id, &q, json!({"yes": {}})).await;
+    assert_eq!(hook.told().await, json!({"reply": "once"}));
+
+    let q = ask(&mut rig, &id, bash("two")).await;
+    let over = json!({"session_id": id, "question_id": q, "over": true});
+    assert_eq!(rig.ok("hook.answer", over).await, json!({"gone": true}));
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+}
+
+#[tokio::test]
+async fn the_hook_of_the_same_run_can_say_over() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let _yard = rig.yard(&id).await;
+    let q = ask(&mut rig, &id, bash("one")).await;
+    let over = json!({"session_id": id, "question_id": q, "over": true});
+    let said = from_below(&rig, "hook.answer", over).await;
+    assert_eq!(said["result"], json!({"gone": true}), "{said}");
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+}
+
+/// A process that no longer descends from its run still carries the agent's environment.
+/// Linux only: macOS does not show the environment of the `perl` it brings along.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_process_that_left_its_run_is_still_the_agent() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let _yard = rig.yard(&id).await;
+    let q = ask(&mut rig, &id, bash("one")).await;
+    let _hook = Hook::wait(&rig, &id, &q).await;
+    let out = rig.root.join("left.out");
+    // It connects only after the shell that started it has ended.
+    let script = format!("select(undef,undef,undef,0.05) while getppid()==$ARGV[2]; {SEND}");
+    let status = std::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"perl -MIO::Socket::UNIX -e "$1" "$2" "$3" "$$" > "$4" 2>&1 &"#,
+            "sh",
+        ])
+        .arg(script)
+        .arg(&rig.cfg.socket_path)
+        .arg(request(
+            "sessions.answer",
+            json!({"id": id, "question_id": q, "answer": {"yes": {}}}),
+        ))
+        .arg(&out)
+        .env("SWITCHYARD_SESSION_ID", &id)
+        .env("SWITCHYARD_SOCKET", &rig.cfg.socket_path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut said = String::new();
+    for _ in 0..400 {
+        said = std::fs::read_to_string(&out).unwrap_or_default();
+        if said.ends_with('\n') {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let said: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said:?}"));
+    assert_eq!(said["error"]["code"], -32014, "{said}");
+    let s = rig.session(&id).await;
+    assert_eq!(s["question"]["id"], q.as_str(), "{s}");
+}
+
 /// A permission is brief when Core has its whole text: one line of at most 80 characters.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_short_command_of_one_line_is_brief() {

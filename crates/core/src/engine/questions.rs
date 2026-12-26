@@ -586,7 +586,11 @@ impl Engine {
     }
 
     /// `hook.answer`: held until the owner answers, the question is over, or for [`HELD`].
-    pub(super) async fn hook_answer(&self, call: HookAnswer) -> ApiResult {
+    pub(super) async fn hook_answer(&self, scope: &Scope, call: HookAnswer) -> ApiResult {
+        // A host's Runner made this check before it relayed the call.
+        if *scope == Scope::Local {
+            self.asked_by_its_run(&call.session_id)?;
+        }
         let by_api = can(self.session(&call.session_id)?.agent).answers == Answers::Api;
         let (id, question) = (call.session_id.as_str(), call.question_id.as_str());
         let gone = || Ok(json!({"gone": true}));
@@ -655,6 +659,7 @@ impl Engine {
     }
 
     pub(super) fn sessions_answer(&self, call: AnswerQuestion) -> ApiResult {
+        self.not_an_agent(&call.id)?;
         let session = self.session(&call.id)?;
         let steps = match &call.question_id {
             None => {
@@ -676,6 +681,21 @@ impl Engine {
                 steps
             }
         };
+        // The kind of the answer only, never what it says.
+        let kind = match call.answer {
+            Answer::Yes { .. } => "yes",
+            Answer::No {} => "no",
+            Answer::Text(_) => "text",
+            Answer::Choices(_) => "choices",
+            Answer::InTerminal {} => "in_terminal",
+        };
+        tracing::info!(
+            session = %call.id,
+            question = call.question_id.as_deref(),
+            kind,
+            peer = ?crate::peer::current(),
+            "question answered"
+        );
         Ok(json!({ "type": steps }))
     }
 }

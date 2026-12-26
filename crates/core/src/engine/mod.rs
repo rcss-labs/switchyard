@@ -658,7 +658,7 @@ impl Api for Engine {
             Call::CopiesRestore(p) => self.copies_restore(&p.id).await,
             Call::CopiesBuildNames(p) => self.copies_build_names(p.project, p.names).await,
             Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),
-            Call::HookAnswer(p) => self.hook_answer(p).await,
+            Call::HookAnswer(p) => self.hook_answer(scope, p).await,
             Call::SessionsCreate(req) => self.sessions_create(req).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),
             Call::SessionsContinue(p) => self.sessions_continue(&p.id).await,

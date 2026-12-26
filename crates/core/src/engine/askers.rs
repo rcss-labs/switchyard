@@ -3,8 +3,9 @@
 use super::procs::ancestry;
 use super::*;
 use crate::peer::{self, Peer};
+use switchyard_proto::process::at_or_below;
+use switchyard_proto::sweep::marker_of;
 
-#[allow(dead_code)] // used by the next change
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Asker {
     Inside,
@@ -15,17 +16,16 @@ pub(super) enum Asker {
 }
 
 /// Where `pid` stands, given `chain` (`pid` first, then its parents) and each live run's `yard run`.
-#[allow(dead_code)] // used by the next change
+/// A `yard run` that an agent started is below that agent's run.
 pub(super) fn placed(pid: u32, chain: &[u32], yards: &[(String, u32)]) -> Asker {
-    if let Some((session, _)) = yards.iter().find(|(_, yard)| *yard == pid) {
-        return Asker::Run(session.clone());
+    let session_of = |pid: u32| yards.iter().find(|(_, yard)| *yard == pid);
+    if let Some((session, _)) = chain.iter().skip(1).find_map(|above| session_of(*above)) {
+        return Asker::Below(session.clone());
     }
-    for above in chain.iter().skip(1) {
-        if let Some((session, _)) = yards.iter().find(|(_, yard)| yard == above) {
-            return Asker::Below(session.clone());
-        }
+    match session_of(pid) {
+        Some((session, _)) => Asker::Run(session.clone()),
+        None => Asker::Outside,
     }
-    Asker::Outside
 }
 
 fn refused(message: &str) -> RpcError {
@@ -33,20 +33,31 @@ fn refused(message: &str) -> RpcError {
 }
 
 impl Engine {
-    #[allow(dead_code)] // used by the next change
     pub(super) fn asker(&self) -> Asker {
         match peer::current() {
             Peer::Inside => Asker::Inside,
             Peer::Unknown => Asker::Unreadable,
             Peer::Process(pid) => match ancestry(pid) {
                 None => Asker::Unreadable,
-                Some(chain) => placed(pid, &chain, &self.run_yards()),
+                Some(chain) => {
+                    let yards = self.run_yards();
+                    match placed(pid, &chain, &yards) {
+                        Asker::Outside => self.marked(pid, &yards),
+                        placed => placed,
+                    }
+                }
             },
         }
     }
 
+    /// A process that left its run still carries the environment it was started with.
+    fn marked(&self, pid: u32, yards: &[(String, u32)]) -> Asker {
+        marker_of(pid, &self.cfg.socket_path)
+            .filter(|session| yards.iter().any(|(live, _)| live == session))
+            .map_or(Asker::Outside, Asker::Below)
+    }
+
     /// Refuses a caller that is below an agent's run, or whose parents cannot be read.
-    #[allow(dead_code)] // used by the next change
     pub(super) fn not_an_agent(&self, session_id: &str) -> Result<(), RpcError> {
         let asker = self.asker();
         match asker {
@@ -61,29 +72,24 @@ impl Engine {
     }
 
     /// Refuses a caller that is not the run of this session, nor below it.
-    #[allow(dead_code)] // used by the next change
     pub(super) fn asked_by_its_run(&self, session_id: &str) -> Result<(), RpcError> {
         let peer = peer::current();
-        let Some(yard) = self
-            .run_yards()
-            .into_iter()
-            .find(|(session, _)| session == session_id)
-            .map(|(_, pid)| pid)
-        else {
-            return Ok(());
+        let allowed = match peer {
+            Peer::Inside => true,
+            Peer::Unknown => false,
+            Peer::Process(pid) => self
+                .run_yards()
+                .into_iter()
+                .find(|(session, _)| session == session_id)
+                .is_none_or(|(_, yard)| at_or_below(pid, yard)),
         };
-        match peer {
-            Peer::Inside => Ok(()),
-            Peer::Process(pid) if ancestry(pid).is_some_and(|chain| chain.contains(&yard)) => {
-                Ok(())
-            }
-            _ => {
-                tracing::warn!(session = session_id, peer = ?peer, "wait or close refused: caller is not the session's run");
-                Err(refused(
-                    "Only the agent's own run can wait for this answer.",
-                ))
-            }
+        if allowed {
+            return Ok(());
         }
+        tracing::warn!(session = session_id, peer = ?peer, "wait or close refused: caller is not the session's run");
+        Err(refused(
+            "Only the agent's own run can wait for this answer.",
+        ))
     }
 }
 
@@ -111,6 +117,12 @@ mod tests {
     fn the_nearest_run_wins() {
         let asker = placed(30, &[30, 20, 10, 1], &yards(&[("a", 10), ("b", 20)]));
         assert_eq!(asker, Asker::Below("b".to_string()));
+    }
+
+    #[test]
+    fn a_run_started_below_a_run_is_below_it() {
+        let asker = placed(20, &[20, 10, 1], &yards(&[("a", 10), ("b", 20)]));
+        assert_eq!(asker, Asker::Below("a".to_string()));
     }
 
     #[test]
