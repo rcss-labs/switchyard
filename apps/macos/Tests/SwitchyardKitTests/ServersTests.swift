@@ -814,6 +814,7 @@ extension ServersTests {
         defer { store.stop(); server.stop() }
         let view = try #require(store.servers.of("pg1"))
         #expect(view.offeredDatabaseProtocols.isEmpty)
+        #expect(AgentServers.reach(view) == "This agent reaches them by name: yard connect NAME")
         store.servers.addDatabase(to: "pg1")
         #expect(store.servers.databaseEditor == nil)
         // A database that comes anyway is a server of a protocol the app does not know.
@@ -826,6 +827,7 @@ extension ServersTests {
     @Test func theCaTextIsSentAndNeverShown() async throws {
         let (server, store) = try await databases()
         defer { store.stop(); server.stop() }
+        #expect(AgentServers.reach(store.servers.of("pg1")).hasSuffix(", or yard query NAME for a database"))
         let pem = "-----BEGIN CERTIFICATE-----\nU0VDUkVU\n-----END CERTIFICATE-----\n"
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("switchyard-ca-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -843,6 +845,9 @@ extension ServersTests {
         #expect(editor.draft.input().tls?.ca == nil)
         // Nothing is saved while the file the owner chose is not in it.
         #expect(!editor.draft.complete)
+        // An empty one would leave the old authority in place without a word.
+        editor.draft.chooseCa(name: "empty.pem", data: Data())
+        #expect(editor.draft.caProblem == "This file is empty." && !editor.draft.complete)
         editor.draft.certificate = "public"
         #expect(editor.draft.complete)
         editor.draft.certificate = "ca"
