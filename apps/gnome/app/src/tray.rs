@@ -73,19 +73,28 @@ impl Tray for SwitchyardTray {
         }
         .into()];
         // Calendar and held notifications
+        // Two entries with a fixed command each, one of them shown: ksni runs what stands at
+        // the place of the chosen one, also for a menu that was drawn before the hold changed.
         if let Some(entry) = &self.hold {
-            let release = entry.release;
             items.push(MenuItem::Separator);
-            items.push(
-                StandardItem {
-                    label: entry.label.clone(),
-                    activate: Box::new(move |t: &mut Self| {
-                        send(&t.commands, TrayCommand::Hold(release))
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            );
+            for (release, label) in [
+                (true, "Show held notifications"),
+                (false, "Hold notifications for an hour"),
+            ] {
+                let visible = entry.release == release;
+                items.push(
+                    StandardItem {
+                        // The shown one says what the view model says, with the number held.
+                        label: if visible { &entry.label } else { label }.into(),
+                        visible,
+                        activate: Box::new(move |t: &mut Self| {
+                            send(&t.commands, TrayCommand::Hold(release))
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
         }
         if let Some(update) = &self.update {
             items.push(MenuItem::Separator);
@@ -173,9 +182,59 @@ pub fn choose(hold: Option<TrayEntry>, commands: async_channel::Sender<TrayComma
         commands,
     };
     let entry = tray.menu().into_iter().find_map(|item| match item {
-        MenuItem::Standard(item) if item.label == label => Some(item.activate),
+        MenuItem::Standard(item) if item.visible && item.label == label => Some(item.activate),
         _ => None,
     });
     let activate = entry.unwrap_or_else(|| panic!("no entry {label}"));
     activate(&mut tray);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ksni runs what now stands at the place of the chosen entry, also for a menu that was
+    /// drawn before the hold changed.
+    #[test]
+    fn a_late_click_does_what_the_entry_said() {
+        let entry = |release| TrayEntry {
+            label: if release { "held" } else { "hold" }.into(),
+            release,
+        };
+        for shown in [false, true] {
+            let (tx, rx) = async_channel::unbounded();
+            let mut tray = SwitchyardTray {
+                waiting: 0,
+                update: None,
+                hold: Some(entry(shown)),
+                commands: tx,
+            };
+            let visible = |tray: &SwitchyardTray| -> Vec<(usize, String)> {
+                let menu = tray.menu().into_iter().enumerate();
+                menu.filter_map(|(at, item)| match item {
+                    MenuItem::Standard(item) if item.visible => Some((at, item.label)),
+                    _ => None,
+                })
+                .collect()
+            };
+            let label = entry(shown).label;
+            let of_the_hold = |tray: &SwitchyardTray| {
+                let all = visible(tray).into_iter();
+                all.filter(|(_, l)| l.starts_with("h")).collect::<Vec<_>>()
+            };
+            assert_eq!(of_the_hold(&tray).len(), 1);
+            let at = of_the_hold(&tray)[0].0;
+            assert_eq!(of_the_hold(&tray)[0].1, label);
+            tray.hold = Some(entry(!shown));
+            assert_eq!(of_the_hold(&tray).len(), 1);
+            let MenuItem::Standard(item) = tray.menu().remove(at) else {
+                panic!("no entry at {at}");
+            };
+            (item.activate)(&mut tray);
+            let TrayCommand::Hold(release) = rx.try_recv().unwrap() else {
+                panic!("another command");
+            };
+            assert_eq!(release, shown);
+        }
+    }
 }

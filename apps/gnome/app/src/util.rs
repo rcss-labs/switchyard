@@ -71,8 +71,35 @@ pub fn clamped(child: &impl IsA<gtk::Widget>, max: i32) -> adw::Clamp {
 }
 
 pub fn open_uri(uri: &str) {
-    if app_core::viewmodel::has_web_scheme(uri) {
-        let _ = gtk::gio::AppInfo::launch_default_for_uri(uri, gtk::gio::AppLaunchContext::NONE);
+    try_open_uri(uri);
+}
+
+/// False when nothing was started for it.
+pub fn try_open_uri(uri: &str) -> bool {
+    app_core::viewmodel::has_web_scheme(uri) && launch(uri)
+}
+
+#[cfg(not(test))]
+fn launch(uri: &str) -> bool {
+    gtk::gio::AppInfo::launch_default_for_uri(uri, gtk::gio::AppLaunchContext::NONE).is_ok()
+}
+
+#[cfg(test)]
+use browser::launch;
+
+/// The tests start no browser: they read what would have been opened.
+#[cfg(test)]
+pub mod browser {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        pub static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        pub static BROKEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn launch(uri: &str) -> bool {
+        OPENED.with_borrow_mut(|opened| opened.push(uri.to_string()));
+        !BROKEN.get()
     }
 }
 

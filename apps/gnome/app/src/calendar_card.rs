@@ -28,6 +28,7 @@ const WITHDRAW: &str = "Remove and Disconnect delete the login here. To withdraw
 permission at Google too:";
 const REMOVES_SECRET: &str = "Without a secret the stored one is removed.";
 const PASTE_AGAIN: &str = "Paste the secret again.";
+const NO_BROWSER: &str = "The browser could not be opened.";
 const NOT_GOOGLES: &str = "The sign-in address is not Google's, so it was not opened.";
 /// Longer than any name is shown; the label cuts what does not fit.
 const LONGEST: usize = 200;
@@ -495,10 +496,17 @@ impl CalendarCard {
             move |done| controller.sign_in(done),
             move |result: RpcResult<String>| {
                 match result {
-                    Ok(url) if may_open(&url) => open_uri(&url),
-                    Ok(_) => {
-                        card.ctx.controller.cancel_sign_in();
-                        *card.said.borrow_mut() = Some(NOT_GOOGLES.into());
+                    Ok(url) => {
+                        // Without a browser nothing would ever end the sign-in.
+                        let failed = if !may_open(&url) {
+                            Some(NOT_GOOGLES)
+                        } else {
+                            (!try_open_uri(&url)).then_some(NO_BROWSER)
+                        };
+                        if let Some(words) = failed {
+                            card.ctx.controller.cancel_sign_in();
+                            *card.said.borrow_mut() = Some(words.into());
+                        }
                     }
                     Err(app_core::RpcError::Disconnected) => {
                         *card.said.borrow_mut() = Some(LOST.to_string())
@@ -604,7 +612,8 @@ impl CalendarCard {
         self.calendars.borrow_mut().clear();
         let list = group("Accounts", "");
         for (at, account) in view.accounts.iter().enumerate() {
-            list.add(&self.account_row(at, account, view.waiting));
+            // Only this app's own sign-in blocks: a new one replaces another app's.
+            list.add(&self.account_row(at, account, view.can_cancel));
         }
         let last = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         margins(&last);
@@ -624,7 +633,8 @@ impl CalendarCard {
                 });
                 last.append(&cancel);
             }
-        } else {
+        }
+        if !view.can_cancel {
             let add = button("Add account", "sy-calendar-add");
             add.set_hexpand(true);
             add.set_halign(gtk::Align::End);
@@ -644,7 +654,7 @@ impl CalendarCard {
         self: &Rc<Self>,
         at: usize,
         account: &CalendarAccount,
-        waiting: bool,
+        signing_in: bool,
     ) -> adw::PreferencesRow {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
         margins(&column);
@@ -715,7 +725,7 @@ impl CalendarCard {
         if account.state == ConnectorState::Refused {
             let again = button("Sign in", &format!("sy-calendar-signin-{at}"));
             again.add_css_class("suggested-action");
-            again.set_sensitive(!waiting);
+            again.set_sensitive(!signing_in);
             let weak = Rc::downgrade(self);
             again.connect_clicked(move |_| {
                 if let Some(card) = weak.upgrade() {
