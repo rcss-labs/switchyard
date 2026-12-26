@@ -25,8 +25,10 @@ use switchyard_proto::{
 
 /// Looked at every this often while a CLI runs.
 const TICK: Duration = Duration::from_millis(25);
-/// The descendants of the CLI are recorded this often (macOS has no subreaper).
-const TRACK_EVERY: Duration = Duration::from_secs(2);
+/// What is below this process is recorded this often. More often where there is no subreaper: what
+/// left its parent between two looks is not found there.
+const TRACK_EVERY: Duration =
+    Duration::from_millis(if cfg!(target_os = "linux") { 2000 } else { 500 });
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Before Core answers a claim it may stop another run, build the launch and hand it to a host.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(45);
@@ -304,6 +306,8 @@ pub fn stop_tree(
         kill(pid, libc::SIGKILL);
         status = wait_for_child(pid, Duration::from_secs(5), tracker);
     }
+    // What `then` ends leaves children that no parent leads to: they are recorded before.
+    tracker.refresh();
     then();
     clean_leftovers(plan, tracker);
     let (exit_code, signal) = status.unwrap_or((None, None));
@@ -851,6 +855,8 @@ impl Runner {
             Some((exit_code, signal)) => {
                 // The CLI ended by itself; what it started may still run.
                 if let Some(server) = &mut server {
+                    // While the server lives, what it started apart is still below it.
+                    tracker.refresh();
                     server.stop();
                 }
                 clean_leftovers(&launch.stop, tracker.as_mut());

@@ -1968,3 +1968,40 @@ fn nothing_reads_the_stored_keys_or_an_experimental_route() {
         }
     }
 }
+
+/// A program that the server started apart from itself, once the tracker has had a look.
+fn with_a_program_apart(rig: &Rig) -> (Yard, i64, i64) {
+    let file = rig.dir.path().join("apart.pid");
+    let yard = rig.play("turn", &[("DETACH", file.to_str().unwrap())]);
+    let server = rig.process("serve")["pid"].as_i64().unwrap();
+    wait_until("the program", 25, || file.exists());
+    let apart = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    rig.wait_event("Stop", 1);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(alive(apart));
+    (yard, server, apart)
+}
+
+/// `yard run` has returned: a moment is left only for the system to collect what has ended.
+fn both_are_gone(server: i64, apart: i64) {
+    wait_until("the server gone", 2, || !alive(server));
+    wait_until("the program started apart gone", 2, || !alive(apart));
+}
+
+#[test]
+fn a_program_the_server_started_apart_ends_with_stop() {
+    let rig = Rig::new();
+    let (mut yard, server, apart) = with_a_program_apart(&rig);
+    rig.push("stop", json!({}));
+    yard.wait(20);
+    both_are_gone(server, apart);
+}
+
+#[test]
+fn a_program_the_server_started_apart_ends_when_the_screen_exits() {
+    let rig = Rig::new();
+    let (mut yard, server, apart) = with_a_program_apart(&rig);
+    yard.type_line("exit");
+    yard.wait(20);
+    both_are_gone(server, apart);
+}
