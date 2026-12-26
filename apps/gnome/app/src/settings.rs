@@ -6,6 +6,7 @@ use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, Ca
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
 use crate::kind_notes::{chosen, names as kind_names, position, with_kind};
 use crate::programs::ProgramsGroup;
+use crate::telemetry_page::TelemetryPage;
 use crate::updates::UpdateGroup;
 use crate::util::*;
 use adw::prelude::*;
@@ -46,6 +47,7 @@ pub struct SettingsView {
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
     aws_card: RefCell<Option<Rc<AwsCard>>>,
+    telemetry: RefCell<Option<Rc<TelemetryPage>>>,
     sources_live: RefCell<Option<SourcesLive>>,
     limits_live: RefCell<Option<LimitsLive>>,
     /// The Templates page is built once: it has its own two columns and keeps its place.
@@ -335,9 +337,10 @@ impl SettingsView {
         tab_holder.append(&strip);
         tab_holder.append(&dropdown);
         tab_bin.set_child(Some(&tab_holder));
+        // All ten tabs are about 969 px wide: below 1000 px they become a drop-down.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            850.0,
+            1000.0,
             adw::LengthUnit::Px,
         ));
         narrow.add_setter(&strip, "visible", Some(&false.to_value()));
@@ -371,6 +374,7 @@ impl SettingsView {
             taught: Default::default(),
             cards: RefCell::new(vec![]),
             aws_card: RefCell::new(None),
+            telemetry: RefCell::new(None),
             sources_live: RefCell::new(None),
             limits_live: RefCell::new(None),
             templates,
@@ -473,6 +477,7 @@ impl SettingsView {
         let page = self.current.get();
         self.cards.borrow_mut().clear();
         self.aws_card.borrow_mut().take();
+        self.telemetry.borrow_mut().take();
         self.sources_live.borrow_mut().take();
         self.limits_live.borrow_mut().take();
         if page == SettingsPage::Templates {
@@ -493,6 +498,7 @@ impl SettingsView {
             SettingsPage::Hosts => self.hosts(&state),
             SettingsPage::FinishDefaults => self.finish_defaults(&state),
             SettingsPage::Obsidian => self.obsidian(&state),
+            SettingsPage::Telemetry => self.telemetry(&state),
             SettingsPage::Templates | SettingsPage::Disk => return,
         };
         if let Some(old) = self.stack.child_by_name("page") {
@@ -530,6 +536,8 @@ impl SettingsView {
             )),
             // The connector cards follow Core in place: a rebuild would lose what was typed.
             SettingsPage::Credentials => signature(&state.credentials),
+            // The page follows Core in place; this is for the settings arriving.
+            SettingsPage::Telemetry => signature(&state.settings.is_some()),
             SettingsPage::Sources => signature(&(
                 state.settings.is_some(),
                 state.connect_supported,
@@ -556,6 +564,13 @@ impl SettingsView {
         if self.current.get() == SettingsPage::Templates {
             return self.templates.refresh(state);
         }
+        // A Core without it has no such page.
+        if self.current.get() == SettingsPage::Telemetry
+            && matches!(state.connection, Connection::Connected { .. })
+            && !app_core::telemetry::supported(&state.capabilities)
+        {
+            return self.show_page(SettingsPage::General);
+        }
         if self.current.get() == SettingsPage::General {
             if let Some(group) = self.update_group.borrow().as_ref() {
                 group.refresh(state);
@@ -565,6 +580,9 @@ impl SettingsView {
             if let Some(group) = self.programs_group.borrow().as_ref() {
                 group.refresh(&state.programs, state.local_check.as_deref());
             }
+        }
+        if let Some(page) = self.telemetry.borrow().as_ref() {
+            page.refresh(state);
         }
         let taught = self.taught.borrow().clone();
         if let Some(taught) = taught {
@@ -705,6 +723,17 @@ impl SettingsView {
     }
 
     // ----- pages -----
+
+    fn telemetry(&self, state: &AppState) -> gtk::Box {
+        let column = self.page_column("Telemetry");
+        if self.not_loaded(state, &column) {
+            return column;
+        }
+        let page = TelemetryPage::new(self.ctx.clone(), state);
+        column.append(&page.root);
+        *self.telemetry.borrow_mut() = Some(page);
+        column
+    }
 
     fn search_index(self: &Rc<Self>) -> adw::PreferencesGroup {
         let index = group("Search old work", "");

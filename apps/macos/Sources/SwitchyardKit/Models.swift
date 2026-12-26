@@ -660,6 +660,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var toolboxNames: [String]?
     /// The AWS source. nil from an older Core.
     public var aws: AwsSettings?
+    /// Telemetry to the owner's collector. nil from an older Core.
+    public var telemetry: TelemetrySettings?
     public var launcher = LauncherSettings()
     public init() {}
     enum CodingKeys: String, CodingKey {
@@ -674,7 +676,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
-        case aws, launcher
+        case aws, telemetry, launcher
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -710,6 +712,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
         toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
         aws = (try? c.decodeIfPresent(AwsSettings.self, forKey: .aws)) ?? nil
+        telemetry = (try? c.decodeIfPresent(TelemetrySettings.self, forKey: .telemetry)) ?? nil
         launcher = try c.decodeIfPresent(LauncherSettings.self, forKey: .launcher) ?? def.launcher
     }
 }

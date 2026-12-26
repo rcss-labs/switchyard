@@ -6,7 +6,7 @@ Switchyard needs **OpenCode 2**. It was tried with OpenCode 2.6.7.
 
 ## Set it up
 
-1. **Install OpenCode 2** on the computer where the agent runs. For a remote host, install it on that host too. OpenCode 1 is refused with this message:
+1. **Install OpenCode 2** on the computer where the agent runs. For a remote host, install it on that host too. OpenCode 1 does not work with Switchyard. The check in **Settings, Agents** shows this message for it:
 
    > This is OpenCode 1. Switchyard needs OpenCode 2.
 

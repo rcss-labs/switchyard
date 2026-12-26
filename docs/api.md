@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `agent_opencode`: see "Agent kinds"; `launcher`: see "Desktop search") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `launcher`: see "Desktop search") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -99,6 +99,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `marketplaces.list` | none | `Marketplace[]` |
 | `marketplaces.add` | `{agent, source}` | `Marketplace` |
 | `marketplaces.remove` | `{agent, name}` | `{}` |
+| `telemetry.status`, `telemetry.preview`, `telemetry.test` | `{}` | `TelemetryStatus`, `TelemetryPreview`, `TelemetryTested` (see "Telemetry") |
 | `notes.list` | `{session_id}` | `Note[]` |
 | `notes.export` | `{session_id}` | `{path}` |
 | `usage.summary` | `{day?: "YYYY-MM-DD"}` (a local calendar day; default today) | `{total: TokenUsage, by_session: {id: TokenUsage}, unpriced_models: string[]}` |
@@ -1549,6 +1550,56 @@ Core reads only what was added since the last call, so asking every 2 seconds is
 - The usage history stays complete: every figure of `usage.history` and `usage.summary` is the same before and after. Only `state` of the session in `UsageHistory.sessions` becomes null, as for a discarded one.
 - An inbox item linked to the session is unlinked (`session_id` null), so it can be sent again; `inbox_changed` is sent.
 - Subscribers receive `{"type":"session_removed","data":{"id"}}` for each removed session. The session does not come back after a Core restart or a reconnect (clients re-list). A client that gets -32601 talks to an older Core: it hides the feature.
+
+## Telemetry
+
+With the capability `telemetry` Core can send figures about its agents (never their text) to a collector of the owner, as OTLP metrics in JSON over HTTP to `<endpoint>/v1/metrics`, every 60 seconds while the switch is on. Without the capability an app shows no page "Telemetry", sends no `telemetry` setting and calls none of the three methods. What is sent and what never is: `docs/superpowers/specs/2026-12-26-otel-export-design.md`. A host's link reaches none of the three methods (-32601). There is no event: a page asks `telemetry.status` while it is shown.
+
+### The setting
+
+`Settings.telemetry`:
+
+```json
+{"on": false, "endpoint": "http://localhost:4318",
+ "names": {"agents": false, "repositories": false, "hosts": false, "custom_tools": false},
+ "own": {"claude": "auto", "codex": "auto"}}
+```
+
+- `settings.save` with the key `telemetry` replaces the whole of it: what is left out takes the value above. Without the key it stays.
+- `names`: which names may leave; `repositories` is the last part of a repository's path, `custom_tools` the names of tools and subagent types that are not built in.
+- `own`: the overrule for a tool that may send its own telemetry. `auto`: Core's finding decides; `send`: nothing is left out; `leave`: what the tool could send is left out. A word of a newer version is kept when read; `settings.save` takes these three and the word that is stored already. An address that is stored already is not refused while `on` is false, so that telemetry can always be switched off.
+- `endpoint` is `https`, or `http` to `localhost` or a loopback address (`127.0.0.1`, `[::1]`). No user name or password, no `?` or `#`, no spaces or line breaks, no `\`, at most 2048 bytes. A path may precede `/v1`; a trailing `/` and a trailing `/v1/metrics` are not doubled. Another address is refused with -32602 and the message "Use https, or http to this computer.", and nothing is saved. Redirects are not followed and no proxy is used.
+
+### The methods
+
+`telemetry.status {}` -> `TelemetryStatus`:
+
+```json
+{"state": "waiting",
+ "problem": "The collector does not answer. The figures are kept; next try 14:06.",
+ "last_sent_at": "2026-12-26T14:05:10Z", "last_answer": "200",
+ "figures": 212, "without_names": false, "next_try_at": "2026-12-26T14:06:10Z",
+ "tools": [{"agent": "claude", "sends_itself": true,
+            "why": "settings.json: CLAUDE_CODE_ENABLE_TELEMETRY",
+            "leaves": ["tokens", "cost"]}]}
+```
+
+- `state`: `off` (the switch is off), `ok` (on, and nothing is refused; `problem` can name figures the collector dropped), `waiting` (the collector does not answer or asks to slow down; Core tries again at `next_try_at`), `problem` (the collector refused; Core tries again, but the owner has something to change). A word of a newer version is kept, not refused.
+- `problem`, `last_sent_at`, `last_answer` and `next_try_at` are left out when there is none.
+- `figures`: the data points of the last send. `without_names`: it was too large (1 MB) and left the names of agents out.
+- `tools`: what Core found, after the overrule. `why` names the file or the environment and the key, never a value. `leaves` holds `tokens`, `cost` and `tool_calls` (with Claude Code also subagents): what Switchyard does not send for this tool's agents. On a host Core cannot look; the same finding counts there.
+
+`telemetry.preview {}` -> `TelemetryPreview`: the request the next send would have, built now, with nothing sent and nothing written. It works while the switch is off.
+
+```json
+{"path": "/v1/metrics", "body": "{\"resourceMetrics\":[]}"}
+```
+
+`telemetry.test {}` -> `TelemetryTested`: posts `{"resourceMetrics":[]}` to the saved address, also while the switch is off. `answer` is the HTTP status and the first 200 characters of the collector's body, or why there is none; plain text.
+
+```json
+{"ok": true, "answer": "200 {}"}
+```
 
 ## Desktop search
 

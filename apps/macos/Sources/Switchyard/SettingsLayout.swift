@@ -82,6 +82,7 @@ private extension SettingsPage {
         case .finish: "checkmark.circle"
         case .templates: "doc.badge.plus"
         case .obsidian: "square.and.pencil"
+        case .telemetry: "chart.xyaxis.line"
         case .disk: "internaldrive"
         }
     }

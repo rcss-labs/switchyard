@@ -99,6 +99,9 @@ mod start_tests;
 mod steps_view;
 mod suggest_ui;
 mod teach_dialog;
+mod telemetry_page;
+#[cfg(test)]
+mod telemetry_tests;
 mod tell_field;
 mod template_editor;
 mod template_use;

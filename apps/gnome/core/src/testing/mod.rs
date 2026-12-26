@@ -11,6 +11,7 @@ mod fake_plan;
 mod fake_pulls;
 mod fake_search;
 mod fake_servers;
+mod fake_telemetry;
 mod fake_tickets;
 mod fake_tools;
 mod fake_watch;
@@ -35,6 +36,7 @@ pub use fake_servers::{
     changed_key_server, enable_servers, no_servers, sample_servers, server, FakeServers, Tried,
     FINGERPRINT, OTHER_FINGERPRINT,
 };
+pub use fake_telemetry::{enable_telemetry, FakeTelemetry};
 pub use fake_tickets::{enable_tickets, FakeTickets};
 pub use fake_tools::{sample_tools, FakeTools};
 pub use fake_watch::{sample_collision, FakeWatch};

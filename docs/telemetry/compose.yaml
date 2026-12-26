@@ -1,0 +1,35 @@
+# A collector with Grafana and a ready dashboard on this computer, for Switchyard's telemetry:
+#
+#   docker compose -f docs/telemetry/compose.yaml up -d
+#
+# Then switch telemetry on in Switchyard (address http://localhost:4318) and open
+# http://localhost:3000. Grafana asks for no login, and whoever reaches the port is Admin: keep it
+# on 127.0.0.1. Other ports: SWITCHYARD_OTLP_PORT, SWITCHYARD_GRAFANA_PORT.
+# The image is made for one computer, not for production.
+name: switchyard-telemetry
+
+services:
+  collector:
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SWITCHYARD_OTLP_PORT:-4318}:4318"
+      - "127.0.0.1:${SWITCHYARD_GRAFANA_PORT:-3000}:3000"
+    environment:
+      # Without it a dashboard loses the first value of every series (collector-notes.md).
+      PROMETHEUS_EXTRA_ARGS: --enable-feature=created-timestamp-zero-ingestion
+    volumes:
+      - data:/data
+      - ./dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/switchyard.yaml:ro
+      - ./grafana-dashboard.json:/otel-lgtm/switchyard-dashboard.json:ro
+    healthcheck:
+      test: ["CMD", "/otel-lgtm/docker/healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    cpus: 2
+    mem_limit: 2g
+
+volumes:
+  data:

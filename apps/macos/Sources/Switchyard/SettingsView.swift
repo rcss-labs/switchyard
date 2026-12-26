@@ -4,12 +4,13 @@ import SwitchyardKit
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @AppStorage("settings.pane") private var paneName = SettingsPage.general.rawValue
-    private var page: SettingsPage { .chosen(paneName, templates: store.templates.supported, disk: store.copies.supported) }
+    private var page: SettingsPage { .chosen(paneName, templates: store.templates.supported, disk: store.copies.supported, telemetry: telemetry.supported) }
+    @State private var telemetry = TelemetryPageModel()
     @State private var narrow = false
 
     var body: some View {
         HStack(spacing: 0) {
-            SettingsMenu(pages: SettingsPage.shown(templates: store.templates.supported, disk: store.copies.supported), chosen: page,
+            SettingsMenu(pages: SettingsPage.shown(templates: store.templates.supported, disk: store.copies.supported, telemetry: telemetry.supported), chosen: page,
                          unsaved: { store.hasUnsaved($0) }, select: { paneName = $0.rawValue })
                 .frame(width: narrow ? 180 : 216)
             Brand.line.frame(width: 1)
@@ -24,6 +25,7 @@ struct SettingsView: View {
                 case .finish: SettingsDraft(page: .finish) { FinishPane(draft: $0) }
                 case .templates: TemplatesPane()
                 case .obsidian: SettingsDraft(page: .obsidian) { ObsidianPane(draft: $0) }
+                case .telemetry: SettingsDraft(page: .telemetry) { TelemetryPage(model: telemetry, draft: $0) }
                 case .disk: CopiesPane()
                 }
             }
@@ -35,6 +37,7 @@ struct SettingsView: View {
         .onChange(of: store.focusedConnector, initial: true) { _, card in if card != nil { paneName = SettingsPage.sources.rawValue } }
         // Core sends no event when only the times changed.
         .task { await store.reloadConnectors() }
+        .task(id: store.connection) { await telemetry.detect(store.client) }
         .sheet(item: Binding(get: { store.connectorForm }, set: { if $0 == nil { store.closeConnectorForm() } })) { ConnectorFormView(model: $0) }
     }
 }
@@ -630,7 +633,7 @@ private struct HostCheckSheet: View {
                 ForEach(HostCheckRow.rows(for: check, kinds: store.agentKinds), id: \.agent) { row in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.name).fontWeight(.medium)
-                        Text(row.text).foregroundStyle(row.answered ? .secondary : .orange).textSelection(.enabled)
+                        Text(row.text).foregroundStyle(row.answered ? Color.secondary : Color.orange).textSelection(.enabled)
                     }
                     .accessibilityElement(children: .combine)
                 }

@@ -108,6 +108,39 @@ fn connectors(data: &mut FakeData, set: &str) {
     ];
 }
 
+/// The page "Telemetry": `off`, `ok` (on and taken) or `problem` (refused).
+fn telemetry(data: &mut FakeData, set: &str) {
+    app_core::testing::enable_telemetry(data);
+    let Some(fake) = data.telemetry.as_mut() else {
+        return;
+    };
+    if set == "off" {
+        return;
+    }
+    data.settings.telemetry.on = true;
+    let point = concat!(
+        r#"{"asInt":"2","timeUnixNano":"1798286710000000000","attributes":[{"key":"state","#,
+        r#""value":{"stringValue":"working"}},{"key":"agent","value":{"stringValue":"claude"}}]}"#,
+    );
+    fake.body = format!(
+        r#"{{"resourceMetrics":[{{"scopeMetrics":[{{"metrics":[{{"name":"switchyard.agents","gauge":{{"dataPoints":[{}]}}}}]}}]}}]}}"#,
+        [point; 40].join(",")
+    );
+    let tools = serde_json::json!([
+        {"agent": "claude", "sends_itself": true,
+         "why": "settings.json: CLAUDE_CODE_ENABLE_TELEMETRY", "leaves": ["tokens", "cost"]},
+        {"agent": "codex", "sends_itself": false, "why": "", "leaves": []},
+    ]);
+    fake.status = if set == "problem" {
+        serde_json::json!({"state": "problem", "figures": 0, "without_names": false,
+            "problem": "The collector refused the figures (404). Check the address.",
+            "last_answer": "404 404 page not found", "tools": tools})
+    } else {
+        serde_json::json!({"state": "ok", "figures": 212, "without_names": false,
+            "last_sent_at": chrono::Utc::now(), "last_answer": "200", "tools": tools})
+    };
+}
+
 /// "Servers" of every agent: `sketch`, `none`, `changed`, `no-rdp`, `host` or `finished`.
 fn servers(data: &mut FakeData, set: &str) {
     use app_core::testing::{changed_key_server, no_servers, sample_servers};
@@ -220,7 +253,7 @@ fn aws(data: &mut FakeData, set: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer] [--servers sketch|none|changed|no-rdp|host|host-ok|finished]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer] [--servers sketch|none|changed|no-rdp|host|host-ok|finished] [--telemetry off|ok|problem]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -258,6 +291,9 @@ fn main() {
     if flags.iter().any(|f| f == "--kinds") {
         app_core::testing::enable_kinds(&mut data);
         data.kinds.default_agent = value_of("--default-agent").map(str::to_string);
+    }
+    if let Some(set) = value_of("--telemetry") {
+        telemetry(&mut data, set);
     }
     if let Some(set) = value_of("--servers") {
         servers(&mut data, set);

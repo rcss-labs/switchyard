@@ -100,6 +100,7 @@ Desktop clients have separate build requirements and checks:
 - [AWS alarms and unusual costs](docs/aws.md)
 - [OpenCode agents](docs/opencode.md)
 - [Servers for an agent](docs/servers.md)
+- [Telemetry to a collector of your own](docs/telemetry.md)
 - [Releasing](docs/releasing.md)
 - [Design document](docs/design.md) and [build plan](docs/plan.md)
 - [Branding](branding/README.md)
