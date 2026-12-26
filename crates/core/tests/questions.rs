@@ -829,7 +829,10 @@ async fn direction_and_invisible_marks_are_spelled_on_a_permission() {
     ask(&mut rig, &id, payload).await;
     let shown = rig.session(&id).await["question"].clone();
     assert_eq!(shown["title"], "Wants to use Shell\\u{2066}");
-    assert_eq!(shown["text"], "Show \\u{2066}x\\u{2069} and \\u{200b}y\\u{feff}");
+    assert_eq!(
+        shown["text"],
+        "Show \\u{2066}x\\u{2069} and \\u{200b}y\\u{feff}"
+    );
     assert_eq!(shown["detail"], "echo \\u{202e}dcba");
 }
 
@@ -837,7 +840,12 @@ async fn direction_and_invisible_marks_are_spelled_on_a_permission() {
 async fn a_plan_shows_its_marks_spelled_too() {
     let mut rig = rig().await;
     let id = agent(&mut rig, "claude").await;
-    ask(&mut rig, &id, call_of("ExitPlanMode", json!({"plan": "Step \u{202e}one"}))).await;
+    ask(
+        &mut rig,
+        &id,
+        call_of("ExitPlanMode", json!({"plan": "Step \u{202e}one"})),
+    )
+    .await;
     let shown = rig.session(&id).await["question"].clone();
     assert_eq!(shown["kind"], "plan");
     assert_eq!(shown["text"], "Step \\u{202e}one");
@@ -847,7 +855,10 @@ async fn a_plan_shows_its_marks_spelled_too() {
 async fn letters_of_right_to_left_scripts_stay() {
     let mut rig = rig().await;
     let id = agent(&mut rig, "claude").await;
-    let payload = call_of("Bash", json!({"command": "echo שלום", "description": "שלום"}));
+    let payload = call_of(
+        "Bash",
+        json!({"command": "echo שלום", "description": "שלום"}),
+    );
     ask(&mut rig, &id, payload).await;
     let shown = rig.session(&id).await["question"].clone();
     assert_eq!(shown["detail"], "echo שלום");
@@ -881,8 +892,12 @@ async fn a_choice_with_a_mark_in_its_label_is_answered_with_that_label() {
 async fn codex_dialog_command_is_not_spelled() {
     let mut rig = rig().await;
     let id = agent(&mut rig, "codex").await;
-    rig.event(&id, "PermissionRequest", call_of("shell", json!({"command": "echo \u{202e}x"})))
-        .await;
+    rig.event(
+        &id,
+        "PermissionRequest",
+        call_of("shell", json!({"command": "echo \u{202e}x"})),
+    )
+    .await;
     let shown = rig.session(&id).await["question"].clone();
     assert_eq!(shown["dialog_command"], "echo \u{202e}x");
 }
@@ -910,7 +925,10 @@ async fn a_command_that_grows_past_16_kb_by_spelling_takes_no_yes() {
     assert_eq!(shown["incomplete"], true, "{shown}");
     assert_eq!(shown["yes_no"], false);
     assert!(shown["detail"].as_str().unwrap().ends_with('…'));
-    assert_eq!(refused(&mut rig, &id, json!(q), json!({"yes": {}})).await, -32602);
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32602
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -925,7 +943,11 @@ async fn a_cut_never_leaves_part_of_a_mark_on_screen() {
     assert!(detail.len() <= 16 << 10, "{}", detail.len());
     assert!(detail.ends_with('…'), "{detail}");
     assert!(detail.trim_end_matches('…').ends_with('a'), "{detail}");
-    assert_eq!(refused(&mut rig, &id, json!(q), json!({"yes": {}})).await, -32602);
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32602
+    );
+}
 
 /// A permission is brief when Core has its whole text: one line of at most 80 characters.
 #[tokio::test(flavor = "multi_thread")]
@@ -936,15 +958,27 @@ async fn only_a_short_command_of_one_line_is_brief() {
     incomplete["incomplete"] = json!(true);
     let cases = [
         ("claude", bash("cargo test"), true),
-        ("codex", call_of("shell", json!({"command": "cargo test"})), true),
+        (
+            "codex",
+            call_of("shell", json!({"command": "cargo test"})),
+            true,
+        ),
         ("opencode", bash("cargo test"), true),
-        ("claude", call_of("Read", json!({"file_path": "/src/main.rs"})), true),
+        (
+            "claude",
+            call_of("Read", json!({"file_path": "/src/main.rs"})),
+            true,
+        ),
         ("claude", bash(&long), false),
         ("claude", bash("ls\nrm x"), false),
         ("claude", bash("a\rb"), false),
         ("claude", call_of("Bash", json!({})), false),
         ("claude", incomplete, false),
-        ("claude", call_of("ExitPlanMode", json!({"plan": "Do it."})), false),
+        (
+            "claude",
+            call_of("ExitPlanMode", json!({"plan": "Do it."})),
+            false,
+        ),
         (
             "claude",
             call_of(
@@ -958,7 +992,11 @@ async fn only_a_short_command_of_one_line_is_brief() {
         let id = agent(&mut rig, kind).await;
         rig.event(&id, "PermissionRequest", payload.clone()).await;
         let shown = rig.session(&id).await["question"].clone();
-        assert_eq!(shown["brief"] == true, expected, "{kind} {payload}: {shown}");
+        assert_eq!(
+            shown["brief"] == true,
+            expected,
+            "{kind} {payload}: {shown}"
+        );
     }
 }
 

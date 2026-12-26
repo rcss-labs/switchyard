@@ -792,6 +792,27 @@ fn capped(text: &str) -> String {
 }
 
 /// What `capped` gives, and whether the text was cut.
+/// What a permission or a plan shows: plain, its marks written out, then cut at 16 KB. A cut never
+/// splits a written-out mark, and a text that grows past 16 KB by being spelled counts as cut.
+fn shown_cut(text: &str) -> (String, bool) {
+    let mut text = spelled(&plain(text));
+    if text.len() <= LONGEST_TEXT {
+        return (text, false);
+    }
+    let mut end = LONGEST_TEXT - '…'.len_utf8();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(start) = text[..end].rfind("\\u{") {
+        if !text[start..end].contains('}') {
+            end = start;
+        }
+    }
+    text.truncate(end);
+    text.push('…');
+    (text, true)
+}
+
 fn capped_cut(text: &str) -> (String, bool) {
     let mut text = plain(text);
     if text.len() <= LONGEST_TEXT {
@@ -876,14 +897,14 @@ fn raw_detail(input: &Value) -> Option<String> {
 
 /// The command, the path or else the whole input of a call, and whether it was cut.
 fn detail_of(input: &Value) -> Option<(String, bool)> {
-    raw_detail(input).map(|d| capped_cut(&d))
+    raw_detail(input).map(|d| shown_cut(&d))
 }
 
 /// The known parts of a call that is not known whole, one per line, and whether they were cut.
 fn parts_of(input: &Value) -> Option<(String, bool)> {
     let parts = input["resources"].as_array()?;
     let lines: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
-    (!lines.is_empty()).then(|| capped_cut(&lines.join("\n")))
+    (!lines.is_empty()).then(|| shown_cut(&lines.join("\n")))
 }
 
 /// A permission's text is brief when Core shows it whole: one line of at most this many characters.
@@ -893,6 +914,7 @@ const BRIEF_CHARS: usize = 80;
 fn is_brief(original: &str) -> bool {
     !original.trim().is_empty()
         && plain(original) == original
+        && spelled(original) == original
         && !original.contains(['\n', '\t'])
         && original.chars().count() <= BRIEF_CHARS
 }
@@ -915,6 +937,8 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
             format!("Wants to use {}; not all of it is known", call.tool)
         };
         let mut q = new_question(QuestionKind::Permission, &title, &title, now);
+        q.title = shown_cut(&title).0;
+        q.text = shown_cut(&title).0;
         q.detail = parts_of(&call.input)
             .or_else(|| detail_of(&call.input))
             .map(|(detail, _)| detail);
@@ -928,7 +952,9 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
     } else if call.tool == "ExitPlanMode" {
         let title = "Has a plan for you";
         let plan = text_of(&call.input, "plan").unwrap_or(title);
-        new_question(QuestionKind::Plan, title, plan, now)
+        let mut q = new_question(QuestionKind::Plan, title, plan, now);
+        q.text = shown_cut(plan).0;
+        q
     } else {
         let base = match call.tool.as_str() {
             tool if runs_a_command(tool) => "Wants to run a command".into(),
@@ -941,7 +967,7 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
         let description = text_of(&call.input, "description");
         let (detail, detail_cut) =
             detail_of(&call.input).map_or((None, false), |(d, cut)| (Some(d), cut));
-        let cut = detail_cut || description.is_some_and(|d| capped_cut(d).1);
+        let cut = detail_cut || description.is_some_and(|d| shown_cut(d).1);
         let title = if cut {
             format!("{base}; it is too long to show whole")
         } else {
@@ -949,6 +975,8 @@ fn dialog_question(call: &ToolCall, payload: &Value, now: DateTime<Utc>) -> Ques
         };
         let what_for = description.unwrap_or(&title);
         let mut q = new_question(QuestionKind::Permission, &title, what_for, now);
+        q.title = shown_cut(&title).0;
+        q.text = shown_cut(what_for).0;
         q.detail = detail;
         q.yes_no = !cut;
         q.incomplete = cut;
