@@ -446,8 +446,8 @@ struct Pending {
     session: String,
     payload: Value,
     wait: Option<Wait>,
-    /// When it was last asked, and how often Core has lost it.
-    asked: Instant,
+    /// Since when Core has had it no more, and how often that has happened.
+    lost_since: Option<Instant>,
     lost: u32,
 }
 
@@ -574,7 +574,7 @@ impl Reporter {
                     session,
                     payload,
                     wait: None,
-                    asked: Instant::now(),
+                    lost_since: None,
                     lost: 0,
                 };
                 self.open.insert(request.clone(), pending);
@@ -612,7 +612,7 @@ impl Reporter {
         let Some(pending) = self.open.get_mut(request) else {
             return true;
         };
-        pending.asked = Instant::now();
+        pending.lost_since = None;
         let Some(heard) = self
             .core
             .event("PermissionRequest", pending.payload.clone())
@@ -634,13 +634,16 @@ impl Reporter {
 
     /// Asks again what Core has lost, more slowly each time.
     fn ask_the_lost(&mut self) {
-        let due: Vec<String> = self
-            .open
-            .iter()
-            .filter(|(_, p)| p.wait.as_ref().is_some_and(Wait::lost))
-            .filter(|(_, p)| p.asked.elapsed() >= OWED_PAUSE * (1 << p.lost.min(5)))
-            .map(|(request, _)| request.clone())
-            .collect();
+        let mut due = Vec::new();
+        for (request, pending) in &mut self.open {
+            if !pending.wait.as_ref().is_some_and(Wait::lost) {
+                continue;
+            }
+            let since = *pending.lost_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= OWED_PAUSE * (1 << pending.lost.min(5)) {
+                due.push(request.clone());
+            }
+        }
         for request in due {
             if let Some(pending) = self.open.get_mut(&request) {
                 pending.lost += 1;

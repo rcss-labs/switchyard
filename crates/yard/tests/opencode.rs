@@ -1435,6 +1435,22 @@ fn a_request_that_core_forgot_is_asked_again() {
 }
 
 #[test]
+fn the_pause_before_asking_again_is_counted_from_the_loss() {
+    let rig = Rig::new();
+    let mut yard = rig.play("permission_api", &[]);
+    rig.wait_event("PermissionRequest", 1);
+    wait_until("the wait", 10, || !rig.all("hook.answer").is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    let lost = Instant::now();
+    rig.forget("q1");
+    rig.wait_event("PermissionRequest", 2);
+    let paused = lost.elapsed();
+    assert!(paused >= Duration::from_millis(900), "{paused:?}");
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
 fn a_core_that_adopts_the_run_hears_where_the_agent_stands() {
     let rig = Rig::new();
     let mut yard = rig.play("turn", &[]);
