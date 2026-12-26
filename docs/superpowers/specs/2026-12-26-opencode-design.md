@@ -2,7 +2,8 @@
 
 **Status.** Chosen by the owner on 2026-12-26. Reviewed against the code and OpenCode's pages on 2026-12-26; what
 the review changed is under "Review". Nothing is built. Plan: `docs/superpowers/plans/2026-12-26-opencode.md`. It
-begins with a trial of one day with the real program; what the trial finds can still end this design.
+begins with a trial of one day with the real program; what the trial finds can still end this design. The trial
+ran on 2026-12-26 and did not end it: see "The trial" and "What this changes above" under "Facts".
 
 **Why.** Switchyard runs Claude Code and Codex. Each is tied to one company's models. OpenCode is an open agent (MIT)
 for models of many providers, also local ones. The owner gets a third choice in "Start agent", with state,
@@ -81,22 +82,23 @@ by which leftovers are found. It also does not end with the agent, and its passw
 4. Starts `opencode --server http://127.0.0.1:N --session ID` on the pty, with `--prompt` at a first start.
 5. Sends Core each event as `hook.event`, under the names Core already knows:
 
-| OpenCode | Core hears |
+| OpenCode (`type`; the session is `data.sessionID`) | Core hears |
 |---|---|
-| `session.created` (top) | `SessionStart` |
+| `session.created` without `data.parentID` | `SessionStart` |
 | `session.execution.started` | `UserPromptSubmit` |
-| `session.tool.called`; `session.tool.success`, `session.tool.failed` | `PreToolUse`; `PostToolUse`, `PostToolUseFailure` |
-| `permission.asked` | `PermissionRequest` |
-| `form.created` | `Notification`, type `elicitation_dialog`: "asks in its terminal" |
-| `permission.replied`, `form.replied`, `form.cancelled` | the question is over |
-| `session.execution.succeeded`; else `session.idle` | `Stop`, with the last text |
-| `session.execution.failed`, `session.execution.interrupted` | `StopFailure`, `Interrupt` |
-| `session.created` with a parent, and that one's end | `SubagentStart`, `SubagentStop` |
-| `session.usage.updated` | `Usage` (new): the conversation's totals of tokens and cost, by model |
+| `session.tool.called` (`data.id`, `data.input`; the tool's name is in `session.tool.input.started`); `session.tool.success`, `session.tool.failed` | `PreToolUse`; `PostToolUse`, `PostToolUseFailure` |
+| `permission.asked` (`data.id`) | `PermissionRequest` |
+| `form.created` (`data.form.sessionID`) | `Notification`, type `elicitation_dialog`: "asks in its terminal" |
+| `permission.replied` (`data.requestID`, `data.reply`), `form.replied`, `form.cancelled` (`data.id`) | the question is over |
+| `session.execution.succeeded`, `.failed`, `.interrupted` of a session | every question still open for that session is over |
+| `session.execution.succeeded` | `Stop`, with the text of the last `session.text.ended` |
+| `session.execution.failed` (`data.error`), `session.execution.interrupted` (`data.reason`) | `StopFailure`, `Interrupt` |
+| `session.created` with `data.parentID`, and that session's `session.execution.*` | `SubagentStart`, `SubagentStop` |
+| `session.usage.updated` (`data.tokens`, `data.cost`); the model is from `session.step.started` | `Usage` (new): the session's totals of tokens and cost |
 
-The names are those of the event list on OpenCode's server page. Their fields, and whether `session.idle` or
-`session.execution.*` is the dependable end of a turn, are not on that page: the trial records them, and this
-table is corrected from the recording before anything is built on it.
+The fields were recorded from 2.6.7 (`crates/yard/tests/fixtures/opencode/`). `session.idle` is in the API's list
+and was never sent. A child session works in the background: its parent's turn succeeds while the child still
+runs or asks, so the agent is idle only when no session of its server runs or asks.
 
 The stream is "volatile by contract": a slow reader is cut off, and what happens while it is away is not sent
 again. So after every new connection `yard run` asks for the present state (`GET /api/session/active`, and the
@@ -311,13 +313,102 @@ Read on 2026-12-26:
 - `packages/cli/src/commands/commands.ts` and `session-target.ts`, branch `dev`: the flags, and that `--session`
   creates a session with the given id.
 
-**Not verified.** Nothing was run. So: what `opencode --version` prints; whether the server accepts an id that
-Switchyard makes; whether several servers may use one database at once; a server's memory; the fields of
-`permission.asked`, `form.created`, `session.tool.called` and `session.usage.updated`, and which event ends a tool
-call; that `session.idle` follows every turn, also a failed one; that the screen with `--server` behaves as usual;
-whether `auth list` needs a server; the events of todos; whether cost is 0 for subscriptions; the body of a
-permission reply (`once`, `always`, `reject` are from the `permissions` page, not from the route); whether the
-server's commands see `OPENCODE_PASSWORD`; whether `--standalone` takes `--session`; what a `serve` flag for the
-folder is, if any; whether a provider can be pointed at a local address by environment alone. The trial (Task 1
-of the plan) records these from a real OpenCode in a container, with a stand-in for the provider, and writes
-what it found here.
+### The trial (2026-12-26)
+
+OpenCode 2.6.7 (`opencode-linux-x64`, checked by checksum) in a container without network, against a stand-in
+for the provider: `scripts/opencode-real.sh`. Result: none of the three reasons to stop holds.
+
+1. **The screen joins our server.** `opencode --server URL --session ID` takes `OPENCODE_PASSWORD` from the
+   environment, creates the session with that id, and shows turns, permissions and forms. A wrong password ends
+   it with "rejected the password". Without `--prompt` the session does not exist until the first message.
+   **`--prompt` is not safe:** on a new data folder the first message was addressed to OpenCode's own hosted
+   free model (`opencode/big-pickle`, "Big Pickle") and not to the configured one in 1 of 10 to 16 of 20 starts
+   (4 of 20 on a folder that was kept). The container has no network, so nothing left it.
+   **The order `yard run` is to use is safe:** 20 starts, each on no data: session and first message by API, then
+   the screen without `--prompt`, a second message typed at once; a new server and screen, and a message that
+   starts a child. Every assistant message of parents and children was `trial/scripted`. But **after a resume, a
+   message typed the moment the screen looked ready was not sent** in 17 and 18 of 20 starts (two runs): the text stayed in the
+   input box until Enter was pressed again.
+2. **A turn ends** with `session.execution.succeeded`, `.failed` or `.interrupted` (`reason: "user"`), always
+   while the server lives. A provider that cannot be reached: 10 `session.retry.scheduled`, then `.failed` after
+   85 to 90 s. A server that is stopped or killed sends no end. `session.idle` was never sent. "Always" rests on
+   the cases tried: a child that fails and a compaction were not among them.
+3. **Permission.** `permission.asked` has `{id, sessionID, action, resources, save, source{type, messageID,
+   id}}`. The reply is `POST .../permission/ID/reply` with `{"decision": "once"|"always"|"reject",
+   "message"?}`, answered 204; `{"reply": ...}` is refused (400); a second reply is 404. The event
+   `permission.replied` does say `reply`. A reply by API closes the screen's dialog; a reply on the screen sends
+   the event and empties the list. `reject` without a message ends the turn as `interrupted`; with a message the
+   turn goes on. A turn that is interrupted drops its request with no `permission.replied`.
+4. **Ids.** `--session` and `POST /api/session` take any id that begins with `ses` (`ses_` and a UUID works) and
+   refuse others. A second `POST` with the same id answers the same session.
+5. **Two servers on one database** ran 15 turns each side by side: both conversations whole, readable from
+   either, no lock error, and neither stream names the other's session. What is running and what asks is known
+   only to its own server. These runs were plain turns without tool calls. On a database that already holds
+   data, 10 rounds of two started at once: 20 of 20 servers came up and each ran a turn. On a new database one
+   of the two ends in 2 to 6 rounds of 10 while it migrates, with `SQLiteError: table 'account_state' already
+   exists`. `OPENCODE_DB` for each agent loses the stored logins.
+6. **Tools and children.** `session.tool.called` `{id, input, executed}`, `.success` `{id, content, metadata}`,
+   `.failed` `{id, error{type, message}}`. A child's `session.created` has `parentID`; its other events do not.
+   It ends with its own `session.execution.*`, and the parent then gets a synthetic message and runs again.
+   `GET /api/session/PARENT/permission` does not list the child's request, and an interrupt of the parent does
+   not stop the child.
+7. **Usage** (`session.usage.updated`) is the running total of one session, not growth, without the children and
+   without a model's name (`session.step.started` has it). `output` leaves out `reasoning`; `input` leaves out
+   the cached part. It includes the title's request and can arrive after the turn's end. `cost` is in dollars,
+   computed from the model's prices; 0 for a model without prices. A new server answers the same totals and the
+   next turn adds to them.
+8. **Forms.** `form.created` `{form{id, sessionID, title, metadata{kind, tool}, fields[{key, title,
+   description, type, options[{value, label, description}], custom}]}}`; reply `{"answer": {"q0": "Blue"}}`,
+   cancel by `DELETE`. Both work by API and a reply shows on the screen, so forms can be answered in the app later.
+9. **The agent's commands see `OPENCODE_PASSWORD`** and the server's other variables, not those of the screen.
+   With the password, `GET /api/credential` hands out the stored provider keys in clear (as `opencode auth
+   export` does for the same user without it).
+10. `--standalone` takes `--session` and `--prompt`; its server (`serve --stdio`) ends with the screen.
+    `--version` prints `opencode v2.6.7`. `auth list --format json` gives `[{id, name, connections[{type: "env",
+    name} | {type: "credential", id, label, method}]}]`. **Without `--standalone` or `--server` it starts the
+    background service and leaves it running.** A provider written in the configuration with its own key (also a
+    local model) is not listed.
+11. One server: answers after 0.2 to 0.85 s; 133 MB idle, about 265 MB after a turn (PSS). Five: 0.55 to 0.9 s;
+    about 950 MB together after a turn. The screen: about 130 MB more.
+12. SIGTERM ends the server within 0.2 s, also while a command runs, and the command with it; SIGKILL too in
+    this trial. Commands have a process group of their own. No event is sent; the session then has no `outcome`,
+    and a restarted server does not take the turn up again.
+
+13. **Configuration by environment**, for the private server alone: `OPENCODE_CONFIG_CONTENT` (JSON) and
+    `OPENCODE_CONFIG` (a file, tried only for `model`) are **added** to the owner's configuration, which stays
+    unchanged on disk. For `model` the added one wins; a provider of its own is added; an added `permissions`
+    rule comes after the owner's, so an added `allow` overrode the owner's `ask`. `OPENCODE_CONFIG_DIR`
+    **replaces** the owner's folder: provider and `ask` were gone and the message went to `opencode/big-pickle`.
+    The agent's commands see these variables like the server's others.
+
+Also seen: **the screen does not end when the server dies**; it says "Connection lost" until a server answers on
+the same port with the same password, and then goes on. `/new` on the screen makes another session on the same
+server. The first event of a connection is `server.connected`. `types` is given once for each kind
+(`types=a&types=b`; a comma does not work). After a cut stream nothing is sent again; `/api/session/active`, the
+session's `/permission` and `/form`, and `GET /api/session/ID` (`outcome`, `time.idle`) tell the state.
+`GET /api/permission/request` and `/api/form` without a location list only the server's own folder.
+
+### What this changes above
+
+Read "How it works" and the rest with these; the plan's Tasks 10 to 13 are to be adjusted:
+
+- `yard run` makes the session (`POST /api/session`) with Switchyard's id, sends the first message by API after
+  it has subscribed, and starts the screen without `--prompt`. The fallback with `--standalone` cannot do that:
+  it starts without a first message, or the owner is told that another model may get it.
+- The reply's body is `{decision}`.
+- `yard run` watches the server and stops the screen when it dies; only then is the agent "interrupted".
+- State is kept over all sessions of the server: the agent's, its children, and any made by `/new`. After a new
+  connection: `active`, then for each known and active session its open requests; children by
+  `GET /api/session?parentID=`.
+- A first start that fails on the database is tried once more.
+- Whatever types into the screen right after it opens has to see that the message arrived.
+- The check runs `opencode auth list --format json --standalone`, and an empty list is not "no provider".
+- The owner's page says that the agent can read the stored provider keys through its own server.
+
+**Not verified.** Whether `--prompt` also misses a built-in provider with a stored login (only a provider of
+the configuration was tried); why it does; why a message typed at once after a resume stays unsent, and how long
+one has to wait. Whether every turn ends when a child fails or during a compaction. Two servers side by side
+with tool calls. A slow consumer whose stream overflows (the stream was cut by hand).
+`always` as a decision. Usage after a compaction or a fork. Events of todos. A subscription's cost. A form with
+other field types than a string with options. An upgrade of the database by two servers at once. macOS, ARM64
+and a remote host. A real provider.

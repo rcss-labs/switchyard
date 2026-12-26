@@ -109,7 +109,7 @@ extension AppStore {
             acts.append(JumpEntry(id: id, group: .act, title: title, detail: "", action: action, words: title.lowercased()))
         }
         if !typed.isEmpty {
-            for question in openQuestions where canAnswerHere(question) && (question.ask.kind == .permission || (question.ask.kind == .message && question.ask.yesNo)) {
+            for question in openQuestions where canAnswerHere(question) && !question.ask.incomplete && (question.ask.kind == .permission || (question.ask.kind == .message && question.ask.yesNo)) {
                 let name = title(for: question.session)
                 var entry = JumpEntry(id: "yes-\(question.id)", group: .act, title: "Answer Yes to \(name)", detail: key(for: question.session),
                                       command: question.ask.detail ?? question.ask.text ?? question.ask.title,

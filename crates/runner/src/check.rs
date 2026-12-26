@@ -17,13 +17,18 @@ const MAX_OUTPUT: usize = 64 * 1024;
 /// For reading the rest of the output once the program has ended.
 const AFTER_EXIT: Duration = Duration::from_millis(500);
 
-struct Finished {
-    status: std::process::ExitStatus,
-    stdout: String,
+pub(crate) struct Finished {
+    pub(crate) status: std::process::ExitStatus,
+    pub(crate) stdout: String,
 }
 
 /// Runs a program with a time limit; the process is killed when it is exceeded.
-fn run_limited(program: &Path, args: &[&str], path_var: &str, limit: Duration) -> Option<Finished> {
+pub(crate) fn run_limited(
+    program: &Path,
+    args: &[&str],
+    path_var: &str,
+    limit: Duration,
+) -> Option<Finished> {
     run_limited_in(program, args, &[("PATH", path_var)], limit)
 }
 
@@ -145,6 +150,9 @@ pub fn check_cli(
             too_old: None,
         };
     };
+    if matches!(agent, AgentKind::Opencode) {
+        return crate::check_opencode::check(&path, programs, limit);
+    }
     let path_var = programs.path_for(&path);
     let version = run_limited(&path, &["--version"], &path_var, limit)
         .filter(|f| f.status.success())
@@ -161,6 +169,8 @@ pub fn check_cli(
                 }
             })
         }
+        // Its logins are not asked about yet.
+        AgentKind::Opencode => None,
     };
     let problem = match (version.is_some(), login) {
         (false, _) => Some(format!("{name} did not answer --version.")),

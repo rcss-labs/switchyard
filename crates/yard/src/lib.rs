@@ -7,6 +7,7 @@ pub mod commands;
 pub mod connect;
 pub mod hook;
 pub mod install;
+pub mod opencode;
 pub mod paths;
 pub mod plan;
 pub mod proc;

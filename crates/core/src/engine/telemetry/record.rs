@@ -5,10 +5,12 @@ use super::{
     builtin, AgentState, Copy, FailureKind, Histogram, Key, SessionFacts, Total, TurnOutcome,
     WaitReason, OTHER_NAME, SECONDS_BOUNDS, TOOL_CALL_BOUNDS,
 };
+use crate::engine::kinds::can;
 use crate::engine::questions::agent_of;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use switchyard_proto::kinds::Answers;
 use switchyard_proto::{HookEvent, Session, SessionState, WaitingReason};
 
 /// How many different names that are not built in are kept, of tools and of subagent types each.
@@ -152,16 +154,21 @@ impl Recorder {
     pub(crate) fn hook(&self, session: &Session, event: &HookEvent, now: DateTime<Utc>) {
         let name = event.event.as_str();
         let own = agent_of(&event.payload).is_none();
+        // `yard run` tells the state of such an agent again after a missed event or a restart.
+        let told_again = can(session.agent).answers == Answers::Api;
         let mut inner = self.lock();
         if let Some(agent) = inner.agents.get_mut(&session.id) {
             agent.touched = now;
         }
         match name {
             "UserPromptSubmit" if own => {
-                inner.agent(session, now).turn = Some(Turn {
-                    from: now,
-                    tool_calls: 0,
-                });
+                let agent = inner.agent(session, now);
+                if agent.turn.is_none() || !told_again {
+                    agent.turn = Some(Turn {
+                        from: now,
+                        tool_calls: 0,
+                    });
+                }
             }
             "SessionEnd" if own => {
                 if let Some(agent) = inner.agents.get_mut(&session.id) {
@@ -174,7 +181,9 @@ impl Recorder {
                 .end_turn(TurnOutcome::Interrupted, now),
             "StopFailure" if own => {
                 let agent = inner.agent(session, now);
-                add_one(&mut agent.figures.failures, FailureKind::Turn, now);
+                if agent.turn.is_some() || !told_again {
+                    add_one(&mut agent.figures.failures, FailureKind::Turn, now);
+                }
                 agent.end_turn(TurnOutcome::Error, now);
             }
             "PostToolUse" | "PostToolUseFailure" => {
@@ -617,6 +626,33 @@ mod tests {
 
     fn copy(recorder: &Recorder, second: i64) -> Copy {
         recorder.copy(at(second), &["a".into()])
+    }
+
+    /// `yard run` tells Core again what an OpenCode agent does, after a missed event or a restart.
+    #[test]
+    fn a_turn_that_opencode_tells_again_is_one_turn() {
+        let recorder = recorder();
+        let mut agent = session("a", "running");
+        agent.agent = AgentKind::Opencode;
+        let tell = |name: &str, second| {
+            let event = HookEvent {
+                session_id: "a".into(),
+                event: name.into(),
+                payload: json!({"tool_name": "shell"}),
+            };
+            recorder.hook(&agent, &event, at(second));
+        };
+        tell("UserPromptSubmit", 0);
+        tell("PostToolUse", 10);
+        tell("UserPromptSubmit", 20);
+        tell("StopFailure", 30);
+        tell("StopFailure", 40);
+        let copy = copy(&recorder, 50);
+        let turns: Vec<_> = copy.turns.values().collect();
+        assert_eq!((turns.len(), turns[0].count, turns[0].sum), (1, 1, 30.0));
+        let calls: f64 = copy.turn_tool_calls.values().map(|h| h.sum).sum();
+        assert_eq!(calls, 1.0);
+        assert_eq!(failures(&copy, FailureKind::Turn), 1);
     }
 
     fn seconds(copy: &Copy, state: S) -> f64 {

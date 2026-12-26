@@ -2,12 +2,13 @@
 //! The rules are those of the KDE app (`models/plan.cpp`).
 
 use super::{opens, plain, when, Now, Opens, Read};
+use crate::agent_kinds::Kind;
 use crate::questions::finished_turn;
 use crate::state::AppState;
 use crate::viewmodel::agent_title;
 use chrono::{DateTime, Utc};
 use switchyard_proto::{
-    AgentKind, PlanGoal, PlanState, PlanStep, PlanWait, PlanWaitKind, Session, SessionState,
+    PlanGoal, PlanState, PlanStep, PlanWait, PlanWaitKind, Session, SessionState,
 };
 
 /// The row of the whole plan.
@@ -352,9 +353,10 @@ pub fn head(state: &AppState, plan: &Read, agent: &str, hidden: bool, now: Now) 
         SessionState::Failed => "failed".into(),
         _ => "finished".into(),
     };
-    let mut facts = vec![match s.agent {
-        AgentKind::Codex => "Codex".to_string(),
-        _ => "Claude".to_string(),
+    let mut facts = vec![match crate::agent_kinds::kind_of(s) {
+        Kind::CODEX => "Codex".to_string(),
+        Kind::CLAUDE => "Claude".to_string(),
+        other => crate::agent_kinds::name(other).to_string(),
     }];
     let project = s.repo_path.as_deref();
     let project = project.and_then(|p| p.split('/').rfind(|part| !part.is_empty()));

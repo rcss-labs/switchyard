@@ -48,6 +48,12 @@ target_link_libraries(tst_restore PRIVATE switchyard_kde switchyard_testing swit
 add_test(NAME tst_restore COMMAND tst_restore)
 set_tests_properties(tst_restore PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 200)
 
+# The kinds of agent Core knows, in the models and on screen.
+add_executable(tst_agentkinds tst_agentkinds.cpp)
+target_link_libraries(tst_agentkinds PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)
+add_test(NAME tst_agentkinds COMMAND tst_agentkinds)
+set_tests_properties(tst_agentkinds PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 200)
+
 # The real `yard run` in a real Konsole part against the fake Core. Skips without the yard binary (SY_YARD).
 add_executable(tst_direct tst_direct.cpp)
 target_link_libraries(tst_direct PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)

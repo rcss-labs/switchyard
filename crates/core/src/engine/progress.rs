@@ -2,6 +2,7 @@
 //! report (docs/api.md, "Progress"). Every list is kept in a file of its session, so it survives a
 //! restart, and every text of it is plain text.
 
+use super::kinds::can;
 use super::questions::agent_of;
 use super::*;
 use chrono::{DateTime, Utc};
@@ -184,7 +185,7 @@ impl Known {
         self.lists[at].step(id)
     }
 
-    fn apply(&mut self, event: &HookEvent, folder: &str, now: DateTime<Utc>) {
+    fn apply(&mut self, event: &HookEvent, folder: &str, steps: bool, now: DateTime<Utc>) {
         let payload = &event.payload;
         let subagent = agent_of(payload);
         let worker = subagent.clone().unwrap_or_else(|| MAIN.into());
@@ -209,7 +210,7 @@ impl Known {
                     return;
                 };
                 let input = &payload["tool_input"];
-                let done = event.event == "PostToolUse";
+                let done = steps && event.event == "PostToolUse";
                 match tool {
                     "TaskCreate" if done => {
                         self.create(&worker, role, input, &payload["tool_response"], now)
@@ -603,9 +604,10 @@ impl Engine {
 
     pub(super) fn progress_event(&self, session: &Session, event: &HookEvent) {
         let now = self.now();
+        let steps = can(session.agent).steps;
         let changed = self.knowing(&session.id, |entry| {
             let before = entry.known.clone();
-            entry.known.apply(event, &session.path, now);
+            entry.known.apply(event, &session.path, steps, now);
             let known = &entry.known;
             let lists = known.lists != before.lists
                 || known.working_since != before.working_since

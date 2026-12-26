@@ -244,3 +244,21 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
         #expect(r.totalFigure(.cost, bucket: nil) == UsageFigure(value: 12, atLeast: true))
     }
 }
+
+/// OpenCode's usage is its own bucket, named as OpenCode names itself, with the note on how it counts.
+@Suite struct UsageOpenCodeTests {
+    private let openCode = AgentKind(rawValue: "opencode")!
+
+    @Test func openCodeHasItsOwnBucketAndItsNote() {
+        let r = UsageReport(history(entries: [entry(21, "o", "anthropic/claude-sonnet-5-5", usage(10, 0, 4))], sessions: [session("o", openCode)]), calendar: cal)
+        #expect(r.buckets.contains(.opencode) && UsageBucket.opencode.label == "OpenCode")
+        #expect(r.total(.cost, tool: openCode) == 4)
+        #expect(r.openCodeNote == "As OpenCode counts it.")
+    }
+
+    @Test func noOpenCodeUsageMeansNoBucketAndNoNote() {
+        let r = UsageReport(history(entries: [entry(21, "a", "claude-opus-5-5", usage(10, 0, 4))], sessions: [session("a")]), calendar: cal)
+        #expect(r.buckets == [.claude, .codex])
+        #expect(r.openCodeNote == nil)
+    }
+}

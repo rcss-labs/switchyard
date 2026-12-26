@@ -2784,7 +2784,14 @@ private slots:
         QVERIFY(!shown(s, "awsNoTag") && !shown(s, "awsAmountError"));
         QVERIFY(!shown(s, "sourcesSave"));
         // The profiles are read again each time the card is opened.
-        const int before = s.server.countOf("aws.profiles");
+        // The connector list, read when the connector was set up, asks for the profiles once more: wait until that has settled.
+        int before = s.server.countOf("aws.profiles");
+        for (int round = 0; round < 10; ++round) {
+            s.settle(500);
+            const int now = s.server.countOf("aws.profiles");
+            if (now == before) break;
+            before = now;
+        }
         s.openSettings("general");
         s.openSettings("sources");
         QTRY_COMPARE(s.server.countOf("aws.profiles"), before + 1);

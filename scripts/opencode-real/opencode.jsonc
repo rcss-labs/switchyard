@@ -1,0 +1,19 @@
+{
+  // The configuration of the throwaway container, and of nothing else.
+  "model": "trial/scripted",
+  "update": "disable",
+  "share": "disabled",
+  "providers": {
+    "trial": {
+      "name": "Stand-in",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:4200/v1", "apiKey": "sk-invented-for-the-trial" },
+      "models": {
+        "scripted": { "name": "Scripted", "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }, "limit": { "context": 100000, "output": 4000 } },
+        // The same answers, with prices, to see what OpenCode makes of them.
+        "priced": { "name": "Priced", "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }, "limit": { "context": 100000, "output": 4000 }, "cost": { "input": 3, "output": 15, "cache": { "read": 0.3, "write": 3.75 } } }
+      }
+    }
+  },
+  "permissions": [{ "action": "shell", "resource": "*", "effect": "ask" }]
+}

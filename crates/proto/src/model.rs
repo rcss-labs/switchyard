@@ -26,7 +26,11 @@ wire_enum!(SourceKind {
     /// Firing CloudWatch alarms and unusual costs.
     Aws
 });
-wire_enum!(AgentKind { Claude, Codex });
+wire_enum!(AgentKind {
+    Claude,
+    Codex,
+    Opencode
+});
 wire_enum!(WorkspaceKind {
     Worktree,
     Folder,
@@ -646,6 +650,9 @@ pub struct Question {
     /// The first line of the command that this dialog must show, when it is about a command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog_command: Option<String>,
+    /// Only parts of what is asked are known. Core takes no Yes for it; that is given in the terminal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     pub position: u32,
     pub count: u32,
     pub asked_at: DateTime<Utc>,
@@ -727,6 +734,14 @@ pub const HELPER_OPENCODE_SERVER: &str = "opencode_server";
 pub struct LaunchHelper {
     pub kind: String,
     pub argv: Vec<String>,
+    /// Switchyard's words for the agent, then the owner's message. Sent only when the
+    /// conversation has no message yet. Not in `Debug`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_message: Option<String>,
+    /// The message with which a conversation that exists goes on. Sent once for this launch.
+    /// Not in `Debug`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_message: Option<String>,
 }
 
 impl std::fmt::Debug for LaunchHelper {

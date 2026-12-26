@@ -14,7 +14,7 @@
   <a href="https://github.com/rcss-labs/switchyard/releases"><img src="https://img.shields.io/github/downloads/rcss-labs/switchyard/total" alt="Total release asset downloads"></a>
 </p>
 
-A native desktop control room for Claude Code and Codex on macOS and Linux (KDE and GNOME).
+A native desktop control room for Claude Code, Codex and OpenCode on macOS and Linux (KDE and GNOME).
 
 Run several coding agents in one window, each with its own workspace and terminal. Start from a Jira ticket, GitHub issue, Slack message, failed Yumdrake run, AWS alarm or a blank agent, then see who is working, who needs your answer and what is ready to review.
 
@@ -32,9 +32,9 @@ Switchyard takes its name from a railway switchyard, where trains are coordinate
 
 ## Get started
 
-1. Install Claude Code or Codex and sign in. Switchyard uses your existing CLI configuration and login.
+1. Install Claude Code, Codex or OpenCode 2 and sign in. Switchyard uses your existing CLI configuration and login. For OpenCode, see the [OpenCode guide](docs/opencode.md).
 2. Download the package for your system from the [releases page](https://github.com/rcss-labs/switchyard/releases) and install it. See the supported systems below.
-3. Open **Switchyard** and choose **New agent**. Select Claude Code or Codex, choose a repository, existing folder or scratch workspace, and describe the task.
+3. Open **Switchyard** and choose **New agent**. Select Claude Code, Codex or OpenCode, choose a repository, existing folder or scratch workspace, and describe the task.
 4. Work with the agent in its terminal. Switch between agents to answer questions and review their changes.
 
 Jira, GitHub, Slack, Yumdrake and AWS connections are optional. You can start with a blank agent and add sources in Settings later.
@@ -50,7 +50,7 @@ Jira, GitHub, Slack, Yumdrake and AWS connections are optional. You can start wi
 
 ## Agent permissions
 
-An agent runs as if you had started `claude` or `codex` yourself in a terminal: your configuration, your logins, your environment. Switchyard manages the sessions and does not check, limit or approve anything an agent does. Your limits belong in your own Claude Code and Codex configuration (`~/.claude`, `~/.codex`) and in the configuration in your repositories.
+An agent runs as if you had started `claude` or `codex` yourself in a terminal: your configuration, your logins, your environment. Switchyard manages the sessions and does not check, limit or approve anything an agent does. Your limits belong in your own Claude Code, Codex and OpenCode configuration (`~/.claude`, `~/.codex`, and your OpenCode configuration) and in the configuration in your repositories.
 
 ## Status
 
@@ -98,6 +98,7 @@ Desktop clients have separate build requirements and checks:
 - [Slack setup](docs/slack.md)
 - [Yumdrake setup](docs/yumdrake.md)
 - [AWS alarms and unusual costs](docs/aws.md)
+- [OpenCode agents](docs/opencode.md)
 - [Servers for an agent](docs/servers.md)
 - [Telemetry to a collector of your own](docs/telemetry.md)
 - [Releasing](docs/releasing.md)

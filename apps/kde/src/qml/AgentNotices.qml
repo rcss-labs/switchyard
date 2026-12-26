@@ -77,7 +77,9 @@ QQC2.ScrollView {
                     ActionButton { objectName: "strayDiscard"; text: "Discard"; kind: "ghost"; onClicked: app.tell.forget(stray.key) }
                 }
                 // Looked at a turn later: the field that had the keyboard may still be on its way to another place.
-                function takeOver() { Qt.callLater(() => { if (app.tell.typing === key) field.take() }) }
+                // A timer of this row dies with it, where a deferred call would outlive the row and find no app.
+                Timer { id: later; interval: 0; onTriggered: if (app.tell.typing === stray.key) field.take() }
+                function takeOver() { later.restart() }
                 onKeyChanged: takeOver()
                 Component.onCompleted: takeOver()
                 TellField {

@@ -1,5 +1,7 @@
 #include "models/templates.h"
 
+#include "models/agentkinds.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -30,7 +32,7 @@ QString lineOf(const QJsonObject &t)
     const QString agent = t.value("agent").toString();
     const QString workspace = t.value("workspace").toString();
     const QString folder = t.value("repo_path").toString().section(QLatin1Char('/'), -1);
-    QStringList parts{agent == "codex" ? "Codex" : agent == "claude" ? "Claude Code" : "Default agent"};
+    QStringList parts{agent.isEmpty() ? QStringLiteral("Default agent") : agent_kinds::name(AgentKind(agent))};
     if (!folder.isEmpty()) parts << folder;
     if (workspace == "scratch") parts << "scratch folder";
     else if (workspace == "worktree") parts << "worktree";

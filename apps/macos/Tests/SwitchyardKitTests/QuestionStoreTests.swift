@@ -124,6 +124,20 @@ extension AppStore {
         }
     }
 
+    /// A partial permission takes no Yes from a key; No still goes.
+    @Test func aKeyDoesNotSayYesToAPartialPermission() async throws {
+        try await setup { t in
+            t.core.ask("s1", Question(id: "p2", kind: .permission, title: "Wants to run a command; only its parts are known", text: "t", detail: "rm -rf build", incomplete: true))
+            #expect(await waitUntil { t.store.openQuestions.contains { $0.ask.key == "p2" } })
+            let active = try #require(t.store.openQuestions.first { $0.ask.key == "p2" })
+            t.store.showQuestion(active.id)
+            t.store.questionDrawn(active.id, at: 100)
+            #expect(t.store.pressQuestionKey(.yes, began: 200) == nil)
+            await t.store.pressQuestionKey(.no, began: 200)?.value
+            #expect(t.answers.map(\.question) == ["p2"])
+        }
+    }
+
     /// The terminal runs here but is not on screen: Codex's key is typed into it all the same.
     @Test func anAnswerIsTypedIntoATerminalThatIsNotShown() async throws {
         try await setup { t in

@@ -1,20 +1,20 @@
-//! The "Programs" group of Settings: which `claude` and `codex` this computer uses. The path is
+//! The "Programs" group of Settings: which program of each kind of agent this computer uses. The path is
 //! the owner's to set; empty means Core finds it. What is in use comes from `agents.programs`,
 //! which can take seconds, so the lines under the entries follow the state and never block.
 
 use crate::util::*;
 use adw::prelude::*;
-use app_core::state::Programs;
+use app_core::agent_kinds::{self, CliRow, Kind};
+use app_core::state::{AppState, Programs};
 use app_core::viewmodel::{agent_kind_label, program_line, ProgramLine};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use switchyard_proto::{AgentKind, Host, Settings};
-
-const AGENTS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
+use switchyard_proto::Settings;
 
 struct ProgramRow {
-    agent: AgentKind,
-    entry: adw::EntryRow,
+    agent: Kind,
+    /// None for a kind whose path the settings have no field for.
+    entry: Option<adw::EntryRow>,
     line: adw::ActionRow,
     icon: gtk::Stack,
 }
@@ -24,7 +24,29 @@ pub struct ProgramsGroup {
     rows: Vec<ProgramRow>,
 }
 
-fn title_for(agent: AgentKind, text: &str) -> String {
+/// The path the settings keep for a kind.
+fn setting(settings: &mut Settings, kind: Kind) -> Option<&mut String> {
+    match kind {
+        Kind::CLAUDE => Some(&mut settings.claude_path),
+        Kind::CODEX => Some(&mut settings.codex_path),
+        Kind::OPENCODE => Some(&mut settings.opencode_path),
+        _ => None,
+    }
+}
+
+/// The names of the programs, as "claude, codex and opencode".
+fn programs_of(kinds: &[Kind]) -> String {
+    let mut names: Vec<String> = kinds
+        .iter()
+        .map(|k| agent_kinds::row(*k).map_or_else(|| k.word().into(), |r| r.program))
+        .collect();
+    match names.pop() {
+        Some(last) if !names.is_empty() => format!("{} and {last}", names.join(", ")),
+        last => last.unwrap_or_default(),
+    }
+}
+
+fn title_for(agent: Kind, text: &str) -> String {
     if text.trim().is_empty() {
         format!("{}: found automatically", agent_kind_label(agent))
     } else {
@@ -76,40 +98,44 @@ fn choose_program(entry: &adw::EntryRow, title: &str) {
 }
 
 impl ProgramsGroup {
-    pub fn new(settings: &Settings, programs: &Programs, hosts: &[Host]) -> Rc<ProgramsGroup> {
-        let mut text =
-            "Which claude and codex agents start. Leave a path empty to find it automatically."
-                .to_string();
-        if let Some(note) = app_core::otherhosts::only_this_computer(hosts) {
+    pub fn new(state: &AppState, settings: &Settings) -> Rc<ProgramsGroup> {
+        let kinds = agent_kinds::offered(state);
+        let mut text = format!(
+            "Which {} agents start. Leave a path empty to find it automatically.",
+            programs_of(&kinds)
+        );
+        if let Some(note) = app_core::otherhosts::only_this_computer(&state.hosts) {
             text = format!("{text} {note}");
         }
         let group = group("Programs", &text);
-        let rows = AGENTS
+        let mut settings = settings.clone();
+        let rows = kinds
             .into_iter()
             .map(|agent| {
-                let text = match agent {
-                    AgentKind::Claude => &settings.claude_path,
-                    AgentKind::Codex => &settings.codex_path,
-                };
-                let entry = entry_row(&title_for(agent, text), text);
+                let entry = setting(&mut settings, agent).map(|text| {
+                    let entry = entry_row(&title_for(agent, text), text);
+                    entry.set_widget_name(&format!("sy-program-{}", agent.word()));
 
-                let choose = gtk::Button::with_label("Choose...");
-                choose.set_valign(gtk::Align::Center);
-                let clear = icon_button("edit-clear-symbolic", "Find it automatically");
-                clear.set_sensitive(!text.is_empty());
-                entry.add_suffix(&clear);
-                entry.add_suffix(&choose);
+                    let choose = gtk::Button::with_label("Choose...");
+                    choose.set_valign(gtk::Align::Center);
+                    let clear = icon_button("edit-clear-symbolic", "Find it automatically");
+                    clear.set_sensitive(!text.is_empty());
+                    entry.add_suffix(&clear);
+                    entry.add_suffix(&choose);
 
-                let title = format!("Choose {}", agent_kind_label(agent));
-                let target = entry.clone();
-                choose.connect_clicked(move |_| choose_program(&target, &title));
-                let target = entry.clone();
-                clear.connect_clicked(move |_| target.set_text(""));
-                let clear_state = clear.clone();
-                entry.connect_changed(move |e| {
-                    let text = e.text();
-                    e.set_title(&title_for(agent, text.as_str()));
-                    clear_state.set_sensitive(!text.is_empty());
+                    let title = format!("Choose {}", agent_kind_label(agent));
+                    let target = entry.clone();
+                    choose.connect_clicked(move |_| choose_program(&target, &title));
+                    let target = entry.clone();
+                    clear.connect_clicked(move |_| target.set_text(""));
+                    let clear_state = clear.clone();
+                    entry.connect_changed(move |e| {
+                        let text = e.text();
+                        e.set_title(&title_for(agent, text.as_str()));
+                        clear_state.set_sensitive(!text.is_empty());
+                    });
+                    group.add(&entry);
+                    entry
                 });
 
                 // Core's words go in as plain text: a path or message may contain "<" or "&".
@@ -129,8 +155,11 @@ impl ProgramsGroup {
                     Some("fine"),
                 );
                 line.add_prefix(&icon);
+                line.set_widget_name(&format!("sy-program-line-{}", agent.word()));
+                line.set_subtitle_selectable(true);
+                line.set_subtitle_lines(0);
+                line.add_css_class("sy-kind-line");
 
-                group.add(&entry);
                 group.add(&line);
                 ProgramRow {
                     agent,
@@ -141,36 +170,59 @@ impl ProgramsGroup {
             })
             .collect();
         let this = Rc::new(ProgramsGroup { group, rows });
-        this.refresh(programs);
+        this.refresh(&state.programs, state.local_check.as_deref());
         this
     }
 
-    /// Follows the answer of Core. Typed text is never touched.
-    pub fn refresh(&self, programs: &Programs) {
+    /// Follows the answers of Core. Typed text is never touched.
+    pub fn refresh(&self, programs: &Programs, check: Option<&[CliRow]>) {
         for row in &self.rows {
-            match program_line(programs, row.agent) {
-                None => row.line.set_visible(false),
-                Some(line) => {
-                    row.line.set_visible(true);
-                    let (page, text) = match line {
-                        ProgramLine::Looking => ("looking", "Looking for it...".to_string()),
-                        ProgramLine::Fine(text) => ("fine", text),
-                        ProgramLine::Problem(text) => ("problem", text),
-                    };
-                    row.icon.set_visible_child_name(page);
-                    row.line.set_title(&text);
-                }
+            let found = program_line(programs, row.agent);
+            let mut checked = check.and_then(|rows| {
+                agent_kinds::check_line(row.agent, agent_kinds::check_row(Some(rows), row.agent))
+            });
+            // Core's reason is said once.
+            if checked == found {
+                checked = None;
             }
+            // A kind without a path to set is still named.
+            let found = match (found, &row.entry) {
+                (None, None) => Some(ProgramLine::Fine(String::new())),
+                (found, _) => found,
+            };
+            let Some(line) = found else {
+                row.line.set_visible(false);
+                continue;
+            };
+            row.line.set_visible(true);
+            let (mut page, mut text) = match line {
+                ProgramLine::Looking => ("looking", "Looking for it...".to_string()),
+                ProgramLine::Fine(text) => ("fine", text),
+                ProgramLine::Problem(text) => ("problem", text),
+            };
+            if row.entry.is_none() {
+                text = format!("{} {text}", agent_kind_label(row.agent));
+            }
+            let under = match checked {
+                Some(ProgramLine::Problem(words)) => {
+                    page = "problem";
+                    words
+                }
+                Some(ProgramLine::Fine(words)) => words,
+                _ => String::new(),
+            };
+            row.icon.set_visible_child_name(page);
+            row.line.set_title(text.trim());
+            row.line.set_subtitle(&under);
         }
     }
 
     /// The paths as typed, for `settings.save`. Core checks them and says why one is refused.
     pub fn collect(&self, settings: &mut Settings) {
         for row in &self.rows {
-            let text = row.entry.text().trim().to_string();
-            match row.agent {
-                AgentKind::Claude => settings.claude_path = text,
-                AgentKind::Codex => settings.codex_path = text,
+            let Some(entry) = &row.entry else { continue };
+            if let Some(path) = setting(settings, row.agent) {
+                *path = entry.text().trim().to_string();
             }
         }
     }

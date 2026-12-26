@@ -46,7 +46,7 @@ struct SearchView: View {
                     }.labelsHidden()
                     Picker("Agent", selection: $search.agent) {
                         Text("Claude and Codex").tag(AgentKind?.none)
-                        ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag(AgentKind?.some($0)) }
+                        ForEach([AgentKind.claude, AgentKind.codex], id: \.self) { Text($0.label).tag(AgentKind?.some($0)) }
                     }.labelsHidden()
                     if !store.hosts.isEmpty {
                         Picker("Computer", selection: $search.host) {

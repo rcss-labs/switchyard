@@ -24,6 +24,22 @@ import FakeCoreKit
         #expect(found.filter { $0.group == .agents }.count == 6 && found.last?.id == "one")
     }
 
+    @Test func aPartialPermissionIsNotOfferedYesInTheJumpFieldButAnOrdinaryOneIs() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        store.questions.terminal = { _ in RecordingTerminal() }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+        server.state.ask("s1", Question(id: "p1", kind: .permission, title: "Wants to run a command; only its parts are known", text: "t", detail: "rm -rf build", incomplete: true))
+        server.state.ask("s2", Question(id: "p2", kind: .permission, title: "Wants to run a command", text: "t", detail: "make", yesNo: false))
+        #expect(await waitUntil { store.openQuestions.count == 2 })
+        let yes = store.jumpResults("answer").compactMap { entry -> String? in
+            if case .answerYes(_, let key) = entry.action { key } else { nil }
+        }
+        #expect(yes == ["p2"])
+    }
+
     @Test func yesIsOfferedOnlyForAYesOrNoQuestionWithItsCommandAndAnswersIt() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         try server.start(); defer { server.stop() }

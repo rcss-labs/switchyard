@@ -27,6 +27,8 @@ class AttachmentSet : public QObject {
     Q_PROPERTY(QStringList paths READ paths NOTIFY changed)
     /// The archives among them, when Core unpacks bundles: they go as `bundles`, outside the limits of attachments.
     Q_PROPERTY(QStringList bundlePaths READ bundlePaths NOTIFY changed)
+    /// The name of a kind that is not given pictures with its first message; empty: pictures go.
+    Q_PROPERTY(QString noPicturesFor READ noPicturesFor WRITE setNoPicturesFor NOTIFY changed)
 public:
     using QObject::QObject;
     ~AttachmentSet() override;
@@ -34,6 +36,13 @@ public:
     QVariantList files() const;
     QStringList paths() const;
     QStringList bundlePaths() const;
+    QString noPicturesFor() const { return m_noPicturesFor; }
+    void setNoPicturesFor(const QString &name)
+    {
+        if (m_noPicturesFor == name) return;
+        m_noPicturesFor = name;
+        emit changed();
+    }
     void setBundlesAllowed(bool on)
     {
         if (m_bundlesAllowed == on) return;
@@ -59,12 +68,14 @@ private:
         qint64 bytes = 0;
         bool copy = false; ///< a clipboard picture the app wrote; removed when no longer wanted
         bool tooLarge = false;
+        bool picture = false;
     };
     void append(const QString &path, bool copy);
     /// Per file, why it cannot go; empty for one that can.
     QStringList problems() const;
     QList<File> m_files;
     bool m_bundlesAllowed = false;
+    QString m_noPicturesFor;
 };
 
 class AttachmentsController : public QObject {

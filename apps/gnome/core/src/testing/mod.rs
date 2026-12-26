@@ -7,6 +7,7 @@ mod fake_calendar;
 mod fake_copies;
 mod fake_core;
 mod fake_insight;
+mod fake_kinds;
 mod fake_plan;
 mod fake_pulls;
 mod fake_search;
@@ -29,6 +30,7 @@ pub use fake_core::{
     FakeCore, FakeData, FakeDocker, FakeSuggest, FakeUpdate, Insight, InstallOutcome,
 };
 pub use fake_insight::{enable_insight, FakeInstruments};
+pub use fake_kinds::{enable_kinds, found, FakeKinds};
 pub use fake_plan::{busy_plan, sample_plan};
 pub use fake_pulls::{sample_pull, FakePulls};
 pub use fake_search::{FakeConversation, FakeSearch};

@@ -183,7 +183,7 @@ impl Answering {
         let phase = questions.phase(&session.id, &ask.key);
         let controls = AnswerControls::of(
             ask,
-            session.agent,
+            app_core::agent_kinds::kind_of(session),
             can_type,
             matches!(phase, Phase::TerminalOnly(_)),
             questions.is_busy(&session.id) || phase == Phase::Sent,

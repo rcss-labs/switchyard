@@ -259,7 +259,7 @@ Rectangle {
                                         color: Look.line
                                         Rectangle {
                                             width: Math.max(2, parent.width * modelData.bar); height: parent.height; radius: height / 2
-                                            color: modelData.agent === "codex" ? chart.codexColor : modelData.agent === "claude" ? chart.claudeColor : Look.edge
+                                            color: chart.colorOf(modelData.agent)
                                         }
                                     }
                                 }

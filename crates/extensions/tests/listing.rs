@@ -433,3 +433,28 @@ fn available_asks_both_clis_at_the_same_time() {
         "asked one after the other"
     );
 }
+
+#[test]
+fn a_named_kind_without_skills_is_refused_and_no_program_is_run() {
+    let (_home, fake, ext) = setup(|_| Ok(String::new()));
+    let kind = AgentKind::Opencode;
+    let filter = ListFilter {
+        agent: Some(kind),
+        ..Default::default()
+    };
+    let refused = [
+        ext.list(&filter).map(|_| ()),
+        ext.available(Some(kind), None).map(|_| ()),
+        ext.install(kind, "demo", "labmkt").map(|_| ()),
+        ext.add_marketplace(kind, "owner/repo").map(|_| ()),
+        ext.remove_marketplace(kind, "labmkt"),
+        ext.runs_code_preview(kind, "demo", "labmkt").map(|_| ()),
+        ext.get("opencode:skill:user:-:demo").map(|_| ()),
+    ];
+    for (at, result) in refused.into_iter().enumerate() {
+        let why = result.unwrap_err().to_string();
+        assert!(why.contains("OpenCode has no skills"), "{at}: {why}");
+    }
+    assert!(ext.list_with_warnings(&filter).extensions.is_empty());
+    assert!(fake.calls.lock().unwrap().is_empty());
+}

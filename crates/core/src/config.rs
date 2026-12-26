@@ -41,6 +41,7 @@ pub struct CoreConfig {
     /// Overrides for the agent executables (tests and unusual installs).
     pub claude_executable: Option<String>,
     pub codex_executable: Option<String>,
+    pub opencode_executable: Option<String>,
     /// Finds the agent CLIs and the `PATH` agents get.
     pub programs: std::sync::Arc<switchyard_runner::programs::ProgramFinder>,
     pub user: String,
@@ -221,6 +222,9 @@ impl CoreConfig {
                 .ok()
                 .filter(|v| !v.is_empty()),
             codex_executable: std::env::var("SWITCHYARD_CODEX")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            opencode_executable: std::env::var("SWITCHYARD_OPENCODE")
                 .ok()
                 .filter(|v| !v.is_empty()),
             user,

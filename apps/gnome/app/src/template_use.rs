@@ -5,6 +5,7 @@ use crate::ctx::Ctx;
 use crate::template_editor::{message_label, show_message};
 use crate::util::*;
 use adw::prelude::*;
+use app_core::api_types::Template;
 use app_core::templates::{parts, summary, Fill};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

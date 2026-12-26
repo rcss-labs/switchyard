@@ -340,7 +340,7 @@ public enum TelemetryPreviewState: Equatable, Sendable {
     }
 
     nonisolated public static func toolName(_ agent: String) -> String {
-        AgentKind.allCases.first { $0.rawValue == agent }?.label ?? CopyText.visible(agent)
+        AgentKinds.builtIn.rows.first { $0.wire.rawValue == agent }?.name ?? CopyText.visible(agent)
     }
 
     public func toolLines(_ tool: TelemetryTool) -> TelemetryToolLines {

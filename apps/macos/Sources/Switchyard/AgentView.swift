@@ -136,6 +136,19 @@ struct BannerRow: View {
     private var pane: DirectPaneState { .of(session, in: store, model: model) }
 
     var body: some View {
+        VStack(spacing: 0) {
+            // A reason Core gives for an agent that has not failed (Switchyard cannot see what OpenCode does) is shown as written.
+            if let reason = session.bannerReason {
+                row(tint: .orange, icon: "exclamationmark.triangle.fill") {
+                    // Without a limit the row asks for one line per word at its narrowest, and pushes the page out under the toolbar.
+                    Text(verbatim: reason).fontWeight(.semibold).lineLimit(3).fixedSize(horizontal: false, vertical: true).help(reason)
+                } actions: {}
+            }
+            current
+        }
+    }
+
+    @ViewBuilder private var current: some View {
         if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
             // The terminal area says it itself, with the same button.
             EmptyView()

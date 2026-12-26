@@ -129,6 +129,7 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
             "/usr/bin:/bin".into(),
         )),
         codex_executable: None,
+        opencode_executable: None,
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_secs(1),

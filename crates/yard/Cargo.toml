@@ -15,12 +15,14 @@ path = "src/main.rs"
 [dependencies]
 switchyard-proto.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value`: a configuration of OpenCode is added to without its keys being put in another order.
+serde_json = { workspace = true, features = ["raw_value"] }
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 base64 = "0.23.1"
 sha2 = "0.10"
+ureq = { version = "3", default-features = false }
 # Databases. No crate of these needs a C compiler. TLS is `rustls` with Graviola, and never the
 # process's default provider: in a workspace build that may be Core's.
 switchyard-secrets.workspace = true

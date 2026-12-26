@@ -3,10 +3,14 @@
 use crate::attach_ui::FilesPart;
 use crate::ctx::on_main;
 use crate::ctx::{Ctx, UiCommand};
+use crate::kind_notes::{chosen, names, position};
 use crate::suggest_ui::SuggestUi;
 use crate::template_use::TemplatePart;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, Kind};
+use app_core::api_types::Template;
+use app_core::forms::shows_remote_control;
 use app_core::forms::*;
 use app_core::markdown::graduate_destination;
 use app_core::state::AppState;
@@ -20,16 +24,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use switchyard_proto::*;
 
-const AGENT_CHOICES: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
-
-fn agent_names() -> Vec<&'static str> {
-    AGENT_CHOICES.iter().map(|a| agent_kind_label(*a)).collect()
-}
-
 /// The switch "Remote control" under the agent's choices, or None for a Core that has no such setting. It
 /// starts as that setting says. For Codex it is off and cannot be used, and says why; going back to Claude
 /// Code brings back what was chosen.
-fn remote_control_row(state: &AppState, agent: &adw::ComboRow) -> Option<adw::SwitchRow> {
+fn remote_control_row(
+    state: &AppState,
+    agent: &adw::ComboRow,
+    choices: &Rc<Vec<Kind>>,
+) -> Option<adw::SwitchRow> {
     if !state.remote_control_known {
         return None;
     }
@@ -41,10 +43,12 @@ fn remote_control_row(state: &AppState, agent: &adw::ComboRow) -> Option<adw::Sw
     row.set_active(wanted.get());
     let update = {
         let (row, agent, wanted) = (row.clone(), agent.clone(), wanted.clone());
+        let choices = choices.clone();
         move || {
-            let kind = AGENT_CHOICES[agent.selected() as usize % 2];
+            let kind = chosen(&choices, agent.selected());
+            row.set_visible(shows_remote_control(kind));
             row.set_subtitle(remote_control_note(kind));
-            if kind == AgentKind::Claude {
+            if agent_kinds::can(kind, "remote_control") {
                 row.set_sensitive(true);
                 row.set_active(wanted.get());
             } else {
@@ -92,6 +96,33 @@ fn text_view(min_height: i32) -> (gtk::TextView, gtk::Frame) {
     let frame = gtk::Frame::new(None);
     frame.set_child(Some(&scroller));
     (view, frame)
+}
+
+/// What follows the chosen kind besides remote control: the note under the form, and whether
+/// the files of the form take pictures.
+fn follow_kind(
+    ctx: &Rc<Ctx>,
+    agent: &adw::ComboRow,
+    choices: &Rc<Vec<Kind>>,
+    files: &Option<Rc<FilesPart>>,
+) -> gtk::Label {
+    let note = crate::kind_notes::label();
+    let update = {
+        let (ctx, note, choices) = (ctx.clone(), note.clone(), choices.clone());
+        let files = files.clone();
+        move |row: &adw::ComboRow| {
+            let kind = chosen(&choices, row.selected());
+            crate::kind_notes::show(&ctx, &note, &[kind]);
+            if let Some(files) = &files {
+                files.no_pictures_for(
+                    (!agent_kinds::takes_pictures(kind)).then(|| agent_kinds::name(kind)),
+                );
+            }
+        }
+    };
+    update(agent);
+    agent.connect_selected_notify(update);
+    note
 }
 
 /// Known repositories as a quick pick that fills the path entry.
@@ -271,10 +302,12 @@ fn new_agent_form(
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
     let mut defaults = NewAgentForm::new(&settings);
+    defaults.agent = state.default_agent();
+    let choices = Rc::new(agent_kinds::offered(&state));
     // The tool with more left, when the owner asked for that.
     let suggested = app_core::limits::suggested(&state);
     if let Some(agent) = suggested {
-        defaults.agent = agent;
+        defaults.agent = agent.into();
     }
     let hosts = host_names(&state);
 
@@ -341,11 +374,8 @@ fn new_agent_form(
     let setup = group("Agent", "");
     let agent = combo_row(
         "Agent",
-        &agent_names(),
-        AGENT_CHOICES
-            .iter()
-            .position(|a| *a == defaults.agent)
-            .unwrap_or(0) as u32,
+        &names(&choices),
+        position(&choices, defaults.agent),
     );
     let host = combo_row("Host", &refs(&hosts), 0);
     host.set_widget_name("sy-new-host");
@@ -354,19 +384,17 @@ fn new_agent_form(
     agent.set_widget_name("sy-new-agent-tool");
     if let Some(more) = suggested {
         // Said only while it is the one chosen.
-        let words = format!(
-            "{} has more left",
-            app_core::viewmodel::agent_kind_label(more)
-        );
+        let words = format!("{} has more left", agent_kinds::name(more.into()));
+        let choices = choices.clone();
         let say = move |row: &adw::ComboRow| {
-            let chosen = AGENT_CHOICES.get(row.selected() as usize) == Some(&more);
-            row.set_subtitle(if chosen { &words } else { "" });
+            let is_more = chosen(&choices, row.selected()) == Kind::from(more);
+            row.set_subtitle(if is_more { &words } else { "" });
         };
         say(&agent);
         agent.connect_selected_notify(say);
     }
     setup.add(&host);
-    let remote_control = remote_control_row(&state, &agent);
+    let remote_control = remote_control_row(&state, &agent, &choices);
     if let Some(row) = &remote_control {
         setup.add(row);
     }
@@ -374,7 +402,8 @@ fn new_agent_form(
         setup.add(&preview);
     }
     content.append(&setup);
-    suggest.set_agent_source(&agent);
+    content.append(&follow_kind(ctx, &agent, &choices, &files));
+    suggest.set_agent_source(&agent, &choices);
     // Typing that pauses is sent for a suggestion; the owner's own choices always win.
     // The words as they were given; any change of them ends this.
     // A blank added to the given text is not the owner's word to use it.
@@ -468,6 +497,7 @@ fn new_agent_form(
                 state.clone(),
                 settings.clone(),
             );
+            let choices = choices.clone();
             let basics = basics.clone();
             move |template| {
                 // It is about an agent with nothing behind it.
@@ -495,9 +525,9 @@ fn new_agent_form(
                     WorkspaceKind::Folder => folder.set_text(path),
                     _ => {}
                 }
-                let wanted = t.agent.or(suggested).unwrap_or(settings.default_agent);
-                let at = AGENT_CHOICES.iter().position(|a| *a == wanted);
-                agent.set_selected(at.unwrap_or(0) as u32);
+                let wanted = t.agent.or(suggested.map(Kind::from));
+                let wanted = wanted.unwrap_or_else(|| state.default_agent());
+                agent.set_selected(position(&choices, wanted));
                 set_hosts(
                     &host,
                     &hosts,
@@ -545,7 +575,9 @@ fn new_agent_form(
             base_branch.clone(),
             auto_branch.clone(),
         );
+        let choices = choices.clone();
         move |_| {
+            let kind_chosen = chosen(&choices, agent.selected());
             let used = templates
                 .as_ref()
                 .and_then(|p| p.fill())
@@ -569,7 +601,7 @@ fn new_agent_form(
                     None => name.text().to_string(),
                 },
                 color: used.as_ref().map_or("grey".into(), |t| t.color.clone()),
-                agent: Some(AGENT_CHOICES[agent.selected() as usize % 2]),
+                agent: Some(kind_chosen),
                 host: hosts
                     .borrow()
                     .get(host.selected() as usize)
@@ -585,7 +617,10 @@ fn new_agent_form(
                 first_prompt: used
                     .as_ref()
                     .map_or_else(|| text_of(&prompt), |t| t.first_prompt.clone()),
-                remote_control: remote.as_ref().map(|row| row.is_active()),
+                remote_control: remote
+                    .as_ref()
+                    .filter(|_| agent_kinds::can(kind_chosen, "remote_control"))
+                    .map(|row| row.is_active()),
             };
             crate::tickets::save_dialog(&ctx, &parent, template);
         }
@@ -615,6 +650,7 @@ fn new_agent_form(
         let hosts = hosts.clone();
         let (templates, base_branch) = (templates.clone(), base_branch.clone());
         let starting = starting.clone();
+        let choices = choices.clone();
         move |button| {
             if starting.get() {
                 return;
@@ -631,7 +667,7 @@ fn new_agent_form(
                 branch: branch.text().to_string(),
                 base_branch: base_branch.borrow().clone(),
                 folder_path: folder.text().to_string(),
-                agent: AGENT_CHOICES[agent.selected() as usize % 2],
+                agent: chosen(&choices, agent.selected()),
                 host: hosts
                     .borrow()
                     .get(host.selected() as usize)
@@ -659,9 +695,10 @@ fn new_agent_form(
             let (dlg, error, button, ctx2) =
                 (dlg.clone(), error.clone(), button.clone(), ctx.clone());
             let (starting, templates) = (starting.clone(), templates.clone());
+            let kind = form.agent;
             ctx.call::<Session>(
                 method::SESSIONS_CREATE,
-                serde_json::to_value(&request).unwrap_or(Value::Null),
+                agent_kinds::create_params(&request, kind),
                 move |result| {
                     starting.set(false);
                     button.set_sensitive(templates.as_ref().is_none_or(|p| p.is_complete()));
@@ -673,6 +710,7 @@ fn new_agent_form(
                     }
                     match result {
                         Ok(session) => {
+                            crate::kind_notes::started(&ctx2, kind);
                             dlg.close();
                             ctx2.command(UiCommand::OpenAgent(session.id, None));
                         }
@@ -700,7 +738,12 @@ pub fn send_to_agent(
         return None;
     };
     let settings = state.settings.clone().unwrap_or_default();
-    let form0 = SendToAgentForm::new(&item, &settings, &state.repos);
+    let mut form0 = SendToAgentForm::new(&item, &settings, &state.repos);
+    form0.agent = state
+        .repos
+        .first()
+        .map_or_else(|| state.default_agent(), |r| state.kind_defaults.of_repo(r));
+    let choices = Rc::new(agent_kinds::offered(&state));
     let hosts = host_names(&state);
 
     let content = pref_page_box();
@@ -731,19 +774,12 @@ pub fn send_to_agent(
     content.append(&suggest.hint);
 
     let setup = group("Agent", "");
-    let agent = combo_row(
-        "Agent",
-        &agent_names(),
-        AGENT_CHOICES
-            .iter()
-            .position(|a| *a == form0.agent)
-            .unwrap_or(0) as u32,
-    );
+    let agent = combo_row("Agent", &names(&choices), position(&choices, form0.agent));
     let host = combo_row("Host", &refs(&hosts), 0);
     let hosts = Rc::new(RefCell::new(hosts));
     setup.add(&agent);
     setup.add(&host);
-    let remote_control = remote_control_row(&state, &agent);
+    let remote_control = remote_control_row(&state, &agent, &choices);
     if let Some(row) = &remote_control {
         setup.add(row);
     }
@@ -752,7 +788,9 @@ pub fn send_to_agent(
     }
     content.append(&setup);
     let files = files_group(ctx, &content);
-    suggest.set_agent_source(&agent);
+    // Under the group of the agent, above the files.
+    content.insert_child_after(&follow_kind(ctx, &agent, &choices, &files), Some(&setup));
+    suggest.set_agent_source(&agent, &choices);
     host.connect_selected_notify({
         let (suggest, hosts) = (suggest.clone(), hosts.clone());
         move |h| {
@@ -836,6 +874,7 @@ pub fn send_to_agent(
                 suggest.clone(),
             );
             let (state, settings, form0) = (state.clone(), settings.clone(), form0.clone());
+            let choices = choices.clone();
             move |template| {
                 preview_group.set_visible(template.is_none());
                 brief_note.set_visible(template.is_some());
@@ -860,9 +899,7 @@ pub fn send_to_agent(
                         repo.set_text(path);
                     }
                 }
-                let wanted = t.agent.unwrap_or(form0.agent);
-                let at = AGENT_CHOICES.iter().position(|a| *a == wanted);
-                agent.set_selected(at.unwrap_or(0) as u32);
+                agent.set_selected(position(&choices, t.agent.unwrap_or(form0.agent)));
                 set_hosts(
                     &host,
                     &hosts,
@@ -907,7 +944,7 @@ pub fn send_to_agent(
                 false => "-".to_string(),
             },
             branch: branch.text().to_string(),
-            agent: AGENT_CHOICES[agent.selected() as usize % 2],
+            agent: chosen(&choices, agent.selected()),
             host: hosts
                 .borrow()
                 .get(host.selected() as usize)
@@ -921,6 +958,7 @@ pub fn send_to_agent(
             return;
         }
         let branch_name = form.branch.clone();
+        let kind = form.agent;
         let mut request = match form.to_request() {
             Ok(mut r) => {
                 if let Some(fill) = &fill {
@@ -953,7 +991,7 @@ pub fn send_to_agent(
         let (starting, templates) = (starting.clone(), templates.clone());
         ctx.call::<Session>(
             method::SESSIONS_CREATE,
-            serde_json::to_value(&request).unwrap_or(Value::Null),
+            agent_kinds::create_params(&request, kind),
             move |result| {
                 starting.set(false);
                 button.set_sensitive(templates.as_ref().is_none_or(|p| p.is_complete()));
@@ -965,6 +1003,7 @@ pub fn send_to_agent(
                 }
                 match result {
                     Ok(session) => {
+                        crate::kind_notes::started(&ctx2, kind);
                         dlg.close();
                         ctx2.command(UiCommand::OpenAgent(session.id, None));
                     }

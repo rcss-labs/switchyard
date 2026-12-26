@@ -24,7 +24,7 @@ import Testing
     @Test func oneUnreadableSessionDoesNotHideTheRest() throws {
         let json = """
         {"from":"2026-12-22","to":"2026-12-22","times_since":null,"entries":[],
-         "sessions":[{"id":"a","name":"A","agent":"some-new-agent","created_at":"2026-12-20T10:00:00Z","approvals_allowed":0,"approvals_denied":0,"pull_request":false},
+         "sessions":[{"id":"a","name":"A","agent":7,"created_at":"2026-12-20T10:00:00Z","approvals_allowed":0,"approvals_denied":0,"pull_request":false},
                      {"id":"b","name":"B","agent":"codex","state":"a_future_state","created_at":"2026-12-20T10:00:00Z","approvals_allowed":0,"approvals_denied":0,"pull_request":false}]}
         """
         let h = try CoreJSON.decoder.decode(UsageHistory.self, from: Data(json.utf8))

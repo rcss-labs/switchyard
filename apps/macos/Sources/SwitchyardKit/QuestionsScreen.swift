@@ -104,14 +104,17 @@ extension AppStore {
         if key == .skip { skipQuestion(); return nil }
         let id = active.session.id, ask = active.ask
         var draft = questions.draft(id, ask.key)
-        let controls = AnswerControls.of(ask, agent: active.session.agent, canType: true, terminalOnly: false,
+        let controls = AnswerControls.of(ask, agent: active.session.agent, answers: agentKinds.answerWay(of: active.session.agent),
+                                         canType: true, terminalOnly: false,
                                          busy: questions.isBusy(id) || questions.phase(id, ask.key) == .sent, draft: draft)
         let answerable = canAnswerHere(active) && takesAnswer(active.id, began: began)
         var answer: QuestionAnswer?
         switch key {
         case .yes, .no:
             // Every kind that yes or no answers; a plan is not put into auto mode by one letter.
-            if ask.kind == .permission || ask.kind == .plan || (ask.kind == .message && ask.yesNo) {
+            let answersYesOrNo = ask.kind == .permission || ask.kind == .plan || (ask.kind == .message && ask.yesNo)
+            // A partial permission takes no Yes; its No goes.
+            if answersYesOrNo, key == .no || !ask.incomplete {
                 answer = key == .yes ? .yes(auto: false) : .no
             }
         case .digit(let digit):

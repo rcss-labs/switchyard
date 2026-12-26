@@ -226,6 +226,16 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot pull-failed "$scheme" "agent:ag-docdb:pull:log" --pulls failing
     WAIT=7 shot pull-ready "$scheme" "agent:ag-docdb:pull" --pulls ready
 
+    # OpenCode, the third kind: the start form that says what it cannot do, and its row in Settings.
+    # The Programs group is low on the page: run with SIZE=1440x1600 to see it.
+    WAIT=7 shot kinds-new-agent "$scheme" "new-agent:bottom" --kinds --default-agent opencode
+    WAIT=7 WINDOW=360x400 shot kinds-new-agent-small "$scheme" "new-agent:bottom" --kinds --default-agent opencode
+    WAIT=7 shot kinds-agents "$scheme" "settings:agents" --kinds
+    WAIT=7 WINDOW=360x1600 shot kinds-agents-narrow "$scheme" "settings:agents" --kinds
+
+    # The picture in screenshots/ is taken with SIZE=1000x1300.
+    WAIT=7 shot settings-telemetry "$scheme" "settings:telemetry" --telemetry problem
+
     # Search old work: the results, and a conversation at its match.
     shot search-results "$scheme" "search:multipart" --search
     WAIT=8 shot search-conversation "$scheme" "search:multipart:read:claude:aa1" --search

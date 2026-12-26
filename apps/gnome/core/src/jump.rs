@@ -1,12 +1,13 @@
 //! The jump field: what is found in it, in what order, and what Return takes. The same rules as the
 //! Mac app's (docs/superpowers/specs/2026-12-23-answer-and-find-design.md, section 5).
 
+use crate::agent_kinds::{self, Answers};
 use crate::questions::screen::open_questions;
 use crate::questions::AskKind;
 use crate::state::AppState;
 use crate::viewmodel::{agent_title, readable_id, shown_key};
 use chrono::{DateTime, Utc};
-use switchyard_proto::{AgentKind, Session, SessionState, WorkspaceKind};
+use switchyard_proto::{Session, SessionState, WorkspaceKind};
 
 /// The most entries of one group.
 const PER_GROUP: usize = 6;
@@ -108,11 +109,18 @@ pub fn results(
                 continue;
             };
             let ask = &question.ask;
-            // Claude's waiting hook takes a permission or a plan; anything else is typed.
-            let by_hook = session.agent == AgentKind::Claude && ask.kind == AskKind::Permission;
-            let yes_or_no =
-                ask.kind == AskKind::Permission || (ask.kind == AskKind::Message && ask.yes_no);
-            if !yes_or_no || !state.answers_supported || !(by_hook || can_type(&session.id)) {
+            // A waiting hook or the agent's server takes a permission; anything else is typed.
+            let answers = agent_kinds::answers(agent_kinds::kind_of(session));
+            let by_hook =
+                matches!(answers, Answers::Hook | Answers::Api) && ask.kind == AskKind::Permission;
+            // A permission whose parts are known only gets its Yes in the terminal.
+            let yes_or_no = (ask.kind == AskKind::Permission && !ask.incomplete)
+                || (ask.kind == AskKind::Message && ask.yes_no);
+            if answers == Answers::Unknown
+                || !yes_or_no
+                || !state.answers_supported
+                || !(by_hook || can_type(&session.id))
+            {
                 continue;
             }
             let mut yes = entry(

@@ -2,12 +2,13 @@
 //! with the period before. Same rules as `ModelUsage.swift` of the Mac app, so both show the same numbers.
 //! No GTK and no I/O.
 
+use crate::agent_kinds::Kind;
 use crate::api_types::{UsageHistory, UsageSession, DELETED_AGENT};
 use crate::usage::{known_model, model_label, Metric, NOT_AVAILABLE};
 use chrono::{Duration, NaiveDate};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use switchyard_proto::{AgentKind, TokenUsage, UsageEntry};
+use switchyard_proto::{TokenUsage, UsageEntry};
 
 /// What one agent used of one model.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,7 +36,7 @@ pub struct ModelUsage {
     /// The name on screen; dated versions of one model are one.
     pub name: String,
     /// The tool, when every agent that used the model ran in the same one.
-    pub tool: Option<AgentKind>,
+    pub tool: Option<Kind>,
     /// More than one tool used it.
     pub used_by_both_tools: bool,
     /// None when no price is known for it.
@@ -217,7 +218,7 @@ impl ModelReport {
                         .unwrap_or(Ordering::Equal)
                         .then_with(|| a.id.cmp(&b.id))
                 });
-                let tools: BTreeSet<AgentKind> = entries
+                let tools: BTreeSet<Kind> = entries
                     .iter()
                     .filter_map(|e| sessions.get(e.session_id.as_str()).and_then(|s| s.agent))
                     .collect();
@@ -562,9 +563,9 @@ mod tests {
             cents(opus.cost.map(|c| c / opus.agents.len() as f64)),
             Some(2446)
         );
-        assert_eq!(opus.tool, Some(AgentKind::Claude));
+        assert_eq!(opus.tool, Some(Kind::CLAUDE));
         // GPT-5 Codex was only used by Codex; Haiku only by Claude Code.
-        assert_eq!(r.models[1].tool, Some(AgentKind::Codex));
+        assert_eq!(r.models[1].tool, Some(Kind::CODEX));
     }
 
     #[test]

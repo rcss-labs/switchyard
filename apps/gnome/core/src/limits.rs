@@ -181,6 +181,7 @@ pub fn summary(limits: &Limits, now: DateTime<Utc>) -> String {
         let short = match tool.agent {
             AgentKind::Claude => "Claude",
             AgentKind::Codex => "Codex",
+            AgentKind::Opencode => switchyard_proto::kinds::of(tool.agent).name,
         };
         on_host(short, tool, " (", ")")
     };

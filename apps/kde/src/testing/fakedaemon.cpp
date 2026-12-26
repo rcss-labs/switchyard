@@ -315,6 +315,7 @@ void FakeDaemon::install()
     installCopies();
     installInsight();
     installServers();
+    installKinds();
     installCalendar();
     s.setHandler("system.ping", [this](const QJsonObject &) {
         QJsonObject out{{"version", "0.1.0-fake"}};
@@ -415,7 +416,8 @@ void FakeDaemon::install()
             const bool text = answer.contains("text");
             const QJsonObject enter{{"key", "enter"}};
             QJsonArray steps;
-            if (answer.contains("in_terminal")) {
+            const bool byApi = x.agent == fromWire<AgentKind>("opencode") && !typedAnyway; // posted to its server: no keys
+            if (answer.contains("in_terminal") || byApi) {
             } else if (typedAnyway) {
                 const QString said = text ? answer.value("text").toString() : answer.contains("no") ? "no" : "yes";
                 steps = {QJsonObject{{"paste", said}}, enter};
@@ -798,7 +800,8 @@ void FakeDaemon::install()
         if (!programsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
         QJsonArray out;
         const QJsonObject current = settings.toJson();
-        for (const QString agent : {"claude", "codex"}) {
+        const QStringList agents = capabilities.contains("agent_opencode") ? QStringList{"claude", "codex", "opencode"} : QStringList{"claude", "codex"};
+        for (const QString &agent : agents) {
             QString set = current.value(agent + "_path").toString();
             if (set.startsWith("~/")) set = "/home/sam/" + set.mid(2);
             QJsonObject o{{"agent", agent}};
@@ -813,7 +816,7 @@ void FakeDaemon::install()
                 o["problem"] = QString("%1 was not found").arg(agent);
             } else {
                 o["source"] = "found";
-                o["path"] = agent == "claude" ? "/home/sam/.local/bin/claude" : "/usr/local/bin/codex";
+                o["path"] = agent == "claude" ? "/home/sam/.local/bin/claude" : agent == "codex" ? "/usr/local/bin/codex" : "/home/sam/.opencode/bin/opencode";
                 o["problem"] = QJsonValue();
             }
             out.append(o);
@@ -839,7 +842,7 @@ void FakeDaemon::install()
             h.sshTarget = p.value("ssh_target").toString();
             h.status = HostStatus::Connecting;
         }
-        for (auto [key, path] : {std::pair{"claude_path", &h.claudePath}, {"codex_path", &h.codexPath}})
+        for (auto [key, path] : {std::pair{"claude_path", &h.claudePath}, {"codex_path", &h.codexPath}, {"opencode_path", &h.opencodePath}})
             if (p.contains(key)) *path = p.value(key).toString();
         hosts.insert(h.name, h);
         return FakeReply::ok(h.toJson());

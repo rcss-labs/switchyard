@@ -247,6 +247,16 @@ private slots:
         QVERIFY(s->question->questions.isEmpty());
     }
 
+    /// A permission whose parts are not all known says so; a question that does not say it is not incomplete.
+    void aQuestionSaysWhenOnlyPartsOfItAreKnown()
+    {
+        const auto partial = Question::fromJson(obj(R"({"id":"p","kind":"permission","title":"t","incomplete":true})"));
+        QVERIFY(partial && partial->incomplete);
+        QVERIFY(partial->toJson().value("incomplete").toBool());
+        const auto whole = Question::fromJson(obj(R"({"id":"p","kind":"permission","title":"t"})"));
+        QVERIFY(whole && !whole->incomplete);
+    }
+
     void connectorEventsAndNoticesAreRead()
     {
         const auto changed = Event::fromJson(obj(R"({"type":"connectors_changed","data":{}})"));

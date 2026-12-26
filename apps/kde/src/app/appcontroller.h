@@ -130,6 +130,13 @@ class AppController : public QObject {
     // unsupported (an older Core without the method: show no status line) or error.
     Q_PROPERTY(QVariantList programs READ programs NOTIFY programsChanged)
     Q_PROPERTY(QString programsState READ programsState NOTIFY programsChanged)
+    // The kinds of agent (agents.kinds, models/agentkinds.h), in the order to offer them: {wire, name, program,
+    // abilities}. `kindByWire` has the same by word. `kindsSupported`: the Core knows more than the two built in.
+    Q_PROPERTY(QVariantList agentKinds READ agentKinds NOTIFY agentKindsChanged)
+    Q_PROPERTY(QVariantMap kindByWire READ kindByWire NOTIFY agentKindsChanged)
+    Q_PROPERTY(bool kindsSupported READ kindsSupported NOTIFY agentKindsChanged)
+    /// Said once, when the first OpenCode agent is there.
+    Q_PROPERTY(bool openCodeNotice READ openCodeNotice NOTIFY openCodeNoticeChanged)
     // Updates (docs/api.md "Updates"). All of this stays hidden when Core has no updates.* methods.
     Q_PROPERTY(bool updateSupported READ updateSupported NOTIFY updateChanged)
     Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY updateChanged)
@@ -191,6 +198,11 @@ public:
     bool extensionsSupported() const { return m_extensionsSupported; }
     QVariantList programs() const { return m_programs; }
     QString programsState() const { return m_programsState; }
+    QVariantList agentKinds() const;
+    QVariantMap kindByWire() const;
+    bool kindsSupported() const { return m_client.hasCapability(QStringLiteral("agent_opencode")); }
+    bool openCodeNotice() const { return m_openCodeNotice; }
+    Q_INVOKABLE void dismissOpenCodeNotice();
 
     bool updateSupported() const { return m_updateSupported; }
     QVariantMap updateInfo() const;
@@ -437,6 +449,8 @@ Q_SIGNALS:
     void extensionsChanged();
     void updateChanged();
     void programsChanged();
+    void agentKindsChanged();
+    void openCodeNoticeChanged();
     void themeChanged();
     void windowShownChanged();
     /// The app should start the installed executable again and quit (Core is newer). Emitted once per version.
@@ -559,6 +573,10 @@ private:
     bool m_extensionsLoaded = false;
     QVariantList m_programs;
     QString m_programsState = QStringLiteral("idle");
+    /// An answer that fails is asked for again after 5 s, at most three times (`attempt` counts them).
+    void loadAgentKinds(int attempt = 0);
+    void lookForOpenCode();
+    bool m_openCodeNotice = false, m_openCodeNoticeDone = false;
     QStringList m_coreStartCommand{QStringLiteral("systemctl"), QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("switchyard-core.service")};
     sy::UpdateStatus m_update;
     bool m_updateSupported = false, m_installRequested = false, m_sawInstalling = false, m_installingWhileConnected = false;

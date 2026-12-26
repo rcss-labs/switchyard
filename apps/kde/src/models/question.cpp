@@ -1,3 +1,4 @@
+#include "models/agentkinds.h"
 #include "models/question.h"
 
 #include <algorithm>
@@ -39,10 +40,12 @@ QString lettersAndDigits(const QString &text)
     return out;
 }
 
-/// Claude takes yes, no and choices to a dialog through its hook. Everything else is typed.
+/// Claude takes yes, no and choices to a dialog through its hook, and Core posts a yes and a no to a kind that is
+/// answered through its server. Everything else is typed.
 bool needsTyping(const QJsonObject &answer, AgentAsk::Kind kind, AgentKind agent)
 {
-    return kind == AgentAsk::Kind::Message || kind == AgentAsk::Kind::Finished || agent == AgentKind::Codex || answer.contains(QLatin1String("text"));
+    return kind == AgentAsk::Kind::Message || kind == AgentAsk::Kind::Finished || agent_kinds::answers(agent) == QLatin1String("keys")
+           || answer.contains(QLatin1String("text"));
 }
 
 } // namespace
@@ -87,7 +90,7 @@ std::optional<AgentAsk> askOf(const Session &session)
         } else if (session.waitingReason == WaitingReason::Terminal) {
             ask.key = QStringLiteral("terminal");
             ask.kind = AgentAsk::Kind::Terminal;
-            ask.text = QString("%1 is asking something. Answer it in the terminal.").arg(session.agent == AgentKind::Codex ? "Codex" : "Claude Code");
+            ask.text = QString("%1 is asking something. Answer it in the terminal.").arg(agent_kinds::name(session.agent));
         } else {
             return std::nullopt;
         }
@@ -103,6 +106,7 @@ std::optional<AgentAsk> askOf(const Session &session)
     ask.detail = nonBlank(q.detail);
     ask.questions = q.questions;
     ask.yesNo = q.yesNo;
+    ask.incomplete = q.incomplete;
     ask.asker = nonBlank(q.from);
     if (q.count > 1) ask.place = QString("%1 of %2").arg(q.position).arg(q.count);
     return ask;
@@ -178,7 +182,10 @@ QString pasteInput(const QString &text)
 AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool canType, bool terminalOnly, bool busy, const AnswerDraft &draft)
 {
     AnswerControls controls;
-    if (terminalOnly) return controls;
+    const QString answers = agent_kinds::answers(agent);
+    const bool api = answers == QLatin1String("api");
+    // A way of answering that this app does not know is not offered: the terminal is there.
+    if (terminalOnly || !agent_kinds::answersKnown(agent)) return controls;
     bool held = false;
     // Whether it can be used now. What needs typing waits for the terminal to be here.
     auto usable = [&](const QJsonObject &answer) {
@@ -194,8 +201,14 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
     QString placeholder;
     switch (ask.kind) {
     case AgentAsk::Kind::Permission:
-        controls.buttons = {button("Yes", answer::yes(), true), button("No", answer::no())};
-        placeholder = QStringLiteral("No, do this instead\u2026");
+        // Its server takes once or reject, and no words. Of a partial one only the No; the terminal gives the Yes.
+        if (ask.incomplete) {
+            controls.buttons = {button("No", answer::no())};
+            controls.reason = QStringLiteral("Answer Yes in the terminal.");
+        } else {
+            controls.buttons = {button("Yes", answer::yes(), true), button("No", answer::no())};
+        }
+        if (!api) placeholder = QStringLiteral("No, do this instead\u2026");
         break;
     case AgentAsk::Kind::Plan:
         controls.buttons = {button("Yes, auto mode", answer::yes(true), true), button("Yes, ask me about edits", answer::yes())};
@@ -227,7 +240,10 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
         controls.placeholder = placeholder;
         controls.send = Button{"Send", answer::text(text), controls.buttons.isEmpty(), enabled && !text.isEmpty()};
     }
-    if (held) controls.reason = QStringLiteral("This agent's terminal is not open here, so nothing can be typed into it.");
+    if (held) {
+        const QString heldWords = QStringLiteral("This agent's terminal is not open here, so nothing can be typed into it.");
+        controls.reason = controls.reason.isEmpty() ? heldWords : heldWords + QLatin1Char(' ') + controls.reason;
+    }
     return controls;
 }
 

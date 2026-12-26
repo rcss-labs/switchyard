@@ -1,7 +1,8 @@
 //! Answering from the notification: what a notification about one question says and offers.
 
-use crate::questions::{AgentAsk, AskKind};
-use switchyard_proto::{AgentKind, Answer, Session};
+use crate::agent_kinds::{self, Answers};
+use crate::questions::{AgentAsk, AskKind, INCOMPLETE_YES};
+use switchyard_proto::{Answer, Session};
 
 pub const ALREADY_ANSWERED: &str = "That question is already answered.";
 
@@ -43,12 +44,23 @@ impl AskNotice {
             (_, Some(what)) => format!("{}: {what}", ask.title),
             (_, None) => ask.title.clone(),
         };
-        let hook_takes = session.agent == AgentKind::Claude
-            && matches!(
+        let body = if ask.incomplete {
+            format!("{body}\n{INCOMPLETE_YES}")
+        } else {
+            body
+        };
+        // What needs no typing: a waiting hook takes these, a server only a permission.
+        let answers = agent_kinds::answers(agent_kinds::kind_of(session));
+        let hook_takes = match answers {
+            Answers::Hook => matches!(
                 ask.kind,
                 AskKind::Permission | AskKind::Plan | AskKind::Choice
-            );
-        let answerable = can_type || hook_takes;
+            ),
+            Answers::Api => ask.kind == AskKind::Permission,
+            Answers::Keys | Answers::Unknown => false,
+        };
+        // A way of answering this app does not know offers nothing, not even where it could type.
+        let answerable = answers != Answers::Unknown && (can_type || hook_takes);
         let yes_no = || {
             vec![
                 ("Yes".to_string(), Answer::Yes { mode: None }),
@@ -57,6 +69,13 @@ impl AskNotice {
         };
         let (mut choices, mut open) = (vec![], false);
         match ask.kind {
+            // Its Yes is given in the terminal: only No, and the terminal to open.
+            AskKind::Permission if ask.incomplete => {
+                if answerable {
+                    choices = vec![("No".to_string(), Answer::No {})];
+                }
+                open = true;
+            }
             AskKind::Permission | AskKind::Plan if answerable => choices = yes_no(),
             AskKind::Message if answerable && ask.yes_no => choices = yes_no(),
             AskKind::Choice if answerable => match ask.questions.as_slice() {

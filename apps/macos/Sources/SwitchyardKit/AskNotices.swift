@@ -30,7 +30,7 @@ public struct AskNotice: Equatable, Sendable {
     }
 
     /// `canType`: the agent's terminal runs here. Without it, only what Claude's hook takes is offered.
-    static func of(_ session: Session, ask: AgentAsk, id: String, name: String, canType: Bool) -> AskNotice {
+    static func of(_ session: Session, ask: AgentAsk, id: String, name: String, canType: Bool, answers: AnswerWay) -> AskNotice {
         let what: String? = switch ask.kind {
         case .permission: ask.detail ?? ask.text
         case .choice: ask.questions.map(\.question).joined(separator: "\n")
@@ -38,13 +38,15 @@ public struct AskNotice: Equatable, Sendable {
         case .terminal, .unknown: nil
         }
         // A choice and a message say what they ask themselves.
-        let body = (ask.kind == .choice || ask.kind == .message) ? what ?? ask.title : [ask.title, what].compactMap { $0 }.joined(separator: ": ")
+        var body = (ask.kind == .choice || ask.kind == .message) ? what ?? ask.title : [ask.title, what].compactMap { $0 }.joined(separator: ": ")
+        if ask.incomplete { body += "\n" + AnswerControls.answerYesInTerminal }
         var notice = AskNotice(id: id, sessionId: session.id, key: ask.key, title: name, body: body)
         let typed = AnswerControls.needsTyping(.choices([:]), kind: ask.kind, agent: session.agent)
-        guard canType || !typed, ask.kind != .terminal, ask.kind != .unknown else { notice.open = true; return notice }
-        let yesNo = [Choice(title: "Yes", answer: .yes(auto: false)), Choice(title: "No", answer: .no)]
+        guard canType || !typed, ask.kind != .terminal, ask.kind != .unknown, answers != .unknown else { notice.open = true; return notice }
+        let no = Choice(title: "No", answer: .no)
+        let yesNo = [Choice(title: "Yes", answer: .yes(auto: false)), no]
         switch ask.kind {
-        case .permission, .plan: notice.choices = yesNo; notice.reply = canType
+        case .permission, .plan: notice.choices = ask.incomplete ? [no] : yesNo; notice.reply = canType && answers != .api
         case .message: notice.choices = ask.yesNo ? yesNo : []; notice.reply = true
         case .finished: notice.reply = true
         case .choice:
@@ -86,7 +88,7 @@ extension AppStore {
         // The same question again replaces its notification.
         let out = askNotices[id].flatMap { $0.key == ask.key ? $0.id : nil }
         let notice = AskNotice.of(session, ask: ask, id: out ?? "ask-\(id)-\(UUID().uuidString)", name: self.title(for: session),
-                                  canType: questions.terminal?(id)?.canType == true)
+                                  canType: questions.terminal?(id)?.canType == true, answers: agentKinds.answerWay(of: session.agent))
         askNotices[id] = notice
         notifier.ask(notice)
     }

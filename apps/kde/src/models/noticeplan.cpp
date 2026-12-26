@@ -1,3 +1,4 @@
+#include "models/agentkinds.h"
 #include "models/noticeplan.h"
 
 #include "models/question.h"
@@ -39,11 +40,19 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
         const QString what = q->kind == QLatin1String("permission") ? q->title + QStringLiteral(": ") + (q->detail.isEmpty() ? q->text : q->detail)
                            : q->kind == QLatin1String("plan") ? q->title + QLatin1Char('\n') + q->text : q->text;
         if (!what.trimmed().isEmpty()) plan.body = what.size() > kBody ? what.left(kBody) + QChar(0x2026) : what;
+        if (q->kind == QLatin1String("permission") && q->incomplete) plan.body += QStringLiteral("\nAnswer Yes in the terminal.");
     }
-    // Without the terminal here, only what Claude's hook takes: a yes, a no, a choice.
-    const bool hook = q && session->agent == AgentKind::Claude
-                      && (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")
-                          || (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi));
+    if (!agent_kinds::answersKnown(session->agent)) {
+        plan.buttons = {openButton()};
+        return plan;
+    }
+    // Without the terminal here, only what Claude's hook takes (a yes, a no, a choice), or what is posted to a server.
+    const QString answers = agent_kinds::answers(session->agent);
+    const bool api = answers == QLatin1String("api");
+    const bool hook = q && ((api && q->kind == QLatin1String("permission"))
+                            || (answers == QLatin1String("hook")
+                                && (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")
+                                    || (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi))));
     if (!canType && !hook) {
         plan.buttons = {openButton()};
         return plan;
@@ -52,9 +61,12 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
         plan.reply = true;
         return plan;
     }
-    if (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")) {
+    if (q->kind == QLatin1String("permission") && q->incomplete) {
+        plan.buttons = {{QStringLiteral("No"), answer::no()}, openButton()};
+        plan.reply = false;
+    } else if (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")) {
         plan.buttons = {{QStringLiteral("Yes"), answer::yes()}, {QStringLiteral("No"), answer::no()}};
-        plan.reply = canType;
+        plan.reply = canType && !api;
     } else if (q->kind == QLatin1String("message")) {
         plan.reply = true;
     } else if (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi) {

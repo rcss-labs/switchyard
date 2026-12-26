@@ -125,6 +125,7 @@ std::optional<Question> Question::fromJson(const QJsonObject &o)
     q.dialog = str(o, "dialog");
     q.dialogCommand = str(o, "dialog_command");
     q.yesNo = flag(o, "yes_no");
+    q.incomplete = flag(o, "incomplete");
     for (const auto &v : o.value("questions").toArray()) {
         const QJsonObject c = v.toObject();
         ChoiceQuestion choice{str(c, "question"), str(c, "header"), flag(c, "multi"), {}};
@@ -144,6 +145,7 @@ QJsonObject Question::toJson() const
     putIf(o, "from", from);
     putIf(o, "dialog", dialog);
     putIf(o, "dialog_command", dialogCommand);
+    if (incomplete) o.insert("incomplete", true);
     putTime(o, "asked_at", askedAt);
     QJsonArray all;
     for (const auto &c : questions) {
@@ -326,6 +328,7 @@ std::optional<Host> Host::fromJson(const QJsonObject &o)
     h.updateCommand = str(o, "update_command");
     if (o.value("claude_path").isString()) h.claudePath = str(o, "claude_path");
     if (o.value("codex_path").isString()) h.codexPath = str(o, "codex_path");
+    if (o.value("opencode_path").isString()) h.opencodePath = str(o, "opencode_path");
     h.status = enumField(o, "status", HostStatus::Disconnected);
     return h;
 }
@@ -336,6 +339,7 @@ QJsonObject Host::toJson() const
     putIf(o, "update_command", updateCommand);
     if (claudePath) o.insert("claude_path", *claudePath);
     if (codexPath) o.insert("codex_path", *codexPath);
+    if (opencodePath) o.insert("opencode_path", *opencodePath);
     return o;
 }
 

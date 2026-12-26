@@ -424,6 +424,8 @@ fn handle_line(shared: &Shared, line: &str) {
             // An update status with a phase this version does not know is read as idle.
             let mut params = params.clone();
             crate::updates::tolerate_event(&mut params);
+            // A session of a kind the shared types do not list keeps its word.
+            crate::agent_kinds::tolerate(&mut params);
             // An event type or notice kind this version does not know is skipped, not fatal.
             if let Ok(event) = serde_json::from_value::<Event>(params) {
                 emit(shared, ClientEvent::Event(event));
@@ -462,6 +464,8 @@ fn handle_line(shared: &Shared, line: &str) {
             },
         }));
     } else {
-        callback(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+        let mut result = value.get("result").cloned().unwrap_or(Value::Null);
+        crate::agent_kinds::tolerate(&mut result);
+        callback(Ok(result));
     }
 }

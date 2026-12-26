@@ -321,6 +321,21 @@ async fn a_link_cannot_name_another_host_an_inbox_item_or_attachments() {
 }
 
 #[tokio::test]
+async fn an_agent_on_a_host_cannot_open_an_opencode_agent() {
+    let (mut rig, host) = with_host().await;
+    let opener = id_of(&rig.scratch(json!({"host": "box"})).await);
+    let asked = opening(&opener, json!({"agent": "opencode"}));
+    let answer = on_host(&host, "agents.open", asked).await;
+    let said = (
+        error_code::CONFLICT,
+        "An agent cannot open an OpenCode agent. Name another one with --agent, or ask the \
+         owner to open it in Switchyard.",
+    );
+    assert_eq!(refused(&answer), said);
+    assert_eq!(session_ids(&mut rig).await, std::slice::from_ref(&opener));
+}
+
+#[tokio::test]
 async fn an_opener_of_another_host_is_unknown() {
     let (mut rig, host) = with_host().await;
     let here = id_of(&rig.scratch(json!({})).await);

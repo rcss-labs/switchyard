@@ -2243,11 +2243,72 @@ async fn the_owner_is_told_who_opened_an_agent() {
     let asked = json!({"opener": opener, "name": "second", "workspace": {"kind": "scratch"}});
     rig.ok("agents.open", asked).await;
     let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
-    assert_eq!(said, ["first opened the agent second"]);
+    assert_eq!(said, ["first opened the Claude Code agent second"]);
+
+    let asked = json!({"opener": opener, "name": "third", "agent": "codex",
+        "workspace": {"kind": "scratch"}});
+    let opened = rig.ok("agents.open", asked).await;
+    assert_eq!(opened["agent"], "codex", "{opened}");
+    let said = common::direct::notices(&mut listener, "agent_opened", 1).await;
+    assert_eq!(said, ["first opened the Codex agent third"]);
+}
+
+const NO_OPENCODE: &str = "An agent cannot open an OpenCode agent. Name another one with \
+     --agent, or ask the owner to open it in Switchyard.";
+
+#[tokio::test]
+async fn an_agent_cannot_open_an_opencode_agent_however_it_would_be_chosen() {
+    let mut rig = common::direct::rig().await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let opener = common::direct::id_of(&rig.scratch(json!({})).await);
+    let repo = make_repo(&rig.root);
+    let worktrees = rig.root.join("wt");
+    let worktree = json!({"kind": "worktree", "repo_path": repo});
+
+    let refused = |asked: Value| (asked, error_code::CONFLICT, NO_OPENCODE.to_string());
+    let mut asks = vec![refused(
+        json!({"agent": "opencode", "workspace": worktree.clone()}),
+    )];
+    // The repository's default, then the owner's.
+    let config = json!({"path": repo, "default_base_branch": "main",
+        "default_agent": "opencode", "worktree_root": worktrees});
+    rig.ok("repos.save", json!({ "repo": config })).await;
+    asks.push(refused(json!({"workspace": worktree.clone()})));
+    let mut settings = rig.ok("settings.get", Value::Null).await;
+    settings["default_agent"] = json!("opencode");
+    rig.ok("settings.save", json!({ "settings": settings }))
+        .await;
+    asks.push(refused(json!({"workspace": {"kind": "scratch"}})));
+
+    // The last opener is an OpenCode agent itself.
+    for opened_by_opencode in [false, true] {
+        if opened_by_opencode {
+            let store = rig.store();
+            let mut session = store.get_session(&opener).unwrap().unwrap();
+            session.agent = switchyard_proto::AgentKind::Opencode;
+            store.upsert_session(&session).unwrap();
+        }
+        for (asked, code, message) in &asks {
+            let mut asked = asked.clone();
+            asked["opener"] = json!(opener);
+            let said = rig.err("agents.open", asked.clone()).await;
+            assert_eq!(said, (*code, message.clone()), "{asked}");
+        }
+    }
+    let all = rig.ok("sessions.list", Value::Null).await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+    assert!(!worktrees.exists(), "a worktree was made");
+    let said = common::direct::notices(&mut listener, "agent_opened", 0).await;
+    assert!(said.is_empty(), "{said:?}");
+
+    // The owner's own call is not held to it.
+    let owners = rig.scratch(json!({"agent": "opencode"})).await;
+    assert_eq!(owners["agent"], "opencode", "{owners}");
 }
 
 #[tokio::test]
-async fn agents_kinds_answers_two_until_the_third_is_built() {
+async fn agents_kinds_answers_three() {
     let mut rig = rig().await;
     let answer = rig.ok(1, "agents.kinds", json!({})).await;
     let wires: Vec<&str> = answer["kinds"]
@@ -2256,9 +2317,9 @@ async fn agents_kinds_answers_two_until_the_third_is_built() {
         .iter()
         .map(|k| k["wire"].as_str().unwrap())
         .collect();
-    assert_eq!(wires, ["claude", "codex"]);
+    assert_eq!(wires, ["claude", "codex", "opencode"]);
     let ping = rig.ok(2, "system.ping", Value::Null).await;
-    assert!(!ping["capabilities"]
+    assert!(ping["capabilities"]
         .as_array()
         .unwrap()
         .contains(&json!("agent_opencode")));
@@ -2268,11 +2329,11 @@ async fn agents_kinds_answers_two_until_the_third_is_built() {
 async fn an_emptied_opencode_path_is_cleared() {
     let mut rig = rig().await;
     let mut settings = rig.ok(1, "settings.get", Value::Null).await;
-    settings["opencode_path"] = json!("/opt/opencode");
+    settings["opencode_path"] = json!(cli_script());
     rig.ok(2, "settings.save", json!({"settings": settings}))
         .await;
     let saved = rig.ok(3, "settings.get", Value::Null).await;
-    assert_eq!(saved["opencode_path"], "/opt/opencode");
+    assert_eq!(saved["opencode_path"], cli_script());
     settings["opencode_path"] = json!("");
     rig.ok(4, "settings.save", json!({"settings": settings}))
         .await;

@@ -10,6 +10,7 @@ use crate::graph::{
 use crate::limits_view::LimitsCard;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::Kind;
 use app_core::api_types::UsageHistory;
 use app_core::modelusage::*;
 use app_core::state::{AppState, Remote};
@@ -18,7 +19,6 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use switchyard_proto::AgentKind;
 
 const PERIODS: [(u32, &str); 3] = [(7, "7 days"), (30, "30 days"), (90, "90 days")];
 const REFRESH_SECONDS: u32 = 60;
@@ -1017,6 +1017,10 @@ impl UsageView {
             )
             .unwrap_or_else(|| format!("last {days} days")),
         });
+        if let Some(counted) = report.counted_note() {
+            cost_note.set_text(&format!("{}\n{counted}", cost_note.text()));
+            cost_note.set_wrap(true);
+        }
         let (tokens, tokens_value, tokens_note) = figure("Tokens");
         tokens_value.set_text(&format_figure(
             Metric::Tokens,
@@ -1417,10 +1421,8 @@ impl UsageView {
             return;
         }
         let shown = day;
-        for (tool, css) in [
-            (AgentKind::Claude, "sy-claude"),
-            (AgentKind::Codex, "sy-codex"),
-        ] {
+        for tool in report.tools() {
+            let css = tool_css(tool);
             let value: Option<f64> = match shown {
                 Some(day) => Some(day.value(tool, metric)),
                 None => report.tool_total(tool, metric),
@@ -1484,11 +1486,7 @@ impl UsageView {
                 // A model keeps its colour wherever it is shown.
                 model_css(shown.models.colour(&share.label))
             } else {
-                match share.tool {
-                    Some(AgentKind::Claude) => "sy-claude",
-                    Some(AgentKind::Codex) => "sy-codex",
-                    None => "sy-neutral",
-                }
+                share.tool.map_or("sy-neutral", tool_css)
             });
             row.append(&bar);
             self.shares.append(&row);
@@ -1536,5 +1534,15 @@ fn model_total_text(model: &ModelUsage, metric: Metric) -> String {
 fn clear_flow(flow: &gtk::FlowBox) {
     while let Some(child) = flow.first_child() {
         flow.remove(&child);
+    }
+}
+
+/// The colour of a tool; a kind this app has none for is neutral.
+fn tool_css(tool: Kind) -> &'static str {
+    match tool {
+        Kind::CLAUDE => "sy-claude",
+        Kind::CODEX => "sy-codex",
+        Kind::OPENCODE => "sy-opencode",
+        _ => "sy-neutral",
     }
 }

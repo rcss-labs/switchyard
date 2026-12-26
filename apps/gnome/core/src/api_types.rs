@@ -1,8 +1,9 @@
 //! Result shapes from docs/api.md that `crates/proto` does not define yet.
 
+use crate::agent_kinds::Kind;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
-use switchyard_proto::{AgentKind, Session, SessionState, UsageEntry};
+use switchyard_proto::{AgentKind, Session, SessionState, UsageEntry, WorkspaceKind};
 
 /// Connectors whose tokens Core stores (`connectors.set_token`).
 pub const CONNECTOR_NAMES: &[&str] = &["jira", "github", "slack", "onepassword"];
@@ -92,6 +93,40 @@ where
     Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
+/// `switchyard_proto::Template` with the kind as its word, so that a template of a kind the shared
+/// types do not list is shown, edited and saved as it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    /// Empty when it is saved for the first time: Core then gives it one.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    /// The colour of its icon, one of the project colours; `grey` when empty.
+    #[serde(default)]
+    pub color: String,
+    /// Absent: the default agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Kind>,
+    /// Absent: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub workspace: WorkspaceKind,
+    /// The repository of a worktree, or the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// Name of the new branch, with blanks: "fix/{ticket}".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_pattern: Option<String>,
+    /// The first message, with blanks in `{braces}`.
+    #[serde(default)]
+    pub first_prompt: String,
+    /// Only for a kind with remote control. Absent: the setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<bool>,
+}
+
 /// The state of a session in the usage history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsageState {
@@ -131,9 +166,9 @@ pub struct UsageSession {
     /// Null for an agent deleted before Core kept its name.
     #[serde(default)]
     pub name: Option<String>,
-    /// None for a tool this app does not know, or when Core does not say.
+    /// None when Core does not say.
     #[serde(default, deserialize_with = "lenient")]
-    pub agent: Option<AgentKind>,
+    pub agent: Option<Kind>,
     #[serde(default)]
     pub repo: Option<String>,
     #[serde(default)]
@@ -228,7 +263,8 @@ mod tests {
             "pull_request": false
         }))
         .unwrap();
-        assert_eq!(session.agent, None);
+        // A kind of a newer Core keeps its word.
+        assert_eq!(session.agent, Some(Kind::from_word("gemini")));
         assert_eq!(session.state, UsageState::Unknown);
     }
 
@@ -261,7 +297,7 @@ mod tests {
             "id": "s1", "name": "x", "agent": "codex", "state": "done"
         }))
         .unwrap();
-        assert_eq!(session.agent, Some(AgentKind::Codex));
+        assert_eq!(session.agent, Some(Kind::CODEX));
         assert_eq!(session.state, UsageState::Known(SessionState::Done));
     }
 }

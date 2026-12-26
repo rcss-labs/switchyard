@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
+use switchyard_proto::kinds::Answers;
 use switchyard_proto::{
     error_code, kinds, method, AgentKind, CreateSession, ListAgents, OpenAgent, Session,
     WorkspaceRequest,
@@ -149,7 +150,7 @@ pub struct NewArgs {
     /// Empty scratch folder (the default when no workspace is given)
     #[arg(long)]
     pub scratch: bool,
-    /// Agent: claude or codex
+    /// Agent: claude, codex or opencode
     #[arg(long, value_parser = parse_agent)]
     pub agent: Option<AgentKind>,
     /// Remote host name (default: local; inside an agent, the host of that agent)
@@ -177,14 +178,14 @@ fn parse_agent(s: &str) -> Result<AgentKind, String> {
         .iter()
         .copied()
         .find(|&kind| kinds::of(kind).wire == s)
-        .ok_or_else(|| "expected claude or codex".into())
+        .ok_or_else(|| "expected claude, codex or opencode".into())
 }
 
 #[derive(Subcommand)]
 pub enum ExtensionCommand {
     /// List what is installed
     List {
-        /// claude or codex (default: both)
+        /// claude, codex or opencode (default: all that have skills)
         #[arg(long, value_parser = parse_agent)]
         agent: Option<AgentKind>,
         /// Print the raw JSON
@@ -220,15 +221,18 @@ pub enum HostCommand {
         #[arg(long)]
         no_install: bool,
     },
-    /// Choose the claude or codex that agents start with on a connected remote host
+    /// Choose the claude, codex or opencode that agents start with on a connected remote host
     Set {
         name: String,
         /// Full path on that host, for example ~/tools/claude; "" finds it automatically
-        #[arg(long, value_name = "PATH", required_unless_present = "codex")]
+        #[arg(long, value_name = "PATH", required_unless_present_any = ["codex", "opencode"])]
         claude: Option<String>,
         /// The same for codex
         #[arg(long, value_name = "PATH")]
         codex: Option<String>,
+        /// The same for opencode
+        #[arg(long, value_name = "PATH")]
+        opencode: Option<String>,
     },
     /// List remote hosts
     List {
@@ -676,6 +680,7 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             name,
             claude,
             codex,
+            opencode,
         } => {
             let known = ctx.call(method::HOSTS_LIST, Value::Null)?;
             let target = known
@@ -686,13 +691,21 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 .and_then(|h| h.get("ssh_target").and_then(Value::as_str))
                 .ok_or_else(|| Failure::new(format!("there is no host {name}")))?;
             let mut params = json!({"name": name, "ssh_target": target});
-            for (key, path) in [("claude_path", claude), ("codex_path", codex)] {
+            let chosen = [
+                ("claude_path", claude),
+                ("codex_path", codex),
+                ("opencode_path", opencode),
+            ];
+            for (key, path) in &chosen {
                 if let Some(path) = path {
-                    params[key] = json!(path);
+                    params[*key] = json!(path);
                 }
             }
             let host = ctx.call(method::HOSTS_ADD, params)?;
-            if host.get("claude_path").and_then(Value::as_str).is_none() {
+            let ignored = chosen.iter().any(|(key, path)| {
+                path.is_some() && host.get(*key).and_then(Value::as_str).is_none()
+            });
+            if ignored {
                 return Err(Failure::new(
                     "nothing was changed: the Switchyard that runs here is older than this yard \
                      and cannot choose programs for a host. Update it first",
@@ -843,8 +856,10 @@ fn hook_event(
             "SessionEnd" | "Interrupt" => Duration::from_secs(2),
             _ => Duration::from_secs(5),
         };
-        // Only Claude shows its dialog while the hook runs, so only its hook may wait.
-        let waits = agent == Some(AgentKind::Claude) && event == "PermissionRequest";
+        // Only an agent answered through its hook shows its dialog while the hook runs, so only
+        // such a hook may wait.
+        let waits = agent.is_some_and(|a| kinds::of(a).abilities.answers == Answers::Hook)
+            && event == "PermissionRequest";
         if waits {
             hook::watch_for_termination();
         }
@@ -947,6 +962,9 @@ mod tests {
             let kind = parse_agent(row.wire).unwrap();
             assert_eq!(kinds::of(kind).wire, row.wire);
         }
-        assert_eq!(parse_agent("aider"), Err("expected claude or codex".into()));
+        assert_eq!(
+            parse_agent("aider"),
+            Err("expected claude, codex or opencode".into())
+        );
     }
 }

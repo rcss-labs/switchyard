@@ -14,6 +14,8 @@ public struct AgentAsk: Equatable, Sendable {
     public var questions: [ChoiceQuestion] = []
     /// A message that yes or no answers.
     public var yesNo = false
+    /// Only parts of a permission are known: no Yes for it.
+    public var incomplete = false
     /// Which subagent asks.
     public var asker: String?
     /// "1 of 3".
@@ -51,7 +53,7 @@ public struct AgentAsk: Equatable, Sendable {
         // A choice shows each question with its options; a permission without a description repeats its title.
         let text = kind == .choice || (kind == .permission && q.text == q.title) ? nil : nonEmpty(q.text)
         return AgentAsk(key: q.id, questionId: q.id, kind: kind, title: title, text: text, detail: q.detail.flatMap(nonEmpty),
-                        questions: q.questions, yesNo: q.yesNo, asker: q.from.flatMap(nonEmpty), place: q.count > 1 ? "\(q.position) of \(q.count)" : nil)
+                        questions: q.questions, yesNo: q.yesNo, incomplete: q.incomplete, asker: q.from.flatMap(nonEmpty), place: q.count > 1 ? "\(q.position) of \(q.count)" : nil)
     }
 
     private static func nonEmpty(_ text: String) -> String? {
@@ -146,10 +148,23 @@ public struct AnswerControls: Equatable, Sendable {
     /// A click on an option answers at once.
     public var sendsOnPick = false
     public var reason: String?
+    /// What the card says in every view, even where it leaves out what needs typing.
+    public var hint: String?
+    /// The reason is the sentence to answer in the terminal, and the button that opens it goes with it.
+    public var opensTerminal = false
 
-    public static func of(_ ask: AgentAsk, agent: AgentKind, canType: Bool, terminalOnly: Bool, busy: Bool, draft: AnswerDraft) -> AnswerControls {
+    /// Said where a partial permission takes no Yes.
+    public static let answerYesInTerminal = "Answer Yes in the terminal."
+
+    public static func of(_ ask: AgentAsk, agent: AgentKind, answers: AnswerWay, canType: Bool, terminalOnly: Bool, busy: Bool, draft: AnswerDraft) -> AnswerControls {
         var controls = AnswerControls()
         guard !terminalOnly else { return controls }
+        // An agent whose answer way this app does not know gets no controls: its terminal is the only place.
+        guard answers != .unknown else {
+            controls.reason = AgentKinds.answerInTerminal
+            controls.opensTerminal = true
+            return controls
+        }
         var held = false
         /// Whether it can be used now. What needs typing waits for the terminal to be here.
         func usable(_ answer: QuestionAnswer) -> Bool {
@@ -162,8 +177,15 @@ public struct AnswerControls: Equatable, Sendable {
         let placeholder: String?
         switch ask.kind {
         case .permission:
-            controls.buttons = [button("Yes", .yes(auto: false), primary: true), button("No", .no)]
-            placeholder = "No, do this instead…"
+            // Only parts are known: no Yes in any view, and the terminal answers.
+            if ask.incomplete {
+                controls.buttons = [button("No", .no)]
+                controls.hint = AnswerControls.answerYesInTerminal
+            } else {
+                controls.buttons = [button("Yes", .yes(auto: false), primary: true), button("No", .no)]
+            }
+            // An API takes yes and no only: nothing is typed into it.
+            placeholder = answers == .api ? nil : "No, do this instead…"
         case .plan:
             controls.buttons = [button("Yes, auto mode", .yes(auto: true), primary: true), button("Yes, ask me about edits", .yes(auto: false))]
             placeholder = "What should change?"

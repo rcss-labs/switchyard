@@ -2,8 +2,11 @@
 //! is set from code, also a list that is filled when the repositories arrive, is not an edit.
 
 use crate::ctx::Ctx;
+use crate::kind_notes::with_kind;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::agent_kinds::{self, Kind};
+use app_core::api_types::Template;
 use app_core::grouping::COLORS;
 use app_core::state::AppState;
 use app_core::templates::{blank_names, parts, Part};
@@ -13,7 +16,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use switchyard_proto::*;
 
-const AGENTS: [Option<AgentKind>; 3] = [None, Some(AgentKind::Claude), Some(AgentKind::Codex)];
 const WORKSPACES: [WorkspaceKind; 3] = [
     WorkspaceKind::Worktree,
     WorkspaceKind::Folder,
@@ -79,8 +81,17 @@ pub fn message_label() -> gtk::Label {
     l
 }
 
+/// The default agent, then the kinds a template may have; the template's own kind is always one of them.
+fn agent_choices(state: &AppState, current: Option<Kind>) -> Vec<Option<Kind>> {
+    let kinds = agent_kinds::offered(state);
+    let kinds = current.map_or(kinds.clone(), |kind| with_kind(kinds, kind));
+    std::iter::once(None)
+        .chain(kinds.into_iter().map(Some))
+        .collect()
+}
+
 /// "Claude Code", "Default agent" and the like need no words of their own.
-fn agent_choice(agent: Option<AgentKind>) -> &'static str {
+fn agent_choice(agent: Option<Kind>) -> &'static str {
     agent.map_or("Default agent", agent_kind_label)
 }
 
@@ -110,6 +121,8 @@ pub struct Editor {
     folder: adw::EntryRow,
     remote: adw::ComboRow,
     remote_known: Cell<bool>,
+    /// What the list of agents offers: "Default agent" (None) and every kind.
+    agents: RefCell<Vec<Option<Kind>>>,
     prompt: gtk::TextView,
     hint: gtk::Label,
     chips: gtk::Box,
@@ -151,8 +164,8 @@ impl Editor {
         root.append(&what);
 
         let place = group("", "");
-        let agents: Vec<&str> = AGENTS.iter().map(|a| agent_choice(*a)).collect();
-        let agent = row_name(combo_row("Agent", &agents, 0), "sy-template-agent");
+        // Filled with the kinds Core offers when a template is shown.
+        let agent = row_name(combo_row("Agent", &[], 0), "sy-template-agent");
         let computer = row_name(combo_row("Computer", &[], 0), "sy-template-computer");
         let workspace = row_name(
             combo_row(
@@ -240,6 +253,7 @@ impl Editor {
             folder,
             remote,
             remote_known: Cell::new(false),
+            agents: RefCell::default(),
             prompt,
             hint,
             chips,
@@ -332,7 +346,9 @@ impl Editor {
         if let Some((color, _)) = self.colors.iter().find(|(_, b)| b.is_active()) {
             t.color = color.to_string();
         }
-        t.agent = AGENTS
+        t.agent = self
+            .agents
+            .borrow()
             .get(self.agent.selected() as usize)
             .copied()
             .flatten();
@@ -393,8 +409,11 @@ impl Editor {
             .set_visible(t.workspace == WorkspaceKind::Worktree);
         self.folder
             .set_visible(t.workspace == WorkspaceKind::Folder);
-        self.remote
-            .set_visible(self.remote_known.get() && t.agent != Some(AgentKind::Codex));
+        self.remote.set_visible(
+            self.remote_known.get()
+                && t.agent
+                    .is_none_or(|k| agent_kinds::can(k, "remote_control")),
+        );
         let pattern = t.branch_pattern.as_deref().unwrap_or("");
         let blanks = blank_names(&format!("{}\n{pattern}", t.first_prompt));
         clear_box(&self.chips);
@@ -452,6 +471,12 @@ impl Editor {
         self.computer.set_model(Some(&string_list(&shown)));
         self.computer.set_selected(at as u32);
         self.fill_repos(t, &known);
+        let agents = agent_choices(state, t.agent);
+        let names: Vec<&str> = agents.iter().map(|a| agent_choice(*a)).collect();
+        self.agent.set_model(Some(&string_list(&names)));
+        let at = agents.iter().position(|a| *a == t.agent).unwrap_or(0);
+        *self.agents.borrow_mut() = agents;
+        self.agent.set_selected(at as u32);
         self.filling.set(filling);
     }
 
@@ -463,7 +488,8 @@ impl Editor {
         let same = self.shown.borrow().as_ref() == Some(t)
             && self.known_repos().iter().take(known.len()).eq(known.iter())
             && hosts_known >= state.hosts.len().max(1)
-            && self.remote_known.get() == state.remote_control_known;
+            && self.remote_known.get() == state.remote_control_known
+            && *self.agents.borrow() == agent_choices(state, t.agent);
         if same {
             return;
         }
@@ -494,7 +520,7 @@ impl Editor {
             }
             let at = |found: Option<usize>| found.unwrap_or(0) as u32;
             self.agent
-                .set_selected(at(AGENTS.iter().position(|a| *a == t.agent)));
+                .set_selected(at(self.agents.borrow().iter().position(|a| *a == t.agent)));
             self.workspace
                 .set_selected(at(WORKSPACES.iter().position(|w| *w == t.workspace)));
             self.remote

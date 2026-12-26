@@ -184,11 +184,12 @@ QString otherAgentsLine(const QStringList &names)
 
 // ---- hosts -------------------------------------------------------------------------------------------
 
-namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status, UpdateCommand, HasPrograms, ClaudePath, CodexPath }; }
+namespace HostRole { enum { Name = Qt::UserRole + 1, SshTarget, DaemonVersion, Status, UpdateCommand, HasPrograms, ClaudePath, CodexPath, OpencodePath }; }
 QHash<int, QByteArray> HostTraits::roles()
 {
     return {{HostRole::Name, "name"}, {HostRole::SshTarget, "sshTarget"}, {HostRole::DaemonVersion, "daemonVersion"}, {HostRole::Status, "status"}, {HostRole::UpdateCommand, "updateCommand"},
-            {HostRole::HasPrograms, "hasPrograms"}, {HostRole::ClaudePath, "claudePath"}, {HostRole::CodexPath, "codexPath"}};
+            {HostRole::HasPrograms, "hasPrograms"}, {HostRole::ClaudePath, "claudePath"}, {HostRole::CodexPath, "codexPath"},
+            {HostRole::OpencodePath, "opencodePath"}};
 }
 QVariant HostTraits::data(const Host &h, int role)
 {
@@ -201,6 +202,7 @@ QVariant HostTraits::data(const Host &h, int role)
     case HostRole::HasPrograms: return h.claudePath.has_value();
     case HostRole::ClaudePath: return h.claudePath.value_or(QString());
     case HostRole::CodexPath: return h.codexPath.value_or(QString());
+    case HostRole::OpencodePath: return h.opencodePath.value_or(QString());
     }
     return {};
 }

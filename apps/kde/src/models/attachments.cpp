@@ -89,7 +89,8 @@ void AttachmentSet::append(const QString &path, bool copy)
     if (!info.isFile()) return;
     for (const File &f : std::as_const(m_files))
         if (f.path == info.absoluteFilePath()) return;
-    m_files << File{info.absoluteFilePath(), describe(info.absoluteFilePath(), info.size()), info.size(), copy, info.size() > kFileBytes};
+    m_files << File{info.absoluteFilePath(), describe(info.absoluteFilePath(), info.size()), info.size(), copy, info.size() > kFileBytes,
+                    QImageReader(info.absoluteFilePath()).size().isValid()};
 }
 
 void AttachmentSet::add(const QStringList &paths)
@@ -143,6 +144,7 @@ QStringList AttachmentSet::problems() const
     for (const File &f : m_files) {
         QString problem;
         if (m_bundlesAllowed && BundlesController::isBundle(f.path)) problem.clear(); // outside the limits of attachments
+        else if (f.picture && !m_noPicturesFor.isEmpty()) problem = QStringLiteral("Pictures are not passed to %1").arg(m_noPicturesFor);
         else if (f.tooLarge) problem = QStringLiteral("Too large: 25 MB a file");
         else if (count == kFiles) problem = QStringLiteral("Only 20 files go with one message");
         else if (total + f.bytes > kAgentBytes) problem = QStringLiteral("More than 200 MB for one agent");

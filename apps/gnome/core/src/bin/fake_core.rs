@@ -352,6 +352,11 @@ fn main() {
         let at = flags.iter().position(|f| f == flag)?;
         flags.get(at + 1).map(String::as_str)
     };
+    // The kinds of agents as a Core with OpenCode says them; `--default-agent WORD` picks one.
+    if flags.iter().any(|f| f == "--kinds") {
+        app_core::testing::enable_kinds(&mut data);
+        data.kinds.default_agent = value_of("--default-agent").map(str::to_string);
+    }
     if let Some(set) = value_of("--telemetry") {
         telemetry(&mut data, set);
     }
