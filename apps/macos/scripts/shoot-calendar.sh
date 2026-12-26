@@ -2,7 +2,7 @@
 # Pictures of the calendar card under Settings, Sources (noClient, client, twoAccounts, signInWaiting, signInFailed) and
 # of the row above the Inbox (meetingHeld, manualHold, problem, meeting, free), usual and smallest window, light and dark,
 # against the fake Core. Each scene gets its own fake Core and its own run of the app.
-# usage: scripts/shoot-calendar.sh OUTPUT_FOLDER
+# usage: scripts/shoot-calendar.sh OUTPUT_FOLDER   (SWITCHYARD_CALENDAR_USUAL_ONLY=1 leaves the smallest window out)
 # Needs `swift build` first. No window takes the keyboard, and nothing of an installed Switchyard is touched.
 set -euo pipefail
 

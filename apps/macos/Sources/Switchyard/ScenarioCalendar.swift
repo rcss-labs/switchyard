@@ -50,10 +50,12 @@ enum CalendarTour {
         await wait()
         if inSettings { toEnd() }
         await shot("calendar-\(scene)")
-        window.setContentSize(NSSize(width: 960, height: 600))
-        await wait(0.5)
-        if inSettings { toEnd() }
-        await shot("calendar-\(scene)-small")
+        if ProcessInfo.processInfo.environment["SWITCHYARD_CALENDAR_USUAL_ONLY"] != "1" {
+            window.setContentSize(NSSize(width: 960, height: 600))
+            await wait(0.5)
+            if inSettings { toEnd() }
+            await shot("calendar-\(scene)-small")
+        }
         await model.terminals.endAll()
         exit(0)
     }
