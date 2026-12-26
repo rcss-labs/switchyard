@@ -26,7 +26,7 @@ use switchyard_secrets::Secret;
 const YOUNG: TimeDelta = TimeDelta::seconds(60);
 /// The attempts remembered for one server.
 const ATTEMPTS: usize = 64;
-/// A check is ended after 45 seconds; what a try reports within this time is not told to the
+/// A check is ended after 52 seconds; what a try reports within this time is not told to the
 /// owner.
 const TRY_TIME: TimeDelta = TimeDelta::seconds(60);
 /// So many logins with the secret and without `ok` hold it back.

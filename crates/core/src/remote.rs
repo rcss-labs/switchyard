@@ -311,6 +311,8 @@ fn op_limit(op: &str, args: &Value, remove_limit: Duration) -> Duration {
         "restore_copy" => Duration::from_secs(610),
         // Many tools, five seconds each, four at a time.
         "ask" => Duration::from_secs(180),
+        // Longer than the Runner gives a check, shorter than the apps wait for a try.
+        "server_check" => Duration::from_secs(65),
         // Longer than git is given.
         "fetch" => Duration::from_secs(180),
         _ => Duration::from_secs(60),
@@ -346,9 +348,11 @@ mod limit_tests {
 
     #[test]
     fn a_check_is_waited_for_longer_than_it_runs() {
-        // 45 seconds, and what the Runner waits until the program is gone.
+        // 52 seconds, and what the Runner waits until the program is gone; the Mac app waits
+        // 75 seconds for the whole try.
         let waited = op_limit("server_check", &json!({}), Duration::from_secs(1));
-        assert!(waited >= Duration::from_secs(55), "{waited:?}");
+        assert!(waited > Duration::from_secs(60), "{waited:?}");
+        assert!(waited < Duration::from_secs(75), "{waited:?}");
     }
 
     #[test]

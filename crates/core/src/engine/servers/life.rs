@@ -91,8 +91,15 @@ impl Engine {
             .lock()
             .unwrap()
             .insert(session_id.to_string(), said.clone());
-        if before.is_some_and(|before| before != *said) {
-            self.server_changed(session_id);
+        match before {
+            Some(before) if before != *said => self.server_changed(session_id),
+            // The first of this session: a change since it was read found nothing to compare.
+            None => {
+                if let Ok(session) = self.session(session_id) {
+                    self.servers_session_changed(&session);
+                }
+            }
+            _ => {}
         }
     }
 

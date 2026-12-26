@@ -284,6 +284,7 @@ impl Engine {
         }
         self.host_clis.lock().unwrap().remove(name);
         self.store.delete_host(name).map_err(store_err)?;
+        self.servers_host_changed(name);
         empty()
     }
 
