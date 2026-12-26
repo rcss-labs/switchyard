@@ -1036,6 +1036,8 @@ impl Engine {
             }
         }
         self.slot_changed(&id);
+        // What the run before this one could not see is not what this run sees.
+        self.forget_blind(&id);
         self.note_run_started(&id);
         let _ = self.update_session(&id, |s| s.interruption.take().is_some());
         empty()
