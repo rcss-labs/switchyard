@@ -13,6 +13,10 @@ use switchyard_proto::{HookEvent, Session, SessionState, WaitingReason};
 
 /// How many different names that are not built in are kept, of tools and of subagent types each.
 const MOST_NAMES: usize = 200;
+/// The characters of a name that are kept.
+const MOST_NAME_CHARS: usize = 200;
+/// A smaller step back of the clock is a time that was taken just before another call's.
+const CLOCK_RESET: TimeDelta = TimeDelta::minutes(1);
 
 pub(crate) struct Recorder {
     started_at: DateTime<Utc>,
@@ -32,6 +36,8 @@ struct Inner {
 struct Agent {
     /// With the latest facts.
     key: Key,
+    /// When the last `observe` or `hook` of it was.
+    touched: DateTime<Utc>,
     /// None until the first `observe`.
     seen: Option<Seen>,
     /// The states it has been in: each stays in the gauge.
@@ -62,8 +68,9 @@ struct Gone {
 }
 
 /// The running totals of [`Copy`] without their keys. Every duration is in whole milliseconds, so
-/// that adding in another order, as folding does, never makes a sum fall: Prometheus takes a fall
-/// for a restart.
+/// that folding is exact: Prometheus takes a fall of a sum for a restart. The seconds in [`Copy`]
+/// are floats again, and sums of them over several keys are exact only once the renderer has
+/// rounded them to milliseconds.
 #[derive(Default)]
 struct Figures {
     time: BTreeMap<AgentState, Total<u64>>,
@@ -111,7 +118,8 @@ impl Recorder {
                 value: 0,
             });
         }
-        let waits = session.state == SessionState::WaitingOnMe;
+        // False for an agent that a limit stopped: that is no wait.
+        let waits = state == AgentState::Waiting;
         if !waits {
             if let Some((from, reason)) = agent.wait.take() {
                 record_duration(&mut agent.figures.waits, reason, from, now);
@@ -122,7 +130,7 @@ impl Recorder {
             return;
         };
         if waits {
-            if before.session != SessionState::WaitingOnMe {
+            if before.state != AgentState::Waiting {
                 agent.wait = Some((now, reason_of(session)));
             } else if let (Some(wait), true) = (&mut agent.wait, session.question.is_some()) {
                 wait.1 = WaitReason::Question;
@@ -141,12 +149,20 @@ impl Recorder {
         let name = event.event.as_str();
         let own = agent_of(&event.payload).is_none();
         let mut inner = self.lock();
+        if let Some(agent) = inner.agents.get_mut(&session.id) {
+            agent.touched = now;
+        }
         match name {
             "UserPromptSubmit" if own => {
                 inner.agent(session, now).turn = Some(Turn {
                     from: now,
                     tool_calls: 0,
                 });
+            }
+            "SessionEnd" if own => {
+                if let Some(agent) = inner.agents.get_mut(&session.id) {
+                    agent.turn = None;
+                }
             }
             "Stop" if own => inner.agent(session, now).end_turn(TurnOutcome::Ok, now),
             "Interrupt" if own => inner
@@ -207,7 +223,8 @@ impl Recorder {
         let mut inner = self.lock();
         let Inner { agents, gone, .. } = &mut *inner;
         agents.retain(|id, agent| {
-            let stays = alive.contains(id.as_str());
+            // One seen since `now` may be newer than the list.
+            let stays = alive.contains(id.as_str()) || agent.touched >= now;
             if stays {
                 agent.count_time(now);
             } else {
@@ -240,6 +257,7 @@ impl Inner {
         if !self.agents.contains_key(&session.id) {
             let agent = Agent {
                 key: key_of(session),
+                touched: now,
                 seen: None,
                 visited: BTreeSet::new(),
                 wait: None,
@@ -252,6 +270,7 @@ impl Inner {
             .agents
             .get_mut(&session.id)
             .expect("inserted when missing");
+        agent.touched = now;
         let key = &mut agent.key;
         if key.agent != session.agent
             || key.host != session.host
@@ -275,8 +294,11 @@ impl Agent {
     fn count_time(&mut self, now: DateTime<Utc>) {
         let Some(seen) = &mut self.seen else { return };
         if now < seen.counted_to {
-            // The clock went back: from here it is counted again.
-            seen.counted_to = now;
+            // The clock went back: from here it is counted again. After a small step the mark
+            // stays, so that nothing is counted twice.
+            if seen.counted_to - now >= CLOCK_RESET {
+                seen.counted_to = now;
+            }
             return;
         }
         let passed = milliseconds(seen.counted_to, now);
@@ -464,6 +486,10 @@ fn add_histograms<K: Ord>(into: &mut BTreeMap<K, Histogram>, more: BTreeMap<K, H
 
 /// The name to count under: its own, or `other` once enough different ones are kept.
 fn kept<'a>(names: &mut HashSet<String>, name: &'a str, built_in: fn(&str) -> bool) -> &'a str {
+    let name = match name.char_indices().nth(MOST_NAME_CHARS) {
+        Some((end, _)) => &name[..end],
+        None => name,
+    };
     if built_in(name) || name == OTHER_NAME || names.contains(name) {
         name
     } else if names.len() < MOST_NAMES {
@@ -1020,5 +1046,145 @@ mod tests {
         }
         let got = recorder.copy(odd(2_000_000), &["a".into()]);
         assert_eq!(seconds(&got, S::Working), 2.0);
+    }
+
+    #[test]
+    fn a_look_taken_just_before_an_observe_counts_nothing_twice() {
+        let millis = |ms: i64| at(0) + chrono::TimeDelta::milliseconds(ms);
+        let recorder = recorder();
+        recorder.observe(&session("a", "running"), millis(0));
+        recorder.observe(&session("a", "running"), millis(10_500));
+        recorder.copy(millis(10_000), &["a".into()]);
+        let got = recorder.copy(millis(20_000), &["a".into()]);
+        assert_eq!(seconds(&got, S::Working), 20.0);
+    }
+
+    #[test]
+    fn an_agent_seen_after_the_list_was_read_is_not_folded() {
+        let recorder = recorder();
+        recorder.observe(&session("a", "running"), at(10));
+        event(&recorder, "PostToolUse", json!({"tool_name": "Read"}), 11);
+        // Both are not older than the look, which does not list it.
+        for now in [10, 11] {
+            let got = recorder.copy(at(now), &[]);
+            assert!(key(&got).session.is_some(), "at {now}");
+        }
+        let got = recorder.copy(at(12), &[]);
+        assert!(key(&got).session.is_none());
+
+        recorder.observe(&session("b", "running"), at(20));
+        event(&recorder, "SessionStart", json!({}), 30);
+        recorder.observe(&session("a", "running"), at(30));
+        event(&recorder, "SomethingNew", json!({}), 40);
+        let got = recorder.copy(at(40), &[]);
+        assert!(got.agents.keys().any(|(k, _)| k.session.is_some()));
+    }
+
+    #[test]
+    fn a_limit_stop_is_no_wait() {
+        let recorder = recorder();
+        let mut stopped = waiting("a", "question", false);
+        stopped.limit_stop = limited("a", "running").limit_stop;
+        recorder.observe(&session("a", "running"), at(0));
+        recorder.observe(&waiting("a", "question", false), at(10));
+        recorder.observe(&stopped, at(15));
+        recorder.observe(&stopped, at(100));
+        let got = copy(&recorder, 100);
+        let wait = &got.waits[&(key(&got), WaitReason::YourTurn)];
+        assert_eq!((wait.count, wait.sum), (1, 5.0));
+
+        recorder.observe(&waiting("a", "question", false), at(200));
+        recorder.observe(&session("a", "running"), at(207));
+        let got = copy(&recorder, 210);
+        let wait = &got.waits[&(key(&got), WaitReason::YourTurn)];
+        assert_eq!((wait.count, wait.sum), (2, 12.0));
+
+        // A stop that begins while it works opens none.
+        recorder.observe(&stopped, at(220));
+        recorder.observe(&session("a", "running"), at(230));
+        assert_eq!(copy(&recorder, 240).waits.values().next().unwrap().count, 2);
+    }
+
+    #[test]
+    fn the_agents_own_end_drops_an_open_turn() {
+        for (end, payload, turns) in [
+            ("SessionEnd", json!({}), 0),
+            ("SessionEnd", json!({"agent_id": "s"}), 1),
+            ("SessionStart", json!({}), 1),
+        ] {
+            let recorder = recorder();
+            recorder.observe(&session("a", "running"), at(0));
+            event(&recorder, "UserPromptSubmit", json!({}), 1);
+            event(&recorder, end, payload, 2);
+            event(&recorder, "Stop", json!({}), 3);
+            assert_eq!(copy(&recorder, 4).turns.len(), turns, "{end}");
+        }
+    }
+
+    #[test]
+    fn a_long_name_is_cut_at_200_characters() {
+        let recorder = recorder();
+        recorder.observe(&session("a", "running"), at(0));
+        let long = "é".repeat(300);
+        event(&recorder, "PostToolUse", json!({ "tool_name": long }), 1);
+        event(&recorder, "SubagentStart", json!({ "agent_type": long }), 1);
+        let got = copy(&recorder, 2);
+        assert_eq!(calls(&got, &"é".repeat(200), false), 1);
+        assert_eq!(got.subagents[&(key(&got), "é".repeat(200))].value, 1);
+    }
+
+    #[test]
+    fn a_stop_after_the_turn_ended_records_no_other_turn() {
+        for end in ["Interrupt", "StopFailure"] {
+            let recorder = recorder();
+            recorder.observe(&session("a", "running"), at(0));
+            event(&recorder, "UserPromptSubmit", json!({}), 1);
+            event(&recorder, end, json!({}), 5);
+            event(&recorder, "Stop", json!({}), 9);
+            let got = copy(&recorder, 10);
+            assert_eq!(got.turns.len(), 1, "{end}");
+            assert!(!got.turns.contains_key(&(key(&got), TurnOutcome::Ok)));
+            assert_eq!(got.turn_tool_calls[&key(&got)].count, 1);
+        }
+    }
+
+    #[test]
+    fn a_message_while_the_agent_waits_begins_a_turn_and_leaves_the_wait() {
+        let recorder = recorder();
+        recorder.observe(&session("a", "running"), at(0));
+        recorder.observe(&waiting("a", "question", false), at(10));
+        event(&recorder, "UserPromptSubmit", json!({}), 20);
+        recorder.observe(&session("a", "running"), at(25));
+        event(&recorder, "Stop", json!({}), 50);
+        let got = copy(&recorder, 60);
+        assert_eq!(got.waits[&(key(&got), WaitReason::YourTurn)].sum, 15.0);
+        assert_eq!(got.turns[&(key(&got), TurnOutcome::Ok)].sum, 30.0);
+    }
+
+    #[test]
+    fn a_question_that_appears_during_a_wait_is_its_reason() {
+        let recorder = recorder();
+        recorder.observe(&session("a", "running"), at(0));
+        recorder.observe(&waiting("a", "terminal", false), at(10));
+        recorder.observe(&waiting("a", "question", true), at(20));
+        recorder.observe(&session("a", "running"), at(30));
+        let got = copy(&recorder, 40);
+        assert_eq!(got.waits.len(), 1);
+        assert_eq!(got.waits[&(key(&got), WaitReason::Question)].sum, 20.0);
+    }
+
+    #[test]
+    fn a_poisoned_lock_stops_nothing() {
+        let recorder = recorder();
+        let poison = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _inner = recorder.inner.lock().unwrap();
+            panic!("poisons the lock");
+        }));
+        assert!(poison.is_err() && recorder.inner.is_poisoned());
+        recorder.observe(&session("a", "running"), at(0));
+        event(&recorder, "PostToolUse", json!({"tool_name": "Read"}), 1);
+        let got = copy(&recorder, 5);
+        assert_eq!(seconds(&got, S::Working), 5.0);
+        assert_eq!(calls(&got, "Read", false), 1);
     }
 }
