@@ -201,10 +201,13 @@ class State:
         self.cond = threading.Condition()
         self.recording = Recording(switch("CASE"))
         self.sessions, self.messages = {}, {}  # kept across servers, as the database keeps them
+        self.inbox = {}  # session -> messages that were taken and whose turn has not begun
+        self.lists_refused = False
         if switch("RECORD"):
             try:
                 kept = json.loads((Path(switch("RECORD")) / "db.json").read_text())
                 self.sessions, self.messages = kept["sessions"], kept["messages"]
+                self.inbox = kept["inbox"]
             except FileNotFoundError:
                 pass
         self.active = set()
@@ -222,7 +225,8 @@ class State:
         if switch("RECORD"):
             path = Path(switch("RECORD")) / "db.json"
             temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"sessions": self.sessions, "messages": self.messages}))
+            kept = {"sessions": self.sessions, "messages": self.messages, "inbox": self.inbox}
+            temporary.write_text(json.dumps(kept))
             temporary.replace(path)
 
     def session(self, sid, **more):
@@ -336,9 +340,15 @@ class State:
     def prompt(self, sid, text):
         with self.cond:
             self.ours = self.ours or sid
-            self.messages.setdefault(sid, []).append({"type": "user", "text": text})
+            self.messages.setdefault(sid, []).append(
+                {"id": "msg_" + os.urandom(8).hex(), "type": "user", "text": text}
+            )
             self.keep()
         self.turns.put(None)
+
+
+class NoAnswer(Exception):
+    """The connection is closed and nothing is said."""
 
 
 def error(tag, message):
@@ -381,9 +391,19 @@ class Handler(BaseHTTPRequestHandler):
             if not types <= KNOWN_TYPES:
                 return self.answer(400, error("InvalidRequestError", "unknown event type"))
             return self.events(types)
-        with self.state.cond:
-            status, value = self.route(parts, query, body)
-            self.state.cond.notify_all()
+        if parts[-1:] == ["prompt"]:
+            time.sleep(float(switch("PROMPT_DELAY") or 0))
+        try:
+            with self.state.cond:
+                status, value = self.route(parts, query, body)
+                self.state.cond.notify_all()
+        except NoAnswer:
+            record(
+                "requests.jsonl",
+                {"method": self.command, "path": self.path, "body": self.body, "status": 0, "at": time.time()},
+            )
+            self.close_connection = True
+            return
         self.answer(status, value)
 
     do_GET = do_POST = do_DELETE = handle_any
@@ -423,12 +443,25 @@ class Handler(BaseHTTPRequestHandler):
             return 404, {**error("SessionNotFoundError", "Session not found: " + sid), "sessionID": sid}
         if not rest and method == "GET":
             return 200, {"data": state.sessions[sid]}
-        if rest == ["message"] and method == "GET":
-            return 200, {"data": state.messages.get(sid, [])}
+        if rest in (["message"], ["inbox"]) and method == "GET":
+            if state.lists_refused:
+                return 500, error("UnknownError", "the database is busy")
+            held = state.messages if rest == ["message"] else state.inbox
+            return 200, {"data": held.get(sid, [])}
         if rest == ["prompt"] and method == "POST":
             if not isinstance(body.get("text"), str):
                 return 400, error("InvalidRequestError", 'Missing key\n  at ["text"]')
-            state.prompt(sid, body["text"])
+            how = switch("PROMPT")
+            if how == "not_begun":
+                entry = {"id": "msg_" + os.urandom(8).hex(), "payload": {"text": body["text"]}}
+                state.inbox.setdefault(sid, []).append(entry)
+                state.keep()
+            elif how == "lists_refused":
+                state.lists_refused = True
+            elif how != "lost":
+                state.prompt(sid, body["text"])
+            if how:
+                raise NoAnswer()
             return 200, {"data": {}}
         if rest in (["permission"], ["form"]) and method == "GET":
             return 200, {"data": [v[2] for v in state.open.values() if v[:2] == (sid, rest[0])]}

@@ -4,7 +4,7 @@ Give its path as the program of both; it finds the recordings in ../opencode/.
 Server: fake-opencode.py serve --hostname 127.0.0.1 --port N
   Prints "server listening on http://H:PORT" (port 0 picks one). Basic auth: opencode and
   OPENCODE_PASSWORD. Serves /api/info, /api/session (POST with an id; GET ?parentID=),
-  /api/session/active, /api/session/ID, .../message, .../prompt, .../permission,
+  /api/session/active, /api/session/ID, .../message, .../inbox, .../prompt, .../permission,
   .../permission/REQ/reply, .../form and /api/event?types=a&types=b (chunked SSE, server.connected
   first; nothing is sent again). A name in types that the
   real one does not take (server.connected among them) is answered with 400.
@@ -41,6 +41,11 @@ Switches (environment):
   FAKE_OPENCODE_CHILD=1|deaf       the server starts a child in its group ({face: "child", pid} in
                                    processes.jsonl); "deaf" ignores SIGTERM
   FAKE_OPENCODE_MAX_AGE=SECS       the stand-in and its child end by themselves (default 120)
+  FAKE_OPENCODE_PROMPT=HOW         the POST of a message is not answered. "taken": it is taken all
+                                   the same; "not_begun": it is in /inbox only and no turn plays;
+                                   "lost": it is not taken; "lists_refused": not taken, and /message
+                                   and /inbox answer 500 from then on
+  FAKE_OPENCODE_PROMPT_DELAY=SECS  a pause before a message is taken and answered
   FAKE_OPENCODE_401=1              every request is refused
   FAKE_OPENCODE_IGNORE_TERM=serve|screen|both
 

@@ -1159,6 +1159,102 @@ fn a_next_message_is_posted_once_to_a_conversation_that_exists() {
     rig.all_gone();
 }
 
+/// A next message into a conversation that already holds one.
+fn goes_on_with(rig: &Rig, switches: &[(&str, &str)]) -> Yard {
+    let mut yard = rig.play("turn", &[]);
+    rig.wait_event("Stop", 1);
+    yard.type_line("exit");
+    yard.wait(20);
+    let mut all = vec![("CASE", "turn")];
+    all.extend_from_slice(switches);
+    let mut launch = rig.launch("r2", None, &all);
+    launch["helper"]["next_message"] = json!("continue, please");
+    rig.queue(launch);
+    let again = rig.start();
+    wait_until("the screen", 45, || rig.processes("screen").len() == 2);
+    again
+}
+
+/// The screen's arguments of the run that was started last.
+fn last_screen(rig: &Rig) -> String {
+    rig.processes("screen").pop().unwrap()["argv"].to_string()
+}
+
+#[test]
+fn a_message_taken_without_an_answer_is_not_said_to_be_unsent() {
+    // into a conversation with nothing, and into one that holds a message already
+    for again in [false, true] {
+        for how in ["taken", "not_begun"] {
+            let rig = Rig::new();
+            let mut yard = match again {
+                true => goes_on_with(&rig, &[("PROMPT", how)]),
+                false => rig.play("turn", &[("PROMPT", how)]),
+            };
+            wait_until("a screen", 25, || {
+                rig.processes("screen").len() == 1 + usize::from(again)
+            });
+            std::thread::sleep(Duration::from_millis(500));
+            let screen = last_screen(&rig);
+            assert!(screen.contains("--server"), "{how} {again}: {screen}");
+            assert_eq!(rig.count("Notification"), 0, "{how} {again}");
+            assert_eq!(rig.prompts().len(), 1 + usize::from(again));
+            yard.end();
+            rig.all_gone();
+        }
+    }
+}
+
+#[test]
+fn a_message_is_unsent_only_when_it_is_known_not_to_be_there() {
+    for again in [false, true] {
+        for (how, unsent) in [("lost", json!(true)), ("lists_refused", Value::Null)] {
+            let rig = Rig::new();
+            let mut yard = match again {
+                true => goes_on_with(&rig, &[("PROMPT", how)]),
+                false => rig.play("turn", &[("PROMPT", how)]),
+            };
+            let notice = rig.wait_event("Notification", 1);
+            assert_eq!(notice["notification_type"], "blind");
+            assert_eq!(notice["unsent"], unsent, "{how} {again}");
+            wait_until("a screen", 25, || {
+                rig.processes("screen").len() == 1 + usize::from(again)
+            });
+            assert!(last_screen(&rig).contains("--standalone"), "{how}");
+            assert_eq!(rig.prompts().len(), 1 + usize::from(again));
+            yard.end();
+            rig.all_gone();
+        }
+    }
+}
+
+#[test]
+fn a_message_that_waits_to_be_run_is_not_sent_again() {
+    let rig = Rig::new();
+    let mut yard = rig.play("turn", &[("PROMPT", "not_begun")]);
+    wait_until("the screen", 25, || !rig.processes("screen").is_empty());
+    yard.type_line("exit");
+    yard.wait(20);
+    rig.queue(rig.launch("r2", Some(MESSAGE), &[("CASE", "turn")]));
+    let mut again = rig.start();
+    wait_until("the screen", 25, || rig.processes("screen").len() == 2);
+    assert_eq!(rig.prompts().len(), 1);
+    again.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_message_that_is_slow_to_be_taken_is_waited_for() {
+    let rig = Rig::new();
+    let mut yard = rig.play("turn", &[("PROMPT_DELAY", "8")]);
+    rig.wait_event("Stop", 1);
+    wait_until("the screen", 10, || !rig.processes("screen").is_empty());
+    assert!(last_screen(&rig).contains("--server"));
+    assert_eq!(rig.count("Notification"), 0);
+    assert_eq!(rig.prompts().len(), 1);
+    yard.end();
+    rig.all_gone();
+}
+
 #[test]
 fn a_dead_server_stops_the_screen() {
     let rig = Rig::new();

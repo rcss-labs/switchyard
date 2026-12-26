@@ -29,6 +29,8 @@ const STOP_LIMIT: Duration = Duration::from_secs(3);
 /// Longest wait for the other servers that are starting. Then this one starts beside them.
 const LOCK_LIMIT: Duration = Duration::from_secs(60);
 const REQUEST_LIMIT: Duration = Duration::from_secs(5);
+/// The message may take this long to be taken: without an answer it may have been taken or not.
+pub const PROMPT_LIMIT: Duration = Duration::from_secs(30);
 /// Of the server's output, the last of it is kept.
 const KEPT_OUTPUT: usize = 4096;
 const MAX_BODY: u64 = 16 << 20;
@@ -114,11 +116,15 @@ impl Api {
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Option<(u16, Value)> {
+        self.post_within(path, body, REQUEST_LIMIT)
+    }
+
+    pub fn post_within(&self, path: &str, body: &Value, limit: Duration) -> Option<(u16, Value)> {
         let request = self
             .agent
             .post(format!("{}{path}", self.url()))
             .config()
-            .timeout_global(Some(REQUEST_LIMIT))
+            .timeout_global(Some(limit))
             .build()
             .header("Authorization", self.authorization.reveal())
             .header("Content-Type", "application/json");

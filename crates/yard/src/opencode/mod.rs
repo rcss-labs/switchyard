@@ -13,7 +13,7 @@ use crate::client;
 use answers::{Request, Wait};
 use serde_json::{json, Value};
 use server::{Api, Server, ServerFailure};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -78,7 +78,7 @@ pub enum Start {
 
 pub struct Alone {
     conversation: String,
-    /// A message of the launch that did not reach the conversation.
+    /// A message of the launch is known not to have reached the conversation.
     unsent: bool,
 }
 
@@ -165,6 +165,11 @@ pub fn start(
             say_failed(say, &opencode.server.last_words());
             alone(message)
         }
+        Err(Unjoined::Unanswered { unsent }) => {
+            opencode.stop_server();
+            say_failed(say, &opencode.server.last_words());
+            alone(unsent)
+        }
     }
 }
 
@@ -177,8 +182,51 @@ fn say_failed(say: &dyn Fn(&str), words: &str) {
 
 enum Unjoined {
     Stopped,
-    /// Before the message was sent, or while it was.
+    /// Before the message was sent: it is not in the conversation.
     Failed,
+    /// The message was posted and no answer says that it was taken. `unsent` when it is known
+    /// not to be in the conversation.
+    Unanswered {
+        unsent: bool,
+    },
+}
+
+/// What a conversation holds: the messages that wait for their turn (`/inbox`) and those whose
+/// turn has begun (`/message`, the newest of them).
+struct Held {
+    /// Nothing in either list.
+    empty: bool,
+    /// What waits, and the messages of the owner.
+    ids: HashSet<String>,
+    /// Both lists could be asked.
+    whole: bool,
+}
+
+fn held(api: &Api, id: &str) -> Held {
+    let list = |what: &str| match api.get(&format!("/api/session/{id}/{what}")) {
+        Some((200, mut body)) => match body["data"].take() {
+            Value::Array(list) => Some(list),
+            _ => None,
+        },
+        _ => None,
+    };
+    // In this order: what goes from the one to the other in between is not missed.
+    let waiting = list("inbox");
+    let begun = list("message?limit=200&order=desc");
+    let whole = waiting.is_some() && begun.is_some();
+    let empty = waiting.iter().chain(&begun).all(Vec::is_empty);
+    let of_owner = begun.into_iter().flatten().filter(|m| m["type"] == "user");
+    let ids = waiting
+        .into_iter()
+        .flatten()
+        .chain(of_owner)
+        .map(|m| {
+            m["id"]
+                .as_str()
+                .map_or_else(|| m.to_string(), str::to_string)
+        })
+        .collect();
+    Held { empty, ids, whole }
 }
 
 impl Opencode {
@@ -219,13 +267,11 @@ impl Opencode {
         if !matches!(api.post("/api/session", &body), Some((200..=299, _))) {
             return Err(failed());
         }
-        let empty = match api.get(&format!("/api/session/{id}/message?limit=1")) {
-            Some((200, body)) => body["data"].as_array().map(Vec::is_empty),
-            _ => None,
-        };
-        let Some(empty) = empty else {
+        let before = held(&api, id);
+        if !before.whole {
             return Err(failed());
-        };
+        }
+        let empty = before.empty;
         let mut conversation = Conversation::new(id.to_string());
         let mut first = vec![Step::Tell {
             event: "SessionStart",
@@ -244,9 +290,15 @@ impl Opencode {
         };
         if let Some(message) = message {
             let path = format!("/api/session/{id}/prompt");
-            let sent = api.post(&path, &json!({"text": message}));
+            let sent = api.post_within(&path, &json!({"text": message}), server::PROMPT_LIMIT);
             if !matches!(sent, Some((200..=299, _))) {
-                return Err(failed());
+                // It may have been taken all the same: the server is asked before it is stopped.
+                let after = held(&api, id);
+                if after.ids.is_subset(&before.ids) {
+                    return Err(Unjoined::Unanswered {
+                        unsent: after.whole,
+                    });
+                }
             }
             conversation.expect_turn();
         }
