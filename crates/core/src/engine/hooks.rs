@@ -6,8 +6,11 @@ use super::questions::agent_of;
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
-use switchyard_proto::kinds::Answers;
-use switchyard_proto::{AgentKind, HookEvent, SessionState, TerminalStatus, WaitingReason};
+use switchyard_proto::kinds::{Answers, EVENT_USAGE};
+use switchyard_proto::{
+    AgentKind, HookEvent, NoticeKind, Session, SessionState, TerminalStatus, WaitingReason,
+    LOCAL_HOST,
+};
 
 /// A run that has said nothing after this long is probably asking something before any hook runs
 /// (Claude's trust dialog, a login, an update notice).
@@ -20,15 +23,111 @@ pub(crate) struct DirectWatch {
     spoke: HashSet<String>,
 }
 
+/// What a session says when `yard run` sees nothing of its agent.
+const BLIND: &str =
+    "Switchyard cannot see what this agent does. It runs; answer it in its terminal.";
+/// The same when the first message could not be sent either.
+const BLIND_UNSENT: &str =
+    "Switchyard cannot see what this agent does. Your first message was not \
+     sent: type it in its terminal.";
+/// OpenCode's own hosted models are those of this provider.
+const HOSTED_PROVIDER: &str = "opencode";
+const HOSTED_MODEL_USED: &str =
+    "This turn went to OpenCode's hosted model, not your configured one.";
+
+/// Did the last check of the computer name OpenCode's own provider as connected? Unknown is no.
+fn hosted_is_connected(clis: Option<&Vec<switchyard_proto::CliCheck>>) -> bool {
+    clis.into_iter()
+        .flatten()
+        .filter(|c| c.agent == AgentKind::Opencode)
+        .flat_map(|c| c.providers.iter().flatten())
+        .any(|p| p == HOSTED_PROVIDER)
+}
+
 /// What a session says when its turn was interrupted.
 pub(super) const INTERRUPTED: &str = "Interrupted.";
 
 impl Engine {
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
-        let mut session = self.session(&event.session_id)?;
+        let session = self.session(&event.session_id)?;
+        // Only `yard run` reports by itself what it cannot see, of an agent answered by API.
+        if can(session.agent).answers != Answers::Api {
+            return self.told(session, &event);
+        }
+        if event.event == "Notification" && event.payload["notification_type"] == "blind" {
+            self.went_blind(&session.id, event.payload["unsent"] == true);
+            return empty();
+        }
+        let id = session.id.clone();
+        self.note_model(&session, &event);
+        let answered = self.told(session, &event);
+        self.sees_again(&id);
+        answered
+    }
+
+    fn went_blind(&self, id: &str, unsent: bool) {
+        // Otherwise the silent start would be taken for a question in the terminal.
+        self.note_has_spoken(id);
+        let why = if unsent { BLIND_UNSENT } else { BLIND };
+        let _ = self.update_session(id, |s| {
+            let tells = super::runs::is_live(s.state)
+                && s.waiting_reason != Some(WaitingReason::Interrupted);
+            if tells {
+                s.failure_reason = Some(why.into());
+            }
+            tells
+        });
+    }
+
+    /// Whatever a live session says of its failing is over once its agent is heard.
+    fn sees_again(&self, id: &str) {
+        let _ = self.update_session(id, |s| {
+            let clears = super::runs::is_live(s.state)
+                && s.waiting_reason != Some(WaitingReason::Interrupted)
+                && s.failure_reason.is_some();
+            if clears {
+                s.failure_reason = None;
+            }
+            clears
+        });
+    }
+
+    /// Says once that a turn went to a model the owner did not set up.
+    fn note_model(&self, session: &Session, event: &HookEvent) {
+        let model = event.payload["model"].as_str().unwrap_or_default();
+        if model.split_once('/').map(|(provider, _)| provider) != Some(HOSTED_PROVIDER) {
+            return;
+        }
+        let host = if session.host.is_empty() {
+            LOCAL_HOST
+        } else {
+            &session.host
+        };
+        if hosted_is_connected(self.host_clis.lock().unwrap().get(host))
+            || !self.store.first_hosted_model(&session.id).unwrap_or(false)
+        {
+            return;
+        }
+        // No kind of notice is made for this; every app shows the words of this one as they are.
+        self.notice(
+            NoticeKind::AgentInCircles,
+            session,
+            "OpenCode's hosted model",
+            HOSTED_MODEL_USED,
+        );
+    }
+
+    fn told(&self, mut session: Session, event: &HookEvent) -> ApiResult {
+        let by_api = can(session.agent).answers == Answers::Api;
+        // What a child session of a server does is not the agent's own turn.
+        let child = by_api && agent_of(&event.payload).is_some();
+        if event.event == EVENT_USAGE {
+            self.agent_usage(&session, &event.payload)?;
+            return empty();
+        }
         // These only confirm a step of the task list: they say nothing about the session.
         if matches!(event.event.as_str(), "TaskCreated" | "TaskCompleted") {
-            self.progress_event(&session, &event);
+            self.progress_event(&session, event);
             return empty();
         }
         // These only mark the time of a subagent.
@@ -36,17 +135,33 @@ impl Engine {
             let name = event.payload["agent_type"].as_str().unwrap_or("subagent");
             let end = event.event == "SubagentStop";
             self.timeline.subagent(&session.id, name, end, self.now());
+            // An execution that ended drops its requests without saying so.
+            if end && child {
+                self.end_childs_questions(&session.id, &event.payload);
+            }
             return empty();
+        }
+        if child {
+            match event.event.as_str() {
+                "Stop" | "StopFailure" | "Interrupt" | "SessionEnd" => {
+                    self.end_childs_questions(&session.id, &event.payload);
+                    return empty();
+                }
+                "UserPromptSubmit" | "SessionStart" => return empty(),
+                _ => {}
+            }
         }
         // A CLI that started and was given nothing to do has no conversation to lose yet.
         if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
             self.mark_started(&mut session);
         }
-        self.last_events
-            .lock()
-            .unwrap()
-            .insert(session.id.clone(), event.event.clone());
-        self.note_hook_event(&session.id, &event.event);
+        if !child {
+            self.last_events
+                .lock()
+                .unwrap()
+                .insert(session.id.clone(), event.event.clone());
+            self.note_hook_event(&session.id, &event.event);
+        }
         // The id of a conversation that the agent names itself is learned from its hooks.
         let learned = match session.agent {
             AgentKind::Codex if session.conversation_id.is_none() => event
@@ -63,21 +178,29 @@ impl Engine {
                 true
             });
         }
-        let asked = self.apply_event(&session, &event);
-        self.watch_circles(&session, &event);
-        self.note_files(&session, &event);
-        self.watch_limits(&session, &event);
+        let asked = self.apply_event(&session, event);
+        self.watch_circles(&session, event);
+        self.note_files(&session, event);
+        self.watch_limits(&session, event);
         let wrote = event.payload["tool_name"]
             .as_str()
             .is_some_and(|tool| super::circles::WRITES.contains(&tool));
         if wrote && event.event.starts_with("PostToolUse") {
             self.collisions.wrote(&session.id, self.now());
         }
-        self.progress_event(&session, &event);
+        self.progress_event(&session, event);
         match (asked, can(session.agent).answers) {
-            // Claude shows its dialog while this hook runs on: it can wait for the answer.
-            (Some(question), Answers::Hook) => Ok(serde_json::json!({ "question_id": question })),
-            (Some(_), Answers::Keys | Answers::Api) | (None, _) => empty(),
+            // The hook, or `yard run` for a server, can wait for the answer.
+            (Some(question), Answers::Hook | Answers::Api) => {
+                Ok(serde_json::json!({ "question_id": question }))
+            }
+            (Some(_), Answers::Keys) | (None, _) => empty(),
+        }
+    }
+
+    fn end_childs_questions(&self, id: &str, payload: &serde_json::Value) {
+        if self.end_turn_questions(id, agent_of(payload).as_deref()) {
+            self.question_ended(id);
         }
     }
 
@@ -112,7 +235,14 @@ impl Engine {
         }
         let ended = match event.event.as_str() {
             "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionEnd" => {
-                self.end_turn_questions(id, agent_id.as_deref())
+                // A child of a server goes on asking while its parent runs again.
+                let own_only = event.event == "UserPromptSubmit"
+                    && agent_id.is_none()
+                    && can(session.agent).answers == Answers::Api;
+                match own_only {
+                    true => self.end_own_questions(id),
+                    false => self.end_turn_questions(id, agent_id.as_deref()),
+                }
             }
             "PostToolUse" | "PostToolUseFailure" => self.tool_call_ended(id, &event.payload),
             _ => false,

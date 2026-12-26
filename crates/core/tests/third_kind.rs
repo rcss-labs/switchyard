@@ -85,29 +85,3 @@ async fn usage_search_and_limits_skip_a_kind_that_has_none() {
     let session = rig.session(&id).await;
     assert!(session.get("limit_stop").is_none(), "{session}");
 }
-
-#[tokio::test]
-async fn an_answer_to_opencode_is_neither_waited_for_nor_typed() {
-    let mut rig = rig().await;
-    let id = turned_opencode(&mut rig).await;
-    let asked = json!({"tool_name": "Bash", "tool_input": {"command": "ls"},
-        "session_id": "ses_1"});
-    let reply = rig.event(&id, "PermissionRequest", asked).await;
-    assert!(reply.get("question_id").is_none(), "{reply}");
-    let session = rig.session(&id).await;
-    let question = session["question"]["id"].clone();
-    assert!(question.is_string(), "{session}");
-    assert!(session["question"].get("dialog").is_none(), "{session}");
-    for answer in [
-        json!({"yes": {}}),
-        json!({"no": {}}),
-        json!({"text": "do not"}),
-    ] {
-        let params = json!({"id": id, "question_id": question, "answer": answer});
-        let (code, why) = rig.err("sessions.answer", params).await;
-        assert_eq!(code, error_code::NO_WAITING_HOOK, "{answer}: {why}");
-    }
-    assert_eq!(rig.session(&id).await["question"]["id"], question);
-    let elsewhere = json!({"id": id, "question_id": question, "answer": {"in_terminal": {}}});
-    rig.ok("sessions.answer", elsewhere).await;
-}
