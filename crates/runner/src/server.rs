@@ -241,11 +241,15 @@ impl AgentHandler {
     /// here: a waiting or closing `hook.answer` comes only from that run or a process below it.
     /// A session with no known run is not checked, as before.
     fn may_answer(&self, params: &Value) -> bool {
-        let run = params
+        run_may_answer(self.session_run(params), self.asker)
+    }
+
+    /// The run pid of the session named in `params`, when the hub knows it.
+    fn session_run(&self, params: &Value) -> Option<u32> {
+        params
             .get("session_id")
             .and_then(Value::as_str)
-            .and_then(|session| self.hub.run_pid(session));
-        run_may_answer(run, self.asker)
+            .and_then(|session| self.hub.run_pid(session))
     }
 }
 
@@ -256,6 +260,25 @@ fn run_may_answer(run: Option<u32>, asker: Option<u32>) -> bool {
     asker.is_some_and(|pid| switchyard_proto::process::at_or_below(pid, run))
 }
 
+/// Whether `params` is a `hook.event` that says the agent is blind or sees again.
+fn is_run_notice(method: &str, params: &Value) -> bool {
+    method == "hook.event"
+        && params.get("event").and_then(Value::as_str) == Some("Notification")
+        && matches!(
+            params["payload"]["notification_type"].as_str(),
+            Some("blind" | "seeing")
+        )
+}
+
+/// Whether the caller `asker` may say that the session of `run` is blind or sees. Only the run
+/// itself counts: a process below it does not. A session with no known run is not checked.
+fn run_may_say_seeing(run: Option<u32>, asker: Option<u32>) -> bool {
+    match run {
+        None => true,
+        Some(run) => asker == Some(run),
+    }
+}
+
 #[async_trait]
 impl Handler for AgentHandler {
     async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -264,6 +287,20 @@ impl Handler for AgentHandler {
                 error_code::METHOD_NOT_FOUND,
                 format!("unknown method {method}"),
             ));
+        }
+        if is_run_notice(method, &params)
+            && !run_may_say_seeing(self.session_run(&params), self.asker)
+        {
+            let session = params
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            tracing::warn!(
+                session,
+                pid = ?self.asker,
+                "blind or seeing refused: caller is not the session's run"
+            );
+            return Ok(json!({}));
         }
         if method == "hook.answer" && !self.may_answer(&params) {
             let session = params
