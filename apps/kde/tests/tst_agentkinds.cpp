@@ -235,7 +235,7 @@ private slots:
         QCOMPARE(h.daemon.continueCalls.first().value("id").toString(), QString("g1"));
     }
 
-    void aPermissionOfOpenCodeIsAllowOrDenyAndNothingIsTyped()
+    void aPermissionOfOpenCodeIsYesOrNoAndNothingIsTyped()
     {
         Harness h;
         QVERIFY(h.connected());
@@ -250,8 +250,8 @@ private slots:
         const QVariantMap controls = h.controller.question()->controls();
         const QVariantList buttons = controls.value("buttons").toList();
         QCOMPARE(buttons.size(), 2);
-        QCOMPARE(buttons[0].toMap().value("title").toString(), QString("Allow"));
-        QCOMPARE(buttons[1].toMap().value("title").toString(), QString("Deny"));
+        QCOMPARE(buttons[0].toMap().value("title").toString(), QString("Yes"));
+        QCOMPARE(buttons[1].toMap().value("title").toString(), QString("No"));
         QVERIFY(!controls.value("field").toBool()); // only once or reject can be posted
         h.controller.question()->clickButton(1);
         QTRY_COMPARE(h.daemon.answers.size(), 1);
@@ -262,6 +262,19 @@ private slots:
         QTRY_COMPARE(h.daemon.answers.size(), 2);
         QVERIFY(h.daemon.answers.last().value("answer").toObject().contains("yes"));
         QVERIFY(h.daemon.typedAnswers.isEmpty());
+    }
+
+    // The reason is for an agent that runs or waits: a finished or reviewed one shows no such banner.
+    void aDoneOrReviewedAgentShowsNoReasonBanner()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        add(h, sessionOf("o1", "opencode", {{"state", "done"}, {"failure_reason", kBlind}}));
+        h.openAgent("o1");
+        h.settle(300);
+        QVERIFY(!h.shown("bannerMessage"));
+        add(h, sessionOf("o1", "opencode", {{"state", "review"}, {"pr_url", "https://example.com/pull/1"}, {"failure_reason", kBlind}}));
+        QTRY_COMPARE(h.text("bannerMessage"), QString("Draft pull request is open and waiting for review"));
     }
 
     void theBannerSaysThatSwitchyardCannotSeeAndGoesWithTheNextEvent()

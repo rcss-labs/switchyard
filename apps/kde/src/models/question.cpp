@@ -201,7 +201,7 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
     switch (ask.kind) {
     case AgentAsk::Kind::Permission:
         // Its server takes once or reject, and no words.
-        controls.buttons = {button(api ? "Allow" : "Yes", answer::yes(), true), button(api ? "Deny" : "No", answer::no())};
+        controls.buttons = {button("Yes", answer::yes(), true), button("No", answer::no())};
         if (!api) placeholder = QStringLiteral("No, do this instead\u2026");
         break;
     case AgentAsk::Kind::Plan:
