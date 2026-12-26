@@ -601,7 +601,11 @@ const SEND: &str =
     r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; print scalar <$s>"#;
 
 async fn from_below(rig: &Rig, event: Value) -> Value {
-    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "hook.event", "params": event});
+    from_below_method(rig, "hook.event", event).await
+}
+
+async fn from_below_method(rig: &Rig, method: &str, params: Value) -> Value {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     let mut perl = std::process::Command::new("perl");
     perl.args(["-MIO::Socket::UNIX", "-e", SEND])
         .arg(&rig.cfg.socket_path)
@@ -632,6 +636,34 @@ async fn a_blind_or_seeing_from_below_the_run_is_ignored() {
     assert_eq!(rig.session(&id).await["failure_reason"], BLIND);
     rig.event(&id, "Notification", seeing).await;
     assert!(rig.session(&id).await["failure_reason"].is_null());
+}
+
+#[tokio::test]
+async fn parameters_given_as_a_list_are_judged_like_the_object_from_below() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let _yard = rig.yard(&id).await;
+    rig.event(&id, "Notification", json!({"notification_type": "blind"}))
+        .await;
+    let seeing_object = json!({"session_id": id, "event": "Notification", "payload": {"notification_type": "seeing"}});
+    let seeing_list = json!([id, "Notification", {"notification_type": "seeing"}]);
+    let by_object = from_below(&rig, seeing_object).await;
+    let by_list = from_below(&rig, seeing_list).await;
+    assert_eq!(by_list, by_object, "a list is answered differently");
+    assert_eq!(rig.session(&id).await["failure_reason"], BLIND);
+    let question = ask(&mut rig, &id, bash("one")).await;
+    let object_answer = from_below_method(
+        &rig,
+        "hook.answer",
+        json!({"session_id": id, "question_id": question, "over": true}),
+    )
+    .await;
+    let list_answer = from_below_method(&rig, "hook.answer", json!([id, question, true])).await;
+    assert_eq!(
+        list_answer, object_answer,
+        "a list answer is judged differently"
+    );
 }
 
 fn totals(conversation: &str, input: u64, cost: Option<f64>) -> Value {

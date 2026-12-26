@@ -2044,3 +2044,62 @@ async fn an_adopted_run_keeps_its_check_on_the_new_connection() {
         "not refused: {answer:?}"
     );
 }
+
+#[tokio::test]
+async fn parameters_given_as_a_list_are_refused() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    let calls = [
+        (
+            "hook.event",
+            json!([{"session_id": "s1", "event": "Notification", "payload": {"notification_type": "seeing"}}]),
+        ),
+        (
+            "hook.answer",
+            json!([{"session_id": "s1", "question_id": "q1"}]),
+        ),
+    ];
+    for (method, params) in calls {
+        let answer = agent_call(f.dir.path(), method, params).await;
+        assert!(
+            matches!(&answer, Err(e) if e.code == error_code::INVALID_PARAMS),
+            "{method} with a list not refused as invalid params: {answer:?}"
+        );
+    }
+    assert!(seen(&f, "hook.event").is_empty(), "hook.event relayed");
+    assert!(seen(&f, "hook.answer").is_empty(), "hook.answer relayed");
+}
+
+#[tokio::test]
+async fn a_direct_child_of_the_run_says_seeing_and_is_not_relayed() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    // The test process is the run here, so a perl started by it is a direct child of the run.
+    run.claim("s1").await.unwrap();
+    run.started("r1", std::process::id()).await.unwrap();
+    const PERL: &str = "use IO::Socket::UNIX; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die; print $s \"$ARGV[1]\\n\"; print scalar <$s>;";
+    let notice = json!({"session_id": "s1", "event": "Notification", "payload": {"notification_type": "seeing"}});
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "hook.event", "params": notice});
+    let output = tokio::process::Command::new("perl")
+        .arg("-e")
+        .arg(PERL)
+        .arg(f.dir.path().join("agent.sock"))
+        .arg(request.to_string())
+        .output()
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    assert!(
+        answer["result"] == json!({}),
+        "direct child not answered with {{}}: {answer:?}"
+    );
+    assert!(
+        seen(&f, "hook.event").is_empty(),
+        "seeing of a direct child relayed"
+    );
+}

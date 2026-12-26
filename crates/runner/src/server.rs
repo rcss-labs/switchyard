@@ -288,6 +288,12 @@ impl Handler for AgentHandler {
                 format!("unknown method {method}"),
             ));
         }
+        if !(params.is_object() || params.is_null()) {
+            return Err(rpc_error(
+                error_code::INVALID_PARAMS,
+                "The parameters must be an object, given by name.",
+            ));
+        }
         if is_run_notice(method, &params)
             && !run_may_say_seeing(self.session_run(&params), self.asker)
         {
