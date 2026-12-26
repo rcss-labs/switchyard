@@ -49,16 +49,16 @@ impl Own {
     /// Shows `word`; `stored` is the word that is saved, which stays listed while it is unknown.
     fn show(&self, word: &str, stored: &str) {
         let (labels, at) = own_choices(word, stored);
-        let mut shown = self.shown.borrow_mut();
-        if shown.labels != labels {
-            let labels_ref: Vec<&str> = labels.iter().map(String::as_str).collect();
-            self.row.set_model(Some(&string_list(&labels_ref)));
-        }
-        *shown = Shown {
+        let list = string_list(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+        // Not borrowed while the row changes: its signals ask for `word`.
+        let before = self.shown.replace(Shown {
             word: word.into(),
             stored: stored.into(),
-            labels,
-        };
+            labels: labels.clone(),
+        });
+        if before.labels != labels {
+            self.row.set_model(Some(&list));
+        }
         self.row.set_selected(at);
     }
 
@@ -484,7 +484,6 @@ impl TelemetryPage {
         let base = self.base.borrow().telemetry.clone();
         let sent = merged(&clicked, &base, &stored.telemetry);
         if sent == stored.telemetry {
-            self.ctx.controller.load_settings();
             button.set_sensitive(true);
             return self.on_saved(&clicked, stored, sent, second);
         }
@@ -547,6 +546,8 @@ impl TelemetryPage {
         // A test that is still under way is of what was saved before.
         self.tests.set(self.tests.get() + 1);
         say(&self.tested, "");
+        // The app's copy is older than the page now, and must not be put back on it.
+        self.ctx.controller.load_settings();
         self.ask();
     }
 

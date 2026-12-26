@@ -35,6 +35,7 @@ pub fn the_telemetry_page() {
     an_older_status_never_replaces_a_newer_one();
     the_preview_is_asked_once_and_not_shown_on_another_page();
     what_a_newer_core_put_in_the_setting_survives_a_save();
+    an_overrule_changed_elsewhere_reaches_the_page();
 }
 
 fn pause(milliseconds: u64) {
@@ -213,6 +214,24 @@ fn the_preview_is_asked_once_and_not_shown_on_another_page() {
     assert!(all(&host.root(), &|w| w.widget_name()
         == "sy-telemetry-preview-text")
     .is_empty());
+    host.close();
+}
+
+fn an_overrule_changed_elsewhere_reaches_the_page() {
+    let host = Host::open(|_| {});
+    let claude: adw::ComboRow = host.widget("sy-telemetry-own-claude");
+    // A known word, and one of a newer version, which makes the list longer.
+    for (word, at) in [("send", 1), ("ask", 3)] {
+        host.core.data().settings.telemetry.own.claude = word.into();
+        host.controller.load_settings();
+        pump_until("the new settings", || {
+            let settings = host.controller.snapshot().settings.unwrap();
+            settings.telemetry.own.claude == word
+        });
+        host.view.refresh(&host.controller.snapshot());
+        assert_eq!(claude.selected(), at, "{word}");
+        assert_eq!(host.text("sy-telemetry-unsaved"), "");
+    }
     host.close();
 }
 
