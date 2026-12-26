@@ -41,7 +41,7 @@ use switchyard_proto::{
     TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY, TRUST_NONE,
 };
 use tls::{NoTls, Shown, Start, TlsFailed, Trust};
-use transport::{NotReached, Stream};
+use transport::{NotReached, Patience, Stream};
 
 pub use switchyard_proto::databases::Limits;
 /// A password or token: `Debug` is redacted and the memory is wiped on drop.
@@ -184,6 +184,10 @@ const LAST_CALL: Duration = Duration::from_secs(2);
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// What the database gets on top of the statement's limit.
 const GRACE: Duration = Duration::from_secs(5);
+/// Of one token of AWS.
+const AWS_LIMIT: Duration = Duration::from_secs(20);
+/// What a read waits for on top of the statement's limit.
+const ANSWER_GRACE: Duration = Duration::from_secs(3);
 const CANCEL_WAIT: Duration = Duration::from_secs(2);
 /// Of the try, which Core ends after 52 seconds.
 const CHECK_SECONDS: u32 = 30;
@@ -213,7 +217,9 @@ impl Hold for through::Tunnel {
 }
 
 pub type Show<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Shown, Failure>;
-pub type Held = (Box<dyn Stream>, Box<dyn Hold>);
+/// A connection and the handle of its timeouts.
+pub type Dialed = (Box<dyn Stream>, Patience);
+pub type Held = (Box<dyn Stream>, Patience, Box<dyn Hold>);
 
 /// How a database is reached. What is not replaced is what `yard` does; the tests replace it.
 pub trait Way: Send + Sync {
@@ -226,26 +232,32 @@ pub trait Way: Send + Sync {
         address: &str,
         port: u16,
         user: &str,
+        limit: Duration,
     ) -> Result<Secret, AwsFailed> {
-        aws::token(login, address, port, user)
+        aws::token_within(login, address, port, user, limit)
     }
+    /// Ends an `aws` that still runs when the call is over.
+    fn stop_token(&self) {}
     fn direct(
         &self,
         address: &str,
         port: u16,
         limit: Duration,
-    ) -> Result<Box<dyn Stream>, NotReached> {
+    ) -> Result<Dialed, NotReached> {
         transport::direct(address, port, limit)
     }
     fn through(
         &self,
         ctx: &Ctx,
         session: &str,
+        list: &Servers,
+        database: &str,
         jump: &Server,
         target: (&str, u16),
     ) -> Result<Held, Failure> {
-        let (stream, tunnel) = through::open(ctx, session, jump, target)?;
-        Ok((stream, Box::new(tunnel)))
+        let (stream, tunnel) = through::open(ctx, session, list, database, jump, target)?;
+        let patience = tunnel.patience();
+        Ok((stream, patience, Box::new(tunnel)))
     }
     fn tls(
         &self,
@@ -261,6 +273,8 @@ pub trait Way: Send + Sync {
     fn watch_every(&self) -> Duration {
         WATCH_EVERY
     }
+    /// From now on a signal is only noted, for [`Way::signalled`].
+    fn watch_signals(&self) {}
     /// Whether `yard` was told to end.
     fn signalled(&self) -> bool {
         false
@@ -302,7 +316,6 @@ pub trait Session {
 
 /// The exit code: 0; 1 when the database refused the statement; 255 when nothing ran.
 pub fn run(ctx: &Ctx, args: QueryArgs) -> i32 {
-    signals::watch();
     run_with(
         ctx,
         args,
@@ -316,7 +329,6 @@ pub fn run(ctx: &Ctx, args: QueryArgs) -> i32 {
 
 /// The try of a database, for `yard connect NAME --check`: log in and check the login.
 pub fn check(ctx: &Ctx, session: &str, list: &Servers, server: &Server) -> i32 {
-    signals::watch();
     check_with(
         ctx,
         session,
@@ -505,7 +517,7 @@ struct Job {
     server: Server,
     /// The SSH server it is reached through.
     jump: Option<Server>,
-    computer: String,
+    list: Servers,
     port: u16,
     limits: Limits,
     attempt: String,
@@ -581,7 +593,7 @@ impl Job {
             session: session.into(),
             server: server.clone(),
             jump,
-            computer: list.computer.clone(),
+            list: list.clone(),
             port,
             limits,
             attempt: rdp::Attempt::random_name().map_err(named)?,
@@ -653,22 +665,26 @@ impl Job {
 
     /// What the `ssh` on the way says, when the stream broke because of it.
     fn tunnel_failure(&self, shared: &Mutex<Shared>) -> Option<String> {
-        let failure = lock(shared).tunnel.as_mut()?.failure()?;
-        Some(failure.message)
+        // Not under the lock: it waits for `ssh` to end and tells Core.
+        let mut tunnel = lock(shared).tunnel.take()?;
+        let failure = tunnel.failure();
+        let mut held = lock(shared);
+        if !held.ended {
+            held.tunnel = Some(tunnel);
+        } else {
+            drop(held);
+        }
+        Some(failure?.message)
     }
 
-    /// The failure of the server on the way, or of its forward.
+    /// The failure of the server on the way, or of its forward: a whole sentence.
     fn through_failed(&self, shared: &Mutex<Shared>, message: String) -> Stop {
-        let jump = self.jump.as_ref().map_or("", |s| s.name.as_str());
         let detail: String = plain(&message).chars().take(MOST_DETAIL).collect();
         self.report(shared, OUTCOME_FAILED, &detail, None);
-        if message.starts_with(&format!("{jump} did not forward")) {
-            named(message)
+        if message.starts_with(&format!("{} goes through ", plain(&self.server.name))) {
+            Stop::Said(message)
         } else {
-            Stop::Said(format!(
-                "{} goes through {jump}: {message}",
-                self.server.name
-            ))
+            named(message)
         }
     }
 
@@ -694,17 +710,11 @@ impl Job {
     }
 
     fn no_tls(&self, shared: &Mutex<Shared>, why: NoTls) -> Stop {
-        let computer = &self.computer;
-        let (detail, sentence) = match why {
-            NoTls::Cpu => (
-                DETAIL_CPU,
-                format!("The processor of {computer} is too old for Switchyard's TLS."),
-            ),
-            NoTls::Build => (
-                DETAIL_BUILD,
-                format!("Switchyard on {computer} cannot speak TLS yet."),
-            ),
+        let detail = match why {
+            NoTls::Cpu => DETAIL_CPU,
+            NoTls::Build => DETAIL_BUILD,
         };
+        let sentence = why.sentence(&self.list.computer);
         self.failed(shared, OUTCOME_NO_TLS, detail, sentence)
     }
 
@@ -807,7 +817,12 @@ impl Job {
         }
     }
 
-    fn aws_token(&self, shared: &Mutex<Shared>, way: &dyn Way) -> Result<Option<Secret>, Stop> {
+    fn aws_token(
+        &self,
+        shared: &Mutex<Shared>,
+        way: &dyn Way,
+        deadline: Instant,
+    ) -> Result<Option<Secret>, Stop> {
         if self.server.auth != AUTH_AWS_SSO {
             return Ok(None);
         }
@@ -815,8 +830,11 @@ impl Job {
             return Err(named("The AWS login has no profile."));
         };
         let user = self.server.user.as_deref().unwrap_or_default();
-        let (profile, computer) = (&aws.profile, &self.computer);
-        way.token(aws, &self.server.address, self.port, user)
+        let (profile, computer) = (&aws.profile, &self.list.computer);
+        let limit = deadline
+            .saturating_duration_since(Instant::now())
+            .min(AWS_LIMIT);
+        way.token(aws, &self.server.address, self.port, user, limit)
             .map(Some)
             .map_err(|failed| match failed {
                 AwsFailed::NoProgram => self.failed(
@@ -857,9 +875,13 @@ impl Job {
         shared: &Mutex<Shared>,
         way: &dyn Way,
         database: &dyn Database,
-        mut token: Option<Secret>,
+        deadline: Instant,
     ) -> End {
-        match self.connect(shared, way, database, &mut token, statement) {
+        // Before anything connects, so that a login of AWS that is over is said at once.
+        let connected = self
+            .aws_token(shared, way, deadline)
+            .and_then(|mut token| self.connect(shared, way, database, &mut token, statement));
+        match connected {
             Ok(end) => end,
             Err(stop) => End::Stopped(stop),
         }
@@ -886,21 +908,28 @@ impl Job {
                 ))
             }
         };
-        let stream = match &self.jump {
+        let (stream, patience) = match &self.jump {
             Some(jump) => {
                 let ctx = Ctx {
                     socket: self.socket.clone(),
                     session: Some(self.session.clone()),
                 };
-                let (stream, tunnel) = way
-                    .through(&ctx, &self.session, jump, (address, self.port))
+                let (stream, patience, tunnel) = way
+                    .through(
+                        &ctx,
+                        &self.session,
+                        &self.list,
+                        &self.server.name,
+                        jump,
+                        (address, self.port),
+                    )
                     .map_err(|failure| self.through_failed(shared, failure.message))?;
                 let mut held = lock(shared);
                 // Dropped here when the call is over: `ssh` does not stay.
                 if !held.ended {
                     held.tunnel = Some(tunnel);
                 }
-                stream
+                (stream, patience)
             }
             None => way
                 .direct(address, self.port, CONNECT_LIMIT)
@@ -959,6 +988,8 @@ impl Job {
             Some(sentence) => named(sentence),
             None => self.login_failed(shared, failed),
         })?;
+        // Longer than the statement's own limit, so that the database's word on it is heard.
+        patience.set(Duration::from_secs(u64::from(self.limits.seconds)) + ANSWER_GRACE);
         lock(shared).cancel = session.cancel_key().map(|key| Cancel {
             key,
             certificate,
@@ -1072,31 +1103,27 @@ impl Job {
         let name = self.server.name.clone();
         let seconds = self.limits.seconds;
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let mode = self.mode().to_string();
-        if mode != TLS_NONE {
+        if self.mode() != TLS_NONE {
             if let Err(why) = way.usable() {
                 return finish_stopped(err, command, &name, self.no_tls(&shared, why));
             }
         }
-        // Before the time of the call: `aws` has a limit of its own and is not left running.
-        let token = match self.aws_token(&shared, way.as_ref()) {
-            Ok(token) => token,
-            Err(stop) => return finish_stopped(err, command, &name, stop),
-        };
-        if way.signalled() {
-            return say(err, command, &format!("{name}: Told to end."));
-        }
-
+        // From here on nothing that blocks keeps the call from ending: not the way, not TLS,
+        // not `aws`.
+        way.watch_signals();
         let deadline = Instant::now() + Duration::from_secs(u64::from(seconds)) + GRACE;
         let watcher = self.watcher(way.watch_every());
         let statement = self.statement.take();
         let job = Arc::new(self);
         let (done, worked) = mpsc::channel();
+        // The thread stays until the call is over: `ssh` ends with the thread that started it.
+        let (release, released) = mpsc::channel::<()>();
         {
             let (job, shared, way) = (job.clone(), shared.clone(), way.clone());
             std::thread::spawn(move || {
                 let (way, database) = (way.as_ref(), database.as_ref());
-                let _ = done.send(job.work(statement, &shared, way, database, token));
+                let _ = done.send(job.work(statement, &shared, way, database, deadline));
+                let _ = released.recv();
             });
         }
         // `None`: the call is ended from here.
@@ -1131,10 +1158,14 @@ impl Job {
         // Through a server there is no second way to it: the database's own limit ends it.
         if let (None, Some(cancel)) = (&end, cancel) {
             if job.jump.is_none() {
-                send_cancel(way, job.server.address.clone(), job.port, cancel);
+                send_cancel(way.clone(), job.server.address.clone(), job.port, cancel);
             }
         }
         drop(tunnel);
+        drop(release);
+        if end.is_none() {
+            way.stop_token();
+        }
 
         match end {
             Some(End::Rows(table, more)) => {
@@ -1264,7 +1295,7 @@ fn send_cancel(way: Arc<dyn Way>, address: String, port: u16, cancel: Cancel) {
     let (done, sent) = mpsc::channel();
     std::thread::spawn(move || {
         let connect = || {
-            let stream = way
+            let (stream, _) = way
                 .direct(&address, port, CANCEL_WAIT)
                 .map_err(|_| Failed::Closed)?;
             let (Some(trust), Some(accepted)) = (cancel.trust.clone(), &cancel.certificate) else {
@@ -1290,6 +1321,12 @@ fn send_cancel(way: Arc<dyn Way>, address: String, port: u16, cancel: Cancel) {
 struct Real;
 
 impl Way for Real {
+    fn stop_token(&self) {
+        aws::stop();
+    }
+    fn watch_signals(&self) {
+        signals::watch();
+    }
     fn signalled(&self) -> bool {
         signals::received()
     }

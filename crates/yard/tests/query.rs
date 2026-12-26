@@ -18,10 +18,10 @@ use yard::query::aws::AwsFailed;
 use yard::query::output::Table;
 use yard::query::postgres::CancelKey;
 use yard::query::tls::{NoTls, Shown, Start, TlsFailed, Trust};
-use yard::query::transport::{NotReached, Stream};
+use yard::query::transport::{NotReached, Patience, Stream};
 use yard::query::{
-    self, AskSecret, Database, Ended, Failed, Go, Held, Hold, Limits, Login, QueryArgs, RowSink,
-    Secret, Session, Show, Statement, Way,
+    self, AskSecret, Database, Dialed, Ended, Failed, Go, Held, Hold, Limits, Login, QueryArgs,
+    RowSink, Secret, Session, Show, Statement, Way,
 };
 
 const PASSWORD: &str = "test-pw-Zr8!q";
@@ -78,6 +78,8 @@ struct WayScript {
     tls: Option<fn() -> TlsFailed>,
     through: Option<&'static str>,
     broke: Option<&'static str>,
+    /// What never answers: `token`, `direct` or `tls`.
+    hangs: &'static str,
     watch: Duration,
     /// The far ends of the streams that were given.
     far: Vec<UnixStream>,
@@ -92,6 +94,7 @@ impl Default for WayScript {
             tls: None,
             through: None,
             broke: None,
+            hangs: "",
             watch: Duration::from_millis(100),
             far: Vec::new(),
         }
@@ -154,6 +157,13 @@ impl Drop for Tunnel {
 }
 
 impl FakeWay {
+    fn hang(&self, at: &str) {
+        let hangs = self.script.lock().unwrap().hangs;
+        if hangs == at {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
     fn stream(&self) -> Box<dyn Stream> {
         let (near, far) = UnixStream::pair().unwrap();
         self.script.lock().unwrap().far.push(far);
@@ -165,12 +175,24 @@ impl Way for FakeWay {
     fn usable(&self) -> Result<(), NoTls> {
         self.script.lock().unwrap().usable
     }
-    fn token(&self, _: &AwsLogin, _: &str, _: u16, _: &str) -> Result<Secret, AwsFailed> {
+    fn token(
+        &self,
+        _: &AwsLogin,
+        _: &str,
+        _: u16,
+        _: &str,
+        limit: Duration,
+    ) -> Result<Secret, AwsFailed> {
         note(&self.log, json!({"event": "token"}));
+        assert!(limit <= Duration::from_secs(20));
+        self.hang("token");
         let token = self.script.lock().unwrap().token;
         token.map(|()| Secret::new(TOKEN.into()))
     }
-    fn direct(&self, address: &str, port: u16, _: Duration) -> Result<Box<dyn Stream>, NotReached> {
+    fn stop_token(&self) {
+        note(&self.log, json!({"event": "aws ended"}));
+    }
+    fn direct(&self, address: &str, port: u16, limit: Duration) -> Result<Dialed, NotReached> {
         note(
             &self.log,
             json!({"event": "direct", "to": format!("{address}:{port}")}),
@@ -178,12 +200,15 @@ impl Way for FakeWay {
         if let Some(why) = self.script.lock().unwrap().unreached {
             return Err(why);
         }
-        Ok(self.stream())
+        self.hang("direct");
+        Ok((self.stream(), Patience::new(limit)))
     }
     fn through(
         &self,
         _: &Ctx,
         _: &str,
+        _: &Servers,
+        database: &str,
         jump: &Server,
         target: (&str, u16),
     ) -> Result<Held, Failure> {
@@ -196,13 +221,17 @@ impl Way for FakeWay {
             (script.through, script.broke)
         };
         if let Some(sentence) = through {
-            return Err(Failure::new(sentence));
+            return Err(Failure::new(format!(
+                "{database} goes through {}: {sentence}",
+                jump.name
+            )));
         }
         let tunnel = Tunnel {
             log: self.log.clone(),
             broke,
         };
-        Ok((self.stream(), Box::new(tunnel)))
+        let patience = Patience::new(Duration::from_secs(45));
+        Ok((self.stream(), patience, Box::new(tunnel)))
     }
     fn tls(
         &self,
@@ -216,6 +245,7 @@ impl Way for FakeWay {
             &self.log,
             json!({"event": "tls", "name": name, "trust": format!("{trust:?}"), "start": format!("{start:?}")}),
         );
+        self.hang("tls");
         if let Some(failed) = self.script.lock().unwrap().tls {
             return Err(failed());
         }
@@ -1073,6 +1103,38 @@ fn the_time_limit_ends_the_call() {
             assert_eq!(w.all("tls").len(), 2);
         }
     }
+}
+
+#[test]
+fn a_connection_that_never_answers_is_ended_in_time() {
+    let aws = json!({"auth": "aws_sso", "aws": {"profile": "admin", "region": "eu-west-1"}});
+    for (hangs, extra) in [("token", aws), ("direct", json!({})), ("tls", json!({}))] {
+        let w = orders(extra);
+        w.way().hangs = hangs;
+        let began = Instant::now();
+        let ran = w.query(&["--timeout", "1"]);
+        assert!(began.elapsed() < Duration::from_secs(9), "{hangs}");
+        assert_eq!(ran.code, 255, "{hangs}");
+        assert_eq!(ran.err, "yard query: orders: No answer in 1 second.\n");
+        assert_eq!(w.all("aws ended").len(), 1);
+        assert_eq!(w.outcomes()[0].0, "failed");
+        assert!(w.all("statement").is_empty());
+    }
+}
+
+#[test]
+fn a_changed_server_on_the_way_ends_the_call() {
+    let w = orders(json!({"through": "j-1"}));
+    w.database().answer = Answer::Never;
+    let core = w.core.clone();
+    let change = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        core.lock().unwrap().servers[1]["revision"] = json!(2);
+    });
+    let ran = w.query(&["--timeout", "20"]);
+    change.join().unwrap();
+    assert!(ran.err.contains("removed or changed"), "{}", ran.err);
+    assert_eq!(w.all("tunnel ended").len(), 1);
 }
 
 #[test]
