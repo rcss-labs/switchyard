@@ -64,7 +64,7 @@ impl Engine {
             Asker::Below(_) | Asker::Unreadable => {
                 tracing::warn!(session = session_id, peer = ?peer::current(), "answer refused: caller is an agent's process");
                 Err(refused(
-                    "A process of an agent cannot answer a question. Answer in Switchyard or in the agent's terminal.",
+                    "A process of an agent cannot answer a question. If this is your Switchyard, start it from the desktop, not from an agent's terminal.",
                 ))
             }
             Asker::Inside | Asker::Outside | Asker::Run(_) => Ok(()),

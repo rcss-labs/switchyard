@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use switchyard_core::api::{Api, Scope};
 use switchyard_core::call::Call;
+use switchyard_core::peer;
 use switchyard_runner::caller;
 use tokio::sync::watch;
 
@@ -1001,6 +1002,36 @@ async fn a_process_below_a_run_cannot_answer() {
     assert_eq!(s["question"]["id"], q.as_str(), "{s}");
     answer(&mut rig, &id, &q, json!({"yes": {}})).await;
     assert_eq!(decision(&hook.told().await)["behavior"], "allow");
+}
+
+/// A caller that the kernel did not name is refused by both checks: the answer and the wait.
+#[tokio::test]
+async fn a_caller_without_a_known_process_cannot_answer_or_wait() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let _yard = rig.yard(&id).await;
+    let q = ask(&mut rig, &id, bash("one")).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let answer = Call::parse(
+        "sessions.answer",
+        &json!({"id": id, "question_id": q, "answer": {"yes": {}}}),
+    )
+    .unwrap();
+    let refused = peer::serve(None, engine.call(&Scope::Local, answer))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, -32014, "{refused:?}");
+    assert_eq!(
+        refused.message,
+        "A process of an agent cannot answer a question. If this is your Switchyard, start it from the desktop, not from an agent's terminal."
+    );
+    let wait = Call::parse("hook.answer", &json!({"session_id": id, "question_id": q})).unwrap();
+    let refused = peer::serve(None, engine.call(&Scope::Local, wait))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, -32014, "{refused:?}");
+    let s = rig.session(&id).await;
+    assert_eq!(s["question"]["id"], q.as_str(), "{s}");
 }
 
 #[tokio::test]
