@@ -380,7 +380,8 @@ CASES
 }
 
 # What a request asks for, when the configuration asks for every action; and which fields the tools
-# take. Each request is allowed once; one call may ask more than once.
+# take. Each request is allowed once; one call may ask more than once. A model named gpt-5 is offered
+# other tools for files, so one turn goes to the stand-in under that name.
 other_permissions() {
   say "== 13: what a permission asks for, when everything asks"
   local s case n=0 id
@@ -389,7 +390,7 @@ other_permissions() {
   mkdir -p "$HOME/outside"
   echo "outside the project" >"$HOME/outside/there.txt"
   echo old >"$work/inside.txt"
-  OPENCODE_CONFIG_CONTENT='{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}' serve
+  OPENCODE_CONFIG_CONTENT='{"permissions":[{"action":"*","resource":"*","effect":"ask"}],"providers":{"trial":{"models":{"gpt-5":{"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limit":{"context":100000,"output":4000}}}}}}' serve
   record permission_other
   for case in outread outwrite outshell inedit; do
     n=$((n + 1))
@@ -410,13 +411,19 @@ other_permissions() {
   expect "13: every call ran" test "$(count '"type":"session.tool.success"')" = 4
   expect "13: a call outside the project asks for more than its own action" \
     test "$(count '"action":"external_directory"')" -ge 1
-  # The last request that named tools is one of this section's.
+  s=$(new_session)
+  api -o /dev/null -X POST "$B/api/session/$s/model" -d '{"model":{"providerID":"trial","id":"gpt-5"}}'
+  prompt "$s" "CASE:plain other tools"
+  answered "$s" 1
+  # The last request of each of the two models names its tools.
   python3 -I - /tmp/provider.log >"$out/tool_fields.jsonl" <<'PY'
 import json, sys
 bodies = [json.loads(line)["body"] for line in open(sys.argv[1])]
-for tool in [b["tools"] for b in bodies if b.get("tools")][-1]:
-    function = tool["function"]
-    print(json.dumps({"tool": function["name"], "fields": list(function["parameters"].get("properties", {}))}))
+last = {b["model"]: b["tools"] for b in bodies if b.get("tools")}
+fields = {t["function"]["name"]: list(t["function"]["parameters"].get("properties", {}))
+          for model in ("scripted", "gpt-5") for t in last[model]}
+for name, names in fields.items():
+    print(json.dumps({"tool": name, "fields": names}))
 PY
   say "13: the fields of each tool:"
   sed 's/^/    /' "$out/tool_fields.jsonl"
