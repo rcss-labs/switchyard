@@ -214,6 +214,7 @@ pub fn present(tab: &Rc<ServersTab>, session: &str, list: &Servers, server: Opti
     content.set_margin_top(8);
     content.set_margin_bottom(18);
     crate::aws_card::wraps_like_a_column(&content);
+    content.add_css_class("sy-servers-column");
     // Name and protocol share a line, as in the other apps.
     let first = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     for (field, block) in &blocks {

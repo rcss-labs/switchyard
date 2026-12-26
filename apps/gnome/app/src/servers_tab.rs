@@ -103,8 +103,7 @@ impl ServersTab {
         add.set_hexpand(true);
         top.append(&add);
         content.append(&top);
-        let note = text("", "sy-banner");
-        note.add_css_class("warning");
+        let note = text("", "sy-banner sy-servers-note");
         note.set_widget_name("sy-servers-note");
         content.append(&note);
         let update = column(4, []);
