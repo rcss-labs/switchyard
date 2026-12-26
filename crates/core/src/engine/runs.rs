@@ -482,6 +482,7 @@ impl Engine {
                     env,
                     cwd: cwd.to_string_lossy().into_owned(),
                     stop: StopPlan::default(),
+                    helper: None,
                 },
                 options: options.clone(),
                 made: Instant::now(),
@@ -816,6 +817,7 @@ impl Engine {
                 env: BTreeMap::new(),
                 cwd: String::new(),
                 stop: StopPlan::default(),
+                helper: None,
             })
         }
         .await;

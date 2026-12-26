@@ -383,9 +383,9 @@ impl Engine {
         for file in files {
             let kind = file.kind;
             // Codex takes a comma for the end of one path.
-            let name = match (session.agent, kind) {
-                (AgentKind::Codex, AttachmentKind::Image) => file.name.replace(',', "_"),
-                _ => file.name,
+            let name = match session.agent {
+                AgentKind::Codex if kind == AttachmentKind::Image => file.name.replace(',', "_"),
+                AgentKind::Codex | AgentKind::Claude => file.name,
             };
             let name = free_name(&name, &taken);
             taken.insert(folded(&name));
@@ -436,7 +436,11 @@ impl Engine {
         let mut files = FirstFiles::default();
         for copy in first {
             // Codex takes a comma anywhere for the end of one path.
-            let image = session.agent == AgentKind::Codex && !copy.path.contains(',');
+            let image = match session.agent {
+                AgentKind::Codex => !copy.path.contains(','),
+                // It opens a picture by its path, which its first message names.
+                AgentKind::Claude => false,
+            };
             if image && copy.kind == AttachmentKind::Image {
                 files.images.push(copy.path.clone());
             }

@@ -62,25 +62,16 @@ struct Target {
 
 impl Target {
     fn tool_dir_name(&self) -> &'static str {
-        match self.agent {
-            AgentKind::Claude => ".claude",
-            AgentKind::Codex => ".codex",
-        }
+        self.tool_dir_label().trim_start_matches("~/")
     }
     fn tool_dir_label(&self) -> &'static str {
-        match self.agent {
-            AgentKind::Claude => "~/.claude",
-            AgentKind::Codex => "~/.codex",
-        }
+        switchyard_proto::kinds::of(self.agent).home
     }
     fn is_fixed(&self) -> bool {
         self.folders.is_empty()
     }
     fn id(&self) -> String {
-        let tool = match self.agent {
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-        };
+        let tool = switchyard_proto::kinds::of(self.agent).wire;
         let mut id = tool.to_string();
         for part in self.folders.iter().chain(std::iter::once(&self.file)) {
             id.push('/');

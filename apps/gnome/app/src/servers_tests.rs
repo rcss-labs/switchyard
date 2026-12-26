@@ -539,6 +539,7 @@ fn what_is_not_offered_and_an_update_for_a_host() {
             update_command: None,
             claude_path: None,
             codex_path: None,
+            opencode_path: None,
         });
         let fake = data.servers.as_mut().unwrap();
         let list = fake.lists.get_mut(&data.sessions[0].id).unwrap();

@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 use switchyard_proto::{
-    AgentKind, ConversationMessage, ConversationView, MessageKind, SearchConversation, SearchHit,
-    SearchQuery, SearchResults, SearchStatus, LOCAL_HOST,
+    kinds, AgentKind, ConversationMessage, ConversationView, MessageKind, SearchConversation,
+    SearchHit, SearchQuery, SearchResults, SearchStatus, LOCAL_HOST,
 };
 
 /// A longer line is passed over: it is a picture, or the output of a tool.
@@ -150,17 +150,15 @@ fn connect(path: &Path) -> Result<Connection> {
 }
 
 fn agent_name(agent: AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-    }
+    kinds::of(agent).wire
 }
 
 fn agent_of(name: &str) -> AgentKind {
-    match name {
-        "codex" => AgentKind::Codex,
-        _ => AgentKind::Claude,
-    }
+    AgentKind::ALL
+        .iter()
+        .copied()
+        .find(|&kind| kinds::of(kind).wire == name)
+        .unwrap_or(AgentKind::Claude)
 }
 
 fn kind_code(kind: MessageKind) -> i64 {
@@ -267,14 +265,25 @@ fn rollouts(dir: &Path, depth: u8, out: &mut Vec<Found>) {
 /// The conversation files, the newest first: recent work can be searched soonest.
 fn files(roots: &Roots) -> Vec<Found> {
     let mut out = Vec::new();
-    for root in &roots.claude {
-        // `<project>/<conversation>.jsonl`; what lies deeper belongs to one of those.
-        for project in entries(root) {
-            out.extend(entries(&project).filter_map(|p| found(p, AgentKind::Claude)));
+    for &kind in AgentKind::ALL {
+        if !kinds::of(kind).abilities.search {
+            continue;
         }
-    }
-    for root in &roots.codex {
-        rollouts(root, 0, &mut out);
+        match kind {
+            AgentKind::Claude => {
+                for root in &roots.claude {
+                    // `<project>/<conversation>.jsonl`; what lies deeper belongs to one of those.
+                    for project in entries(root) {
+                        out.extend(entries(&project).filter_map(|p| found(p, AgentKind::Claude)));
+                    }
+                }
+            }
+            AgentKind::Codex => {
+                for root in &roots.codex {
+                    rollouts(root, 0, &mut out);
+                }
+            }
+        }
     }
     out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
     out

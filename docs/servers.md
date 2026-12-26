@@ -4,6 +4,8 @@ You can give one agent a few servers by name, with the login. The agent reaches 
 
 The list gives an agent access. It does not limit where the agent can connect. Read [What this does not protect](#what-this-does-not-protect) before you add a server that matters.
 
+An agent can have databases too, which it reads by name with `yard query`. See [Databases](#databases).
+
 ## Add a server
 
 Open the agent, choose **Servers** in the panel beside the terminal, and press **Add server**. The servers belong to this agent only. An agent can have 20.
@@ -120,6 +122,146 @@ yard connect NAME < script.sh     # several commands
 
 `yard` has no command to add or change a server or to accept a key, and the agent is told of none. That is [not a barrier](#what-this-does-not-protect). When a server needs you, the agent is told to wait, and you get a notice.
 
+## Databases
+
+A database is a server with the protocol Postgres or MongoDB. It has the same names, the same limit of 20, the same key store and the same rules for trying. An agent reads it with `yard query NAME`. It is not shown the password.
+
+### Add a database
+
+Open the agent, choose **Servers** in the panel beside the terminal, and press **Add database**.
+
+| Field | What to fill in |
+|---|---|
+| Name | The name the agent uses: `yard query NAME`. |
+| Kind | **Postgres** or **MongoDB**. |
+| Address | A host name or an IP address. |
+| Port | Empty means 5432 for Postgres, 27017 for MongoDB. |
+| Database | The database to read. Required for MongoDB. For Postgres, empty means your user name. |
+| User name | The login on the database. |
+| Sign in with | **Password**, or **AWS login (SSO profile)**, which is for Postgres only. See [AWS login](#aws-login). |
+| Password | Kept in KWallet, your keyring or the Keychain. The agent is not shown it. |
+| Profile and Region | Only with the AWS login: an SSO profile on the computer where the agent runs, and its region. |
+| Reach it | **Directly**, or **through** an SSH server of this agent. See [Through a server](#through-a-server). |
+| Certificate | **Public authority**, **A CA file**, **This certificate only** or **None (only through a server)**. See [The certificate](#the-certificate). |
+| Limits | Seconds and rows. Under them: "Use a replica if you have one." See [Database limits](#database-limits). |
+| Hide columns | Names separated by commas. "A query can rename a column, so this is no barrier." See [Hide columns](#hide-columns). |
+
+**Save and try** saves the database and then tries the login. The agent must be running for that; otherwise the button is **Save**.
+
+A row in the list shows `user@address / database`, with the port if it is not the usual one. **Reads only** with a time means that the last check of the login, at that time, found that it cannot write. The row never says that the database is safe: the check sees one moment only. A login that can write is shown with the problem and what it can do, and is held back until you press **Try** or change the login.
+
+### Make a login that can only read
+
+Run the text below as an administrator, and replace the words in capitals. Use a long random password of its own. Switchyard never runs this text.
+
+For Postgres:
+
+```sql
+-- Run as an administrator, connected to the database DATABASE.
+-- Replace LOGIN, DATABASE and the password.
+CREATE USER LOGIN PASSWORD 'a-long-password-of-its-own';
+
+-- Either let it read every table (PostgreSQL 14 and newer):
+GRANT pg_read_all_data TO LOGIN;
+-- or, in place of that, only chosen tables:
+--   GRANT USAGE ON SCHEMA public TO LOGIN;
+--   GRANT SELECT ON public.orders TO LOGIN;
+
+-- PostgreSQL 14 and older let everybody create in the schema public. Take that back:
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+
+-- AWS login (RDS, Aurora): leave PASSWORD and what follows it out of CREATE USER, and:
+--   GRANT rds_iam TO LOGIN;
+
+-- Give it nothing else. Switchyard refuses a login that may change something: INSERT, UPDATE,
+-- DELETE, TRUNCATE or MAINTAIN on a table or a column, UPDATE or USAGE on a sequence, CREATE,
+-- an object of its own, or membership in a role that is not a reading one.
+```
+
+For MongoDB, the user is made in `admin`:
+
+```js
+// Run in mongosh as an administrator. Replace LOGIN and DATABASE; it asks for the password.
+// The user belongs in admin: Switchyard logs in there.
+db.getSiblingDB("admin").createUser({
+  user: "LOGIN",
+  pwd: passwordPrompt(),
+  roles: [{ role: "read", db: "DATABASE" }]
+})
+```
+
+### The certificate
+
+The **Certificate** field has four ways.
+
+- **Public authority**: the usual roots, built in.
+- **A CA file**: a PEM file that you choose. Switchyard keeps its certificates, at most 512 KB, and checks the chain and the name. This is the way for RDS and DocumentDB. Amazon's bundle for all regions fits: https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem. The bundle of one region also works. The row then shows the file's name and how many certificates it holds, never the text. If the server's certificate is itself an authority, the sentence says to use **This certificate only**.
+- **This certificate only**: the server's certificate is accepted by its fingerprint, as for RDP. Nothing is sent before you accept it.
+- **None (only through a server)**: no check of the certificate. It can only be used [through an SSH server](#through-a-server), and only with SCRAM, which never sends the password. What the database answers can be read on the network between that server and the database. An AWS login cannot use it.
+
+Passwords use SCRAM where the database offers it. MD5 or a clear password is sent only inside verified TLS.
+
+### Through a server
+
+**Reach it** can be **through** an SSH server of the same agent, and no other. That server must allow TCP forwarding. Your SSH configuration applies, so a jump host works as it does for servers. The server is a connection of its own: its key, its password and its refused logins are the server's rules. See [After a refused login](#after-a-refused-login).
+
+### AWS login
+
+The AWS login is for Postgres on RDS and Aurora. DocumentDB signs in with a password; its AWS login is not in this version.
+
+It needs:
+
+- the database role `rds_iam` for the user (see the text in [Make a login that can only read](#make-a-login-that-can-only-read));
+- an SSO profile on the computer where the agent runs, and the program `aws` there;
+- `aws sso login --profile NAME` run by you on that computer. Switchyard never runs it.
+
+Switchyard asks `aws` for a token and uses it as the password. The token lives 15 minutes and is never stored. It needs verified TLS, so **None (only through a server)** cannot be used with it.
+
+A profile that assumes a role or runs a program is refused, and so is a profile without SSO.
+
+### What the agent can run
+
+```sh
+yard query NAME 'SELECT …'
+yard query NAME '{"find":"orders","filter":{"state":"stuck"}}'
+```
+
+- The first is for Postgres, the second for MongoDB, which takes one command as JSON.
+- `--rows N` and `--timeout SECONDS` lower the limits of the form; 0 is refused. `--json` prints one object a line.
+- One statement in a call.
+- Postgres statements begin with `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`, in any case. After `EXPLAIN` one of `SELECT`, `WITH`, `VALUES` or `TABLE` must follow, and `INTO` may not appear.
+- MongoDB takes one of `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `collStats`, `dbStats`, or `explain` of one of them. `$out`, `$merge`, `$where`, `$function` and `$accumulator` are refused anywhere in it.
+- Anything else is refused before anything is sent: "yard query only reads: …".
+- The output is a header line and rows, separated by tabs. stderr says how the query ended.
+
+### Database limits
+
+- 30 seconds and 500 rows, unless you change them in the form. The most is 600 seconds and 10 000 rows.
+- An answer is cut at 1 MB, and a value at 2 000 characters.
+- There is no limit on load. A 30-second scan is still a scan, and a read can make an `ALTER TABLE` wait. Use a replica if you have one.
+- Ctrl-C ends a query on the database too. Through an SSH server it may not: the statement can then run on until its time limit.
+
+### Hide columns
+
+A column or a field whose name matches is printed as `[hidden]`. The match ignores case, and `*` stands for any run of characters. In MongoDB a name is compared with the field's own name and with its dotted path (`address.street`), and for `distinct` with its key.
+
+It is no barrier. `SELECT *` is covered, but `SELECT email AS e` is not, and the text of a database error can quote a value.
+
+### Personal data
+
+What is read stands in the chat with the AI provider, in the agent's transcript on disk, and in what Switchyard indexes of it. Switchyard cannot tell a name from a product. To keep columns out, use a login that may not read them, or a view.
+
+### Databases: what this does not protect
+
+- The agent runs as you. It can take the password from the key store, or ask Switchyard as `yard` does, and use a program of its own. Only a login on the database that can only read holds against that.
+- The check sees one moment: the login is checked at each try, and before a query when the last check is older than a day. It does not see what a function does.
+- Functions run with their owner's rights. `dblink` and `postgres_fdw` can write elsewhere; the check notes them and does not refuse them. `dblink` with a login of its own can write, and the rollback does not undo it.
+- Any Postgres login can create large objects, and the check does not refuse a login for that. `yard query` itself runs read only.
+- What everybody (`PUBLIC`) may do in the other databases of the same server is not seen. The check looks at the database of the entry.
+- A function on the database that catches a cancel can run on after its time limit. Only the owner of the database can end such a session.
+- MongoDB has no read-only session. Around `yard`, only the role of the login holds.
+- The hidden columns are no barrier, as above.
+
 ## Agents on other computers
 
 The agent's `ssh` runs on the host, with the host's network, SSH configuration and key files. Install FreeRDP on the host if the agent should check RDP logins.
@@ -200,6 +342,29 @@ The agent is not shown the password, and it is in no chat, log, command line or 
 | This agent is finished. Its passwords are deleted. | Nothing can be used for it any more. |
 | This agent already has a server named NAME. | Take another name. Capitals do not count. |
 | Put the user name and the port into their own fields. | Do so. |
+| The database refused the login. | Check the user name and password on the server. Then press **Try**, or edit the login and save. |
+| This login can write: WHAT. Use a login that can only read. | [Make a login that can only read](#make-a-login-that-can-only-read), then **Try**. |
+| The certificate of ADDRESS is not signed by the chosen authority. | Check that the CA file is the authority that signed the server's certificate, then **Try**. |
+| The certificate of ADDRESS is not signed by a known authority. | Use a CA file or **This certificate only**, then **Try**. |
+| The certificate of ADDRESS is for another name. | Connect to the name in the certificate, or give the server a certificate for the name you use. |
+| The certificate of ADDRESS has expired or is not valid yet. | Renew the server's certificate, then **Try**. |
+| The certificate of ADDRESS is itself an authority: use "This certificate only". | Choose **This certificate only**, then **Try**. |
+| The certificate of ADDRESS has changed. | [Check why](#when-it-has-changed). |
+| ADDRESS offers no TLS. Nothing was sent. | Turn TLS on at the database. Without TLS only **None (only through a server)** is left, with SCRAM. |
+| ADDRESS asks for the password in the clear. Use a certificate. | Turn TLS on at the database, and choose a certificate. |
+| NAME goes through SERVER: and that server's own sentence. | Look up the sentence after the colon in this table. |
+| SERVER did not forward to ADDRESS:PORT. It does not allow forwarding, or cannot reach it. | Allow TCP forwarding on that server, and check that it reaches the database's address and port. |
+| The processor of COMPUTER is too old for Switchyard's TLS. | Use a computer with an x86_64 processor with AES, PCLMULQDQ, SSSE3, AVX, AVX2, BMI1, BMI2 and ADX (Intel from Broadwell, about 2015; Haswell lacks ADX), or a 64-bit ARM processor with NEON, AES, PMULL and SHA-2 (not a Raspberry Pi 4 or older). |
+| Switchyard on COMPUTER cannot speak TLS yet. | Use a Switchyard build that has TLS on COMPUTER. |
+| This login can write: It may create in the schema "public". | Use a login that can only read. The text has the `REVOKE` for PostgreSQL 14 and older. |
+| yard query only reads: WORD is not one of SELECT, WITH, VALUES, TABLE, SHOW, EXPLAIN. | Ask for a reading statement. |
+| $out writes. yard query only reads. | Remove `$out`. A query only reads. |
+| Stopped after 30 seconds. | Ask for less, or raise **Limits** in the form (at most 600 seconds). |
+| 500 rows shown; there are more. | Ask for the columns and rows you need, or raise **Limits** in the form (at most 10 000 rows). |
+| Cut at 1 MB. | Ask for less. |
+| The AWS login of NAME has expired. Run `aws sso login --profile NAME` on COMPUTER. | Run that command on COMPUTER, then **Try**. |
+| NAME is not an SSO profile. | Use an SSO profile for the AWS login. |
+| There is no `aws` program on COMPUTER. | Install `aws` on COMPUTER. |
 
 When **Open** or the agent's check fails:
 
@@ -219,3 +384,5 @@ A jump host that asks for a password shows **The connection failed.** in the app
 ## Before you go back to an older version
 
 Remove the servers from your agents first. An older Switchyard ignores them, so their passwords stay in the key store until a newer one starts again and clears them.
+
+A database is a server too. An older Switchyard shows a database as a server of an unknown protocol.
