@@ -6,7 +6,7 @@ mod common;
 use common::direct::{id_of, rig, rig_with, Rig};
 use common::insight::script;
 use serde_json::{json, Value};
-use switchyard_proto::{error_code, AgentKind};
+use switchyard_proto::AgentKind;
 
 async fn turned_opencode(rig: &mut Rig) -> String {
     let id = id_of(&rig.scratch(json!({"agent": "claude"})).await);
