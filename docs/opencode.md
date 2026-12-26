@@ -33,7 +33,7 @@ Then `yard run` shows OpenCode's usual screen in the terminal.
 
 - **Start, the first message and continuing.** A later start opens the same OpenCode conversation.
 - **State.** Switchyard shows whether the agent works or waits for you.
-- **Questions.** A permission question comes to Switchyard. **Yes** allows it once. **No** refuses it, and the agent is told "The owner said no.". You can also answer in the terminal. "Always" is only in the terminal. After a lost connection Switchyard may know only parts of a command. It then says so and offers no Yes: answer Yes in the terminal.
+- **Questions.** A permission question comes to Switchyard. **Yes** allows it once. **No** refuses it, and the agent is told "The owner said no.". You can also answer in the terminal. "Always" is only in the terminal. Sometimes Switchyard knows only parts of a command: after a lost connection, when the agent was opened again while it asked, or when the command is very long. It then says so and offers no Yes: answer Yes in the terminal.
 - **Forms.** A form is answered in the terminal.
 - **Child agents.** Agents that OpenCode starts are counted. The agent's turn is not over while one of them still works or waits for you.
 - **Usage and cost**, as OpenCode counts them. A model without a price shows a cost of 0.
@@ -53,7 +53,7 @@ Then `yard run` shows OpenCode's usual screen in the terminal.
 
 ## A repository's own settings
 
-OpenCode started by hand loads what a repository brings along, without a question: its `opencode.json` and its `.opencode` folder, with permissions, plugins, MCP servers, commands and skills. Under Switchyard these do not load, in a worktree or a subfolder neither. Your own configuration in `~/.config/opencode` loads as always.
+OpenCode started by hand loads what a repository brings along, without a question: its `opencode.json` and its `.opencode` folder, with permissions, plugins, MCP servers, commands and skills. Under Switchyard these do not load, not in a worktree or a subfolder either. Your own configuration in `~/.config/opencode` loads as always.
 
 The rules still arrive: Switchyard hands OpenCode the `AGENTS.md` files of the folder and of the folders above it, or `CLAUDE.md` where there is no `AGENTS.md`. It looks for them when the agent starts: a file made later counts from the next start on.
 
@@ -63,7 +63,7 @@ If you want a repository's plugin, MCP server or permission rule, put it into yo
 
 An agent can open other agents with `yard new`, but not an OpenCode agent, because OpenCode asks nothing by default. It is told to name another kind or to ask you. This also holds when OpenCode is the default agent of the repository or of Switchyard.
 
-This closes the usual way, not every way: an agent runs as you, and a program that talks to Switchyard's socket itself, or runs `yard new` as if you had typed it, can still do what you can do.
+This closes the usual way and is not a wall: an agent runs as you, and a program that talks to Switchyard's socket itself can do what you can do.
 
 ## Ask before it acts
 

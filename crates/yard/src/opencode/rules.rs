@@ -165,7 +165,7 @@ pub fn content_for(
         None => with_rules(None, &rules),
     };
     if made.is_none() {
-        say("OPENCODE_CONFIG_CONTENT could not be read as JSON: it stays as it is, and the folder's rule files are left out.");
+        say("OPENCODE_CONFIG_CONTENT could not be added to: it stays as it is, and the folder's rule files are left out.");
     }
     made
 }
