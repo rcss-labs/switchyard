@@ -947,10 +947,75 @@ fn is_harmless(tool: &str, field: &str, input: &Value) -> bool {
         // Said although it is so anyway.
         "dangerouslyDisableSandbox" => input[field] == false,
         "description" | "timeout" | "run_in_background" | "offset" | "limit" => true,
+        // An edit that does not replace every match, in either tool's spelling.
+        "replace_all" | "replaceAll" => input[field] == false,
         // What the agent wants to know of the page, and how it is given to it.
         "prompt" | "format" => matches!(tool, "WebFetch" | "webfetch"),
         _ => false,
     }
+}
+
+/// The fields that hold the new or the old text of an edit, in Claude's and OpenCode's names.
+const EDIT_TEXTS: [&str; 7] = [
+    "content",
+    "old_string",
+    "new_string",
+    "new_source",
+    "edits",
+    "oldString",
+    "newString",
+];
+
+/// A text as the agent sent it, or a value's JSON on one line; from 64 KB on, yard has cut it.
+fn edit_text_size(value: &Value) -> String {
+    const YARD_CUT: usize = 65_536;
+    let text = match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let chars = text.chars().count();
+    match text.len() >= YARD_CUT - 4 {
+        true => format!("at least {chars}"),
+        false => chars.to_string(),
+    }
+}
+
+/// The fields of a call beside the named one that do not change what runs. An edit's texts are
+/// left out too: they are named with their size.
+fn other_fields(tool: &str, key: &str, input: &Value) -> serde_json::Map<String, Value> {
+    input
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(field, _)| {
+            *field != key
+                && !(edits_a_file(tool) && EDIT_TEXTS.contains(&field.as_str()))
+                && !is_harmless(tool, field, input)
+        })
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect()
+}
+
+/// An edit's path, its texts named with their size, then its other fields as JSON.
+fn edit_detail(tool: &str, key: &str, named: String, input: &Value) -> String {
+    let mut lines = Vec::new();
+    for name in EDIT_TEXTS {
+        if let Some(value) = input.get(name).filter(|v| !v.is_null()) {
+            lines.push(format!(
+                "{name}: ({} characters, not shown here)",
+                edit_text_size(value)
+            ));
+        }
+    }
+    let mut detail = named;
+    if !lines.is_empty() {
+        detail = format!("{detail}\n\n{}", lines.join("\n"));
+    }
+    let more = other_fields(tool, key, input);
+    if !more.is_empty() {
+        detail = format!("{detail}\n\n{:#}", Value::Object(more));
+    }
+    detail
 }
 
 /// The command or the path of a call and, below it, its other fields that change what runs; else
@@ -966,16 +1031,13 @@ fn raw_detail(tool: &str, input: &Value) -> Option<String> {
         let empty = input.is_null() || input.as_object().is_some_and(|o| o.is_empty());
         return (!empty).then(|| format!("{input:#}"));
     };
-    if edits_a_file(tool) {
+    if matches!(tool, "apply_patch" | "patch") {
         return Some(named);
     }
-    let more: serde_json::Map<String, Value> = input
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(field, _)| *field != key && !is_harmless(tool, field, input))
-        .map(|(field, value)| (field.clone(), value.clone()))
-        .collect();
+    if edits_a_file(tool) {
+        return Some(edit_detail(tool, key, named, input));
+    }
+    let more = other_fields(tool, key, input);
     Some(match more.is_empty() {
         true => named,
         false => format!("{named}\n\n{:#}", Value::Object(more)),
