@@ -291,6 +291,7 @@ impl Opencode {
             return Err(failed());
         }
         let empty = before.empty;
+        let mut active = false;
         let mut conversation = Conversation::new(id.to_string());
         let mut first = vec![Step::Tell {
             event: "SessionStart",
@@ -303,6 +304,7 @@ impl Opencode {
             let snapshot = unless_stopped(stop, move || events::snapshot(&asking, &mut known))
                 .ok_or(Unjoined::Stopped)?
                 .ok_or_else(failed)?;
+            active = snapshot.active.contains(id);
             first.extend(conversation.to_hook(&Seen::Resync(snapshot), Instant::now()));
         }
         // Never both: the first message only into an empty conversation.
@@ -310,6 +312,14 @@ impl Opencode {
             Some(first) if empty => Some(first),
             _ => helper.next_message.as_ref(),
         };
+        // The first message is left out: without a word from here Core would take the agent for
+        // working until a turn that does not come.
+        if message.is_none() && helper.first_message.is_some() && !active {
+            first.push(Step::Tell {
+                event: "Notification",
+                payload: json!({"session_id": id, "notification_type": "idle_prompt"}),
+            });
+        }
         if let Some(message) = message {
             let path = format!("/api/session/{id}/prompt");
             let body = json!({"text": message});

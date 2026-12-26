@@ -1261,6 +1261,24 @@ fn a_message_is_unsent_only_when_it_is_known_not_to_be_there() {
 }
 
 #[test]
+fn a_start_whose_first_message_is_left_out_says_that_the_agent_waits() {
+    let rig = Rig::new();
+    let mut yard = rig.play("turn", &[]);
+    rig.wait_event("Stop", 1);
+    assert_eq!(rig.count("Notification"), 0);
+    yard.type_line("exit");
+    yard.wait(20);
+    rig.queue(rig.launch("r2", Some(MESSAGE), &[("CASE", "turn")]));
+    let mut again = rig.start();
+    let notice = rig.wait_event("Notification", 1);
+    assert_eq!(notice["notification_type"], "idle_prompt");
+    let names = rig.names();
+    assert_eq!(names[names.len() - 2..], ["SessionStart", "Notification"]);
+    again.end();
+    rig.all_gone();
+}
+
+#[test]
 fn a_message_that_waits_to_be_run_is_not_sent_again() {
     let rig = Rig::new();
     let mut yard = rig.play("turn", &[("PROMPT", "not_begun")]);
