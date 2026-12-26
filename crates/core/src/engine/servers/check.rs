@@ -3,10 +3,12 @@
 use super::super::*;
 use crate::call::{ServersRefParams, ServersResultParams};
 use std::collections::HashSet;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
-    RdpProgram, Server, Servers, DETAIL_TIMEOUT, OUTCOME_FAILED, OUTCOME_UNREACHABLE, PROTOCOL_RDP,
+    freerdp_folders, unchangeable_program, RdpProgram, Server, Servers, DETAIL_TIMEOUT,
+    OUTCOME_FAILED, OUTCOME_UNREACHABLE, PROTOCOL_RDP,
 };
 
 /// How long the RDP program that was found is taken to be there still.
@@ -128,7 +130,7 @@ impl Engine {
         }
         let (programs, home) = (self.cfg.programs.clone(), self.cfg.home.clone());
         // Asking the owner's shell takes a while.
-        let found = tokio::task::spawn_blocking(move || find_rdp(&programs, home))
+        let found = tokio::task::spawn_blocking(move || find_rdp(&programs, &home))
             .await
             .unwrap_or(None);
         *self.servers.check.rdp.lock().unwrap() = Some((Instant::now(), found.clone()));
@@ -136,27 +138,46 @@ impl Engine {
     }
 }
 
+/// What `yard` would start, looked for as it looks: FreeRDP in the trusted folders only, the
+/// desktop's own programs on the `PATH` of the owner's shell.
 fn find_rdp(
     programs: &switchyard_runner::programs::ProgramFinder,
-    home: PathBuf,
+    home: &Path,
 ) -> Option<RdpProgram> {
     let env = programs.environment();
-    // As `yard` looks: on a Mac also where Homebrew puts programs.
-    let brew = ["/opt/homebrew/bin", "/usr/local/bin"];
-    let found = |name: &str| {
-        programs.find_known(name).is_some()
-            || cfg!(target_os = "macos") && brew.iter().any(|f| Path::new(f).join(name).is_file())
-    };
+    let path: Vec<PathBuf> = env
+        .get("PATH")
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let macos = cfg!(target_os = "macos");
+    let desktop = env.get("XDG_CURRENT_DESKTOP").cloned().unwrap_or_default();
+    rdp_program(&freerdp_folders(macos), &path, home, macos, &desktop)
+}
+
+fn rdp_program(
+    trusted: &[PathBuf],
+    path: &[PathBuf],
+    home: &Path,
+    macos: bool,
+    desktop: &str,
+) -> Option<RdpProgram> {
     let program = |name: &str, takes_password| {
         Some(RdpProgram {
             name: name.into(),
             takes_password,
         })
     };
-    if FREERDP.iter().any(|name| found(name)) {
+    let runs = |file: &Path| {
+        let meta = file.metadata();
+        meta.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    let mut freerdp = trusted
+        .iter()
+        .flat_map(|folder| FREERDP.iter().map(move |name| folder.join(name)));
+    if freerdp.any(|file| runs(&file) && unchangeable_program(&file)) {
         return program("FreeRDP", true);
     }
-    if cfg!(target_os = "macos") {
+    if macos {
         let folders = [PathBuf::from("/Applications"), home.join("Applications")];
         return ["Windows App", "Microsoft Remote Desktop"]
             .into_iter()
@@ -167,11 +188,13 @@ fn find_rdp(
             })
             .and_then(|app| program(app, false));
     }
-    let desktop = env.get("XDG_CURRENT_DESKTOP").cloned().unwrap_or_default();
-    let kde = desktop.to_ascii_uppercase().contains("KDE");
-    let own: &[(&str, &str)] = match kde {
+    let own: &[(&str, &str)] = match desktop.to_ascii_uppercase().contains("KDE") {
         true => &[("krdc", "KRDC")],
         false => &[("gnome-connections", "Connections"), ("remmina", "Remmina")],
+    };
+    let found = |name: &str| {
+        let mut folders = path.iter().filter(|folder| folder.is_absolute());
+        folders.any(|folder| runs(&folder.join(name)))
     };
     own.iter()
         .find(|(command, _)| found(command))
@@ -184,4 +207,37 @@ fn no_program() -> String {
         false => "sudo apt install freerdp3-x11",
     };
     format!("No RDP program was found. Install FreeRDP, for example with `{install}`.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder_with(dir: &Path, folder: &str, program: &str) -> PathBuf {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(program);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        folder
+    }
+
+    #[test]
+    fn freerdp_counts_only_in_a_trusted_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = folder_with(dir.path(), "bin", "xfreerdp3");
+        let none = [dir.path().join("empty")];
+        let on_path = [bin.clone()];
+        let found = |trusted: &[PathBuf], path: &[PathBuf]| {
+            rdp_program(trusted, path, dir.path(), false, "GNOME").map(|p| p.name)
+        };
+        assert_eq!(found(&none, &on_path), None);
+        assert_eq!(found(&on_path, &none), Some("FreeRDP".into()));
+        // One that anybody can replace is not given a password, as `yard` does not give it one.
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(found(&on_path, &none), None);
+        let own = [folder_with(dir.path(), "own", "remmina")];
+        assert_eq!(found(&none, &own), Some("Remmina".into()));
+    }
 }

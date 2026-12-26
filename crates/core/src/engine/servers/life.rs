@@ -1,13 +1,12 @@
 //! What becomes of the servers when an agent ends, and whether they can be used now.
 //!
-//! A password must not outlive its agent. Every entry is therefore written down as left over
-//! before anything else happens to it, and struck off only when the key store has deleted it:
-//! what a stop or a failing key store leaves is deleted at the next start.
+//! A password must not outlive its agent. The list (book.rs) knows which entries of the key store
+//! a session has, and writes each down before it deletes it; what a stop or a failing key store
+//! leaves is deleted at the next start.
 
 use super::super::*;
 use super::SERVERS_BROUGHT_IN;
 use switchyard_proto::{HostStatus, LOCAL_HOST};
-use switchyard_secrets::server_account;
 
 #[derive(Default)]
 pub(crate) struct Kept {
@@ -67,51 +66,21 @@ impl Engine {
         }
     }
 
-    /// The session became `done`: its secrets are deleted, its list stays.
+    /// The session became `done`: its secrets are deleted, its list stays. At a start the
+    /// same again, for what a stop left undone.
     pub(crate) async fn servers_of_done(&self, session_id: &str) {
         let _turn = self.servers.life.turn.lock().await;
-        let accounts = self.server_accounts(session_id);
-        self.end_secrets(session_id, &accounts).await;
-    }
-
-    /// The same at a start, for what a stop left undone. Only what is still there is touched:
-    /// a key store can ask the owner to unlock it before it is written to.
-    async fn servers_of_done_before(&self, session_id: &str) {
-        let _turn = self.servers.life.turn.lock().await;
-        let mut there = Vec::new();
-        for account in self.server_accounts(session_id) {
-            let (broker, entry) = (self.broker.clone(), account.clone());
-            let read = blocking(self.cfg.secret_timeout, move || {
-                broker.server_secret(&entry)
-            });
-            // One that cannot be read may be there.
-            if !matches!(read.await, Ok(Ok(None))) {
-                there.push(account);
-            }
-        }
-        self.end_secrets(session_id, &there).await;
-    }
-
-    async fn end_secrets(&self, session_id: &str, accounts: &[String]) {
-        if accounts.is_empty() {
-            return;
-        }
-        self.note_leftovers(accounts);
-        if let Err(e) = self.servers_secrets_gone(session_id) {
-            tracing::warn!(session = %session_id, "servers not marked: {}", e.message);
-        }
-        self.delete_server_secrets(accounts).await;
+        self.end_secrets(session_id);
     }
 
     /// The session is removed: rows and secrets.
     pub(crate) async fn servers_forget(&self, session_id: &str) {
         let _turn = self.servers.life.turn.lock().await;
-        let accounts = self.server_accounts(session_id);
-        self.note_leftovers(&accounts);
+        // The rows name the entries, so the entries go first.
+        self.end_secrets(session_id);
         if let Err(e) = self.store.delete_servers_of(session_id) {
             tracing::warn!(session = %session_id, "servers not deleted: {e}");
         }
-        self.delete_server_secrets(&accounts).await;
         self.servers_forget_session(session_id);
     }
 
@@ -119,45 +88,27 @@ impl Engine {
     pub(crate) async fn servers_sweep(&self) {
         {
             let _turn = self.servers.life.turn.lock().await;
-            let leftovers = self.store.secret_leftovers().unwrap_or_default();
-            self.delete_server_secrets(&leftovers).await;
+            self.delete_leftovers().await;
         }
         for id in self.store.sessions_with_servers().unwrap_or_default() {
             // A session that cannot be read, as one of a later version, is left alone.
             match self.store.get_session(&id) {
                 Ok(None) => self.servers_forget(&id).await,
-                Ok(Some(session)) if finished(session.state) => {
-                    self.servers_of_done_before(&id).await
-                }
+                Ok(Some(session)) if finished(session.state) => self.servers_of_done(&id).await,
                 _ => {}
             }
         }
     }
 
-    fn server_accounts(&self, session_id: &str) -> Vec<String> {
-        match self.store.servers_of(session_id) {
-            Ok(rows) => rows
-                .iter()
-                .filter_map(|row| server_account(session_id, &row.id))
-                .collect(),
-            Err(e) => {
-                tracing::warn!(session = %session_id, "servers not read: {e}");
-                Vec::new()
-            }
+    fn end_secrets(&self, session_id: &str) {
+        if let Err(e) = self.servers_secrets_gone(session_id) {
+            tracing::warn!(session = %session_id, "server secrets not deleted: {}", e.message);
         }
     }
 
-    fn note_leftovers(&self, accounts: &[String]) {
-        for account in accounts {
-            if let Err(e) = self.store.note_secret_leftover(account) {
-                tracing::warn!("a key store entry was not noted for deleting: {e}");
-            }
-        }
-    }
-
-    /// Deletes the entries, and strikes off each one that is gone.
-    async fn delete_server_secrets(&self, accounts: &[String]) {
-        for account in accounts {
+    /// Deletes the entries that are noted, and strikes off each one that is gone.
+    async fn delete_leftovers(&self) {
+        for account in self.store.secret_leftovers().unwrap_or_default() {
             let (broker, entry) = (self.broker.clone(), account.clone());
             let deleted = blocking(self.cfg.secret_timeout, move || {
                 broker.delete_server_secret(&entry)
@@ -165,7 +116,7 @@ impl Engine {
             .await;
             match deleted {
                 Ok(Ok(())) => {
-                    let _ = self.store.clear_secret_leftover(account);
+                    let _ = self.store.clear_secret_leftover(&account);
                 }
                 Ok(Err(e)) => tracing::warn!("a server's secret stays until the next start: {e}"),
                 // A key store that does not answer would be waited for once for each entry.

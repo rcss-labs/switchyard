@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -105,43 +105,15 @@ pub fn search_folders(path: Option<&OsStr>, home: Option<&Path>, system: System)
     folders
 }
 
-/// Where FreeRDP is looked for. It is given the password, so a folder that any program can put
-/// on the `PATH` does not count.
+/// Where FreeRDP is looked for (`switchyard_proto::freerdp_folders`).
 pub fn freerdp_folders(system: System) -> Vec<PathBuf> {
-    let folders: [&str; 3] = match system {
-        System::MacOs => ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
-        _ => ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"],
-    };
-    folders.map(PathBuf::from).into()
+    proto::freerdp_folders(system == System::MacOs)
 }
 
 /// FreeRDP first, looked for in the folders of `trusted`, then the desktop's own, looked for in
 /// those of `path`.
 pub fn programs(trusted: &[PathBuf], path: &[PathBuf], system: System) -> Option<Found> {
     freerdp(trusted, system).or_else(|| desktops_own(path, system))
-}
-
-/// Owned by root or by the user, and writable by nobody else: not by others, and by a group only
-/// by root's, or the administrators' of a Mac (Homebrew).
-fn owners_only(path: &Path) -> bool {
-    let Ok(meta) = path.metadata() else {
-        return false;
-    };
-    let administrators = |gid| gid == 0 || (cfg!(target_os = "macos") && gid == 80);
-    // SAFETY: geteuid has no preconditions.
-    let user = unsafe { libc::geteuid() };
-    (meta.uid() == 0 || meta.uid() == user)
-        && meta.mode() & 0o002 == 0
-        && (meta.mode() & 0o020 == 0 || administrators(meta.gid()))
-}
-
-/// The file, its folder, and where a link leads to.
-fn unchangeable(program: &Path) -> bool {
-    let Ok(real) = program.canonicalize() else {
-        return false;
-    };
-    let folders = [program.parent(), real.parent()];
-    owners_only(&real) && folders.into_iter().all(|f| f.is_some_and(owners_only))
 }
 
 fn absolute(path: &[PathBuf]) -> impl Iterator<Item = &PathBuf> {
@@ -175,7 +147,7 @@ fn freerdp(path: &[PathBuf], system: System) -> Option<Found> {
             ("sdl-freerdp", FreeRdp2),
         ]
     };
-    first(path, &names, unchangeable)
+    first(path, &names, proto::unchangeable_program)
 }
 
 fn desktops_own(path: &[PathBuf], system: System) -> Option<Found> {

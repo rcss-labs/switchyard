@@ -18,7 +18,6 @@ use switchyard_secrets::{
     Broker, CommandOutput, CommandRunner, CommandSpec, KeychainBackend, KeychainError, Platform,
     Secret,
 };
-use switchyard_store::StoredServer;
 
 const SERVICE: &str = "switchyard-server";
 const PASSWORD: &str = "server-password-9c1e";
@@ -150,20 +149,11 @@ fn set_state(rig: &Rig, id: &str, state: &str) {
     store.upsert_session(&session).unwrap();
 }
 
-/// Two servers with stored passwords, put in without the servers' own methods.
-fn plant(rig: &Rig, keychain: &Keychain, session: &str) {
-    for (position, id) in ["one", "two"].into_iter().enumerate() {
-        let server = json!({"id": id, "name": format!("{id}-server"), "protocol": "ssh",
-            "address": "192.0.2.7", "user": "deployer", "auth": "password", "has_secret": true,
-            "host_key": {"state": "none"}, "state": "new", "revision": 1});
-        let stored = StoredServer {
-            session_id: session.into(),
-            id: id.into(),
-            position: position as i64,
-            data: server.to_string(),
-        };
-        rig.store().put_server(&stored).unwrap();
-        keychain.put(&format!("{session}.{id}"));
+/// Two servers with stored passwords, saved as the app saves them: which entry of the key store
+/// a server has is the list's own business.
+async fn two_servers(rig: &mut Rig, session: &str) {
+    for name in ["one-server", "two-server"] {
+        save(rig, session, name, "ssh").await;
     }
 }
 
@@ -198,7 +188,7 @@ const KEEP_EVERYTHING: fn() -> Value = || {
 async fn finishing_deletes_the_passwords_and_keeps_the_list() {
     let (mut rig, keychain) = rig().await;
     let id = agent(&mut rig).await;
-    plant(&rig, &keychain, &id);
+    two_servers(&mut rig, &id).await;
     let params = json!({"id": id, "steps": KEEP_EVERYTHING()});
     rig.ok("sessions.finish", params).await;
     gone("the passwords are deleted", &keychain).await;
@@ -210,7 +200,7 @@ async fn finishing_deletes_the_passwords_and_keeps_the_list() {
 async fn discarding_deletes_the_passwords_and_keeps_the_list() {
     let (mut rig, keychain) = rig().await;
     let id = agent(&mut rig).await;
-    plant(&rig, &keychain, &id);
+    two_servers(&mut rig, &id).await;
     rig.ok("sessions.discard", json!({"id": id})).await;
     gone("the passwords are deleted", &keychain).await;
     assert_eq!(rows(&rig, &id), 2);
@@ -220,7 +210,7 @@ async fn discarding_deletes_the_passwords_and_keeps_the_list() {
 async fn removing_deletes_everything() {
     let (mut rig, keychain) = rig().await;
     let id = agent(&mut rig).await;
-    plant(&rig, &keychain, &id);
+    two_servers(&mut rig, &id).await;
     set_state(&rig, &id, "failed");
     rig.ok("sessions.remove", json!({"ids": [id]})).await;
     assert_eq!(rows(&rig, &id), 0);
@@ -232,7 +222,7 @@ async fn removing_deletes_everything() {
 async fn a_key_store_that_fails_at_removal_is_tried_again_at_the_next_start() {
     let (mut rig, keychain) = rig().await;
     let id = agent(&mut rig).await;
-    plant(&rig, &keychain, &id);
+    two_servers(&mut rig, &id).await;
     set_state(&rig, &id, "failed");
     keychain.broken.store(true, Ordering::SeqCst);
     rig.ok("sessions.remove", json!({"ids": [id]})).await;
@@ -253,31 +243,34 @@ async fn a_key_store_that_fails_at_removal_is_tried_again_at_the_next_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_clears_what_belongs_to_no_session() {
     let (mut rig, keychain) = rig().await;
+    let gone_session = agent(&mut rig).await;
     let done = agent(&mut rig).await;
     let failed = agent(&mut rig).await;
     let reviewed = agent(&mut rig).await;
+    for id in [&gone_session, &done, &reviewed, &failed] {
+        two_servers(&mut rig, id).await;
+    }
+    assert_eq!(keychain.accounts().len(), 8);
     rig.stop_core().await;
-    plant(&rig, &keychain, "no-such-session");
     // As after a stop between the end of an agent and the deleting.
-    plant(&rig, &keychain, &done);
+    rig.store()
+        .delete_session_at(&gone_session, chrono::Utc::now())
+        .unwrap();
     set_state(&rig, &done, "done");
-    plant(&rig, &keychain, &failed);
     set_state(&rig, &failed, "failed");
     // One whose pull request waits for review is finished too.
-    plant(&rig, &keychain, &reviewed);
     set_state(&rig, &reviewed, "review");
     keychain.put("older-session.left");
     rig.store()
         .note_secret_leftover("older-session.left")
         .unwrap();
     rig.start_core().await;
-    let kept = vec![format!("{failed}.one"), format!("{failed}.two")];
     until("only the failed agent's passwords are left", || {
-        keychain.accounts() == kept
+        keychain.accounts().len() == 2
     })
     .await;
     until("the rows of the session that is gone are deleted", || {
-        rows(&rig, "no-such-session") == 0
+        rows(&rig, &gone_session) == 0
     })
     .await;
     assert_eq!(rows(&rig, &done), 2);
@@ -297,7 +290,7 @@ async fn retry_and_start_over_keep_everything() {
     let (mut rig, keychain) = rig().await;
     for start_over in [false, true] {
         let id = agent(&mut rig).await;
-        plant(&rig, &keychain, &id);
+        two_servers(&mut rig, &id).await;
         set_state(&rig, &id, "failed");
         let params = json!({"id": id, "start_over": start_over});
         rig.ok("sessions.retry", params).await;
@@ -315,7 +308,7 @@ async fn retry_and_start_over_keep_everything() {
 async fn an_agent_opened_by_an_agent_has_no_servers() {
     let (mut rig, keychain) = rig().await;
     let (id, _yard) = running(&mut rig).await;
-    plant(&rig, &keychain, &id);
+    two_servers(&mut rig, &id).await;
     let asked = json!({"opener": id, "workspace": {"kind": "scratch"}, "name": "o"});
     let opened = id_of(&rig.ok("agents.open", asked).await);
     assert_eq!(rows(&rig, &opened), 0);
@@ -341,7 +334,7 @@ async fn forgetting_a_host_with_its_agents_deletes_their_servers() {
         &rig.scratch(json!({"host": "box", "first_prompt": "x"}))
             .await,
     );
-    plant(&rig, &keychain, &id);
+    two_servers(&mut rig, &id).await;
     host.stop_runner().await;
     rig.wait_host_down("box").await;
     rig.ok("hosts.remove", json!({"name": "box", "drop_agents": true}))
@@ -381,11 +374,11 @@ fn told(yard: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_agent_is_told_of_servers_and_of_no_name() {
-    let (mut rig, keychain) = rig().await;
+    let (mut rig, _keychain) = rig().await;
     for agent in ["claude", "codex"] {
         let extra = json!({"agent": agent, "first_prompt": "x"});
         let id = id_of(&rig.scratch(extra).await);
-        plant(&rig, &keychain, &id);
+        two_servers(&mut rig, &id).await;
         let launch = rig.yard(&id).await.launch();
         let text = taught(&launch);
         // Codex reads its text as TOML, where a backtick stands as it is.
@@ -704,7 +697,7 @@ fn bare_path(c: &mut CoreConfig) -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn open_answers_yards_command_only_for_rdp() {
     let (mut rig, _keychain) = rig_with(|c| {
-        script(&bare_path(c).join("xfreerdp3"), "exit 0");
+        script(&bare_path(c).join("remmina"), "exit 0");
     })
     .await;
     let id = agent(&mut rig).await;
@@ -720,17 +713,20 @@ async fn open_answers_yards_command_only_for_rdp() {
         .err("servers.open", json!({"session_id": id, "id": shell}))
         .await;
     assert_eq!(code, error_code::INVALID_PARAMS);
-    let list = rig.ok("servers.list", json!({"session_id": id})).await;
-    assert_eq!(
-        list["rdp_program"],
-        json!({"name": "FreeRDP", "takes_password": true})
-    );
 }
 
 // Macs have their RDP programs as apps, outside any `PATH`.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn open_without_a_program_says_so() {
+    // FreeRDP is looked for in the system's folders, where a test cannot take it away.
+    if switchyard_proto::freerdp_folders(false).iter().any(|f| {
+        ["xfreerdp3", "xfreerdp", "sdl-freerdp3", "sdl-freerdp"]
+            .iter()
+            .any(|n| f.join(n).exists())
+    }) {
+        return;
+    }
     let (mut rig, _keychain) = rig_with(|c| {
         bare_path(c);
     })
