@@ -32,7 +32,7 @@ pub struct HostLinks {
     key_dir: Option<std::path::PathBuf>,
     links: Mutex<HashMap<String, Entry>>,
     /// The program paths of each host as they are stored, for the host records that are sent out.
-    programs: Arc<Mutex<HashMap<String, [String; 2]>>>,
+    programs: Arc<Mutex<HashMap<String, [String; 3]>>>,
     core_id: String,
 }
 
@@ -73,10 +73,10 @@ fn host_record(
     name: &str,
     ssh_target: &str,
     status: &LinkStatus,
-    programs: &Mutex<HashMap<String, [String; 2]>>,
+    programs: &Mutex<HashMap<String, [String; 3]>>,
 ) -> Host {
     let stored = programs.lock().unwrap().get(name).cloned();
-    let [claude_path, codex_path] = stored.unwrap_or_default();
+    let [claude_path, codex_path, opencode_path] = stored.unwrap_or_default();
     let status_now = host_status(status);
     Host {
         name: name.to_string(),
@@ -87,7 +87,7 @@ fn host_record(
             .then(|| Host::update_command_for(name, ssh_target)),
         claude_path: Some(claude_path),
         codex_path: Some(codex_path),
-        opencode_path: None,
+        opencode_path: Some(opencode_path).filter(|p| !p.is_empty()),
     }
 }
 
@@ -215,7 +215,8 @@ impl HostLinks {
 
     /// The program paths that go out with this host's record from now on.
     pub fn set_programs(&self, host: &Host) {
-        let paths = [&host.claude_path, &host.codex_path].map(|p| p.clone().unwrap_or_default());
+        let paths = [&host.claude_path, &host.codex_path, &host.opencode_path];
+        let paths = paths.map(|p| p.clone().unwrap_or_default());
         let mut programs = self.programs.lock().unwrap();
         programs.insert(host.name.clone(), paths);
     }

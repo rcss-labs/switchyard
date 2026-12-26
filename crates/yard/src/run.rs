@@ -7,6 +7,7 @@
 
 use crate::client::CallError;
 use crate::commands::{Ctx, Failure};
+use crate::opencode;
 use crate::proc::{self, Pid, Tracker};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -51,17 +52,18 @@ extern "C" fn on_terminate(_: libc::c_int) {
     TERMINATE.store(true, Ordering::SeqCst);
 }
 
+fn handle(sig: libc::c_int, handler: usize) {
+    // SAFETY: a zeroed sigaction with a handler that only stores to an atomic; no SA_RESTART,
+    // so waits are interrupted and the loop looks at the flags.
+    unsafe {
+        let mut act: libc::sigaction = std::mem::zeroed();
+        act.sa_sigaction = handler;
+        libc::sigemptyset(&mut act.sa_mask);
+        libc::sigaction(sig, &act, std::ptr::null_mut());
+    }
+}
+
 fn install_signals() {
-    let handle = |sig: libc::c_int, handler: usize| {
-        // SAFETY: a zeroed sigaction with a handler that only stores to an atomic; no SA_RESTART,
-        // so waits are interrupted and the loop looks at the flags.
-        unsafe {
-            let mut act: libc::sigaction = std::mem::zeroed();
-            act.sa_sigaction = handler;
-            libc::sigemptyset(&mut act.sa_mask);
-            libc::sigaction(sig, &act, std::ptr::null_mut());
-        }
-    };
     handle(libc::SIGHUP, on_hangup as *const () as usize);
     handle(libc::SIGTERM, on_terminate as *const () as usize);
     // This process is in the background group while the CLI owns the terminal; it must still be
@@ -282,7 +284,13 @@ pub fn clean_leftovers(plan: &StopPlan, tracker: &mut dyn Tracker) {
 
 /// Stops the CLI the way section 5 of the design says, then what it left behind. SIGTERM first so
 /// that it can save the conversation; SIGKILL only after the limit.
-pub fn stop_tree(child: &mut Child, plan: &StopPlan, tracker: &mut dyn Tracker) -> RunExit {
+pub fn stop_tree(
+    child: &mut Child,
+    plan: &StopPlan,
+    tracker: &mut dyn Tracker,
+    // What ends after the CLI and before what it left behind.
+    then: impl FnOnce(),
+) -> RunExit {
     let pid = child.id() as Pid;
     tracker.refresh();
     let mut status = poll_child(pid);
@@ -296,6 +304,7 @@ pub fn stop_tree(child: &mut Child, plan: &StopPlan, tracker: &mut dyn Tracker) 
         kill(pid, libc::SIGKILL);
         status = wait_for_child(pid, Duration::from_secs(5), tracker);
     }
+    then();
     clean_leftovers(plan, tracker);
     let (exit_code, signal) = status.unwrap_or((None, None));
     RunExit {
@@ -380,6 +389,20 @@ impl Link {
             }
         }
         !self.closed
+    }
+
+    /// The next word of Core that ends the run of `generation`, if one has arrived.
+    fn told_to_end(&mut self, generation: u64) -> Option<ExitCause> {
+        while let Some((notice, meant_for)) = self.notices.pop_front() {
+            match notice.as_str() {
+                // One that was still on its way when the run it was for had ended.
+                m if m == method::RUN_RESTART && meant_for.is_some_and(|g| g != generation) => {}
+                m if m == method::RUN_RESTART => return Some(ExitCause::Restart),
+                m if m == method::RUN_STOP => return Some(ExitCause::Stopped),
+                _ => {}
+            }
+        }
+        None
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
@@ -469,6 +492,8 @@ fn parse_launch(value: Value) -> Result<Launch, CallError> {
 
 struct Runner {
     socket: PathBuf,
+    /// Core's socket for what an agent reports, as `yard hook event` would find it here.
+    hook_socket: PathBuf,
     session: String,
     /// This is the end on a host, below its sshd.
     host_side: bool,
@@ -485,6 +510,15 @@ enum Next {
     WaitForHost,
     /// Ended; this is the exit code of `yard run`.
     Done(i32),
+}
+
+/// The end of a run whose CLI was never started.
+fn not_started() -> RunExit {
+    RunExit {
+        exit_code: Some(127),
+        signal: None,
+        cause: ExitCause::Exited,
+    }
 }
 
 fn exit_code_of(exit: &RunExit) -> i32 {
@@ -639,20 +673,68 @@ impl Runner {
 
     fn run_one(&mut self, launch: &Launch) -> Result<Next, Failure> {
         let program = launch.argv.first().cloned().unwrap_or_default();
-        let mut child = match spawn_on_tty(launch, &self.terminal_env) {
+        // A second program beside the CLI: it starts first, and ends after it.
+        let mut server = None;
+        let mut alone = None;
+        let mut screen = None;
+        if let Some(helper) = &launch.helper {
+            // Until the screen has the terminal, Ctrl-C reaches this process. It ends what was
+            // started like SIGTERM: on a Mac nothing else ends the server.
+            handle(libc::SIGINT, on_terminate as *const () as usize);
+            // The start takes a while: what Core says meanwhile is heard during it.
+            let mut told = None;
+            let link = &mut self.link;
+            let mut stop = || {
+                if let Some(link) = link {
+                    link.pump();
+                    told = told.or_else(|| link.told_to_end(launch.generation));
+                }
+                told.is_some() || stop_requested().is_some() || terminal_hung_up()
+            };
+            match opencode::start(helper, launch, &self.terminal_env, &mut stop, &say) {
+                opencode::Start::Joined(joined) => {
+                    screen = Some(joined.screen(launch, &self.terminal_env));
+                    server = Some(joined);
+                }
+                opencode::Start::Alone(without) => {
+                    screen = Some(without.screen(launch));
+                    alone = Some(without);
+                }
+                opencode::Start::Stopped => {
+                    let asked = stop_requested();
+                    let cause = asked.or(told).unwrap_or(ExitCause::TerminalClosed);
+                    let exit = RunExit {
+                        exit_code: None,
+                        signal: None,
+                        cause,
+                    };
+                    self.report_exit(&launch.run_id, &exit);
+                    return Ok(match cause {
+                        ExitCause::Restart => Next::Restart,
+                        _ if self.host_side => Next::Done(host_exit_code(&exit)),
+                        ExitCause::Stopped => Next::Done(128 + libc::SIGTERM),
+                        _ => Next::Done(128 + libc::SIGHUP),
+                    });
+                }
+                opencode::Start::Refused(why) => {
+                    self.report_exit(&launch.run_id, &not_started());
+                    return Err(Failure::new(why));
+                }
+            }
+        }
+        let mut child = match spawn_on_tty(screen.as_ref().unwrap_or(launch), &self.terminal_env) {
             Ok(c) => c,
             Err(e) => {
                 // Only the program and the system's reason: not the arguments (a prompt) and
                 // not the environment.
-                let exit = RunExit {
-                    exit_code: Some(127),
-                    signal: None,
-                    cause: ExitCause::Exited,
-                };
-                self.report_exit(&launch.run_id, &exit);
+                drop(server);
+                self.report_exit(&launch.run_id, &not_started());
                 return Err(Failure::new(format!("could not start {program}: {e}")));
             }
         };
+        if launch.helper.is_some() {
+            handle(libc::SIGINT, libc::SIG_DFL);
+        }
         let pid = child.id() as Pid;
         let start = proc::start_time(pid).unwrap_or_else(now_micros);
         let mut tracker = proc::tracker_for(pid);
@@ -670,6 +752,20 @@ impl Runner {
                 superseded = true;
             }
         }
+        // Only now: Core forgets at `runs.started` what an agent said before.
+        if !superseded {
+            let hook_socket = launch.env.get("SWITCHYARD_SOCKET").map(PathBuf::from);
+            let core = opencode::Core::new(
+                hook_socket.unwrap_or_else(|| self.hook_socket.clone()),
+                self.session.clone(),
+            );
+            if let Some(server) = &mut server {
+                server.report(core);
+            } else if let Some(alone) = &alone {
+                alone.tell(&core);
+            }
+        }
+        let mut server_died = false;
         let mut cause: Option<ExitCause> = superseded.then_some(ExitCause::Stopped);
         let mut restart = false;
         let natural = loop {
@@ -684,6 +780,15 @@ impl Runner {
                 if status.is_some() {
                     break status;
                 }
+                // The screen does not end by itself when its server is gone. Every open
+                // question is over first, then the screen is stopped like any other.
+                if let Some(server) = &mut server {
+                    if cause.is_none() && server.server_died() {
+                        server.leave(true);
+                        server_died = true;
+                        cause = Some(ExitCause::Stopped);
+                    }
+                }
             }
             if cause.is_some() {
                 break None;
@@ -692,18 +797,9 @@ impl Runner {
             match open {
                 Some(true) => {
                     let link = self.link.as_mut().expect("open");
-                    while let Some((notice, meant_for)) = link.notices.pop_front() {
-                        match notice.as_str() {
-                            // One that was still on its way when the run it was for had ended.
-                            m if m == method::RUN_RESTART
-                                && meant_for.is_some_and(|g| g != launch.generation) => {}
-                            m if m == method::RUN_RESTART => {
-                                cause = Some(ExitCause::Restart);
-                                restart = true;
-                            }
-                            m if m == method::RUN_STOP => cause = Some(ExitCause::Stopped),
-                            _ => {}
-                        }
+                    while let Some(told) = link.told_to_end(launch.generation) {
+                        restart |= told == ExitCause::Restart;
+                        cause = Some(told);
                     }
                 }
                 Some(false) => {
@@ -726,7 +822,11 @@ impl Runner {
                                 .expect("just connected")
                                 .call(method::RUNS_ADOPT, adopt)
                             {
-                                Ok(_) => {}
+                                Ok(_) => {
+                                    if let Some(server) = &server {
+                                        server.adopted();
+                                    }
+                                }
                                 Err(CallError::Rpc(_)) => cause = Some(ExitCause::Stopped),
                                 Err(_) => self.link = None,
                             }
@@ -750,6 +850,9 @@ impl Runner {
         let exit = match natural {
             Some((exit_code, signal)) => {
                 // The CLI ended by itself; what it started may still run.
+                if let Some(server) = &mut server {
+                    server.stop();
+                }
                 clean_leftovers(&launch.stop, tracker.as_mut());
                 // ssh killed by a signal says nothing about the agent either.
                 let ssh_lost = launch.kind == LaunchKind::Ssh
@@ -766,13 +869,27 @@ impl Runner {
                 }
             }
             None => {
-                let mut exit = stop_tree(&mut child, &launch.stop, tracker.as_mut());
+                if let Some(server) = &mut server {
+                    server.begin_stop();
+                }
+                let then = || {
+                    if let Some(server) = &mut server {
+                        server.stop();
+                    }
+                };
+                let mut exit = stop_tree(&mut child, &launch.stop, tracker.as_mut(), then);
                 exit.cause = cause.unwrap_or(ExitCause::Stopped);
                 exit
             }
         };
         if let Some(saved) = &self.saved {
             saved.restore();
+        }
+        if let Some(server) = server.as_ref().filter(|_| server_died) {
+            say("OpenCode's server ended, so the agent was stopped.");
+            for line in server.last_words().lines() {
+                say(line);
+            }
         }
         self.report_exit(&launch.run_id, &exit);
         Ok(match exit.cause {
@@ -814,6 +931,7 @@ pub fn run(
     };
     let mut runner = Runner {
         socket,
+        hook_socket: ctx.socket.clone(),
         session: session.to_string(),
         host_side,
         client_id: client_id
