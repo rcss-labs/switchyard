@@ -59,7 +59,7 @@ private struct QuietNotifier: Notifying { func post(kind: NoticeKind, title: Str
             let window = opened(NSSize(width: 1100, height: 800), SettingsView().environment(store))
             defer { window.close() }
             let content = try #require(window.contentView)
-            func address() -> NSTextField? { views(NSTextField.self, content).first { $0.isEditable && $0.stringValue == "http://localhost:4318" } }
+            @MainActor func address() -> NSTextField? { views(NSTextField.self, content).first { $0.isEditable && $0.stringValue == "http://localhost:4318" } }
             try await wait { address() != nil }
             let field = try #require(address(), "the page is not shown")
             try await wait { server.receivedMethods.contains("telemetry.status") }
