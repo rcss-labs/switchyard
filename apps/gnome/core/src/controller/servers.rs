@@ -30,13 +30,17 @@ impl Controller {
             method::SERVERS_LIST,
             json!({"session_id": session}),
             move |result: RpcResult<Servers>| {
-                this.update(|s| s.servers.take(ticket, &session, result));
+                this.update(|s| {
+                    s.servers.take(ticket, &session, result);
+                });
             },
         );
     }
 
     /// One of the calls that change the list and answer it: `servers.save`, `remove` and
-    /// `accept_key`. `params` names the agent. A refusal changes nothing that is kept.
+    /// `accept_key`. `params` names the agent. The answer is numbered when it is asked for, so it
+    /// does not win over a list that was read later; after one that was overtaken, and after a
+    /// refusal, the list is read again.
     pub fn servers_call(
         &self,
         method: &str,
@@ -47,11 +51,14 @@ impl Controller {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let this = self.clone();
+        let (this, ticket) = (self.clone(), self.ticket());
         self.request(method, params, move |result: RpcResult<Servers>| {
+            let mut taken = false;
             if let Ok(list) = &result {
-                let ticket = this.ticket();
-                this.update(|s| s.servers.take(ticket, &session, Ok(list.clone())));
+                this.update(|s| taken = s.servers.take(ticket, &session, Ok(list.clone())));
+            }
+            if !taken {
+                this.load_servers();
             }
             done(result);
         });
@@ -63,7 +70,9 @@ impl Controller {
         let mut free = false;
         self.update(|s| {
             free = !s.servers.is_busy(session, id);
-            s.servers.set_held(session, id, true);
+            if free {
+                s.servers.set_held(session, id, true);
+            }
         });
         free
     }
@@ -209,6 +218,19 @@ mod tests {
                 message: "The port is 1 to 65535.".into()
             })
         );
+        // A refused change may mean the list is not what it was: it is read again.
+        until("the list after the refusal", || lists() == before + 2);
+        // An answer that a later list overtook is not taken, and the list is read once more.
+        let (tx, rx) = mpsc::channel();
+        controller.try_server(&id, "s1", move |r| tx.send(r.map(|_| ())).unwrap());
+        // Nothing else is asked about a server while it is tried, and asking leaves no mark.
+        assert!(!controller.hold_server(&id, "s1"));
+        controller.load_servers();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        until("the list after the overtaken answer", || {
+            lists() == before + 4
+        });
+        assert!(!controller.snapshot().servers.is_busy(&id, "s1"));
         // Opening answers what to run.
         core.data().servers.as_mut().unwrap().open = vec!["/usr/bin/yard".into()];
         let (tx, rx) = mpsc::channel();

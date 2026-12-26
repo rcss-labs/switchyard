@@ -25,6 +25,9 @@ pub fn the_servers_panel() {
     what_open_starts_stays_when_the_app_goes();
     a_password_and_a_late_answer_do_not_outlive_their_form();
     what_is_not_offered_and_an_update_for_a_host();
+    a_passphrase_does_not_become_a_password();
+    a_save_that_answers_late_changes_nothing_else();
+    a_key_that_arrives_during_the_question_is_not_accepted();
     nothing_to_use_and_a_finished_agent();
     twenty_long_names_fit_a_narrow_panel();
 }
@@ -277,7 +280,7 @@ fn a_new_and_a_changed_key_are_accepted_as_shown() {
     click(&page, "sy-server-accept:s9");
     let asked = question(&page);
     assert_eq!(asked.heading().unwrap(), "Accept the new key?");
-    let body = asked.body();
+    let body = words(asked.upcast_ref()).join("\n");
     assert!(
         body.contains(FINGERPRINT) && body.contains(OTHER_FINGERPRINT),
         "{body}"
@@ -508,6 +511,99 @@ fn what_is_not_offered_and_an_update_for_a_host() {
         "Save"
     );
     click(&page, "sy-server-form-cancel");
+    page.close();
+}
+
+fn a_passphrase_does_not_become_a_password() {
+    let page = open(1000, |_| {});
+    click(&page, "sy-servers-add");
+    choose(&page, "sy-server-form-auth-key_file");
+    set(&page, "sy-server-form-secret", "correct horse");
+    get::<gtk::DropDown>(&page, "sy-server-form-protocol").set_selected(1);
+    pump_until_idle();
+    assert_eq!(text_of(&page, "sy-server-form-secret"), "");
+    click(&page, "sy-server-form-cancel");
+    page.close();
+}
+
+/// A save that Core is slow to take: its form is cancelled, or another agent is looked at.
+fn a_save_that_answers_late_changes_nothing_else() {
+    let page = open(1000, |data| {
+        data.method_delays
+            .insert(method::SERVERS_SAVE.into(), Duration::from_millis(500));
+    });
+    let wait = || {
+        let started = std::time::Instant::now();
+        pump_until("the late answer", || {
+            started.elapsed() > Duration::from_millis(900)
+        });
+    };
+    // The server is held while it is saved.
+    click(&page, "sy-server-edit:s1");
+    click(&page, "sy-server-form-save");
+    click(&page, "sy-server-form-cancel");
+    until(&page, "the held row", |p| !sensitive(p, "sy-server-try:s1"));
+    wait();
+    assert!(sensitive(&page, "sy-server-try:s1"));
+    assert_eq!(
+        called(&page, method::SERVERS_TRY),
+        0,
+        "cancelled: not tried"
+    );
+    click(&page, "sy-server-edit:s1");
+    click(&page, "sy-server-form-save");
+    let other = page.controller.snapshot();
+    let other = other
+        .agents
+        .keys()
+        .find(|id| **id != page.id)
+        .unwrap()
+        .clone();
+    page.view.select(&other, None, &page.controller.snapshot());
+    wait();
+    assert_eq!(
+        called(&page, method::SERVERS_TRY),
+        0,
+        "another agent: not tried"
+    );
+    assert!(page.said().is_empty());
+    page.close();
+}
+
+fn a_key_that_arrives_during_the_question_is_not_accepted() {
+    let page = open(1000, |data| {
+        let fake = data.servers.as_mut().unwrap();
+        let list = fake.lists.get_mut(&data.sessions[0].id).unwrap();
+        list.servers.push(changed_key_server());
+    });
+    until(&page, "the button", |p| sensitive(p, "sy-server-accept:s9"));
+    click(&page, "sy-server-accept:s9");
+    let asked = question(&page);
+    {
+        let mut data = page._core.data();
+        let list = data
+            .servers
+            .as_mut()
+            .unwrap()
+            .lists
+            .get_mut(&page.id)
+            .unwrap();
+        let s9 = list.servers.iter_mut().find(|s| s.id == "s9").unwrap();
+        s9.host_key.offered.as_mut().unwrap().fingerprint = "SHA256:later".into();
+    }
+    page.controller.load_servers();
+    until(&page, "the later key", |p| {
+        row(p, "s9").contains("SHA256:later")
+    });
+    answer(&asked, "confirm");
+    pump_until("the call", || {
+        called(&page, method::SERVERS_ACCEPT_KEY) == 1
+    });
+    assert_eq!(
+        sent(&page, method::SERVERS_ACCEPT_KEY).unwrap()["fingerprint"],
+        OTHER_FINGERPRINT,
+        "what the question showed"
+    );
     page.close();
 }
 

@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions] [--plan-busy] [--taught] [--no-taught] [--servers sketch|none|changed|no-rdp|host|finished]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later] [--insight] [--plan] [--plan-versions] [--plan-busy] [--taught] [--no-taught] [--servers sketch|none|changed|no-rdp|host|host-ok|finished]
 
 use app_core::testing::{
     enable_copies, enable_projects, enable_questions, enable_tickets, sample_data,
@@ -133,6 +133,12 @@ fn servers(data: &mut FakeData, set: &str) {
                 session.host = "build-box".into();
             }
         }
+        "host-ok" => {
+            list.computer = "build-box".into();
+            for session in &mut data.sessions {
+                session.host = "build-box".into();
+            }
+        }
         "finished" => {
             list.usable = false;
             list.note = Some("This agent is finished. Its passwords are deleted.".into());
@@ -214,7 +220,7 @@ fn aws(data: &mut FakeData, set: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer] [--servers sketch|none|changed|no-rdp|host|finished]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects] [--aws connected|expired|off|none|three|long|noanswer] [--servers sketch|none|changed|no-rdp|host|host-ok|finished]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();

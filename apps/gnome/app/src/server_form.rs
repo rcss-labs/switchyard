@@ -249,6 +249,7 @@ pub fn present(tab: &Rc<ServersTab>, session: &str, list: &Servers, server: Opti
 
     let dialog = adw::Dialog::new();
     dialog.set_widget_name("sy-server-form");
+    dialog.add_css_class("sy-servers-form");
     match server {
         Some(_) => dialog.set_title("Edit server"),
         None => dialog.set_title(servers::ADD),
@@ -437,8 +438,13 @@ impl Form {
             if let Some(form) = weak.upgrade() {
                 let word = form.protocols.get(dropdown.selected() as usize).cloned();
                 if let Some(word) = word {
+                    let before = form.draft.borrow().auth.clone();
                     form.edit(|draft| draft.set_protocol(&word));
                     let auth = form.draft.borrow().auth.clone();
+                    // A passphrase is not saved as a password.
+                    if auth != before {
+                        form.secret.set_text("");
+                    }
                     for (word, radio) in &form.auths {
                         radio.set_active(*word == auth);
                     }
@@ -497,9 +503,27 @@ impl Form {
         self.secret.set_text("");
     }
 
+    /// What a screen reader is told beside a field, when Core refuses it.
+    fn input(&self, field: Field) -> gtk::Widget {
+        match field {
+            Field::Name => self.name.clone().upcast(),
+            Field::Protocol => self.protocol.clone().upcast(),
+            Field::Address => self.address.clone().upcast(),
+            Field::Port => self.port.clone().upcast(),
+            Field::User => self.user.clone().upcast(),
+            Field::Auth => self.auths[0].1.clone().upcast(),
+            Field::KeyFile => self.key_file.clone().upcast(),
+            Field::Secret => self.secret.clone().upcast(),
+        }
+    }
+
     fn show_refusal(&self, field: Option<Field>, words: &str) {
         for (of, block) in &self.blocks {
-            block.wrong(Some(words).filter(|_| Some(*of) == field));
+            let wrong = Some(words).filter(|w| Some(*of) == field && !w.is_empty());
+            block.wrong(wrong);
+            let said = visible(wrong.unwrap_or_default());
+            self.input(*of)
+                .update_property(&[gtk::accessible::Property::Description(&said)]);
         }
         // A field that is not on screen cannot say it.
         let hidden = field.is_none_or(|field| !self.block(field).root.is_visible());
@@ -525,12 +549,22 @@ impl Form {
             Ok(params) => params,
             Err((field, why)) => return self.show_refusal(Some(field), &why),
         };
-        self.save.set_sensitive(false);
         let controller = self.tab.ctx.controller.clone();
+        // Nothing else is asked about a server while it is saved.
+        if let Some(id) = &draft.id {
+            if !controller.hold_server(&self.session, id) {
+                return self.show_refusal(None, "Wait for what is under way for this server.");
+            }
+        }
+        self.save.set_sensitive(false);
+        let release = controller.clone();
         let form = self.clone();
         on_main(
             move |done| controller.servers_call(method::SERVERS_SAVE, params, done),
             move |result: RpcResult<Servers>| {
+                if let Some(id) = &draft.id {
+                    release.release_server(&form.session, id);
+                }
                 if form.gone.get() {
                     return;
                 }

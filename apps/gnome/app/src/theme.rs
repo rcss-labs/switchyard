@@ -241,6 +241,9 @@ progressbar.sy-limit-high > trough > progress {{ background: @error_bg_color; }}
 .sy-conn-ok {{ color: {ok}; }}
 .sy-conn-problem {{ color: {problem}; }}
 .sy-conn-quiet {{ color: {quiet_ink}; }}
+.sy-servers-column > :not(:first-child) {{ margin-top: 10px; }}
+/* Narrow enough for a window of 360. */
+#sy-servers button, .sy-servers-form .linked button {{ padding-left: 8px; padding-right: 8px; }}
 #sy-aws-card .dim-label {{ color: {quiet_ink}; opacity: 1; }}
 #sy-aws-card row .subtitle {{ color: {quiet_ink}; opacity: 1; }}
 #sy-aws-card row.error .subtitle, #sy-aws-card row.sy-conn-problem .subtitle {{ color: {problem}; }}

@@ -60,10 +60,13 @@ impl Part {
     }
 
     /// An answer to question number `ticket`: an older one does not win over a newer one, and
-    /// one about an agent that is not shown is dropped.
-    pub fn take(&mut self, ticket: u64, session: &str, result: RpcResult<Servers>) {
-        if self.shown.as_deref() != Some(session) || ticket <= self.at {
-            return;
+    /// one about an agent that is not shown is dropped. False when a newer one overtook it.
+    pub fn take(&mut self, ticket: u64, session: &str, result: RpcResult<Servers>) -> bool {
+        if self.shown.as_deref() != Some(session) {
+            return true;
+        }
+        if ticket <= self.at {
+            return false;
         }
         self.at = ticket;
         match result {
@@ -74,6 +77,7 @@ impl Part {
             }
             Err(e) => self.error = Some(e.user_message()),
         }
+        true
     }
 
     pub fn is_trying(&self, session: &str, id: &str) -> bool {
@@ -280,25 +284,29 @@ pub fn key_to_accept(server: &Server) -> Option<KeyToAccept> {
     })
 }
 
-/// What is asked before a changed key is accepted: the heading and both fingerprints.
-pub fn accept_question(server: &Server, key: &KeyToAccept) -> (String, String) {
+/// What is asked before a changed key is accepted: the heading, the sentence, and each
+/// fingerprint under its line.
+pub fn accept_question(
+    server: &Server,
+    key: &KeyToAccept,
+) -> (String, String, Vec<(String, String)>) {
     let name = crate::copies::visible(&server.name);
     let what = match server.protocol.as_str() {
         PROTOCOL_RDP => "certificate",
         _ => "key",
     };
-    let mut body = vec![format!(
+    let body = format!(
         "{name} no longer shows what you accepted. That is so after it was set up anew, \
          and also when another machine answers in its place."
-    )];
-    for print in &key.prints {
+    );
+    let prints = key.prints.iter().map(|print| {
         let head = match print.label {
             "The server shows now" => format!("Shown now \u{b7} {}", print.key_type),
             _ => print.head(),
         };
-        body.push(format!("{head}\n{}", print.fingerprint));
-    }
-    (format!("Accept the new {what}?"), body.join("\n\n"))
+        (head, print.fingerprint.clone())
+    });
+    (format!("Accept the new {what}?"), body, prints.collect())
 }
 
 /// "Remove db1? Its password is deleted."
@@ -586,20 +594,15 @@ mod tests {
         let said = state_words(changed, false, now());
         assert_eq!(said, ("Key changed".into(), Tone::Problem));
         assert_eq!(problem_words(changed).unwrap().1, Tone::Problem);
-        let (heading, body) = accept_question(changed, &key_to_accept(changed).unwrap());
+        let (heading, body, prints) = accept_question(changed, &key_to_accept(changed).unwrap());
         assert_eq!(heading, "Accept the new key?");
         assert!(
             body.starts_with("legacy no longer shows what you accepted."),
             "{body}"
         );
-        assert!(
-            body.contains("Accepted before \u{b7} ED25519\nSHA256:Bta5"),
-            "{body}"
-        );
-        assert!(
-            body.contains("Shown now \u{b7} RSA\nSHA256:47DEQ"),
-            "{body}"
-        );
+        assert_eq!(prints[0].0, "Accepted before \u{b7} ED25519");
+        assert_eq!(prints[1].0, "Shown now \u{b7} RSA");
+        assert!(prints[1].1.starts_with("SHA256:47DEQ"));
     }
 
     #[test]

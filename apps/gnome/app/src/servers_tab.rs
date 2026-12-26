@@ -88,6 +88,8 @@ impl ServersTab {
         root.set_widget_name("sy-servers");
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         wraps_like_a_column(&content);
+        // That layout takes no spacing of the box: the theme gives it.
+        content.add_css_class("sy-servers-column");
 
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let intro = text(servers::REACHES, "sy-conn-quiet");
@@ -137,6 +139,7 @@ impl ServersTab {
         content.append(&none);
         let rows = Rows::new(8);
         wraps_like_a_column(&rows.root);
+        rows.root.add_css_class("sy-servers-column");
         content.append(&rows.root);
         for hidden in [&note, &error] {
             hidden.set_visible(false);
@@ -271,7 +274,8 @@ impl ServersTab {
                         finished,
                         rdp_program: list.rdp_program.is_some(),
                     };
-                    (format!("{id}/{}", server.id), card)
+                    // A new name is a new row: a screen reader is told it anew.
+                    (format!("{id}/{}/{}", server.id, server.name), card)
                 })
             })
             .collect();
@@ -356,7 +360,7 @@ impl ServersTab {
                 let label = text(&print.head(), "sy-conn-quiet caption");
                 label.set_margin_top(4);
                 root.append(&label);
-                let line = text(&print.fingerprint, "sy-mono caption");
+                let line = print_line(&print.fingerprint);
                 line.set_widget_name("sy-server-print");
                 line.set_selectable(true);
                 root.append(&line);
@@ -446,8 +450,15 @@ impl ServersTab {
         if server.host_key.state != HOST_KEY_CHANGED {
             return self.call(method::SERVERS_ACCEPT_KEY, &session, &id, params);
         }
-        let (heading, body) = servers::accept_question(server, &key);
-        self.ask(&heading, Some(&body), key.button, move |tab| {
+        let (heading, body, prints) = servers::accept_question(server, &key);
+        let shown = column(10, []);
+        for (head, fingerprint) in prints {
+            let lines = column(2, []);
+            lines.append(&text(&head, "sy-conn-quiet caption"));
+            lines.append(&print_line(&fingerprint));
+            shown.append(&lines);
+        }
+        self.ask(&heading, Some(&body), Some(shown), key.button, move |tab| {
             tab.call(method::SERVERS_ACCEPT_KEY, &session, &id, params.clone());
         });
     }
@@ -477,6 +488,7 @@ impl ServersTab {
         self: &Rc<Self>,
         heading: &str,
         body: Option<&str>,
+        extra: Option<gtk::Box>,
         confirm: &str,
         then: impl Fn(&Rc<ServersTab>) + 'static,
     ) {
@@ -485,6 +497,7 @@ impl ServersTab {
         dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
+        dialog.set_extra_child(extra.as_ref());
         let weak = Rc::downgrade(self);
         dialog.connect_response(None, move |_, response| {
             if let Some(tab) = weak.upgrade().filter(|_| response == "confirm") {
@@ -554,9 +567,15 @@ impl ServersTab {
         let params = json!({"session_id": session, "id": server.id});
         let (session, id) = (session.to_string(), server.id.clone());
         let question = servers::remove_question(server);
-        self.ask("Remove server", Some(&question), "Remove", move |tab| {
-            tab.call(method::SERVERS_REMOVE, &session, &id, params.clone());
-        });
+        self.ask(
+            "Remove server",
+            Some(&question),
+            None,
+            "Remove",
+            move |tab| {
+                tab.call(method::SERVERS_REMOVE, &session, &id, params.clone());
+            },
+        );
     }
 
     /// Whether the agent's computer is another one, where a key file cannot be chosen from here.
@@ -566,6 +585,16 @@ impl ServersTab {
             .agent(session)
             .is_some_and(|s| otherhosts::elsewhere(&s.host))
     }
+}
+
+/// A fingerprint, broken where it has to be and never with a hyphen that is not part of it.
+fn print_line(fingerprint: &str) -> gtk::Label {
+    let line = text(fingerprint, "sy-mono caption");
+    let attributes = gtk::pango::AttrList::new();
+    attributes.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+    line.set_attributes(Some(&attributes));
+    line.set_selectable(true);
+    line
 }
 
 fn tone_class(tone: Tone) -> &'static str {
