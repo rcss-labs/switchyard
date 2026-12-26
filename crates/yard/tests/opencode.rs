@@ -1586,6 +1586,19 @@ fn core_stops_or_restarts_a_start_that_waits_for_the_message() {
 }
 
 #[test]
+fn an_interrupt_typed_during_the_start_cleans_up() {
+    let rig = Rig::new();
+    let mut yard = rig.play("turn", &[("LISTEN_AFTER", "12")]);
+    rig.process("serve");
+    // Ctrl-C: the terminal is still `yard run`'s
+    yard.type_line("\u{3}");
+    assert_eq!(yard.wait(20).code(), Some(128 + libc::SIGTERM));
+    assert!(rig.processes("screen").is_empty());
+    assert_eq!(rig.all("runs.exited")[0]["cause"], "stopped");
+    rig.all_gone();
+}
+
+#[test]
 fn a_restart_starts_a_new_server_with_a_new_password() {
     let rig = Rig::new();
     let mut yard = rig.play("turn", &[]);

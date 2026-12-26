@@ -52,17 +52,18 @@ extern "C" fn on_terminate(_: libc::c_int) {
     TERMINATE.store(true, Ordering::SeqCst);
 }
 
+fn handle(sig: libc::c_int, handler: usize) {
+    // SAFETY: a zeroed sigaction with a handler that only stores to an atomic; no SA_RESTART,
+    // so waits are interrupted and the loop looks at the flags.
+    unsafe {
+        let mut act: libc::sigaction = std::mem::zeroed();
+        act.sa_sigaction = handler;
+        libc::sigemptyset(&mut act.sa_mask);
+        libc::sigaction(sig, &act, std::ptr::null_mut());
+    }
+}
+
 fn install_signals() {
-    let handle = |sig: libc::c_int, handler: usize| {
-        // SAFETY: a zeroed sigaction with a handler that only stores to an atomic; no SA_RESTART,
-        // so waits are interrupted and the loop looks at the flags.
-        unsafe {
-            let mut act: libc::sigaction = std::mem::zeroed();
-            act.sa_sigaction = handler;
-            libc::sigemptyset(&mut act.sa_mask);
-            libc::sigaction(sig, &act, std::ptr::null_mut());
-        }
-    };
     handle(libc::SIGHUP, on_hangup as *const () as usize);
     handle(libc::SIGTERM, on_terminate as *const () as usize);
     // This process is in the background group while the CLI owns the terminal; it must still be
@@ -677,6 +678,9 @@ impl Runner {
         let mut alone = None;
         let mut screen = None;
         if let Some(helper) = &launch.helper {
+            // Until the screen has the terminal, Ctrl-C reaches this process. It ends what was
+            // started like SIGTERM: on a Mac nothing else ends the server.
+            handle(libc::SIGINT, on_terminate as *const () as usize);
             // The start takes a while: what Core says meanwhile is heard during it.
             let mut told = None;
             let link = &mut self.link;
@@ -728,6 +732,9 @@ impl Runner {
                 return Err(Failure::new(format!("could not start {program}: {e}")));
             }
         };
+        if launch.helper.is_some() {
+            handle(libc::SIGINT, libc::SIG_DFL);
+        }
         let pid = child.id() as Pid;
         let start = proc::start_time(pid).unwrap_or_else(now_micros);
         let mut tracker = proc::tracker_for(pid);
