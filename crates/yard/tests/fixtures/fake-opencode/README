@@ -36,6 +36,7 @@ Switches (environment):
   FAKE_OPENCODE_LISTEN_AFTER=SECS
   FAKE_OPENCODE_CUT_AFTER=K        cuts, once, the stream that has carried K events
   FAKE_OPENCODE_STREAM_DOWN=SECS   after the cut, /api/event answers 503 for this long
+  FAKE_OPENCODE_PERMISSION_FAILS=N  the first N GETs of a session's /permission answer 500
   FAKE_OPENCODE_EXIT_AFTER=K       exit 1 after K events of the turns
   FAKE_OPENCODE_FIRST_START_FAILS=1  exit 1 at the first start in the RECORD folder; needs RECORD
   FAKE_OPENCODE_CHILD=1|deaf       the server starts a child in its group ({face: "child", pid} in

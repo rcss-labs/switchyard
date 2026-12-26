@@ -772,6 +772,8 @@ impl Runner {
                 superseded = true;
             }
         }
+        // Lives as long as this run: dropped, it says no more.
+        let mut telling = None;
         // Only now: Core forgets at `runs.started` what an agent said before.
         if !superseded {
             let hook_socket = launch.env.get("SWITCHYARD_SOCKET").map(PathBuf::from);
@@ -782,7 +784,7 @@ impl Runner {
             if let Some(server) = &mut server {
                 server.report(core);
             } else if let Some(alone) = &alone {
-                alone.tell(&core);
+                telling = Some(alone.keep_telling(core));
             }
         }
         let mut server_died = false;
@@ -846,6 +848,9 @@ impl Runner {
                                     if let Some(server) = &server {
                                         server.adopted();
                                     }
+                                    if let Some(telling) = &telling {
+                                        telling.adopted();
+                                    }
                                 }
                                 Err(CallError::Rpc(_)) => cause = Some(ExitCause::Stopped),
                                 Err(_) => self.link = None,
@@ -905,6 +910,7 @@ impl Runner {
                 exit
             }
         };
+        drop(telling);
         if let Some(saved) = &self.saved {
             saved.restore();
         }
