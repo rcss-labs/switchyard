@@ -1,9 +1,6 @@
 //! The figures as an OTLP `ExportMetricsServiceRequest` in JSON. What leaves is built here and
 //! only from the values of the spec's table.
 
-// The sender's task removes this.
-#![allow(dead_code)]
-
 use super::{
     builtin, AgentState, Copy, Extra, FailureKind, Histogram, Key, Leaves, LimitRow, TokenRow,
     Total, TurnOutcome, WaitReason, SECONDS_BOUNDS, TOOL_CALL_BOUNDS,

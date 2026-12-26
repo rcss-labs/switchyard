@@ -211,8 +211,6 @@ impl Recorder {
 
     /// The figures of now. `alive` are the ids of the agents that still exist; what the others
     /// added stays in the totals without their names.
-    // The sender's task removes this.
-    #[allow(dead_code)]
     pub(crate) fn copy(&self, now: DateTime<Utc>, alive: &[String]) -> Copy {
         let alive: HashSet<&str> = alive.iter().map(String::as_str).collect();
         let mut copy = Copy {

@@ -1,8 +1,5 @@
 //! Whether Claude Code and Codex send their own telemetry, so that Switchyard leaves that out.
 
-// The task of this file and the sender's task remove this.
-#![allow(dead_code)]
-
 use super::Leaves;
 use std::collections::BTreeMap;
 use std::io::Read;
