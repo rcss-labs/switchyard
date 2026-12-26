@@ -265,6 +265,10 @@ fn row(entry: &JumpEntry) -> gtk::ListBoxRow {
         let command = label(&command.replace('\n', " "));
         command.add_css_class("monospace");
         command.add_css_class("caption");
+        // A permission's command is shown whole, in as many lines as it takes.
+        command.set_wrap(true);
+        command.set_wrap_mode(pango::WrapMode::WordChar);
+        command.set_lines(4);
         command.set_ellipsize(pango::EllipsizeMode::End);
         words.append(&command);
     }

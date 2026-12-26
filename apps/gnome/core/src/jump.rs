@@ -113,9 +113,7 @@ pub fn results(
             let answers = agent_kinds::answers(agent_kinds::kind_of(session));
             let by_hook =
                 matches!(answers, Answers::Hook | Answers::Api) && ask.kind == AskKind::Permission;
-            // A permission whose parts are known only gets its Yes in the terminal.
-            let yes_or_no = (ask.kind == AskKind::Permission && !ask.incomplete)
-                || (ask.kind == AskKind::Message && ask.yes_no);
+            let yes_or_no = ask.yes_from_jump();
             if answers == Answers::Unknown
                 || !yes_or_no
                 || !state.answers_supported
