@@ -5,8 +5,9 @@
 //! leaves is deleted at the next start.
 
 use super::super::*;
+use super::book::settle;
 use super::SERVERS_BROUGHT_IN;
-use switchyard_proto::{Host, HostStatus, LOCAL_HOST};
+use switchyard_proto::{is_database, Host, HostStatus, LOCAL_HOST, PROBLEM_CAN_WRITE};
 
 #[derive(Default)]
 pub(crate) struct Kept {
@@ -196,7 +197,31 @@ impl Engine {
             tracing::warn!(session = %session_id, "server secrets not deleted: {}", e.message);
             return false;
         }
+        if let Err(e) = self.end_access(session_id) {
+            tracing::warn!(session = %session_id, "database checks not forgotten: {}", e.message);
+        }
         true
+    }
+
+    /// What was found about a database's login goes with its password, and what was held back
+    /// because of it.
+    fn end_access(&self, session_id: &str) -> Result<(), RpcError> {
+        for row in self.server_rows(session_id)? {
+            self.change_server(session_id, &row.stored.server.id, |stored| {
+                if !is_database(&stored.server.protocol) || stored.server.access.take().is_none() {
+                    return false;
+                }
+                let can_write = |p: &switchyard_proto::ServerProblem| p.kind == PROBLEM_CAN_WRITE;
+                if stored.refused.as_ref().is_some_and(can_write) {
+                    stored.refused = None;
+                }
+                if stored.server.problem.as_ref().is_some_and(can_write) {
+                    settle(stored);
+                }
+                true
+            })?;
+        }
+        Ok(())
     }
 
     /// Deletes the entries that are noted. A note of one that a row names, as a stop just
