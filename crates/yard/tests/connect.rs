@@ -636,7 +636,7 @@ fn how_a_login_ended_is_told_apart() {
     ];
     for (exit, tail, want, detail) in table {
         let (got, why) = outcome(*exit, tail, None);
-        assert_eq!((got, why.as_deref()), (*want, *detail), "{tail}");
+        assert_eq!((got, why), (*want, *detail), "{tail}");
     }
     // Where `ssh` says who refused, it has to be the server.
     let line = "deploy@10.0.0.1: Permission denied (publickey).\n";
