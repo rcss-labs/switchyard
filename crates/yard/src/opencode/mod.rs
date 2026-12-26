@@ -12,7 +12,7 @@ pub mod translate;
 use crate::client;
 use answers::{Request, Wait};
 use serde_json::{json, Value};
-use server::{Api, Server, ServerFailure};
+use server::{unless_stopped, Api, Server, ServerFailure};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -229,6 +229,11 @@ fn held(api: &Api, id: &str) -> Held {
     Held { empty, ids, whole }
 }
 
+fn ask_held(api: &Api, id: &str, stop: &mut dyn FnMut() -> bool) -> Result<Held, Unjoined> {
+    let (api, id) = (api.clone(), id.to_string());
+    unless_stopped(stop, move || held(&api, &id)).ok_or(Unjoined::Stopped)
+}
+
 impl Opencode {
     /// The stream, then the session, then the message.
     fn join(
@@ -264,10 +269,15 @@ impl Opencode {
         if let Some(folder) = folder.as_deref().and_then(|f| f.to_str()) {
             body["location"] = json!({"directory": folder});
         }
-        if !matches!(api.post("/api/session", &body), Some((200..=299, _))) {
+        let made = {
+            let api = api.clone();
+            unless_stopped(stop, move || api.post("/api/session", &body))
+                .ok_or(Unjoined::Stopped)?
+        };
+        if !matches!(made, Some((200..=299, _))) {
             return Err(failed());
         }
-        let before = held(&api, id);
+        let before = ask_held(&api, id, stop)?;
         if !before.whole {
             return Err(failed());
         }
@@ -280,7 +290,10 @@ impl Opencode {
         // A conversation that exists has children and totals already.
         if !empty {
             let mut known = BTreeSet::from([id.to_string()]);
-            let snapshot = events::snapshot(&api, &mut known).ok_or_else(failed)?;
+            let asking = api.clone();
+            let snapshot = unless_stopped(stop, move || events::snapshot(&asking, &mut known))
+                .ok_or(Unjoined::Stopped)?
+                .ok_or_else(failed)?;
             first.extend(conversation.to_hook(&Seen::Resync(snapshot), Instant::now()));
         }
         // Never both: the first message only into an empty conversation.
@@ -290,10 +303,21 @@ impl Opencode {
         };
         if let Some(message) = message {
             let path = format!("/api/session/{id}/prompt");
-            let sent = api.post_within(&path, &json!({"text": message}), server::PROMPT_LIMIT);
+            let body = json!({"text": message});
+            // The last look before the agent is given something to do.
+            if stop() {
+                return Err(Unjoined::Stopped);
+            }
+            let sent = {
+                let api = api.clone();
+                unless_stopped(stop, move || {
+                    api.post_within(&path, &body, server::PROMPT_LIMIT)
+                })
+                .ok_or(Unjoined::Stopped)?
+            };
             if !matches!(sent, Some((200..=299, _))) {
                 // It may have been taken all the same: the server is asked before it is stopped.
-                let after = held(&api, id);
+                let after = ask_held(&api, id, stop)?;
                 if after.ids.is_subset(&before.ids) {
                     return Err(Unjoined::Unanswered {
                         unsent: after.whole,

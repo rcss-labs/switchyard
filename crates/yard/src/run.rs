@@ -390,6 +390,20 @@ impl Link {
         !self.closed
     }
 
+    /// The next word of Core that ends the run of `generation`, if one has arrived.
+    fn told_to_end(&mut self, generation: u64) -> Option<ExitCause> {
+        while let Some((notice, meant_for)) = self.notices.pop_front() {
+            match notice.as_str() {
+                // One that was still on its way when the run it was for had ended.
+                m if m == method::RUN_RESTART && meant_for.is_some_and(|g| g != generation) => {}
+                m if m == method::RUN_RESTART => return Some(ExitCause::Restart),
+                m if m == method::RUN_STOP => return Some(ExitCause::Stopped),
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CallError> {
         self.call_within(CALL_TIMEOUT, method, params, |_| true)
     }
@@ -663,7 +677,16 @@ impl Runner {
         let mut alone = None;
         let mut screen = None;
         if let Some(helper) = &launch.helper {
-            let mut stop = || stop_requested().is_some() || terminal_hung_up();
+            // The start takes a while: what Core says meanwhile is heard during it.
+            let mut told = None;
+            let link = &mut self.link;
+            let mut stop = || {
+                if let Some(link) = link {
+                    link.pump();
+                    told = told.or_else(|| link.told_to_end(launch.generation));
+                }
+                told.is_some() || stop_requested().is_some() || terminal_hung_up()
+            };
             match opencode::start(helper, launch, &self.terminal_env, &mut stop, &say) {
                 opencode::Start::Joined(joined) => {
                     screen = Some(joined.screen(launch, &self.terminal_env));
@@ -674,14 +697,20 @@ impl Runner {
                     alone = Some(without);
                 }
                 opencode::Start::Stopped => {
-                    let cause = stop_requested().unwrap_or(ExitCause::TerminalClosed);
+                    let asked = stop_requested();
+                    let cause = asked.or(told).unwrap_or(ExitCause::TerminalClosed);
                     let exit = RunExit {
                         exit_code: None,
                         signal: None,
                         cause,
                     };
                     self.report_exit(&launch.run_id, &exit);
-                    return Ok(Next::Done(stopped_while_waiting()));
+                    return Ok(match cause {
+                        ExitCause::Restart => Next::Restart,
+                        _ if self.host_side => Next::Done(host_exit_code(&exit)),
+                        ExitCause::Stopped => Next::Done(128 + libc::SIGTERM),
+                        _ => Next::Done(128 + libc::SIGHUP),
+                    });
                 }
                 opencode::Start::Refused(why) => {
                     self.report_exit(&launch.run_id, &not_started());
@@ -761,18 +790,9 @@ impl Runner {
             match open {
                 Some(true) => {
                     let link = self.link.as_mut().expect("open");
-                    while let Some((notice, meant_for)) = link.notices.pop_front() {
-                        match notice.as_str() {
-                            // One that was still on its way when the run it was for had ended.
-                            m if m == method::RUN_RESTART
-                                && meant_for.is_some_and(|g| g != launch.generation) => {}
-                            m if m == method::RUN_RESTART => {
-                                cause = Some(ExitCause::Restart);
-                                restart = true;
-                            }
-                            m if m == method::RUN_STOP => cause = Some(ExitCause::Stopped),
-                            _ => {}
-                        }
+                    while let Some(told) = link.told_to_end(launch.generation) {
+                        restart |= told == ExitCause::Restart;
+                        cause = Some(told);
                     }
                 }
                 Some(false) => {

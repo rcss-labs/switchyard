@@ -358,6 +358,14 @@ impl Rig {
         self.start()
     }
 
+    /// What Core pushes to `yard run`: its connection is the first one, it claimed.
+    fn push(&self, method: &str, params: Value) {
+        let conns = self.core.conns.lock().unwrap();
+        let mut w = &conns[0];
+        let notice = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        writeln!(w, "{notice}").unwrap();
+    }
+
     fn queue(&self, launch: Value) {
         self.core.claims.lock().unwrap().push_back(launch);
     }
@@ -1365,6 +1373,74 @@ fn a_killed_yard_leaves_no_server() {
     unsafe { libc::kill(yard.pid(), libc::SIGKILL) };
     yard.wait(10);
     rig.all_gone();
+}
+
+/// Core's `stop` while the start is at one of its waits: nothing more is done.
+fn stopped_at(rig: &Rig, mut yard: Yard, what: &str) {
+    let began = Instant::now();
+    rig.push("stop", json!({}));
+    assert_eq!(yard.wait(20).code(), Some(128 + libc::SIGTERM), "{what}");
+    assert!(began.elapsed() < Duration::from_secs(5), "{what}");
+    assert!(rig.processes("screen").is_empty(), "{what}");
+    let exited = rig.all("runs.exited");
+    assert_eq!(exited.len(), 1, "{what}");
+    assert_eq!(exited[0]["cause"], "stopped", "{what}");
+    assert_eq!(rig.count("Notification"), 0, "{what}");
+    rig.all_gone();
+}
+
+#[test]
+fn core_stops_a_start_that_waits_for_the_lock() {
+    let rig = Rig::new();
+    let lock =
+        std::fs::File::create(rig.dir.path().join(".switchyard-opencode-start.lock")).unwrap();
+    // SAFETY: flock on a file that is open.
+    assert_eq!(
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) },
+        0
+    );
+    let yard = rig.play("turn", &[]);
+    wait_until("the wait", 10, || {
+        yard.text().contains("Waiting for another")
+    });
+    stopped_at(&rig, yard, "lock");
+    assert!(rig.recorded("processes.jsonl").is_empty());
+}
+
+#[test]
+fn core_stops_a_start_that_waits_for_the_server() {
+    let rig = Rig::new();
+    let yard = rig.play("turn", &[("LISTEN_AFTER", "12")]);
+    rig.process("serve");
+    stopped_at(&rig, yard, "server");
+    assert!(rig.prompts().is_empty());
+}
+
+#[test]
+fn core_stops_or_restarts_a_start_that_waits_for_the_message() {
+    for method in ["stop", "restart"] {
+        let rig = Rig::new();
+        let yard = rig.play("turn", &[("PROMPT_DELAY", "25")]);
+        wait_until("the session", 10, || !rig.posts("/api/session").is_empty());
+        std::thread::sleep(Duration::from_millis(500));
+        if method == "stop" {
+            stopped_at(&rig, yard, "message");
+            continue;
+        }
+        let mut yard = yard;
+        let mut next = rig.launch("r2", None, &[("CASE", "turn")]);
+        next["generation"] = json!(2);
+        rig.queue(next);
+        rig.push("restart", json!({"generation": 1}));
+        wait_until("the next screen", 10, || {
+            !rig.processes("screen").is_empty()
+        });
+        assert_eq!(rig.processes("serve").len(), 2);
+        assert!(!alive(rig.processes("serve")[0]["pid"].as_i64().unwrap()));
+        assert_eq!(rig.all("runs.exited")[0]["cause"], "restart");
+        yard.end();
+        rig.all_gone();
+    }
 }
 
 #[test]

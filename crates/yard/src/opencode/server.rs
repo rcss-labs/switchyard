@@ -13,7 +13,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use switchyard_proto::{Launch, LaunchHelper, HELPER_OPENCODE_SERVER};
@@ -293,6 +293,27 @@ fn keep(
     });
 }
 
+/// Asks aside, so that a stop is heard while the answer is awaited. `None` when stopped: the
+/// request is left to fail by itself when the server ends.
+pub fn unless_stopped<T: Send + 'static>(
+    stop: &mut dyn FnMut() -> bool,
+    ask: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ask());
+    });
+    loop {
+        match rx.recv_timeout(LOOK) {
+            Ok(answer) => return Some(answer),
+            // The thread panicked: the start cannot go on.
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) if stop() => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 enum Wait {
     Up,
     Exited,
@@ -408,8 +429,13 @@ impl Server {
                 self.api.port = self.heard.try_recv().unwrap_or(0);
             }
             // Nothing is sent, and the password above all, before our own server said where.
-            if self.api.port != 0 && matches!(self.api.get("/api/info"), Some((200, _))) {
-                return Wait::Up;
+            if self.api.port != 0 {
+                let api = self.api.clone();
+                match unless_stopped(stop, move || api.get("/api/info")) {
+                    Some(Some((200, _))) => return Wait::Up,
+                    Some(_) => {}
+                    None => return Wait::Stopped,
+                }
             }
             if stop() {
                 return Wait::Stopped;
