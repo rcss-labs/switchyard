@@ -124,6 +124,8 @@ import FakeCoreKit
     @Test func anOpenFinishDialogKeepsItsAgent() async throws {
         try await withWindow { shown in
             shown.store.open(agent: "s1")
+            let other = shown.store.session("s2")
+            #expect(shown.store.session("s1")?.state != .review)
             shown.store.finishRequested = "s1"
             try await shown.settle()
             let dialog = try #require(shown.window.attachedSheet, "no Finish sheet")
@@ -132,9 +134,10 @@ import FakeCoreKit
             #expect(shown.store.route == .agent("s2"))
             #expect(shown.window.attachedSheet === dialog)
             try shown.pressReturn(in: dialog)
-            for _ in 0..<60 where shown.store.session("s1")?.state != .done { try await Task.sleep(for: .milliseconds(50)) }
-            #expect(shown.store.session("s1")?.state == .done)
-            #expect(shown.store.session("s2")?.state != .done)
+            // The stand-in puts a finished agent with a worktree into review, with a pull request.
+            for _ in 0..<60 where shown.store.session("s1")?.state != .review { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(shown.store.session("s1")?.state == .review)
+            #expect(shown.store.session("s2") == other)
         }
     }
 }
