@@ -23,7 +23,7 @@ trap '[[ -n $core_pid ]] && kill "$core_pid" 2>/dev/null; rm -f "$socket"' EXIT
 
 for scene in "${scenes[@]}"; do
     for look in light dark; do
-        "$root/.build/debug/FakeCore" --socket "$socket" --calendar "$scene" &
+        "$root/.build/debug/FakeCore" --socket "$socket" --update none --calendar "$scene" &
         core_pid=$!
         sleep 1
         mkdir -p "$out/$look"
