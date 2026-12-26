@@ -124,9 +124,269 @@ screen_start() {
   screen_type "$text"
 }
 
+# The sections below each start and stop their own servers, and can be run alone:
+# record.sh real_order first_prompt ...
+
+# As on a computer where OpenCode never ran. The configuration stays.
+new_data() { rm -rf ~/.local/share/opencode ~/.local/state/opencode ~/.cache/opencode; }
+# provider/model of every assistant message of a session.
+models() {
+  api "$B/api/session/$1/message?limit=200&order=asc" |
+    json '" ".join(m["model"]["providerID"] + "/" + m["model"]["id"] for m in v.get("data", []) if m["type"] == "assistant") or "no assistant message"'
+}
+# Waits until session $1 has $2 finished assistant messages and nothing runs; 60 s at most.
+answered() {
+  local _ n
+  for _ in $(seq 300); do
+    n=$(api "$B/api/session/$1/message?limit=200" | json 'sum(m["type"] == "assistant" and "completed" in m["time"] for m in v.get("data", []))')
+    if ((n >= $2)) && [[ $(active) == '{"data":{}}' ]]; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+users() { api "$B/api/session/$1/message?limit=200" | json 'sum(m["type"] == "user" for m in v.get("data", []))'; }
+# Whether session $1 gets its $2nd user message within 5 s.
+arrived() {
+  local _
+  for _ in $(seq 25); do
+    (($(users "$1") >= $2)) && return 0
+    sleep 0.2
+  done
+  return 1
+}
+# The last lines of the screen: the input box and what is in it.
+box() { screen | tail -n 7 | tr -s ' ' | grep -v '▀' | tr '\n' '|'; }
+# Opens the screen and types $1 the moment the screen shows that it takes input.
+type_at_once() {
+  local text=$1 _
+  shift
+  screen_open "$@"
+  for _ in $(seq 300); do
+    screen | grep -q 'ctrl+p commands' && break
+    sleep 0.05
+  done
+  # The last such line is the input box's: earlier ones belong to messages of the history.
+  footer=$(screen | grep -o 'Build · .*' | tail -n 1 | tr -s ' ' || true)
+  tmux send-keys -t screen -l "$text"
+  sleep 0.2
+  tmux send-keys -t screen Enter
+}
+
+real_order() {
+  say "== 1: the order yard is to use, 20 starts, each on no data"
+  local n s child first second third wrong=0 short=0 lost=0
+  for n in $(seq 20); do
+    stop_servers
+    new_data
+    serve
+    s=$(new_id)
+    api -o /dev/null -X POST "$B/api/session" -d "{\"id\":\"$s\",\"location\":{\"directory\":\"$work\"}}"
+    record order
+    prompt "$s" "CASE:plain first, by API"
+    type_at_once "CASE:plain second, typed" --server "$B" --session "$s"
+    first=$footer
+    answered "$s" 2 || short=$((short + 1))
+    second=$(models "$s")
+    say "start $n: screen footer when typing [$first] messages: $second"
+    stop_record
+    tmux kill-session -t screen
+    stop_servers
+    serve
+    type_at_once "CASE:child typed after the resume" --server "$B" --session "$s"
+    third=$footer
+    if ! arrived "$s" 3; then
+      lost=$((lost + 1))
+      say "start $n, resumed: the message typed at once was not sent; the screen: $(box)"
+      tmux send-keys -t screen Enter
+      if arrived "$s" 3; then
+        say "start $n, resumed: a second Enter sends it"
+      else
+        screen_type "CASE:child typed again"
+        say "start $n, resumed: typed again, arrived: $(arrived "$s" 3 && echo yes || echo no)"
+      fi
+    fi
+    child=""
+    for _ in $(seq 150); do
+      child=$(api "$B/api/session?parentID=$s" | json 'v["data"][0]["id"] if v.get("data") else ""')
+      [[ -n $child && $(pending "$child") != '{"data":[]}' ]] && break
+      sleep 0.2
+    done
+    if [[ -n $child ]]; then
+      decide "$child" "$(request_of "$child")" '{"decision":"once"}' >/dev/null
+      answered "$s" 5 || short=$((short + 1))
+      say "start $n, resumed: footer [$third] parent: $(models "$s")"
+      say "start $n, resumed: child: $(models "$child")"
+    else
+      short=$((short + 1))
+      say "start $n, resumed: footer [$third] no child; parent: $(models "$s")"
+      screen
+    fi
+    if { models "$s"; [[ -z $child ]] || models "$child"; } | tr ' ' '\n' | grep -qvx 'trial/scripted'; then
+      wrong=$((wrong + 1))
+    fi
+    tmux kill-session -t screen
+  done
+  stop_servers
+  rm -f "$out/order.jsonl"
+  say "1: starts with a message that did not get trial/scripted: $wrong of 20; with fewer answers than expected: $short"
+  say "1: messages typed at once after a resume that were not sent: $lost of 20"
+  expect "1: every message of the real order reaches the configured model" test "$wrong" = 0 -a "$short" = 0
+}
+
+first_prompt() {
+  say "== 1: the screen's --prompt, 20 starts, each on no data"
+  local n s got other=0 none=0
+  for n in $(seq 20); do
+    stop_servers
+    new_data
+    serve
+    s=$(new_id)
+    screen_open --server "$B" --session "$s" --prompt "'CASE:plain first'"
+    got="no assistant message"
+    for _ in $(seq 150); do
+      got=$(models "$s" 2>/dev/null || echo "no assistant message")
+      [[ $got == "no assistant message" || -z $got ]] || break
+      sleep 0.2
+    done
+    case $got in
+      trial/scripted) ;;
+      "no assistant message") none=$((none + 1)) ;;
+      *) other=$((other + 1)) ;;
+    esac
+    say "start $n: $got"
+    [[ $got == trial/scripted ]] || say "start $n: screen: $(screen | grep -m1 -o 'Build · .*' | tr -s ' ' || true)"
+    tmux kill-session -t screen
+  done
+  stop_servers
+  say "1: --prompt, of 20: $other to another model, $none with no assistant message in 30 s"
+}
+
+two_on_data() {
+  say "== 5: two servers at once on a database that holds data, 10 rounds"
+  local round p s up=0 turns=0
+  stop_servers
+  new_data
+  serve
+  for _ in 1 2 3; do
+    s=$(new_session)
+    prompt "$s" "CASE:shell to fill the database"
+    for _ in $(seq 100); do [[ $(pending "$s") != '{"data":[]}' ]] && break; sleep 0.1; done
+    decide "$s" "$(request_of "$s")" '{"decision":"once"}' >/dev/null
+    answered "$s" 2
+  done
+  stop_servers
+  for round in $(seq 10); do
+    for p in 4101 4102; do opencode serve --hostname 127.0.0.1 --port "$p" >"/tmp/serve-$p.log" 2>&1 & done
+    sleep 3
+    for p in 4101 4102; do
+      if api -f "http://127.0.0.1:$p/api/info" >/dev/null 2>&1; then
+        up=$((up + 1))
+        B=http://127.0.0.1:$p
+        s=$(new_session)
+        prompt "$s" "CASE:plain round $round"
+        if answered "$s" 1; then turns=$((turns + 1)); fi
+        B=http://127.0.0.1:$port
+      else
+        say "round $round, port $p did not come up: $(head -c 600 "/tmp/serve-$p.log")"
+      fi
+    done
+    stop_servers
+  done
+  say "5: on existing data: $up of 20 servers came up, $turns of 20 then ran a turn"
+  expect "5: on existing data every server comes up" test "$up" = 20 -a "$turns" = 20
+
+  say "== 5: the server's text when a first start fails on a new database"
+  local round_
+  for round_ in $(seq 40); do
+    new_data
+    for p in 4101 4102; do opencode serve --hostname 127.0.0.1 --port "$p" >"/tmp/serve-$p.log" 2>&1 & done
+    sleep 3
+    for p in 4101 4102; do
+      if ! api -f "http://127.0.0.1:$p/api/info" >/dev/null 2>&1; then
+        say "round $round_, port $p; still running: $(server_pids | wc -l) of 2; its output:"
+        grep -m4 -E 'Error|SQLite|Failed' "/tmp/serve-$p.log" | cut -c1-200
+        grep -m1 -oE 'SQLiteError: [^"\\)]*' "/tmp/serve-$p.log" || true
+        stop_servers
+        return 0
+      fi
+    done
+    stop_servers
+  done
+  say "5: no first start failed in 40 rounds"
+}
+
+totals_after_restart() {
+  say "== 7: the totals of a session after a server restart"
+  local s
+  stop_servers
+  new_data
+  serve
+  s=$(new_session)
+  api -o /dev/null -X POST "$B/api/session/$s/model" -d '{"model":{"providerID":"trial","id":"priced"}}'
+  prompt "$s" "CASE:plain one"
+  answered "$s" 1
+  sleep 1
+  say "7: before the restart: tokens $(info "$s" 'v["data"]["tokens"]') cost $(info "$s" 'v["data"]["cost"]')"
+  stop_servers
+  serve
+  say "7: after the restart:  tokens $(info "$s" 'v["data"]["tokens"]') cost $(info "$s" 'v["data"]["cost"]')"
+  record restart
+  prompt "$s" "CASE:plain two"
+  answered "$s" 2
+  sleep 1
+  show 'session\.usage'
+  stop_record
+  rm "$out/restart.jsonl"
+  stop_servers
+}
+
+wrong_password() {
+  say "== 1: the screen with a wrong password"
+  stop_servers
+  serve
+  local status=0 text
+  text=$(OPENCODE_PASSWORD=wrong timeout 30 opencode --server "$B" 2>&1) || status=$?
+  say "1: exit $status, first line: $(head -n 1 <<<"$text")"
+  expect "1: a wrong password ends the screen" grep -q 'rejected the password' <<<"$text"
+  expect "1: with a status that says so" test "$status" != 0 -a "$status" != 124
+  stop_servers
+}
+
+config_by_environment() {
+  say "== a configuration by environment, for the private server alone"
+  local name value s before
+  before=$(md5sum ~/.config/opencode/opencode.jsonc)
+  mkdir -p /tmp/cfgdir
+  printf '{"model":"trial/priced"}' >/tmp/cfgdir/opencode.jsonc
+  stop_servers
+  while IFS='|' read -r name value; do
+    new_data
+    env "$value" opencode serve --hostname 127.0.0.1 --port "$port" >/tmp/serve-config.log 2>&1 &
+    for _ in $(seq 200); do api -f "$B/api/info" >/dev/null 2>&1 && break; sleep 0.05; done
+    s=$(new_session)
+    prompt "$s" "CASE:shell config"
+    sleep 6
+    say "$name: model $(models "$s"); asks: $(pending "$s" | grep -o '"action":"[a-z]*"' || echo no)"
+    api "$B/api/config" | json '"\n".join("    %s model=%s permissions=%s providers=%s" % (e.get("path"), e["info"].get("model"), [p["effect"] for p in e["info"].get("permissions", [])], list(e["info"].get("providers", {}))) for e in (v["data"] if isinstance(v, dict) else v) if e["type"] == "document")'
+    stop_servers
+  done <<'CASES'
+nothing added|TRIAL_NOTHING=1
+CONTENT sets only the model|OPENCODE_CONFIG_CONTENT={"model":"trial/priced"}
+CONTENT names a provider of its own|OPENCODE_CONFIG_CONTENT={"model":"second/scripted","providers":{"second":{"package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"http://127.0.0.1:4200/v1","apiKey":"sk-invented-for-the-trial"},"models":{"scripted":{}}}}}
+CONTENT allows the shell, the file asks|OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"shell","resource":"*","effect":"allow"}]}
+OPENCODE_CONFIG_DIR with another model|OPENCODE_CONFIG_DIR=/tmp/cfgdir
+CASES
+  expect "the owner's file is not changed" test "$(md5sum ~/.config/opencode/opencode.jsonc)" = "$before"
+}
+
 python3 -I "$HOME/provider.py" --log /tmp/provider.log >/tmp/provider.out 2>&1 &
 provider=$!
 opencode --version
+if (($#)); then
+  for section in "$@"; do "$section"; done
+  say "$failures failed"
+  exit $((failures > 0))
+fi
 serve
 
 say "== 1, 4: the screen joins our server, with an id we made"
@@ -148,32 +408,6 @@ sleep 2
 say "1: a screen without --prompt, the session before the first message: $(api "$B/api/session/$empty")"
 tmux kill-session -t screen
 show 'session\.(created|execution|usage)'
-
-say "== 1: the first prompt: which model gets it"
-# The configuration names trial/scripted. Ten starts of each way, each on no database.
-stop_servers
-for way in --prompt api; do
-  other=0
-  for _ in $(seq 10); do
-    rm -rf ~/.local/share/opencode ~/.local/state/opencode
-    serve
-    s=$(new_id)
-    if [[ $way == api ]]; then
-      api -o /dev/null -X POST "$B/api/session" -d "{\"id\":\"$s\",\"location\":{\"directory\":\"$work\"}}"
-      prompt "$s" "CASE:plain first"
-    else
-      screen_open --server "$B" --session "$s" --prompt "'CASE:plain first'"
-    fi
-    sleep 6
-    model=$(api "$B/api/session/$s/message" | json 'next((m["model"]["providerID"] for m in v.get("data", []) if m["type"] == "assistant"), "none")')
-    [[ $model == trial ]] || other=$((other + 1))
-    tmux kill-session -t screen 2>/dev/null || true
-    stop_servers
-  done
-  say "1: first prompt by $way: $other of 10 did not go to the configured provider"
-  [[ $way != api ]] || expect "1: a first prompt by API goes to the configured model" test "$other" = 0
-done
-serve
 
 say "== 2: the end of a turn"
 record turn
@@ -462,6 +696,13 @@ t=$(date +%s%N)
 kill "$p"
 while kill -0 "$p" 2>/dev/null; do sleep 0.02; done
 say "12: SIGTERM, idle with a stream open: gone after $(ms "$t") ms"
+
+wrong_password
+two_on_data
+totals_after_restart
+config_by_environment
+first_prompt
+real_order
 
 say "== 2: a provider that cannot be reached"
 kill "$provider"
