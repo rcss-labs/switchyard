@@ -1684,6 +1684,21 @@ async fn a_notice_of_a_permission_names_the_command_and_not_the_description() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_notice_of_a_permission_for_something_else_names_it_first() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "opencode").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let payload = json!({"tool_name": "shell", "tool_input": {"command": "make"},
+        "permission": {"action": "external_directory", "resources": ["/outside/*"]}});
+    rig.event(&id, "PermissionRequest", payload).await;
+    assert_eq!(
+        notices(&mut listener, 1).await,
+        ["Wants permission: external_directory: For: /outside/*\n\nmake"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_permission_without_a_detail_says_only_its_title() {
     let mut rig = rig().await;
     let id = agent(&mut rig, "claude").await;

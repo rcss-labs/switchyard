@@ -1043,9 +1043,45 @@ fn raw_detail(tool: &str, input: &Value) -> Option<String> {
     })
 }
 
-/// What [`raw_detail`] gives, and whether it was cut.
-fn detail_of(tool: &str, input: &Value) -> Option<(String, bool)> {
-    raw_detail(tool, input).map(|d| shown_cut(&d))
+/// The resources of a permission for something else than the call, one `For:` line each, then
+/// what [`raw_detail`] gives. What is shown is cut once, so the resources are never cut off alone.
+fn detail_of(tool: &str, input: &Value, resources: &[String]) -> Option<(String, bool)> {
+    let lines: Vec<String> = resources.iter().map(|r| format!("For: {r}")).collect();
+    let body = raw_detail(tool, input);
+    let whole = match (lines.is_empty(), body) {
+        (true, body) => body?,
+        (false, None) => lines.join("\n"),
+        (false, Some(body)) => format!("{}\n\n{body}", lines.join("\n")),
+    };
+    Some(shown_cut(&whole))
+}
+
+/// The action and resources of a request that asks for something else than the call's own action.
+fn asked_for(tool: &str, payload: &Value) -> Option<(String, Vec<String>)> {
+    let permission = payload.get("permission")?;
+    let action = permission["action"].as_str()?;
+    if own_action(tool, action) {
+        return None;
+    }
+    let resources = permission["resources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    Some((action.to_string(), resources))
+}
+
+/// Whether `action` is what the tool itself does: a command runs, a file is edited.
+fn own_action(tool: &str, action: &str) -> bool {
+    if runs_a_command(tool) {
+        return matches!(action, "shell" | "bash") || action == tool;
+    }
+    match tool {
+        "edit" | "write" | "patch" | "apply_patch" => action == "edit" || action == tool,
+        _ => action == tool,
+    }
 }
 
 /// The known parts of a call that is not known whole, one per line, and whether they were cut.
@@ -1097,7 +1133,7 @@ fn dialog_question(
         q.title = shown_cut(&title).0;
         q.text = shown_cut(&title).0;
         q.detail = parts_of(&call.input)
-            .or_else(|| detail_of(&call.tool, &call.input))
+            .or_else(|| detail_of(&call.tool, &call.input, &[]))
             .map(|(detail, _)| detail);
         q.incomplete = true;
         q
@@ -1113,17 +1149,20 @@ fn dialog_question(
         q.text = shown_cut(plan).0;
         q
     } else {
-        let base = match call.tool.as_str() {
-            tool if runs_a_command(tool) => "Wants to run a command".into(),
-            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => {
+        let other = asked_for(&call.tool, payload);
+        let base = match (&other, call.tool.as_str()) {
+            (Some((action, _)), _) => format!("Wants permission: {action}"),
+            (None, tool) if runs_a_command(tool) => "Wants to run a command".into(),
+            (None, "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch") => {
                 "Wants to edit a file".into()
             }
-            other => format!("Wants to use {other}"),
+            (None, other) => format!("Wants to use {other}"),
         };
+        let resources = other.as_ref().map_or(&[][..], |(_, r)| r.as_slice());
         // A cut detail or description is not shown whole: no Yes, in any form.
         let description = text_of(&call.input, "description");
-        let (detail, detail_cut) =
-            detail_of(&call.tool, &call.input).map_or((None, false), |(d, cut)| (Some(d), cut));
+        let (detail, detail_cut) = detail_of(&call.tool, &call.input, resources)
+            .map_or((None, false), |(d, cut)| (Some(d), cut));
         let cut = detail_cut || description.is_some_and(|d| shown_cut(d).1);
         let title = if cut {
             format!("{base}; it is too long to show whole")
@@ -1140,7 +1179,9 @@ fn dialog_question(
         q.detail = detail;
         q.yes_no = !cut;
         q.incomplete = cut;
-        q.brief = !cut && raw_detail(&call.tool, &call.input).is_some_and(|d| is_brief(&d));
+        q.brief = !cut
+            && other.is_none()
+            && raw_detail(&call.tool, &call.input).is_some_and(|d| is_brief(&d));
         q
     };
     if call.agent_id.is_some() {
