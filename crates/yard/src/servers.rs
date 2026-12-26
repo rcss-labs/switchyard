@@ -6,10 +6,13 @@ use crate::paths;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::time::Duration;
-use switchyard_proto::{error_code, method, Server, Servers, STATE_NEW, STATE_READY};
+use switchyard_proto::{error_code, method, Server, Servers, OUTCOME_OK, STATE_NEW, STATE_READY};
 
+/// The server's revision, for the helper that reports the login.
+pub(crate) const REVISION_VARIABLE: &str = "SWITCHYARD_SERVERS_REVISION";
 pub const TOO_OLD: &str = "Update Switchyard on this computer to use servers.";
 const TIMEOUT: Duration = Duration::from_secs(30);
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE: usize = 1 << 20;
 
 /// `servers.list`, as answered and as read.
@@ -136,4 +139,26 @@ pub fn host_key(
             let _ = writeln!(out, "{line}");
         }
     }
+}
+
+/// The `LocalCommand` of `ssh`: the login worked. `ssh` waits for it, and its output is the
+/// remote command's, so it prints nothing and fails at nothing.
+pub fn logged_in(ctx: &Ctx, id: &str, attempt: &str) {
+    let Some(session) = paths::session_id(ctx.session.clone()) else {
+        return;
+    };
+    let Some(revision) = std::env::var(REVISION_VARIABLE)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let _ = client::call(
+        &ctx.socket,
+        method::SERVERS_RESULT,
+        json!({"session_id": session, "id": id, "attempt": attempt, "revision": revision,
+            "outcome": OUTCOME_OK}),
+        LOGIN_TIMEOUT,
+        MAX_RESPONSE,
+    );
 }
