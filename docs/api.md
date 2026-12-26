@@ -1501,15 +1501,15 @@ These calls are for the owner's apps on Core's socket; a host's link reaches non
 
 ### The client and the accounts
 
-The owner makes an OAuth client of type "Desktop app" in their own Google Cloud project and enters its ID and secret. `calendar.set_client` saves them; an app trims both first. The secret may be absent or empty; it is kept in the key store and never answered. An empty `client_id` disconnects: the client, every account, every token and what is in memory are removed, and a hold by the calendar ends. Another client with accounts present makes them `refused` ("Sign in again: the client changed.").
+The owner makes an OAuth client of type "Desktop app" in their own Google Cloud project and enters its ID and secret. `calendar.set_client` saves them; an app trims both first. The secret may be absent or empty; it is kept in the key store and never answered. Every call replaces the stored secret: without one, the old one is removed. An empty `client_id` disconnects: the client, every account, every token and what is in memory are removed, and a hold by the calendar ends. Another client with accounts present makes them `refused` ("Sign in again: the client changed.").
 
 `calendar.sign_in` answers the address that the app opens in the owner's browser; Core listens on `127.0.0.1` for Google's answer for 5 minutes. **Make this call on a connection of its own and keep it open while `sign_in.state` is `waiting`: closing it cancels.** A second `calendar.sign_in` replaces the first. An app opens the address only when it begins with `https://accounts.google.com/`, or `http://127.0.0.1:` for a stand-in. While the listener waits, `calendar.accounts` has `sign_in.state` `waiting`; after a failure `failed` with a sentence, until the next sign-in or for 10 minutes; after a success no `sign_in`. A second sign-in of an account replaces its token; there is one entry.
 
-The sentences of a failed sign-in: "Switchyard needs both permissions: to see your calendars and to see their events." (one of the two was not granted; nothing is saved), "Sign-in was cancelled.", "Sign-in was not finished." (5 minutes), and, when an administrator blocks the app, Google's own sentence and "Your administrator must allow this app."
+An app shows `problem` as it is. Its sentences after a failed sign-in, among others (Google refused the code, Google cannot be reached): "Switchyard needs both permissions: to see your calendars and to see their events." (one of the two was not granted; nothing is saved), "Sign-in was cancelled.", "Sign-in was not finished." (5 minutes), and, when an administrator blocks the app, Google's own sentence and "Your administrator must allow this app."
 
 The scopes are `https://www.googleapis.com/auth/calendar.events.readonly` and `https://www.googleapis.com/auth/calendar.calendarlist.readonly`. `SWITCHYARD_GOOGLE_URL`, for tests, replaces Google when it is `http://127.0.0.1:PORT` or `http://localhost:PORT`: Core then asks `BASE/o/oauth2/v2/auth`, `BASE/token` and `BASE/calendar/v3`.
 
-`account` is the address of the primary calendar, or its name. A `refused` account must sign in again; an `unreachable` one is asked again by itself. `calendars[].on`: asked for meetings. `checked_at`: when Google last answered. `calendar.accounts` answers what Core knows and, like the settings, asks for a new round.
+`account` is the address of the primary calendar, or its name. A `refused` account must sign in again; an `unreachable` one is asked again by itself. `calendars[].on`: asked for meetings. `checked_at`: when Google last answered. An account that was not asked yet since Core started is `connected` with no calendars. `calendar.accounts` answers what Core knows; it also asks for a new round, at most once a minute.
 
 ```json
 {
@@ -1602,12 +1602,12 @@ While a hold is on, Core sends no `notice` event, the calendar's own included; a
 }
 ```
 
-An app shows one row, the first of these that applies. Times are local; N is `hold.held`.
+An app shows one row, the first of these that applies. Times are local; N is `hold.held`. The app counts by itself: the minutes until `next.start` by its own clock (`free_minutes` is what they were when Core answered), and it chooses the row again at least every 30 seconds, because Core sends no event for a minute that passed.
 
 | When | Words | Button |
 |---|---|---|
-| `hold.on`, `reason` `meeting`, `meeting` present | "In a meeting until 15:30: Sprint review · 3 notifications held" | "Show them now" (`hold.release`) |
-| `hold.on` otherwise | "Notifications are held until 16:10 · 3 held" (`hold.until`) | "Show them now" |
+| `hold.on`, `reason` `meeting`, `meeting` present | "In a meeting until 15:30: Sprint review · 3 notifications held" (the time is `meeting.until`, also when `hold.until` is later); with none held "In a meeting until 15:30: Sprint review · notifications are held" | "Show them now" (`hold.release`) |
+| `hold.on` otherwise | "Notifications are held until 16:10 · 3 held" (`hold.until`); with none held "Notifications are held until 16:10" | "Show them now" |
 | `problem` present | "Google Calendar: " and `problem` | "Settings" (Settings, Sources) |
 | `meeting` present | "In a meeting until 15:30: Sprint review" | none |
 | `next` present | "Free for 48 minutes · Sprint review at 15:00 (30 min)" | "Join" (opens `next.join_url`; none without it) |
@@ -1636,4 +1636,4 @@ Before the first sign-in the card says: "Google will say it has not verified thi
 
 ### Events
 
-`calendar_changed {}`: call `calendar.accounts` and `calendar.now` again. `hold_changed {}`: call `hold.get` again.
+`calendar_changed {}`: call `calendar.accounts` and `calendar.now` again. It is not sent when only `checked_at` or `free_minutes` changed. `hold_changed {}`: call `hold.get` again.

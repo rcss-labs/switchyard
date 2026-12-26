@@ -55,6 +55,8 @@ pub(crate) struct Seen {
     pub(crate) accounts: BTreeMap<String, AccountSeen>,
     pub(crate) checked_at: Option<DateTime<Utc>>,
     pub(crate) sign_in: Option<SignInState>,
+    /// When `calendar.accounts` last asked for a round.
+    pub(crate) card_asked: Option<DateTime<Utc>>,
 }
 
 #[derive(Default)]
@@ -81,6 +83,22 @@ impl Engine {
     #[allow(dead_code)]
     pub(crate) fn calendar_changed(&self) {
         self.bus.publish(&Event::CalendarChanged {});
+    }
+
+    /// `calendar.accounts` asks for a round, at most once a minute: the apps call it for every
+    /// `calendar_changed`, which a round may send.
+    pub(crate) fn calendar_card_opened(&self) {
+        let now = self.now();
+        let mut seen = self.calendar.seen.lock().unwrap();
+        if seen
+            .card_asked
+            .is_some_and(|asked| (now - asked).num_seconds() < 60)
+        {
+            return;
+        }
+        seen.card_asked = Some(now);
+        drop(seen);
+        self.calendar.wanted.notify_one();
     }
 
     /// A changed choice or rule is asked about at once.

@@ -49,6 +49,7 @@ impl Engine {
     }
 
     pub(crate) async fn calendar_accounts(&self) -> ApiResult {
+        self.calendar_card_opened();
         to_value(&CalendarAccounts::default())
     }
 

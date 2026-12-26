@@ -391,6 +391,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_card_asks_google_at_most_once_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let asked = || {
+            let wanted = &engine.calendar.wanted;
+            async {
+                tokio::time::timeout(std::time::Duration::ZERO, wanted.notified())
+                    .await
+                    .is_ok()
+            }
+        };
+        engine.calendar_card_opened();
+        assert!(asked().await);
+        engine.calendar_card_opened();
+        assert!(!asked().await);
+        engine.cfg.clock_ahead.fetch_add(61, Ordering::SeqCst);
+        engine.calendar_card_opened();
+        assert!(asked().await);
+    }
+
+    #[tokio::test]
     async fn the_word_before_is_at_most_an_hour() {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine(dir.path());

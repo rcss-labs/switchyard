@@ -40,6 +40,8 @@ impl Engine {
     }
 
     /// From the calendar loop: `Some` begins or prolongs a hold, `None` ends the calendar's part.
+    /// Never called between a start of Core and the end of the first round: a `None` then would
+    /// send the summary in the middle of a meeting that is not known yet.
     pub fn hold_set_meeting(&self, _meeting: Option<MeetingHold>) {}
 
     /// Once, at the start of Core: takes up what was held before it.

@@ -189,12 +189,12 @@ pub enum Event {
         session_id: String,
         bundle: Box<crate::bundle::Bundle>,
     },
-    /// Something to show as a native notification.
     // Calendar and held notifications
     /// Clients call `calendar.accounts` and `calendar.now` again.
     CalendarChanged {},
     /// Clients call `hold.get` again.
     HoldChanged {},
+    /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
         title: String,
@@ -210,7 +210,7 @@ pub enum Event {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
     /// A session starts to wait for the owner: the title is its name, the body what it asks.
