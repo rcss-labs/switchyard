@@ -341,6 +341,8 @@ struct Book {
     server: Server,
     /// Core does not give the password.
     withholds: bool,
+    /// How long the key store takes for the password.
+    slow_secret: Duration,
 }
 
 fn core(dir: &Path, book: Book) -> Core {
@@ -373,6 +375,9 @@ fn core(dir: &Path, book: Book) -> Core {
                 _ => json!({}),
             };
             let mut answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+            if method == "servers.secret" {
+                std::thread::sleep(book.slow_secret);
+            }
             if book.withholds && method == "servers.secret" {
                 answer = json!({"jsonrpc": "2.0", "id": request["id"],
                     "error": {"code": -32004, "message": "not now"}});
@@ -436,6 +441,7 @@ fn world_of(answers: Answers, change: impl FnOnce(&mut Book)) -> World {
         accepted: Some(key),
         server: server(port),
         withholds: false,
+        slow_secret: Duration::ZERO,
     };
     change(&mut book);
     let bin = dir.path().join("bin");
@@ -661,6 +667,17 @@ fn a_refused_login_is_reported_and_nothing_else_is() {
             );
         }
     }
+}
+
+#[test]
+fn a_key_store_that_core_still_waits_for_is_waited_for() {
+    // Core gives its key store 20 seconds
+    let slow = Duration::from_secs(12);
+    let w = world_of(nla(), |book| book.slow_secret = slow);
+    let freerdp = w.program("xfreerdp3");
+    let (code, out, err) = w.check();
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(beside(&freerdp, "stdin").unwrap(), format!("{PASSWORD}\n"));
 }
 
 #[test]

@@ -388,7 +388,12 @@ pub(crate) fn core_says(error: CallError) -> String {
 }
 
 pub(crate) fn ask_core(ctx: &Ctx, method: &str, params: Value) -> Result<Value, CallError> {
-    let limit = Duration::from_secs(10);
+    // For the password Core waits up to 20 seconds for its key store.
+    let limit = Duration::from_secs(if method == method::SERVERS_SECRET {
+        30
+    } else {
+        10
+    });
     client::call(&ctx.socket, method, params, limit, 1 << 20)
 }
 
