@@ -103,17 +103,19 @@ Every task has a worktree and a branch `servers/tN-name` from `feat/agent-server
 **Consumes:** the four methods by the contract, served in tests by a small stand-in Core on a temporary socket; `rdp::check` of Task 4 by its signature.
 **Produces:**
 - `servers::list(ctx, session, json, out)`: the table of the spec, or `Servers` as JSON.
-- `connect::ssh_command(server: &Server, yard: &Path, command: &[String], terminal: bool) -> Result<SshCommand, Failure>`, pure; `SshCommand { args: Vec<String>, env: Vec<(String, String)> }`. Exactly the options of `docs/api.md`. `KnownHostsCommand` is one argument whose value is the quoted path of `yard`, then `servers host-key ID %H %t %K`; a `yard` path with a `"` or a line break is a failure.
+- `connect::ssh_command(server: &Server, attempt: &str, yard: &Path, command: &[String], terminal: bool) -> Result<SshCommand, Failure>`, pure; `SshCommand { args: Vec<String>, env: Vec<(String, String)> }`. Exactly the options of `docs/api.md`. `KnownHostsCommand` is one argument whose value is the quoted path of `yard`, then `servers host-key ID ATTEMPT %H %t %K`; a `yard` path with a `"` or a line break is a failure.
 - `connect::run(ctx, args) -> i32`: finds the server by name; refuses a `needs_you` server with its sentence without connecting, unless `--check`; checks the key file (exists, a file, no bits for group or others) and `ssh -V` (OpenSSH, 8.5 or newer); starts `ssh` in its own process group with the caller's stdin and stdout; passes stderr on; watches the list every 15 seconds; keeps the time limit; reports `servers.result`; answers the exit code.
 - `connect::outcome(exit: i32, stderr_tail: &str) -> (outcome, detail)`, pure: the lines of the spec's "Facts".
 - `askpass::run(prompt) -> i32`: `servers.secret`, the secret and a line end to stdout, 1 and nothing on any failure. Chosen in `lib.rs` when `SWITCHYARD_ASKPASS` is set and there is exactly one argument.
-- `servers::host_key(id, asked, key_type, key)`: reports and prints `lines`; prints nothing and ends with 0 when Core cannot be asked. `NONE` for type and key (the `ORDER` call) is sent as absent.
+- `servers::host_key(id, attempt, asked, key_type, key)`: reports and prints `lines`; prints nothing and ends with 0 when Core cannot be asked. `NONE` for type and key (the `ORDER` call) is sent as absent.
 
 - [ ] **Step 1:** Tests:
   - `the_command_is_the_one_of_the_contract`: one case for each `auth`, with and without port and user, with and without a terminal; the address is the last argument before the command and follows `--`.
   - `nothing_of_a_server_becomes_an_option`: a server as a hostile Core could answer it (address `-oProxyCommand=x`, user `-x`, key file `-F/x`) is refused, not passed.
   - `a_secret_is_in_no_argument_and_no_variable`: the stand-in `ssh` writes down both; the test's password is in neither.
   - `the_helper_answers_only_through_core`: with `SWITCHYARD_ASKPASS` and one argument it asks `servers.secret` with that prompt; a refusal prints nothing and ends with 1; with two arguments, or without the variable, `yard` is its usual self.
+  - `a_yes_no_question_is_answered_no`: the helper writes `no` and asks Core nothing.
+  - `both_helpers_get_the_same_attempt`: 32 lower-case hex digits, new for each connect; `servers.host_key` and `servers.secret` carry it.
   - `the_host_key_helper_reports_and_prints`: the offered key reaches Core; the answer's lines are printed; `NONE` is not sent as a key.
   - `exit_codes_come_through`: 0, 7 and 254 of the stand-in; 255 with a `yard connect:` line when it did not run.
   - `how_a_login_ended_is_told_apart`: a table from the recorded lines to `refused`, `host_key`, `unreachable` with its three details, `failed`; a host key failure shows `yard`'s one line and not the warning of `ssh`.
@@ -135,7 +137,7 @@ Every task has a worktree and a branch `servers/tN-name` from `feat/agent-server
 **Files:** `crates/yard/src/{rdp,rdp_open}.rs`; create `crates/yard/tests/rdp.rs`, `crates/yard/tests/fixtures/fake-freerdp.sh`.
 
 **Produces:**
-- `rdp::certificate(address: &str, port: u16, limit: Duration) -> Result<Vec<u8>, RdpError>`: the X.224 connection request that asks for TLS, then a TLS handshake that keeps the server's certificate (DER) and trusts nothing; it sends no login and closes. `RdpError { Unreachable(detail), NotRdp, Failed(String) }`.
+- `rdp::certificate(address: &str, port: u16, limit: Duration) -> Result<Vec<u8>, RdpError>`: the X.224 connection request that asks for TLS, then the start of a TLS 1.2 handshake, written by hand, that reads the certificate (DER) the server shows unencrypted, and closes. No TLS library: the Runner holds `yard` and builds without a C compiler. This reads the certificate and does not prove that the server owns it; FreeRDP proves that, with `/cert:fingerprint`, before any login. A server that speaks only TLS 1.3 gives `Failed` with a sentence. Every length read from the server is checked and the whole answer is limited to 64 KB. `RdpError { Unreachable(detail), NotRdp, Failed(String) }`.
 - `rdp::check(ctx, server: &Server) -> i32`: reads the certificate, reports it (`servers.host_key`, type `x509`), stops when the answer's line is not that certificate; then, with a FreeRDP and `auth: password`, the login (`/auth-only`); prints the sentence of the spec; reports `servers.result`.
 - `rdp_open::programs(path: &[PathBuf], system: System) -> Option<Found>`, pure over a list of folders; `Found { kind: FreeRdp2 | FreeRdp3 | WindowsApp | Krdc | Connections | Remmina, path }`; FreeRDP first, then the desktop's own.
 - `rdp_open::freerdp_command(found, server, fingerprint_hex) -> (Vec<String>, StdinPlan)`, pure: address, user and the accepted certificate as arguments; the password only in what is written to stdin.
@@ -180,13 +182,16 @@ Every task has a worktree and a branch `servers/tN-name` from `feat/agent-server
 
 - [ ] **Step 1:** Tests, with a stand-in key store:
   - `a_server_is_added_changed_renamed_and_removed`; the order stays; the 21st is refused.
-  - `two_names_that_differ_in_case_are_one`; another session may use the name.
+  - `two_names_that_differ_in_case_are_one`, refused with `data: {field: "name"}`; another session may use the name.
   - `a_secret_is_stored_replaced_forgotten_and_never_answered_by_the_list`; a key store that fails saves nothing.
   - `changing_auth_drops_the_secret`; `changing_the_address_or_port_forgets_the_key`; a new name keeps both.
   - `the_offered_key_is_shown_and_only_that_one_is_accepted`: another fingerprint is -32005.
   - `a_changed_key_needs_the_owner_and_the_old_one_stays_named`; the old key offered again ends it.
   - `the_fingerprint_is_the_one_ssh_shows`: the key of the spec's "Facts" gives `SHA256:Bta5dGXHsid8pl8wqy/jg5nNDGLrGsAQqbt5u+yc1w0`; an `x509` one is hex pairs.
   - `a_secret_needs_a_running_agent_an_accepted_key_and_the_right_question`: each one missing is -32004; a table of prompts (`u@h's password: `, `Password:`, `(u@h) Password: `, `Enter passphrase for key '/k': ` taken where they fit; `Verification code:`, `Are you sure you want to continue connecting (yes/no)?`, a passphrase prompt for a password server, an empty one refused).
+  - `a_secret_needs_the_accepted_key_in_the_same_attempt`: no key, another attempt's key or a key that is not the accepted one: -32004.
+  - `an_attempt_gets_the_secret_once`.
+  - `an_attempt_grows_old`: after 60 seconds -32004.
   - `after_a_refusal_nobody_gets_the_secret_until_the_owner_acts`: ten `servers.secret` after one `refused` answer ten times -32004; a new secret, or `servers.try`, ends it.
   - `a_key_without_its_passphrase_says_so`: asked without a stored one, then `refused`: the kind is `passphrase`.
   - `unreachable_keeps_nothing_back`; `ok_makes_it_ready_and_clears_the_problem`; `a_result_of_an_older_revision_is_ignored`.

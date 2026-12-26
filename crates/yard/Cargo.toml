@@ -19,6 +19,11 @@ serde_json.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+base64 = "0.23.1"
+sha2 = "0.10"
+# No crypto provider: those in the tree need a C compiler, and the Runner, which holds `yard`,
+# is built without one (scripts/test-critical.sh).
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 
 # the last ones are for tests/with_core.rs, which runs the real Core
 [dev-dependencies]
