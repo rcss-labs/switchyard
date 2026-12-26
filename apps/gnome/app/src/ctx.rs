@@ -24,10 +24,11 @@ pub enum SettingsPage {
     Templates,
     Disk,
     Obsidian,
+    Telemetry,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 9] = [
+    pub const ALL: [SettingsPage; 10] = [
         SettingsPage::General,
         SettingsPage::Sources,
         SettingsPage::Agents,
@@ -37,6 +38,7 @@ impl SettingsPage {
         SettingsPage::Templates,
         SettingsPage::Disk,
         SettingsPage::Obsidian,
+        SettingsPage::Telemetry,
     ];
     /// As the jump field lists it.
     pub fn title(self) -> &'static str {
@@ -50,6 +52,7 @@ impl SettingsPage {
             SettingsPage::Templates => "Templates",
             SettingsPage::Disk => "Free disk space",
             SettingsPage::Obsidian => "Obsidian export",
+            SettingsPage::Telemetry => "Telemetry",
         }
     }
     pub fn name(self) -> &'static str {
@@ -63,6 +66,7 @@ impl SettingsPage {
             SettingsPage::Templates => "templates",
             SettingsPage::Disk => "disk",
             SettingsPage::Obsidian => "obsidian",
+            SettingsPage::Telemetry => "telemetry",
         }
     }
     pub fn label(self) -> &'static str {
@@ -76,12 +80,16 @@ impl SettingsPage {
             SettingsPage::Templates => "Templates",
             SettingsPage::Disk => "Disk",
             SettingsPage::Obsidian => "Obsidian export",
+            SettingsPage::Telemetry => "Telemetry",
         }
     }
     /// The pages this Core has something for.
     pub fn offered(state: &app_core::state::AppState) -> Vec<SettingsPage> {
         let all = SettingsPage::ALL.into_iter();
         all.filter(|p| *p != SettingsPage::Disk || state.disk.supported)
+            .filter(|p| {
+                *p != SettingsPage::Telemetry || app_core::telemetry::supported(&state.capabilities)
+            })
             .collect()
     }
     pub fn from_name(name: &str) -> Option<SettingsPage> {
