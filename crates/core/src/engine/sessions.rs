@@ -783,8 +783,19 @@ impl Engine {
     pub(crate) async fn sessions_retry(&self, p: crate::call::RetryParams) -> ApiResult {
         let (id, start_over) = (p.id.as_str(), p.start_over);
         let session = self.session(id)?;
+        // A retry by an agent of an agent opened on this computer counts toward its limit, and
+        // holds the lock of those openings until the retry has started.
+        let openings = self.openings.of(LOCAL_HOST);
+        let _held = if self.counts_toward_agents_here(&session) {
+            Some(openings.lock().await)
+        } else {
+            None
+        };
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
+        }
+        if _held.is_some() {
+            self.check_room_for_agents_here()?;
         }
         if self.old_agent_works(&session) {
             return Err(conflict(

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::direct::{id_of, rig};
+use common::direct::{id_of, rig, Rig};
 use common::Client;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -14,6 +14,23 @@ const TWENTY_OPEN: &str = "Agents on this computer already have 20 open agents t
 const TEN_IN_TEN_MINUTES: &str =
     "Agents on this computer opened 10 agents in the last 10 minutes. \
      Go on without a new one, or ask the owner to open it in Switchyard.";
+
+/// Sends one request line to Core from a process of its own: a child of a run is below it.
+const SEND: &str = r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; alarm 20; print scalar <$s>"#;
+
+/// Stores `count` agents that the planner agent opened, all not over.
+fn store_opened_here(rig: &Rig, base: &Session, count: usize) {
+    let store = rig.store();
+    for n in 0..count {
+        let mut opened = base.clone();
+        opened.id = format!("opened-by-agent-{n}");
+        opened.opened_by = Some(OpenedBy {
+            agent: Some("planner".into()),
+            host: "local".into(),
+        });
+        store.upsert_session(&opened).unwrap();
+    }
+}
 
 fn opening(opener: &str) -> Value {
     json!({"opener": opener, "workspace": {"kind": "scratch"}})
@@ -91,6 +108,71 @@ async fn agents_here_have_at_most_20_open_agents() {
     store.upsert_session(&one).unwrap();
     let answer = rig.client.call(1, "agents.open", opening(&opener)).await;
     assert!(answer.get("error").is_none(), "one is over: {answer}");
+}
+
+#[tokio::test]
+async fn a_retry_by_an_agent_counts_toward_the_twenty() {
+    let mut rig = rig().await;
+    let opener = id_of(
+        &rig.scratch(json!({"agent": "claude", "name": "planner"}))
+            .await,
+    );
+    let base: Session = serde_json::from_value(rig.session(&opener).await).unwrap();
+    store_opened_here(&rig, &base, 20);
+    let mut failed = base.clone();
+    failed.id = "failed-by-agent".into();
+    failed.state = SessionState::Failed;
+    failed.opened_by = Some(OpenedBy {
+        agent: Some("planner".into()),
+        host: "local".into(),
+    });
+    rig.store().upsert_session(&failed).unwrap();
+
+    // The test process is the planner's run, so its child is a process of that agent.
+    let _run = rig.yard(&opener).await;
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "sessions.retry",
+        "params": {"id": "failed-by-agent"}});
+    let mut perl = std::process::Command::new("perl");
+    perl.args(["-MIO::Socket::UNIX", "-e", SEND])
+        .arg(&rig.cfg.socket_path)
+        .arg(request.to_string());
+    let said = tokio::task::spawn_blocking(move || perl.output().unwrap())
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&said.stdout).unwrap();
+    assert_eq!(
+        refused(&answer),
+        (error_code::CONFLICT, TWENTY_OPEN.to_string()),
+        "the retry by an agent"
+    );
+
+    // The owner is not held to the twenty: its retry is not refused for it.
+    let answer = rig
+        .client
+        .call(1, "sessions.retry", json!({"id": "failed-by-agent"}))
+        .await;
+    let said = answer["error"]["message"].as_str().unwrap_or_default();
+    assert_ne!(said, TWENTY_OPEN, "the owner's retry: {answer}");
+}
+
+#[tokio::test]
+async fn the_owners_openings_do_not_use_up_the_ten_of_agents() {
+    let mut rig = rig().await;
+    let opener = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    for _ in 0..10 {
+        rig.ok(
+            "sessions.create",
+            json!({"workspace": {"kind": "scratch"}, "name": "t"}),
+        )
+        .await;
+    }
+    for _ in 0..10 {
+        let answer = rig.client.call(1, "agents.open", opening(&opener)).await;
+        assert!(
+            answer.get("error").is_none(),
+            "an agent after the owner: {answer}"
+        );
+    }
 }
 
 #[tokio::test]
