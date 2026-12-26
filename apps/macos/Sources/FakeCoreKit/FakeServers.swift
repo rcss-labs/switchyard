@@ -10,6 +10,10 @@ public final class FakeServers: @unchecked Sendable {
     var lists: [String: [AgentServer]] = [:]
     /// The agents whose list says that no RDP program was found.
     var withoutProgram: Set<String> = []
+    /// false: no database can be used, so the list names no protocol of one.
+    private var databases = true
+    /// The next save is refused about this field.
+    private var refusal: (field: String, words: String)?
     private var stopped: Set<String> = []
     /// The params of every call that changes something.
     private(set) var calls: [(method: String, params: JSONValue)] = []
@@ -20,6 +24,51 @@ public final class FakeServers: @unchecked Sendable {
     public func called(_ method: String) -> [JSONValue] { lock.withLock { calls.filter { $0.method == method }.map(\.params) } }
     public func change(_ session: String, _ change: (inout [AgentServer]) -> Void) {
         lock.withLock { change(&lists[session, default: []]) }
+    }
+
+    public func withoutDatabases() { lock.withLock { databases = false } }
+    public func refuse(_ field: String, _ words: String) { lock.withLock { refusal = (field, words) } }
+
+    private static let howto = [
+        "postgres": "CREATE ROLE LOGIN LOGIN PASSWORD '...';\nGRANT pg_read_all_data TO LOGIN;\n-- PostgreSQL 14 and older:\nREVOKE CREATE ON SCHEMA public FROM PUBLIC;",
+        "mongodb": "db.getSiblingDB(\"admin\").createUser({user: \"LOGIN\", pwd: passwordPrompt(), roles: [{role: \"read\", db: \"DATABASE\"}]})",
+    ]
+    private static let certificate = ServerKeyPrint(keyType: "x509", fingerprint: (0..<32).map { String(format: "%02X", ($0 * 53 + 29) % 256) }.joined(separator: ":"))
+
+    private static func isDatabase(_ proto: String) -> Bool { proto == "postgres" || proto == "mongodb" }
+
+    /// The database fields of a save; of a CA file only what is shown of it is kept.
+    private func fill(_ server: inout AgentServer, from input: JSONValue, old: AgentServer?) {
+        func number(_ value: JSONValue?) -> Int? { if case .number(let n)? = value { Int(n) } else { nil } }
+        server.database = input["database"]?.stringValue
+        server.through = input["through"]?.stringValue
+        if let profile = input["aws"]?["profile"]?.stringValue, let region = input["aws"]?["region"]?.stringValue {
+            server.aws = ServerAwsLogin(profile: profile, region: region)
+        }
+        if let seconds = number(input["limits"]?["seconds"]), let rows = number(input["limits"]?["rows"]) {
+            server.limits = ServerLimits(seconds: seconds, rows: rows)
+        }
+        if case .array(let patterns)? = input["hide"] { server.hide = patterns.compactMap(\.stringValue) }
+        guard let mode = input["tls"]?["mode"]?.stringValue else { return }
+        var ca = mode == "ca" ? old?.tls?.ca : nil
+        if let text = input["tls"]?["ca"]?.stringValue {
+            ca = ServerCaPrint(name: input["ca_name"]?.stringValue ?? "",
+                               certificates: text.components(separatedBy: "BEGIN CERTIFICATE").count - 1,
+                               sha256: String(repeating: "0f", count: 32))
+        }
+        server.tls = ServerTls(mode: mode, ca: ca)
+    }
+
+    /// A try of a database: a pinned certificate is accepted first; else its login is found to only read.
+    private func tryDatabase(_ server: inout AgentServer) {
+        if server.tls?.mode == "pinned" && server.hostKey.state != "accepted" {
+            server.hostKey = ServerHostKey(state: "offered", offered: Self.certificate)
+            server.state = "needs_you"
+            server.problem = ServerProblem(kind: "host_key_new", text: "Check the server's certificate.")
+        } else {
+            server.state = "ready"; server.problem = nil; server.workedAt = Date()
+            server.access = ServerAccess(checkedAt: Date(), readsOnly: true)
+        }
     }
 
     /// `servers.try` answers as for an agent that does not run.
@@ -33,9 +82,14 @@ public final class FakeServers: @unchecked Sendable {
         let computer = session.host == localHostName ? "this computer" : session.host
         var list = lists[session.id] ?? []
         if finished { list = list.map { var s = $0; s.hasSecret = false; return s } }
-        return AgentServers(servers: list, computer: computer, secretStore: "Keychain", usable: !finished,
+        var view = AgentServers(servers: list, computer: computer, secretStore: "Keychain", usable: !finished,
                             note: finished ? "This agent is finished. Its passwords are deleted." : nil,
                             rdpProgram: withoutProgram.contains(session.id) ? nil : RdpProgram(name: "FreeRDP", takesPassword: true))
+        if databases {
+            view.databaseProtocols = ["postgres", "mongodb"]
+            view.databaseHowto = Self.howto
+        }
+        return view
     }
 
     func handle(_ method: String, _ params: JSONValue, session: Session) throws -> JSONValue {
@@ -54,6 +108,10 @@ public final class FakeServers: @unchecked Sendable {
         case "servers.save":
             guard session.state != .done else { throw RPCFailure(CoreError.conflictCode, "This agent is finished.") }
             let input = params["server"] ?? .null
+            if let refused = refusal {
+                refusal = nil
+                throw RPCFailure(-32602, refused.words, data: ["field": .string(refused.field)])
+            }
             func field(_ key: String) -> String? { input[key]?.stringValue }
             let name = field("name") ?? "", address = field("address") ?? "", auth = field("auth") ?? ""
             var port: Int?
@@ -72,8 +130,10 @@ public final class FakeServers: @unchecked Sendable {
                 at = i
                 server.id = old.id
                 server.hasSecret = old.hasSecret && old.auth == auth
-                if old.address == address && old.port == port { server.hostKey = old.hostKey; server.state = old.state; server.problem = old.problem; server.workedAt = old.workedAt }
+                if Self.isDatabase(server.proto) { fill(&server, from: input, old: old) }
+                if old.address == address && old.port == port && server.tls == old.tls { server.hostKey = old.hostKey; server.state = old.state; server.problem = old.problem; server.workedAt = old.workedAt }
             }
+            else if Self.isDatabase(server.proto) { fill(&server, from: input, old: nil) }
             if text("secret")?.isEmpty == false { server.hasSecret = true }
             if params["forget_secret"] == .bool(true) { server.hasSecret = false }
             if at == list.count { list.append(server) } else { list[at] = server }
@@ -92,7 +152,9 @@ public final class FakeServers: @unchecked Sendable {
             guard (session.state == .running || session.state == .waitingOnMe) && !stopped.contains(id) else {
                 throw RPCFailure(CoreError.conflictCode, "Start the agent to try the connection.")
             }
-            if list[i].hostKey.state == "accepted" {
+            if Self.isDatabase(list[i].proto) {
+                tryDatabase(&list[i])
+            } else if list[i].hostKey.state == "accepted" {
                 list[i].state = "ready"; list[i].problem = nil; list[i].workedAt = Date()
             } else {
                 if list[i].hostKey.offered == nil { list[i].hostKey = ServerHostKey(state: "offered", offered: Self.offeredKey) }
@@ -117,6 +179,10 @@ extension FakeCoreState {
         let onHost = Session(id: "h1", name: "Read the logs on the build machines", agent: .claude, host: "buildbox", workspaceKind: .scratch,
                              path: "~/switchyard/scratch/h1", state: .running, createdAt: now.addingTimeInterval(-600))
         addSession(onHost)
+        // The agent with databases, on this computer.
+        let withData = Session(id: "d1", name: "Find the orders that are stuck", agent: .claude, workspaceKind: .scratch,
+                               path: "~/switchyard/scratch/d1", state: .running, createdAt: now.addingTimeInterval(-500))
+        addSession(withData)
         let worked = now.addingTimeInterval(-1200)
         func accepted(_ print: ServerKeyPrint) -> ServerHostKey { ServerHostKey(state: "accepted", accepted: print) }
         let key = ServerKeyPrint(keyType: "ssh-ed25519", fingerprint: "SHA256:Bta5dGXHsid8pl8wqy/jg5nNDGLrGsAQqbt5u+yc1w0", at: worked)
@@ -124,8 +190,28 @@ extension FakeCoreState {
         let certificate = ServerKeyPrint(keyType: "x509", fingerprint: (0..<32).map { String(format: "%02X", ($0 * 37 + 11) % 256) }.joined(separator: ":"), at: worked)
         let db1 = AgentServer(id: "sv-db1", name: "db1", proto: "ssh", address: "db1.example", user: "deploy", auth: "password",
                               hasSecret: true, hostKey: accepted(key), state: "ready", workedAt: worked)
+        let shown = ServerKeyPrint(keyType: "x509", fingerprint: certificate.fingerprint, at: worked)
+        let may = "It may insert and remove in \"events\"."
+        let databases = [
+            AgentServer(id: "sv-jump", name: "db1", proto: "ssh", address: "db1.internal", user: "deploy", auth: "password",
+                        hasSecret: true, hostKey: accepted(key), state: "ready", workedAt: worked),
+            AgentServer(id: "sv-orders", name: "orders", proto: "postgres", address: "orders.internal", user: "agent_ro", auth: "password",
+                        hasSecret: true, hostKey: accepted(shown), state: "ready", workedAt: worked, database: "shop",
+                        tls: ServerTls(mode: "ca", ca: ServerCaPrint(name: "global-bundle.pem", certificates: 108, sha256: String(repeating: "0f", count: 32))),
+                        through: "sv-jump", limits: ServerLimits(), hide: ["email", "phone", "*name*"],
+                        access: ServerAccess(checkedAt: worked, readsOnly: true)),
+            AgentServer(id: "sv-events", name: "events", proto: "mongodb", address: "10.0.4.9", user: "reader", auth: "password",
+                        hasSecret: true, hostKey: accepted(shown), state: "needs_you",
+                        problem: ServerProblem(kind: "can_write", text: "This login can write: \(may) Use a login that can only read."),
+                        database: "events", tls: ServerTls(mode: "pinned"), limits: ServerLimits(),
+                        access: ServerAccess(checkedAt: worked, readsOnly: false, findings: [may])),
+            AgentServer(id: "sv-billing", name: "billing", proto: "postgres", address: "billing.cluster.eu-west-1.rds.amazonaws.com",
+                        user: "agent_ro", auth: "aws_sso", tls: ServerTls(mode: "public"),
+                        aws: ServerAwsLogin(profile: "admin", region: "eu-west-1"), limits: ServerLimits(seconds: 600, rows: 10_000)),
+        ]
         servers.lock.withLock {
             servers.offered = true
+            servers.lists["d1"] = databases
             servers.lists["s1"] = [
                 db1,
                 AgentServer(id: "sv-build", name: "build", proto: "ssh", address: "192.0.2.17", port: 2222, auth: "own",
