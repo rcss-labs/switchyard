@@ -1,6 +1,8 @@
 # OpenCode as a third agent
 
-**Status.** Chosen by the owner on 2026-12-26. Nothing is built. All of it is a proposal; our calls are at the end.
+**Status.** Chosen by the owner on 2026-12-26. Reviewed against the code and OpenCode's pages on 2026-12-26; what
+the review changed is under "Review". Nothing is built. Plan: `docs/superpowers/plans/2026-12-26-opencode.md`. It
+begins with a trial of one day with the real program; what the trial finds can still end this design.
 
 **Why.** Switchyard runs Claude Code and Codex. Each is tied to one company's models. OpenCode is an open agent (MIT)
 for models of many providers, also local ones. The owner gets a third choice in "Start agent", with state,
@@ -9,7 +11,7 @@ questions and cost where the other two have them.
 **Goals**
 - An OpenCode agent starts, stops, comes back and continues like the others, here and on a host.
 - Its row says working, waiting, asking or ended, from what OpenCode says, not from the screen.
-- A permission or a question is answered in the app.
+- A permission is answered in the app. A question (a form) is shown, and answered in the agent's terminal at first.
 - Tokens and cost of every agent, as OpenCode counts them.
 - The code stops assuming two agents, so that a fourth is small.
 
@@ -83,24 +85,49 @@ by which leftovers are found. It also does not end with the agent, and its passw
 |---|---|
 | `session.created` (top) | `SessionStart` |
 | `session.execution.started` | `UserPromptSubmit` |
-| `session.tool.called` and its end | `PreToolUse`, `PostToolUse` |
+| `session.tool.called`; `session.tool.success`, `session.tool.failed` | `PreToolUse`; `PostToolUse`, `PostToolUseFailure` |
 | `permission.asked` | `PermissionRequest` |
-| `form.created` | `PermissionRequest`, kind question |
+| `form.created` | `Notification`, type `elicitation_dialog`: "asks in its terminal" |
 | `permission.replied`, `form.replied`, `form.cancelled` | the question is over |
-| `session.idle` | `Stop`, with the last text |
-| `session.created` with a parent, and that one's `session.idle` | `SubagentStart`, `SubagentStop` |
-| `session.usage.updated` | `Usage` (new): tokens, cost, model |
+| `session.execution.succeeded`; else `session.idle` | `Stop`, with the last text |
+| `session.execution.failed`, `session.execution.interrupted` | `StopFailure`, `Interrupt` |
+| `session.created` with a parent, and that one's end | `SubagentStart`, `SubagentStop` |
+| `session.usage.updated` | `Usage` (new): the conversation's totals of tokens and cost, by model |
 
-6. **Answers.** For `PermissionRequest` Core gives the id of the question, as it does for Claude. `yard run` waits
-   for the owner's answer as Claude's hook does, then posts it: Allow is `once`, Always allow is `always`, Deny is
-   `reject`. An answer given on the screen comes back as `permission.replied` and closes the question in the app.
-7. **Stopping.** The screen first, by the present sequence; then the server, SIGTERM and after 3 s SIGKILL.
+The names are those of the event list on OpenCode's server page. Their fields, and whether `session.idle` or
+`session.execution.*` is the dependable end of a turn, are not on that page: the trial records them, and this
+table is corrected from the recording before anything is built on it.
+
+The stream is "volatile by contract": a slow reader is cut off, and what happens while it is away is not sent
+again. So after every new connection `yard run` asks for the present state (`GET /api/session/active`, and the
+open requests in `GET /api/session/ID/permission`), and tells Core what it missed.
+
+6. **Answers.** For `PermissionRequest` Core gives the id of the question to a kind whose ability `answers` is
+   `hook` (Claude) or `api` (OpenCode). `yard run` waits with `hook.answer`, as Claude's hook does. For `api`
+   kinds the answer is `{reply}`, not Claude's hook text: Allow is `once`, Deny is `reject`. `yard run` posts it.
+   The app has no "Always allow" today, for any agent; `always` is given in the terminal. An answer given on the
+   screen comes back as `permission.replied`; `yard run` then ends its wait (`hook.answer` with `over`), which
+   closes the question in the app.
+7. **Stopping.** The screen first, by the present sequence; then the server, SIGTERM and after 3 s SIGKILL. The
+   server is a child of `yard run` in a process group of its own, ends with it (`PR_SET_PDEATHSIG` on Linux), and
+   has the session's id in its environment, so Core's search for leftovers finds it as it finds any other.
 8. **Coming back** is the same start: `--session ID` continues.
+
+**How `yard run` is told.** Core cannot write the port or the password into the launch, so `Launch` gains
+`helper?: {kind: "opencode_server", argv}`: the server's command without the port. `yard run` adds `--port N`,
+and `--server URL` to the screen's command. A `yard` that does not know `helper` would start the screen alone,
+against the owner's shared server. So Core offers an OpenCode launch on a host only when the Runner there is new
+enough, and says otherwise "Update Switchyard on this computer to use OpenCode."
+
+**The session's id.** When OpenCode refuses Switchyard's id, `yard run` makes a session (`POST /api/session`)
+before it starts the screen. Core learns the id as it learns Codex's: from `session_id` of `SessionStart`.
 
 Core gets one new idea: what an agent kind can do. `agents.kinds` answers for each kind its wire name, shown name,
 program name, rules file, and abilities (`answers`: `hook`, `api` or `keys`; `steps`; `limits`; `search`;
 `reads_known`; `remote_control`; `short_questions`; `instructions`). Core's branches on Claude and Codex ask that
-table. The apps take names and features from it.
+table. The apps take from it the names, and what to offer, in the places where an agent is chosen or shown: the
+start form, a template, the agent's row and page, Settings, Usage. Pages of features OpenCode does not have at
+first (Limits, Search, Skills, the files of the AI tools) keep their two.
 
 ## What the owner sees
 
@@ -127,6 +154,8 @@ counts it." The Limits page says: "OpenCode does not tell the limits of this pro
 - Search does not find its conversations, and "Teach" does not read them.
 - No steps, no progress bar; no workers diagram, only marks in the timeline.
 - No remote control from claude.ai.
+- A question of OpenCode (a form) is answered in its terminal, not in the app. Pictures added to the first
+  message are not passed on.
 - Switchyard's own words for the agent are in the first message, where they may be forgotten sooner.
 - Cost is OpenCode's figure; for a subscription or a local model it can be 0.
 - OpenCode asks less: its default rules allow every tool and ask only before reading `.env` files. The app says
@@ -147,24 +176,38 @@ as with every binding.
 ## Data, contract, storage (all additive)
 
 - `AgentKind` gains `opencode`. Capability `agent_opencode`. `agents.kinds {}` as above.
-- `Settings.opencode_path`, `Host.opencode_path`. `hosts.check` answers three programs; `CheckClis` takes a list.
+- `Settings.opencode_path`, `Host.opencode_path`. `hosts.check` answers three programs. On the link, `CheckClis`
+  gains `opencode?`; a Runner that does not know it answers two, and the third row says "Update Switchyard on this
+  computer".
 - `CliCheck` gains `providers?: string[]` and `too_old?: bool`.
-- `hook.event` takes `Usage`. Core adds each rise to the session's day, in a new table `agent_usage_days`
-  (session, day, model, tokens, cost). Usage reports read it for OpenCode, and the logs for the other two.
-- `Session.conversation_id` is OpenCode's session id; `POST /api/session` makes one when OpenCode refuses ours.
+- `Launch` gains `helper?`, as above. `hook.answer` answers `{reply}` for a kind that is answered by API.
+- `hook.event` takes `Usage`, which carries totals, so that one that is lost or sent twice does no harm. Core
+  keeps the last totals of a session and model in a small table of its own, `agent_usage_seen`, and adds the
+  growth to the day in the tables usage has today (`usage`, `usage_models`). The usage reports are not changed.
+  `reasoning` tokens count as output.
+- `Session.conversation_id` is OpenCode's session id.
 
 **An older version** cannot read `opencode` in a session. The release notes say: finish OpenCode agents before
 going back.
 
 ## Safety
 
-- The server listens on loopback with HTTP Basic. The password keeps other users of the computer out. It is no
-  barrier against the owner's own programs, which can read the environment of `yard run`'s children. The owner's
-  page says this.
+- The server listens on loopback with HTTP Basic; the user name is always `opencode`. The password keeps other
+  users of the computer out. It is no barrier against the owner's own programs, which can read the environment
+  of `yard run`'s children. Nor is it one against the agent: its commands run in the server and very likely see
+  `OPENCODE_PASSWORD`, so an agent that wanted to could answer its own permission request. The same is true of
+  OpenCode without Switchyard. A permission of OpenCode is therefore a question to the owner and not a wall; the
+  owner's page says this, and the trial records whether the variable reaches the commands.
+- The server's output is not kept: it goes nowhere but a last piece in memory, shown when the server fails.
 - The password goes to the two children by environment only, and tests look for it in every log.
 - Event texts are words from outside: capped and fenced, like hook payloads today.
 - Switchyard decides nothing. It posts only the answer the owner clicked.
-- Parts of the API are marked experimental. Switchyard uses none of them at first.
+- OpenCode's server page puts the event stream and the permission routes under the headings "Experimental event
+  stream routes" and "Experimental permission routes", though their paths are not under `/api/experimental/`.
+  Switchyard's state and answers rest on both, so they can change in any release. What guards the owner: the
+  version tried is kept in the code and the check row says when the installed one is newer; every reading of an
+  event is lenient, and an event that cannot be read is dropped and counted; when nothing can be read, the banner
+  of "Failures" appears and the agent goes on in its terminal. Paths under `/api/experimental/` are not used.
 
 ## Failures
 
@@ -172,8 +215,9 @@ going back.
 |---|---|
 | `opencode` missing | "opencode was not found on this host. Install it, then retry.", with the install command to copy |
 | Version 1 | "This is OpenCode 1. Switchyard needs OpenCode 2." |
-| The server does not answer in 15 s | The agent starts in the terminal alone. Banner: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." |
-| The events stop | Tried again every 5 s; `GET /api/session/active` settles the state. After 30 s the same banner. |
+| The server does not answer in 15 s | The agent starts in the terminal alone, with `--standalone` (a server of its own inside the screen, so that its commands still get the session's environment). Banner: "Switchyard cannot see what this agent does. It runs; answer it in its terminal." |
+| The events stop | Tried again every 5 s; `GET /api/session/active` and the open permission requests settle the state. After 30 s the same banner. |
+| The Runner of a host is older than this | "Update Switchyard on this computer to use OpenCode." Nothing is started there. |
 | No provider connected | The check row: "No provider connected. Run `opencode auth login`." Start is still allowed. |
 | The server dies | The screen ends; the agent is "interrupted" and comes back, as after a crash. |
 | A newer major version | The check row: "Tried with OpenCode 2. This is 3; some of its state may be missing." |
@@ -181,13 +225,15 @@ going back.
 ## Tests
 
 - **A stand-in for OpenCode**: a small program that answers `/api/info`, sends recorded events and takes replies,
-  and a fake `opencode` for the pty. With it: every row of the event table; the three answers; an answer on the
-  screen; events that stop; a server that never starts; usage across midnight and a resume; a child session;
+  and a fake `opencode` for the pty. With it: every row of the event table; the two answers; an answer on the
+  screen; a stream that was cut and what is asked after it; events that stop; a server that never starts; usage across midnight and a resume; a child session;
   stopping in order, nothing left behind.
 - **The password** is in no log, no message to Core and no command line.
 - **The kinds table**: every list of agents has three; an app shows and starts a kind it does not know.
-- **The real `opencode`**, opt-in like `extensions/tests/real_cli.rs`, with a local stand-in for the provider:
-  one turn, one permission, one resume. No real account.
+- **The real `opencode`**, in a throwaway container with a home of its own, with a local stand-in for the model
+  provider (a small server that speaks the provider's protocol and gives scripted answers): one turn, one
+  permission, one resume. No real account, no key, and no way out of the container's network after the image is
+  built. It is first the trial, and then stays as a test that is run by hand and nightly.
 - Each app against its fake Core: start form, settings row, banner, missing features.
 
 **Done when** those pass, and the owner has started an OpenCode agent here and on a host, answered a permission
@@ -208,7 +254,8 @@ About half of the work makes the code general. It comes first and changes nothin
 | 7–9 | KDE, GNOME, macOS: names and features from `agents.kinds`, the third choice, the settings row, the banner, the icon | every design with a settings page; `feat/macos-settings` |
 | 10 | The real-CLI test; `api.md`, `design.md`, a page for the owner | docs |
 
-Task 1 first. Then 2, 3 and 7–9 side by side; 4, 5 and 6 after 2 and 3; 10 last.
+This table is the first sketch. The plan cuts the tasks again, so that no file is in two of them, and puts the
+trial first.
 
 **A fourth agent after this.** With hooks or events: one launch, one translation, one check, one usage reader, an
 icon; about tasks 4 and 6 again, nothing in the apps. Without either it is approach C: cheap and poor. Limits,
@@ -219,8 +266,33 @@ search and steps stay work of their own for each agent, because each tool keeps 
 - A private server for each agent. If wrong: more memory than the owner likes.
 - No plugin. If wrong: the translation moves into one later.
 - OpenCode's cost figures, not our price table. If wrong: the three agents are not counted alike.
-- The first version without limits, search and steps. If wrong: the owner uses OpenCode less.
+- The first version without limits, search, steps and the workers diagram. If wrong: the owner uses OpenCode less.
 - No model chooser in the start form: the owner's OpenCode default applies.
+- Provider keys stay OpenCode's job.
+
+## Review (2026-12-26)
+
+The owner's answers: one private server for each agent; the first version without limits, search, steps and the
+workers diagram; provider keys stay OpenCode's job. Changed by the review, all our call:
+
+- **The trial comes first and can stop the work.** One day, the real OpenCode 2.6 in a container, a stand-in for
+  the provider. It stops the work if the screen cannot be joined to a server we started, if no event tells the
+  end of a turn, or if two servers on one database lose data and `OPENCODE_DB` for each agent loses the owner's
+  provider logins.
+- **The event and permission routes are experimental**, by OpenCode's own headings. The design said otherwise.
+- **The stream forgets**: after a new connection the state is asked for.
+- **Events**: a tool ends with `session.tool.success` or `.failed`; a turn with `session.execution.*`.
+- **Forms are not answered in the app at first.** Their shape is unknown, and a wrong answer to a form is worse
+  than a look at the terminal. The agent shows "asks in its terminal". If wrong: one more click for the owner.
+- **No "Always allow"** in the app: the contract has none for any agent.
+- **`Launch.helper`** and the refusal for an older Runner; `--standalone` when the server fails.
+- **The password is no wall against the agent itself.**
+- **Usage goes into the tables that exist**; one small table for the last totals.
+- **The apps change only where an agent is chosen or shown.** If wrong: a fourth agent costs some app work.
+- **Pictures** attached to a first message are not passed to OpenCode at first; the start form says so.
+- **Order of landing.** The part that makes the code general changes no behaviour and needs nothing from the
+  trial. It lands first, before the Core work of the four other features, which then add their lines to code
+  that is already general. Reasons and the order of the rest are in the plan, "Order of landing".
 
 ## Facts
 
@@ -229,6 +301,13 @@ Read on 2026-12-26:
 - https://opencode.ai/docs/ and its pages `migrate-v1`, `server` (214 operations), `cli/web` (`serve`,
   `OPENCODE_PASSWORD`, Basic), `cli/providers`, `permissions`, `agents`, `instructions`, `models`, `build/plugins`,
   `troubleshooting`.
+- Read again by the review: the releases page (2.6.7 of 22 December is "Latest"); `cli` (`--server`,
+  `--standalone` "with a private server", `OPENCODE_DB`); `cli/web` (the user name is always `opencode`; without
+  `OPENCODE_PASSWORD` a new password at every start; loopback by default); `server` (`GET /api/event` with
+  `types`, first event `server.connected`, "Volatile by contract: a slow consumer overflows and fails the stream,
+  and events during disconnection are missed"; the two experimental headings; `GET /api/session/active`;
+  `POST /api/session/ID/permission/REQUEST/reply`; `POST /api/session/ID/form/FORM/reply`; the names of the
+  events). `TokenUsage.Info` is `{input, output, reasoning, cache}`.
 - `packages/cli/src/commands/commands.ts` and `session-target.ts`, branch `dev`: the flags, and that `--session`
   creates a session with the given id.
 
@@ -236,5 +315,9 @@ Read on 2026-12-26:
 Switchyard makes; whether several servers may use one database at once; a server's memory; the fields of
 `permission.asked`, `form.created`, `session.tool.called` and `session.usage.updated`, and which event ends a tool
 call; that `session.idle` follows every turn, also a failed one; that the screen with `--server` behaves as usual;
-whether `auth list` needs a server; the events of todos; whether cost is 0 for subscriptions. Task 3 starts by
-recording these from a real OpenCode with a local model.
+whether `auth list` needs a server; the events of todos; whether cost is 0 for subscriptions; the body of a
+permission reply (`once`, `always`, `reject` are from the `permissions` page, not from the route); whether the
+server's commands see `OPENCODE_PASSWORD`; whether `--standalone` takes `--session`; what a `serve` flag for the
+folder is, if any; whether a provider can be pointed at a local address by environment alone. The trial (Task 1
+of the plan) records these from a real OpenCode in a container, with a stand-in for the provider, and writes
+what it found here.
