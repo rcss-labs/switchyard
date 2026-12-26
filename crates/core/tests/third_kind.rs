@@ -1,5 +1,5 @@
-//! OpenCode as a kind that Core knows and cannot start yet: real Core behind its socket. An
-//! OpenCode agent cannot be made through a call, so the stored kind of a Claude agent is changed.
+//! What OpenCode as a kind has not: real Core behind its socket. The agent is made as a Claude one
+//! and its stored kind is changed, so that no program of it is started.
 
 mod common;
 
@@ -15,25 +15,6 @@ async fn turned_opencode(rig: &mut Rig) -> String {
     session.agent = AgentKind::Opencode;
     store.upsert_session(&session).unwrap();
     id
-}
-
-#[tokio::test]
-async fn an_opencode_agent_cannot_be_started_yet() {
-    let mut rig = rig().await;
-    let asked = json!({"name": "o", "agent": "opencode", "workspace": {"kind": "scratch"}});
-    let (code, why) = rig.err("sessions.create", asked).await;
-    assert_eq!(code, error_code::CONFLICT, "{why}");
-    assert_eq!(why, "OpenCode cannot be started yet");
-
-    let mut settings = rig.ok("settings.get", Value::Null).await;
-    settings["default_agent"] = json!("opencode");
-    rig.ok("settings.save", json!({"settings": settings})).await;
-    let asked = json!({"name": "o", "workspace": {"kind": "scratch"}});
-    let (_, why) = rig.err("sessions.create", asked).await;
-    assert_eq!(why, "OpenCode cannot be started yet");
-
-    let sessions = rig.ok("sessions.list", Value::Null).await;
-    assert_eq!(sessions, json!([]), "nothing was made");
 }
 
 #[tokio::test]

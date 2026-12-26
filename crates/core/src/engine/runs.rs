@@ -14,7 +14,7 @@ use crate::dispatch::Conn;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use switchyard_proto::{
+use switchyard_proto::{LaunchHelper, 
     method, AdoptRun, ClaimRun, ExitCause, Interruption, InterruptionCause, Launch, LaunchKind,
     NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll, StopAllResult, StopPlan,
     StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
@@ -414,6 +414,7 @@ impl Engine {
         &self,
         session: &Session,
         built: switchyard_workspace::launch::Launch,
+        mut helper: Option<LaunchHelper>,
         options: &LaunchOptions,
     ) -> Result<(), String> {
         let switchyard_workspace::launch::Launch {
@@ -454,6 +455,12 @@ impl Engine {
             argv[0] = program.to_string_lossy().into_owned();
             env = whole;
         } // else the Runner there adds the owner's environment and finds the program
+        // The server is the same program as the screen.
+        if let (Some(helper), Some(program)) = (&mut helper, argv.first()) {
+            if let Some(own) = helper.argv.first_mut() {
+                own.clone_from(program);
+            }
+        }
         let whole = (session.host == LOCAL_HOST).then(|| env.clone());
         self.agent_envs.started(&session.id, added, whole);
         self.account_at_start(&session.id);
@@ -482,7 +489,7 @@ impl Engine {
                     env,
                     cwd: cwd.to_string_lossy().into_owned(),
                     stop: StopPlan::default(),
-                    helper: None,
+                    helper,
                 },
                 options: options.clone(),
                 made: Instant::now(),
@@ -794,6 +801,11 @@ impl Engine {
                 .find(|h| h.name == session.host)
                 .map(|h| h.ssh_target)
                 .ok_or_else(|| not_found("host"))?;
+            // The Runner may have been replaced since the launch was built, and one that does
+            // not know the helper would drop it.
+            if launch.helper.is_some() && !self.runner_starts_opencode(&session.host) {
+                return Err(conflict(super::opencode::UPDATE_FOR_OPENCODE));
+            }
             let (run_id, generation) = (launch.run_id.clone(), launch.generation);
             links
                 .call(

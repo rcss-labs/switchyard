@@ -2,6 +2,7 @@
 //! graduate, discard, retry and restart recovery.
 
 use super::kinds::can;
+use super::opencode::{new_conversation_id, UPDATE_FOR_OPENCODE};
 use super::*;
 use std::path::Path;
 use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
@@ -16,7 +17,6 @@ use switchyard_runner::ops::CodexConversation;
 use switchyard_runner::programs::YUMDRAKE_PAIR;
 use switchyard_runner::workers::WorkersAsk;
 use switchyard_workspace::branch::plain_base;
-use switchyard_workspace::launch::OPENCODE_CANNOT_START;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git, reporting};
 
@@ -95,9 +95,8 @@ impl Engine {
             .or(repo_cfg.as_ref().map(|r| r.default_agent))
             .unwrap_or(settings.default_agent);
         // Before a workspace is made for an agent that could not run in it.
-        match agent {
-            AgentKind::Claude | AgentKind::Codex => {}
-            AgentKind::Opencode => return Err(conflict(OPENCODE_CANNOT_START)),
+        if self.opencode_too_old(agent, &host) {
+            return Err(conflict(UPDATE_FOR_OPENCODE));
         }
         // Told to the owner, never refused.
         let other_agents = match &req.workspace {
@@ -145,8 +144,8 @@ impl Engine {
             conversation_id: resume.or(match agent {
                 // Claude takes the id it is given; Codex names its own.
                 AgentKind::Claude => Some(id.clone()),
-                // Refused above; Core will make this id itself.
-                AgentKind::Codex | AgentKind::Opencode => None,
+                AgentKind::Codex => None,
+                AgentKind::Opencode => Some(new_conversation_id()),
             }),
             remote_control: can(agent).remote_control
                 && req.remote_control.unwrap_or(settings.remote_control),
@@ -221,6 +220,10 @@ impl Engine {
         created: &mut Created,
     ) -> Result<(), String> {
         let session = self.session(id).map_err(|e| e.message)?;
+        // A retry comes here too, and the Runner may have been replaced since.
+        if self.opencode_too_old(session.agent, &session.host) {
+            return Err(UPDATE_FOR_OPENCODE.into());
+        }
         let settings = self.settings();
         let ws = self.workspace(&session.host).map_err(|e| e.message)?;
         let home = ws.home().await.map_err(|e| e.0)?;
@@ -427,11 +430,17 @@ impl Engine {
             ws.agent_socket().await.map_err(|e| e.0)?
         };
 
+        // Strict here: a launch goes to no computer whose version nobody knows.
+        if session.agent == AgentKind::Opencode && !self.runner_starts_opencode(&session.host) {
+            return Err(UPDATE_FOR_OPENCODE.into());
+        }
+
         let mut spec = LaunchSpec::new(session.agent, &session.path, &session.id);
         spec.name = session.name.clone();
         spec.first_prompt = options.first_prompt.clone();
         spec.images = options.images.clone();
         spec.resume = options.resume.clone();
+        spec.conversation = session.conversation_id.clone();
         spec.yard = yard.clone();
         spec.executable = self.kind_executable(session.agent);
         // The settings are about this computer; every other one has its own choice.
@@ -497,11 +506,18 @@ impl Engine {
             AgentKind::Codex | AgentKind::Opencode => {}
         }
         spec.env = self.credentials_env(session, ws, &yard, &private).await;
+        // Told in the message, as no argument of OpenCode takes a picture.
+        if session.agent == AgentKind::Opencode && !options.images.is_empty() {
+            let note = "Pictures are not passed to you with this message: open the files.";
+            spec.first_prompt = spec.first_prompt.map(|m| format!("{m}\n\n{note}"));
+        }
         // An older Runner does not know some of the commands: its agents are not told of those.
         let login =
             spec.env.contains_key(YUMDRAKE_PAIR) && self.cli_takes_yumdrake(&session.host).await;
         let login = login.then(|| self.signed_in_on(&session.host));
         let parts = self.taught_on(&session.host, login);
+        // What an OpenCode conversation that is new is told ahead of its first message.
+        let mut ahead = None;
         if let Some(text) = super::taught::taught_text(&parts, &yard) {
             let takes = match can(session.agent).instructions {
                 Instructions::SystemPrompt => true,
@@ -516,7 +532,9 @@ impl Engine {
                 }
                 Instructions::FirstMessage => false,
             };
-            if takes {
+            if can(session.agent).instructions == Instructions::FirstMessage {
+                ahead = Some(text);
+            } else if takes {
                 spec.instructions = Some(text);
             } else if spec.resume.is_none() {
                 // Else it ends the first message of a new agent.
@@ -531,8 +549,23 @@ impl Engine {
             spec.env.insert("CODEX_HOME".into(), home.clone());
         }
         let launch = launch::build(&spec).map_err(|e| e.to_string())?;
+        let program = launch.argv.first().map_or("", String::as_str);
+        let mut helper = self.opencode_helper(session, program);
+        if let Some(helper) = &mut helper {
+            // With no message of the owner nothing is sent: an agent that starts blank stays so.
+            let message = spec.first_prompt.filter(|m| !m.trim().is_empty());
+            match spec.resume {
+                Some(_) => helper.next_message = message,
+                None => {
+                    helper.first_message = message.map(|m| match ahead {
+                        Some(told) => format!("{told}\n\n{m}"),
+                        None => m,
+                    })
+                }
+            }
+        }
         // Claude's trust dialog is the owner's to answer, in the terminal.
-        self.offer_launch(session, launch, options).await
+        self.offer_launch(session, launch, helper, options).await
     }
 
     /// Where Switchyard's own files of the session are, outside its workspace.
@@ -901,6 +934,10 @@ impl Engine {
         if session.workspace_kind != WorkspaceKind::Scratch || session.graduated_to.is_some() {
             return Err(conflict("only a scratch session can graduate"));
         }
+        // Before the agent is stopped and its folder moves.
+        if self.opencode_too_old(session.agent, &session.host) {
+            return Err(conflict(UPDATE_FOR_OPENCODE));
+        }
         let ws = self.workspace(&session.host)?;
         let settings = self.settings();
         let home = ws.home().await.map_err(|e| internal(e.0))?;
@@ -939,6 +976,7 @@ impl Engine {
             true
         })?;
         self.start_new_conversation(id);
+        let moved = self.session(&moved.id)?;
         let prompt = Some(format!(
             "This folder moved to {new_path}. Continue the previous task."
         ));
@@ -1261,6 +1299,10 @@ impl Engine {
     ) -> Result<(), ResumeFailure> {
         use ResumeFailure::*;
         let session = self.session(id).map_err(|e| Keep(e.message))?;
+        // Before the conversation is given up or changed.
+        if self.opencode_too_old(session.agent, &session.host) {
+            return Err(Keep(UPDATE_FOR_OPENCODE.into()));
+        }
         let ws = self.workspace(&session.host).map_err(|e| Keep(e.message))?;
         match ws.is_dir(&session.path).await {
             Ok(true) if !session.path.is_empty() => {}
@@ -1294,8 +1336,9 @@ impl Engine {
                     None => None,
                 }
             }
-            // `launch::build` says why it cannot be started.
-            (Some(conv), AgentKind::Opencode) => Some(conv.clone()),
+            // Core cannot look into OpenCode's database. An agent that never worked is started
+            // again with its first message, which `yard run` sends only into an empty one.
+            (Some(conv), AgentKind::Opencode) => session.agent_started.then(|| conv.clone()),
             (None, _) => None,
         };
         let mut options = match conversation {
@@ -1331,7 +1374,10 @@ impl Engine {
             }
         };
         if options.resume.is_none() {
-            self.start_new_conversation(id);
+            // OpenCode's id stays for an agent that never worked: see above.
+            if start_over || session.agent != AgentKind::Opencode {
+                self.start_new_conversation(id);
+            }
             let _ = self.update_session(id, |s| {
                 s.agent_started = false;
                 s.waiting_reason = None;
@@ -1380,17 +1426,19 @@ impl Engine {
         Ok(())
     }
 
-    /// A fresh Codex names its new conversation itself. What the ones before used is still counted.
+    /// A fresh Codex names its new conversation itself, OpenCode's gets its id here. What the ones
+    /// before used is still counted.
     fn start_new_conversation(&self, id: &str) {
         let _ = self.update_session(id, |s| {
-            match s.agent {
-                AgentKind::Codex => {}
-                AgentKind::Claude | AgentKind::Opencode => return false,
-            }
-            let earlier = s.conversation_id.take();
-            let had = earlier.is_some();
+            let new = match s.agent {
+                AgentKind::Codex => None,
+                AgentKind::Opencode => Some(new_conversation_id()),
+                AgentKind::Claude => return false,
+            };
+            let earlier = std::mem::replace(&mut s.conversation_id, new);
+            let changed = earlier != s.conversation_id;
             s.earlier_conversations.extend(earlier);
-            had
+            changed
         });
     }
 

@@ -1,6 +1,7 @@
-//! Which `claude` and `codex` on this computer are used: the owner's setting, else the one found.
+//! Which `claude`, `codex` and `opencode` on this computer are used: the owner's setting, else the one found.
 
 use super::kinds::{host_kind_setting, program_kinds};
+use super::opencode::check_row;
 use super::*;
 use switchyard_proto::{AgentKind, AgentProgram, ProgramSource};
 
@@ -8,7 +9,7 @@ pub(super) fn name(agent: AgentKind) -> &'static str {
     switchyard_proto::kinds::of(agent).program
 }
 
-fn unusable(agent: AgentKind, problem: Option<String>) -> switchyard_proto::CliCheck {
+pub(super) fn unusable(agent: AgentKind, problem: Option<String>) -> switchyard_proto::CliCheck {
     switchyard_proto::CliCheck {
         agent,
         found: false,
@@ -80,6 +81,9 @@ impl Engine {
             }
         }
         let mut clis = ws.check_clis(chosen).await.map_err(|e| e.0)?;
+        let third = clis.iter().position(|c| c.agent == AgentKind::Opencode);
+        let third = check_row(third.map(|at| clis.remove(at)));
+        clis.push(third);
         for (agent, problem) in problems {
             if let Some(entry) = clis.iter_mut().find(|c| c.agent == agent) {
                 *entry = unusable(agent, Some(problem));
