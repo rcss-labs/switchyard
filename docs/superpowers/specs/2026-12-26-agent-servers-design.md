@@ -223,11 +223,13 @@ The key helper gets the attempt as an argument and reports it with the key; for 
 |---|---|---|
 | continued, retried, started over | stay | stay |
 | finished or discarded (`done`) | stay on the list, without buttons | deleted at once |
+| pull request in review | stay | stay: `pulls.send` takes it up again |
+| `done`, taken up again with `pulls.send` | get their buttons back; a server that had one says that it has to be typed again | were deleted |
 | failed | stay | stay: it can be retried |
 | removed, or forgotten with its host | deleted | deleted |
 | opened by another agent | none: an agent gets no servers from its opener | |
 
-A key store entry is `SESSION.SERVER` under the service `switchyard-server`. One that could not be deleted is written down and deleted at the next start of Core. At every start Core also deletes the entries and rows of sessions that are gone, which covers a crash and a return from an older version.
+A key store entry is `SESSION.SERVER.PART` under the service `switchyard-server`. Every saved secret gets a new one, named in the row of the server once it is written, so that a late or cut-off write is never read. An entry that no row names is written down until it is deleted. One that could not be deleted is written down and deleted at the next start of Core. At every start Core also deletes the entries and rows of sessions that are gone, which covers a crash and a return from an older version.
 
 ## "Try the connection"
 
@@ -290,7 +292,7 @@ One notice (`server_needs_you`) for each server and reason, when an agent's own 
 | Only keys accepted in the app count; the owner's known_hosts does not. | One more click for each server of each agent. Easy to relax later, hard to tighten. |
 | Servers belong to one agent. Nothing is shared, copied or passed to agents it opens. | Typing a server again for the next agent. "Copy from another agent" could follow. |
 | After one refused login nobody gets the password until the owner acts. | An agent stops after a refusal that would have passed by itself. |
-| Passwords are deleted when the agent is finished, not only when it is removed. | Nothing: a finished agent cannot run again. |
+| Passwords are deleted when the agent is finished, not only when it is removed. | A finished agent with a pull request can be taken up with `pulls.send`; its passwords have to be typed again. |
 | Every agent is told a short text about servers, also one without any. | A few hundred tokens for each agent. A switch in Settings could follow. |
 | WinRM is left out; Windows is worked on over its OpenSSH server. | A Windows machine where OpenSSH may not be switched on cannot be worked on by an agent. |
 | RDP for an agent is a check only. "Open" hands the password over only to FreeRDP; other programs ask for it themselves. | The owner types the password once into Windows App, KRDC or Remmina, or installs FreeRDP. |

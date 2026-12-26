@@ -6,6 +6,8 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 pub const PROTOCOL_SSH: &str = "ssh";
 pub const PROTOCOL_RDP: &str = "rdp";
@@ -283,6 +285,40 @@ impl ServerInput {
             ),
         }
     }
+}
+
+/// Where FreeRDP is looked for. It is given the password, so a folder that any program can put
+/// on the `PATH` does not count. `yard` starts it, and Core says whether there is one.
+pub fn freerdp_folders(macos: bool) -> Vec<PathBuf> {
+    let folders: [&str; 3] = match macos {
+        true => ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+        false => ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"],
+    };
+    folders.map(PathBuf::from).into()
+}
+
+/// Owned by root or by the user, and writable by nobody else: not by others, and by a group only
+/// by root's, or the administrators' of a Mac (Homebrew).
+fn owners_only(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    let administrators = |gid| gid == 0 || (cfg!(target_os = "macos") && gid == 80);
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    (meta.uid() == 0 || meta.uid() == user)
+        && meta.mode() & 0o002 == 0
+        && (meta.mode() & 0o020 == 0 || administrators(meta.gid()))
+}
+
+/// Whether no other user can have put this program there: the file, its folder, and where a
+/// link leads to.
+pub fn unchangeable_program(program: &Path) -> bool {
+    let Ok(real) = program.canonicalize() else {
+        return false;
+    };
+    let folders = [program.parent(), real.parent()];
+    owners_only(&real) && folders.into_iter().all(|f| f.is_some_and(owners_only))
 }
 
 #[cfg(test)]

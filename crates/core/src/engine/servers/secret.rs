@@ -18,7 +18,7 @@ use switchyard_proto::{
     PROBLEM_REACHED, PROBLEM_REFUSED, PROBLEM_UNREACHABLE, PROTOCOL_RDP, PROTOCOL_SSH,
     STATE_NEEDS_YOU, STATE_NEW, STATE_READY, STATE_UNREACHABLE,
 };
-use switchyard_secrets::{server_account, Secret};
+use switchyard_secrets::Secret;
 
 /// How long after the accepted key the secret of an attempt can be asked for, and how long a
 /// login that got it may take to report.
@@ -56,6 +56,8 @@ struct Attempt {
     ended: bool,
     /// Not counted as unfinished any more: a login worked since, or the owner acted.
     settled: bool,
+    /// It began before a refusal: its `ok` does not clear that.
+    void: bool,
     /// Why the secret was kept back, for the problem of a login that then fails.
     unreadable: bool,
     none_saved: bool,
@@ -126,6 +128,18 @@ impl Memory {
             }
         };
         &mut attempts[at]
+    }
+
+    /// The server was refused: what began before says nothing about that any more.
+    fn void(&mut self, of: &Of) {
+        for attempt in self.attempts.get_mut(of).into_iter().flatten() {
+            attempt.void = true;
+        }
+    }
+
+    fn is_void(&self, of: &Of, id: &str) -> bool {
+        let mut attempts = self.attempts.get(of).into_iter().flatten();
+        attempts.any(|a| a.id == id && a.void)
     }
 
     fn settle(&mut self, of: &Of) {
@@ -209,7 +223,7 @@ impl Engine {
                     "The accepted key was not shown in this attempt, or the attempt is used.",
                 ));
             }
-            if !stored.server.has_secret {
+            if !stored.server.has_secret || stored.entry.is_none() {
                 attempt.none_saved = true;
                 attempt.no_passphrase = stored.server.auth == AUTH_KEY_FILE;
                 return Err(kept_back("No password is saved for this server."));
@@ -223,10 +237,10 @@ impl Engine {
             *memory.reading.entry(which.clone()).or_default() += 1;
             Reading(&self.servers.secret, which.clone())
         };
-        let account = server_account(&p.session_id, &p.id).ok_or_else(|| not_found("server"))?;
+        let account = stored.entry.clone().ok_or_else(|| not_found("server"))?;
 
-        // Nothing is held while the key store answers: a save first changes the revision and
-        // then writes, so what is read for another revision is seen below and dropped.
+        // Nothing is held while the key store answers: what is read for a server that was
+        // saved or removed meanwhile is seen below and dropped.
         let broker = self.broker.clone();
         let read = super::super::blocking(self.cfg.secret_timeout, move || {
             broker.server_secret(&account)
@@ -277,7 +291,8 @@ impl Engine {
             && closed(&now).is_none()
             && now.accepted == before.accepted
             && now.server.revision == before.server.revision
-            && now.server.has_secret;
+            && now.server.has_secret
+            && now.entry == before.entry;
         same.then_some(())
             .ok_or_else(|| kept_back("The server has changed meanwhile."))
     }
@@ -292,6 +307,7 @@ impl Engine {
             if stored.refused.is_some() {
                 return false;
             }
+            self.memory().void(&of(&session.id, id));
             stored.refused = Some(ServerProblem {
                 kind: PROBLEM_REFUSED.into(),
                 text: "Three logins in a row did not finish.".into(),
@@ -307,6 +323,7 @@ impl Engine {
     pub(crate) async fn servers_result(&self, p: ServersResultParams) -> ApiResult {
         let session = self.session(&p.session_id)?;
         let stored = self.server_row(&p.session_id, &p.id)?.stored;
+        self.servers_check_reported(&p.session_id, &p.id);
         let server = &stored.server;
         if p.revision != server.revision {
             return Err(changed_since());
@@ -322,6 +339,10 @@ impl Engine {
             let mut memory = self.memory();
             let attempt = memory.attempt(which.clone(), &p.attempt, now);
             let logged_in = attempt.ok;
+            // One refusal of a login, and none after the owner acted or a login worked.
+            if outcome == OUTCOME_REFUSED && (attempt.ended || attempt.settled) {
+                return to_value(&ServerResult { logged_in });
+            }
             let seen = attempt.key.as_ref().is_some_and(|(key, _, revision)| {
                 stored.accepted.as_ref() == Some(key) && *revision == server.revision
             });
@@ -357,7 +378,9 @@ impl Engine {
             let no_passphrase = attempt.no_passphrase;
             if outcome == OUTCOME_OK {
                 attempt.ok = true;
-                memory.settle(&which);
+                if !(attempt.void && stored.refused.is_some()) {
+                    memory.settle(&which);
+                }
             } else {
                 attempt.ended = true;
             }
@@ -374,6 +397,13 @@ impl Engine {
         let detail = p.detail.as_deref();
         let stored = self.change_server(&p.session_id, &p.id, |stored| {
             if stored.server.revision != p.revision {
+                return false;
+            }
+            // Only the owner or a new secret ends a refusal for a login that began before it.
+            if outcome == OUTCOME_OK
+                && stored.refused.is_some()
+                && self.memory().is_void(&which, &p.attempt)
+            {
                 return false;
             }
             let before = stored.clone();
@@ -429,15 +459,18 @@ impl Engine {
                 stored.refused = None;
                 stored.server.worked_at = Some(now);
             }
+            if outcome == OUTCOME_REFUSED && stored.refused.is_some() {
+                self.memory().void(&which);
+            }
             // A key that waits for the owner, then a refusal, is what is shown.
             if waiting || stored.refused.is_some() {
                 settle(stored);
             }
             stored.server != before.server || stored.refused != before.refused
         })?;
-        if outcome == OUTCOME_OK {
+        if outcome == OUTCOME_OK && stored.refused.is_none() {
             self.server_told_forget(&p.session_id, &p.id);
-        } else {
+        } else if outcome != OUTCOME_OK {
             self.server_hold_unfinished(&session, &p.id)?;
         }
         self.server_tell_owner(&session, &stored.server);
@@ -457,6 +490,8 @@ impl Engine {
         let (seen, logged_in) = {
             let mut memory = self.memory();
             let attempt = memory.attempt(which.clone(), &p.attempt, now);
+            // Neither a login nor one that did not finish; an `ok` may still follow.
+            attempt.settled = true;
             let seen = !attempt.other_key
                 && attempt.key.as_ref().is_some_and(|(key, _, revision)| {
                     stored.accepted.as_ref() == Some(key) && *revision == p.revision
@@ -465,7 +500,11 @@ impl Engine {
         };
         if seen && !logged_in {
             self.change_server(&p.session_id, &p.id, |stored| {
-                if stored.refused.is_some() || stored.server.revision != p.revision {
+                // A key that waits for the owner stays what the row says.
+                if stored.refused.is_some()
+                    || stored.server.revision != p.revision
+                    || stored.server.host_key.state != HOST_KEY_ACCEPTED
+                {
                     return false;
                 }
                 stored.server.state = STATE_NEW.into();

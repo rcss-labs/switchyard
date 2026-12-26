@@ -15,6 +15,8 @@ pub(in crate::engine) struct Taught {
     pub open_agents: bool,
     /// That the `yumdrake` command is signed in.
     pub yumdrake: Option<SignedIn>,
+    /// That the user can give it servers, and how one is reached.
+    pub servers: bool,
 }
 
 /// Where the agent with a signed-in `yumdrake` runs.
@@ -33,6 +35,9 @@ pub(in crate::engine) fn taught_text(parts: &Taught, yard: &str) -> Option<Strin
         parts.plan.then(|| super::plan::plan_text(yard)),
         parts.open_agents.then(|| open_agents_text(yard)),
         parts.yumdrake.as_ref().map(yumdrake_text),
+        parts
+            .servers
+            .then(|| super::servers::told::servers_text(yard)),
     ];
     let told: Vec<String> = told.into_iter().flatten().collect();
     (!told.is_empty()).then(|| told.join("\n\n"))
@@ -126,6 +131,7 @@ impl Engine {
             plan: settings.plan_reports && self.runner_keeps_plans(host),
             open_agents: settings.teach_open_agents && self.runner_opens_agents(host),
             yumdrake,
+            servers: self.runner_is_new_enough(host, super::servers::SERVERS_BROUGHT_IN),
         }
     }
 
