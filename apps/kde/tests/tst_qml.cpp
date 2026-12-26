@@ -2940,6 +2940,25 @@ private slots:
         cardPictures("calendar-long-names");
         QVERIFY(s.itemNamed("calendarName-team@group.calendar.google.com")->property("truncated").toBool());
 
+        // The client form over the stored client: an empty secret, then a save that failed.
+        s.scrollTo("calendarChange");
+        click(s, "calendarChange");
+        QTRY_VERIFY(shown(s, "calendarClientSave"));
+        QTRY_COMPARE(s.itemNamed("calendarSecretHint")->property("text").toString(), QString("Without a secret the stored one is removed."));
+        pictures(s, "calendar-stored-no-secret", "calendarSecretHint");
+        s.scrollTo("calendarSecret");
+        click(s, "calendarSecret");
+        QTest::keyClicks(s.window->quickWidget(), "not-a-real-secret");
+        s.settle(150);
+        s.daemon.calendarClientFailure = {-32004, "The key store cannot be written."};
+        s.scrollTo("calendarClientSave");
+        click(s, "calendarClientSave");
+        QTRY_COMPARE(s.itemNamed("calendarSecretHint")->property("text").toString(), QString("Paste the secret again."));
+        pictures(s, "calendar-failed-save", "calendarSecretHint");
+        s.daemon.calendarClientFailure.reset();
+        s.scrollTo("calendarClientCancel");
+        click(s, "calendarClientCancel");
+
         s.daemon.calendarWithoutClient();
         QTRY_VERIFY(shown(s, "calendarSteps"));
         cardPictures("calendar-no-client");
@@ -2985,8 +3004,14 @@ private slots:
         QTRY_VERIFY(s.controller.hold()->on());
         for (QAction *action : s.window->trayMenu()->actions())
             if (!action->isSeparator()) tray << action->text();
-        qInfo().noquote() << "tray menu:" << tray.join(" | ");
+        qInfo().noquote() << "tray menu, hold on:" << tray.join(" | ");
         QVERIFY(!tray.contains("Hold notifications for an hour") && tray.contains("Show held notifications (3)"));
+        s.daemon.holdOff();
+        QTRY_VERIFY(!s.controller.hold()->on());
+        tray.clear();
+        for (QAction *action : s.window->trayMenu()->actions())
+            if (!action->isSeparator()) tray << action->text();
+        qInfo().noquote() << "tray menu, hold off:" << tray.join(" | ");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
