@@ -630,7 +630,7 @@ private struct HostCheckSheet: View {
                 ForEach(HostCheckRow.rows(for: check, kinds: store.agentKinds), id: \.agent) { row in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.name).fontWeight(.medium)
-                        Text(row.text).foregroundStyle(row.answered ? .secondary : .orange).textSelection(.enabled)
+                        Text(row.text).foregroundStyle(row.answered ? Color.secondary : Color.orange).textSelection(.enabled)
                     }
                     .accessibilityElement(children: .combine)
                 }
