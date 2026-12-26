@@ -817,10 +817,21 @@ fn bare_path(c: &mut CoreConfig) -> PathBuf {
     bin
 }
 
+/// An RDP program of the desktop's own, where Core looks for one: on a Mac an app (here in the
+/// test's own `~/Applications`), else a command on the shell's `PATH`, which is `bin`.
+fn desktop_program(home: &Path, bin: &Path) {
+    if cfg!(target_os = "macos") {
+        std::fs::create_dir_all(home.join("Applications/Windows App.app")).unwrap();
+    } else {
+        script(&bin.join("remmina"), "exit 0");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn open_answers_yards_command_only_for_rdp() {
     let (mut rig, _keychain) = rig_with(|c| {
-        script(&bare_path(c).join("remmina"), "exit 0");
+        let bin = bare_path(c);
+        desktop_program(&c.home, &bin);
     })
     .await;
     let id = agent(&mut rig).await;
@@ -896,7 +907,7 @@ async fn a_list_that_was_early_hears_of_the_rdp_program() {
     let (mut rig, _keychain) = rig_with(|c| {
         let bin = c.home.parent().unwrap().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        script(&bin.join("remmina"), "exit 0");
+        desktop_program(&c.home, &bin);
         let shell = c.home.parent().unwrap().join("slow-shell");
         script(&shell, "/bin/sleep 1");
         c.programs = Arc::new(
