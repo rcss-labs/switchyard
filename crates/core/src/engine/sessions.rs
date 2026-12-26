@@ -162,6 +162,7 @@ impl Engine {
             pinned: false,
             last_event_at: None,
             other_agents,
+            opened_by: None,
             earlier_conversations: Vec::new(),
             circles: None,
             circles_quiet: false,
