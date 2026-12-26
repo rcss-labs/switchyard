@@ -9,6 +9,7 @@ use crate::connect;
 use crate::servers::plain;
 use std::io::Read;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use switchyard_proto::{Server, Servers, OUTCOME_OK, STATE_NEEDS_YOU};
@@ -37,6 +38,7 @@ pub struct Tunnel {
     child: Child,
     supervisor: Option<Child>,
     said: Arc<Mutex<Vec<u8>>>,
+    logged_in: Arc<AtomicBool>,
     all_read: mpsc::Receiver<()>,
     patience: Patience,
     reported: bool,
@@ -48,13 +50,19 @@ impl Tunnel {
         self.patience.clone()
     }
 
-    /// After the stream broke: what `ssh` says of it, if the failure is its server's. `None`
-    /// while `ssh` still runs, and when the login had worked and the forward too.
+    /// After the stream broke or fell silent: what `ssh` says of it, if the failure is its
+    /// server's, also when `ssh` still runs and has not logged in. `None`: the login had worked
+    /// and the forward too, as far as is known, and the failure is the database's.
     pub fn failure(&mut self) -> Option<Failure> {
         let end = Instant::now() + LAST_WORDS;
         while matches!(self.child.try_wait(), Ok(None)) {
             if Instant::now() >= end {
-                return None;
+                if self.logged_in.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let server = plain(&self.jump.name);
+                let why = format!("{server} has not logged in yet.");
+                return Some(behind(&self.database, &server, &why));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -69,7 +77,17 @@ impl Tunnel {
         }
         let code = self.child.wait().ok().and_then(|status| status.code());
         let _ = self.all_read.recv_timeout(LAST_WORDS);
-        let said = self.said.lock().unwrap().clone();
+        let mark = connect::logged_in_mark(&self.attempt);
+        // The mark is the `LocalCommand`'s word to `yard`, not one of `ssh`.
+        let said: Vec<u8> = self
+            .said
+            .lock()
+            .unwrap()
+            .split_inclusive(|b| *b == b'\n')
+            .filter(|line| line.trim_ascii() != mark.as_bytes())
+            .flatten()
+            .copied()
+            .collect();
         let mut verdict = connect::verdict(
             code,
             &said,
@@ -158,8 +176,10 @@ pub fn open(
     let supervisor = connect::supervise(-(child.id() as libc::pid_t)).ok();
     let said = Arc::new(Mutex::new(Vec::new()));
     let (done, all_read) = mpsc::channel();
+    let logged_in = Arc::new(AtomicBool::new(false));
     if let Some(mut pipe) = child.stderr.take() {
         let said = said.clone();
+        let (logged_in, mark) = (logged_in.clone(), connect::logged_in_mark(&attempt));
         std::thread::spawn(move || {
             let mut buffer = [0u8; 1024];
             loop {
@@ -168,6 +188,10 @@ pub fn open(
                     Ok(n) => {
                         let mut said: std::sync::MutexGuard<'_, Vec<u8>> = said.lock().unwrap();
                         said.extend_from_slice(&buffer[..n]);
+                        // Looked for before the start is cut off.
+                        if said.windows(mark.len()).any(|w| w == mark.as_bytes()) {
+                            logged_in.store(true, Ordering::SeqCst);
+                        }
                         let over = said.len().saturating_sub(TAIL);
                         said.drain(..over);
                     }
@@ -196,6 +220,7 @@ pub fn open(
         child,
         supervisor,
         said,
+        logged_in,
         all_read,
         patience: patience.clone(),
         reported: false,
