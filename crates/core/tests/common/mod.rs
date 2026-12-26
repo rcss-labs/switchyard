@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod collector;
 pub mod direct;
 #[path = "../../src/engine/machine/docker/fake.rs"]
 pub mod docker_fake;

@@ -1,9 +1,6 @@
 //! Tokens and cost: the growth of the store's totals, and `<data>/telemetry.json`, which keeps
 //! the installation's id and what was counted.
 
-// The tokens' and the sender's tasks remove this.
-#![allow(dead_code)]
-
 use super::{own_file, TokenRow};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
