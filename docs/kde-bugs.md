@@ -1,6 +1,6 @@
 # KDE app: bugs found and fixed
 
-Found on 2026-12-25 in version 0.1.19 (Kubuntu 26.04, Plasma 6.6, Wayland) by reading `apps/kde`, its screenshots and the runtime log.
+This is a finished record: every item below is marked fixed, and only the desktop checks under the list are still open. Found on 2026-12-25 in version 0.1.19 (Kubuntu 26.04, Plasma 6.6, Wayland) by reading `apps/kde`, its screenshots and the runtime log.
 Paths are under `apps/kde/src/`, with the lines of that version. **Run** marks what was found by reading only. Most got a test that failed first; what only a real desktop shows is listed here.
 
 The tests run offscreen, so these still need a look on a real Plasma Wayland desktop:
