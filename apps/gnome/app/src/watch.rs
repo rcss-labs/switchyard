@@ -35,6 +35,8 @@ pub struct Watch {
     tries_button: gtk::Button,
     bar_field: gtk::Box,
     cards: gtk::Box,
+    /// Holds the cards. Hidden while there are none: an empty one still takes a strip of the page.
+    scroll: gtk::ScrolledWindow,
     card_frames: collision_views::Cards,
     kept: gtk::Box,
     fields: RefCell<HashMap<String, Rc<TellField>>>,
@@ -123,6 +125,7 @@ impl Watch {
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(320);
+        scroll.set_visible(false);
         root.append(&scroll);
         root.append(&kept);
 
@@ -139,6 +142,7 @@ impl Watch {
             tries_button,
             bar_field,
             cards,
+            scroll,
             card_frames: Default::default(),
             kept,
             fields: RefCell::default(),
@@ -358,6 +362,7 @@ impl Watch {
     /// The cards, and under them the fields for the second agents of those that were asked for.
     fn draw_cards(&self, state: &AppState, session: &Session, placed: &mut Vec<String>) {
         let cards = collisions::cards_of(state, &session.id);
+        self.scroll.set_visible(!cards.is_empty());
         let weak = self.me.clone();
         self.card_frames
             .sync(&self.ctx, state, &self.cards, &cards, move |card| {

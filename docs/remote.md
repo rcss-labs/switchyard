@@ -45,6 +45,7 @@ The link has a protocol of its own; it is not a second door to Core's whole API,
    - over a link, `agents.*` needs an `opener` that is running (else -32005), as credentials do;
    - over a link, `agents.open` is refused (-32005) while the host has 20 agents that are not over, or after 10 were opened from it in the last 10 minutes;
    - which host it is comes from the link that carried the call, never from anything the remote sends.
+3. **Core's own computer**: an agent here that opens agents is limited the same way. A call of its process to `sessions.create` or `search.continue` counts as `agents.open` by that agent. Ten agents may be opened in 10 minutes, and 20 may be open at once; the next is refused with -32005 before anything is made. The 20 count every agent that agents on this computer opened, also one that runs on a host. The owner is never limited: what the apps or the owner's shell open is neither counted nor refused.
 
 ## Control operations (Core to Runner)
 

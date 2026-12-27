@@ -206,6 +206,156 @@ async fn a_permission_without_the_word_of_parts_is_as_before() {
     assert!(shown.get("incomplete").is_none(), "{shown}");
 }
 
+/// A request of `yard run` whose `permission` says what the call asks for.
+fn requested(tool: &str, input: Value, action: &str, resources: Value) -> Value {
+    json!({"tool_name": tool, "tool_input": input, "session_id": "ses_1",
+        "permission": {"action": action, "resources": resources}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_something_else_than_the_call_names_it() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let payload = requested(
+        "shell",
+        json!({"command": "make"}),
+        "external_directory",
+        json!(["/outside/*"]),
+    );
+    let question = ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(
+        shown["title"], "Wants permission: external_directory",
+        "{shown}"
+    );
+    assert_eq!(shown["detail"], "For: /outside/*\n\nmake", "{shown}");
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert_ne!(shown["brief"], true, "{shown}");
+
+    let hook = waiting(&rig, &id, &question).await;
+    answer(&mut rig, &id, &question, json!({"yes": {}})).await;
+    assert_eq!(told(hook).await, json!({"reply": "once"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_requests_of_one_call_give_two_different_cards() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let input = json!({"file_path": "/outside/new.txt", "content": "x"});
+    let first_payload = requested(
+        "write",
+        input.clone(),
+        "external_directory",
+        json!(["/outside/*"]),
+    );
+    let first = ask(&mut rig, &id, first_payload).await;
+    let card_one = rig.session(&id).await["question"].clone();
+    let hook = waiting(&rig, &id, &first).await;
+    answer(&mut rig, &id, &first, json!({"yes": {}})).await;
+    told(hook).await;
+
+    let second_payload = requested("write", input, "edit", json!(["/outside/new.txt"]));
+    let second = ask(&mut rig, &id, second_payload).await;
+    let card_two = rig.session(&id).await["question"].clone();
+    assert_ne!(first, second);
+    assert_eq!(
+        card_one["title"], "Wants permission: external_directory",
+        "{card_one}"
+    );
+    assert_eq!(card_two["id"], second.as_str(), "{card_two}");
+    assert_eq!(card_two["title"], "Wants to use write", "{card_two}");
+    assert_ne!(card_one["detail"], card_two["detail"]);
+
+    // A claude agent ends a call by its PostToolUse: that end must not take the second request.
+    let claude = agent(&mut rig).await;
+    let store = rig.store();
+    let mut session = store.get_session(&claude).unwrap().unwrap();
+    session.agent = AgentKind::Claude;
+    store.upsert_session(&session).unwrap();
+    let command = json!({"command": "make"});
+    let first = ask(
+        &mut rig,
+        &claude,
+        requested(
+            "Bash",
+            command.clone(),
+            "external_directory",
+            json!(["/outside/*"]),
+        ),
+    )
+    .await;
+    let hook = waiting(&rig, &claude, &first).await;
+    answer(&mut rig, &claude, &first, json!({"yes": {}})).await;
+    told(hook).await;
+    let second = ask(
+        &mut rig,
+        &claude,
+        requested("Bash", command.clone(), "Bash", json!(["make"])),
+    )
+    .await;
+    rig.event(
+        &claude,
+        "PostToolUse",
+        json!({"tool_name": "Bash", "tool_input": command, "session_id": "ses_1"}),
+    )
+    .await;
+    let s = rig.session(&claude).await;
+    assert_eq!(s["question"]["id"], second.as_str(), "{s}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_the_calls_own_action_is_as_before() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            "shell",
+            json!(["make"]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["title"], "Wants to run a command", "{shown}");
+    assert_eq!(shown["detail"], "make", "{shown}");
+    assert_eq!(shown["yes_no"], true, "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_resources_that_are_cut_take_no_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let long = "x".repeat(17 << 10);
+    let question = ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            "external_directory",
+            json!([long]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false, "{shown}");
+    assert_eq!(
+        shown["title"], "Wants permission: external_directory; it is too long to show whole",
+        "{shown}"
+    );
+    let (code, _) = rig
+        .err(
+            "sessions.answer",
+            json!({"id": id, "question_id": question, "answer": {"yes": {}}}),
+        )
+        .await;
+    assert_eq!(code, -32602);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_asked_in_a_message_is_pasted() {
     let mut rig = rig().await;
@@ -377,6 +527,143 @@ async fn blind_is_shown_and_taken_back() {
         let s = rig.session(&id).await;
         assert!(s["failure_reason"].is_null(), "{event}: {s}");
     }
+}
+
+fn blind_until_seeing() -> Value {
+    json!({"notification_type": "blind", "until_seeing": true})
+}
+
+#[tokio::test]
+async fn the_warning_stays_until_the_run_sees_again() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Notification", blind_until_seeing()).await;
+    for event in ["SubagentStart", "PostToolUse", "Notification"] {
+        let payload = if event == "Notification" {
+            json!({"notification_type": "permission_prompt"})
+        } else {
+            json!({})
+        };
+        rig.event(&id, event, payload).await;
+        let s = rig.session(&id).await;
+        assert_eq!(s["failure_reason"], BLIND, "{event}: {s}");
+    }
+    let before = rig.session(&id).await;
+    rig.event(&id, "Notification", json!({"notification_type": "seeing"}))
+        .await;
+    let s = rig.session(&id).await;
+    assert!(s["failure_reason"].is_null(), "{s}");
+    assert_eq!(s["state"], before["state"], "{s}");
+    assert_eq!(s.get("waiting_reason"), before.get("waiting_reason"), "{s}");
+}
+
+#[tokio::test]
+async fn the_warning_outlives_a_restart_of_core() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Notification", blind_until_seeing()).await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    rig.event(&id, "PostToolUse", json!({})).await;
+    let s = rig.session(&id).await;
+    assert_eq!(s["failure_reason"], BLIND, "{s}");
+}
+
+#[tokio::test]
+async fn seeing_without_a_warning_changes_nothing() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let before = rig.session(&id).await;
+    rig.event(&id, "Notification", json!({"notification_type": "seeing"}))
+        .await;
+    let s = rig.session(&id).await;
+    assert!(s["failure_reason"].is_null(), "{s}");
+    assert_eq!(s["state"], before["state"], "{s}");
+}
+
+#[tokio::test]
+async fn a_warning_stays_on_an_agent_that_waits_for_the_owner() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "Notification", blind_until_seeing()).await;
+    let question = ask(&mut rig, &id, bash("one")).await;
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "{s}");
+    assert_eq!(s["failure_reason"], BLIND, "{s}");
+    assert_eq!(s["question"]["id"], question.as_str(), "{s}");
+}
+
+/// Sends one request line from a process started by this test, so below the run the test claims.
+const SEND: &str =
+    r#"$s=IO::Socket::UNIX->new(Peer=>$ARGV[0]) or die; print $s "$ARGV[1]\n"; print scalar <$s>"#;
+
+async fn from_below(rig: &Rig, event: Value) -> Value {
+    from_below_method(rig, "hook.event", event).await
+}
+
+async fn from_below_method(rig: &Rig, method: &str, params: Value) -> Value {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let mut perl = std::process::Command::new("perl");
+    perl.args(["-MIO::Socket::UNIX", "-e", SEND])
+        .arg(&rig.cfg.socket_path)
+        .arg(request.to_string());
+    let out = tokio::task::spawn_blocking(move || perl.output().unwrap())
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    serde_json::from_str(&text).unwrap_or_else(|_| panic!("no answer: {text:?}"))
+}
+
+#[tokio::test]
+async fn a_blind_or_seeing_from_below_the_run_is_ignored() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let _yard = rig.yard(&id).await;
+    let notice =
+        |payload: Value| json!({"session_id": id, "event": "Notification", "payload": payload});
+    let blind = json!({"notification_type": "blind"});
+    let seeing = json!({"notification_type": "seeing"});
+    let said = from_below(&rig, notice(blind.clone())).await;
+    assert!(said.get("error").is_none(), "{said}");
+    assert!(rig.session(&id).await["failure_reason"].is_null());
+    rig.event(&id, "Notification", blind).await;
+    assert_eq!(rig.session(&id).await["failure_reason"], BLIND);
+    from_below(&rig, notice(seeing.clone())).await;
+    assert_eq!(rig.session(&id).await["failure_reason"], BLIND);
+    rig.event(&id, "Notification", seeing).await;
+    assert!(rig.session(&id).await["failure_reason"].is_null());
+}
+
+#[tokio::test]
+async fn parameters_given_as_a_list_are_judged_like_the_object_from_below() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let _yard = rig.yard(&id).await;
+    rig.event(&id, "Notification", json!({"notification_type": "blind"}))
+        .await;
+    let seeing_object = json!({"session_id": id, "event": "Notification", "payload": {"notification_type": "seeing"}});
+    let seeing_list = json!([id, "Notification", {"notification_type": "seeing"}]);
+    let by_object = from_below(&rig, seeing_object).await;
+    let by_list = from_below(&rig, seeing_list).await;
+    assert_eq!(by_list, by_object, "a list is answered differently");
+    assert_eq!(rig.session(&id).await["failure_reason"], BLIND);
+    let question = ask(&mut rig, &id, bash("one")).await;
+    let object_answer = from_below_method(
+        &rig,
+        "hook.answer",
+        json!({"session_id": id, "question_id": question, "over": true}),
+    )
+    .await;
+    let list_answer = from_below_method(&rig, "hook.answer", json!([id, question, true])).await;
+    assert_eq!(
+        list_answer, object_answer,
+        "a list answer is judged differently"
+    );
 }
 
 fn totals(conversation: &str, input: u64, cost: Option<f64>) -> Value {
@@ -615,4 +902,99 @@ async fn a_yes_on_the_screen_leaves_an_interruption_to_be_told() {
     rig.event(&id, "Interrupt", json!({})).await;
     let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
     assert_eq!(said, ["Interrupted."]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_something_else_whose_resources_are_unknown_takes_no_yes() {
+    let mut rig = rig().await;
+    // What is known of the resources is shown: the text ones, one `For:` line each.
+    let unknown = [
+        (json!({"action": "external_directory"}), "make"),
+        (
+            json!({"action": "external_directory", "resources": []}),
+            "make",
+        ),
+        (
+            json!({"action": "external_directory", "resources": "/outside/*"}),
+            "make",
+        ),
+        (
+            json!({"action": "external_directory", "resources": ["/outside/*", 5]}),
+            "For: /outside/*\n\nmake",
+        ),
+    ];
+    for (permission, detail) in unknown {
+        let id = agent(&mut rig).await;
+        let payload = json!({"tool_name": "shell", "tool_input": {"command": "make"},
+            "session_id": "ses_1", "permission": permission});
+        ask(&mut rig, &id, payload).await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(
+            shown["title"], "Wants permission: external_directory; not all of it is known",
+            "{shown}"
+        );
+        assert_eq!(shown["yes_no"], false, "{shown}");
+        assert_eq!(shown["incomplete"], true, "{shown}");
+        assert_eq!(shown["detail"], detail, "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_for_something_else_whose_title_is_cut_takes_no_yes() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let action = "x".repeat(17 << 10);
+    ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            &action,
+            json!(["/o/*"]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false, "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_known_in_parts_for_something_else_names_it_first() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let mut payload = in_parts("shell");
+    payload["permission"] = json!({"action": "external_directory", "resources": ["/outside/*"]});
+    ask(&mut rig, &id, payload).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(
+        shown["title"], "Wants permission: external_directory; not all of it is known",
+        "{shown}"
+    );
+    assert_eq!(
+        shown["detail"], "For: /outside/*\n\ntest -n x\necho A\necho B",
+        "{shown}"
+    );
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(shown["yes_no"], false, "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_break_in_a_resource_is_written_out() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    ask(
+        &mut rig,
+        &id,
+        requested(
+            "shell",
+            json!({"command": "make"}),
+            "external_directory",
+            json!(["/out\nside/*"]),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["detail"], "For: /out\\nside/*\n\nmake", "{shown}");
 }

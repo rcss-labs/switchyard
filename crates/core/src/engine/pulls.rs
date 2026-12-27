@@ -1,6 +1,7 @@
 //! The pull request of each agent (`pulls.*`): finding it, reading it, the notices, the message
 //! to the agent and the two writes. GitHub itself is read in `switchyard_intake::pulls`.
 
+use super::is_over;
 use super::sessions::github_repo;
 use super::ApiResult;
 use super::{invalid, not_found, to_value, Engine};
@@ -788,6 +789,14 @@ impl Engine {
             .wait_until_free(id)
             .await
             .map_err(|_| conflict("the agent is busy"))?;
+        // An agent that an agent opened here counts toward its limit when it is brought back,
+        // as a retry is counted: the lock is held until it runs again.
+        let openings = self.openings.of(LOCAL_HOST);
+        let held = if self.counts_toward_agents_here(&self.session(id)?) {
+            Some(openings.lock().await)
+        } else {
+            None
+        };
         // Another may have continued it while this one waited.
         let session = self.session(id)?;
         let live = matches!(
@@ -798,6 +807,9 @@ impl Engine {
             return Err(conflict(
                 "the agent was just continued; send again once it is ready",
             ));
+        }
+        if held.is_some() && is_over(session.state) {
+            self.check_room_for_agents_here()?;
         }
         self.wanted_again(id);
         self.resume_with(id, false, Some(prompt))

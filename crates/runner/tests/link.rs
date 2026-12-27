@@ -1969,6 +1969,55 @@ async fn a_process_outside_the_run_cannot_wait_or_close_on_a_host() {
 }
 
 #[tokio::test]
+async fn only_the_run_of_a_host_says_that_it_sees() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    for kind in ["blind", "seeing"] {
+        let notice = json!({"session_id": "s1", "event": "Notification", "payload": {"notification_type": kind}});
+        let outside = format!("{kind}-outside.out");
+        let relayed_before = seen(&f, "hook.event").len();
+        let answer =
+            request_from_outside(f.dir.path(), &outside, "hook.event", notice.clone()).await;
+        assert!(
+            answer.as_ref().is_some_and(|a| a["result"] == json!({})),
+            "{kind} from outside not answered with {{}}: {answer:?}"
+        );
+        assert_eq!(
+            seen(&f, "hook.event").len(),
+            relayed_before,
+            "{kind} relayed from outside"
+        );
+        let from_run = agent_call(f.dir.path(), "hook.event", notice)
+            .await
+            .unwrap();
+        assert_eq!(from_run["heard"], true, "{kind} from the run not relayed");
+    }
+    assert_eq!(seen(&f, "hook.event").len(), 2);
+}
+
+#[tokio::test]
+async fn other_events_are_relayed_from_any_process_of_the_agent() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    let tool =
+        json!({"session_id": "s1", "event": "PostToolUse", "payload": {"tool_name": "Bash"}});
+    let answer = request_from_outside(f.dir.path(), "tool-outside.out", "hook.event", tool).await;
+    assert!(
+        answer
+            .as_ref()
+            .is_some_and(|a| a["result"]["heard"] == true),
+        "PostToolUse not relayed: {answer:?}"
+    );
+    assert_eq!(seen(&f, "hook.event").len(), 1);
+}
+
+#[tokio::test]
 async fn an_adopted_run_keeps_its_check_on_the_new_connection() {
     let f = start_runner_with(fast());
     let link = linked(&f, CORE_A).await;
@@ -1993,5 +2042,64 @@ async fn an_adopted_run_keeps_its_check_on_the_new_connection() {
             .as_ref()
             .is_some_and(|a| a["error"]["code"] == error_code::CALLER_REFUSED),
         "not refused: {answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn parameters_given_as_a_list_are_refused() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    let calls = [
+        (
+            "hook.event",
+            json!([{"session_id": "s1", "event": "Notification", "payload": {"notification_type": "seeing"}}]),
+        ),
+        (
+            "hook.answer",
+            json!([{"session_id": "s1", "question_id": "q1"}]),
+        ),
+    ];
+    for (method, params) in calls {
+        let answer = agent_call(f.dir.path(), method, params).await;
+        assert!(
+            matches!(&answer, Err(e) if e.code == error_code::INVALID_PARAMS),
+            "{method} with a list not refused as invalid params: {answer:?}"
+        );
+    }
+    assert!(seen(&f, "hook.event").is_empty(), "hook.event relayed");
+    assert!(seen(&f, "hook.answer").is_empty(), "hook.answer relayed");
+}
+
+#[tokio::test]
+async fn a_direct_child_of_the_run_says_seeing_and_is_not_relayed() {
+    let f = start_runner_with(fast());
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    // The test process is the run here, so a perl started by it is a direct child of the run.
+    run.claim("s1").await.unwrap();
+    run.started("r1", std::process::id()).await.unwrap();
+    const PERL: &str = "use IO::Socket::UNIX; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die; print $s \"$ARGV[1]\\n\"; print scalar <$s>;";
+    let notice = json!({"session_id": "s1", "event": "Notification", "payload": {"notification_type": "seeing"}});
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "hook.event", "params": notice});
+    let output = tokio::process::Command::new("perl")
+        .arg("-e")
+        .arg(PERL)
+        .arg(f.dir.path().join("agent.sock"))
+        .arg(request.to_string())
+        .output()
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    assert!(
+        answer["result"] == json!({}),
+        "direct child not answered with {{}}: {answer:?}"
+    );
+    assert!(
+        seen(&f, "hook.event").is_empty(),
+        "seeing of a direct child relayed"
     );
 }

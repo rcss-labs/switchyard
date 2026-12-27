@@ -95,6 +95,16 @@ pub fn row(kind: Kind) -> Option<KindOnWire> {
     found.or_else(|| kinds::by_wire(kind.0).map(KindOnWire::from))
 }
 
+/// What agents of a kind do without asking by default, for the owner. An older Core's row has
+/// none, so the built-in sentence stands in for it.
+pub fn asks_less(kind: Kind) -> Option<String> {
+    row(kind).and_then(|r| r.asks_less).or_else(|| {
+        kinds::by_wire(kind.0)
+            .and_then(|r| r.asks_less)
+            .map(str::to_string)
+    })
+}
+
 /// The name the owner reads; the word for a kind nothing is known of.
 pub fn name(kind: Kind) -> &'static str {
     row(kind).map_or(kind.0, |r| kept(&r.name))

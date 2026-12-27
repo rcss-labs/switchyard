@@ -514,6 +514,58 @@ fn json_output_is_the_whole_session() {
     assert_eq!(asked[0].1["source_item_id"], "item-1");
 }
 
+const OPENCODE_DOES_NOT_ASK: &str = "OpenCode runs commands and edits files without asking, unless your OpenCode configuration says otherwise.";
+
+fn session_of_agent(agent: &str) -> Value {
+    let mut session = session_json();
+    session["agent"] = json!(agent);
+    session
+}
+
+#[test]
+fn new_says_that_opencode_does_not_ask() {
+    let core = fake_core(|_| Reply::Result(session_of_agent("opencode")));
+    let out = yard(&core.socket, &["new", "--name", "fix thing"], "", &[]);
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        err.matches(OPENCODE_DOES_NOT_ASK).count(),
+        1,
+        "stderr: {err}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "sy-1  running  fix thing\n"
+    );
+
+    let out = yard(
+        &core.socket,
+        &["new", "--name", "fix thing", "--json"],
+        "",
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        err.matches(OPENCODE_DOES_NOT_ASK).count(),
+        1,
+        "stderr: {err}"
+    );
+    assert_eq!(stdout_json(&out), session_of_agent("opencode"));
+}
+
+#[test]
+fn new_says_nothing_of_the_other_kinds() {
+    let core = fake_core(|_| Reply::Result(session_json()));
+    let out = yard(&core.socket, &["new", "--name", "fix thing"], "", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        out.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn host_add_registers_the_host() {
     let core = fake_core(|_| {

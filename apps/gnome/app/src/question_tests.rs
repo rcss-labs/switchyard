@@ -122,6 +122,7 @@ pub(crate) fn the_orange_bar_and_its_dropdown() {
     a_codex_key_is_not_sent_for_the_question_that_took_its_place();
     an_own_answer_has_a_field_to_type_in();
     a_short_dropdown_shows_all_it_says();
+    the_card_starts_right_below_the_bar();
     the_field_below_the_question_grows_with_its_lines();
     what_is_clicked_and_typed_reaches_core_and_the_terminal();
     nothing_is_typed_into_another_terminal();
@@ -933,5 +934,34 @@ fn return_sends_and_shift_return_does_not() {
     assert!(key_in_field(&view, enter, none));
     follow(&page, "the answer", || !answers(&page).is_empty());
     assert_eq!(answers(&page)[0].2, serde_json::json!({"text": "go on"}));
+    page.close();
+}
+
+fn the_card_starts_right_below_the_bar() {
+    let page = page("q-command", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    let bar = page.bounds(&mapped(&page, "sy-ask-bar").unwrap());
+    let card = page.bounds(&mapped(&page, "sy-ask-card").unwrap());
+    let bar_bottom = bar.1 + bar.3;
+    for widget in all(&page.root(), &|w| w.is_mapped()) {
+        if let Some(r) = widget.compute_bounds(&page.root()) {
+            let top = r.y().round() as i32;
+            if top >= bar_bottom && top < card.1 {
+                eprintln!(
+                    "BETWEEN type={} name={:?} y={} h={}",
+                    widget.type_(),
+                    widget.widget_name(),
+                    top,
+                    r.height().round() as i32
+                );
+            }
+        }
+    }
+    assert!(
+        card.1 - bar_bottom <= 2,
+        "the card {card:?} starts {} px below the bar {bar:?}",
+        card.1 - bar_bottom
+    );
     page.close();
 }

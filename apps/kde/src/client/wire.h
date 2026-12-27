@@ -189,6 +189,11 @@ struct LimitStop {
     bool operator==(const LimitStop &) const = default;
 };
 
+/// Who opened an agent (Core's opened_by): the name of the agent that opened it, empty when it was opened in an app or a shell.
+struct OpenedBy {
+    QString agent, host;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -208,6 +213,7 @@ struct Session {
     QDateTime lastEventAt;
     std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
+    std::optional<OpenedBy> openedBy;  // none from a Core that does not say
     QDateTime copyRemovedAt; ///< its copy of the code was freed
     bool pinned = false;              // pinned by the owner (sessions.pin)
     std::optional<RunProgress> progress; // none from a Core without the capability

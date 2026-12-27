@@ -141,6 +141,9 @@ struct Record {
     /// The last turn event was not the end of a turn.
     #[serde(default)]
     turn_open: Option<bool>,
+    /// The warning that the agent cannot be seen stays until `yard run` sees it again.
+    #[serde(default)]
+    until_seeing: bool,
     /// The next message of a resumed conversation, until the agent has taken it.
     #[serde(default)]
     prompt: Option<String>,
@@ -154,6 +157,7 @@ struct Slot {
     /// Runs that are over, newest last: a late report about them changes nothing.
     ended: Vec<String>,
     turn_open: Option<bool>,
+    until_seeing: bool,
     prompt: Option<String>,
     /// The connection the next offer is made for.
     claimer: Option<Reservation>,
@@ -185,6 +189,7 @@ impl Slot {
             generation: self.generation,
             run: self.run.as_ref().map(|r| r.record.clone()),
             turn_open: self.turn_open,
+            until_seeing: self.until_seeing,
             prompt: self.prompt.clone(),
         }
     }
@@ -302,6 +307,24 @@ impl Engine {
             .into_iter()
             .filter(|(id, _)| self.session(id).is_ok_and(|s| s.host == LOCAL_HOST))
             .collect()
+    }
+
+    /// The blind warning of the session stays until its run sees again, not until any event.
+    pub(super) fn set_until_seeing(&self, id: &str, on: bool) {
+        let record = {
+            let mut inner = self.runs();
+            let slot = inner.slot(id);
+            if slot.until_seeing == on {
+                return;
+            }
+            slot.until_seeing = on;
+            slot.record()
+        };
+        self.save_record(id, &record);
+    }
+
+    pub(super) fn is_until_seeing(&self, id: &str) -> bool {
+        self.runs().slots.get(id).is_some_and(|s| s.until_seeing)
     }
 
     /// Is the agent between two turns? Unknown counts as no.
@@ -1012,8 +1035,11 @@ impl Engine {
                 run.record.proven = proven;
             }
         }
-        self.slot_changed(&id);
+        // What the run before this one asked or could not see is over before anybody hears that
+        // this one runs.
+        self.forget_blind(&id);
         self.note_run_started(&id);
+        self.slot_changed(&id);
         let _ = self.update_session(&id, |s| s.interruption.take().is_some());
         empty()
     }
@@ -1376,6 +1402,14 @@ impl Engine {
             .as_ref()?;
         let client = inner.clients.iter().find(|c| &c.client_id == client_id)?;
         Some((client.conn.id, client_id.clone()))
+    }
+
+    /// Whether this process is a registered client: an app.
+    pub(super) fn is_an_app(&self, pid: u32) -> bool {
+        self.runs()
+            .clients
+            .iter()
+            .any(|c| c.conn.peer_pid == Some(pid))
     }
 
     fn terminals_register(&self, conn: &Conn, p: RegisterTerminal) -> ApiResult {
@@ -1788,6 +1822,7 @@ impl Engine {
         let slot = inner.slot(id);
         slot.generation = record.generation;
         slot.turn_open = record.turn_open;
+        slot.until_seeing = record.until_seeing;
         slot.prompt = record.prompt;
         slot.run = record.run.map(|record| Run {
             conn: None,

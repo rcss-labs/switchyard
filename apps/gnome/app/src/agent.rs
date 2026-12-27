@@ -76,6 +76,8 @@ pub struct AgentView {
     banner: gtk::Box,
     /// One quiet line when other agents already work in this agent's folder. Nothing is blocked.
     folder_note: gtk::Label,
+    /// What the kind does without asking, and who opened this agent when no app did.
+    agent_notes: gtk::Label,
     copy_removed: crate::copies::RemovedBar,
     panels: Rc<PanelHost>,
     workers: Rc<WorkersPane>,
@@ -132,6 +134,16 @@ impl AgentView {
         folder_note.set_margin_top(4);
         folder_note.set_margin_bottom(4);
         root.append(&folder_note);
+        let agent_notes = dim_label("");
+        agent_notes.set_widget_name("sy-agent-notes");
+        agent_notes.set_wrap(true);
+        agent_notes.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        agent_notes.set_visible(false);
+        agent_notes.set_margin_start(12);
+        agent_notes.set_margin_end(12);
+        agent_notes.set_margin_top(4);
+        agent_notes.set_margin_bottom(4);
+        root.append(&agent_notes);
         let marks = crate::account_marks::line();
         root.append(&marks);
         let copy_removed = crate::copies::RemovedBar::new(ctx.clone());
@@ -227,6 +239,7 @@ impl AgentView {
             terminals,
             banner,
             folder_note,
+            agent_notes,
             copy_removed,
             panels,
             workers,
@@ -373,6 +386,7 @@ impl AgentView {
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
         self.refresh_folder_note(&session);
+        self.refresh_agent_notes(&session);
         crate::account_marks::update(&self.marks, state, &session);
         self.refresh_insight(state);
         self.copy_removed.update(state, &session);
@@ -622,6 +636,12 @@ impl AgentView {
         let line = session_other_agents_line(&session.other_agents);
         self.folder_note.set_visible(line.is_some());
         self.folder_note.set_text(line.as_deref().unwrap_or(""));
+    }
+
+    fn refresh_agent_notes(&self, session: &Session) {
+        let notes = agent_notes(session);
+        self.agent_notes.set_visible(notes.is_some());
+        self.agent_notes.set_text(notes.as_deref().unwrap_or(""));
     }
 
     fn refresh_banner(self: &Rc<Self>, session: &Session) {

@@ -1266,13 +1266,88 @@ fn thirty_seconds_without_a_stream_say_blind() {
     let blind = rig.wait_event("Notification", 1);
     assert_eq!(blind["notification_type"], "blind");
     assert!(blind.get("unsent").is_none());
+    assert_eq!(blind["until_seeing"], true);
     assert!(cut.elapsed() >= Duration::from_secs(29));
-    // the next event takes it back
-    wait_until("an event after it", 20, || {
-        let names = rig.names();
-        let at = names.iter().position(|n| n == "Notification").unwrap();
-        names.len() > at + 1
-    });
+    // the stream is back: the word of seeing takes it back
+    let seeing = rig.wait_event("Notification", 2);
+    assert_eq!(seeing["notification_type"], "seeing");
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_request_whose_list_cannot_be_read_is_asked_at_a_later_try() {
+    let rig = Rig::new();
+    let case = "permission_api";
+    let before = (carried_up_to(case, "permission.asked") - 1).to_string();
+    let mut yard = rig.play(
+        case,
+        &[
+            ("CUT_AFTER", &before),
+            ("STREAM_DOWN", "1"),
+            ("PERMISSION_FAILS", "2"),
+        ],
+    );
+    assert_eq!(rig.wait_event("PermissionRequest", 1)["tool_name"], "shell");
+    assert_eq!(rig.count("Notification"), 0, "{:?}", rig.events());
+    rig.answer("q1", "once");
+    rig.wait_event("Stop", 1);
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn a_list_that_is_never_read_leaves_the_warning_and_the_events() {
+    let rig = Rig::new();
+    let case = "permission_api";
+    let before = (carried_up_to(case, "permission.asked") - 1).to_string();
+    let mut yard = rig.play(
+        case,
+        &[
+            ("CUT_AFTER", &before),
+            ("STREAM_DOWN", "1"),
+            ("PERMISSION_FAILS", "1000000"),
+        ],
+    );
+    wait_until("blind", 45, || rig.count("Notification") >= 1);
+    assert_eq!(
+        rig.wait_event("Notification", 1)["notification_type"],
+        "blind"
+    );
+    // the stream is followed again in the end: what happens now is heard
+    std::thread::sleep(Duration::from_secs(15));
+    yard.type_line("answer");
+    rig.wait_event("Stop", 1);
+    let notices: Vec<Value> = rig
+        .events()
+        .into_iter()
+        .filter(|(name, _)| name == "Notification")
+        .map(|(_, payload)| payload["notification_type"].clone())
+        .collect();
+    assert!(!notices.contains(&json!("seeing")), "{notices:?}");
+    yard.end();
+    rig.all_gone();
+}
+
+#[test]
+fn blind_is_told_until_core_has_heard_it_and_again_after_an_adopt() {
+    let rig = Rig::new();
+    rig.away(true);
+    // a server that refuses every request: the screen runs alone at once
+    let mut yard = rig.play("turn", &[("401", "1")]);
+    wait_until("screen", 25, || !rig.processes("screen").is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(rig.events().is_empty());
+    rig.away(false);
+    let blind = rig.wait_event("Notification", 1);
+    assert_eq!(blind["notification_type"], "blind");
+    assert_eq!(blind["unsent"], true);
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(rig.count("Notification"), 1, "heard once is enough");
+
+    let _ = rig.core.conns.lock().unwrap()[0].shutdown(std::net::Shutdown::Both);
+    wait_until("adopted", 10, || !rig.all("runs.adopt").is_empty());
+    assert_eq!(rig.wait_event("Notification", 2), blind);
     yard.end();
     rig.all_gone();
 }
@@ -1328,6 +1403,7 @@ fn a_server_that_never_listens_starts_the_screen_alone() {
     let notice = rig.wait_event("Notification", 1);
     assert_eq!(notice["notification_type"], "blind");
     assert_eq!(notice["unsent"], true);
+    assert_eq!(notice["until_seeing"], true);
     assert_eq!(rig.names(), ["Notification"]);
     assert_eq!(rig.processes("serve").len(), 1, "no second try");
     assert!(yard.text().contains("Waiting for OpenCode's server"));

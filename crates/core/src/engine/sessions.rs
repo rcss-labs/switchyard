@@ -9,9 +9,9 @@ use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, Syste
 use switchyard_intake::{brief, obsidian};
 use switchyard_proto::kinds::Instructions;
 use switchyard_proto::{
-    AgentKind, CreateSession, FinishSteps, HostStatus, NoticeKind, SessionState, SourceItem,
-    SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers, WorkspaceKind,
-    WorkspaceRequest, LOCAL_HOST,
+    AgentKind, CreateSession, FinishSteps, HostStatus, NoticeKind, OpenedBy, SessionState,
+    SourceItem, SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers,
+    WorkspaceKind, WorkspaceRequest, LOCAL_HOST,
 };
 use switchyard_runner::ops::CodexConversation;
 use switchyard_runner::programs::YUMDRAKE_PAIR;
@@ -55,10 +55,6 @@ impl Engine {
         to_value(&sessions)
     }
 
-    pub(crate) async fn sessions_create(&self, req: CreateSession) -> ApiResult {
-        self.sessions_create_resuming(req, None).await
-    }
-
     /// The kind of agent a request starts: the one it names, else the repository's default,
     /// else the owner's.
     pub(super) fn kind_to_start(&self, req: &CreateSession) -> Result<AgentKind, RpcError> {
@@ -74,11 +70,13 @@ impl Engine {
         Ok(repo_cfg.map_or_else(|| self.settings().default_agent, |r| r.default_agent))
     }
 
-    /// A new agent that goes on with `resume`, a conversation the tool has.
+    /// A new agent; with `resume`, one that goes on with a conversation the tool has. `opened_by`
+    /// is who asked for it, when that was not the owner in an app.
     pub(super) async fn sessions_create_resuming(
         &self,
         req: CreateSession,
         resume: Option<String>,
+        opened_by: Option<OpenedBy>,
     ) -> ApiResult {
         let settings = self.settings();
         let host = req.host.clone().unwrap_or_else(|| LOCAL_HOST.to_string());
@@ -162,6 +160,7 @@ impl Engine {
             pinned: false,
             last_event_at: None,
             other_agents,
+            opened_by,
             earlier_conversations: Vec::new(),
             circles: None,
             circles_quiet: false,
@@ -784,8 +783,19 @@ impl Engine {
     pub(crate) async fn sessions_retry(&self, p: crate::call::RetryParams) -> ApiResult {
         let (id, start_over) = (p.id.as_str(), p.start_over);
         let session = self.session(id)?;
+        // A retry by an agent of an agent opened on this computer counts toward its limit, and
+        // holds the lock of those openings until the retry has started.
+        let openings = self.openings.of(LOCAL_HOST);
+        let _held = if self.counts_toward_agents_here(&session) {
+            Some(openings.lock().await)
+        } else {
+            None
+        };
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
+        }
+        if _held.is_some() {
+            self.check_room_for_agents_here()?;
         }
         if self.old_agent_works(&session) {
             return Err(conflict(

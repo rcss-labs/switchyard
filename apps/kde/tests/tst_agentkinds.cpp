@@ -306,6 +306,42 @@ private slots:
         QVERIFY(!h.shown("openCodeNotice"));
     }
 
+    // The page of every OpenCode agent says that it does not ask, whichever way it was started.
+    void everyOpenCodeAgentSaysThatItDoesNotAsk()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        add(h, sessionOf("o1", "opencode"));
+        add(h, sessionOf("o2", "opencode", {{"host", "build"}}));
+        add(h, sessionOf("c1", "claude"));
+        h.openAgent("o1");
+        QTRY_COMPARE(h.text("agentNotes"), kAsksLess);
+        h.openAgent("o2");
+        QTRY_COMPARE(h.text("agentNotes"), kAsksLess);
+        h.openAgent("c1");
+        h.settle(400);
+        QVERIFY(!h.shown("agentNotes"));
+    }
+
+    // Who opened an agent that is not the owner's own in an app: a line after the kind's sentence, and alone for Claude Code.
+    void thePageSaysWhoOpenedTheAgent()
+    {
+        Harness h;
+        QVERIFY(h.connected());
+        add(h, sessionOf("o1", "opencode", {{"opened_by", QJsonObject{{"agent", "Rotate  certificates\n"}, {"host", "local"}}}}));
+        add(h, sessionOf("o2", "opencode", {{"opened_by", QJsonObject{{"host", "local"}}}}));
+        add(h, sessionOf("c1", "claude", {{"opened_by", QJsonObject{{"agent", "Rotate certificates"}, {"host", "local"}}}}));
+        h.openAgent("o1");
+        QTRY_COMPARE(h.text("agentNotes"), kAsksLess + "\nOpened by the agent Rotate certificates");
+        h.openAgent("o2");
+        QTRY_COMPARE(h.text("agentNotes"), kAsksLess + "\nNot opened in the app");
+        h.openAgent("c1");
+        QTRY_COMPARE(h.text("agentNotes"), QString("Opened by the agent Rotate certificates"));
+        h.window->resize(QSize(960, 640));
+        h.openAgent("o1");
+        h.shot("opencode-agent-both-lines-small");
+    }
+
     // The terminal is a widget over its place in the scene: a bar that comes or goes above must not leave it behind.
     void theTerminalStaysUnderTheBarsThatMoveIt()
     {

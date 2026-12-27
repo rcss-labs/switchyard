@@ -28,6 +28,22 @@ pub(super) fn placed(pid: u32, chain: &[u32], yards: &[(String, u32)]) -> Asker 
     }
 }
 
+/// Is the caller the run of `session_id`? Only the process of that run, or any caller while the
+/// session has no run. A process below another run is not, even when it stands below one.
+pub(super) fn is_run_of(peer: Peer, session_id: &str, yards: &[(String, u32)]) -> bool {
+    let its_yard = yards
+        .iter()
+        .find(|(session, _)| session == session_id)
+        .map(|(_, yard)| *yard);
+    match (peer, its_yard) {
+        (Peer::Inside, _) => true,
+        (Peer::Process(pid), Some(yard)) => pid == yard,
+        (Peer::Process(_), None) => true,
+        (Peer::Unknown, None) => true,
+        (Peer::Unknown, Some(_)) => false,
+    }
+}
+
 fn refused(message: &str) -> RpcError {
     rpc(error_code::CALLER_REFUSED, message)
 }
@@ -69,6 +85,11 @@ impl Engine {
             }
             Asker::Inside | Asker::Outside | Asker::Run(_) => Ok(()),
         }
+    }
+
+    /// Is the caller the run of this session? A session with no run yet is answered for by anyone.
+    pub(super) fn is_its_run(&self, session_id: &str) -> bool {
+        is_run_of(peer::current(), session_id, &self.run_yards())
     }
 
     /// Refuses a caller that is not the run of this session, nor below it.
@@ -123,6 +144,33 @@ mod tests {
     fn a_run_started_below_a_run_is_below_it() {
         let asker = placed(20, &[20, 10, 1], &yards(&[("a", 10), ("b", 20)]));
         assert_eq!(asker, Asker::Below("a".to_string()));
+    }
+
+    #[test]
+    fn a_run_below_another_run_is_the_run_of_its_own_session() {
+        let yards = yards(&[("a", 10), ("b", 20)]);
+        assert!(is_run_of(Peer::Process(20), "b", &yards));
+    }
+
+    #[test]
+    fn a_process_below_a_run_is_not_the_run_of_its_session() {
+        let yards = yards(&[("a", 10), ("b", 20)]);
+        assert!(!is_run_of(Peer::Process(30), "b", &yards));
+        assert!(!is_run_of(Peer::Process(10), "b", &yards));
+    }
+
+    #[test]
+    fn a_session_without_a_run_is_answered_for_by_any_caller() {
+        let yards = yards(&[("a", 10)]);
+        assert!(is_run_of(Peer::Process(30), "b", &yards));
+        assert!(is_run_of(Peer::Unknown, "b", &yards));
+    }
+
+    #[test]
+    fn an_unknown_caller_is_not_the_run_of_a_session_that_has_one() {
+        let yards = yards(&[("b", 20)]);
+        assert!(!is_run_of(Peer::Unknown, "b", &yards));
+        assert!(is_run_of(Peer::Inside, "b", &yards));
     }
 
     #[test]

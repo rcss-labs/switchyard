@@ -1,9 +1,16 @@
-//! Agents that open and list agents (`agents.open`, `agents.list`). Over a host's link this is the
-//! only way to Core's sessions, so it gives that computer nothing but agents of itself.
+//! Agents that open and list agents (`agents.open`, `agents.list`), and who opened each new
+//! agent. Over a host's link `agents.*` is the only way to Core's sessions, so it gives that
+//! computer nothing but agents of itself.
 
+use super::askers::Asker;
 use super::*;
+use crate::peer::{self, Peer};
 use chrono::TimeDelta;
-use switchyard_proto::{kinds, AgentKind, CreateSession, NoticeKind, OpenAgent};
+use switchyard_proto::process::parent;
+use switchyard_proto::{
+    kinds, AgentKind, CreateSession, NoticeKind, OpenAgent, OpenedBy, LOCAL_HOST,
+};
+use switchyard_runner::caller;
 
 /// The version that brought the relay of these two methods.
 const BROUGHT_IN: (u32, u32, u32) = (0, 1, 20);
@@ -13,6 +20,13 @@ const AGENTS_OF_A_HOST: usize = 20;
 /// The most agents that one host opens in `OPENED_WITHIN`.
 const OPENED_BY_A_HOST: usize = 10;
 const OPENED_WITHIN: TimeDelta = TimeDelta::minutes(10);
+
+/// The most agents that agents on Core's computer may have open, opened by agents. These are
+/// constants on purpose, not a setting: an agent runs as the owner and could change a setting.
+/// The owner's own agents are never counted here.
+const OPEN_BY_AGENTS_HERE: usize = 20;
+/// The most agents that agents on Core's computer open in `OPENED_WITHIN`.
+const OPENED_BY_AGENTS_HERE: usize = 10;
 
 const NO_OPENCODE_FOR_AGENTS: &str = "An agent cannot open an OpenCode agent. Name another \
      one with --agent, or ask the owner to open it in Switchyard.";
@@ -26,10 +40,18 @@ type Opened = Arc<tokio::sync::Mutex<Vec<DateTime<Utc>>>>;
 pub(super) struct Openings(Mutex<HashMap<String, Opened>>);
 
 impl Openings {
-    fn of(&self, host: &str) -> Opened {
+    pub(super) fn of(&self, host: &str) -> Opened {
         let mut hosts = self.0.lock().unwrap();
         hosts.entry(host.to_string()).or_default().clone()
     }
+}
+
+/// Whether an agent was opened by an agent on Core's computer.
+fn opened_here_by_agent(session: &Session) -> bool {
+    session
+        .opened_by
+        .as_ref()
+        .is_some_and(|by| by.agent.is_some() && by.host == LOCAL_HOST)
 }
 
 /// What a host cannot ask for: all but the agent's own computer is Core's.
@@ -68,28 +90,106 @@ impl Engine {
 
     pub(super) async fn agents_open(&self, scope: &Scope, asked: OpenAgent) -> ApiResult {
         let OpenAgent {
-            opener,
+            mut opener,
             mut session,
         } = asked;
+        // What a process of an agent asks for, that agent asks for, whatever the call names.
+        if *scope == Scope::Local {
+            match self.asker() {
+                Asker::Below(below) => opener = below,
+                _ => {
+                    // A shell of the owner may keep the id of an agent that is over: that is an
+                    // ordinary opening of the owner, on the computer that agent was on.
+                    let finished = self
+                        .session(&opener)
+                        .ok()
+                        .filter(|s| !super::runs::is_live(s.state));
+                    if let Some(finished) = finished {
+                        session.host.get_or_insert_with(|| finished.host.clone());
+                        return self.create_for_caller(scope, session, None).await;
+                    }
+                }
+            }
+        }
         let opener = self.opener(scope, &opener)?;
-        match scope {
+        self.open_for_agent(scope, &opener, session, None).await
+    }
+
+    /// A new agent asked for with `sessions.create` or `search.continue`: by an agent when a
+    /// process of one asks, else by the owner in an app, else by some other program.
+    pub(super) async fn create_for_caller(
+        &self,
+        scope: &Scope,
+        session: CreateSession,
+        resume: Option<String>,
+    ) -> ApiResult {
+        // No number stands for a process that the kernel cannot name, as one in a container.
+        let pid = match peer::current() {
+            Peer::Process(pid) if pid != 0 => Some(pid),
+            _ => None,
+        };
+        // Every app subscribes to events; an app of an older version does not register.
+        let of_an_app =
+            pid.is_some_and(|pid| self.is_an_app(pid) || self.bus.has_subscriber_of(pid));
+        let opened_by = match self.asker() {
+            // Also when it registered as an app.
+            Asker::Below(id) => {
+                let opener = self.opener(scope, &id)?;
+                return self.open_for_agent(scope, &opener, session, resume).await;
+            }
+            Asker::Inside => None,
+            // Its parents are gone with it, so nothing says any more whose process it was.
+            Asker::Unreadable if pid.is_some_and(|pid| parent(pid).is_none()) => {
+                return Err(conflict("The program that asked for this agent has ended."));
+            }
+            _ if of_an_app => None,
+            Asker::Outside | Asker::Run(_) | Asker::Unreadable => Some(OpenedBy {
+                agent: None,
+                host: LOCAL_HOST.to_string(),
+            }),
+        };
+        self.sessions_create_resuming(session, resume, opened_by)
+            .await
+    }
+
+    /// Opens what the agent `opener` asked for, by the same rules however it asked.
+    async fn open_for_agent(
+        &self,
+        scope: &Scope,
+        opener: &Session,
+        mut session: CreateSession,
+        resume: Option<String>,
+    ) -> ApiResult {
+        let asked_from = match scope {
             Scope::Host(host) => {
                 kept_to_host(&session, host)?;
                 session.host = Some(host.clone());
+                host.clone()
             }
             Scope::Local => {
                 session.host.get_or_insert_with(|| opener.host.clone());
+                LOCAL_HOST.to_string()
             }
-        }
+        };
         let kind = self.kind_to_start(&session)?;
         if kind == AgentKind::Opencode {
             return Err(conflict(NO_OPENCODE_FOR_AGENTS));
         }
         // What was checked is what starts, also if a default changes meanwhile.
         session.agent = Some(kind);
+        let opened_by = Some(OpenedBy {
+            agent: Some(opener.name.clone()),
+            host: asked_from,
+        });
         let answer = match scope {
-            Scope::Host(host) => self.open_for_host(scope, host, &opener.id, session).await?,
-            Scope::Local => self.sessions_create(session).await?,
+            Scope::Host(host) => {
+                self.open_for_host(scope, host, &opener.id, session, resume, opened_by)
+                    .await?
+            }
+            Scope::Local => {
+                self.open_for_agents_here(session, resume, opened_by)
+                    .await?
+            }
         };
         let opened: Session = serde_json::from_value(answer.clone()).map_err(internal)?;
         self.notice(
@@ -106,6 +206,61 @@ impl Engine {
         Ok(answer)
     }
 
+    /// Whether a retry asked for by a process below an agent's run counts toward the agents of
+    /// this computer: an agent that agents opened here is retried by one of them.
+    pub(super) fn counts_toward_agents_here(&self, session: &Session) -> bool {
+        matches!(self.asker(), Asker::Below(_)) && opened_here_by_agent(session)
+    }
+
+    /// Refuses when agents on this computer already have their 20 open agents that they opened.
+    /// The caller holds the lock of `Openings` for this computer.
+    pub(super) fn check_room_for_agents_here(&self) -> Result<(), RpcError> {
+        let sessions = self.store.list_sessions().map_err(store_err)?;
+        let open = sessions
+            .iter()
+            .filter(|s| !is_over(s.state) && opened_here_by_agent(s))
+            .count();
+        if open >= OPEN_BY_AGENTS_HERE {
+            return Err(conflict(format!(
+                "Agents on this computer already have {OPEN_BY_AGENTS_HERE} open agents that \
+                 they opened. Go on with those, or ask the owner to open one in Switchyard."
+            )));
+        }
+        Ok(())
+    }
+
+    /// A new agent that an agent on Core's computer asked for, within what such agents may have.
+    /// The lock is held from the count to the new session, so calls that come together cannot
+    /// pass together. A refused call is not counted.
+    async fn open_for_agents_here(
+        &self,
+        session: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
+    ) -> ApiResult {
+        let openings = self.openings.of(LOCAL_HOST);
+        let mut opened = openings.lock().await;
+        // The caller has given up while it waited: it must not get an agent it will not see.
+        if caller::is_gone() {
+            return Err(conflict("the caller went away before the agent was opened"));
+        }
+        self.check_room_for_agents_here()?;
+        let now = self.now();
+        opened.retain(|at| now - *at < OPENED_WITHIN);
+        if opened.len() >= OPENED_BY_AGENTS_HERE {
+            return Err(conflict(format!(
+                "Agents on this computer opened {OPENED_BY_AGENTS_HERE} agents in the last {} \
+                 minutes. Go on without a new one, or ask the owner to open it in Switchyard.",
+                OPENED_WITHIN.num_minutes()
+            )));
+        }
+        let answer = self
+            .sessions_create_resuming(session, resume, opened_by)
+            .await?;
+        opened.push(now);
+        Ok(answer)
+    }
+
     /// A new agent asked for over a host's link, within what one host may have.
     async fn open_for_host(
         &self,
@@ -113,6 +268,8 @@ impl Engine {
         host: &str,
         opener: &str,
         session: CreateSession,
+        resume: Option<String>,
+        opened_by: Option<OpenedBy>,
     ) -> ApiResult {
         let openings = self.openings.of(host);
         let mut opened = openings.lock().await;
@@ -134,7 +291,9 @@ impl Engine {
                 OPENED_WITHIN.num_minutes()
             )));
         }
-        let answer = self.sessions_create(session).await?;
+        let answer = self
+            .sessions_create_resuming(session, resume, opened_by)
+            .await?;
         opened.push(now);
         Ok(answer)
     }
@@ -221,6 +380,24 @@ mod tests {
             Arc::new(http),
             EventBus::new(),
         )
+    }
+
+    #[tokio::test]
+    async fn a_caller_whose_process_is_unknown_is_served_as_the_owner() {
+        let dir = private_tempdir();
+        let engine = engine_in(dir.path());
+        let session = serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
+        let answer = peer::serve(None, engine.create_for_caller(&Scope::Local, session, None))
+            .await
+            .unwrap();
+        let opened: Session = serde_json::from_value(answer).unwrap();
+        assert_eq!(
+            opened.opened_by,
+            Some(OpenedBy {
+                agent: None,
+                host: LOCAL_HOST.into()
+            })
+        );
     }
 
     #[tokio::test]

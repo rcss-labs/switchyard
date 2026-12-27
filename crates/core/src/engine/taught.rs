@@ -99,8 +99,7 @@ pub(super) struct Kept {
 }
 
 /// Works out what is kept, and tells the apps when the text is another than it was.
-pub(super) async fn taught_loop(engine: Arc<Engine>) {
-    let mut told = engine.local_taught_text();
+pub(super) async fn taught_loop(engine: Arc<Engine>, mut told: String) {
     loop {
         let yumdrake = engine.yumdrake_env(LOCAL_HOST).await.gap.is_none()
             && engine.cli_takes_yumdrake(LOCAL_HOST).await;
@@ -191,5 +190,49 @@ mod tests {
             );
             assert!(name.is_empty() || !text.contains(name), "{name:?}: {text}");
         }
+    }
+
+    fn engine(dir: &std::path::Path) -> Arc<Engine> {
+        let mut cfg = crate::config::CoreConfig::from_env().unwrap();
+        cfg.home = dir.join("home");
+        cfg.data_dir = dir.join("data");
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        Engine::new(
+            cfg,
+            Arc::new(switchyard_store::Store::open_in_memory().unwrap()),
+            Arc::new(switchyard_secrets::Broker::new(Arc::new(
+                switchyard_secrets::SystemRunner,
+            ))),
+            Arc::new(switchyard_intake::FakeHttp::new(|_| unreachable!())),
+            crate::bus::EventBus::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_setting_changed_before_the_loop_first_runs_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let mut settings = engine.settings();
+        settings.plan_reports = false;
+        engine.store.put_settings(&settings).unwrap();
+        let told = engine.local_taught_text();
+        settings.plan_reports = true;
+        engine.store.put_settings(&settings).unwrap();
+        let (tx, mut lines) = tokio::sync::mpsc::channel(16);
+        let kill = Arc::new(tokio::sync::watch::channel(false).0);
+        engine.bus.subscribe(1, tx, kill);
+        let task = tokio::spawn(taught_loop(engine.clone(), told));
+        let told_now = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(line) = lines.recv().await {
+                if line.contains("\"plan_changed\"") {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        task.abort();
+        assert!(told_now, "the change made before the first run is told");
     }
 }

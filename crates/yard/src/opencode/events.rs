@@ -48,6 +48,10 @@ const RETRY: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(45);
 /// Sessions asked about after a new connection, at most.
 const MAX_SESSIONS: usize = 200;
+/// Connections in a row that are given up because a list cannot be read. At `RETRY` apart this
+/// is past the time after which Core hears that nothing can be seen. The last one is taken as it
+/// is, so that a list that is never given does not leave the agent without events for good.
+const UNREAD_TRIES: u32 = 8;
 
 /// The producing end of the queue. Only the reader thread puts, so a check of the byte count
 /// followed by the add cannot be overtaken.
@@ -142,11 +146,23 @@ pub fn read(api: Api, root: String, stop: Arc<AtomicBool>) -> Events {
         let mut known = BTreeSet::from([root]);
         let mut connected_before = false;
         let mut up = false;
+        let mut unread = 0;
         while !stop.load(Ordering::SeqCst) {
             let began = Instant::now();
             if let Some(stream) = api.stream(&path) {
                 let lines = lines_of(BufReader::new(stream));
-                let resync = |known: &mut BTreeSet<String>| snapshot(&api, known);
+                let resync = |known: &mut BTreeSet<String>| {
+                    let now = snapshot(&api, known)?;
+                    unread = if now.unread { unread + 1 } else { 0 };
+                    match unread {
+                        0 => Some(now),
+                        UNREAD_TRIES.. => {
+                            unread = 0;
+                            Some(now)
+                        }
+                        _ => None,
+                    }
+                };
                 up = follow(&lines, SILENCE, &out, &mut known, !connected_before, resync);
                 connected_before |= up;
             }
@@ -300,16 +316,20 @@ pub fn snapshot(api: &Api, known: &mut BTreeSet<String>) -> Option<Snapshot> {
     ask.extend(known.iter().filter(|id| !active.contains(*id)).cloned());
     let mut sessions = Vec::new();
     let mut at = 0;
+    let mut unread = false;
     while at < ask.len().min(MAX_SESSIONS) {
         let id = ask[at].clone();
         at += 1;
         let base = format!("/api/session/{id}");
-        sessions.push(SessionNow {
+        let now = SessionNow {
             info: data_of(api, &base),
             permissions: list_of(api, &format!("{base}/permission")),
             forms: list_of(api, &format!("{base}/form")),
             id: id.clone(),
-        });
+        };
+        // Only a session that runs can have something open.
+        unread |= active.contains(&id) && (now.permissions.is_none() || now.forms.is_none());
+        sessions.push(now);
         let children = list_of(api, &format!("/api/session?parentID={id}")).unwrap_or_default();
         for child in children {
             // Only what says it is a child of this one: the query may not be heeded.
@@ -323,7 +343,11 @@ pub fn snapshot(api: &Api, known: &mut BTreeSet<String>) -> Option<Snapshot> {
             }
         }
     }
-    Some(Snapshot { active, sessions })
+    Some(Snapshot {
+        active,
+        sessions,
+        unread,
+    })
 }
 
 #[cfg(test)]
@@ -339,6 +363,7 @@ mod tests {
         Some(Snapshot {
             active: BTreeSet::new(),
             sessions: Vec::new(),
+            unread: false,
         })
     }
 

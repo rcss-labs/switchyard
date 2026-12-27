@@ -379,6 +379,57 @@ CASES
   expect "the owner's file is not changed" test "$(md5sum ~/.config/opencode/opencode.jsonc)" = "$before"
 }
 
+# What a request asks for, when the configuration asks for every action; and which fields the tools
+# take. Each request is allowed once; one call may ask more than once. A model named gpt-5 is offered
+# other tools for files, so one turn goes to the stand-in under that name.
+other_permissions() {
+  say "== 13: what a permission asks for, when everything asks"
+  local s case n=0 id
+  stop_servers
+  new_data
+  mkdir -p "$HOME/outside"
+  echo "outside the project" >"$HOME/outside/there.txt"
+  echo old >"$work/inside.txt"
+  OPENCODE_CONFIG_CONTENT='{"permissions":[{"action":"*","resource":"*","effect":"ask"}],"providers":{"trial":{"models":{"gpt-5":{"capabilities":{"tools":true,"input":["text"],"output":["text"]},"limit":{"context":100000,"output":4000}}}}}}' serve
+  record permission_other
+  for case in outread outwrite outshell inedit; do
+    n=$((n + 1))
+    s=$(new_session)
+    prompt "$s" "CASE:$case"
+    for _ in $(seq 300); do
+      for id in $(pending "$s" | json '" ".join(r["id"] for r in v["data"])'); do
+        decide "$s" "$id" '{"decision":"once"}' >/dev/null
+      done
+      (($(count '"type":"session.execution.\(succeeded\|failed\|interrupted\)"') >= n)) && break
+      sleep 0.1
+    done
+    ended "$n"
+  done
+  stop_record
+  show 'permission\.asked|session\.tool\.(called|failed)'
+  expect "13: every case asked" test "$(count '"type":"permission.asked"')" -ge 4
+  expect "13: every call ran" test "$(count '"type":"session.tool.success"')" = 4
+  expect "13: a call outside the project asks for more than its own action" \
+    test "$(count '"action":"external_directory"')" -ge 1
+  s=$(new_session)
+  api -o /dev/null -X POST "$B/api/session/$s/model" -d '{"model":{"providerID":"trial","id":"gpt-5"}}'
+  prompt "$s" "CASE:plain other tools"
+  answered "$s" 1
+  # The last request of each of the two models names its tools.
+  python3 -I - /tmp/provider.log >"$out/tool_fields.jsonl" <<'PY'
+import json, sys
+bodies = [json.loads(line)["body"] for line in open(sys.argv[1])]
+last = {b["model"]: b["tools"] for b in bodies if b.get("tools")}
+fields = {t["function"]["name"]: list(t["function"]["parameters"].get("properties", {}))
+          for model in ("scripted", "gpt-5") for t in last[model]}
+for name, names in fields.items():
+    print(json.dumps({"tool": name, "fields": names}))
+PY
+  say "13: the fields of each tool:"
+  sed 's/^/    /' "$out/tool_fields.jsonl"
+  stop_servers
+}
+
 python3 -I "$HOME/provider.py" --log /tmp/provider.log >/tmp/provider.out 2>&1 &
 provider=$!
 opencode --version
@@ -701,6 +752,7 @@ wrong_password
 two_on_data
 totals_after_restart
 config_by_environment
+other_permissions
 first_prompt
 real_order
 

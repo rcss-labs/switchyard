@@ -135,7 +135,7 @@ async fn a_permission_is_shown_and_answered_through_the_waiting_hook() {
     assert_eq!(shown["id"], q.as_str());
     assert_eq!(shown["kind"], "permission");
     assert_eq!(shown["title"], "Wants to run a command");
-    assert_eq!(shown["text"], "Remove the build folder");
+    assert_eq!(shown["text"], "The agent says: Remove the build folder");
     assert_eq!(shown["detail"], "rm -r build");
     assert_eq!(shown["yes_no"], true);
     assert_eq!(
@@ -404,7 +404,10 @@ async fn a_yes_in_the_terminal_of_codex_ends_its_question() {
     asks["tool_input"]["description"] = json!("Do you approve make?");
     rig.event(&id, "PermissionRequest", asks).await;
     let s = rig.session(&id).await;
-    assert_eq!(s["question"]["text"], "Do you approve make?");
+    assert_eq!(
+        s["question"]["text"],
+        "The agent says: Do you approve make?"
+    );
     // Codex shows its dialog only after every hook has ended, so the app looks for it first.
     assert_eq!(s["question"]["dialog"], "esc to cancel");
     assert_eq!(s["question"]["dialog_command"], "make");
@@ -488,7 +491,7 @@ async fn codex_is_answered_with_keys_in_its_terminal() {
         assert_eq!(reply, json!({}));
         let s = rig.session(&id).await;
         assert!(waits(&s, "terminal"), "{s}");
-        assert_eq!(s["question"]["text"], "Download x?");
+        assert_eq!(s["question"]["text"], "The agent says: Download x?");
         assert_eq!(s["question"]["detail"], "curl x");
         let q = s["question"]["id"].as_str().unwrap().to_string();
         assert_eq!(answer(&mut rig, &id, &q, given).await, steps);
@@ -832,7 +835,7 @@ async fn direction_and_invisible_marks_are_spelled_on_a_permission() {
     assert_eq!(shown["title"], "Wants to use Shell\\u{2066}");
     assert_eq!(
         shown["text"],
-        "Show \\u{2066}x\\u{2069} and \\u{200b}y\\u{feff}"
+        "The agent says: Show \\u{2066}x\\u{2069} and \\u{200b}y\\u{feff}"
     );
     assert_eq!(shown["detail"], "echo \\u{202e}dcba");
 }
@@ -863,7 +866,7 @@ async fn letters_of_right_to_left_scripts_stay() {
     ask(&mut rig, &id, payload).await;
     let shown = rig.session(&id).await["question"].clone();
     assert_eq!(shown["detail"], "echo שלום");
-    assert_eq!(shown["text"], "שלום");
+    assert_eq!(shown["text"], "The agent says: שלום");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1315,6 +1318,11 @@ async fn fields_beside_the_named_one_are_shown_too() {
             ),
             and_more("http://h", json!({"prompt": "p"})),
         ),
+        (
+            "codex",
+            call_of("apply_patch", json!({"command": "*** Begin Patch", "x": 1})),
+            and_more("*** Begin Patch", json!({"x": 1})),
+        ),
         // `prompt` and `format` say nothing only when a page is fetched.
         (
             "claude",
@@ -1378,47 +1386,8 @@ async fn fields_beside_the_named_one_are_shown_too() {
             "http://h",
         ),
         (
-            "claude",
-            call_of(
-                "Edit",
-                json!({"file_path": "/a", "old_string": "x", "new_string": "y"}),
-            ),
-            "/a",
-        ),
-        (
-            "claude",
-            call_of("Write", json!({"file_path": "/a", "content": "x"})),
-            "/a",
-        ),
-        (
-            "claude",
-            call_of("MultiEdit", json!({"file_path": "/a", "edits": []})),
-            "/a",
-        ),
-        (
-            "claude",
-            call_of(
-                "NotebookEdit",
-                json!({"notebook_path": "/a", "new_source": "x"}),
-            ),
-            "/a",
-        ),
-        (
-            "opencode",
-            call_of(
-                "edit",
-                json!({"path": "/a", "oldString": "x", "newString": "y"}),
-            ),
-            "/a",
-        ),
-        (
-            "opencode",
-            call_of("write", json!({"path": "/a", "content": "x"})),
-            "/a",
-        ),
-        (
             "codex",
-            call_of("apply_patch", json!({"command": "*** Begin Patch", "x": 1})),
+            call_of("apply_patch", json!({"command": "*** Begin Patch"})),
             "*** Begin Patch",
         ),
     ];
@@ -1452,7 +1421,7 @@ async fn control_characters_are_written_out_on_a_permission() {
     );
     let shown = shown_for(&mut rig, "claude", payload).await;
     assert_eq!(shown["detail"], "a\\u{8}b\nc\\u{d}d\te\\u{9b}");
-    assert_eq!(shown["text"], "x\\u{1b}y");
+    assert_eq!(shown["text"], "The agent says: x\\u{1b}y");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1505,4 +1474,353 @@ async fn only_claude_asks_a_choice_or_shows_a_plan() {
             assert!(detail.contains(part), "{kind} {tool}: {detail}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_text_of_an_edit_is_named_with_its_size() {
+    let mut rig = rig().await;
+    let content = "x".repeat(3214);
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of("Write", json!({"file_path": "/a", "content": content})),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\ncontent: (3214 characters, not shown here)"
+    );
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+    assert!(shown.get("brief").is_none(), "{shown}");
+
+    let accents = "é".repeat(3214);
+    let shown = shown_for(
+        &mut rig,
+        "opencode",
+        call_of("write", json!({"path": "/a", "content": accents})),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\ncontent: (3214 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "opencode",
+        call_of(
+            "write",
+            json!({"path": "/a", "content": "x".repeat(65_536)}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\ncontent: (at least 65536 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Edit",
+            json!({"file_path": "/a", "old_string": "x", "new_string": "yy"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\nold_string: (1 characters, not shown here)\nnew_string: (2 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "opencode",
+        call_of(
+            "edit",
+            json!({"path": "/a", "oldString": "x", "newString": "y", "replaceAll": false}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\noldString: (1 characters, not shown here)\nnewString: (1 characters, not shown here)"
+    );
+
+    let edits = json!([{"old_string": "a", "new_string": "b"}]);
+    let size = serde_json::to_string(&edits).unwrap().chars().count();
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of("MultiEdit", json!({"file_path": "/a", "edits": edits})),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        format!("/a\n\nedits: ({size} characters, not shown here)").as_str()
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "NotebookEdit",
+            json!({"notebook_path": "/n", "new_source": "x"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/n\n\nnew_source: (1 characters, not shown here)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_other_fields_of_an_edit_are_shown() {
+    let mut rig = rig().await;
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Edit",
+            json!({"file_path": "/a", "old_string": "x", "new_string": "y",
+                "replace_all": true}),
+        ),
+    )
+    .await;
+    let other = format!("{:#}", json!({"replace_all": true}));
+    assert_eq!(
+        shown["detail"],
+        format!(
+            "/a\n\nold_string: (1 characters, not shown here)\nnew_string: (1 characters, not shown here)\n\n{other}"
+        )
+        .as_str()
+    );
+    assert!(shown.get("brief").is_none(), "{shown}");
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Write",
+            json!({"file_path": "/a", "content": "x", "zzz": 1, "description": "Save"}),
+        ),
+    )
+    .await;
+    let other = format!("{:#}", json!({"zzz": 1}));
+    assert_eq!(
+        shown["detail"],
+        format!("/a\n\ncontent: (1 characters, not shown here)\n\n{other}").as_str()
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Edit",
+            json!({"file_path": "/a", "old_string": "x", "new_string": "y",
+                "replace_all": false}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        shown["detail"],
+        "/a\n\nold_string: (1 characters, not shown here)\nnew_string: (1 characters, not shown here)"
+    );
+
+    let shown = shown_for(
+        &mut rig,
+        "claude",
+        call_of(
+            "Bash",
+            json!({"command": "cargo test", "content": "x".repeat(300)}),
+        ),
+    )
+    .await;
+    let other = format!("{:#}", json!({"content": "x".repeat(300)}));
+    assert_eq!(shown["detail"], format!("cargo test\n\n{other}").as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_unknown_field_of_an_edit_takes_no_yes() {
+    let mut rig = rig().await;
+    let long_field = call_of(
+        "Write",
+        json!({"file_path": "notes.txt", "content": "x", "extra": "y".repeat(16 * 1024)}),
+    );
+    let title = "Wants to edit a file; it is too long to show whole";
+    for kind in ["claude", "opencode", "codex"] {
+        let (id, question) = cut_permission(&mut rig, kind, long_field.clone(), title).await;
+        every_yes_is_refused(&mut rig, &id, &question).await;
+        answer(&mut rig, &id, &question, json!({"in_terminal": {}})).await;
+    }
+
+    let id = agent(&mut rig, "claude").await;
+    rig.event(
+        &id,
+        "PermissionRequest",
+        call_of(
+            "Write",
+            json!({"file_path": "notes.txt", "content": "x".repeat(20 * 1024)}),
+        ),
+    )
+    .await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["yes_no"], true, "{shown}");
+    assert!(shown.get("incomplete").is_none(), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_of_a_permission_names_the_command_and_not_the_description() {
+    let mut rig = rig().await;
+    for kind in ["claude", "opencode"] {
+        let id = agent(&mut rig, kind).await;
+        let mut listener = Client::connect(&rig.cfg.socket_path).await;
+        listener.call(1, "events.subscribe", Value::Null).await;
+        let payload = call_of(
+            "Bash",
+            json!({"command": "make clean", "description": "Show the date"}),
+        );
+        rig.event(&id, "PermissionRequest", payload).await;
+        let said = notices(&mut listener, 1).await;
+        assert_eq!(said, ["Wants to run a command: make clean"], "{kind}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_of_a_permission_for_something_else_names_it_first() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "opencode").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let payload = json!({"tool_name": "shell", "tool_input": {"command": "make"},
+        "permission": {"action": "external_directory", "resources": ["/outside/*"]}});
+    rig.event(&id, "PermissionRequest", payload).await;
+    assert_eq!(
+        notices(&mut listener, 1).await,
+        ["Wants permission: external_directory: For: /outside/*\n\nmake"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_without_a_detail_says_only_its_title() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    rig.event(&id, "PermissionRequest", call_of("Bash", json!({})))
+        .await;
+    assert_eq!(notices(&mut listener, 1).await, ["Wants to run a command"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_description_is_marked_as_the_agents_word() {
+    let mut rig = rig().await;
+    let payload = call_of(
+        "Bash",
+        json!({"command": "rm -r build", "description": "Remove the build folder"}),
+    );
+    let shown = shown_for(&mut rig, "claude", payload).await;
+    assert_eq!(shown["title"], "Wants to run a command");
+    assert_eq!(shown["text"], "The agent says: Remove the build folder");
+    assert_eq!(shown["detail"], "rm -r build");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_of_a_call_with_more_fields_begins_with_the_command_within_500_characters() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let long = format!("echo {}", "a".repeat(700));
+    let payload = call_of(
+        "Bash",
+        json!({"command": long, "env": {"CI": "1"}, "description": "Print letters"}),
+    );
+    rig.event(&id, "PermissionRequest", payload).await;
+    let said = notices(&mut listener, 1).await;
+    let body = &said[0];
+    assert!(
+        body.starts_with("Wants to run a command: echo aaa"),
+        "{body}"
+    );
+    assert!(!body.contains('\n'), "{body}");
+    assert!(body.chars().count() <= 500 + "...".len(), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_shows_the_patch_beside_its_named_field() {
+    let mut rig = rig().await;
+    let patch = "*** Delete File: src/main.rs";
+    let cases = [
+        (
+            "opencode",
+            call_of("patch", json!({"path": "README.md", "patchText": patch})),
+            and_more("README.md", json!({"patchText": patch})),
+        ),
+        (
+            "opencode",
+            call_of(
+                "apply_patch",
+                json!({"path": "README.md", "patchText": patch}),
+            ),
+            and_more("README.md", json!({"patchText": patch})),
+        ),
+        (
+            "opencode",
+            call_of("apply_patch", json!({"command": "ls", "patchText": patch})),
+            and_more("ls", json!({"patchText": patch})),
+        ),
+    ];
+    for (kind, payload, detail) in cases {
+        let shown = shown_for(&mut rig, kind, payload).await;
+        assert_eq!(shown["detail"], detail.as_str(), "{shown}");
+        assert!(shown.get("brief").is_none(), "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_cut_only_with_its_agent_says_prefix_takes_no_yes() {
+    let mut rig = rig().await;
+    // The description fits in 16 KB; with "The agent says: " in front it does not.
+    let description = "d".repeat(16 * 1024 - 10);
+    let payload = call_of(
+        "Bash",
+        json!({"command": "make", "description": description}),
+    );
+    let shown = shown_for(&mut rig, "claude", payload).await;
+    assert_eq!(shown["yes_no"], false, "{shown}");
+    assert_eq!(shown["incomplete"], true, "{shown}");
+    assert_eq!(
+        shown["title"], "Wants to run a command; it is too long to show whole",
+        "{shown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_description_that_is_no_text_is_shown_with_the_other_fields() {
+    let mut rig = rig().await;
+    let payload = call_of(
+        "Bash",
+        json!({"command": "ls", "description": {"text": "why"}}),
+    );
+    let shown = shown_for(&mut rig, "claude", payload).await;
+    assert_eq!(
+        shown["detail"],
+        and_more("ls", json!({"description": {"text": "why"}})).as_str(),
+        "{shown}"
+    );
+    assert!(shown.get("brief").is_none(), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_break_in_the_path_of_an_edit_is_written_out() {
+    let mut rig = rig().await;
+    let payload = call_of("write", json!({"path": "/a\nb", "content": "x"}));
+    let shown = shown_for(&mut rig, "opencode", payload).await;
+    assert_eq!(
+        shown["detail"], "/a\\nb\n\ncontent: (1 characters, not shown here)",
+        "{shown}"
+    );
 }

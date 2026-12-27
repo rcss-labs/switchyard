@@ -498,6 +498,16 @@ pub struct TokenUsage {
     pub unpriced_models: Vec<String>,
 }
 
+/// Who opened an agent that was not opened in an app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenedBy {
+    /// The name of the agent that opened it; absent for any other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The computer that asked: "local" or a host's name.
+    pub host: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -570,6 +580,9 @@ pub struct Session {
     /// to the owner; nothing is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_agents: Vec<String>,
+    /// Who opened it, when it was not opened in an app. Kept for the life of the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<OpenedBy>,
     /// Who runs the agent's CLI right now. Absent (`none`) for an old Core.
     #[serde(default, skip_serializing_if = "TerminalStatus::is_none")]
     pub terminal: TerminalStatus,
@@ -1509,5 +1522,36 @@ mod tests {
             .is_none());
         question.brief = true;
         assert_eq!(serde_json::to_value(&question).unwrap()["brief"], true);
+    }
+
+    #[test]
+    fn a_session_without_opened_by_reads_and_leaves_it_out() {
+        let sent = r#"{"id":"s1","name":"api-fix","agent":"codex","host":"local",
+            "workspace_kind":"scratch","path":"/w","tmux_target":"","state":"running",
+            "created_at":"2026-12-26T10:00:00Z","updated_at":"2026-12-26T10:00:00Z"}"#;
+        let mut session: Session = serde_json::from_str(sent).unwrap();
+        assert_eq!(session.opened_by, None);
+        let written = serde_json::to_value(&session).unwrap();
+        assert!(written.get("opened_by").is_none());
+
+        session.opened_by = Some(OpenedBy {
+            agent: Some("planner".into()),
+            host: "local".into(),
+        });
+        let written = serde_json::to_value(&session).unwrap();
+        assert_eq!(
+            written["opened_by"],
+            serde_json::json!({"agent": "planner", "host": "local"})
+        );
+        let read: Session = serde_json::from_value(written).unwrap();
+        assert_eq!(read, session);
+        session.opened_by = Some(OpenedBy {
+            agent: None,
+            host: "local".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&session).unwrap()["opened_by"],
+            serde_json::json!({"host": "local"})
+        );
     }
 }

@@ -18,6 +18,8 @@ struct KindInfo {
     QJsonObject abilities;
     /// The file of rules the tool reads ("CLAUDE.md", "AGENTS.md"); empty when Core does not say.
     QString rulesFile;
+    /// The sentence the page of every agent of this kind shows, e.g. what it does without asking; empty when Core does not say.
+    QString asksLess;
     bool can(const char *ability) const { return abilities.value(QLatin1String(ability)).toBool(false); }
     /// How an answer reaches the agent: "hook", "api", "keys" or a word this app does not know.
     QString answers() const { return abilities.value(QLatin1String("answers")).toString(); }

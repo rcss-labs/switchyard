@@ -132,6 +132,8 @@ QString stateGroup(SessionState state);
 int groupOrder(const QString &group);
 /// "Other agents work in this folder too: A, B"; at most three names, then how many more. Empty without names.
 QString otherAgentsLine(const QStringList &names);
+/// "Opened by the agent NAME", or "Not opened in the app" for any other program, such as `yard new`; empty when Core does not say.
+QString openedByLine(const sy::Session &session);
 
 struct AgentTraits {
     static QString id(const Session &s) { return s.id; }
