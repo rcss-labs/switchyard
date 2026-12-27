@@ -85,7 +85,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `credentials.save` | `{binding, secret?}` | `CredentialBinding` (see "Credentials"; the value is never returned) |
 | `credentials.delete` | `{name}` | `{}` |
 | `hosts.list` | none | `Host[]` |
-| `hosts.add` | `{name, ssh_target, claude_path?, codex_path?}` | `Host`; the same name and target again changes the stored host (see "Finding the agent programs") |
+| `hosts.add` | `{name, ssh_target, link_key?, claude_path?, codex_path?, opencode_path?}` (`link_key`: the 64-hex key Core presents to the host's Runner, made by `yard host add`) | `Host`; the same name and target again changes the stored host (see "Finding the agent programs") |
 | `hosts.remove` | `{name, drop_agents?: bool}` | `{}`; -32005 while an agent runs there. With `drop_agents: true` Core also forgets every agent of that host in any state (its own records only; nothing is touched on that computer), and only while the host is not connected: -32005 otherwise |
 | `hosts.check` | `{name}` | `HostCheck`: link state and, for each CLI on the host, found, version, logged in (see "Direct terminal") |
 | `repos.list` | none | `RepoConfig[]` |
@@ -1558,7 +1558,7 @@ Design and reasons: `docs/direct-terminal.md`. This section is the contract. Cor
 
 `Session` gains, all omitted when empty and defaulted when absent:
 
-- `terminal`: `none` (no run, none wanted), `wanted` (a launch is offered, waiting for a terminal to claim it; text: "Starts when Switchyard is open"), `live` (a run is live in the terminal of a registered client, see `terminals.register`), `elsewhere` (a run is live in a terminal of no registered client: `yard run` or `yard attach` in the owner's own terminal). The field is global, not per client: a client that has a terminal widget for the session but did not claim the live run shows "Open in another window" with "Bring it here" (`runs.claim` with `take_over`).
+- `terminal`: `none` (no run, none wanted), `wanted` (a launch is offered, waiting for a terminal to claim it), `live` (a run is live in the terminal of a registered client, see `terminals.register`), `elsewhere` (a run is live in a terminal of no registered client: `yard run` or `yard attach` in the owner's own terminal). The field is global, not per client: a client that has a terminal widget for the session but did not claim the live run shows "Open in another window" with "Bring it here" (`runs.claim` with `take_over`).
 - `interruption`: how the last run ended without the agent being finished; cleared when the next run starts.
 - `last_message`: the last message of the agent's most recent turn, kept after it ended.
 - `last_event_at`: when the last hook event arrived.

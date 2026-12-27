@@ -1,6 +1,6 @@
 # Switchyard v1 implementation plan
 
-Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` are the shared contract. Each task owns its directory, so tasks run in parallel; T9 joins them.
+This is the build plan of v1, and its tasks already have code in the repository (`crates/*`, `apps/macos`, `apps/kde`, `apps/gnome`); the acceptance checks at the end are not all run, see the last line. Covers M1 to M7 of [design.md](design.md). [api.md](api.md) and `crates/proto` are the shared contract. Each task owns its directory, so tasks run in parallel; T9 joins them.
 
 ## Rules for every task
 

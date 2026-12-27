@@ -228,7 +228,7 @@ yard query NAME '{"find":"orders","filter":{"state":"stuck"}}'
 
 - The first is for Postgres, the second for MongoDB, which takes one command as JSON.
 - `--rows N` and `--timeout SECONDS` lower the limits of the form; 0 is refused. `--json` prints one object a line.
-- One statement in a call.
+- One statement in a call. Without one on the command line, `yard query` reads the statement from standard input.
 - MongoDB 4.4.2 or newer. An older one works only if it knows the command `hello`.
 - Postgres statements begin with `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` or `EXPLAIN`, in any case. After `EXPLAIN` one of `SELECT`, `WITH`, `VALUES` or `TABLE` must follow, and `INTO` may not appear.
 - MongoDB takes one of `find`, `aggregate`, `count`, `distinct`, `listCollections`, `listIndexes`, `listDatabases`, `collStats`, `dbStats`, or `explain` of one of them. `$out`, `$merge`, `$where`, `$function` and `$accumulator` are refused anywhere in it.

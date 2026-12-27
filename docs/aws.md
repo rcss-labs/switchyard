@@ -146,7 +146,7 @@ The brief names the profile of the alarm's account, or of the account that spent
 
 The four permissions above are enough for the Inbox but not for finding a cause. For that, an agent needs to read logs and metrics too. AWS's `ReadOnlyAccess` policy covers them, and also the four. It can read a lot of data as well, such as objects in S3, and what an agent reads goes to its AI provider.
 
-**This limits the profile that the brief names, not the agent.** A read-only profile guides it but does not lock it in: an agent runs with your own configuration. To keep it from a profile that may change things, do not leave that profile signed in where agents run, or set limits in the configuration of Claude Code or Codex.
+**This limits the profile that the brief names, not the agent.** A read-only profile guides it but does not lock it in: an agent runs with your own configuration. To keep it from a profile that may change things, do not leave that profile signed in where agents run, or set its permissions in the configuration of Claude Code, Codex or OpenCode.
 
 ## When something does not work
 

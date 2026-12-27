@@ -15,13 +15,13 @@ Items marked **(call)** were decided by the designer, not by the owner, and are 
 
 ## 0. Terminology
 
-- In the app, each unit of work is an **AI agent**: one Claude Code or Codex instance running in its own workspace. The UI never says "session".
+- In the app, each unit of work is an **AI agent**: one Claude Code, Codex or OpenCode instance running in its own workspace. The UI never says "session".
 - Internally (daemon, API, data model) the same thing is a **Session** record. Wherever this doc says "session", the UI says "agent".
 - An agent is either **sourced** (started from a Jira, GitHub or Slack inbox item) or **blank** (started with "New agent", no source).
 
 ## 1. Intent
 
-A native desktop "operating system" for working with AI coding agents (Claude Code and Codex). It takes work from Jira, GitHub and Slack, turns it into tasks, gives each task its own workspace and agent session, gives agents the stored credentials, and shows in one place what every agent is doing and which ones are waiting on me.
+A native desktop "operating system" for working with AI coding agents (Claude Code, Codex and OpenCode). It takes work from Jira, GitHub and Slack, turns it into tasks, gives each task its own workspace and agent session, gives agents the stored credentials, and shows in one place what every agent is doing and which ones are waiting on me.
 
 Agents already write the code well. What is missing is the layer around them: intake, setup, credentials, and keeping track of many agents at once.
 
@@ -29,7 +29,7 @@ Agents already write the code well. What is missing is the layer around them: in
 
 ### Goals
 
-- Run several Claude Code and Codex agents in parallel and always know which one needs me.
+- Run several Claude Code, Codex and OpenCode agents in parallel and always know which one needs me.
 - Starting a task from a ticket, PR or Slack message takes one click: worktree, branch, brief, agent.
 - Starting a blank agent with no ticket behind it is just as easy, including throwaway scratch work.
 - The live terminal is the center of the app and takes most of the window.
@@ -47,7 +47,7 @@ Agents already write the code well. What is missing is the layer around them: in
 - Cost caps or budgets (visibility only).
 - Gmail intake.
 - An audit log of agent commands.
-- Checking, limiting or approving what an agent does. That belongs in the Claude Code and Codex configuration, mine and the repository's.
+- Checking, limiting or approving what an agent does. That belongs in the Claude Code and Codex configuration, mine and the repository's. The two exceptions are in section 8.
 - Replacing Claude Code or Codex. Switchyard drives them, it does not reimplement them.
 
 ### Anti-goals
@@ -71,14 +71,14 @@ Agents already write the code well. What is missing is the layer around them: in
 | Pains to solve | Parallel agents, task setup, credentials, intake | owner |
 | Audience | Me first, then the DevOps team | owner |
 | Runtime | Local + remote hosts | owner |
-| Autonomy | As in my own terminal. Switchyard has no checks or limits of its own (2026-12-23; replaces the policies, approvals, plan review and sandbox of the first design) | owner |
+| Autonomy | As in my own terminal. Switchyard has no checks or limits of its own, except the two of section 8 (2026-12-23; replaces the policies, approvals, plan review and sandbox of the first design) | owner |
 | Rules | Every agent follows global + repo/folder `AGENTS.md` / `CLAUDE.md` | owner |
 | Rule files | `CLAUDE.md` and `AGENTS.md` kept separate; global layer in the tools' native homes; app shows effective rules, does not enforce | owner |
 | Task start | Worktree + branch, brief, suggested agent | owner |
 | Layout | Sidebar + focus pane | owner |
 | When an agent finishes | Draft PR, update ticket/thread, clean worktree, export to Obsidian — all optional, defaults in settings | owner |
 | Intake | Auto inbox, I pick what goes to an agent | owner |
-| Intake scope | Jira assigned to me; GitHub review requests + my PRs; Slack mentions, saved items, emoji trigger | owner |
+| Intake scope | Jira assigned to me; GitHub review requests + my PRs; Slack messages with the trigger emoji only (mentions and saved items are not fetched, `docs/slack.md`) | owner |
 | Connectors | Direct APIs for intake; MCP servers for agents | owner |
 | Write-back | As me, clearly tagged | owner |
 | Secrets delivery | Credential helpers (AWS, git) + env vars (simple keys) | owner |
@@ -146,9 +146,11 @@ flowchart LR
 | Name | What it is |
 |---|---|
 | **Switchyard** | The desktop app. macOS: SwiftUI + AppKit where needed, menu bar extra, terminals via Ghostty's terminal library, looking like Terminal.app. Kubuntu: Qt 6, QML + Kirigami, tray via KStatusNotifierItem, terminals via the Konsole KPart (fallback: QTermWidget). A client of Switchyard Core; holds no state of its own. |
-| **Switchyard Core** (`switchyard-core`) | The Rust daemon on my machine. Runs as a launchd agent on macOS and a systemd user unit on Linux. Owns agents, tasks, worktrees and scratch folders, the secrets broker, intake pollers, notifications and the SQLite store. |
+| **Switchyard Core** (`switchyard-core`) | The Rust daemon on my machine. Runs as a launchd agent on macOS and a systemd user unit on Linux. Owns agents, worktrees and scratch folders, the secrets broker, intake pollers, notifications and the SQLite store. |
 | **Switchyard Runner** (`switchyard-runner`) | The remote execution component on a remote Debian/Ubuntu host. Makes worktrees and scratch folders there, hands launches to the terminals that ssh opens, and forwards credential-helper and hook calls back to Core over the SSH tunnel. Holds no secrets and no intake **(call)**. |
-| **`yard`** | The CLI over Core's API: `yard attach <agent>`, `yard new`, `yard host add`, and the hook / credential-helper entry points that agents call. |
+| **`yard`** | The CLI over Core's API: `yard attach <agent>`, `yard new`, `yard host add`, `yard connect` and `yard query` for servers and databases, `yard plan`, `yard telemetry`, and the hook / credential-helper entry points that agents call. |
+
+The Rust crates in `crates/`: `proto` (wire types of the API), `store` (SQLite), `workspace` (worktrees, scratch folders, launch commands, rule files), `secrets` (broker and key stores), `intake` (Jira, GitHub, Slack, Yumdrake and AWS sources, briefs, finish steps, Obsidian export), `usage` (token counts from the agents' logs), `extensions` (skills and plugins), `core` (the daemon), `yard` (the CLI), `runner` (transport to a remote host), `update` (signed releases and the helper that installs them), `search` (index of the conversations) and `launcher` (answers the desktop search).
 
 ### 4.2 Terminal model
 
@@ -173,13 +175,15 @@ JSON-RPC 2.0 over a Unix domain socket (`$XDG_RUNTIME_DIR/switchyard.sock` / `~/
 
 | Entity | Key fields |
 |---|---|
-| SourceItem | source (jira/github/slack), external id, URL, title, body snapshot, status, seen/dismissed |
-| Task | id, title, source item, repo, host, created, state |
-| Session (shown as "agent") | id, name, source item (optional; none = manual), agent (claude/codex), host, workspace kind (worktree / folder / scratch), path, branch, graduated-to path, state, started/ended, token usage |
-| CredentialBinding | name, kind (aws-role / 1password / keychain / kwallet / env), reference, TTL, environment variable |
+| SourceItem | source (jira, github, slack, yumdrake, aws), external id, URL, title, body snapshot, status, seen/dismissed |
+| Session (shown as "agent") | id, name, source item (optional; none = manual), agent (claude, codex, opencode), host, workspace kind (worktree / folder / scratch), path, branch, graduated-to path, state (preparing, waiting on me, running, review, done, failed), started/ended, token usage. There is no separate task record: a task is a session with its source item |
+| CredentialBinding | name, kind (aws-role, 1password, keychain, kwallet, secret service, env, AWS Secrets Manager), reference (role ARN, `op://` reference or item name; never a value), TTL, environment variable |
+| Server (per agent) | session, id, protocol (SSH, RDP, Postgres, MongoDB), host, login, key or certificate facts. The password is in the key store and is deleted when the agent is finished, discarded or removed |
 | Host | name, SSH target, daemon version, status |
 | RepoConfig | path, default base branch, default agent, worktree root |
 | Note | session, kind (plan / decision / summary), body, exported-to-Obsidian flag |
+
+Core keeps its data in the data folder (`SWITCHYARD_DATA_DIR` names another one). `switchyard.db` is one SQLite file: settings, source items, sessions with their states and history, notes, usage by day and by model, hosts, repos, credential bindings, the servers of each agent, the Inbox's job and cost-check records, and a heartbeat. The search index is `search.db`. JSON files hold the rest, among them `calendar.json` (accounts and calendars), `telemetry.json` (the installation's id and what was counted), `aws.json` (whether AWS is connected and which logins expired; no token), `plan.json`, `progress.json`, `templates.json`, `teach.json`, `tunnels.json` and `slack-marks.json`. No secret value is in any of them: values are in the key store (Keychain on macOS; Secret Service or KWallet on Linux). Two tables of version 1, `approvals` and `policy_profiles`, are still created but nothing reads or writes them.
 
 ## 6. Agent lifecycle
 
@@ -267,7 +271,10 @@ Each step is optional, with defaults in settings:
 
 ## 8. What an agent may do
 
-Whatever it may do in my own terminal. Switchyard starts the owner's `claude` or `codex` in the session's folder and adds only hooks that report what the agent is doing (docs/api.md, "What an agent reports"). They never decide, hold back or fail a call; the one answer a hook gives is the one the owner clicked in the app (docs/api.md, "Questions"). There are no policies, approvals, plan review or sandbox in Switchyard, and no admin lock on its settings.
+Whatever it may do in my own terminal. Switchyard starts the owner's `claude`, `codex` or `opencode` in the session's folder and adds only hooks that report what the agent is doing (docs/api.md, "What an agent reports"). They never decide, hold back or fail a call; the one answer a hook gives is the one the owner clicked in the app (docs/api.md, "Questions"). For OpenCode, `yard run` reads the agent's private server in place of hooks, and a repository's own OpenCode settings do not load ([opencode.md](opencode.md)). There are no policies, approvals, plan review or sandbox in Switchyard, and no admin lock on its settings. Two limits do apply:
+
+- **Answers.** Core refuses an answer to a question when it comes from a process of an agent, and gives the owner's answer only to the agent that asked. See docs/api.md, "Who may answer".
+- **Agents that open agents.** On this computer all agents together may open 10 agents in 10 minutes and have 20 open at once; the next open is refused. The owner's own opens are not counted. A host has limits of its own (docs/remote.md). See docs/api.md, "Agents that open agents".
 
 Limits for the AI belong in the global configuration of Claude Code and Codex and in the configuration in each repository. Both load as they do in a terminal.
 
@@ -290,7 +297,8 @@ Limits for the AI belong in the global configuration of Claude Code and Codex an
 ### 9.3 Other stores
 
 - **1Password** — a service account.
-- **macOS Keychain / KWallet** — for my own connector tokens (Jira, GitHub, Slack, Yumdrake) and for bindings I add by hand. Accessed by the daemon; agents get those that have a binding, and the Yumdrake agents' token. On macOS any program of the owner can read them.
+- **macOS Keychain, KWallet or Secret Service (GNOME Keyring)** — for my own connector tokens (Jira, GitHub, Slack, Yumdrake) and for bindings I add by hand. Accessed by the daemon; agents get those that have a binding, and the Yumdrake agents' token. On macOS any program of the owner can read them.
+- **AWS Secrets Manager** — a secret of the owner's AWS account, read and written with the `aws` CLI for a binding; the value goes only through the CLI's stdin and stdout.
 
 ### 9.4 Remote hosts
 
@@ -300,7 +308,12 @@ The local daemon is the only secrets broker. A remote agent's credential helpers
 
 - The Inbox does not use 9.2: it reads AWS with the SSO profiles of `~/.aws/config`, and the `aws` command finds and renews the login. Core reads the file, never writes it, and stores no key or token.
 - The only questions: `sts get-caller-identity`, `cloudwatch describe-alarms`, `cloudwatch list-tags-for-resource`, `ce get-anomalies`. No role is assumed and `aws sso login` is never run.
-- An agent on an alarm or a cost is told the name of the profile and nothing is added to its environment. It may do whatever that profile may do, and can use every other profile with a live login (8).
+- An agent on an alarm or a cost is told the name of the profile and nothing is added to its environment. It may do whatever that profile may do, and can use every other profile with a live login (8). The guide is [aws.md](aws.md).
+
+### 9.6 Servers and databases
+
+- The owner adds a server (SSH or RDP) or a database (Postgres or MongoDB) for one agent, by name. The agent runs commands there with `yard connect NAME -- COMMAND` and reads a database with `yard query NAME`. It is not shown the password, which is no lock: the agent runs as the owner. The passwords of an agent's servers are deleted when the agent is finished, discarded or removed; one in review keeps them.
+- A database login is checked, and a query is refused when the login can write. The owner accepts each server's key before anything is sent. The guide is [servers.md](servers.md); it says what this does not protect.
 
 ## 10. Rules: CLAUDE.md and AGENTS.md
 
@@ -331,11 +344,13 @@ Both apps have the same structure and differ only in platform conventions.
     - Running
     - Review
     - Done
+  - Plan and Timeline
   - Skills & Plugins
   - Hosts
   - Settings
+  - Also Questions, Branches, Limits, Logs, Machine, Usage and Search old work. On KDE, Timeline, Branches, Search old work, Logs, Usage, Machine and Skills & Plugins are under Tools, and Hosts is in Settings
 - **Toolbar**: search, **New agent**.
-- **Focus pane** for the selected agent: its terminal, four views of it, and a diagram of who works inside it. The terminal is always there at its full size, and a thin strip of icons on its right opens Brief, Diff, Rules, Info or Workers in a panel laid over it (`docs/superpowers/specs/2026-12-23-agent-side-panel-design.md`, `docs/superpowers/specs/2026-12-23-workers-diagram-design.md`).
+- **Focus pane** for the selected agent: its terminal, and panels about it. The terminal is always there at its full size, and a thin strip of icons on its right opens a panel laid over it: Files, Environment, Servers, Log bundles, Pull request, Brief, Diff, Rules, Info or Workers (the names of the KDE app; GNOME and macOS say Bundles) (`docs/superpowers/specs/2026-12-23-agent-side-panel-design.md`, `docs/superpowers/specs/2026-12-23-workers-diagram-design.md`).
   - **Terminal** — the agent's own CLI (Claude Code or Codex), live and interactive
   - **Brief** — the task brief and source link
   - **Diff** — changes in the worktree vs base branch
@@ -379,7 +394,7 @@ Notifications auto-dismiss after a few seconds so they never sit on top of the c
 2. Send-to-agent sheet (from the inbox) — repo, branch, agent, host, brief preview.
 2a. New agent sheet (blank) — name, workspace (repo / folder / scratch), branch, agent, host, first prompt, remote control.
 3. Agent — header row, banner when needed; terminal fills the rest, with the views of 12.1 over it.
-4. Settings — a side menu with General, Sources, Agents, Repositories, Credentials, Hosts, Finishing work, Templates, Obsidian export, Disk.
+4. Settings — a side menu with General, Sources, Agents, Repositories, Credentials, Hosts, Finishing work, Templates, Obsidian export, Telemetry, Disk.
 
 ### 12.6 Skills & Plugins
 
@@ -398,7 +413,7 @@ Notifications auto-dismiss after a few seconds so they never sit on top of the c
 
 ## 13. Notifications
 
-- Native notifications for: an agent starts to wait for me, agent finished, agent failed, a credential is not available, a new version.
+- Native notifications, among them for: an agent starts to wait for me, agent finished, agent failed, a credential is not available, a new version, a source's login that is refused, pull request checks that failed or a review that came, a meeting that soon begins while agents wait, the one summary after a calendar hold, a server that needs me, and an agent's limit. The kinds are listed in docs/api.md, "Events".
 - Menu bar / tray badge with the "Waiting on me" count, and the same number on the app's icon in the Dock (macOS), Ubuntu's dock and Plasma's task manager.
 - Clicking a notification opens the agent; one that waits for an answer opens at its terminal.
 - Notifications auto-dismiss after about 5 seconds, so they never cover controls for long; the menu bar / tray keeps the waiting count.
@@ -414,6 +429,7 @@ Notifications auto-dismiss after a few seconds so they never sit on top of the c
 - Per agent and per day: tokens and estimated cost for Claude Code and Codex.
 - Source: the agents' own session logs and usage output (Claude Code transcripts under `~/.claude/projects`, Codex sessions under `~/.codex/sessions`). **To verify** which fields each currently exposes.
 - Visibility only; no caps in v1.
+- Telemetry is off until it is switched on in Settings, Telemetry. Then the figures go to a collector of the owner's own, with OpenTelemetry over HTTP. Prompts, answers, commands, file names and paths are never sent. The guide is [telemetry.md](telemetry.md).
 
 ## 16. Security model
 
@@ -426,13 +442,18 @@ Agents run with the owner's rights; Switchyard is no boundary against them. What
 | Secrets leak through Switchyard | Values stay in their store; never in logs, notices, command lines or stored files |
 | A forged update | Packages are signed with the release key |
 | Work is lost when I clean up | Finish and discard refuse a worktree with uncommitted changes |
+| An agent answers a question for me | Core refuses an answer that comes from a process of an agent; the owner's answer goes only to the agent that asked (docs/api.md, "Who may answer") |
+| An agent opens agents in a loop | At most 10 opened in 10 minutes and 20 open at once on this computer (docs/api.md, "Agents that open agents") |
+| An agent reads a server's or a database's password | Not prevented: it is not shown the password, but it runs as the owner and can get it. The password is deleted when the agent is finished. For a database, use a login that can only read; `yard query` refuses one that can write (docs/servers.md) |
+| Telemetry sends my work | Off by default; no prompts, answers, commands, file names or paths; names need their own switch (docs/telemetry.md) |
+| The calendar or AWS login is kept in a file | `calendar.json` and `aws.json` hold no secret; calendar access is read only and AWS has no token (docs/calendar.md, docs/aws.md) |
 
 ## 17. Tech stack
 
 | Part | Choice |
 |---|---|
 | Daemon / CLI | Rust, tokio, rusqlite, serde, `git` CLI for worktrees **(call)** |
-| AWS | aws-sdk-rust (SSO, STS) |
+| AWS | The `aws` CLI, version 2, with the owner's SSO profiles; no AWS SDK |
 | 1Password | `op` CLI with service account token, or 1Password SDK |
 | Keychain / KWallet | The system's `security` tool on macOS, so "Always Allow" outlives an update; Secret Service / KWallet D-Bus on Linux |
 | macOS app | Swift 6, SwiftUI, libghostty, UserNotifications, LocalAuthentication |

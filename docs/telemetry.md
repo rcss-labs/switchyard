@@ -34,7 +34,7 @@ Switchyard keeps the ids of conversations with their token counts in `telemetry.
 
 - Names off is not secrecy. Times, models and the number of agents tell much about a working day to whoever runs the collector.
 - Switchyard cannot tell who is behind the address. A program running as you, an agent too, can change the setting, as it can change every other setting.
-- The preview shows what Switchyard sends, not what Claude Code or Codex send themselves.
+- The preview shows what Switchyard sends, not what Claude Code, Codex or OpenCode send themselves.
 - The collector of `docs/telemetry/compose.yaml` listens on this computer only, and its Grafana lets whoever reaches it in as Admin, with no login.
 
 ## Start the collector
@@ -74,7 +74,7 @@ Without them a computer is sent as `local` or `host`. Tokens and cost never carr
 
 ## The tools' own telemetry
 
-Claude Code and Codex can send telemetry themselves. When they do, Switchyard leaves out the figures they already send, so that nothing is counted twice.
+Claude Code and Codex can send telemetry themselves. When they do, Switchyard leaves out the figures they already send, so that nothing is counted twice. Switchyard does not check OpenCode, so for OpenCode agents it leaves out nothing.
 
 - **Claude Code** sends its own when `CLAUDE_CODE_ENABLE_TELEMETRY=1` and an exporter is named in `OTEL_METRICS_EXPORTER` or `OTEL_LOGS_EXPORTER`. With a metrics exporter, Switchyard leaves out tokens and cost. With a logs exporter, it leaves out tool calls and subagents.
 - **Codex** sends its own when `[otel] exporter` in its config is not `none`. Switchyard then leaves out tokens and tool calls. Cost stays, because Codex sends none.
