@@ -1,7 +1,7 @@
 //! The pull request of an agent. GitHub and the programs are stand-ins; all data is invented.
 
 mod common;
-use common::direct::{config, Yard};
+use common::direct::{config, App, Yard};
 use common::{private_tempdir, Client};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -2395,4 +2395,36 @@ async fn a_tag_and_a_release_that_hold_the_merge_are_each_one_line() {
         assert_eq!(lines[0]["number"], 7);
         assert_eq!(lines[0]["repo"], "acme/tool");
     }
+}
+
+#[tokio::test]
+async fn an_agent_left_stopped_that_takes_a_pull_request_message_comes_back_after_a_quit() {
+    let mut rig = rig().await;
+    let conversation = "11111111-2222-3333-4444-555555555555";
+    let id = "99999999-2222-3333-4444-555555555555";
+    let project = rig.dir.join("home/.claude/projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
+    rig.agent(
+        id,
+        json!({"pr_url": URL, "conversation_id": conversation, "agent_started": true,
+            "state": "waiting_on_me", "waiting_reason": "interrupted",
+            // Used lately: one that was not is left asleep.
+            "last_event_at": "2100-01-01T00:00:00Z"}),
+    );
+    // Where the stand-in for the CLI says that it runs.
+    std::fs::create_dir_all(rig.dir.join(".switchyard")).unwrap();
+    rig.get(id).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.switch_for_test(id).unwrap().leave_stopped();
+    let sent = rig.ok("pulls.send", json!({"id": id, "all": true})).await;
+    assert_eq!(sent["continued"], true, "{sent}");
+    let app = App::open(&rig.cfg, "app-1", None).await;
+    app.hosts(id).await;
+    app.quit();
+    app.with_yard(id, |y| y.launch());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    drop(app);
+    let app = App::open(&rig.cfg, "app-2", None).await;
+    app.hosts(id).await;
 }

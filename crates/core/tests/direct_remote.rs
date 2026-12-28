@@ -1609,3 +1609,119 @@ async fn a_remote_agent_waits_in_its_terminal_for_the_later_launch() {
         "{launch}"
     );
 }
+
+/// The end of the run as one side reports it.
+fn over(run: &Running, cause: &str) -> Value {
+    json!({"session_id": run.id, "run_id": run.run_id, "cause": cause})
+}
+
+#[tokio::test]
+async fn a_stop_that_the_host_does_not_confirm_says_so() {
+    let (mut rig, host) = remote().await;
+    let mut run = running(&mut rig, &host).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let switch = engine.switch_for_test(&run.id).unwrap();
+    let ends = async {
+        let told = run.here.recv_forever().await.unwrap();
+        assert_eq!(told["method"], "restart", "{told}");
+        let report = over(&run, "restart");
+        let sent = std::time::Instant::now();
+        run.here.call(3, "runs.exited", report).await;
+        sent.elapsed()
+    };
+    let (stopped, answered) = tokio::join!(switch.stop(), ends);
+    let error = stopped.unwrap_err();
+    assert_eq!(
+        error.data,
+        Some(json!({"reason": "stop_not_confirmed"})),
+        "{error:?}"
+    );
+    // `yard run` gives a call 10 s.
+    assert!(answered >= Duration::from_secs(7), "{answered:?}");
+    assert!(answered < Duration::from_secs(10), "{answered:?}");
+}
+
+#[tokio::test]
+async fn a_remote_run_without_a_connection_waits_for_the_hosts_word_too() {
+    let (mut rig, host) = remote().await;
+    for said in [true, false] {
+        let mut run = running(&mut rig, &host).await;
+        run.here = Client::connect(&rig.cfg.socket_path).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let engine = rig.core.as_ref().unwrap().engine.clone();
+        let switch = engine.switch_for_test(&run.id).unwrap();
+        let report = over(&run, "terminal_closed");
+        let ends = async {
+            if said {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                ok(&mut run.there, "runs.exited", report).await;
+            }
+        };
+        let (stopped, ()) = tokio::join!(switch.stop(), ends);
+        assert_eq!(stopped.is_ok(), said, "{stopped:?}");
+    }
+}
+
+/// The terminals Core asks this app for, until none comes for a while.
+async fn wanted(app: &mut Client) -> Vec<String> {
+    let mut asked = Vec::new();
+    let quiet = Duration::from_millis(1500);
+    while let Ok(Some(line)) = tokio::time::timeout(quiet, app.recv_forever()).await {
+        if line["params"]["type"] == "terminal_wanted" {
+            asked.push(
+                line["params"]["data"]["session_id"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            );
+        }
+    }
+    asked
+}
+
+/// The loop brings agents back one after another: what it listed may be out of date when it
+/// comes to one.
+async fn switched_while_the_loop_is_busy(offers: bool) {
+    let (mut rig, host) = remote().await;
+    let mut run = running(&mut rig, &host).await;
+    let report = over(&run, "terminal_closed");
+    ok(&mut run.here, "runs.exited", report).await;
+    let s = rig.scratch(json!({"first_prompt": "work"})).await;
+    let local = id_of(&s);
+    let yard = rig.yard(&local).await;
+    yard.close_terminal();
+    yard.ended().await;
+    // The first one the loop takes, the one on screen, does not get on.
+    host.silent(true);
+    let mut app = Client::connect(&rig.cfg.socket_path).await;
+    app.call(1, "events.subscribe", Value::Null).await;
+    let register = json!({"client_id": "app-1", "on_screen": run.id});
+    ok(&mut app, "terminals.register", register).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let switch = engine.switch_for_test(&local).unwrap();
+    switch.stop().await.unwrap();
+    let yard = if offers {
+        switch.offer().await;
+        drop(switch);
+        Some(rig.yard(&local).await)
+    } else {
+        drop(switch);
+        None
+    };
+    host.silent(false);
+    assert_eq!(wanted(&mut app).await, std::slice::from_ref(&run.id));
+    if let Some(yard) = yard {
+        assert_eq!(yard.starts(), 1, "started again");
+    }
+}
+
+#[tokio::test]
+async fn a_switch_that_fits_between_two_resumes_is_not_resumed_again() {
+    switched_while_the_loop_is_busy(true).await;
+}
+
+#[tokio::test]
+async fn an_agent_left_stopped_between_two_resumes_stays_stopped() {
+    switched_while_the_loop_is_busy(false).await;
+}

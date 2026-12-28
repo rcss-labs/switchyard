@@ -796,6 +796,8 @@ impl Engine {
         };
         // A switch of the engine holds this: a retry would start the engine it just stopped.
         let _busy = self.mark_busy(id)?;
+        // It may have changed while the locks were waited for.
+        let session = self.session(id)?;
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
         }
@@ -1488,10 +1490,11 @@ impl Engine {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return;
         }
-        // It may have been ended since the caller looked.
+        // It may have been ended, switched or left stopped since the caller looked.
         if !self
             .session(id)
             .is_ok_and(|s| super::runs::is_live(s.state))
+            || !self.may_be_brought_back(id)
         {
             self.resuming.lock().unwrap().remove(id);
             return;
