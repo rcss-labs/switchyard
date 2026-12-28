@@ -122,7 +122,10 @@ public final class FakeCoreState: @unchecked Sendable {
     /// The answers to `terminal_type`, as "type_id typed" or "type_id reason".
     public var typedAnswers: [String] = []
     /// `sessions.switch_*`, `sessions.conversation` and `sessions.on_limit`, offered when set.
-    public var switchEnabled = false
+    /// With the switch, Settings has its limit default, as a Core with `engine_switch` has it.
+    public var switchEnabled = false {
+        didSet { if switchEnabled { settings.onLimit = settings.onLimit ?? OnLimit.shipped } }
+    }
     /// What `sessions.switch_options` answers; nil: every engine, available, with a tab where the agent has one.
     public var switchOptionsOverride: [SwitchOption]?
     /// The gaps of a session's conversations: `sessions.switch_engine` is refused for them unless `accept_gaps` was sent.

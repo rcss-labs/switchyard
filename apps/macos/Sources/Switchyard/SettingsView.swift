@@ -218,6 +218,10 @@ private struct AgentsPane: View {
                         Text("Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first. A terminal you typed in since the agent's last message gets nothing.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
+                    // An older Core has no default for this: the choice is not shown, and nothing is saved for it.
+                    if draft.wrappedValue.onLimit != nil {
+                        LimitChoiceView(priority: "Default priority", value: Binding(get: { draft.wrappedValue.onLimit ?? .shipped }, set: { draft.wrappedValue.onLimit = $0 }))
+                    }
                     if draft.wrappedValue.suggestAgentByLimits != nil {
                         Toggle("Suggest the tool with more left for new agents", isOn: Binding(get: { draft.wrappedValue.suggestAgentByLimits ?? false }, set: { draft.wrappedValue.suggestAgentByLimits = $0 }))
                     }

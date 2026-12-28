@@ -54,6 +54,18 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
         #expect(r.groups(by: .agent, metric: .cost)[0].tool == .claude)
     }
 
+    /// An agent that switched engines: each entry is shown under the engine that made it, not under the session's current one.
+    @Test func usageOfASwitchedAgentIsShownUnderEachEngine() {
+        var claudeEntry = entry(22, "a", "claude-opus-5-5", usage(0, 10, 6))
+        claudeEntry.agent = .claude
+        var codexEntry = entry(22, "a", "gpt-5-codex", usage(0, 30, 3))
+        codexEntry.agent = .codex
+        let r = UsageReport(history(entries: [claudeEntry, codexEntry], sessions: [session("a", .codex)]), calendar: cal)
+        let byTool = r.groups(by: .tool, metric: .cost)
+        #expect(byTool.map(\.name) == ["Claude Code", "Codex"])
+        #expect(byTool.map(\.value) == [6, 3])
+    }
+
     @Test func workedAndWaitedAreNotAvailableWhenNothingWasRecorded() {
         let none = UsageReport(history(entries: [], sessions: [session("a", worked: nil, waited: nil)]), calendar: cal)
         #expect(none.workedSeconds == nil && none.waitedSeconds == nil)

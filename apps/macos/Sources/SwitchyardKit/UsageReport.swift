@@ -213,7 +213,7 @@ public struct UsageReport: Equatable, Sendable {
             if costKnown(e.usage) { s.cost = (s.cost ?? 0) + e.usage.estimatedCostUsd; anyCost += e.usage.estimatedCostUsd; anyCostKnown = true }
             s.tokens = (s.tokens ?? 0) + tokens; anyTokens += tokens
             if let model = e.model { s.modelCost[model, default: 0] += e.usage.estimatedCostUsd }
-            let agent = sessions[e.sessionId]?.agent
+            let agent = e.agent ?? sessions[e.sessionId]?.agent
             let bucket = UsageBucket(agent)
             var m = perModel[ModelName.display(e.model), default: ModelSum()]
             if costKnown(e.usage) { m.cost = (m.cost ?? 0) + e.usage.estimatedCostUsd }
@@ -278,6 +278,14 @@ public struct UsageReport: Equatable, Sendable {
             }
             let total = known.reduce(0) { $0 + $1.1 }
             return ordered(known.map { group(id: $0.0, name: $0.0, value: $0.1, tools: $0.2, total: total) })
+        }
+        if grouping == .tool {
+            // Each engine's own part of the entries: an agent that switched engines is shown under each of them.
+            let parts = UsageBucket.allCases.map { ($0, period.value(metric, bucket: $0)) }.filter { $0.1 > 0 }
+            let total = parts.reduce(0) { $0 + $1.1 }
+            return ordered(parts.map { bucket, value in
+                group(id: bucket.label, name: bucket.label, value: value, tools: bucket.tool.map { [$0] } ?? [], total: total)
+            })
         }
         let known = (rows + unlistedRows).filter { value($0, metric) != nil }
         let total = known.reduce(0) { $0 + (value($1, metric) ?? 0) }

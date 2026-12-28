@@ -181,6 +181,68 @@ import FakeCoreKit
         #expect(stayed.agent == .codex)
     }
 
+    /// Info shows the Settings default until the owner changes the agent's own choice.
+    @Test func infoSaysFromSettingsUntilItIsChanged() {
+        var settings = CoreSettings()
+        settings.onLimit = OnLimit(on: true, order: [EngineChoice(agent: .codex, used: true)])
+        let fresh = session(agent: .claude)
+        #expect(LimitChoice.current(fresh, settings: settings).value == settings.onLimit)
+        #expect(LimitChoice.current(fresh, settings: settings).source == .settings)
+        var own = fresh
+        own.onLimit = OnLimit(on: false, order: OnLimit.shipped.order)
+        #expect(LimitChoice.current(own, settings: settings).value == own.onLimit)
+        #expect(LimitChoice.current(own, settings: settings).source == .agent)
+    }
+
+    /// A change in Info is for this agent: the Settings default stays where it was.
+    @Test func aChangeInInfoIsForThisAgentOnly() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let defaultBefore = store.settings.onLimit
+        let changed = try await store.engineSwitch.setOnLimit("s1", OnLimit(on: true, order: OnLimit.shipped.order))
+        #expect(changed.onLimit?.on == true)
+        #expect(store.session("s1")?.onLimit?.on == true)
+        #expect(store.settings.onLimit == defaultBefore)
+    }
+
+    /// "Use the default" removes the agent's own choice: it follows Settings again.
+    @Test func useTheDefaultGoesBack() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        _ = try await store.engineSwitch.setOnLimit("s1", OnLimit.shipped)
+        #expect(store.session("s1")?.onLimit != nil)
+        let back = try await store.engineSwitch.setOnLimit("s1", nil)
+        #expect(back.onLimit == nil)
+        #expect(store.session("s1")?.onLimit == nil)
+    }
+
+    /// Turning the switch on says where the conversation goes, and what each ticked engine says of itself.
+    @Test func turningItOnSaysWhatIsGivenAway() throws {
+        let kinds = try FakeKinds.threeKinds
+        let on = OnLimit(on: true, order: OnLimit.shipped.order)
+        let words = LimitChoice.givenAway(on, kinds: kinds)
+        #expect(words == ["At a limit the conversation is given to these engines and their providers without a question.", try #require(kinds.info(.openCode)?.asksLess)])
+        #expect(LimitChoice.givenAway(OnLimit(on: false, order: on.order), kinds: kinds).isEmpty)
+    }
+
+    /// OpenCode tells no limits: where it is ticked and an engine follows it, the Info tab says so.
+    @Test func openCodeNotLastSaysThatItTellsNoLimits() {
+        let note = "OpenCode tells no limits: nothing goes on by itself from it at its own limit."
+        let notLast = OnLimit(on: true, order: [EngineChoice(agent: .openCode, used: true), EngineChoice(agent: .claude, used: true)])
+        #expect(LimitChoice.openCodeNote(notLast) == note)
+        let last = OnLimit(on: true, order: [EngineChoice(agent: .claude, used: true), EngineChoice(agent: .openCode, used: true)])
+        #expect(LimitChoice.openCodeNote(last) == nil)
+        let unticked = OnLimit(on: true, order: [EngineChoice(agent: .openCode, used: false), EngineChoice(agent: .claude, used: true)])
+        #expect(LimitChoice.openCodeNote(unticked) == nil)
+    }
+
+    /// Settings with only the limit switch changed sends that key and no other.
+    @Test func settingsSaveOnlyThisKey() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        var draft = store.settings
+        draft.onLimit = OnLimit(on: true, order: OnLimit.shipped.order)
+        #expect(await store.saveSettings(draft))
+        #expect(server.state.savedSettingsKeys.last == ["on_limit"])
+    }
+
     @Test func movingKeepsEveryEngine() {
         let order = AgentKind.switchEngines.map { EngineChoice(agent: $0, used: true) }
         #expect(EngineSwitchModel.move(order, 0, by: 1).map(\.agent) == [.codex, .claude, .openCode])
