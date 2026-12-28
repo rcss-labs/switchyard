@@ -63,7 +63,7 @@ import FakeCoreKit
         let model = AppModel(store: store, terminals: registry)
         store.start(); defer { store.stop() }
         for _ in 0..<100 where !store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 800), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let window = UnconstrainedWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 800), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: RootView().environment(store).environment(model))
         window.setContentSize(NSSize(width: 1300, height: 800))
@@ -157,6 +157,12 @@ import FakeCoreKit
             #expect(shown.window.firstResponder === shown.terminal)
         }
     }
+}
+
+/// AppKit would cut it down to the screen, 1024 points wide on the CI machine: there a 720 point panel leaves no
+/// terminal to its left, and the test is about the part it leaves.
+private final class UnconstrainedWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }
