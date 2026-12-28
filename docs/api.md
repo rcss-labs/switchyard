@@ -1276,6 +1276,7 @@ Settings.on_limit     OnLimit   {on, order: [{agent, use}]}; a fresh install: of
 SwitchOption          {agent, available, reason?, warning?, has_tab?, limit_reached?, resets_at?}
 ```
 
+- Optional fields and empty lists are left out; booleans are left out when false, except `on` (`OnLimit`), `use` (`EngineChoice`) and `available` (`SwitchOption`), which are always written.
 - The working engine's entry in `engines` keeps only `agent` and `by_itself`; its other values are the session's own (`conversation_id`, `earlier_conversations`, `agent_started`). `Session.conversations_of(agent)` and `all_conversations()` read all of them; a client that does not know `engines` sees the working engine only.
 - `sessions.switch_options {id}` gives every engine once, with why it cannot be chosen (`reason`), a `warning` (for an engine that is signed out) and whether it has a tab.
 - `sessions.switch_engine {id, agent, remark?, when?, accept_gaps?}` answers as soon as the checks have passed; the rest goes on in the background and `Session.switching` shows it. `when` is `finished` (after the running turn) or `now`. `accept_gaps` says the owner accepts a conversation that could not be read in full. `remark` is the owner's note for the new engine, at most 16 KB; it is never written to a log. Refusals are -32005 with `data.why`:

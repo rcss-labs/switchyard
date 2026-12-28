@@ -51,7 +51,7 @@ pub struct Switching {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineChoice {
     pub agent: AgentKind,
-    #[serde(rename = "use", default, skip_serializing_if = "Not::not")]
+    #[serde(rename = "use", default)]
     pub used: bool,
 }
 
@@ -59,7 +59,7 @@ pub struct EngineChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OnLimit {
-    #[serde(default, skip_serializing_if = "Not::not")]
+    #[serde(default)]
     pub on: bool,
     pub order: Vec<EngineChoice>,
 }
@@ -80,7 +80,7 @@ impl Default for OnLimit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwitchOption {
     pub agent: AgentKind,
-    #[serde(default, skip_serializing_if = "Not::not")]
+    #[serde(default)]
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -182,7 +182,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::{AgentKind, Session, Settings};
+    use crate::{AgentKind, EngineChoice, OnLimit, Session, Settings, SwitchOption};
     use serde_json::{json, Value};
 
     fn session_json(extra: Value) -> Session {
@@ -239,6 +239,30 @@ mod tests {
                 (AgentKind::Codex, true),
                 (AgentKind::Opencode, true),
             ]
+        );
+    }
+
+    #[test]
+    fn what_is_off_is_said() {
+        let on_limit = serde_json::to_value(OnLimit::default()).unwrap();
+        assert_eq!(on_limit["on"], json!(false));
+        let unticked = EngineChoice {
+            agent: AgentKind::Codex,
+            used: false,
+        };
+        assert_eq!(serde_json::to_value(unticked).unwrap()["use"], json!(false));
+        let unavailable = SwitchOption {
+            agent: AgentKind::Opencode,
+            available: false,
+            reason: None,
+            warning: None,
+            has_tab: false,
+            limit_reached: false,
+            resets_at: None,
+        };
+        assert_eq!(
+            serde_json::to_value(unavailable).unwrap()["available"],
+            json!(false)
         );
     }
 
