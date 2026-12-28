@@ -990,7 +990,10 @@ impl Engine {
             s.agent_started &= s.agent != AgentKind::Opencode;
             true
         })?;
-        self.start_new_conversation(id);
+        // Claude keeps its conversation's id in the new folder.
+        if moved.agent != AgentKind::Claude {
+            self.start_new_conversation(id);
+        }
         let moved = self.session(&moved.id)?;
         let prompt = format!("This folder moved to {new_path}. Continue the previous task.");
         if moved.agent == AgentKind::Opencode {
@@ -1468,6 +1471,7 @@ impl Engine {
     /// A fresh Codex names its new conversation itself, the others get their id here. What the
     /// ones before used is still counted.
     fn start_new_conversation(&self, id: &str) {
+        self.remove_unbegun(id);
         let _ = self.update_session(id, |s| {
             let new = match s.agent {
                 AgentKind::Claude => Some(uuid::Uuid::new_v4().to_string()),
@@ -1478,17 +1482,50 @@ impl Engine {
         });
     }
 
-    /// Goes on with the conversation that the owner began inside the agent.
-    pub(super) fn follow_conversation(&self, session: &Session, conversation: &str) {
-        // Until something is said in it, the CLI may have written nothing to resume.
-        self.note_unbegun(&session.id, conversation);
+    /// Goes on with the conversation that the owner went to inside the agent.
+    pub(super) fn follow_conversation(&self, session: &Session, conversation: &str, unbegun: bool) {
+        // Until something is said in a new one, the CLI may have written nothing to resume.
+        match unbegun {
+            true => self.note_unbegun(&session.id, conversation),
+            false => self.remove_unbegun(&session.id),
+        }
         let _ = self.update_session(&session.id, |s| {
             change_conversation(s, Some(conversation.to_string()))
         });
     }
 
-    pub(super) fn unbegun_note(&self, id: &str) -> PathBuf {
+    /// Takes the id of a conversation that had none yet.
+    pub(super) fn learn_conversation(&self, id: &str, conversation: &str) {
+        let mut learned = false;
+        let _ = self.update_session(id, |s| {
+            learned = s.conversation_id.is_none();
+            learned && change_conversation(s, Some(conversation.to_string()))
+        });
+        // A blank Codex has named itself, and nothing is said in it yet.
+        if learned && self.noted_unbegun(id).is_some_and(|noted| noted.is_empty()) {
+            self.note_unbegun(id, conversation);
+        }
+    }
+
+    pub(super) fn remove_unbegun(&self, id: &str) {
+        let _ = std::fs::remove_file(self.unbegun_note(id));
+    }
+
+    /// Something is said in the conversation: from now on it must not be silently replaced. An
+    /// event that names another one says nothing of the noted one.
+    pub(super) fn forget_unbegun(&self, id: &str, spoken_in: Option<&str>) {
+        let noted = self.noted_unbegun(id);
+        if noted.is_some_and(|noted| spoken_in.is_none_or(|spoken| spoken == noted)) {
+            self.remove_unbegun(id);
+        }
+    }
+
+    fn unbegun_note(&self, id: &str) -> PathBuf {
         self.cfg.requests_dir().join(format!("{id}.unbegun"))
+    }
+
+    fn noted_unbegun(&self, id: &str) -> Option<String> {
+        std::fs::read_to_string(self.unbegun_note(id)).ok()
     }
 
     fn note_unbegun(&self, id: &str, conversation: &str) {
@@ -1504,8 +1541,9 @@ impl Engine {
     fn is_unbegun(&self, session: &Session) -> bool {
         let current = session.conversation_id.as_deref().unwrap_or_default();
         session.agent != AgentKind::Opencode
-            && std::fs::read_to_string(self.unbegun_note(&session.id))
-                .is_ok_and(|noted| noted == current)
+            && self
+                .noted_unbegun(&session.id)
+                .is_some_and(|noted| noted == current)
     }
 
     /// Builds a launch again that was offered long ago and never claimed.

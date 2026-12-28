@@ -1571,3 +1571,112 @@ async fn starting_over_gives_claude_a_new_conversation() {
     assert!(pair(&again, "--session-id", current), "{:?}", again.argv);
     assert_eq!(earlier, json!([id]));
 }
+
+/// The agent ends with an error, and the owner starts it over.
+async fn started_over(rig: &mut Rig, id: &str) -> (Yard, Launch) {
+    let path = rig.session(id).await["path"].as_str().unwrap().to_string();
+    let exit = Path::new(&path).join(".switchyard/exit");
+    std::fs::write(&exit, "3").unwrap();
+    rig.wait_for(id, "failed", |s| s["state"] == "failed").await;
+    std::fs::remove_file(exit).unwrap();
+    rig.ok("sessions.retry", json!({"id": id, "start_over": true}))
+        .await;
+    let yard = rig.yard(id).await;
+    let launch = yard.launch();
+    (yard, launch)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleared_conversation_something_was_said_in_is_gone_when_its_file_is() {
+    let mut rig = rig().await;
+    let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "the task"})).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    begins(&mut rig, &id, "clear", CLEARED).await;
+    rig.event(&id, "UserPromptSubmit", json!({"session_id": CLEARED}))
+        .await;
+    yard.close_terminal();
+    yard.ended().await;
+    rig.wait_terminal(&id, "none").await;
+
+    let (_, why) = rig.claim_error(&id, json!({})).await;
+    assert!(why.contains("conversation is gone"), "{why}");
+}
+
+fn prompt_of(launch: &Launch) -> Option<&str> {
+    let at = launch.argv.iter().position(|a| a == "--")?;
+    launch.argv.get(at + 1).map(String::as_str)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blank_start_of_codex_is_not_taken_for_a_later_one() {
+    let mut rig = rig().await;
+    let extra = json!({"agent": "codex", "first_prompt": "the task"});
+    let (id, yard, _) = launched(&mut rig, extra).await;
+    begins(&mut rig, &id, "startup", "conv-1").await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    begins(&mut rig, &id, "clear", "conv-2").await;
+    let (yard, blank) = restarted(&mut rig, &id, yard).await;
+    assert_eq!(prompt_of(&blank), None);
+
+    // The blank one names its conversation, and nothing is said in it either.
+    begins(&mut rig, &id, "startup", "conv-3").await;
+    let (yard, again) = restarted(&mut rig, &id, yard).await;
+    assert_eq!(prompt_of(&again), None, "{:?}", again.argv);
+
+    // Starting over, then a restart before the CLI says anything: the task runs again.
+    let _running = yard;
+    let (yard, over) = started_over(&mut rig, &id).await;
+    assert_eq!(prompt_of(&over), Some("the task"));
+    let (_yard, after) = restarted(&mut rig, &id, yard).await;
+    assert_eq!(prompt_of(&after), Some("the task"), "{:?}", after.argv);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_resumed_inside_the_agent_is_followed_when_it_is_known() {
+    let mut rig = rig().await;
+    for agent in ["claude", "codex"] {
+        let (id, _yard, _) = launched(&mut rig, json!({"agent": agent})).await;
+        begins(&mut rig, &id, "startup", &id).await;
+        rig.event(&id, "UserPromptSubmit", json!({})).await;
+        begins(&mut rig, &id, "clear", CLEARED).await;
+        begins(&mut rig, &id, "resume", "somebody-elses").await;
+        begins(&mut rig, &id, "resume", &id).await;
+        assert_eq!(
+            conversations(&mut rig, &id).await,
+            (json!(id), json!([CLEARED])),
+            "{agent}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_learned_conversation_is_listed_once() {
+    let mut rig = rig().await;
+    let extra = json!({"agent": "codex", "first_prompt": "the task"});
+    let (id, yard, _) = launched(&mut rig, extra).await;
+    begins(&mut rig, &id, "startup", "conv-1").await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let _running = yard;
+    let _over = started_over(&mut rig, &id).await;
+    // The owner goes back to the first one inside the new Codex.
+    begins(&mut rig, &id, "resume", "conv-1").await;
+    assert_eq!(
+        conversations(&mut rig, &id).await,
+        (json!("conv-1"), Value::Null)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_conversation_left_behind_is_not_taken_up_by_its_start() {
+    let mut rig = rig().await;
+    let (id, _yard, _) = launched(&mut rig, json!({"agent": "opencode"})).await;
+    let first = rig.session(&id).await["conversation_id"].clone();
+    for conversation in [&json!("ses_new"), &first] {
+        rig.event(&id, "SessionStart", json!({"session_id": conversation}))
+            .await;
+    }
+    assert_eq!(
+        conversations(&mut rig, &id).await,
+        (json!("ses_new"), json!([first]))
+    );
+}
