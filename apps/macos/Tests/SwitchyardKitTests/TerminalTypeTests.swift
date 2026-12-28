@@ -119,4 +119,60 @@ import FakeCoreKit
         #expect(await waitUntil { server.state.typedAnswers.last == "t2 no_terminal" })
         #expect(terminal.typed.isEmpty)
     }
+
+    /// The clean cutoff: the steps are typed after a turn, with no limit stop to say so.
+    @Test func windDownIsTypedWithoutALimit() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 typed"] })
+        #expect(terminal.typed == steps)
+    }
+
+    @Test func windDownIsNotTypedOverTheOwnersText() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        terminal.lineClear = false
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 owner_input"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// The check of the line types nothing, even when steps came with it, and says whether the line is empty.
+    @Test func anEmptyLineIsAnsweredWithoutTyping() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 typed"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    @Test func checkEmptyIsAnsweredWithoutALimit() async throws {
+        let (server, store, _) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 typed"] })
+    }
+
+    @Test func aHalfTypedLineIsAnswered() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        terminal.lineClear = false
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 owner_input"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// A reset still needs the mark of its limit; the two new reasons do not.
+    @Test func limitResetStillNeedsItsMark() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 no_mark"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// Without the time of the last message, neither new reason can tell that the program started before it.
+    @Test func withoutSubmittedAtBothNewReasonsFail() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down", submittedAt: nil))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        server.broadcast(request("t2", client: store.terminalClientId, reason: "check_empty", submittedAt: nil))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed", "t2 failed"] })
+        #expect(terminal.typed.isEmpty)
+    }
 }

@@ -223,8 +223,9 @@ extension AppStore {
     }
     /// `terminal_type`: typed only by the app it was meant for, and never into a prompt line that may hold
     /// the owner's words. Core is told what happened; it tells the owner when nothing was typed.
+    /// `wind_down` types like a reset; `check_empty` types nothing and says whether the line is empty.
     func typeAfterLimit(_ request: TerminalTypeRequest) {
-        guard request.clientId == terminalClientId, request.reason == "limit_reset",
+        guard request.clientId == terminalClientId, ["limit_reset", "wind_down", "check_empty"].contains(request.reason),
               limitRequests.insert(request.typeId).inserted else { return }
         Task {
             let why = await typeOverEmptyLine(request)
@@ -235,21 +236,26 @@ extension AppStore {
     /// nil when every step was typed.
     private func typeOverEmptyLine(_ request: TerminalTypeRequest) async -> NotTyped? {
         let id = request.sessionId
-        guard session(id)?.limitStop != nil else { return .noMark }
+        // Only a reset is about a limit: the other two reasons come whatever the state of the agent.
+        let needsMark = request.reason == "limit_reset"
+        if needsMark, session(id)?.limitStop == nil { return .noMark }
         guard let terminal = questions.terminal?(id), terminal.canType else { return .noTerminal }
         // Not only what came after the last message: a half sentence can be older than it.
         guard terminal.lineClear else { return .ownerInput }
         if let input = terminal.inputAt, let submitted = request.submittedAt, input >= submitted { return .ownerInput }
+        guard request.submittedAt != nil else { return .failed }
         guard !isRestarting, typingAfterLimit.insert(id).inserted else { return .failed }
         defer { typingAfterLimit.remove(id) }
+        // check_empty has no steps: it types nothing, and the empty line is its answer.
+        let steps = request.reason == "check_empty" ? [] : request.steps
         // As it was before the first step, and then after each of the app's own.
         var mark = terminal.inputAt
         var pasted = false
-        for step in request.steps {
+        for step in steps {
             if case .key(.enter) = step, pasted { try? await Task.sleep(for: questions.enterDelay) }
             guard let now = questions.terminal?(id), now === terminal, terminal.canType else { return .noTerminal }
             guard terminal.inputAt == mark else { return .ownerInput }
-            guard session(id)?.limitStop != nil else { return .noMark }
+            if needsMark, session(id)?.limitStop == nil { return .noMark }
             // Enter would accept a dialog.
             guard session(id)?.question?.kind.isDialog != true else { return .failed }
             // A program started since may still be loading, or ask something.
