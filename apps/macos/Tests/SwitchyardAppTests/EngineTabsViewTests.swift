@@ -122,7 +122,7 @@ import FakeCoreKit
             try await shown.press("Continue here")
             #expect(shown.store.engineSwitch.sheet?.agent == .claude)
             #expect(shown.window.attachedSheet != nil)
-            shown.store.engineSwitch.dismiss()
+            shown.store.engineSwitch.dismiss(try #require(shown.store.engineSwitch.sheet).token)
             try await shown.settle()
         }
     }
@@ -144,6 +144,39 @@ import FakeCoreKit
             shown.server.state.setConversation("claude:s1-claude", messages: [])
             try await shown.press("Claude Code, paused")
             #expect(shown.element("No messages to show.") != nil)
+        }
+    }
+
+    @Test func aLongListOfGapsScrolls() async throws {
+        try await withAgent { shown in
+            shown.store.engineSwitch.ask("s1", .claude)
+            shown.store.engineSwitch.sheet?.gaps = (1...200).map { "Picture \($0) of Codex" }
+            try await shown.settle()
+            let sheet = try #require(shown.window.attachedSheet)
+            #expect(sheet.frame.height < 500, "\(sheet.frame.height)")
+        }
+    }
+
+    @Test func aFailedStayOrSwitchNowShowsWhatCoreSays() async throws {
+        try await withAgent(waiting: Switching(to: .claude, phase: .finishing)) { shown in
+            shown.server.state.switchEnabled = false
+            try await shown.press("Stay with Codex")
+            #expect(shown.store.toast?.message == "unknown method sessions.switch_cancel")
+            try await shown.press("Switch now")
+            #expect(shown.store.toast?.message == "unknown method sessions.switch_engine")
+        }
+    }
+
+    @Test func aFailedChangeInInfoShowsWhatCoreSays() async throws {
+        try await withAgent { shown in
+            var session = shown.session
+            session.onLimit = OnLimit.shipped
+            shown.server.state.upsert(session)
+            shown.store.open(agent: "s1", panel: .info)
+            try await shown.settle()
+            shown.server.state.switchEnabled = false
+            try await shown.press("Use the default")
+            #expect(shown.store.toast?.message == "unknown method sessions.on_limit")
         }
     }
 

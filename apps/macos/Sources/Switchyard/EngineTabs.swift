@@ -40,7 +40,10 @@ struct EngineTabBar: View {
     /// The open sheet, when it is for this agent.
     private var sheet: Binding<SwitchSheet?> {
         let engines = store.engineSwitch, id = session.id
-        return Binding(get: { engines.sheet?.sessionId == id ? engines.sheet : nil }, set: { if $0 == nil { engines.dismiss() } })
+        // What closes is the sheet that was shown, not one that was asked for since.
+        let shown = engines.sheet?.token
+        return Binding(get: { engines.sheet?.sessionId == id ? engines.sheet : nil },
+                       set: { if $0 == nil, let shown { engines.dismiss(shown) } })
     }
 
     private func plusMenu(options: [SwitchOption]) -> some View {
@@ -134,17 +137,17 @@ struct SwitchingBar: View {
                     Text(verbatim: "\(working) is finishing its task, then \(new) goes on.").fontWeight(.semibold)
                         .accessibilityElement(children: .ignore).accessibilityLabel("\(working) is finishing its task, then \(new) goes on.")
                     Spacer(minLength: 8)
-                    Button("Switch now") { Task { _ = try? await engines.switchTo(session.id, agent: switching.to, when: .now) } }
-                    Button("Stay with \(working)") { Task { _ = try? await engines.cancel(session.id) } }
+                    Button("Switch now") { Task { _ = await store.run { try await engines.switchTo(session.id, agent: switching.to, when: .now) } } }
+                    Button("Stay with \(working)") { Task { _ = await store.run { try await engines.cancel(session.id) } } }
                         .buttonStyle(SignalButtonStyle(compact: true))
                 }
             case .asks:
                 Text("Not all of the conversation could be read:").fontWeight(.semibold)
-                ForEach(Array(switching.gaps.enumerated()), id: \.offset) { Text(verbatim: "• \($0.element)").textSelection(.enabled) }
+                GapList(gaps: switching.gaps)
                 HStack(spacing: 8) {
                     Spacer(minLength: 8)
-                    Button("Cancel") { Task { _ = try? await engines.cancel(session.id) } }
-                    Button("Continue anyway") { Task { _ = try? await engines.switchTo(session.id, agent: switching.to, acceptGaps: true) } }
+                    Button("Cancel") { Task { _ = await store.run { try await engines.cancel(session.id) } } }
+                    Button("Continue anyway") { Task { _ = await store.run { try await engines.switchTo(session.id, agent: switching.to, acceptGaps: true) } } }
                         .buttonStyle(SignalButtonStyle(compact: true))
                 }
             case .stopping, .reading, .starting:
@@ -303,12 +306,12 @@ struct SwitchSheetView: View {
 
     var body: some View {
         let engines = store.engineSwitch
-        let now = engines.sheet?.id == sheet.id ? engines.sheet ?? sheet : sheet
+        let now = engines.sheet?.token == sheet.token ? engines.sheet ?? sheet : sheet
         let new = engines.name(now.agent)
         VStack(alignment: .leading, spacing: 12) {
             if let gaps = now.gaps {
                 Text("Not all of the conversation could be read:").font(.headline)
-                ForEach(Array(gaps.enumerated()), id: \.offset) { Text(verbatim: "• \($0.element)").font(.callout).textSelection(.enabled) }
+                GapList(gaps: gaps).font(.callout)
             } else {
                 if now.working, let session = store.session(now.sessionId) {
                     Text(verbatim: "\(engines.name(session.agent)) is working. Switching stops it in the middle of its turn.")
@@ -330,30 +333,95 @@ struct SwitchSheetView: View {
             HStack {
                 if now.sending { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Cancel") { engines.dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { engines.dismiss(now.token) }.keyboardShortcut(.cancelAction).disabled(now.sending)
                 buttons(now, new: new).disabled(now.sending)
             }
         }
         .padding(20).frame(width: 460)
+        .background { SheetPresses(engines: engines) }
+        .interactiveDismissDisabled(now.sending)
     }
 
     @ViewBuilder private func buttons(_ now: SwitchSheet, new: String) -> some View {
         let engines = store.engineSwitch
         if now.gaps != nil {
-            Button("Continue anyway") { Task { await engines.continueAnyway() } }.buttonStyle(SignalButtonStyle())
+            Button("Continue anyway") { Task { await engines.continueAnyway(now.token) } }.buttonStyle(SignalButtonStyle())
         } else if now.working {
             // The one that stops nothing is the one Return takes.
-            Button("Switch now") { Task { await engines.confirm(when: .now) } }
-            Button("When it has finished") { Task { await engines.confirm(when: .finished) } }
+            Button("Switch now") { Task { await engines.confirm(now.token, when: .now) } }
+            Button("When it has finished") { Task { await engines.confirm(now.token, when: .finished) } }
                 .buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction)
         } else {
-            Button("Continue with \(new)") { Task { await engines.confirm() } }
+            Button("Continue with \(new)") { Task { await engines.confirm(now.token) } }
                 .buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction)
         }
     }
 
     private var remark: Binding<String> {
-        let engines = store.engineSwitch, id = sheet.id
-        return Binding(get: { engines.sheet?.remark ?? "" }, set: { if engines.sheet?.id == id { engines.sheet?.remark = $0 } })
+        let engines = store.engineSwitch, id = sheet.token
+        return Binding(get: { engines.sheet?.remark ?? "" }, set: { if engines.sheet?.token == id { engines.sheet?.remark = $0 } })
+    }
+}
+
+/// What could not be read, one line each. A long list scrolls.
+private struct GapList: View {
+    let gaps: [String]
+
+    var body: some View {
+        UpTo(height: 200) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(gaps.enumerated()), id: \.offset) { Text(verbatim: "• \($0.element)").textSelection(.enabled) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+/// What is held down on the sheet, as the question card knows it from the window. A sheet has a window of its own.
+private struct SheetPresses: NSViewRepresentable {
+    let engines: EngineSwitchModel
+
+    func makeNSView(context: Context) -> Watch { Watch(engines: engines) }
+    func updateNSView(_ view: Watch, context: Context) {}
+    static func dismantleNSView(_ view: Watch, coordinator: ()) { view.stopWatching() }
+
+    final class Watch: NSView {
+        private let engines: EngineSwitchModel
+        private var monitor: Any?
+        init(engines: EngineSwitchModel) { self.engines = engines; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopWatching()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp]) { [weak self] event in
+                // Monitors run on the main thread.
+                nonisolated(unsafe) let seen = event
+                MainActor.assumeIsolated { self?.note(seen) }
+                return event
+            }
+        }
+
+        private func note(_ event: NSEvent) {
+            guard event.window === window else { return }
+            let engines = engines
+            switch event.type {
+            case .leftMouseDown: engines.held = .init(began: event.timestamp, isRepeat: false)
+            case .keyDown: engines.held = .init(began: event.isARepeat ? engines.held?.began ?? event.timestamp : event.timestamp, isRepeat: event.isARepeat)
+            // Cleared after the event has reached its button.
+            default: DispatchQueue.main.async { engines.held = nil }
+            }
+        }
+
+        func stopWatching() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            engines.held = nil
+        }
     }
 }

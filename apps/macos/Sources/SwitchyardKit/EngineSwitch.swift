@@ -219,6 +219,8 @@ extension CoreError {
 
 /// The sheet of a switch, from "+" or "Continue here" until Core takes the switch.
 public struct SwitchSheet: Identifiable, Equatable, Sendable {
+    /// Which sheet this is: what is pressed or closes late must not act on the one that came after it.
+    public let token = UUID()
     public var sessionId: String
     public var agent: AgentKind
     /// The owner's note for the new engine: it stays through a refusal.
@@ -229,10 +231,14 @@ public struct SwitchSheet: Identifiable, Equatable, Sendable {
     public var saysWhereItGoes: Bool
     /// Core refused: these parts of the conversation cannot be read.
     public var gaps: [String]?
+    /// When they appeared.
+    var gapsAt: TimeInterval = 0
+    /// The owner took them: every later send says so.
+    public var acceptsGaps = false
     public var when: SwitchWhen?
     public var sending = false
     public var problem: String?
-    public var id: String { "\(sessionId) \(agent.rawValue)" }
+    public var id: UUID { token }
 }
 
 /// Which paused tab is looked at, and what held at that moment: any switch afterwards changes one of the two.
@@ -248,6 +254,9 @@ public final class EngineSwitchModel {
     public internal(set) var supported = false
     private var looks: [String: Look] = [:]
     public var sheet: SwitchSheet?
+    /// A mouse button or key that is down on the sheet, as its window saw it.
+    @ObservationIgnored public var held: QuestionsModel.Press?
+    @ObservationIgnored var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// The engines whose sheet has said where the conversation goes.
     @ObservationIgnored private var told: Set<String> = []
     @ObservationIgnored var changed: () -> Void = {}
@@ -299,31 +308,48 @@ public final class EngineSwitchModel {
         sheet = SwitchSheet(sessionId: id, agent: agent, working: working, saysWhereItGoes: !told.contains(agent.rawValue))
     }
 
-    public func dismiss() { sheet = nil }
-
-    public func confirm(when: SwitchWhen? = nil) async {
-        sheet?.when = when
-        await send(acceptGaps: false)
+    /// The sheet of `token`, unless it is gone or on its way to Core.
+    private func idle(_ token: UUID) -> SwitchSheet? {
+        sheet.flatMap { $0.token == token && !$0.sending ? $0 : nil }
     }
 
-    public func continueAnyway() async { await send(acceptGaps: true) }
+    public func dismiss(_ token: UUID) {
+        if idle(token) != nil { sheet = nil }
+    }
 
-    private func send(acceptGaps: Bool) async {
-        guard let asked = sheet, !asked.sending else { return }
+    public func confirm(_ token: UUID, when: SwitchWhen? = nil) async {
+        guard idle(token) != nil else { return }
+        sheet?.when = when
+        await send()
+    }
+
+    /// Only a press that began after the gaps were there: a double click or a held key meant the button before.
+    public func continueAnyway(_ token: UUID) async {
+        guard let asked = idle(token), asked.gaps != nil else { return }
+        if let held, held.isRepeat || held.began < asked.gapsAt { return }
+        guard clock() - asked.gapsAt >= QuestionsModel.settleTime else { return }
+        sheet?.acceptsGaps = true
+        await send()
+    }
+
+    private func send() async {
+        guard let asked = sheet else { return }
         sheet?.sending = true
         sheet?.problem = nil
         let remark = asked.remark.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            _ = try await switchTo(asked.sessionId, agent: asked.agent, remark: remark.isEmpty ? nil : remark, when: asked.when, acceptGaps: acceptGaps)
+            _ = try await switchTo(asked.sessionId, agent: asked.agent, remark: remark.isEmpty ? nil : remark, when: asked.when, acceptGaps: asked.acceptsGaps)
             told.insert(asked.agent.rawValue)
             changed()
             // Another sheet may have taken its place meanwhile.
-            if sheet?.id == asked.id { sheet = nil }
+            if sheet?.token == asked.token { sheet = nil }
         } catch {
-            guard sheet?.id == asked.id else { return }
+            guard sheet?.token == asked.token else { return }
             sheet?.sending = false
             switch (error as? CoreError)?.switchRefusal {
-            case .gaps(let gaps): sheet?.gaps = gaps
+            case .gaps(let gaps):
+                sheet?.gaps = gaps
+                sheet?.gapsAt = clock()
             case .working:
                 sheet?.working = true
                 sheet?.gaps = nil

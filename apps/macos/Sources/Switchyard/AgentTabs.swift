@@ -210,11 +210,11 @@ struct InfoTab: View {
                     Text("At a limit").font(.headline)
                     Text(current.source == .settings ? "From Settings" : "Set for this agent").foregroundStyle(.secondary)
                     if current.source == .agent {
-                        Button("Use the default") { Task { _ = try? await store.engineSwitch.setOnLimit(id, nil) } }.buttonStyle(.link)
+                        Button("Use the default") { Task { _ = await store.run { try await store.engineSwitch.setOnLimit(id, nil) } } }.buttonStyle(.link)
                     }
                 }
                 LimitChoiceView(priority: "Priority", value: Binding(get: { current.value }, set: { newValue in
-                    Task { _ = try? await store.engineSwitch.setOnLimit(id, newValue) }
+                    Task { _ = await store.run { try await store.engineSwitch.setOnLimit(id, newValue) } }
                 }))
             }
         }

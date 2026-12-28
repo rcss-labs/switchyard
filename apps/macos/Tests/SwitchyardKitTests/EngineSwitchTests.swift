@@ -322,7 +322,7 @@ import FakeCoreKit
         let tabs = store.engineSwitch
         tabs.look(session(), at: .claude)
         tabs.ask("s1", .openCode)
-        await tabs.confirm()
+        await tabs.confirm(tabs.sheet!.token)
         let now = try #require(store.session("s1"))
         #expect(tabs.sheet == nil)
         #expect(tabs.looked(now) == nil)
@@ -336,7 +336,7 @@ import FakeCoreKit
         let (server, store) = try await loaded(state: .running); defer { server.stop(); store.stop() }
         store.engineSwitch.ask("s1", .claude)
         #expect(store.engineSwitch.sheet?.working == true)
-        await store.engineSwitch.confirm(when: .finished)
+        await store.engineSwitch.confirm(store.engineSwitch.sheet!.token, when: .finished)
         #expect(store.engineSwitch.sheet == nil)
         #expect(server.state.switchRequests.last?["when"]?.stringValue == "finished")
         #expect(store.session("s1")?.switching?.to == .claude)
@@ -346,18 +346,96 @@ import FakeCoreKit
         let (server, store) = try await loaded(state: .running); defer { server.stop(); store.stop() }
         server.state.setSwitchGaps(["A picture of Codex"], on: "s1")
         let tabs = store.engineSwitch
+        var time = 100.0
+        tabs.clock = { time }
         tabs.ask("s1", .claude)
         tabs.sheet?.remark = "Keep the tests"
-        await tabs.confirm(when: .now)
+        await tabs.confirm(tabs.sheet!.token, when: .now)
+        time = 101
         #expect(tabs.sheet?.gaps == ["A picture of Codex"])
         #expect(tabs.sheet?.remark == "Keep the tests")
         #expect(store.session("s1")?.agent == .codex)
-        await tabs.continueAnyway()
+        await tabs.continueAnyway(tabs.sheet!.token)
         #expect(tabs.sheet == nil)
         let sent = try #require(server.state.switchRequests.last)
         #expect(sent["accept_gaps"]?.boolValue == true)
         #expect(sent["when"]?.stringValue == "now")
         #expect(sent["remark"]?.stringValue == "Keep the tests")
+    }
+
+    @Test func aPressThatBeganBeforeTheGapsIsIgnored() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.setSwitchGaps(["A picture of Codex"], on: "s1")
+        let tabs = store.engineSwitch
+        var time = 100.0
+        tabs.clock = { time }
+        tabs.ask("s1", .claude)
+        let token = tabs.sheet!.token
+        await tabs.confirm(token)
+        #expect(tabs.sheet?.gaps != nil)
+        time = 101
+        for press in [QuestionsModel.Press(began: 99, isRepeat: false), .init(began: 100.8, isRepeat: true)] {
+            tabs.held = press
+            await tabs.continueAnyway(token)
+        }
+        // Too soon after they appeared: a double click meant the button that was there before.
+        tabs.held = nil
+        time = 100.2
+        await tabs.continueAnyway(token)
+        #expect(server.state.switchRequests.count == 1)
+        time = 101
+        await tabs.continueAnyway(token)
+        #expect(server.state.switchRequests.count == 2)
+    }
+
+    /// The agent began to work while the owner read the gaps: what was accepted stays accepted.
+    @Test func gapsThenWorkSendsBothAnswers() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.setSwitchGaps(["A picture of Codex"], on: "s1")
+        let tabs = store.engineSwitch
+        var time = 100.0
+        tabs.clock = { time }
+        tabs.ask("s1", .claude)
+        let token = tabs.sheet!.token
+        await tabs.confirm(token)
+        server.state.upsert(session(state: .running))
+        time = 101
+        await tabs.continueAnyway(token)
+        #expect(tabs.sheet?.working == true)
+        #expect(tabs.sheet?.gaps == nil)
+        await tabs.confirm(token, when: .finished)
+        let sent = try #require(server.state.switchRequests.last)
+        #expect(sent["when"]?.stringValue == "finished")
+        #expect(sent["accept_gaps"]?.boolValue == true)
+        #expect(tabs.sheet == nil)
+    }
+
+    @Test func aSheetIsActedOnOnlyByItsOwnToken() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let tabs = store.engineSwitch
+        tabs.ask("s1", .claude)
+        let old = tabs.sheet!.token
+        tabs.dismiss(old)
+        tabs.ask("s1", .claude)
+        let new = tabs.sheet!.token
+        tabs.dismiss(old)
+        await tabs.confirm(old, when: .now)
+        await tabs.continueAnyway(old)
+        #expect(tabs.sheet?.token == new)
+        #expect(tabs.sheet?.when == nil)
+        #expect(server.state.switchRequests.isEmpty)
+    }
+
+    @Test func aSheetThatIsSendingStaysAsItIs() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let tabs = store.engineSwitch
+        tabs.ask("s1", .claude)
+        let token = tabs.sheet!.token
+        tabs.sheet?.sending = true
+        tabs.dismiss(token)
+        await tabs.confirm(token, when: .now)
+        #expect(tabs.sheet?.token == token)
+        #expect(tabs.sheet?.when == nil)
     }
 
     @Test func aRefusalKeepsTheSheetAndTheRemark() async throws {
@@ -366,7 +444,7 @@ import FakeCoreKit
         let tabs = store.engineSwitch
         tabs.ask("s1", .claude)
         tabs.sheet?.remark = "Keep the tests"
-        await tabs.confirm()
+        await tabs.confirm(tabs.sheet!.token)
         #expect(tabs.sheet?.remark == "Keep the tests")
         #expect(tabs.sheet?.problem == "claude cannot start here")
         #expect(tabs.sheet?.sending == false)
@@ -378,7 +456,7 @@ import FakeCoreKit
         store.engineSwitch.ask("s1", .claude)
         #expect(store.engineSwitch.sheet?.working == false)
         server.state.upsert(session(state: .running))
-        await store.engineSwitch.confirm()
+        await store.engineSwitch.confirm(store.engineSwitch.sheet!.token)
         #expect(store.engineSwitch.sheet?.working == true)
     }
 
@@ -387,10 +465,10 @@ import FakeCoreKit
         let (server, store) = try await loaded(viewState: kept); defer { server.stop(); store.stop() }
         store.engineSwitch.ask("s1", .claude)
         #expect(store.engineSwitch.sheet?.saysWhereItGoes == true)
-        store.engineSwitch.dismiss()
+        store.engineSwitch.dismiss(store.engineSwitch.sheet!.token)
         store.engineSwitch.ask("s1", .claude)
         #expect(store.engineSwitch.sheet?.saysWhereItGoes == true, "a cancelled sheet counts for nothing")
-        await store.engineSwitch.confirm()
+        await store.engineSwitch.confirm(store.engineSwitch.sheet!.token)
 
         let (other, later) = try await loaded(viewState: kept); defer { other.stop(); later.stop() }
         later.engineSwitch.ask("s1", .claude)
