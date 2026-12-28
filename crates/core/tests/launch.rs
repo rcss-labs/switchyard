@@ -1680,3 +1680,17 @@ async fn an_opencode_conversation_left_behind_is_not_taken_up_by_its_start() {
         (json!("ses_new"), json!([first]))
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_in_a_cleared_conversation_says_nothing_was_said() {
+    let mut rig = rig().await;
+    let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "the task"})).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    begins(&mut rig, &id, "clear", CLEARED).await;
+    let notice = json!({"session_id": CLEARED, "notification_type": "idle_prompt"});
+    rig.event(&id, "Notification", notice).await;
+
+    let (_yard, again) = restarted(&mut rig, &id, yard).await;
+    assert!(pair(&again, "--session-id", CLEARED), "{:?}", again.argv);
+    assert_eq!(prompt_of(&again), None);
+}

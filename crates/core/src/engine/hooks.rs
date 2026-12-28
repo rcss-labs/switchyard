@@ -226,8 +226,11 @@ impl Engine {
         if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
             self.mark_started(&mut session);
         }
-        let speaks = !matches!(event.event.as_str(), "SessionStart" | "SessionEnd")
-            && agent_of(&event.payload).is_none();
+        // Claude's idle notice comes also where nothing was said.
+        let speaks = !matches!(
+            event.event.as_str(),
+            "SessionStart" | "SessionEnd" | "Notification"
+        ) && agent_of(&event.payload).is_none();
         if !child {
             self.last_events
                 .lock()
