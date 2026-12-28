@@ -23,6 +23,14 @@ pub enum RpcError {
     /// Core did not answer within the time the call allows.
     #[error("Switchyard Core did not answer in time.")]
     TimedOut,
+    /// `sessions.switch_engine` refused, with `data.why`: `working`, `gaps`, `unavailable` or `busy`.
+    /// `gaps` names the conversations that cannot be read in full (for `gaps` only).
+    #[error("{message}")]
+    SwitchRefused {
+        why: String,
+        gaps: Vec<String>,
+        message: String,
+    },
     /// A local step before the call failed, for example a form that is not filled in.
     #[error("{0}")]
     Local(String),

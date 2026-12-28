@@ -15,6 +15,7 @@ pub mod connectors;
 pub mod containers;
 pub mod controller;
 pub mod copies;
+pub mod engine_switch;
 pub mod error;
 pub mod extensions;
 pub mod forms;

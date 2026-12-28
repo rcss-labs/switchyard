@@ -1,0 +1,293 @@
+//! `sessions.switch_*`, `sessions.conversation` and `sessions.on_limit` of the fake Core
+//! (docs/api.md, "Switching the engine"). A switch changes the session the way Core does: the old
+//! engine becomes a paused tab, the new one works, and `switching` goes away.
+
+use super::fake_core::{FakeData, Outcome, DATA_MARK};
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use switchyard_proto::*;
+
+/// What the fake Core holds for switching. Tests set it through `FakeData::switch`.
+#[derive(Debug, Clone, Default)]
+pub struct FakeSwitch {
+    /// Conversations that cannot be read in full: a switch is refused with `gaps` unless it
+    /// accepts them, and names them.
+    pub gaps: Vec<String>,
+    /// Engines that cannot start on this computer, with the reason. A switch to one is refused
+    /// with `unavailable`, and `sessions.switch_options` says why.
+    pub unavailable: Vec<(AgentKind, String)>,
+    /// The messages of a conversation, by its key `AGENT:ID`: what `sessions.conversation` pages.
+    pub pages: BTreeMap<String, Vec<(MessageKind, String)>>,
+}
+
+/// Core says it can switch the engine.
+pub fn enable_engine_switch(data: &mut FakeData) {
+    data.switch = Some(FakeSwitch::default());
+}
+
+fn refusal(why: &str, gaps: &[String], message: &str) -> (i64, String) {
+    let data = json!({"why": why, "gaps": gaps});
+    (
+        switchyard_proto::error_code::CONFLICT,
+        format!("{data}{DATA_MARK}{message}"),
+    )
+}
+
+fn word(agent: AgentKind) -> String {
+    serde_json::to_value(agent)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn session_mut<'a>(data: &'a mut FakeData, id: &str) -> Result<&'a mut Session, (i64, String)> {
+    data.sessions.iter_mut().find(|s| s.id == id).ok_or((
+        switchyard_proto::error_code::NOT_FOUND,
+        "agent not found".into(),
+    ))
+}
+
+pub(super) fn answer(
+    data: &mut FakeData,
+    name: &str,
+    params: &Value,
+    events: &mut Vec<Event>,
+) -> Option<Outcome> {
+    use method::*;
+    if !matches!(
+        name,
+        SESSIONS_SWITCH_OPTIONS
+            | SESSIONS_SWITCH_ENGINE
+            | SESSIONS_SWITCH_CANCEL
+            | SESSIONS_CONVERSATION
+            | SESSIONS_ON_LIMIT
+    ) {
+        return None;
+    }
+    let config = data.switch.clone()?;
+    Some(config.answer(data, name, params, events))
+}
+
+/// The params of a call, read as the contract has them.
+fn parse<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, (i64, String)> {
+    serde_json::from_value(params.clone())
+        .map_err(|e| (switchyard_proto::error_code::INVALID_PARAMS, e.to_string()))
+}
+
+impl FakeSwitch {
+    fn answer(
+        &self,
+        data: &mut FakeData,
+        name: &str,
+        params: &Value,
+        events: &mut Vec<Event>,
+    ) -> Outcome {
+        use method::*;
+        match name {
+            SESSIONS_SWITCH_OPTIONS => {
+                let id = params["id"].as_str().unwrap_or_default();
+                let session = session_mut(data, id)?;
+                Ok(json!(self.options(session)))
+            }
+            SESSIONS_SWITCH_ENGINE => {
+                let request: SwitchEngine = parse(params)?;
+                let session = session_mut(data, &request.id)?;
+                if session.switching.is_some() {
+                    return Err(refusal("busy", &[], "Another switch is under way."));
+                }
+                let working = matches!(
+                    session.state,
+                    SessionState::Running | SessionState::WaitingOnMe
+                );
+                if working && request.when.is_none() {
+                    return Err(refusal("working", &[], "The agent is working."));
+                }
+                if self
+                    .unavailable
+                    .iter()
+                    .any(|(agent, _)| *agent == request.agent)
+                {
+                    return Err(refusal("unavailable", &[], "The engine cannot start here."));
+                }
+                if !self.gaps.is_empty() && !request.accept_gaps {
+                    return Err(refusal(
+                        "gaps",
+                        &self.gaps,
+                        "Not all of the conversation could be read.",
+                    ));
+                }
+                let now = Utc::now();
+                if working && request.when == Some(SwitchWhen::Finished) {
+                    session.switching = Some(Switching {
+                        to: request.agent,
+                        phase: SwitchPhase::Finishing,
+                        gaps: vec![],
+                        by_itself: false,
+                    });
+                } else {
+                    switch_engine(session, request.agent, now);
+                }
+                let session = session.clone();
+                events.push(Event::SessionChanged(session.clone()));
+                Ok(json!(session))
+            }
+            SESSIONS_SWITCH_CANCEL => {
+                let id = params["id"].as_str().unwrap_or_default();
+                let session = session_mut(data, id)?;
+                session.switching = None;
+                let session = session.clone();
+                events.push(Event::SessionChanged(session.clone()));
+                Ok(json!(session))
+            }
+            SESSIONS_ON_LIMIT => {
+                let request: SetOnLimit = parse(params)?;
+                let session = session_mut(data, &request.id)?;
+                session.on_limit = request.on_limit;
+                let session = session.clone();
+                events.push(Event::SessionChanged(session.clone()));
+                Ok(json!(session))
+            }
+            SESSIONS_CONVERSATION => {
+                let request: AgentConversation = parse(params)?;
+                let session = session_mut(data, &request.id)?.clone();
+                let key = session
+                    .conversations_of(request.agent)
+                    .into_iter()
+                    .rev()
+                    .map(|id| format!("{}:{id}", word(request.agent)))
+                    .find(|key| self.pages.contains_key(key))
+                    .ok_or((
+                        switchyard_proto::error_code::NOT_FOUND,
+                        "conversation not found".into(),
+                    ))?;
+                let messages = &self.pages[&key];
+                let from = request.from.unwrap_or(0) as usize;
+                let count = request.count.map_or(usize::MAX, |c| c as usize);
+                let page: Vec<ConversationMessage> = messages
+                    .iter()
+                    .enumerate()
+                    .skip(from)
+                    .take(count)
+                    .map(|(n, (kind, text))| ConversationMessage {
+                        n: n as u32,
+                        kind: *kind,
+                        at: None,
+                        text: vec![TextSpan {
+                            text: text.clone(),
+                            mark: false,
+                        }],
+                        cut: false,
+                    })
+                    .collect();
+                let shown_end = from + page.len();
+                Ok(json!(ConversationView {
+                    key,
+                    agent: request.agent,
+                    title: String::new(),
+                    project: String::new(),
+                    folder: session.path.clone(),
+                    gone: false,
+                    folder_exists: true,
+                    session_id: Some(session.id.clone()),
+                    matches: vec![],
+                    messages: page,
+                    earlier: from > 0,
+                    later: shown_end < messages.len(),
+                }))
+            }
+            _ => Err((
+                switchyard_proto::error_code::METHOD_NOT_FOUND,
+                "method not found".into(),
+            )),
+        }
+    }
+
+    /// Each engine once, in the order of the contract: why it cannot be chosen, and whether it has a tab.
+    fn options(&self, session: &Session) -> Vec<SwitchOption> {
+        AgentKind::ALL
+            .iter()
+            .map(|&agent| {
+                let unavailable = self.unavailable.iter().find(|(a, _)| *a == agent);
+                let working = agent == session.agent;
+                let reason = match (unavailable, working) {
+                    (Some((_, reason)), _) => Some(reason.clone()),
+                    (None, true) => Some("This is the engine now.".into()),
+                    (None, false) => None,
+                };
+                SwitchOption {
+                    agent,
+                    available: reason.is_none(),
+                    reason,
+                    warning: None,
+                    has_tab: working || session.engines.iter().any(|tab| tab.agent == agent),
+                    limit_reached: false,
+                    resets_at: None,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The session after the switch: the old engine is a paused tab with its conversation, the new one
+/// works with the conversation it had as a tab, or a new one.
+fn switch_engine(session: &mut Session, to: AgentKind, now: DateTime<Utc>) {
+    let old = session.agent;
+    let own_tab = EngineTab {
+        agent: old,
+        conversation_id: session.conversation_id.take(),
+        earlier_conversations: std::mem::take(&mut session.earlier_conversations),
+        agent_started: std::mem::take(&mut session.agent_started),
+        paused_at: Some(now),
+        limit_resets_at: None,
+        by_itself: false,
+    };
+    let mut tabs: Vec<EngineTab> = if session.engines.is_empty() {
+        vec![own_tab]
+    } else {
+        session
+            .engines
+            .iter()
+            .map(|tab| {
+                if tab.agent == old {
+                    EngineTab {
+                        by_itself: tab.by_itself,
+                        ..own_tab.clone()
+                    }
+                } else {
+                    tab.clone()
+                }
+            })
+            .collect()
+    };
+    let working_entry = |by_itself: bool| EngineTab {
+        agent: to,
+        conversation_id: None,
+        earlier_conversations: vec![],
+        agent_started: false,
+        paused_at: None,
+        limit_resets_at: None,
+        by_itself,
+    };
+    let taken = match tabs.iter().position(|tab| tab.agent == to) {
+        Some(at) => {
+            let taken = tabs[at].clone();
+            tabs[at] = working_entry(taken.by_itself);
+            Some(taken)
+        }
+        None => {
+            tabs.push(working_entry(false));
+            None
+        }
+    };
+    session.agent = to;
+    session.conversation_id = taken.as_ref().and_then(|t| t.conversation_id.clone());
+    session.earlier_conversations = taken
+        .as_ref()
+        .map_or(vec![], |t| t.earlier_conversations.clone());
+    session.agent_started = taken.as_ref().is_some_and(|t| t.agent_started);
+    session.engines = tabs;
+    session.switching = None;
+    session.state = SessionState::Running;
+    session.waiting_reason = None;
+}

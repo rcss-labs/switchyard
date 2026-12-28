@@ -167,6 +167,7 @@ fn close(attempt: Arc<Attempt>) {
 
 mod calendar;
 mod copies;
+mod engine_switch;
 mod insight;
 mod plan;
 mod servers;
@@ -1811,6 +1812,9 @@ impl Controller {
             | SESSIONS_LINK_SOURCE
             | SESSIONS_CREATE
             | SESSIONS_PIN
+            | SESSIONS_SWITCH_ENGINE
+            | SESSIONS_SWITCH_CANCEL
+            | SESSIONS_ON_LIMIT
             | SEARCH_CONTINUE
             | SESSIONS_CIRCLES_QUIET => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {

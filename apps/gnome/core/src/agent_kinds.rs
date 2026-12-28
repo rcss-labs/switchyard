@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use switchyard_proto::kinds::{self, KindOnWire};
 use switchyard_proto::{
-    AgentKind, CreateSession, ProgramSource, RepoConfig, Session, Settings, LOCAL_HOST,
+    AgentKind, CreateSession, EngineTab, ProgramSource, RepoConfig, Session, Settings, LOCAL_HOST,
 };
 
 /// A kind of agent by its word on the wire.
@@ -189,10 +189,23 @@ const MARK: &str = "agent-kind:";
 
 /// The kind of a session, also one the shared types cannot name.
 pub fn kind_of(session: &Session) -> Kind {
-    let marked = session.earlier_conversations.iter();
-    match marked.filter_map(|c| c.strip_prefix(MARK)).next() {
+    marked_kind(&session.earlier_conversations, session.agent)
+}
+
+/// The kind of an engine tab, also one the shared types cannot name.
+pub fn tab_kind(tab: &EngineTab) -> Kind {
+    marked_kind(&tab.earlier_conversations, tab.agent)
+}
+
+/// The word that a placeholder was marked with, else the shared kind.
+fn marked_kind(earlier_conversations: &[String], agent: AgentKind) -> Kind {
+    match earlier_conversations
+        .iter()
+        .filter_map(|c| c.strip_prefix(MARK))
+        .next()
+    {
         Some(word) => Kind::from_word(word),
-        None => session.agent.into(),
+        None => agent.into(),
     }
 }
 
@@ -200,19 +213,14 @@ pub fn kind_of(session: &Session) -> Kind {
 pub fn tolerate(value: &mut Value) {
     match value {
         Value::Object(map) => {
+            tolerate_switch(map);
             let word = match map.get("agent") {
                 Some(Value::String(word)) if map.contains_key("tmux_target") => word,
                 _ => return map.values_mut().for_each(tolerate),
             };
             if shared(word).is_none() {
-                let mark = json!(format!("{MARK}{word}"));
-                let list = map
-                    .entry("earlier_conversations")
-                    .or_insert_with(|| json!([]));
-                if let Some(list) = list.as_array_mut() {
-                    list.push(mark);
-                }
-                map.insert("agent".into(), json!(AgentKind::Claude));
+                let word = word.clone();
+                mark_unknown(map, &word);
             }
             // The limit of a session is of its own kind: the same placeholder, as for the session.
             if let Some(Value::Object(stop)) = map.get_mut("limit_stop") {
@@ -228,6 +236,53 @@ pub fn tolerate(value: &mut Value) {
         }
         Value::Array(list) => list.iter_mut().for_each(tolerate),
         _ => {}
+    }
+}
+
+/// Puts the word of a kind the shared types do not list into the object as a placeholder: the
+/// shared kind of `agent`, with the word kept in `earlier_conversations`.
+fn mark_unknown(map: &mut serde_json::Map<String, Value>, word: &str) {
+    let mark = json!(format!("{MARK}{word}"));
+    let list = map
+        .entry("earlier_conversations")
+        .or_insert_with(|| json!([]));
+    if let Some(list) = list.as_array_mut() {
+        list.push(mark);
+    }
+    map.insert("agent".into(), json!(AgentKind::Claude));
+}
+
+/// The engines, the switch and the limit order (docs/api.md, "Switching the engine") as the shared
+/// types read them. An engine tab of a kind they do not list keeps its word, as a session does. A
+/// switch to such a kind is left out, and such a kind is left out of the order of the limit switch.
+fn tolerate_switch(map: &mut serde_json::Map<String, Value>) {
+    if let Some(Value::Array(tabs)) = map.get_mut("engines") {
+        for tab in tabs.iter_mut() {
+            if let Some(tab) = tab.as_object_mut() {
+                let word = tab.get("agent").and_then(Value::as_str).map(str::to_string);
+                if let Some(word) = word.filter(|word| shared(word).is_none()) {
+                    mark_unknown(tab, &word);
+                }
+            }
+        }
+    }
+    let switch_to_unknown = map
+        .get("switching")
+        .and_then(|switching| switching.get("to"))
+        .and_then(Value::as_str)
+        .is_some_and(|word| shared(word).is_none());
+    if switch_to_unknown {
+        map.remove("switching");
+    }
+    if let Some(Value::Object(on_limit)) = map.get_mut("on_limit") {
+        if let Some(Value::Array(order)) = on_limit.get_mut("order") {
+            order.retain(|choice| {
+                choice
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .is_none_or(|word| shared(word).is_some())
+            });
+        }
     }
 }
 

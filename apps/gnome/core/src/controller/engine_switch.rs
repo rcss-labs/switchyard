@@ -1,0 +1,110 @@
+//! The calls of switching the engine of an agent (docs/api.md, "Switching the engine"). A Core
+//! without `engine_switch` is not asked.
+
+use super::Controller;
+use crate::error::{RpcError, RpcResult};
+use serde_json::json;
+use switchyard_proto::{
+    method, AgentConversation, AgentKind, ConversationView, OnLimit, Session, SetOnLimit,
+    SwitchEngine, SwitchOption, SwitchWhen, CAPABILITY_ENGINE_SWITCH,
+};
+
+/// What the app says when the Core it talks to cannot switch the engine.
+const UNSUPPORTED: &str = "Update Switchyard on this computer to switch the engine.";
+
+impl Controller {
+    /// Whether the Core has the switch. Without it nothing about switching is shown or asked.
+    pub fn engine_switch_supported(&self) -> bool {
+        self.snapshot().has(CAPABILITY_ENGINE_SWITCH)
+    }
+
+    /// `sessions.switch_options`: each engine, once, with why it cannot be chosen.
+    pub fn switch_options(
+        &self,
+        id: &str,
+        done: impl FnOnce(RpcResult<Vec<SwitchOption>>) + Send + 'static,
+    ) {
+        if !self.engine_switch_supported() {
+            return done(Err(RpcError::Local(UNSUPPORTED.into())));
+        }
+        self.request(method::SESSIONS_SWITCH_OPTIONS, json!({"id": id}), done);
+    }
+
+    /// `sessions.switch_engine`. A refusal is `RpcError::SwitchRefused`; the answer is the session
+    /// as it is now, and a switch that waits shows in `Session::switching`.
+    pub fn switch_to(
+        &self,
+        id: &str,
+        agent: AgentKind,
+        remark: Option<String>,
+        when: Option<SwitchWhen>,
+        accept_gaps: bool,
+        done: impl FnOnce(RpcResult<Session>) + Send + 'static,
+    ) {
+        if !self.engine_switch_supported() {
+            return done(Err(RpcError::Local(UNSUPPORTED.into())));
+        }
+        let request = SwitchEngine {
+            id: id.into(),
+            agent,
+            remark,
+            when,
+            accept_gaps,
+        };
+        match serde_json::to_value(&request) {
+            Ok(params) => self.request(method::SESSIONS_SWITCH_ENGINE, params, done),
+            Err(e) => done(Err(RpcError::Local(e.to_string()))),
+        }
+    }
+
+    /// `sessions.switch_cancel`: ends a switch that waits.
+    pub fn switch_cancel(&self, id: &str, done: impl FnOnce(RpcResult<Session>) + Send + 'static) {
+        if !self.engine_switch_supported() {
+            return done(Err(RpcError::Local(UNSUPPORTED.into())));
+        }
+        self.request(method::SESSIONS_SWITCH_CANCEL, json!({"id": id}), done);
+    }
+
+    /// `sessions.conversation`: a page of the conversation of one engine of the session.
+    pub fn conversation(
+        &self,
+        id: &str,
+        agent: AgentKind,
+        from: Option<u32>,
+        done: impl FnOnce(RpcResult<ConversationView>) + Send + 'static,
+    ) {
+        if !self.engine_switch_supported() {
+            return done(Err(RpcError::Local(UNSUPPORTED.into())));
+        }
+        let request = AgentConversation {
+            id: id.into(),
+            agent,
+            from,
+            count: None,
+        };
+        match serde_json::to_value(&request) {
+            Ok(params) => self.request(method::SESSIONS_CONVERSATION, params, done),
+            Err(e) => done(Err(RpcError::Local(e.to_string()))),
+        }
+    }
+
+    /// `sessions.on_limit`: the limit switch of one agent. None goes back to the setting.
+    pub fn set_on_limit(
+        &self,
+        id: &str,
+        on_limit: Option<OnLimit>,
+        done: impl FnOnce(RpcResult<Session>) + Send + 'static,
+    ) {
+        if !self.engine_switch_supported() {
+            return done(Err(RpcError::Local(UNSUPPORTED.into())));
+        }
+        let request = SetOnLimit {
+            id: id.into(),
+            on_limit,
+        };
+        match serde_json::to_value(&request) {
+            Ok(params) => self.request(method::SESSIONS_ON_LIMIT, params, done),
+            Err(e) => done(Err(RpcError::Local(e.to_string()))),
+        }
+    }
+}
