@@ -33,12 +33,8 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).frame(height: AccountLine.height).clipped()
                     .padding(.horizontal, 12).padding(.bottom, 4)
             }
-            if let stop = session.limitStop {
-                TimelineView(.everyMinute) { time in
-                    Label(stop.line(now: time.date), systemImage: "gauge.with.needle").font(.callout).foregroundStyle(ItemTone.attention.ink)
-                }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
-            }
+            if let stop = session.limitStop { LimitLine(session: session, stop: stop) }
+            if let switching = session.switching { SwitchingBar(session: session, switching: switching) }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
             CopyRemovedBar(session: session).id(session.id).layoutPriority(1)

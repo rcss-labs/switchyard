@@ -266,6 +266,13 @@ public final class EngineSwitchModel {
             .map { agent in options.first { $0.agent == agent } ?? SwitchOption(agent: agent) }
     }
 
+    /// The buttons of the limit line: the other engines that can start. One at its own limit comes last, as its
+    /// reset says; nothing is offered until Core has answered.
+    public static func limitOffers(_ session: Session, options: [SwitchOption]) -> [SwitchOption] {
+        let others = options.filter { $0.agent != session.agent && $0.available }
+        return others.filter { !$0.limitReached } + others.filter(\.limitReached)
+    }
+
     /// Looking at a tab starts and stops nothing. The working engine's tab is the terminal itself.
     public func look(_ session: Session, at agent: AgentKind) {
         if Self.tabs(session).contains(where: { $0.agent == agent && $0.paused }) {

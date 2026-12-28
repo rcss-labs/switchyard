@@ -141,6 +141,46 @@ import FakeCoreKit
         await #expect(throws: CoreError.self) { _ = try await store.engineSwitch.conversation("s1", agent: .claude) }
     }
 
+    /// The line at a limit offers the other engines; one at its own limit comes last, with its time.
+    @Test func atALimitTheOtherEnginesAreOffered() {
+        let reset = stamp.addingTimeInterval(3600)
+        let options = [
+            SwitchOption(agent: .claude),
+            SwitchOption(agent: .codex, limitReached: true, resetsAt: reset),
+            SwitchOption(agent: .openCode),
+        ]
+        let offers = EngineSwitchModel.limitOffers(session(agent: .claude), options: options)
+        #expect(offers.map(\.agent) == [.openCode, .codex])
+        #expect(offers.last?.resetsAt == reset)
+    }
+
+    @Test func anEngineThatCannotStartIsNotOfferedThere() {
+        let options = [SwitchOption(agent: .codex, available: false, reason: "Codex is not installed"), SwitchOption(agent: .openCode)]
+        #expect(EngineSwitchModel.limitOffers(session(agent: .claude), options: options).map(\.agent) == [.openCode])
+        #expect(EngineSwitchModel.limitOffers(session(agent: .claude), options: []).isEmpty, "before Core has answered")
+    }
+
+    /// The agent's menu offers the engines without a tab, as "+" does, with what Core says of each.
+    @Test func theMenuOffersTheOtherEngines() {
+        let worked = session(agent: .claude, engines: [EngineTab(agent: .claude), EngineTab(agent: .codex, conversationId: "a", pausedAt: stamp)])
+        let options = [SwitchOption(agent: .openCode, available: false, reason: "OpenCode is not installed")]
+        #expect(EngineSwitchModel.plus(worked, options: options) == options)
+        #expect(EngineSwitchModel.plus(session(agent: .claude, state: .done), options: options).isEmpty)
+    }
+
+    /// "Stay with" ends the wait: Core drops the switch, and the agent goes on with the engine it has.
+    @Test func stayingCancels() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        var waiting = session(state: .running)
+        waiting.switching = Switching(to: .claude, phase: .finishing)
+        server.state.upsert(waiting)
+        #expect(await waitUntil { store.session("s1")?.switching != nil })
+        let stayed = try await store.engineSwitch.cancel("s1")
+        #expect(stayed.switching == nil)
+        #expect(store.session("s1")?.switching == nil)
+        #expect(stayed.agent == .codex)
+    }
+
     @Test func movingKeepsEveryEngine() {
         let order = AgentKind.switchEngines.map { EngineChoice(agent: $0, used: true) }
         #expect(EngineSwitchModel.move(order, 0, by: 1).map(\.agent) == [.codex, .claude, .openCode])

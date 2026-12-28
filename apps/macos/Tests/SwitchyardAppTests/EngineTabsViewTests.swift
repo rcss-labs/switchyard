@@ -46,7 +46,7 @@ import FakeCoreKit
         }
     }
 
-    private func withAgent(switching enabled: Bool = true, _ body: (Shown) async throws -> Void) async throws {
+    private func withAgent(switching enabled: Bool = true, limit: LimitStop? = nil, waiting: Switching? = nil, _ body: (Shown) async throws -> Void) async throws {
         _ = NSApplication.shared
         // SwiftUI builds its accessibility tree only once it has been asked for.
         NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
@@ -72,6 +72,8 @@ import FakeCoreKit
         var session = try #require(store.session("s1"))
         session.agent = .codex
         session.engines = [EngineTab(agent: .claude, conversationId: "s1-claude", pausedAt: Date(timeIntervalSince1970: 1_800_000_000)), EngineTab(agent: .codex)]
+        session.limitStop = limit
+        session.switching = waiting
         server.state.upsert(session)
         for _ in 0..<100 where store.session("s1")?.engines.count != 2 { try await Task.sleep(for: .milliseconds(50)) }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 800), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -135,6 +137,29 @@ import FakeCoreKit
         }
     }
 
+    /// At a limit the line offers the other engines; the working one is not among them.
+    @Test func theLimitLineOffersTheEnginesThatCanStart() async throws {
+        try await withAgent(limit: LimitStop(.codex, resetsAt: Date(timeIntervalSince1970: 1_800_000_000 + 3600))) { shown in
+            try await shown.settle()
+            #expect(shown.element("Continue with OpenCode") != nil)
+            #expect(shown.element("Continue with Codex") == nil)
+        }
+    }
+
+    /// A waiting switch shows what it waits for and the two ways to end the wait.
+    @Test func aWaitingSwitchShowsSwitchNowAndStay() async throws {
+        try await withAgent(waiting: Switching(to: .claude, phase: .finishing)) { shown in
+            #expect(shown.element("Codex is finishing its task, then Claude Code goes on.") != nil)
+            #expect(shown.element("Switch now") != nil)
+            #expect(shown.element("Stay with Codex") != nil)
+        }
+        try await withAgent(waiting: Switching(to: .claude, phase: .stopping)) { shown in
+            #expect(shown.element("Switching to Claude Code…") != nil)
+            #expect(shown.element("Switch now") == nil)
+            #expect(shown.element("Stay with Codex") == nil)
+        }
+    }
+
     @Test func theBarOffersTheOtherEnginesAndAnOlderCoreHasNone() async throws {
         try await withAgent { shown in
             #expect(shown.element("Continue with another engine") != nil)
@@ -145,6 +170,7 @@ import FakeCoreKit
             #expect(shown.element("Continue with another engine") == nil)
         }
     }
+
 }
 
 private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }

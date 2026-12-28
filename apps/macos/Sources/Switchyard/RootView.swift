@@ -475,6 +475,9 @@ private struct AgentRow: View {
             if store.templates.supported == true {
                 Button("Save as template…") { Task { store.templates.proposal = await store.templates.fromSession(session.id) } }
             }
+            if store.engineSwitch.shows(session), !EngineSwitchModel.plus(session, options: []).isEmpty {
+                Menu("Continue with another engine") { ContinueWithEngines(session: session) }
+            }
             if store.canRemove(session) {
                 Button("Remove from list") { store.requestRemoval(of: [session.id]) }
             }

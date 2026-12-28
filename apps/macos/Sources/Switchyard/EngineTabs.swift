@@ -18,7 +18,7 @@ struct EngineTabBar: View {
                 EngineTabButton(tab: tab, name: engines.name(tab.agent), selected: looked.map { $0 == tab.agent } ?? tab.working,
                                 dot: session.state == .waitingOnMe ? AskPalette.of(session).accent : session.state.color) { engines.look(session, at: tab.agent) }
             }
-            if !plus.isEmpty { plusMenu(plus) }
+            if !plus.isEmpty { plusMenu(options: plus) }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
@@ -43,16 +43,9 @@ struct EngineTabBar: View {
         return Binding(get: { engines.sheet?.sessionId == id ? engines.sheet : nil }, set: { if $0 == nil { engines.dismiss() } })
     }
 
-    private func plusMenu(_ plus: [SwitchOption]) -> some View {
+    private func plusMenu(options: [SwitchOption]) -> some View {
         Menu {
-            ForEach(plus, id: \.agent) { option in
-                Button { store.engineSwitch.ask(session.id, option.agent) } label: {
-                    Text("Continue with \(store.engineSwitch.name(option.agent))")
-                    // Why it cannot be chosen, or what to know when it is.
-                    if let note = option.available ? option.warning : option.reason { Text(verbatim: note) }
-                }
-                .disabled(!option.available || session.switching != nil)
-            }
+            ContinueWithEngines(session: session, options: options)
         } label: {
             // A label, not a bare image: a menu's button takes its name from here.
             Label("Continue with another engine", systemImage: "plus").labelStyle(.iconOnly)
@@ -65,6 +58,108 @@ struct EngineTabBar: View {
         .fixedSize()
         .help("Continue with another engine")
         .accessibilityLabel("Continue with another engine")
+    }
+}
+
+/// The engines without a tab, as "Continue with …" entries. The same in "+" and in the agent's menu.
+struct ContinueWithEngines: View {
+    @Environment(AppStore.self) private var store
+    let session: Session
+    /// What Core says of each engine; before it has answered, every engine without a tab is offered.
+    var options: [SwitchOption] = []
+
+    var body: some View {
+        ForEach(EngineSwitchModel.plus(session, options: options), id: \.agent) { option in
+            Button { store.engineSwitch.ask(session.id, option.agent) } label: {
+                Text("Continue with \(store.engineSwitch.name(option.agent))")
+                // Why it cannot be chosen, or what to know when it is.
+                if let note = option.available ? option.warning : option.reason { Text(verbatim: note) }
+            }
+            .disabled(!option.available || session.switching != nil)
+        }
+    }
+}
+
+/// The limit of the agent, and under it the engines it can go on with. The options are asked for when the line appears.
+struct LimitLine: View {
+    @Environment(AppStore.self) private var store
+    let session: Session
+    let stop: LimitStop
+    @State private var options: (id: String, list: [SwitchOption]) = ("", [])
+
+    var body: some View {
+        let engines = store.engineSwitch
+        let offers = EngineSwitchModel.limitOffers(session, options: options.id == session.id ? options.list : [])
+        let showsOffers = engines.shows(session) && EngineSwitchModel.offered(session) && session.switching == nil
+        TimelineView(.everyMinute) { time in
+            VStack(alignment: .leading, spacing: 4) {
+                Label(stop.line(now: time.date), systemImage: "gauge.with.needle").font(.callout).foregroundStyle(ItemTone.attention.ink)
+                if showsOffers, !offers.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(offers, id: \.agent) { option in
+                            Button("Continue with \(engines.name(option.agent))") { engines.ask(session.id, option.agent) }
+                                .buttonStyle(SignalButtonStyle(compact: true)).fixedSize()
+                            if option.limitReached, let reset = option.resetsAt, reset > time.date {
+                                Text(verbatim: "New at \(LimitClock.text(reset, now: time.date))").font(.callout).foregroundStyle(ItemTone.attention.ink)
+                            }
+                        }
+                    }
+                    .font(.callout).controlSize(.small)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+        .task(id: session.id) {
+            let id = session.id
+            guard let list = try? await engines.options(id), !Task.isCancelled else { return }
+            options = (id, list)
+        }
+    }
+}
+
+/// A switch that is under way: what it waits for, and what the owner can do meanwhile. Other phases only say where it goes.
+struct SwitchingBar: View {
+    @Environment(AppStore.self) private var store
+    let session: Session
+    let switching: Switching
+
+    var body: some View {
+        let engines = store.engineSwitch
+        let working = engines.name(session.agent), new = engines.name(switching.to)
+        VStack(alignment: .leading, spacing: 6) {
+            switch switching.phase {
+            case .finishing:
+                HStack(spacing: 8) {
+                    Image(systemName: "hourglass").foregroundStyle(ItemTone.attention.ink)
+                    Text(verbatim: "\(working) is finishing its task, then \(new) goes on.").fontWeight(.semibold)
+                        .accessibilityElement(children: .ignore).accessibilityLabel("\(working) is finishing its task, then \(new) goes on.")
+                    Spacer(minLength: 8)
+                    Button("Switch now") { Task { _ = try? await engines.switchTo(session.id, agent: switching.to, when: .now) } }
+                    Button("Stay with \(working)") { Task { _ = try? await engines.cancel(session.id) } }
+                        .buttonStyle(SignalButtonStyle(compact: true))
+                }
+            case .asks:
+                Text("Not all of the conversation could be read:").fontWeight(.semibold)
+                ForEach(Array(switching.gaps.enumerated()), id: \.offset) { Text(verbatim: "• \($0.element)").textSelection(.enabled) }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 8)
+                    Button("Cancel") { Task { _ = try? await engines.cancel(session.id) } }
+                    Button("Continue anyway") { Task { _ = try? await engines.switchTo(session.id, agent: switching.to, acceptGaps: true) } }
+                        .buttonStyle(SignalButtonStyle(compact: true))
+                }
+            case .stopping, .reading, .starting:
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(ItemTone.attention.ink)
+                    Text(verbatim: "Switching to \(new)…").fontWeight(.semibold)
+                        .accessibilityElement(children: .ignore).accessibilityLabel("Switching to \(new)…")
+                }
+            }
+        }
+        .font(.callout).controlSize(.small)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.14))
+        .overlay(alignment: .leading) { Rectangle().fill(Color.orange).frame(width: 3) }
     }
 }
 
