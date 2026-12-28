@@ -247,8 +247,11 @@ OnLimit OnLimit::fromJson(const QJsonObject &o)
     limit.on = flag(o, "on", false);
     if (o.value("order").isArray()) {
         limit.order.clear();
-        for (const auto &value : o.value("order").toArray())
-            if (value.isObject() && !str(value.toObject(), "agent").isEmpty()) limit.order << EngineChoice::fromJson(value.toObject());
+        for (const auto &value : o.value("order").toArray()) {
+            const QString agent = str(value.toObject(), "agent");
+            const bool known = agent == AgentKind::Claude.word() || agent == AgentKind::Codex.word() || agent == AgentKind::Opencode.word();
+            if (known) limit.order << EngineChoice::fromJson(value.toObject());
+        }
     }
     return limit;
 }

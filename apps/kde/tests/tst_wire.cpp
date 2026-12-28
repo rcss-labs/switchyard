@@ -12,6 +12,15 @@ static QJsonObject obj(const char *json) { return QJsonDocument::fromJson(json).
 class TstWire : public QObject {
     Q_OBJECT
 private slots:
+    void anUnknownEngineInTheOrderAtALimitCostsOnlyItsEntry()
+    {
+        const OnLimit limit = OnLimit::fromJson(QJsonObject{{"on", true}, {"order", QJsonArray{
+            QJsonObject{{"agent", "gemini"}, {"use", true}}, QJsonObject{{"agent", "codex"}, {"use", true}},
+            QJsonObject{{"agent", "claude"}, {"use", false}}}}});
+        QVERIFY(limit.on);
+        QCOMPARE(limit.order, (QList<EngineChoice>{{AgentKind::Codex, true}, {AgentKind::Claude, false}}));
+    }
+
     void everyEnumRoundTripsItsWireNames()
     {
         QCOMPARE(toWire(SessionState::WaitingOnMe), QString("waiting_on_me"));
