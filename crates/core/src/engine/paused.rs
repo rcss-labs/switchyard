@@ -40,16 +40,17 @@ impl Engine {
         }
         let key_id = conversations.last().cloned().unwrap_or_default();
         let folder = Some(session.path.as_str()).filter(|path| !path.is_empty());
-        let opencode = (agent == AgentKind::Opencode)
-            .then(|| self.program(agent).path)
-            .flatten();
-        let count = ask.count.unwrap_or(PAGE_COUNT).min(MAX_PAGE_COUNT);
+        let count = ask.count.unwrap_or(PAGE_COUNT).clamp(1, MAX_PAGE_COUNT);
         let engine = switchyard_runner::handover::EngineAsk {
             agent,
             conversations,
             since: None,
         };
         let workspace = self.workspace(&session.host)?;
+        let opencode = match agent {
+            AgentKind::Opencode => self.opencode_for(&session.host, &workspace).await,
+            _ => None,
+        };
         let page = workspace
             .conversation_page(&session.id, folder, engine, ask.from, count, opencode)
             .await
@@ -67,21 +68,25 @@ impl Engine {
                 cut: entry.cut,
             })
             .collect();
-        // A gap is not an entry, so its `n` lies past the end of the conversation.
-        messages.extend(
-            page.gaps
-                .iter()
-                .enumerate()
-                .map(|(i, gap)| ConversationMessage {
-                    n: page.total + i as u32,
-                    kind: MessageKind::Output,
-                    at: None,
-                    text: plain(gap.clone()),
-                    cut: false,
-                }),
-        );
-
         let shown = page.from as u64 + page.entries.len() as u64;
+        let later = shown < page.total as u64;
+        // A gap is not an entry, so its `n` lies past the end of the conversation. Only the last
+        // page says them: on an earlier one they would stand in the middle.
+        if !later {
+            messages.extend(
+                page.gaps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, gap)| ConversationMessage {
+                        n: page.total + i as u32,
+                        kind: MessageKind::Output,
+                        at: None,
+                        text: plain(gap.clone()),
+                        cut: false,
+                    }),
+            );
+        }
+
         let folder_exists = session.host == LOCAL_HOST
             && !session.path.is_empty()
             && Path::new(&session.path).is_dir();
@@ -102,7 +107,7 @@ impl Engine {
             matches: Vec::new(),
             messages,
             earlier: page.from > 0,
-            later: shown < page.total as u64,
+            later,
         };
         to_value(&view)
     }
