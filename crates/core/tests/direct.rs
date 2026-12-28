@@ -130,6 +130,78 @@ async fn second_claim_conflicts_and_take_over_stops_the_first() {
     assert_eq!(app.wanted().len(), 1, "the app was not asked again");
 }
 
+#[tokio::test]
+async fn the_launch_names_its_run_in_its_environment() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let yard = rig.yard(&id).await;
+    let launch = yard.launch();
+    assert_eq!(launch.env.get("SWITCHYARD_RUN_ID"), Some(&launch.run_id));
+}
+
+/// A hook event as the CLI of the run `run_id` reports it.
+async fn event_of_run(rig: &mut Rig, id: &str, run_id: &str, event: &str) {
+    rig.ok(
+        "hook.event",
+        json!({"session_id": id, "event": event, "payload": {}, "run_id": run_id}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_event_of_a_run_that_is_over_changes_nothing() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let first = rig.yard(&id).await;
+    let run_one = first.launch().run_id;
+    let second = Yard::claim(&rig.cfg, &id, json!({"take_over": true}))
+        .await
+        .unwrap();
+    let run_two = second.launch().run_id;
+    first.ended().await;
+
+    event_of_run(&mut rig, &id, &run_two, "UserPromptSubmit").await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+    event_of_run(&mut rig, &id, &run_one, "Stop").await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+    event_of_run(&mut rig, &id, &run_two, "Stop").await;
+    assert_ne!(rig.session(&id).await["state"], "running");
+}
+
+#[tokio::test]
+async fn an_event_without_a_run_is_taken_as_before() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _run = rig.yard(&id).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+    rig.event(&id, "Stop", json!({})).await;
+    assert_ne!(rig.session(&id).await["state"], "running");
+}
+
+#[tokio::test]
+async fn after_a_switch_an_event_without_a_run_is_dropped() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _run = rig.yard(&id).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    // Stands in for a switch of the engine, which makes the session's engines known.
+    let store = rig.store();
+    let mut session = store.get_session(&id).unwrap().unwrap();
+    session.engines = vec![switchyard_proto::EngineTab {
+        agent: switchyard_proto::AgentKind::Claude,
+        conversation_id: None,
+        earlier_conversations: Vec::new(),
+        agent_started: true,
+        paused_at: None,
+        limit_resets_at: None,
+        by_itself: false,
+    }];
+    store.upsert_session(&session).unwrap();
+    rig.event(&id, "Stop", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+}
+
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
 impl std::io::Write for Log {

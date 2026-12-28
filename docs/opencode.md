@@ -121,7 +121,7 @@ The agent goes on. Answer it in its terminal. If the agent had a first message t
 ## Small things
 
 - On a Mac, **Stop** ends what an OpenCode agent started, its server too. A program that leaves the program that started it within half a second can still go on running after **Stop**.
-- After you type `/new` in the screen, **Continue** opens the older conversation, not the new one.
+- After you type `/new` in the screen, **Continue** opens the new conversation. A `/new` typed while Switchyard is not running is not heard.
 - Right after a resume, text that you type as soon as the screen looks ready may need a second Enter.
 
 ## Memory

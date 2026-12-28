@@ -27,7 +27,7 @@ const STEPS: usize = 30;
 pub struct WorkersAsk {
     pub id: String,
     pub agent: AgentKind,
-    /// Codex's own ids of the conversations.
+    /// The CLI's own ids of the conversations, the current one last.
     pub conversations: Vec<String>,
     /// The agent's CLI runs now.
     pub alive: bool,
@@ -116,7 +116,7 @@ impl WorkerCache {
             data: data_dir,
         };
         self.look(&homes, ask, |logs| match logs {
-            Logs::Claude(logs) => logs.detail(worker),
+            Logs::Claude(logs) => logs.detail(ask, worker),
             Logs::Codex(logs) => logs.detail(worker),
         })
         .unwrap_or_default()

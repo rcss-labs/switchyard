@@ -280,10 +280,18 @@ async fn started(rig: &mut Rig, extra: Value) -> Started {
         })
         .collect();
     Started {
+        // Each launch names its own run.
         env: launch
             .env
             .iter()
-            .map(|(k, v)| (k.clone(), same(v)))
+            .map(|(k, v)| {
+                let value = if k == switchyard_proto::rpc::RUN_ID_VARIABLE {
+                    "RUN".to_string()
+                } else {
+                    same(v)
+                };
+                (k.clone(), value)
+            })
             .collect(),
         argv: launch.argv.iter().map(|a| same(a)).collect(),
         files,

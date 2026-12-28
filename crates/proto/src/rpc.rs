@@ -763,6 +763,9 @@ pub struct InstallUpdate {
     pub stop_agents: bool,
 }
 
+/// The environment variable that carries the run id of a launch to its CLI and its hooks.
+pub const RUN_ID_VARIABLE: &str = "SWITCHYARD_RUN_ID";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookEvent {
     pub session_id: String,
@@ -770,6 +773,9 @@ pub struct HookEvent {
     pub event: String,
     #[serde(default)]
     pub payload: Value,
+    /// The run of the CLI that reports it, from [`RUN_ID_VARIABLE`]. Left out when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 /// `hook.answer`: the waiting part of an agent's permission hook asks for the owner's answer.

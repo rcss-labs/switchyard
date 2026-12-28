@@ -780,6 +780,7 @@ impl Runner {
             let core = opencode::Core::new(
                 hook_socket.unwrap_or_else(|| self.hook_socket.clone()),
                 self.session.clone(),
+                launch.run_id.clone(),
             );
             if let Some(server) = &mut server {
                 server.report(core);

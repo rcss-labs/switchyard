@@ -719,6 +719,27 @@ async fn usage_counts_growth_once() {
 }
 
 #[tokio::test]
+async fn a_paused_opencode_still_counts_what_it_reports() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let store = rig.store();
+    let mut session = store.get_session(&id).unwrap().unwrap();
+    session.agent = AgentKind::Claude;
+    session.engines = vec![switchyard_proto::EngineTab {
+        agent: AgentKind::Opencode,
+        conversation_id: Some("ses_1".into()),
+        earlier_conversations: Vec::new(),
+        agent_started: true,
+        paused_at: None,
+        limit_resets_at: None,
+        by_itself: false,
+    }];
+    store.upsert_session(&session).unwrap();
+    rig.event(&id, "Usage", totals("ses_1", 100, None)).await;
+    assert_eq!(used(&mut rig, &id).await.0, 100);
+}
+
+#[tokio::test]
 async fn usage_across_midnight_goes_to_two_days() {
     let mut rig = rig().await;
     let engine = rig.core.as_ref().unwrap().engine.clone();
