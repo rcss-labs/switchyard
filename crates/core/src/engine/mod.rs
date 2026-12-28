@@ -23,6 +23,7 @@ pub use creds::{YumdrakeEnv, YumdrakeGap};
 mod digest;
 mod ext;
 mod files_seen;
+mod handover;
 mod hold;
 pub use hold::MeetingHold;
 mod hooks;
