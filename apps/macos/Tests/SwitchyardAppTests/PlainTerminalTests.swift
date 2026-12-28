@@ -50,6 +50,11 @@ import SwitchyardKit
         let first = try #require(registry.existing(id))
         try await Task.sleep(for: .milliseconds(300))
         #expect(!registry.mayLoseWork(id))
+        // It runs as root, so it is not among the owner's own processes.
+        first.send("top\r")
+        #expect(try await wait { registry.mayLoseWork(id) })
+        first.send("q")
+        #expect(try await wait { !registry.mayLoseWork(id) })
         first.send("exit\r")
         #expect(try await wait { first.exited })
         #expect(registry.list.terminal(id) != nil)

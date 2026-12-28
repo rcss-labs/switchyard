@@ -224,6 +224,26 @@ import FakeCoreKit
         #expect(plan.place == .worktree)
     }
 
+    @Test func aTemplatesFolderIsNoRepository() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let plan = plan(store, ["i6"])
+        plan.use(AgentTemplate(id: "t", name: "Look", workspace: .folder, repoPath: "/tmp/own", firstPrompt: "Look."))
+        plan.place = .worktree
+        #expect(plan.repo(of: "i6") == repo)
+    }
+
+    @Test func comingBackToRepositoriesAsksOnlyForWhatIsMissing() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let plan = store.makeStartPlan(["i6", "i7"])
+        await plan.suggest()
+        let asked = server.receivedMethods.filter { $0 == "workspace.suggest" }.count
+        #expect(plan.repo(of: "i6") == repo)
+        plan.place = .scratch
+        plan.place = .worktree
+        await plan.suggest()
+        #expect(server.receivedMethods.filter { $0 == "workspace.suggest" }.count < asked * 2)
+    }
+
     @Test func aStartedTicketHasItsAgentAtOnceAndIsNoLongerPicked() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         store.listSelection = ["i6", "i7"]

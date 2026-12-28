@@ -77,9 +77,10 @@ enum TerminalProcesses {
     static func isAlive(_ pid: pid_t) -> Bool { members(of: getsid(pid)).contains(pid) }
 
     /// Running processes of a session. Ended ones that nobody has collected yet do not count.
-    static func members(of leader: pid_t) -> [pid_t] {
+    /// `ofAnyUser`: also those that run as root, such as sudo and top, which this app cannot end.
+    static func members(of leader: pid_t, ofAnyUser: Bool = false) -> [pid_t] {
         guard leader > 1 else { return [] }
-        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_UID, Int32(getuid())], size = 0
+        var name: [Int32] = [CTL_KERN, KERN_PROC, ofAnyUser ? KERN_PROC_ALL : KERN_PROC_UID, ofAnyUser ? 0 : Int32(getuid())], size = 0
         guard sysctl(&name, 4, nil, &size, nil, 0) == 0 else { return [] }
         var list = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride + 32)
         size = list.count * MemoryLayout<kinfo_proc>.stride

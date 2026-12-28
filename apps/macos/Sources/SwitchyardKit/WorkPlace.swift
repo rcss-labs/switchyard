@@ -5,6 +5,8 @@ public struct WorkPlace: Equatable, Sendable {
     public var kind: WorkspaceKind
     /// For an existing folder.
     public var folder: String
+    /// The folder the template named, which goes when another template comes.
+    private var named: String?
 
     public init(kind: WorkspaceKind = .worktree, folder: String = "") {
         self.kind = kind
@@ -14,8 +16,12 @@ public struct WorkPlace: Equatable, Sendable {
     /// A template brings its own place, and the folder it names; without one it is a repository again.
     public mutating func take(_ template: AgentTemplate?) {
         kind = template?.workspace ?? .worktree
-        if kind == .folder, let named = template?.repoPath, !named.isEmpty { folder = named }
+        if folder == named { folder = "" }
+        named = nil
+        if kind == .folder, let path = template?.repoPath, !path.isEmpty { folder = path; named = path }
     }
+
+    public var hasTypedFolder: Bool { !folder.isEmpty && folder != named }
 
     /// Everything the chosen place needs is there.
     public func isReady(repo: String, branch: String) -> Bool {

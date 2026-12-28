@@ -64,11 +64,13 @@ private struct TerminalPruner: View {
 
 private struct TopBanners: View {
     @Environment(AppStore.self) private var store
+    /// A terminal is shown even before Core was reached, and then this banner is what says so and starts Core.
+    private var showsTerminal: Bool { if case .terminal = store.route { true } else { false } }
     var body: some View {
         VStack(spacing: 0) {
             if store.updatePresentation.kind == .restarting {
                 RestartingBanner()
-            } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
+            } else if store.hasLoaded || showsTerminal, case .disconnected(let reason) = store.connection {
                 DisconnectedBanner(reason: reason)
             }
             UpdateBanner()
@@ -309,7 +311,7 @@ struct SidebarView: View {
                 }
             }
 
-            TerminalsSection()
+            TerminalsSection(go: go(to:))
 
             Section {
                 if store.branches.supported { Label("Branches", systemImage: "arrow.triangle.branch").tag(Route.branches) }

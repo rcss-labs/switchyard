@@ -28,10 +28,24 @@ import Testing
     @Test func aTemplateBringsItsPlaceAndItsFolder() {
         var place = WorkPlace()
         place.take(AgentTemplate(id: "t", name: "n", workspace: .folder, repoPath: "/own", firstPrompt: ""))
-        #expect(place == WorkPlace(kind: .folder, folder: "/own"))
+        #expect(place.kind == .folder && place.folder == "/own")
+        #expect(!place.hasTypedFolder)
         place.take(AgentTemplate(id: "u", name: "n", workspace: .scratch, firstPrompt: ""))
         #expect(place.kind == .scratch)
         place.take(nil)
         #expect(place.kind == .worktree)
+    }
+
+    @Test func aTemplatesFolderGoesWithItAndATypedOneStays() {
+        let own = AgentTemplate(id: "t", name: "n", workspace: .folder, repoPath: "/own", firstPrompt: "")
+        let asks = AgentTemplate(id: "u", name: "n", workspace: .folder, firstPrompt: "")
+        var place = WorkPlace()
+        place.take(own)
+        place.take(asks)
+        #expect(place.folder.isEmpty)
+        place.folder = "/typed"
+        #expect(place.hasTypedFolder)
+        place.take(asks)
+        #expect(place.folder == "/typed")
     }
 }

@@ -19,6 +19,7 @@ final class PlainTerminalRegistry {
         guard live[id] == nil, let saved = list.terminal(id), let folder = PlainShell.existingFolder(saved.folder) else { return }
         let shell = self.shell
         let terminal = AgentTerminal(agentId: id, program: { .shell(shell(), folder: folder) })
+        terminal.view.setAccessibilityLabel("Terminal")
         terminal.onEnded = { [weak self] in self?.recount() }
         live[id] = terminal
         recount()
@@ -37,7 +38,7 @@ final class PlainTerminalRegistry {
     func mayLoseWork(_ id: String) -> Bool {
         guard let terminal = live[id], !terminal.exited, terminal.failure == nil else { return false }
         guard let leader = terminal.processId else { return true }
-        return TerminalProcesses.members(of: leader).count > 1
+        return TerminalProcesses.members(of: leader, ofAnyUser: true).count > 1
     }
 
     func close(_ id: String) {
@@ -59,8 +60,9 @@ final class PlainTerminalRegistry {
 
 /// The section under the agents.
 struct TerminalsSection: View {
-    @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
+    /// The sidebar's way to another screen, which asks about unsaved edits first.
+    let go: (Route) -> Void
 
     var body: some View {
         Section {
@@ -73,20 +75,18 @@ struct TerminalsSection: View {
                 Text("Terminals")
                 Spacer()
                 Menu {
-                    Button("New terminal") { add() }
                     Button("New terminal in folder…") { if let folder = pickFolder(message: "Choose the folder the terminal opens in") { add(folder) } }
-                } label: { Image(systemName: "plus") } primaryAction: { add() }
+                } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("New terminal. Hold for a folder")
-                    .accessibilityLabel("New terminal")
-            }
-            .contextMenu {
-                Button("New terminal in folder…") { if let folder = pickFolder(message: "Choose the folder the terminal opens in") { add(folder) } }
+                    .help("More ways to open a terminal")
+                    .accessibilityLabel("More ways to open a terminal")
+                Button { add() } label: { Image(systemName: "plus") }
+                    .buttonStyle(.borderless).help("New terminal in the home folder").accessibilityLabel("New terminal")
             }
         }
     }
 
-    private func add(_ folder: String? = nil) { store.route = .terminal(model.plainTerminals.list.add(folder: folder).id) }
+    private func add(_ folder: String? = nil) { go(.terminal(model.plainTerminals.list.add(folder: folder).id)) }
 }
 
 private struct PlainTerminalRow: View {
@@ -136,7 +136,7 @@ private struct TerminalCloser: ViewModifier {
             .confirmationDialog("Close “\(terminal.name)”?", isPresented: $confirming) {
                 Button("Close", role: .destructive) { close() }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("A program is running in it. Closing ends it.") }
+            } message: { Text("A program may still be running in it. Closing ends it.") }
     }
 
     private func close() {
@@ -192,7 +192,9 @@ private struct PlainTerminalScreen: View {
                 }
                 .background(Brand.carbonBlack)
             } else {
-                Color.clear
+                // Its shell was closed for a restart that did not happen, or its folder came back.
+                PaneCard(icon: "terminal", text: "No shell is running.", button: "Start") { model.plainTerminals.open(terminal.id) }
+                    .background(Brand.carbonBlack)
             }
         }
         .onAppear { model.plainTerminals.open(terminal.id) }

@@ -292,7 +292,7 @@ struct SendToAgentSheet: View {
     private var autoBranch: String { fill?.branch ?? BranchNaming.suggest(for: item) }
     private var branch: String { branchField.shown(autoBranch) }
     private var hasTyped: Bool {
-        branchField.isTyped || (!place.folder.isEmpty && place.folder != fill?.template.repoPath) || !files.chips.isEmpty || fill?.hasTyped == true
+        branchField.isTyped || place.hasTypedFolder || !files.chips.isEmpty || fill?.hasTyped == true
     }
     private var ready: Bool { (fill?.isComplete ?? true) && place.isReady(repo: repoPath, branch: branch) }
 
@@ -307,7 +307,7 @@ struct SendToAgentSheet: View {
                         ForEach(store.templates.list) { Text(verbatim: $0.name).tag($0.id) }
                     }
                 }
-                Picker("Work in", selection: Binding(get: { place.kind }, set: { place.kind = $0; suggester?.ownerChose() })) {
+                Picker("Work in", selection: $place.kind) {
                     ForEach(WorkspaceKind.allCases, id: \.self) { Text($0.choice).tag($0) }
                 }.pickerStyle(.segmented)
                 if place.kind == .worktree {
@@ -381,8 +381,15 @@ struct SendToAgentSheet: View {
         .onChange(of: repoPath) { _, new in
             if let r = store.repos.first(where: { $0.path == new }) {
                 baseBranch = fill?.template.baseBranch ?? r.defaultBaseBranch
-                agent = fill?.template.agent ?? r.defaultAgent
+                // Without a repository its agent means nothing.
+                if place.kind == .worktree { agent = fill?.template.agent ?? r.defaultAgent }
             }
+        }
+        .onChange(of: place.kind) { _, new in
+            guard fill?.template.agent == nil else { return }
+            let usual = store.settings.defaultAgent, ofRepo = store.repos.first { $0.path == repoPath }?.defaultAgent ?? usual
+            // An agent the owner picked stays.
+            if new == .worktree { if agent == usual { agent = ofRepo } } else if agent == ofRepo { agent = usual }
         }
     }
 

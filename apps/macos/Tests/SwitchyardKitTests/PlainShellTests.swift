@@ -22,8 +22,14 @@ import Testing
 
     /// An app that was itself opened from an agent's terminal must not hand that agent's identity on.
     @Test func theVariablesOfAnAgentAreLeftOut() {
-        let inherited = ["SWITCHYARD_SESSION_ID": "x", "SWITCHYARD_CLIENT_ID": "y", "SWITCHYARD_SOCKET": "/tmp/core.sock", "PATH": "/bin"]
+        let inherited = ["SWITCHYARD_SESSION_ID": "x", "SWITCHYARD_CLIENT_ID": "y", "SWITCHYARD_SOCKET": "/tmp/core.sock", "PATH": "/bin",
+                         "AWS_CONFIG_FILE": "/private/aws-config", "MY_TOKEN": "secret"]
         #expect(PlainShell.environment(inherited: inherited) == ["SWITCHYARD_SOCKET": "/tmp/core.sock", "PATH": "/bin"])
+    }
+
+    @Test func theOwnersOwnVariablesStay() {
+        let inherited = ["PATH": "/bin", "MY_TOKEN": "mine", "SWITCHYARD_CLIENT_ID": "y"]
+        #expect(PlainShell.environment(inherited: inherited) == ["PATH": "/bin", "MY_TOKEN": "mine"])
     }
 
     @Test func existingFolderIsReturned() throws {

@@ -64,11 +64,13 @@ public final class StartPlan: Identifiable {
     // MARK: What each line says
 
     public var needsRepo: Bool { place == .worktree }
+    /// The path of a folder template is no repository.
+    private var templateRepo: String? { template?.workspace == .worktree ? template?.repoPath : nil }
     public var needsFolder: Bool { place == .folder }
     public func repo(of id: String) -> String {
         guard needsRepo else { return "" }
         if let chosen = repos[id] { return chosen }
-        if let path = template?.repoPath { return path }
+        if let path = templateRepo { return path }
         if let found = suggested[id] { return found }
         let saved = store?.repos ?? []
         return saved.count == 1 ? saved[0].path : ""
@@ -100,7 +102,7 @@ public final class StartPlan: Identifiable {
     public func use(_ new: AgentTemplate?) {
         template = new
         workPlace.take(new)
-        if new?.repoPath != nil { repos = [:] }
+        if templateRepo != nil { repos = [:] }
         if new?.agent != nil { agents = [:] }
         if new?.host != nil { hosts = [:] }
     }
@@ -161,7 +163,7 @@ public final class StartPlan: Identifiable {
     /// Something was typed or attached for agents that are not started yet.
     public var hasTyped: Bool {
         if done { return false }
-        return !files.chips.isEmpty || (needsFolder && !folder.isEmpty && folder != template?.repoPath)
+        return !files.chips.isEmpty || (needsFolder && workPlace.hasTypedFolder)
             || values.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             // The field may hand back what it shows without anybody having typed.
             || lines.contains { line in branches[line.id].map { $0 != fill(line.item)?.branch ?? BranchNaming.suggest(for: line.item) } == true }
@@ -204,7 +206,9 @@ public final class StartPlan: Identifiable {
 
     /// Core is asked about two lines at a time. Nothing waits for it: a repository can be chosen by hand.
     public func suggest() async {
-        let waiting = lines.filter { $0.included && repos[$0.id] == nil && needsRepo && template?.repoPath == nil }.map(\.id)
+        let waiting = lines.filter {
+            $0.included && !$0.looking && repos[$0.id] == nil && suggested[$0.id] == nil && needsRepo && templateRepo == nil
+        }.map(\.id)
         // Two askers that take turns at one queue.
         let queue = Queue(waiting)
         async let first: Void = ask(from: queue)
@@ -218,7 +222,7 @@ public final class StartPlan: Identifiable {
     }
 
     private func ask(from queue: Queue) async {
-        while !closed, !queue.ids.isEmpty {
+        while !closed, !Task.isCancelled, !queue.ids.isEmpty {
             let id = queue.ids.removeFirst()
             if repos[id] == nil { await ask(id) }
         }

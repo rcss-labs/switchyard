@@ -20,7 +20,12 @@ public enum PlainShell {
     /// Without the variables that belong to an agent: an app that was itself opened from an agent's terminal would
     /// hand that agent's identity on. SWITCHYARD_SOCKET stays, because `yard` finds Switchyard with it.
     public static func environment(inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        inherited.filter { !$0.key.hasPrefix("SWITCHYARD_") || $0.key == "SWITCHYARD_SOCKET" }
+        // Opened from an agent: its credentials have names of their own, so only what a login needs is taken over.
+        if inherited["SWITCHYARD_SESSION_ID"] != nil {
+            let kept = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "SSH_AUTH_SOCK", "SWITCHYARD_SOCKET"]
+            return inherited.filter { kept.contains($0.key) }
+        }
+        return inherited.filter { !$0.key.hasPrefix("SWITCHYARD_") || $0.key == "SWITCHYARD_SOCKET" }
     }
 
     /// Where it starts; nil when the folder is not there (or is a file). A leading "~" is expanded.
