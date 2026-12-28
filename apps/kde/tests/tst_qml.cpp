@@ -105,8 +105,9 @@ struct Harness {
     bool waitConnected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && (controller.agentCount() > 0 || daemon.sessions.isEmpty()); }, 30000); }
     QQuickItem *mainView() { return window->quickWidget()->rootObject()->findChild<QQuickItem *>("mainView"); }
     void settle(int ms = 250) { QTest::qWait(ms); }
-    /// The smallest window the app is made for, whatever SY_WINDOW_SIZE says.
-    void smallestWindow() { window->resize(960, 640); settle(300); }
+    /// The smallest window the app is made for, whatever SY_WINDOW_SIZE says. 60 px higher than before 0.1.31: the sidebar
+    /// has a row for the terminals and a line with the version, and the agents and Tools keep the room they had.
+    void smallestWindow() { window->resize(960, 700); settle(300); }
     /// Scrolls the page of the open screen so that the named item is at the top; a picture of a narrow window then shows it.
     void scrollTo(const QString &item)
     {
@@ -4640,6 +4641,17 @@ private slots:
         QVERIFY(s.window->terminalHost()->hasTerminal(id));
         QCOMPARE(s.controller.shells()->folderOf(id), QDir::homePath());
         QVERIFY(!shown(s, "folderGone"));
+    }
+
+    // A shell needs no Core, but the page that says Core is away, and starts it, must not be hidden by a terminal.
+    void aTerminalOnScreenDoesNotHideThePageThatSaysCoreIsAway()
+    {
+        Harness s(false, false); // no daemon listening
+        const QString id = s.controller.shells()->add(QDir::tempPath());
+        QMetaObject::invokeMethod(s.mainView(), "openTerminal", Q_ARG(QVariant, id));
+        QTRY_VERIFY_WITH_TIMEOUT(shown(s, "disconnectedPane"), 8000);
+        QTRY_VERIFY(shown(s, "startCoreButton"));
+        QVERIFY(!shown(s, "terminalPage"));
     }
 
     void quittingCountsTheOpenTerminalsAndEndsThem()
@@ -9295,9 +9307,7 @@ private slots:
         const QRect view = sceneRect(s.itemNamed("lowerPart"));
         QVERIFY2(view.contains(sceneRect(s.itemNamed("toolsRow"))), "Tools itself");
         QVERIFY2(view.contains(sceneRect(s.itemNamed("timelineRow"))), qPrintable(QString("the first row under Tools ends at %1 of %2").arg(sceneRect(s.itemNamed("timelineRow")).bottom()).arg(view.bottom())));
-        // The agents keep their share, together with the terminals under them.
-        auto *terminalsBelow = s.itemNamed("terminalList");
-        QVERIFY2(list->height() + terminalsBelow->height() + 8 >= bar->height() * 0.4, qPrintable(QString("%1 of %2").arg(list->height()).arg(bar->height())));
+        QVERIFY2(list->height() >= bar->height() * 0.4, qPrintable(QString("%1 of %2").arg(list->height()).arg(bar->height())));
         const QRect edge = sceneRect(bar);
         for (const char *name : {"newAgentButton", "agentSearchField", "inboxNav", "questionsRow", "settingsRow", "coreStatus", "agentList", "lowerPart"}) {
             auto *item = s.itemNamed(name);

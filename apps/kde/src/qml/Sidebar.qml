@@ -53,8 +53,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             // The agents are what the sidebar is for.
-            // Together with the terminals below them.
-            Layout.minimumHeight: Math.ceil(sidebar.height * 0.4) - shells.implicitHeight - column.spacing
+            Layout.minimumHeight: Math.ceil(sidebar.height * 0.4)
             onAgentRequested: (id) => sidebar.agentRequested(id)
             onTeachRequested: (project) => sidebar.teachRequested(project)
             onLeftRunningRequested: sidebar.leftRunningRequested()
