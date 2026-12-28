@@ -272,28 +272,20 @@ impl Sources<'_> {
                 cut,
             }
         };
-        // What does not fit is left out at the far side of what was asked for: the newest page
-        // keeps its end, a page from a place keeps its beginning.
-        let mut places: Vec<usize> = (start..end).collect();
-        if from.is_none() {
-            places.reverse();
-        }
+        // The apps page backwards, so a page keeps its end: what does not fit is left out at its
+        // start, and `from` says where it begins.
         let mut entries = Vec::new();
         let mut bytes = 0;
-        for place in places {
-            let entry = paged(&read.entries[place]);
+        for entry in read.entries[start..end].iter().rev() {
+            let entry = paged(entry);
             bytes += serde_json::to_string(&entry).map_or(PAGE_BYTES, |json| json.len());
             if bytes > PAGE_BYTES {
                 break;
             }
             entries.push(entry);
         }
-        let first = if from.is_none() {
-            entries.reverse();
-            end - entries.len()
-        } else {
-            start
-        };
+        entries.reverse();
+        let first = end - entries.len();
         Ok(ConversationPage {
             from: first as u32,
             total: total as u32,

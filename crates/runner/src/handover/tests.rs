@@ -343,10 +343,13 @@ async fn a_page_of_long_texts_fits_the_link() {
         .entries
         .iter()
         .all(|e| e.cut && e.text.len() <= 64 * 1024));
-    let onwards = host.page(engine, Some(2), 40).await;
-    assert_eq!(onwards.from, 2);
-    assert!(onwards.entries[0].text.starts_with("2 "));
-    assert!(serde_json::to_string(&onwards).unwrap().len() < 900 * 1024);
+    // The apps page backwards: what does not fit is left out at the start, and `from` says so.
+    let earlier = host.page(engine, Some(2), 20).await;
+    assert!(earlier.from > 2, "{}", earlier.from);
+    assert_eq!(earlier.from as usize + earlier.entries.len(), 22);
+    let first = format!("{} ", earlier.from);
+    assert!(earlier.entries[0].text.starts_with(&first));
+    assert!(serde_json::to_string(&earlier).unwrap().len() < 900 * 1024);
 }
 
 #[tokio::test]
