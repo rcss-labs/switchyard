@@ -4,6 +4,7 @@
 
 use switchyard_conversation::history::fence_for;
 use switchyard_conversation::Who;
+use switchyard_conversation::TAKES_OVER;
 use switchyard_proto::kinds;
 use switchyard_runner::handover::{HandoverWritten, Numbered};
 
@@ -109,11 +110,11 @@ fn happened(told: &Told) -> String {
     let from = told.from;
     let mut text = match &told.why {
         Why::Limit => format!(
-            "You continue the work of {from} in this folder. It stopped at the limit of its plan."
+            "{TAKES_OVER}{from} in this folder. It stopped at the limit of its plan."
         ),
         Why::Owner { in_turn, .. } => {
             let mut sentence = format!(
-                "You continue the work of {from} in this folder. The owner switched this agent to you."
+                "{TAKES_OVER}{from} in this folder. The owner switched this agent to you."
             );
             if *in_turn {
                 sentence.push_str(&format!(
@@ -123,10 +124,10 @@ fn happened(told: &Told) -> String {
             sentence
         }
         Why::Back => format!(
-            "You continue the work of {from} in this folder. The owner switched this agent back to you, after {from} had worked on it."
+            "{TAKES_OVER}{from} in this folder. The owner switched this agent back to you, after {from} had worked on it."
         ),
         Why::WoundDown => format!(
-            "You continue the work of {from} in this folder. {from} finished its task, and then the owner switched this agent to you."
+            "{TAKES_OVER}{from} in this folder. {from} finished its task, and then the owner switched this agent to you."
         ),
     };
     text.push_str("\n\n");
@@ -566,7 +567,7 @@ mod tests {
         for (index, form) in forms.iter().enumerate() {
             let text = message(form);
             assert!(
-                text.starts_with("You continue the work of "),
+                text.starts_with(TAKES_OVER),
                 "form {index} begins as the Runner expects"
             );
             assert!(
