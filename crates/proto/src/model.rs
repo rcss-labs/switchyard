@@ -616,10 +616,19 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::account::Account>,
     /// The engines of the agent, in the order of first use. Left out while there is one engine.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// An engine this build does not know is left out alone.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::switch::known_engine_tabs"
+    )]
     pub engines: Vec<crate::switch::EngineTab>,
-    /// The switch of the engine that is under way.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The switch of the engine that is under way. A phase this build does not know is no switch.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::switch::known_switching"
+    )]
     pub switching: Option<crate::switch::Switching>,
     /// Switching at a limit for this agent. Left out while the agent follows Settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
