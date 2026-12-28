@@ -399,6 +399,44 @@ import FakeCoreKit
         #expect(later.engineSwitch.sheet?.saysWhereItGoes == true)
     }
 
+    private func numbered(_ count: Int) -> [ConversationMessage] {
+        (0..<count).map { ConversationMessage(n: UInt32($0), kind: .agent, text: [TextSpan("Message \($0)")]) }
+    }
+
+    /// The Runner cuts a page that is too long at its start, so a page can begin later than asked.
+    @Test func earlierLosesNothingWhenPagesAreCut() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.setConversation("claude:a", messages: numbered(200))
+        server.state.conversationPageCap = 25
+        let read = PausedConversationModel(engines: store.engineSwitch, id: "s1", agent: .claude)
+        await read.load()
+        #expect(read.messages.map(\.n) == Array(175..<200))
+        var presses = 0
+        while read.earlier, presses < 20 {
+            let top = read.messages.first?.n
+            #expect(await read.loadEarlier() == top)
+            presses += 1
+        }
+        #expect(presses == 7)
+        #expect(read.messages.map(\.n) == Array(0..<200))
+    }
+
+    @Test func aFailedLoadIsTriedAgainAndAGoodOneIsNot() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.setConversation("claude:a", messages: numbered(3))
+        server.state.switchEnabled = false
+        let read = PausedConversationModel(engines: store.engineSwitch, id: "s1", agent: .claude)
+        await read.load()
+        #expect(read.failed && read.problem != nil && !read.loading)
+        server.state.switchEnabled = true
+        await read.connected()
+        #expect(!read.failed && read.problem == nil)
+        #expect(read.messages.count == 3)
+        let asked = server.receivedMethods.filter { $0 == "sessions.conversation" }.count
+        await read.connected()
+        #expect(server.receivedMethods.filter { $0 == "sessions.conversation" }.count == asked)
+    }
+
     @Test func aFoldedMessageShowsItsFirstLine() {
         let spans = [TextSpan("cargo "), TextSpan("test\nrunning 3 tests\n")]
         #expect(EngineSwitchModel.firstLine(spans).map(\.text) == ["cargo ", "test"])

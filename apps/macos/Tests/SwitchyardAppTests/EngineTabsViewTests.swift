@@ -26,7 +26,7 @@ import FakeCoreKit
         func element(_ name: String) -> NSObject? {
             func search(_ node: Any) -> NSObject? {
                 guard let node = node as? NSObject else { return nil }
-                for selector in ["accessibilityLabel", "accessibilityTitle"] where node.responds(to: NSSelectorFromString(selector)) {
+                for selector in ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"] where node.responds(to: NSSelectorFromString(selector)) {
                     // A menu button's title comes with its font.
                     let value = node.perform(NSSelectorFromString(selector))?.takeUnretainedValue()
                     if (value as? NSAttributedString)?.string ?? value as? String == name { return node }
@@ -124,6 +124,26 @@ import FakeCoreKit
             #expect(shown.window.attachedSheet != nil)
             shown.store.engineSwitch.dismiss()
             try await shown.settle()
+        }
+    }
+
+    @Test func aFailedLoadOffersToTryAgain() async throws {
+        try await withAgent { shown in
+            shown.server.state.switchEnabled = false
+            try await shown.press("Claude Code, paused")
+            #expect(shown.element("Output: running 3 tests") == nil)
+            shown.server.state.switchEnabled = true
+            try await shown.press("Try again")
+            #expect(shown.element("Output: running 3 tests") != nil)
+            #expect(shown.element("Try again") == nil)
+        }
+    }
+
+    @Test func aConversationWithoutMessagesSaysSo() async throws {
+        try await withAgent { shown in
+            shown.server.state.setConversation("claude:s1-claude", messages: [])
+            try await shown.press("Claude Code, paused")
+            #expect(shown.element("No messages to show.") != nil)
         }
     }
 

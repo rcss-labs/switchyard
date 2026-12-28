@@ -48,8 +48,9 @@ extension FakeCoreState {
             let messages = lock.withLock { conversationMessages[key] ?? [] }
             // As Core does: without `from`, the last ones.
             let count = max(params["count"]?.intValue ?? 60, 0)
-            let from = min(max(params["from"]?.intValue ?? messages.count - count, 0), messages.count)
+            var from = min(max(params["from"]?.intValue ?? messages.count - count, 0), messages.count)
             let end = min(from + count, messages.count)
+            if let cap = conversationPageCap { from = max(from, end - cap) }
             let page = ConversationView(key: key, agent: agent, title: "Conversation", project: "", folder: "",
                                         messages: Array(messages[from..<end]), earlier: from > 0, later: end < messages.count)
             return try JSONValue(encoding: page)

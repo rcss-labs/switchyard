@@ -193,13 +193,13 @@ private struct EngineTabButton: View {
 
 /// The conversation of a paused engine, laid over the terminal. It takes no typing.
 struct PausedEngineView: View {
-    private static let page: UInt32 = 60
+    /// Up to here every row is laid out, and the view opens exactly at the last message. Beyond it that takes too long
+    /// (0.6 s for 600 messages, 3 s for 3000), and the stack is lazy.
+    private static let eager = 300
     @Environment(AppStore.self) private var store
     let session: Session
     let agent: AgentKind
-    @State private var messages: [ConversationMessage] = []
-    @State private var earlier = false
-    @State private var problem: String?
+    @State private var read: PausedConversationModel?
     /// The folded commands and output that were opened.
     @State private var opened: Set<UInt32> = []
 
@@ -219,36 +219,47 @@ struct PausedEngineView: View {
         // Not the terminal's text cursor, which its view below would ask for.
         .pointerStyle(.default)
         .task(id: tab?.pausedAt) {
-            do {
-                let view = try await store.engineSwitch.conversation(session.id, agent: agent)
-                guard !Task.isCancelled else { return }
-                messages = view.messages
-                earlier = view.earlier == true
-                problem = nil
-            } catch {
-                if !Task.isCancelled { problem = error.localizedDescription }
-            }
+            let model = read ?? PausedConversationModel(engines: store.engineSwitch, id: session.id, agent: agent)
+            read = model
+            await model.load()
+        }
+        .onChange(of: store.connection == .connected) { _, connected in
+            if connected { Task { await read?.connected() } }
         }
     }
 
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                // Not lazy: a lazy stack guesses its height, and the view would open short of the last message.
-                VStack(alignment: .leading, spacing: 12) {
-                    if let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(ItemTone.attention.ink) }
-                    if earlier { Button("Earlier") { Task { await loadEarlier(proxy) } } }
-                    ForEach(messages) { message in
-                        MessageRow(message: message, current: false, engine: store.engineSwitch.name(agent), open: folding(message)).id(message.n)
+                Group {
+                    if (read?.messages.count ?? 0) > Self.eager {
+                        LazyVStack(alignment: .leading, spacing: 12) { rows(proxy) }
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) { rows(proxy) }
                     }
                 }
                 .padding(16)
                 .frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity)
             }
             // The newest is what one comes to read. Only the first page changes the last message.
-            .onChange(of: messages.last?.n) { _, last in
+            .onChange(of: read?.messages.last?.n) { _, last in
                 guard let last else { return }
                 Task { await Task.yield(); proxy.scrollTo(last, anchor: .bottom) }
+            }
+        }
+    }
+
+    @ViewBuilder private func rows(_ proxy: ScrollViewProxy) -> some View {
+        if let read {
+            if let problem = read.problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(ItemTone.attention.ink)
+            }
+            if read.failed { Button("Try again") { Task { await read.load() } } }
+            if read.loading { Text("Loading…").font(.callout).foregroundStyle(.secondary) }
+            else if read.messages.isEmpty, read.problem == nil { Text("No messages to show.").font(.callout).foregroundStyle(.secondary) }
+            if read.earlier { Button("Earlier") { Task { await loadEarlier(proxy) } } }
+            ForEach(read.messages) { message in
+                MessageRow(message: message, current: false, engine: store.engineSwitch.name(agent), open: folding(message)).id(message.n)
             }
         }
     }
@@ -277,19 +288,10 @@ struct PausedEngineView: View {
     }
 
     private func loadEarlier(_ proxy: ScrollViewProxy) async {
-        guard let first = messages.first?.n else { return }
-        let from = first > Self.page ? first - Self.page : 0
-        do {
-            let view = try await store.engineSwitch.conversation(session.id, agent: agent, from: from, count: first - from)
-            // Not when it came twice.
-            guard messages.first?.n == first else { return }
-            messages = view.messages + messages
-            earlier = view.earlier == true
-            problem = nil
-            // The one that was on top stays there.
-            await Task.yield()
-            proxy.scrollTo(first, anchor: .top)
-        } catch { problem = error.localizedDescription }
+        guard let top = await read?.loadEarlier() else { return }
+        // The one that was on top stays there.
+        await Task.yield()
+        proxy.scrollTo(top, anchor: .top)
     }
 }
 

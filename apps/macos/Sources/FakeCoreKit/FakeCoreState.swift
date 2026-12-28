@@ -132,6 +132,8 @@ public final class FakeCoreState: @unchecked Sendable {
     public var switchGaps: [String: [String]] = [:]
     /// The messages of each conversation by its "AGENT:ID" key, for `sessions.conversation`.
     public var conversationMessages: [String: [ConversationMessage]] = [:]
+    /// The most messages one page holds, as a Runner cuts a page that is too long: the end is kept.
+    public var conversationPageCap: Int?
     /// The parameters of every `sessions.switch_engine` call, refused or not.
     public internal(set) var switchRequests: [JSONValue] = []
     /// `search.*`, offered when its `enabled` is set.
