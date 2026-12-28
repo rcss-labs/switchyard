@@ -132,7 +132,7 @@ fn read_pages(
         };
         if !next
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.:~".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:~=".contains(&b))
         {
             eprintln!("OpenCode's server gave a cursor that cannot be asked for.");
             return EXIT_FAILURE;

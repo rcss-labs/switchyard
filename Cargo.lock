@@ -2085,6 +2085,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "switchyard-conversation",
  "switchyard-proto",
  "switchyard-usage",
  "switchyard-workspace",
