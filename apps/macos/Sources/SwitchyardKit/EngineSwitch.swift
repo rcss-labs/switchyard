@@ -217,10 +217,127 @@ extension CoreError {
     }
 }
 
+/// The sheet of a switch, from "+" or "Continue here" until Core takes the switch.
+public struct SwitchSheet: Identifiable, Equatable, Sendable {
+    public var sessionId: String
+    public var agent: AgentKind
+    /// The owner's note for the new engine: it stays through a refusal.
+    public var remark = ""
+    /// Switching now stops a turn, so the sheet asks when.
+    public var working: Bool
+    /// Where the conversation goes has not been said for this engine yet.
+    public var saysWhereItGoes: Bool
+    /// Core refused: these parts of the conversation cannot be read.
+    public var gaps: [String]?
+    public var when: SwitchWhen?
+    public var sending = false
+    public var problem: String?
+    public var id: String { "\(sessionId) \(agent.rawValue)" }
+}
+
+/// Which paused tab is looked at, and what held at that moment: any switch afterwards changes one of the two.
+private struct Look: Equatable {
+    var agent: AgentKind
+    var working: AgentKind
+    var pauses: [Date?]
+}
+
 @MainActor @Observable
 public final class EngineSwitchModel {
     @ObservationIgnored weak var store: AppStore?
     public internal(set) var supported = false
+    private var looks: [String: Look] = [:]
+    public var sheet: SwitchSheet?
+    /// The engines whose sheet has said where the conversation goes.
+    @ObservationIgnored private var told: Set<String> = []
+    @ObservationIgnored var changed: () -> Void = {}
+
+    /// The tab bar of an agent; a Core without `engine_switch` has none.
+    public func shows(_ session: Session) -> Bool { supported && AgentKind.switchEngines.contains(session.agent) }
+
+    /// Not for an agent that is being prepared, in review or done.
+    public static func offered(_ session: Session) -> Bool { ![SessionState.preparing, .review, .done].contains(session.state) }
+
+    /// The menu of "+": the engines that have no tab, with what Core says of each once it has answered.
+    public static func plus(_ session: Session, options: [SwitchOption]) -> [SwitchOption] {
+        guard offered(session) else { return [] }
+        let taken = Set(tabs(session).map(\.agent))
+        return AgentKind.switchEngines.filter { !taken.contains($0) }
+            .map { agent in options.first { $0.agent == agent } ?? SwitchOption(agent: agent) }
+    }
+
+    /// Looking at a tab starts and stops nothing. The working engine's tab is the terminal itself.
+    public func look(_ session: Session, at agent: AgentKind) {
+        if Self.tabs(session).contains(where: { $0.agent == agent && $0.paused }) {
+            looks[session.id] = Look(agent: agent, working: session.agent, pauses: session.engines.map(\.pausedAt))
+        } else {
+            looks[session.id] = nil
+        }
+    }
+
+    /// The paused engine whose conversation is shown instead of the terminal. A switch brings the working tab to the front.
+    public func looked(_ session: Session) -> AgentKind? {
+        guard shows(session), let look = looks[session.id], look.working == session.agent,
+              look.pauses == session.engines.map(\.pausedAt) else { return nil }
+        return look.agent
+    }
+
+    /// The name of an engine as `agents.kinds` has it.
+    public func name(_ agent: AgentKind) -> String { store?.agentKinds.info(agent)?.name ?? agent.label }
+
+    public func ask(_ id: String, _ agent: AgentKind) {
+        guard let session = store?.session(id) else { return }
+        // Core has the last word: a switch it finds working is refused, and the sheet then asks.
+        let working = session.state == .running || session.question != nil
+        sheet = SwitchSheet(sessionId: id, agent: agent, working: working, saysWhereItGoes: !told.contains(agent.rawValue))
+    }
+
+    public func dismiss() { sheet = nil }
+
+    public func confirm(when: SwitchWhen? = nil) async {
+        sheet?.when = when
+        await send(acceptGaps: false)
+    }
+
+    public func continueAnyway() async { await send(acceptGaps: true) }
+
+    private func send(acceptGaps: Bool) async {
+        guard let asked = sheet, !asked.sending else { return }
+        sheet?.sending = true
+        sheet?.problem = nil
+        let remark = asked.remark.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try await switchTo(asked.sessionId, agent: asked.agent, remark: remark.isEmpty ? nil : remark, when: asked.when, acceptGaps: acceptGaps)
+            told.insert(asked.agent.rawValue)
+            changed()
+            // Another sheet may have taken its place meanwhile.
+            if sheet?.id == asked.id { sheet = nil }
+        } catch {
+            guard sheet?.id == asked.id else { return }
+            sheet?.sending = false
+            switch (error as? CoreError)?.switchRefusal {
+            case .gaps(let gaps): sheet?.gaps = gaps
+            case .working:
+                sheet?.working = true
+                sheet?.gaps = nil
+            default: sheet?.problem = error.localizedDescription
+            }
+        }
+    }
+
+    var toldEngines: [String] { told.sorted() }
+    func restore(toldEngines: [String]) { told = Set(toldEngines) }
+
+    /// The first line of a folded command or output, its marks kept.
+    public static func firstLine(_ spans: [TextSpan]) -> [TextSpan] {
+        var line: [TextSpan] = []
+        for span in spans {
+            guard let end = span.text.firstIndex(where: \.isNewline) else { line.append(span); continue }
+            if end > span.text.startIndex { line.append(TextSpan(String(span.text[..<end]), mark: span.mark)) }
+            break
+        }
+        return line
+    }
 
     /// The tabs of a session in the order of first use. One tab for the working engine while `engines` is empty.
     public static func tabs(_ session: Session) -> [EngineSwitchTab] {

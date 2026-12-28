@@ -604,6 +604,7 @@ public final class AppStore {
         machine.changed = { [unowned self] in persist() }
         bundles.changed = { [unowned self] in persist() }
         plan.changed = { [unowned self] in persist() }
+        engineSwitch.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
@@ -652,6 +653,7 @@ public final class AppStore {
         machine.period = s.machinePeriod.flatMap(MachinePeriod.init(rawValue:)) ?? machine.period
         toolsSection = s.toolsSection.flatMap(ToolsSection.init(rawValue:)) ?? toolsSection
         bundles.restore(toTell: s.bundlesToTell ?? [], untold: s.bundlesUntold ?? [])
+        engineSwitch.restore(toldEngines: s.enginesTold ?? [])
         restoring = false
         if case .agent = route { routeNeedsCheck = true }
     }
@@ -679,6 +681,7 @@ public final class AppStore {
         s.machinePeriod = machine.period.rawValue
         s.toolsSection = toolsSection.rawValue
         (s.bundlesToTell, s.bundlesUntold) = bundles.owed
+        s.enginesTold = engineSwitch.toldEngines
         store.save(s)
     }
 

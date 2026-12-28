@@ -133,7 +133,7 @@ struct DeleteIndexButton: View {
 }
 
 /// The text of a line or of a message, the searched words marked.
-private func marked(_ spans: [TextSpan]) -> AttributedString {
+func marked(_ spans: [TextSpan]) -> AttributedString {
     spans.reduce(into: AttributedString()) { all, span in
         var part = AttributedString(span.text)
         if span.mark == true {
@@ -215,7 +215,7 @@ private struct ConversationReader: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             if view.earlier == true { Button("Earlier") { Task { await store.loadEarlier() } } }
-                            ForEach(view.messages) { MessageRow(message: $0, current: current(view) == $0.n).id($0.n) }
+                            ForEach(view.messages) { MessageRow(message: $0, current: current(view) == $0.n, engine: view.agent.label).id($0.n) }
                             if view.later == true { Button("Later") { Task { await store.loadLater() } } }
                         }
                         .padding(16)
@@ -270,22 +270,37 @@ private struct ConversationReader: View {
     }
 }
 
-private struct MessageRow: View {
-    @Environment(AppStore.self) private var store
+struct MessageRow: View {
     let message: ConversationMessage
     let current: Bool
+    /// Who the agent's own messages are from.
+    let engine: String
+    /// For a command or output that is folded to its first line until it is opened.
+    var open: Binding<Bool>? = nil
 
     var body: some View {
-        let plain = message.text.map(\.text).joined()
+        let shown = open?.wrappedValue == false ? EngineSwitchModel.firstLine(message.text) : message.text
+        let plain = shown.map(\.text).joined()
         let machine = message.kind == .command || message.kind == .output
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(who).font(.caption.weight(.semibold)).foregroundStyle(message.kind == .owner ? Brand.signalOrange : .secondary)
-                if let at = message.at { Text(at.formatted(date: .abbreviated, time: .shortened)).font(.caption2).foregroundStyle(.secondary) }
+            if let open {
+                Button { open.wrappedValue.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: open.wrappedValue ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                        head
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(who): \(EngineSwitchModel.firstLine(message.text).map(\.text).joined())")
+                .accessibilityValue(open.wrappedValue ? "Open" : "Folded")
+            } else {
+                HStack(spacing: 6) { head }
             }
-            Text(marked(message.text))
+            Text(marked(shown))
                 .font(machine ? .system(size: 11, design: .monospaced) : .body)
                 .textSelection(.enabled)
+                .lineLimit(open?.wrappedValue == false ? 1 : nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .followingDirection(of: machine ? "" : plain)
             if message.cut == true { Text("The rest of this message is not kept in the index.").font(.caption).foregroundStyle(.secondary) }
@@ -295,10 +310,15 @@ private struct MessageRow: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(current ? Brand.signalOrange : .clear, lineWidth: 1.5))
     }
 
+    @ViewBuilder private var head: some View {
+        Text(who).font(.caption.weight(.semibold)).foregroundStyle(message.kind == .owner ? Brand.signalOrange : .secondary)
+        if let at = message.at { Text(at.formatted(date: .abbreviated, time: .shortened)).font(.caption2).foregroundStyle(.secondary) }
+    }
+
     private var who: String {
         switch message.kind {
         case .owner: "You"
-        case .agent: store.search.conversation?.agent.label ?? "Agent"
+        case .agent: engine
         case .command: "Command"
         case .output: "Output"
         }

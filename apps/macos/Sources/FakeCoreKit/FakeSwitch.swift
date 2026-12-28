@@ -46,8 +46,10 @@ extension FakeCoreState {
             guard tab != nil || agent == session.agent else { throw RPCFailure(CoreError.notFoundCode, "the agent has no tab for \(word)") }
             let key = "\(word):\(tab?.conversationId ?? "\(id)-\(word)")"
             let messages = lock.withLock { conversationMessages[key] ?? [] }
-            let from = min(max(params["from"]?.intValue ?? 0, 0), messages.count)
-            let end = min(from + max(params["count"]?.intValue ?? messages.count, 0), messages.count)
+            // As Core does: without `from`, the last ones.
+            let count = max(params["count"]?.intValue ?? 60, 0)
+            let from = min(max(params["from"]?.intValue ?? messages.count - count, 0), messages.count)
+            let end = min(from + count, messages.count)
             let page = ConversationView(key: key, agent: agent, title: "Conversation", project: "", folder: "",
                                         messages: Array(messages[from..<end]), earlier: from > 0, later: end < messages.count)
             return try JSONValue(encoding: page)

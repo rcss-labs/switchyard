@@ -1,0 +1,262 @@
+import SwiftUI
+import SwitchyardKit
+
+/// The engines of an agent, directly above the terminal: a tab for each in the order of first use, and "+".
+/// Choosing a tab only looks at it; the terminal of the engine that works goes on as it is.
+struct EngineTabBar: View {
+    static let height: CGFloat = 32
+    @Environment(AppStore.self) private var store
+    let session: Session
+    @State private var options: (id: String, list: [SwitchOption]) = ("", [])
+
+    var body: some View {
+        let engines = store.engineSwitch
+        let looked = engines.looked(session)
+        let plus = EngineSwitchModel.plus(session, options: options.id == session.id ? options.list : [])
+        HStack(spacing: 4) {
+            ForEach(EngineSwitchModel.tabs(session), id: \.agent) { tab in
+                EngineTabButton(tab: tab, name: engines.name(tab.agent), selected: looked.map { $0 == tab.agent } ?? tab.working,
+                                dot: session.state == .waitingOnMe ? AskPalette.of(session).accent : session.state.color) { engines.look(session, at: tab.agent) }
+            }
+            if !plus.isEmpty { plusMenu(plus) }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // One height in every state: the terminal below never changes its size.
+        .frame(height: Self.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .bottom) { Divider() }
+        // What Core says of an engine follows from these.
+        .task(id: "\(session.id) \(session.agent.rawValue) \(session.engines.count) \(session.state.rawValue) \(session.limitStop != nil) \(store.connection == .connected)") {
+            let id = session.id
+            // Without an answer the menu offers the engines as before, and Core refuses what cannot start.
+            guard let list = try? await engines.options(id), !Task.isCancelled else { return }
+            options = (id, list)
+        }
+        .sheet(item: sheet) { SwitchSheetView(sheet: $0) }
+    }
+
+    /// The open sheet, when it is for this agent.
+    private var sheet: Binding<SwitchSheet?> {
+        let engines = store.engineSwitch, id = session.id
+        return Binding(get: { engines.sheet?.sessionId == id ? engines.sheet : nil }, set: { if $0 == nil { engines.dismiss() } })
+    }
+
+    private func plusMenu(_ plus: [SwitchOption]) -> some View {
+        Menu {
+            ForEach(plus, id: \.agent) { option in
+                Button { store.engineSwitch.ask(session.id, option.agent) } label: {
+                    Text("Continue with \(store.engineSwitch.name(option.agent))")
+                    // Why it cannot be chosen, or what to know when it is.
+                    if let note = option.available ? option.warning : option.reason { Text(verbatim: note) }
+                }
+                .disabled(!option.available || session.switching != nil)
+            }
+        } label: {
+            // A label, not a bare image: a menu's button takes its name from here.
+            Label("Continue with another engine", systemImage: "plus").labelStyle(.iconOnly)
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                .frame(width: 26, height: 24).contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Continue with another engine")
+        .accessibilityLabel("Continue with another engine")
+    }
+}
+
+private struct EngineTabButton: View {
+    let tab: EngineSwitchTab
+    let name: String
+    let selected: Bool
+    /// The colour of the agent's state, shown by the engine that works.
+    let dot: Color
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(verbatim: tab.paused ? "\(name) · paused" : name)
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                if tab.working { Circle().fill(dot).frame(width: 7, height: 7) }
+            }
+            .foregroundStyle(selected ? AnyShapeStyle(Brand.orangeText) : AnyShapeStyle(.secondary))
+            .padding(.horizontal, 10).frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 7).fill(selected ? AnyShapeStyle(Brand.signalOrange.opacity(0.16)) : AnyShapeStyle(.quaternary.opacity(hovered ? 1 : 0))))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityLabel(tab.working ? "\(name), working" : "\(name), paused")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The conversation of a paused engine, laid over the terminal. It takes no typing.
+struct PausedEngineView: View {
+    private static let page: UInt32 = 60
+    @Environment(AppStore.self) private var store
+    let session: Session
+    let agent: AgentKind
+    @State private var messages: [ConversationMessage] = []
+    @State private var earlier = false
+    @State private var problem: String?
+    /// The folded commands and output that were opened.
+    @State private var opened: Set<UInt32> = []
+
+    private var tab: EngineTab? { session.engines.first { $0.agent == agent } }
+
+    var body: some View {
+        GeometryReader { area in
+            VStack(spacing: 0) {
+                conversation
+                Divider()
+                bar
+            }
+            .padding(.trailing, AgentPanel.cardInset(for: store.panel, available: area.size.width, filled: store.panelFilled))
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .contentShape(Rectangle())
+        // Not the terminal's text cursor, which its view below would ask for.
+        .pointerStyle(.default)
+        .task(id: tab?.pausedAt) {
+            do {
+                let view = try await store.engineSwitch.conversation(session.id, agent: agent)
+                guard !Task.isCancelled else { return }
+                messages = view.messages
+                earlier = view.earlier == true
+                problem = nil
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                // Not lazy: a lazy stack guesses its height, and the view would open short of the last message.
+                VStack(alignment: .leading, spacing: 12) {
+                    if let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(ItemTone.attention.ink) }
+                    if earlier { Button("Earlier") { Task { await loadEarlier(proxy) } } }
+                    ForEach(messages) { message in
+                        MessageRow(message: message, current: false, engine: store.engineSwitch.name(agent), open: folding(message)).id(message.n)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity)
+            }
+            // The newest is what one comes to read. Only the first page changes the last message.
+            .onChange(of: messages.last?.n) { _, last in
+                guard let last else { return }
+                Task { await Task.yield(); proxy.scrollTo(last, anchor: .bottom) }
+            }
+        }
+    }
+
+    private var bar: some View {
+        TimelineView(.everyMinute) { time in
+            HStack(spacing: 8) {
+                Image(systemName: "pause.circle").foregroundStyle(.secondary)
+                Text(verbatim: "\(store.engineSwitch.name(agent)) is paused.").fontWeight(.semibold)
+                if let reset = tab?.limitResetsAt, reset > time.date {
+                    Text(verbatim: "New at \(LimitClock.text(reset, now: time.date))").foregroundStyle(ItemTone.attention.ink)
+                }
+                Spacer(minLength: 8)
+                Button("Continue here") { store.engineSwitch.ask(session.id, agent) }
+                    .buttonStyle(SignalButtonStyle(compact: true))
+                    .disabled(!EngineSwitchModel.offered(session) || session.switching != nil)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    private func folding(_ message: ConversationMessage) -> Binding<Bool>? {
+        guard message.kind == .command || message.kind == .output else { return nil }
+        return Binding(get: { opened.contains(message.n) }, set: { if $0 { opened.insert(message.n) } else { opened.remove(message.n) } })
+    }
+
+    private func loadEarlier(_ proxy: ScrollViewProxy) async {
+        guard let first = messages.first?.n else { return }
+        let from = first > Self.page ? first - Self.page : 0
+        do {
+            let view = try await store.engineSwitch.conversation(session.id, agent: agent, from: from, count: first - from)
+            // Not when it came twice.
+            guard messages.first?.n == first else { return }
+            messages = view.messages + messages
+            earlier = view.earlier == true
+            problem = nil
+            // The one that was on top stays there.
+            await Task.yield()
+            proxy.scrollTo(first, anchor: .top)
+        } catch { problem = error.localizedDescription }
+    }
+}
+
+/// The same for every way to switch: a note for the new engine, and when the old one works, the choice of when.
+struct SwitchSheetView: View {
+    @Environment(AppStore.self) private var store
+    /// What it was opened with; what it holds now is read from the model.
+    let sheet: SwitchSheet
+
+    var body: some View {
+        let engines = store.engineSwitch
+        let now = engines.sheet?.id == sheet.id ? engines.sheet ?? sheet : sheet
+        let new = engines.name(now.agent)
+        VStack(alignment: .leading, spacing: 12) {
+            if let gaps = now.gaps {
+                Text("Not all of the conversation could be read:").font(.headline)
+                ForEach(Array(gaps.enumerated()), id: \.offset) { Text(verbatim: "• \($0.element)").font(.callout).textSelection(.enabled) }
+            } else {
+                if now.working, let session = store.session(now.sessionId) {
+                    Text(verbatim: "\(engines.name(session.agent)) is working. Switching stops it in the middle of its turn.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                Text(verbatim: "Anything to add for \(new)?").font(.headline)
+                TextField("", text: remark, axis: .vertical)
+                    .lineLimit(3...8).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Anything to add for \(new)?")
+            }
+            if now.saysWhereItGoes {
+                Text(verbatim: "The conversation of this agent is given to \(new) and its provider.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem = now.problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(ItemTone.attention.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if now.sending { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { engines.dismiss() }.keyboardShortcut(.cancelAction)
+                buttons(now, new: new).disabled(now.sending)
+            }
+        }
+        .padding(20).frame(width: 460)
+    }
+
+    @ViewBuilder private func buttons(_ now: SwitchSheet, new: String) -> some View {
+        let engines = store.engineSwitch
+        if now.gaps != nil {
+            Button("Continue anyway") { Task { await engines.continueAnyway() } }.buttonStyle(SignalButtonStyle())
+        } else if now.working {
+            // The one that stops nothing is the one Return takes.
+            Button("Switch now") { Task { await engines.confirm(when: .now) } }
+            Button("When it has finished") { Task { await engines.confirm(when: .finished) } }
+                .buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction)
+        } else {
+            Button("Continue with \(new)") { Task { await engines.confirm() } }
+                .buttonStyle(SignalButtonStyle()).keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private var remark: Binding<String> {
+        let engines = store.engineSwitch, id = sheet.id
+        return Binding(get: { engines.sheet?.remark ?? "" }, set: { if engines.sheet?.id == id { engines.sheet?.remark = $0 } })
+    }
+}

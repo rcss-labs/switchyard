@@ -162,3 +162,152 @@ import FakeCoreKit
         #expect(merged.onLimit?.order == stored.onLimit?.order)
     }
 }
+
+/// The tab bar, the sheet and the paused tab (0.1.33).
+@MainActor @Suite(.serialized) struct EngineTabsTests {
+    private let stamp = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func session(state: SessionState = .waitingOnMe) -> Session {
+        var session = Session(id: "s1", name: "FIX-1", agent: .codex, state: state)
+        session.engines = [EngineTab(agent: .claude, conversationId: "a", pausedAt: stamp), EngineTab(agent: .codex)]
+        return session
+    }
+
+    private func loaded(_ enabled: Bool = true, state: SessionState = .waitingOnMe, viewState: (any ViewStateStoring)? = nil) async throws -> (FakeCoreServer, AppStore) {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        server.state.switchEnabled = enabled
+        server.state.upsert(session(state: state))
+        try server.start()
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath, policy: fastPolicy), notifier: SilentNotifier(), viewState: viewState)
+        store.start()
+        #expect(await waitUntil { store.hasLoaded })
+        return (server, store)
+    }
+
+    @Test func theBarHasAPlusWithTheOtherEngines() {
+        let options = [SwitchOption(agent: .openCode, available: false, reason: "OpenCode is not installed")]
+        #expect(EngineSwitchModel.plus(session(), options: options) == options)
+        // Before Core has answered, the engine without a tab is offered all the same.
+        #expect(EngineSwitchModel.plus(session(), options: []).map(\.agent) == [.openCode])
+        var full = session()
+        full.engines.append(EngineTab(agent: .openCode, pausedAt: stamp))
+        #expect(EngineSwitchModel.plus(full, options: options).isEmpty)
+        for state in [SessionState.preparing, .review, .done] {
+            #expect(EngineSwitchModel.plus(session(state: state), options: options).isEmpty, "\(state)")
+        }
+    }
+
+    @Test func anOlderCoreHasNoBar() async throws {
+        let (server, store) = try await loaded(false); defer { server.stop(); store.stop() }
+        #expect(!store.engineSwitch.shows(session()))
+    }
+
+    @Test func onlyAPausedTabIsLookedAt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let tabs = store.engineSwitch
+        #expect(tabs.shows(session()))
+        #expect(tabs.looked(session()) == nil)
+        tabs.look(session(), at: .claude)
+        #expect(tabs.looked(session()) == .claude)
+        tabs.look(session(), at: .codex)
+        #expect(tabs.looked(session()) == nil)
+        tabs.look(session(), at: .openCode)
+        #expect(tabs.looked(session()) == nil, "no tab to look at")
+    }
+
+    @Test func aSwitchShowsTheNewTab() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let tabs = store.engineSwitch
+        tabs.look(session(), at: .claude)
+        tabs.ask("s1", .openCode)
+        await tabs.confirm()
+        let now = try #require(store.session("s1"))
+        #expect(tabs.sheet == nil)
+        #expect(tabs.looked(now) == nil)
+        #expect(EngineSwitchModel.tabs(now).first(where: \.working)?.agent == .openCode)
+        // Also when the engine that worked at the look comes back: there was a switch in between.
+        _ = try await tabs.switchTo("s1", agent: .codex, when: .now)
+        #expect(tabs.looked(try #require(store.session("s1"))) == nil)
+    }
+
+    @Test func aWorkingAgentIsAskedAboutFirst() async throws {
+        let (server, store) = try await loaded(state: .running); defer { server.stop(); store.stop() }
+        store.engineSwitch.ask("s1", .claude)
+        #expect(store.engineSwitch.sheet?.working == true)
+        await store.engineSwitch.confirm(when: .finished)
+        #expect(store.engineSwitch.sheet == nil)
+        #expect(server.state.switchRequests.last?["when"]?.stringValue == "finished")
+        #expect(store.session("s1")?.switching?.to == .claude)
+    }
+
+    @Test func gapsAreShownWithContinueAnyway() async throws {
+        let (server, store) = try await loaded(state: .running); defer { server.stop(); store.stop() }
+        server.state.setSwitchGaps(["A picture of Codex"], on: "s1")
+        let tabs = store.engineSwitch
+        tabs.ask("s1", .claude)
+        tabs.sheet?.remark = "Keep the tests"
+        await tabs.confirm(when: .now)
+        #expect(tabs.sheet?.gaps == ["A picture of Codex"])
+        #expect(tabs.sheet?.remark == "Keep the tests")
+        #expect(store.session("s1")?.agent == .codex)
+        await tabs.continueAnyway()
+        #expect(tabs.sheet == nil)
+        let sent = try #require(server.state.switchRequests.last)
+        #expect(sent["accept_gaps"]?.boolValue == true)
+        #expect(sent["when"]?.stringValue == "now")
+        #expect(sent["remark"]?.stringValue == "Keep the tests")
+    }
+
+    @Test func aRefusalKeepsTheSheetAndTheRemark() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.switchOptionsOverride = [SwitchOption(agent: .claude, available: false, reason: "gone")]
+        let tabs = store.engineSwitch
+        tabs.ask("s1", .claude)
+        tabs.sheet?.remark = "Keep the tests"
+        await tabs.confirm()
+        #expect(tabs.sheet?.remark == "Keep the tests")
+        #expect(tabs.sheet?.problem == "claude cannot start here")
+        #expect(tabs.sheet?.sending == false)
+    }
+
+    /// The agent began to work after the sheet was opened: Core refuses, and the three buttons come.
+    @Test func aRefusalForWorkTurnsIntoTheQuestion() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.engineSwitch.ask("s1", .claude)
+        #expect(store.engineSwitch.sheet?.working == false)
+        server.state.upsert(session(state: .running))
+        await store.engineSwitch.confirm()
+        #expect(store.engineSwitch.sheet?.working == true)
+    }
+
+    @Test func thePrivacyLineIsSaidOncePerEngine() async throws {
+        let kept = KeptViewState()
+        let (server, store) = try await loaded(viewState: kept); defer { server.stop(); store.stop() }
+        store.engineSwitch.ask("s1", .claude)
+        #expect(store.engineSwitch.sheet?.saysWhereItGoes == true)
+        store.engineSwitch.dismiss()
+        store.engineSwitch.ask("s1", .claude)
+        #expect(store.engineSwitch.sheet?.saysWhereItGoes == true, "a cancelled sheet counts for nothing")
+        await store.engineSwitch.confirm()
+
+        let (other, later) = try await loaded(viewState: kept); defer { other.stop(); later.stop() }
+        later.engineSwitch.ask("s1", .claude)
+        #expect(later.engineSwitch.sheet?.saysWhereItGoes == false)
+        later.engineSwitch.ask("s1", .openCode)
+        #expect(later.engineSwitch.sheet?.saysWhereItGoes == true)
+    }
+
+    @Test func aFoldedMessageShowsItsFirstLine() {
+        let spans = [TextSpan("cargo "), TextSpan("test\nrunning 3 tests\n")]
+        #expect(EngineSwitchModel.firstLine(spans).map(\.text) == ["cargo ", "test"])
+        #expect(EngineSwitchModel.firstLine([TextSpan("one line")]).map(\.text) == ["one line"])
+    }
+}
+
+private final class KeptViewState: ViewStateStoring, @unchecked Sendable {
+    private var state: ViewState?
+    func load() -> ViewState? { state }
+    func save(_ state: ViewState) { self.state = state }
+}
+
+private struct SilentNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }

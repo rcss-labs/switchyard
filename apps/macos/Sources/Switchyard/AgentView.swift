@@ -8,6 +8,8 @@ struct AgentView: View {
     @Environment(AppModel.self) private var model
     let session: Session
     @State private var rest = KeyboardRest()
+    /// The paused engine whose conversation is looked at.
+    private var paused: AgentKind? { store.engineSwitch.looked(session) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,10 +50,14 @@ struct AgentView: View {
                     let palette = AskPalette.of(session)
                     if store.questionOpen { palette.fill.overlay(alignment: .leading) { Rectangle().fill(palette.accent).frame(width: 3) } }
                 }
+            if store.engineSwitch.shows(session) { EngineTabBar(session: session) }
             HStack(spacing: 0) {
-                DirectTerminalPane(session: session, panel: store.panel)
+                DirectTerminalPane(session: session, panel: store.panel, covered: paused != nil)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityHidden(paused != nil)
                     .background { PanelEvents(store: store, rest: rest) }
+                    // Over the terminal, which stays as it is underneath.
+                    .overlay { if let paused { PausedEngineView(session: session, agent: paused).id("\(session.id) \(paused.rawValue)") } }
                     .overlay { AgentPanelOverlay(session: session) }
                     .overlay { QuestionOverlay(session: session) }
                 AgentPanelStrip(session: session)
@@ -63,15 +69,21 @@ struct AgentView: View {
         .navigationTitle(store.sourceItem(session.sourceItemId)?.source == .slack ? store.title(for: session) : session.name)
         // However the panel was closed, typing goes to the agent again.
         .onChange(of: store.panel) { _, panel in
-            guard panel == nil, !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
+            guard panel == nil, !store.questionOpen, paused == nil, let terminal = model.terminals.existing(session.id)?.view else { return }
             terminal.window?.makeFirstResponder(terminal)
+        }
+        // Typing must not reach a terminal that is not seen.
+        .onChange(of: paused) { _, looked in
+            guard !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
+            if looked != nil { if let resting = rest.view { terminal.window?.makeFirstResponder(resting) } }
+            else if store.panel == nil { terminal.window?.makeFirstResponder(terminal) }
         }
         // The same when the owner closed the dropdown, unless the keyboard was taken elsewhere. Closed by itself,
         // the keyboard goes where typing does nothing.
         .onChange(of: store.questionOpen) { _, open in
             guard !open, store.panel == nil, store.questions.keyboardInDropdown, let terminal = model.terminals.existing(session.id)?.view else { return }
             store.questions.keyboardInDropdown = false
-            let target = store.questions.closedByItself == session.id ? rest.view ?? terminal : terminal
+            let target = store.questions.closedByItself == session.id || paused != nil ? rest.view ?? terminal : terminal
             DispatchQueue.main.async { terminal.window?.makeFirstResponder(target) }
         }
     }
