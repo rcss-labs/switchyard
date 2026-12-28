@@ -74,7 +74,7 @@ impl Host {
 
     async fn page(&self, engine: EngineAsk, from: Option<u32>, count: u32) -> ConversationPage {
         Workspace(Arc::new(self.backend()))
-            .conversation_page("s-1", engine, from, count, None)
+            .conversation_page("s-1", None, engine, from, count, None)
             .await
             .unwrap()
     }
@@ -356,7 +356,7 @@ async fn a_session_id_that_is_a_path_is_refused() {
         let engines = vec![ask(AgentKind::Claude, &["c-1"])];
         assert!(host.try_write(id, engines.clone()).await.is_err(), "{id}");
         let page = Workspace(Arc::new(host.backend()))
-            .conversation_page(id, engines[0].clone(), None, 5, None)
+            .conversation_page(id, None, engines[0].clone(), None, 5, None)
             .await;
         assert!(page.is_err(), "{id}");
     }
@@ -372,11 +372,12 @@ async fn the_file_is_for_the_owner_alone() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
-    let left: Vec<_> = std::fs::read_dir(host.folder().join(".switchyard"))
+    let mut left: Vec<_> = std::fs::read_dir(host.folder().join(".switchyard"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(left, ["handover-s-1.md"]);
+    left.sort();
+    assert_eq!(left, [".gitignore", "handover-s-1.md"]);
 }
 
 #[tokio::test]
@@ -595,4 +596,264 @@ async fn the_file_has_a_mark_where_the_engine_was_paused() {
     );
     let file = read(&host.write("s-1", paused_at(5)).await);
     assert!(!file.contains("paused here"), "{file}");
+}
+
+/// The answer as the link carries it.
+fn size(written: &HandoverWritten) -> usize {
+    serde_json::to_string(written).unwrap().len()
+}
+
+#[tokio::test]
+async fn thousands_of_short_entries_keep_the_answer_small() {
+    let host = Host::new();
+    let lines: Vec<String> = (0..5000).map(|_| claude_said("user", 1, "a")).collect();
+    host.claude("c-1", &lines);
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Claude, &["c-1"])])
+        .await;
+    assert!(size(&written) < 80 * 1024, "{}", size(&written));
+    assert_eq!(written.latest.last().unwrap().n, 5000);
+}
+
+#[tokio::test]
+async fn text_that_needs_escaping_keeps_the_answer_small() {
+    let host = Host::new();
+    let text = "\u{1}".repeat(20_000);
+    let lines: Vec<String> = (0..20).map(|_| claude_said("user", 1, &text)).collect();
+    host.claude("c-1", &lines);
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Claude, &["c-1"])])
+        .await;
+    assert!(size(&written) < 80 * 1024, "{}", size(&written));
+    assert!(written.first.as_ref().unwrap().cut);
+    assert!(written.latest.len() >= 7, "{}", written.latest.len());
+}
+
+#[tokio::test]
+async fn a_state_folder_that_becomes_a_link_while_reading_is_refused() {
+    let host = Host::new();
+    let elsewhere = host.dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    // It runs after the folder was looked at, while the conversations are read.
+    host.yard(&format!(
+        "rm -rf .switchyard\nln -s '{}' .switchyard",
+        elsewhere.display()
+    ));
+    let written = host
+        .try_write("s-1", vec![ask(AgentKind::Opencode, &["ses_1"])])
+        .await;
+    assert!(written.is_err());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn an_engine_without_a_time_takes_the_place_of_its_ask() {
+    let host = Host::new();
+    host.claude("c-1", &[claude_said("user", 1, "the task")]);
+    host.codex("x-1", &[codex_said("agent_message", 4, "codex works")]);
+    let timeless = serde_json::json!({"who": "agent", "text": "no time"}).to_string();
+    host.yard(&format!("printf '%s\\n' '{timeless}'"));
+    let written = host
+        .write(
+            "s-1",
+            vec![
+                ask(AgentKind::Claude, &["c-1"]),
+                ask(AgentKind::Opencode, &["ses_1"]),
+                ask(AgentKind::Codex, &["x-1"]),
+            ],
+        )
+        .await;
+    assert_eq!(
+        texts(&written.latest),
+        [(1, "the task"), (2, "no time"), (3, "codex works")]
+    );
+}
+
+#[tokio::test]
+async fn a_line_over_the_limit_is_counted_as_not_understood() {
+    let host = Host::new();
+    let long = "x".repeat(switchyard_conversation::LINE_BYTES + 1);
+    host.claude("c-1", &[long, "not json".into()]);
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Claude, &["c-1"])])
+        .await;
+    assert_eq!(
+        written.gaps,
+        ["2 lines of the conversation of Claude Code could not be understood."]
+    );
+}
+
+#[tokio::test]
+async fn a_rollout_that_cannot_be_read_does_not_stop_the_later_ones() {
+    let host = Host::new();
+    let name = |day| format!(".codex/sessions/rollout-2026-01-0{day}-x-1.jsonl");
+    host.put(&name(1), &[codex_said("agent_message", 1, "closed")]);
+    host.put(&name(2), &[codex_said("agent_message", 2, "open")]);
+    let closed = host.dir.path().join(name(1));
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Codex, &["x-1"])])
+        .await;
+
+    assert_eq!(
+        written.gaps,
+        ["The conversation of Codex could not be read."]
+    );
+    assert_eq!(texts(&written.latest), [(1, "open")]);
+}
+
+#[tokio::test]
+async fn when_git_fails_the_file_is_written_and_the_owner_is_told() {
+    let host = Host::new();
+    std::fs::write(host.folder().join(".git"), "nonsense").unwrap();
+    let written = host.write("s-1", Vec::new()).await;
+    assert_eq!(written.gaps, [MAY_SHOW_IN_GIT]);
+    assert!(std::path::Path::new(&written.path).is_file());
+}
+
+#[tokio::test]
+async fn the_state_folder_hides_itself_unless_it_is_tracked() {
+    let host = Host::new();
+    let hide = host.folder().join(".switchyard/.gitignore");
+    host.write("s-1", Vec::new()).await;
+    assert_eq!(std::fs::read_to_string(&hide).unwrap(), "*\n");
+
+    std::fs::write(&hide, "mine\n").unwrap();
+    host.write("s-1", Vec::new()).await;
+    assert_eq!(std::fs::read_to_string(&hide).unwrap(), "mine\n");
+
+    std::fs::remove_file(&hide).unwrap();
+    std::fs::write(host.folder().join(".switchyard/notes"), "tracked").unwrap();
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "-f", ".switchyard/notes"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(host.folder())
+            .env_remove("GIT_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    host.write("s-1", Vec::new()).await;
+    assert!(!hide.exists());
+}
+
+#[tokio::test]
+async fn a_folder_in_the_place_of_the_file_is_named() {
+    let host = Host::new();
+    let path = host.folder().join(".switchyard/handover-s-1.md");
+    std::fs::create_dir_all(&path).unwrap();
+    let error = host.try_write("s-1", Vec::new()).await.err().unwrap();
+    assert_eq!(
+        error.0,
+        format!("{} is a folder, not a file: remove it.", path.display())
+    );
+    assert_eq!(
+        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn what_was_read_is_written_when_the_time_is_over() {
+    let host = Host::new();
+    let part = line("agent", "before it hung");
+    host.yard(&format!(
+        "echo \"$5\" >> '{}'\nprintf '%s\\n' '{part}'\nexec sleep 30",
+        host.dir.path().join("asked").display()
+    ));
+    let backend = host.backend().with_handover_limit(Duration::from_secs(1));
+    let folder = host.folder().display().to_string();
+    host.claude("c-1", &[claude_said("user", 1, "not reached")]);
+
+    let started = Instant::now();
+    let engines = vec![
+        ask(AgentKind::Opencode, &["ses_1", "ses_2"]),
+        ask(AgentKind::Claude, &["c-1"]),
+    ];
+    let written = Workspace(Arc::new(backend))
+        .write_handover("s-1", &folder, "t", engines, None)
+        .await
+        .unwrap();
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        written.gaps,
+        [
+            "The conversation of OpenCode could not be read.",
+            "The conversation of Claude Code could not be read.",
+        ]
+    );
+    assert_eq!(texts(&written.latest), [(1, "before it hung")]);
+    let asked = std::fs::read_to_string(host.dir.path().join("asked")).unwrap();
+    assert_eq!(asked, "ses_1\n", "none is started after the time");
+}
+
+#[tokio::test]
+async fn one_history_of_an_agent_is_written_at_a_time() {
+    let host = Arc::new(Host::new());
+    let started = host.dir.path().join("started");
+    let go = host.dir.path().join("go");
+    host.yard(&format!(
+        ": > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done",
+        started.display(),
+        go.display()
+    ));
+    let engines = vec![ask(AgentKind::Opencode, &["ses_1"])];
+    let first = tokio::spawn({
+        let (host, engines) = (host.clone(), engines.clone());
+        async move { host.try_write("s-1", engines).await.map(drop) }
+    });
+    while !started.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(host.try_write("s-1", Vec::new()).await.is_err());
+    assert!(host.try_write("s-2", Vec::new()).await.is_ok());
+    std::fs::write(go, "").unwrap();
+    first.await.unwrap().unwrap();
+    assert!(host.try_write("s-1", Vec::new()).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_page_of_opencode_is_read_in_the_agents_folder() {
+    let host = Host::new();
+    host.yard("printf '{\"who\":\"agent\",\"text\":\"%s\"}\\n' \"$(basename \"$PWD\")\"");
+    let folder = host.folder().display().to_string();
+    let engine = ask(AgentKind::Opencode, &["ses_1"]);
+    let page = Workspace(Arc::new(host.backend()))
+        .conversation_page("s-1", Some(&folder), engine, None, 5, None)
+        .await
+        .unwrap();
+    assert_eq!(page.entries[0].text, "work");
+}
+
+// OpenCode's server has a group of its own: only `yard` can end it, when it is asked first.
+#[tokio::test]
+async fn a_server_in_a_group_of_its_own_is_ended_too() {
+    let host = Host::new();
+    let mark = host.dir.path().join("server");
+    host.yard(&format!(
+        "perl -e 'setpgrp(0,0); exec \"sleep\", \"30\"' >/dev/null &\n\
+         server=$!\necho $server > '{}'\ntrap 'kill $server; exit 143' TERM\nwait",
+        mark.display()
+    ));
+    let backend = host.backend().with_opencode_limit(Duration::from_secs(1));
+    let folder = host.folder().display().to_string();
+    let engines = vec![ask(AgentKind::Opencode, &["ses_1"])];
+    Workspace(Arc::new(backend))
+        .write_handover("s-1", &folder, "t", engines, None)
+        .await
+        .unwrap();
+    let server: i32 = std::fs::read_to_string(&mark)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    // SAFETY: signal 0 only asks whether the process is there.
+    assert_ne!(unsafe { libc::kill(server, 0) }, 0);
 }
