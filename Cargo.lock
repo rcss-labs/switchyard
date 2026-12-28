@@ -1973,6 +1973,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "switchyard-conversation"
+version = "0.1.32"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "switchyard-proto",
+]
+
+[[package]]
 name = "switchyard-core"
 version = "0.1.32"
 dependencies = [
@@ -2095,6 +2105,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "switchyard-conversation",
  "switchyard-proto",
  "tempfile",
  "thiserror",

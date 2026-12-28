@@ -1,13 +1,10 @@
 //! One line of a conversation file of Claude Code or Codex. Both formats are the tools' own and
-//! change between versions: what is not understood is left out.
+//! change between versions: what is not understood is left out. The texts are whole here; the
+//! search index cuts them.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use switchyard_proto::{AgentKind, MessageKind};
-
-/// What the index keeps of one message.
-pub const TEXT_BYTES: usize = 64 * 1024;
-pub const OUTPUT_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Line {
@@ -18,14 +15,22 @@ pub struct Line {
     pub title: Option<String>,
     pub at: Option<DateTime<Utc>>,
     pub messages: Vec<(MessageKind, String)>,
+    /// What is in the record but not in `messages`: a picture.
+    pub missing: Vec<String>,
 }
 
+/// None for broken JSON, a line without a `type`, and a line of an engine whose conversations are
+/// not read this way.
 pub fn line(agent: AgentKind, bytes: &[u8]) -> Option<Line> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
+    from_value(agent, &value)
+}
+
+pub fn from_value(agent: AgentKind, value: &Value) -> Option<Line> {
     let at = value["timestamp"].as_str().and_then(|t| t.parse().ok());
     let mut out = match agent {
-        AgentKind::Claude => claude(&value)?,
-        AgentKind::Codex => codex(&value)?,
+        AgentKind::Claude => claude(value)?,
+        AgentKind::Codex => codex(value)?,
         // Its conversations are not searched.
         AgentKind::Opencode => return None,
     };
@@ -66,7 +71,7 @@ fn without_reminders(mut text: String) -> String {
 }
 
 /// A tool call as one text: its name and what it was given.
-fn call(name: &str, input: &Value) -> String {
+pub(crate) fn call(name: &str, input: &Value) -> String {
     let mut out = name.to_string();
     let parsed;
     let input = match input.as_str() {
@@ -102,7 +107,7 @@ fn call(name: &str, input: &Value) -> String {
 }
 
 /// The text of a tool's result: a string, or blocks of text.
-fn output(value: &Value) -> String {
+pub(crate) fn output(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => {
@@ -155,6 +160,7 @@ fn claude(value: &Value) -> Option<Line> {
                             Some("tool_result") => out
                                 .messages
                                 .push((MessageKind::Output, output(&block["content"]))),
+                            Some("image") => out.missing.push("a picture".to_string()),
                             _ => {}
                         }
                     }
