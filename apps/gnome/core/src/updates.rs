@@ -195,6 +195,11 @@ pub struct UpdateUi {
     pub relaunched_for: Option<String>,
 }
 
+/// The line at the foot of the sidebar: the version of the running app.
+pub fn version_line() -> String {
+    format!("Switchyard {}", env!("CARGO_PKG_VERSION"))
+}
+
 impl Default for UpdateUi {
     fn default() -> Self {
         UpdateUi {
@@ -328,6 +333,16 @@ pub fn relaunch_command(exe: &Path, pid: u32) -> (String, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_foot_of_the_sidebar_names_the_version_of_the_running_app() {
+        let line = version_line();
+        let version = line
+            .strip_prefix("Switchyard ")
+            .expect("starts with the name");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert!(version.chars().next().unwrap().is_ascii_digit());
+    }
+
     use super::*;
     use chrono::Utc;
     use serde_json::json;

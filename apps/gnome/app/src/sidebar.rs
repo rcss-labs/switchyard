@@ -190,6 +190,14 @@ impl Sidebar {
         footer_scroll.set_propagate_natural_height(true);
         footer_scroll.set_min_content_height(FOOTER_LEAST);
         root.append(&footer_scroll);
+        // The version of the running app, whether or not Core is there.
+        let version = dim_label(&app_core::updates::version_line());
+        version.set_widget_name("sy-version");
+        version.add_css_class("caption");
+        version.set_margin_start(12);
+        version.set_margin_top(2);
+        version.set_margin_bottom(6);
+        root.append(&version);
         // The list's height is told by its adjustment; the two share what is there.
         let (above, below) = (scroller.downgrade(), footer_scroll.downgrade());
         scroller.vadjustment().connect_changed(move |_| {

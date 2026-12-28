@@ -132,6 +132,8 @@ fn the_sidebar_lists_terminals_below_the_agents() {
     refresh();
     let root = sidebar.root.clone().upcast::<gtk::Widget>();
     let by = |name: &str| all(&root, &|w| w.widget_name() == name);
+    let version = by("sy-version").pop().and_downcast::<gtk::Label>().unwrap();
+    assert_eq!(version.text(), app_core::updates::version_line());
     assert_eq!(by("sy-new-terminal").len(), 1, "the + is always there");
     assert_eq!(by("sy-no-terminals").len(), 1);
     let agents_before = controller.snapshot().agents.len();
