@@ -34,6 +34,7 @@ mod logs;
 mod machine;
 mod monitor;
 mod oldtmux;
+mod on_limit;
 mod opencode;
 mod own_file;
 mod plan;
@@ -688,8 +689,8 @@ impl Api for Engine {
             | Call::SessionsSwitchOptions(_)
             | Call::SessionsSwitchEngine(_)
             | Call::SessionsSwitchCancel(_)
-            | Call::SessionsConversation(_)
-            | Call::SessionsOnLimit(_) => Err(unknown_method(&call)),
+            | Call::SessionsConversation(_) => Err(unknown_method(&call)),
+            Call::SessionsOnLimit(p) => self.sessions_on_limit(p),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
