@@ -41,7 +41,10 @@ extension FakeCoreState {
         case "sessions.conversation":
             let word = try str("agent")
             guard let agent = AgentKind(rawValue: word) else { throw RPCFailure(-32602, "agent is not a kind") }
-            let key = "\(word):\(id)"
+            let session = try find(id)
+            let tab = session.engines.first { $0.agent == agent }
+            guard tab != nil || agent == session.agent else { throw RPCFailure(CoreError.notFoundCode, "the agent has no tab for \(word)") }
+            let key = "\(word):\(tab?.conversationId ?? "\(id)-\(word)")"
             let messages = lock.withLock { conversationMessages[key] ?? [] }
             let from = min(max(params["from"]?.intValue ?? 0, 0), messages.count)
             let end = min(from + max(params["count"]?.intValue ?? messages.count, 0), messages.count)
@@ -79,23 +82,20 @@ extension FakeCoreState {
         return try JSONValue(encoding: try mutate(id) { FakeCoreState.changeEngine(&$0, to: target, now: Date()) })
     }
 
-    /// What Core does when the engine changes: the old engine's tab is paused, and the new engine's tab (with its own
-    /// conversation, when it had one) works. The working tab keeps its conversation here too, as the app's Session has
-    /// no field of its own for it.
+    /// What Core does when the engine changes: the old engine's tab is paused with its conversation, and the entry of the
+    /// engine that works keeps only its name. The app's Session has no field for the working conversation, so its id is
+    /// made from the session's and the engine's.
     static func changeEngine(_ session: inout Session, to target: AgentKind, now: Date) {
         var tabs = session.engines
-        if !tabs.contains(where: { $0.agent == session.agent }) {
-            tabs.insert(EngineTab(agent: session.agent, conversationId: "\(session.id)-\(session.agent.rawValue)"), at: 0)
-        }
+        if !tabs.contains(where: { $0.agent == session.agent }) { tabs.insert(EngineTab(agent: session.agent), at: 0) }
         for index in tabs.indices where tabs[index].agent == session.agent {
-            tabs[index].pausedAt = now
-            tabs[index].limitResetsAt = session.limitStop?.resetsAt
+            tabs[index] = EngineTab(agent: session.agent, conversationId: "\(session.id)-\(session.agent.rawValue)", agentStarted: true,
+                                    pausedAt: now, limitResetsAt: session.limitStop?.resetsAt)
         }
         if let index = tabs.firstIndex(where: { $0.agent == target }) {
-            let resumed = tabs[index]
-            tabs[index] = EngineTab(agent: target, conversationId: resumed.conversationId, earlierConversations: resumed.earlierConversations, agentStarted: true)
+            tabs[index] = EngineTab(agent: target)
         } else {
-            tabs.append(EngineTab(agent: target, conversationId: "\(session.id)-\(target.rawValue)", agentStarted: true))
+            tabs.append(EngineTab(agent: target))
         }
         session.agent = target
         session.engines = tabs

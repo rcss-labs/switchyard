@@ -83,9 +83,62 @@ import FakeCoreKit
 
     @Test func anOlderCoreIsAskedNothing() async throws {
         let (server, store) = try await loaded(false); defer { server.stop(); store.stop() }
-        #expect(store.engineSwitch.supported == false)
-        #expect(try await store.engineSwitch.options("s1").isEmpty)
-        #expect(!server.receivedMethods.contains("sessions.switch_options"))
+        let model = store.engineSwitch
+        #expect(model.supported == false)
+        #expect(try await model.options("s1").isEmpty)
+        await #expect(throws: CoreError.self) { _ = try await model.switchTo("s1", agent: .claude) }
+        await #expect(throws: CoreError.self) { _ = try await model.cancel("s1") }
+        await #expect(throws: CoreError.self) { _ = try await model.conversation("s1", agent: .codex) }
+        await #expect(throws: CoreError.self) { _ = try await model.setOnLimit("s1", nil) }
+        for method in ["switch_options", "switch_engine", "switch_cancel", "conversation", "on_limit"] {
+            #expect(!server.receivedMethods.contains("sessions.\(method)"), "\(method)")
+        }
+    }
+
+    @Test func aRefusalForGapsNamesThem() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.setSwitchGaps(["A picture of Codex"], on: "s1")
+        do {
+            _ = try await store.engineSwitch.switchTo("s1", agent: .openCode)
+            Issue.record("a switch with gaps went through without accept_gaps")
+        } catch let error as CoreError {
+            #expect(error.switchRefusal == .gaps(["A picture of Codex"]))
+        }
+    }
+
+    /// A Core without `on_limit` in its settings must not be sent the key with another change.
+    @Test func savingSettingsSendsNoLimitSwitchToACoreWithoutOne() async throws {
+        let (server, store) = try await loaded(false); defer { server.stop(); store.stop() }
+        var draft = store.settings
+        #expect(draft.onLimit == nil)
+        draft.pollIntervalSeconds += 60
+        #expect(await store.saveSettings(draft))
+        let sent = try #require(server.state.savedSettingsKeys.last)
+        #expect(sent.contains("poll_interval_seconds"))
+        #expect(!sent.contains("on_limit"))
+    }
+
+    @Test func aSwitchInAnUnknownPhaseIsNoSwitch() throws {
+        let json = """
+        {"id":"s1","name":"FIX-1","agent":"codex","host":"local","workspace_kind":"scratch","path":"/w","state":"running",
+         "created_at":"2026-12-28T10:00:00Z","switching":{"to":"claude","phase":"polishing"}}
+        """
+        let session = try CoreJSON.decoder.decode(Session.self, from: Data(json.utf8))
+        #expect(session.name == "FIX-1")
+        #expect(session.switching == nil)
+    }
+
+    /// As Core does: the working engine's entry holds only its name, and a conversation is named by engine and id.
+    @Test func theFakeNamesConversationsAsCoreDoes() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let answer = try await store.engineSwitch.switchTo("s1", agent: .openCode)
+        #expect(answer.engines.last == EngineTab(agent: .openCode))
+        #expect(answer.engines.first?.conversationId == "s1-codex")
+        server.state.setConversation("codex:s1-codex", messages: [ConversationMessage(n: 0, kind: .owner, text: [TextSpan("Hello")])])
+        let page = try await store.engineSwitch.conversation("s1", agent: .codex)
+        #expect(page.key == "codex:s1-codex")
+        #expect(page.messages.map(\.n) == [0])
+        await #expect(throws: CoreError.self) { _ = try await store.engineSwitch.conversation("s1", agent: .claude) }
     }
 
     @Test func movingKeepsEveryEngine() {

@@ -50,15 +50,9 @@ public struct EngineTab: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-/// `Session.switching`. A phase from a newer Core is shown as a switch that goes on.
+/// `Session.switching`. A phase this app does not know fails to decode, and the session then has no switch.
 public enum SwitchPhase: String, Codable, Sendable, Equatable, Hashable {
     case finishing, stopping, reading, asks, starting
-    case unknown
-
-    public init(from decoder: Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        self = SwitchPhase(rawValue: raw) ?? .unknown
-    }
 }
 
 /// A switch of the engine that is under way.
