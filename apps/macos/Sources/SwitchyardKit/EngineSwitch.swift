@@ -84,7 +84,8 @@ public struct EngineChoice: Codable, Sendable, Equatable, Hashable {
     enum CodingKeys: String, CodingKey { case agent, used = "use" }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        agent = try decodeEngine(c, .agent)
+        // An engine of a newer Core too: saving the order must not take it out.
+        agent = try c.decode(AgentKind.self, forKey: .agent)
         used = try c.decodeIfPresent(Bool.self, forKey: .used) ?? false
     }
 }
@@ -277,11 +278,12 @@ public final class EngineSwitchModel {
             .map { agent in options.first { $0.agent == agent } ?? SwitchOption(agent: agent) }
     }
 
-    /// The buttons of the limit line: the other engines that can start. One at its own limit comes last, as its
-    /// reset says; nothing is offered until Core has answered.
-    public static func limitOffers(_ session: Session, options: [SwitchOption]) -> [SwitchOption] {
+    /// The buttons of the limit line: the other engines that can start. One at its own limit comes last until its
+    /// reset has passed; nothing is offered until Core has answered.
+    public static func limitOffers(_ session: Session, options: [SwitchOption], now: Date = Date()) -> [SwitchOption] {
         let others = options.filter { $0.agent != session.agent && $0.available }
-        return others.filter { !$0.limitReached } + others.filter(\.limitReached)
+        func limited(_ option: SwitchOption) -> Bool { option.limitReached && (option.resetsAt.map { $0 > now } ?? true) }
+        return others.filter { !limited($0) } + others.filter(limited)
     }
 
     /// Looking at a tab starts and stops nothing. The working engine's tab is the terminal itself.
@@ -390,14 +392,21 @@ public final class EngineSwitchModel {
         }
     }
 
-    /// The order of the limit switch with the engine at `index` moved by `offset` places. It stops at either end;
-    /// no engine is lost.
+    /// The places of the order whose engine this app knows: only these have a row.
+    public nonisolated static func rows(_ order: [EngineChoice]) -> [Int] {
+        order.indices.filter { AgentKind.switchEngines.contains(order[$0].agent) }
+    }
+
+    /// The order of the limit switch with the engine at `index` moved by `offset` rows. It stops at either end; no
+    /// engine is lost, and one this app does not know stays in its place.
     public static func move(_ order: [EngineChoice], _ index: Int, by offset: Int) -> [EngineChoice] {
-        guard order.indices.contains(index) else { return order }
-        let target = min(max(index + offset, 0), order.count - 1)
+        let places = rows(order)
+        guard let row = places.firstIndex(of: index) else { return order }
+        var known = places.map { order[$0] }
+        let choice = known.remove(at: row)
+        known.insert(choice, at: min(max(row + offset, 0), known.count))
         var moved = order
-        let choice = moved.remove(at: index)
-        moved.insert(choice, at: target)
+        for (place, choice) in zip(places, known) { moved[place] = choice }
         return moved
     }
 

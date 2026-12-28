@@ -18,13 +18,14 @@ public enum LimitChoice {
     /// and each ticked engine's own sentence about asking. Nothing while it is off.
     public static func givenAway(_ onLimit: OnLimit, kinds: AgentKinds) -> [String] {
         guard onLimit.on else { return [] }
-        let sentences = onLimit.order.filter(\.used).compactMap { kinds.info($0.agent)?.asksLess }.filter { !$0.isEmpty }
+        let sentences = EngineSwitchModel.rows(onLimit.order).map { onLimit.order[$0] }.filter(\.used).compactMap { kinds.info($0.agent)?.asksLess }.filter { !$0.isEmpty }
         return ["At a limit the conversation is given to these engines and their providers without a question."] + sentences
     }
 
     /// OpenCode tells no limits. Where it is ticked and an engine comes after it in the order, nothing goes on by itself from it.
     public static func openCodeNote(_ onLimit: OnLimit) -> String? {
-        guard let index = onLimit.order.firstIndex(where: { $0.agent == .openCode && $0.used }), index < onLimit.order.count - 1 else { return nil }
+        let order = EngineSwitchModel.rows(onLimit.order).map { onLimit.order[$0] }
+        guard let index = order.firstIndex(where: { $0.agent == .openCode && $0.used }), index < order.count - 1 else { return nil }
         return "OpenCode tells no limits: nothing goes on by itself from it at its own limit."
     }
 }

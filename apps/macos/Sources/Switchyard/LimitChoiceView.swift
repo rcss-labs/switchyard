@@ -19,17 +19,19 @@ struct LimitChoiceView: View {
                 }
             }
             Text(verbatim: priority).font(.callout).foregroundStyle(.secondary).padding(.top, 4)
-            ForEach(Array(value.order.enumerated()), id: \.offset) { index, choice in
+            let places = EngineSwitchModel.rows(value.order)
+            ForEach(Array(places.enumerated()), id: \.element) { row, index in
+                let choice = value.order[index]
                 let name = engines.name(choice.agent)
                 HStack(spacing: 8) {
-                    Text(verbatim: "\(index + 1).").monospacedDigit().foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
+                    Text(verbatim: "\(row + 1).").monospacedDigit().foregroundStyle(.secondary).frame(width: 20, alignment: .trailing)
                     Toggle(name, isOn: Binding(get: { value.order[index].used }, set: { value.order[index].used = $0 }))
                         .toggleStyle(.checkbox)
                     Spacer(minLength: 8)
                     Button { move(index, by: -1) } label: { Image(systemName: "chevron.up") }
-                        .disabled(index == 0).accessibilityLabel("Move \(name) up").help("Move \(name) up")
+                        .disabled(row == 0).accessibilityLabel("Move \(name) up").help("Move \(name) up")
                     Button { move(index, by: 1) } label: { Image(systemName: "chevron.down") }
-                        .disabled(index == value.order.count - 1).accessibilityLabel("Move \(name) down").help("Move \(name) down")
+                        .disabled(row == places.count - 1).accessibilityLabel("Move \(name) down").help("Move \(name) down")
                 }
             }
             if let note = LimitChoice.openCodeNote(value) {

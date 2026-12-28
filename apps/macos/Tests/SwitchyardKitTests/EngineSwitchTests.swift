@@ -53,7 +53,8 @@ import FakeCoreKit
         #expect(session.name == "FIX-1")
         #expect(session.engines.map(\.agent) == [.claude, .codex])
         #expect(session.switching == nil)
-        #expect(session.onLimit == OnLimit(on: true, order: [EngineChoice(agent: .codex, used: true)]))
+        // The order keeps it: saving must not take it out.
+        #expect(session.onLimit?.order.map(\.agent.rawValue) == ["gemini", "codex"])
         #expect(EngineSwitchModel.tabs(session).map(\.agent) == [.claude, .codex])
     }
 
@@ -249,6 +250,24 @@ import FakeCoreKit
         // Past the end the engine stops at the end: nothing is dropped.
         #expect(EngineSwitchModel.move(order, 2, by: 5).map(\.agent) == [.claude, .codex, .openCode])
         #expect(EngineSwitchModel.move(order, 1, by: -1).map(\.agent) == [.codex, .claude, .openCode])
+    }
+
+    /// An engine of a newer Core keeps its place: it is read, saved, and stepped over.
+    @Test func anUnknownEngineKeepsItsPlaceInTheOrder() throws {
+        let zed = try #require(AgentKind(rawValue: "zed"))
+        let order = [EngineChoice(agent: .claude, used: true), EngineChoice(agent: zed, used: true), EngineChoice(agent: .codex, used: false)]
+        let read = try CoreJSON.decoder.decode(OnLimit.self, from: try CoreJSON.encoder.encode(OnLimit(order: order)))
+        #expect(read.order == order)
+        #expect(EngineSwitchModel.move(order, 2, by: -1).map(\.agent) == [.codex, zed, .claude])
+        #expect(EngineSwitchModel.move(order, 0, by: 1).map(\.agent) == [.codex, zed, .claude])
+        #expect(EngineSwitchModel.move(order, 0, by: -1) == order)
+    }
+
+    @Test func anEngineWhoseResetHasPassedCountsAsFree() {
+        let options = [SwitchOption(agent: .codex, limitReached: true, resetsAt: Date(timeIntervalSinceNow: -60)),
+                       SwitchOption(agent: .openCode, limitReached: true, resetsAt: Date(timeIntervalSinceNow: 600))]
+        let offers = EngineSwitchModel.limitOffers(session(agent: .claude), options: options.reversed())
+        #expect(offers.map(\.agent) == [.codex, .openCode])
     }
 
     /// Saving a settings draft must not put back what another edit changed: the switch and the order are separate edits.

@@ -96,7 +96,7 @@ struct LimitLine: View {
 
     var body: some View {
         let engines = store.engineSwitch
-        let offers = EngineSwitchModel.limitOffers(session, options: options.id == session.id ? options.list : [])
+        let offers = EngineSwitchModel.limitOffers(session, options: options.id == session.id ? options.list : [], now: Date())
         let showsOffers = engines.shows(session) && EngineSwitchModel.offered(session) && session.switching == nil
         TimelineView(.everyMinute) { time in
             VStack(alignment: .leading, spacing: 4) {
