@@ -19,8 +19,16 @@ public final class StartPlan: Identifiable {
     public private(set) var template: AgentTemplate?
     /// The blanks no ticket fills, typed once for all lines.
     public var values: [String: String] = [:]
-    /// For an "Existing folder" template that names none.
-    public var folder = ""
+    /// One place for all lines: a repository for each, one folder they share, or a scratch folder for each.
+    private var workPlace = WorkPlace()
+    public var place: WorkspaceKind {
+        get { workPlace.kind }
+        set { workPlace.kind = newValue }
+    }
+    public var folder: String {
+        get { workPlace.folder }
+        set { workPlace.folder = newValue }
+    }
     /// Files that every agent of this start gets.
     public let files = AttachedFiles()
 
@@ -55,8 +63,8 @@ public final class StartPlan: Identifiable {
 
     // MARK: What each line says
 
-    public var needsRepo: Bool { (template?.workspace ?? .worktree) == .worktree }
-    public var needsFolder: Bool { TemplateFill.needsFolder(template) }
+    public var needsRepo: Bool { place == .worktree }
+    public var needsFolder: Bool { place == .folder }
     public func repo(of id: String) -> String {
         guard needsRepo else { return "" }
         if let chosen = repos[id] { return chosen }
@@ -91,6 +99,7 @@ public final class StartPlan: Identifiable {
     /// The template is for all lines: what it names replaces what was chosen line by line.
     public func use(_ new: AgentTemplate?) {
         template = new
+        workPlace.take(new)
         if new?.repoPath != nil { repos = [:] }
         if new?.agent != nil { agents = [:] }
         if new?.host != nil { hosts = [:] }
@@ -145,15 +154,14 @@ public final class StartPlan: Identifiable {
     private func isReady(_ line: StartLine) -> Bool {
         // One that was set up and failed is retried as it was.
         if line.sessionId != nil { return true }
-        if needsRepo && (repo(of: line.id).isEmpty || branch(of: line.id).isEmpty) { return false }
-        if needsFolder && folder.isEmpty { return false }
+        guard workPlace.isReady(repo: repo(of: line.id), branch: branch(of: line.id)) else { return false }
         return fill(line.item)?.isComplete ?? true
     }
 
     /// Something was typed or attached for agents that are not started yet.
     public var hasTyped: Bool {
         if done { return false }
-        return !files.chips.isEmpty || (needsFolder && !folder.isEmpty)
+        return !files.chips.isEmpty || (needsFolder && !folder.isEmpty && folder != template?.repoPath)
             || values.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             // The field may hand back what it shows without anybody having typed.
             || lines.contains { line in branches[line.id].map { $0 != fill(line.item)?.branch ?? BranchNaming.suggest(for: line.item) } == true }
@@ -177,8 +185,8 @@ public final class StartPlan: Identifiable {
     public var accountChoices: [AccountChoice] {
         var choices: [AccountChoice] = []
         for line in lines where line.included {
-            let path = repo(of: line.id), computer = host(of: line.id)
-            let repo = path.isEmpty ? (needsFolder && !folder.isEmpty ? folder : nil) : path
+            let computer = host(of: line.id)
+            let repo = workPlace.path(repo: repo(of: line.id))
             let host = computer == localHostName ? nil : computer
             if let i = choices.firstIndex(where: { $0.repo == repo && $0.host == host }) { choices[i].lines.append(line.id) }
             else { choices.append(AccountChoice(repo: repo, host: host, lines: [line.id])) }
@@ -250,7 +258,7 @@ public final class StartPlan: Identifiable {
             let base = template?.baseBranch ?? store.repos.first { $0.path == repo }?.defaultBaseBranch ?? ""
             let request = CreateSession(
                 name: line.item.numberedTitle(separator: " "),
-                workspace: TemplateFill.workspace(template, repo: repo, branch: branch(of: id), baseBranch: base, folder: folder),
+                workspace: workPlace.request(repo: repo, branch: branch(of: id), baseBranch: base),
                 sourceItemId: id, agent: agent, host: host(of: id), firstPrompt: fill(line.item)?.message,
                 remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: template?.remoteControl))
             return (id, line.sessionId, request)

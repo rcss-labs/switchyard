@@ -275,7 +275,7 @@ struct SendToAgentSheet: View {
     let item: SourceItem
     @State private var repoPath = ""
     @State private var branchField = BranchField()
-    @State private var folder = ""
+    @State private var place = WorkPlace()
     @State private var baseBranch = "main"
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
@@ -288,15 +288,13 @@ struct SendToAgentSheet: View {
     @State private var fill: TemplateFill?
     @State private var files = AttachedFiles()
 
-    private var needsRepo: Bool { (fill?.template.workspace ?? .worktree) == .worktree }
-    private var needsFolder: Bool { TemplateFill.needsFolder(fill?.template) }
     /// What the template or the ticket makes, until it is edited.
     private var autoBranch: String { fill?.branch ?? BranchNaming.suggest(for: item) }
     private var branch: String { branchField.shown(autoBranch) }
     private var hasTyped: Bool {
-        branchField.isTyped || !folder.isEmpty || !files.chips.isEmpty || fill?.hasTyped == true
+        branchField.isTyped || (!place.folder.isEmpty && place.folder != fill?.template.repoPath) || !files.chips.isEmpty || fill?.hasTyped == true
     }
-    private var ready: Bool { (fill?.isComplete ?? true) && (!needsRepo || (!repoPath.isEmpty && !branch.isEmpty)) && (!needsFolder || !folder.isEmpty) }
+    private var ready: Bool { (fill?.isComplete ?? true) && place.isReady(repo: repoPath, branch: branch) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -309,7 +307,10 @@ struct SendToAgentSheet: View {
                         ForEach(store.templates.list) { Text(verbatim: $0.name).tag($0.id) }
                     }
                 }
-                if needsRepo {
+                Picker("Work in", selection: Binding(get: { place.kind }, set: { place.kind = $0; suggester?.ownerChose() })) {
+                    ForEach(WorkspaceKind.allCases, id: \.self) { Text($0.choice).tag($0) }
+                }.pickerStyle(.segmented)
+                if place.kind == .worktree {
                 HStack {
                     Picker("Repo", selection: Binding(get: { repoPath }, set: { chose(repo: $0) })) {
                         if store.repos.isEmpty && suggestedRepos.isEmpty { Text("No repositories configured").tag("") }
@@ -322,11 +323,14 @@ struct SendToAgentSheet: View {
                 TextField("Branch", text: Binding(get: { branch }, set: { branchField.set($0, auto: autoBranch) })).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 }
-                if needsFolder {
+                if place.kind == .folder {
                     HStack {
-                        TextField("Folder", text: $folder).font(.system(.body, design: .monospaced))
-                        Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
+                        TextField("Folder", text: $place.folder).font(.system(.body, design: .monospaced))
+                        Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { place.folder = p } }
                     }
+                }
+                if place.kind == .scratch {
+                    Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(store.agentKinds.offered(keeping: agent), id: \.self) { Text(store.agentKinds.name(of: $0)).tag($0) } }
                 ForEach(store.agentKinds.startNotes(for: agent), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
@@ -357,7 +361,7 @@ struct SendToAgentSheet: View {
                 AttachmentsField(files: files, caption: startFormAttachmentsCaption(store.agentKinds, agent))
                 if let message = files.askWithoutFiles { WithoutFilesNote(message: message) { Task { await create(withoutFiles: true) } } }
             }
-            AccountPreviewLine(repo: needsRepo ? (repoPath.isEmpty ? nil : repoPath) : (folder.isEmpty ? nil : folder), host: host)
+            AccountPreviewLine(repo: place.path(repo: repoPath), host: host)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -400,6 +404,7 @@ struct SendToAgentSheet: View {
         let template = store.templates.list.first { $0.id == id }
         fill = template.map { TemplateFill($0, item: store.shownItem(item.id) ?? item, keeping: fill) }
         branchField = BranchField()
+        place.take(template)
         guard let template else { return }
         if let path = template.repoPath, template.workspace == .worktree {
             if !store.repos.contains(where: { $0.path == path }) {
@@ -432,7 +437,7 @@ struct SendToAgentSheet: View {
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
         let request = CreateSession(name: item.numberedTitle(separator: " "),
-                                    workspace: TemplateFill.workspace(fill?.template, repo: repoPath, branch: branch, baseBranch: baseBranch, folder: folder),
+                                    workspace: place.request(repo: repoPath, branch: branch, baseBranch: baseBranch),
                                     sourceItemId: item.id, agent: agent, host: host, firstPrompt: fill.map(\.message),
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
         if await store.startAgent(request, with: files, withoutThem: withoutFiles) { dismiss() }

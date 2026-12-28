@@ -186,7 +186,42 @@ import FakeCoreKit
         #expect(creates.params.first?["workspace"]?["path"]?.stringValue == "/tmp/notes")
 
         plan.use(AgentTemplate(id: "u", name: "Look", workspace: .folder, repoPath: "/tmp/own", firstPrompt: "Look."))
-        #expect(!plan.needsFolder)
+        // The folder a template names is shown, and the owner may choose another.
+        #expect(plan.needsFolder && plan.folder == "/tmp/own")
+    }
+
+    @Test(arguments: [WorkspaceKind.scratch, .folder]) func severalTicketsStartWithoutARepository(_ place: WorkspaceKind) async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let creates = Creates()
+        server.override = { method, params in if method == "sessions.create" { creates.take(params) }; return nil }
+        let plan = store.makeStartPlan(["i6", "i7"])
+        plan.place = place
+        #expect(!plan.needsRepo)
+        if place == .folder {
+            #expect(!plan.canStart)
+            plan.folder = "/tmp/notes"
+        }
+        #expect(plan.canStart)
+        await plan.start()
+        #expect(Set(creates.params.compactMap { $0["source_item_id"]?.stringValue }) == ["i6", "i7"])
+        for sent in creates.params {
+            #expect(sent["workspace"]?["kind"]?.stringValue == place.rawValue)
+            #expect(sent["workspace"]?["path"]?.stringValue == (place == .folder ? "/tmp/notes" : nil))
+            #expect(sent["workspace"]?["repo_path"] == nil)
+        }
+    }
+
+    @Test func aTemplateSetsThePlaceAndTheOwnerMayChangeIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let plan = plan(store, ["i6"])
+        #expect(plan.place == .worktree)
+        plan.use(AgentTemplate(id: "t", name: "Think", workspace: .scratch, firstPrompt: "Think."))
+        #expect(plan.place == .scratch)
+        plan.place = .worktree
+        #expect(plan.needsRepo && plan.canStart)
+        #expect(plan.repo(of: "i6") == repo)
+        plan.use(nil)
+        #expect(plan.place == .worktree)
     }
 
     @Test func aStartedTicketHasItsAgentAtOnceAndIsNoLongerPicked() async throws {

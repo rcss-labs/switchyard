@@ -101,6 +101,10 @@ struct StartAgentsSheet: View {
                     }
                 }
             }
+            Picker("Work in", selection: $plan.place) {
+                ForEach(WorkspaceKind.allCases, id: \.self) { Text($0.choice).tag($0) }
+            }
+            .pickerStyle(.segmented).fixedSize().disabled(plan.done)
             if plan.needsFolder {
                 HStack {
                     TextField("Folder", text: $plan.folder, prompt: Text("The folder the agents work in")).textFieldStyle(.roundedBorder).font(.body.monospaced())
@@ -118,7 +122,7 @@ struct StartAgentsSheet: View {
                         }
                     }
                 }
-                .frame(height: min(CGFloat(plan.lines.count) * 62, (plan.blanks.isEmpty ? (plan.needsFolder ? 310 : 372) : 248)
+                .frame(height: min(CGFloat(plan.lines.count) * 62, (plan.blanks.isEmpty ? (plan.needsFolder ? 276 : 338) : 214)
                     - (store.accounts.supported && !plan.done ? min(CGFloat(plan.accountChoices.count), 3) * (AccountLine.height + 4) + 12 : 0)))
             }
             .padding(.horizontal, 10)
@@ -126,7 +130,9 @@ struct StartAgentsSheet: View {
             if store.accounts.supported && !plan.done { accounts }
             if store.attachmentsSupported && !plan.done { AttachmentsField(files: plan.files, caption: "Files here go to every agent.") }
             HStack {
-                Text("Each agent gets its ticket as a brief and, in a repository, a worktree of its own.")
+                Text(plan.needsFolder ? "Each agent gets its ticket as a brief. They all work in this one folder."
+                     : plan.needsRepo ? "Each agent gets its ticket as a brief and a worktree of its own."
+                     : "Each agent gets its ticket as a brief and an empty folder of its own.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if plan.done {
@@ -144,7 +150,8 @@ struct StartAgentsSheet: View {
         .frame(width: 940)
         .countsAsUnsaved(plan.hasTyped ? "The agents you set up are not started." : nil)
         .takesFiles(store.attachmentsSupported && !plan.done ? plan.files : nil)
-        .task { await plan.suggest() }
+        // Again when the owner comes back to repositories: nothing was looked up for the other places.
+        .task(id: plan.needsRepo) { await plan.suggest() }
         .task(id: store.bundles.supported) { if store.instrumentsKnown { plan.files.takesBundles = store.bundles.supported } }
         .onDisappear { plan.close() }
         .onChange(of: store.sessions.map(\.id)) { plan.settle() }
