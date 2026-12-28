@@ -454,11 +454,18 @@ final class GhosttyTerminalView: NSView {
         return true
     }
 
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        takesFiles?() == true && sender.draggingPasteboard.takesDrop ? .copy : []
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { dragOperation(for: sender.draggingPasteboard) }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { drop(sender.draggingPasteboard) }
+
+    /// A terminal under the view of a paused tab takes nothing: nobody sees what would arrive.
+    var covered = false
+
+    func dragOperation(for pasteboard: NSPasteboard) -> NSDragOperation {
+        !covered && takesFiles?() == true && pasteboard.takesDrop ? .copy : []
     }
 
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { takeFiles(from: sender.draggingPasteboard, dropped: true) }
+    func drop(_ pasteboard: NSPasteboard) -> Bool { !covered && takeFiles(from: pasteboard, dropped: true) }
 
     // MARK: Keyboard
 

@@ -8,11 +8,14 @@ struct AgentView: View {
     @Environment(AppModel.self) private var model
     let session: Session
     @State private var rest = KeyboardRest()
+    @State private var hosted = HostedTerminal()
     /// The paused engine whose conversation is looked at.
     private var paused: AgentKind? { store.engineSwitch.looked(session) }
 
     var body: some View {
-        VStack(spacing: 0) {
+        // Before the terminal area below is updated.
+        hosted.show(session.id)
+        return VStack(spacing: 0) {
             HeaderRow(session: session)
             if let line = OtherAgentsNote.sessionLine(session.otherAgents) {
                 // Nothing is blocked: a quiet line, for as long as the agent is here.
@@ -49,7 +52,7 @@ struct AgentView: View {
             VStack(spacing: 0) {
                 if store.engineSwitch.shows(session) { EngineTabBar(session: session) }
                 HStack(spacing: 0) {
-                    DirectTerminalPane(session: session, panel: store.panel, covered: paused != nil)
+                    DirectTerminalPane(session: session, panel: store.panel, covered: paused != nil, hosted: hosted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityHidden(paused != nil)
                         .background { PanelEvents(store: store, rest: rest) }
@@ -74,9 +77,15 @@ struct AgentView: View {
         }
         // Typing must not reach a terminal that is not seen.
         .onChange(of: paused) { _, looked in
+            let chosen = store.engineSwitch.takeReturn(session.id)
             guard !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
-            if looked != nil { if let resting = rest.view { terminal.window?.makeFirstResponder(resting) } }
-            else if store.panel == nil { terminal.window?.makeFirstResponder(terminal) }
+            if looked != nil {
+                if let resting = rest.view { terminal.window?.makeFirstResponder(resting) }
+                return
+            }
+            // A switch from elsewhere leaves a field the owner types in alone. Selected text is no such field.
+            let typing = (terminal.window?.firstResponder as? NSText)?.isEditable == true
+            if chosen || (store.panel == nil && !typing) { terminal.window?.makeFirstResponder(terminal) }
         }
         // The same when the owner closed the dropdown, unless the keyboard was taken elsewhere. Closed by itself,
         // the keyboard goes where typing does nothing.

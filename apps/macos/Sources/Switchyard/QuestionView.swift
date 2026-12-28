@@ -526,6 +526,8 @@ enum QuestionActions {
         let store = model.store
         let ask = store.ask(for: session)
         store.closeQuestion()
+        // The question is the working engine's, also while a paused tab is looked at.
+        if let shown = store.session(session) { store.engineSwitch.look(shown, at: shown.agent) }
         // With the terminal elsewhere, the area says so itself.
         guard let terminal = model.terminals.existing(session), terminal.canType else { return }
         terminal.view.window?.makeFirstResponder(terminal.view)

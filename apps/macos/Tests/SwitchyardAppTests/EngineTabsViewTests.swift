@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
-import FakeCoreKit
+@testable import FakeCoreKit
 @testable import SwitchyardKit
 @testable import Switchyard
 
@@ -23,13 +23,15 @@ import FakeCoreKit
         func settle() async throws { try await Task.sleep(for: .milliseconds(700)) }
 
         /// The element VoiceOver would find under this name.
-        func element(_ name: String) -> NSObject? {
+        func element(_ name: String, role: String? = nil) -> NSObject? {
             func search(_ node: Any) -> NSObject? {
                 guard let node = node as? NSObject else { return nil }
+                let isRole = role == nil || node.responds(to: NSSelectorFromString("accessibilityRole"))
+                    && node.perform(NSSelectorFromString("accessibilityRole"))?.takeUnretainedValue() as? String == role
                 for selector in ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"] where node.responds(to: NSSelectorFromString(selector)) {
                     // A menu button's title comes with its font.
                     let value = node.perform(NSSelectorFromString(selector))?.takeUnretainedValue()
-                    if (value as? NSAttributedString)?.string ?? value as? String == name { return node }
+                    if isRole, (value as? NSAttributedString)?.string ?? value as? String == name { return node }
                 }
                 guard node.responds(to: NSSelectorFromString("accessibilityChildren")),
                       let children = node.perform(NSSelectorFromString("accessibilityChildren"))?.takeUnretainedValue() as? [Any] else { return nil }
@@ -40,7 +42,7 @@ import FakeCoreKit
         }
 
         func press(_ name: String) async throws {
-            let found = try #require(element(name), "no element named \(name)")
+            let found = try #require(element(name, role: "AXButton") ?? element(name), "no element named \(name)")
             _ = found.perform(NSSelectorFromString("accessibilityPerformPress"))
             try await settle()
         }
@@ -108,7 +110,7 @@ import FakeCoreKit
             #expect(shown.window.firstResponder !== shown.terminal, "typing must not reach a terminal that is not seen")
             #expect(shown.element("Claude Code is paused.") != nil || shown.element("Continue here") != nil)
 
-            try await shown.press("Codex, working")
+            try await shown.press("Codex")
             #expect(shown.hitsTerminal)
             #expect(shown.window.firstResponder === shown.terminal)
             #expect(shown.frame == frame && shown.terminal.grid == grid)
@@ -180,6 +182,140 @@ import FakeCoreKit
         }
     }
 
+    /// A switch from another device: the paused tab goes away by itself.
+    private func switchElsewhere(_ shown: Shown) async throws {
+        var session = shown.session
+        FakeCoreState.changeEngine(&session, to: .claude, now: Date())
+        shown.server.state.upsert(session)
+        for _ in 0..<100 where shown.store.session("s1")?.agent != .claude { try await Task.sleep(for: .milliseconds(50)) }
+        try await shown.settle()
+    }
+
+    /// A field outside the agent's page that the owner types in, as the search field is.
+    private func typingField(_ shown: Shown) throws -> NSTextField {
+        let field = NSTextField(frame: NSRect(x: 4, y: 4, width: 120, height: 22))
+        shown.window.contentView!.addSubview(field)
+        #expect(shown.window.makeFirstResponder(field))
+        return field
+    }
+
+    @Test func aSwitchFromElsewhereLeavesTheKeyboardWhereTheOwnerTypes() async throws {
+        try await withAgent { shown in
+            try await shown.press("Claude Code, paused")
+            let field = try typingField(shown)
+            defer { field.removeFromSuperview() }
+            try await switchElsewhere(shown)
+            #expect(shown.store.engineSwitch.looked(shown.session) == nil)
+            #expect(field.currentEditor() != nil && shown.window.firstResponder === field.currentEditor())
+        }
+    }
+
+    /// Selected text of the paused conversation is no typing.
+    @Test func aSwitchFromElsewhereTakesTheKeyboardFromSelectedText() async throws {
+        try await withAgent { shown in
+            try await shown.press("Claude Code, paused")
+            let text = NSTextView(frame: NSRect(x: 4, y: 4, width: 120, height: 22))
+            text.isEditable = false
+            shown.window.contentView!.addSubview(text)
+            defer { text.removeFromSuperview() }
+            #expect(shown.window.makeFirstResponder(text))
+            try await switchElsewhere(shown)
+            #expect(shown.window.firstResponder === shown.terminal)
+        }
+    }
+
+    @Test func choosingTheWorkingTabTakesTheKeyboardEvenFromAField() async throws {
+        try await withAgent { shown in
+            try await shown.press("Claude Code, paused")
+            let field = try typingField(shown)
+            defer { field.removeFromSuperview() }
+            try await shown.press("Codex")
+            #expect(shown.window.firstResponder === shown.terminal)
+        }
+    }
+
+    @Test func showInTerminalShowsTheWorkingEngine() async throws {
+        try await withAgent { shown in
+            try await shown.press("Claude Code, paused")
+            QuestionActions.showInTerminal("s1", model: shown.model)
+            try await shown.settle()
+            #expect(shown.store.engineSwitch.looked(shown.session) == nil)
+            #expect(shown.hitsTerminal)
+            #expect(shown.window.firstResponder === shown.terminal)
+        }
+    }
+
+    /// A switch replaces the terminal of the agent that is in front.
+    @Test func aReplacedTerminalDoesNotTakeTheKeyboardFromAField() async throws {
+        try await withAgent { shown in
+            let field = try typingField(shown)
+            defer { field.removeFromSuperview() }
+            shown.model.terminals.start("s1", takeOver: true)
+            for _ in 0..<100 where shown.model.terminals.existing("s1").map({ $0.view === shown.terminal }) != false { try await Task.sleep(for: .milliseconds(50)) }
+            let replaced = try #require(shown.model.terminals.existing("s1")).view
+            #expect(replaced !== shown.terminal)
+            for _ in 0..<100 where replaced.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+            try await shown.settle()
+            #expect(replaced.window === shown.window)
+            #expect(field.currentEditor() != nil && shown.window.firstResponder === field.currentEditor())
+        }
+    }
+
+    @Test func theDelayedFocusIsLeftWhenItIsNoLongerWanted() async throws {
+        try await withAgent { shown in
+            let terminal = try #require(shown.model.terminals.existing("s1"))
+            let wanted = Wanted()
+            let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: FocusHost(terminal: terminal, wanted: wanted))
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            for _ in 0..<100 where terminal.view.window !== window { try await Task.sleep(for: .milliseconds(5)) }
+            wanted.focus = false
+            try await Task.sleep(for: .milliseconds(30))
+            window.makeFirstResponder(nil)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(window.firstResponder !== terminal.view)
+        }
+    }
+
+    @Test func aCoveredTerminalRefusesDroppedFiles() async throws {
+        try await withAgent { shown in
+            let pasteboard = NSPasteboard(name: NSPasteboard.Name("sy-tabs-drop-\(getpid())"))
+            defer { pasteboard.releaseGlobally() }
+            pasteboard.clearContents()
+            pasteboard.writeObjects([URL(fileURLWithPath: "/etc/hosts") as NSURL])
+            var taken = 0
+            shown.terminal.takesFiles = { true }
+            shown.terminal.onFiles = { _ in taken += 1 }
+            try await shown.press("Claude Code, paused")
+            #expect(shown.terminal.dragOperation(for: pasteboard) == [])
+            #expect(!shown.terminal.drop(pasteboard))
+            try await shown.press("Codex")
+            #expect(shown.terminal.dragOperation(for: pasteboard) == .copy)
+            #expect(shown.terminal.drop(pasteboard))
+            #expect(taken == 1)
+        }
+    }
+
+    @Test func theWorkingTabSaysTheStateOfTheAgent() async throws {
+        try await withAgent { shown in
+            let tab = try #require(shown.element("Codex", role: "AXButton"))
+            #expect(tab.value(forKey: "accessibilityValue") as? String == AgentAsk.shortWords(for: shown.session))
+        }
+    }
+
+    @Test func thePlusAsksAgainWhenTheAppComesToTheFront() async throws {
+        try await withAgent { shown in
+            let asked = { shown.server.receivedMethods.filter { $0 == "sessions.switch_options" }.count }
+            let before = asked()
+            #expect(before >= 1)
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            try await shown.settle()
+            #expect(asked() == before + 1)
+        }
+    }
+
     @Test func outputIsFoldedAndOpens() async throws {
         try await withAgent { shown in
             try await shown.press("Claude Code, paused")
@@ -216,10 +352,10 @@ import FakeCoreKit
     @Test func theBarOffersTheOtherEnginesAndAnOlderCoreHasNone() async throws {
         try await withAgent { shown in
             #expect(shown.element("Continue with another engine") != nil)
-            #expect(shown.element("Codex, working") != nil)
+            #expect(shown.element("Codex", role: "AXButton") != nil)
         }
         try await withAgent(switching: false) { shown in
-            #expect(shown.element("Codex, working") == nil)
+            #expect(shown.element("Codex", role: "AXButton") == nil)
             #expect(shown.element("Continue with another engine") == nil)
         }
     }
@@ -227,3 +363,11 @@ import FakeCoreKit
 }
 
 private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }
+
+@MainActor @Observable private final class Wanted { var focus = true }
+
+private struct FocusHost: View {
+    let terminal: AgentTerminal
+    let wanted: Wanted
+    var body: some View { TerminalHost(terminal: terminal, focus: wanted.focus) }
+}

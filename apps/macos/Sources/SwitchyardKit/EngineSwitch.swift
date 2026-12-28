@@ -253,6 +253,8 @@ public final class EngineSwitchModel {
     @ObservationIgnored weak var store: AppStore?
     public internal(set) var supported = false
     private var looks: [String: Look] = [:]
+    /// The agents whose owner went back to the working tab, until the view has seen it.
+    @ObservationIgnored private var returned: Set<String> = []
     public var sheet: SwitchSheet?
     /// A mouse button or key that is down on the sheet, as its window saw it.
     @ObservationIgnored public var held: QuestionsModel.Press?
@@ -287,9 +289,13 @@ public final class EngineSwitchModel {
         if Self.tabs(session).contains(where: { $0.agent == agent && $0.paused }) {
             looks[session.id] = Look(agent: agent, working: session.agent, pauses: session.engines.map(\.pausedAt))
         } else {
+            if looked(session) != nil { returned.insert(session.id) }
             looks[session.id] = nil
         }
     }
+
+    /// Whether the working tab is in front because the owner chose it, not because of a switch. Asked once.
+    public func takeReturn(_ id: String) -> Bool { returned.remove(id) != nil }
 
     /// The paused engine whose conversation is shown instead of the terminal. A switch brings the working tab to the front.
     public func looked(_ session: Session) -> AgentKind? {

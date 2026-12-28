@@ -8,6 +8,8 @@ struct EngineTabBar: View {
     @Environment(AppStore.self) private var store
     let session: Session
     @State private var options: (id: String, list: [SwitchOption]) = ("", [])
+    /// How often the app came to the front: an engine may have been installed or signed in meanwhile.
+    @State private var activations = 0
 
     var body: some View {
         let engines = store.engineSwitch
@@ -16,7 +18,8 @@ struct EngineTabBar: View {
         HStack(spacing: 4) {
             ForEach(EngineSwitchModel.tabs(session), id: \.agent) { tab in
                 EngineTabButton(tab: tab, name: engines.name(tab.agent), selected: looked.map { $0 == tab.agent } ?? tab.working,
-                                dot: session.state == .waitingOnMe ? AskPalette.of(session).accent : session.state.color) { engines.look(session, at: tab.agent) }
+                                dot: session.state == .waitingOnMe ? AskPalette.of(session).accent : session.state.color,
+                                state: session.state == .waitingOnMe ? AgentAsk.shortWords(for: session) : session.state.label) { engines.look(session, at: tab.agent) }
             }
             if !plus.isEmpty { plusMenu(options: plus) }
             Spacer(minLength: 0)
@@ -28,12 +31,13 @@ struct EngineTabBar: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .bottom) { Divider() }
         // What Core says of an engine follows from these.
-        .task(id: "\(session.id) \(session.agent.rawValue) \(session.engines.count) \(session.state.rawValue) \(session.limitStop != nil) \(store.connection == .connected)") {
+        .task(id: "\(session.id) \(session.agent.rawValue) \(session.engines.count) \(session.state.rawValue) \(session.limitStop != nil) \(store.connection == .connected) \(activations)") {
             let id = session.id
             // Without an answer the menu offers the engines as before, and Core refuses what cannot start.
             guard let list = try? await engines.options(id), !Task.isCancelled else { return }
             options = (id, list)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in activations += 1 }
         .sheet(item: sheet) { SwitchSheetView(sheet: $0) }
     }
 
@@ -172,6 +176,8 @@ private struct EngineTabButton: View {
     let selected: Bool
     /// The colour of the agent's state, shown by the engine that works.
     let dot: Color
+    /// The agent's state in words, for the engine that works.
+    let state: String
     let action: () -> Void
     @State private var hovered = false
 
@@ -189,7 +195,8 @@ private struct EngineTabButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .accessibilityLabel(tab.working ? "\(name), working" : "\(name), paused")
+        .accessibilityLabel(tab.working ? name : "\(name), paused")
+        .accessibilityValue(tab.working ? state : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

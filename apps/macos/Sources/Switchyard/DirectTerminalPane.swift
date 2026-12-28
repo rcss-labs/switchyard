@@ -11,13 +11,14 @@ struct DirectTerminalPane: View {
     var panel: AgentPanel?
     /// Something lies over all of it, so it takes no keyboard.
     var covered = false
+    var hosted: HostedTerminal?
 
     var body: some View {
         let terminal = model.terminals.existing(session.id)
         let state = DirectPaneState.of(session, in: store, model: model)
         if state == .terminal {
             // The keyboard may be in an open panel.
-            if let terminal { TerminalPane(terminal: terminal, session: session, takesKeyboard: !covered && panel == nil && !store.questionOpen && store.questions.closedByItself != session.id) } else { Color.clear }
+            if let terminal { TerminalPane(terminal: terminal, session: session, takesKeyboard: !covered && panel == nil && !store.questionOpen && store.questions.closedByItself != session.id, covered: covered, hosted: hosted) } else { Color.clear }
         } else {
             GeometryReader { area in
                 content(state).padding(.trailing, AgentPanel.cardInset(for: panel, available: area.size.width, filled: store.panelFilled))
