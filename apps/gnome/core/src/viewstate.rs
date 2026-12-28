@@ -115,10 +115,31 @@ pub fn default_path() -> PathBuf {
 impl ViewState {
     /// A missing or damaged file is not an error: the app just starts with defaults.
     pub fn load(path: &Path) -> ViewState {
-        std::fs::read_to_string(path)
+        let Some(mut value) = std::fs::read_to_string(path)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            return ViewState::default();
+        };
+        let Some(object) = value.as_object_mut() else {
+            return ViewState::default();
+        };
+        // What a newer or damaged file may hold that this version cannot read is dropped by itself: the
+        // rest of the view (sizes, filters) is not lost with it.
+        let terminals: Vec<crate::plainterm::SavedTerminal> = object
+            .remove("terminals")
+            .and_then(|rows| rows.as_array().cloned())
             .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
+            .collect();
+        let selection = object
+            .remove("selection")
+            .and_then(|s| serde_json::from_value::<SavedSelection>(s).ok());
+        let mut state: ViewState = serde_json::from_value(value).unwrap_or_default();
+        state.terminals = terminals;
+        state.selection = selection;
+        state
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -192,6 +213,32 @@ pub fn resolve_selection(saved: Option<&SavedSelection>, state: &AppState) -> Sa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_damaged_terminal_or_an_unknown_selection_does_not_reset_the_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("view.json");
+        std::fs::write(
+            &path,
+            r#"{"window_width": 900,
+                "selection": {"kind": "from_the_future"},
+                "terminals": [
+                    {"id": "term-1", "name": "Home", "folder": "/home/sam"},
+                    {"id": "term-2", "name": 5},
+                    {"id": "term-3", "name": "shop", "folder": "/srv/shop"}
+                ]}"#,
+        )
+        .unwrap();
+        let loaded = ViewState::load(&path);
+        assert_eq!(loaded.window_width, Some(900));
+        assert_eq!(loaded.selection, None);
+        let ids: Vec<&str> = loaded.terminals.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["term-1", "term-3"]);
+        // Not even JSON: defaults, as before.
+        std::fs::write(&path, "{{").unwrap();
+        assert_eq!(ViewState::load(&path), ViewState::default());
+    }
+
     use crate::testing::sample_data;
     use switchyard_proto::SessionState;
 

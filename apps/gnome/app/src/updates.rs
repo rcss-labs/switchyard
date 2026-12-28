@@ -48,12 +48,15 @@ pub fn start_again_after_exit() -> Result<(), String> {
 /// "Update Now" and "Try Again": Core does the rest and reports progress.
 pub fn update_now(ctx: &Rc<Ctx>, version: &str) {
     let state = ctx.controller.snapshot();
-    // With agents in this app's terminals the update stops them: working ones are named first.
-    if let Some(question) = quit_dialog(&state, QuitReason::Update, 0) {
+    // With agents in this app's terminals the update stops them: working ones are named first. The
+    // shells of the plain terminals end when the app starts again: that is asked here, and once.
+    let shells = ctx.open_shells.get();
+    if let Some(question) = quit_dialog(&state, QuitReason::Update, shells) {
         let (ctx, version) = (ctx.clone(), version.to_string());
         crate::quit::present(&ctx.toasts.clone(), &question, move |answer| {
             if answer == QuitAnswer::Quit {
-                install(&ctx, &version, true);
+                ctx.shells_agreed.set(shells);
+                install(&ctx, &version, state.direct_terminal());
             }
         });
         return;
@@ -69,6 +72,8 @@ fn install(ctx: &Rc<Ctx>, version: &str, stop_agents: bool) {
         move |done| controller.install_update(&version, stop_agents, done),
         move |result| {
             if let Err(e) = result {
+                // Nothing is installed: what was agreed to is not agreed to any more.
+                ctx.shells_agreed.set(0);
                 ctx.report(&e);
             }
         },

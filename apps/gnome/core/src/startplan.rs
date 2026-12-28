@@ -210,6 +210,13 @@ impl Plan {
         self.template = template;
     }
 
+    /// The folder the owner typed or chose with a file dialog: it is theirs from now on, even when it is
+    /// the folder a template named, and no later template takes it away.
+    pub fn set_folder(&mut self, folder: String) {
+        self.folder = folder;
+        self.folder_from_template = None;
+    }
+
     pub fn fill(&self, at: usize) -> Option<Fill> {
         let template = self.template.as_ref()?;
         let mut fill = Fill::new(template, Some(&self.lines[at].item), None);
@@ -407,6 +414,7 @@ impl Plan {
                 agent: view.agent,
             });
         }
+        let worktree = self.place == WorkspaceChoice::RepoWorktree;
         for w in &work {
             let at = self.lines.iter().position(|l| l.item.id == w.item);
             let shown = at.map(|at| self.view(at));
@@ -416,8 +424,15 @@ impl Plan {
                 .map(|s| s.id.clone())
                 .collect();
             if let Some(line) = self.line(&w.item) {
-                // What was sent is what the line shows from now on.
-                line.sent = shown;
+                // What was sent is what the line shows from now on. Outside a worktree no repository was
+                // sent, so none is kept for the line either.
+                line.sent = shown.map(|mut v| {
+                    if !worktree {
+                        v.repo.clear();
+                        v.branch.clear();
+                    }
+                    v
+                });
                 line.state = LineState::Starting;
                 line.before = before;
             }
@@ -831,6 +846,42 @@ mod tests {
         plan.folder = "/typed over it".into();
         plan.choose_template(Some(unnamed));
         assert_eq!(plan.folder, "/typed over it");
+    }
+
+    #[test]
+    fn a_folder_the_owner_chose_stays_even_when_it_is_the_one_a_template_named() {
+        let mut plan = plan();
+        let mut named = template("x");
+        named.workspace = WorkspaceKind::Folder;
+        named.repo_path = Some("/srv/named".into());
+        let mut unnamed = template("y");
+        unnamed.workspace = WorkspaceKind::Folder;
+        plan.choose_template(Some(named));
+        // The same folder, chosen with the file dialog: it is the owner's now.
+        plan.set_folder("/srv/named".into());
+        plan.choose_template(Some(unnamed));
+        assert_eq!(plan.folder, "/srv/named");
+    }
+
+    #[test]
+    fn a_start_outside_a_worktree_keeps_no_repository_for_the_line_even_when_it_fails() {
+        let mut plan = plan();
+        plan.place = WorkspaceChoice::EmptyScratch;
+        let item = plan.lines[0].item.id.clone();
+        plan.launch(&[]);
+        assert_eq!(plan.view(0).repo, "", "what the line shows while it starts");
+        plan.answered(
+            &item,
+            Err(&RpcError::Rpc {
+                code: -1,
+                message: "no".into(),
+            }),
+        );
+        assert!(plan.lines[0].choices.repo.is_none());
+        // Back to a worktree, the line is asked about like any other: nothing was kept from the failure.
+        plan.place = WorkspaceChoice::RepoWorktree;
+        assert_eq!(plan.view(0).repo, "/code/first");
+        assert!(plan.lines[0].suggested.is_none());
     }
 
     #[test]

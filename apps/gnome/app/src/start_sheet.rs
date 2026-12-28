@@ -144,7 +144,8 @@ pub fn open(
     content.set_margin_bottom(12);
     content.set_margin_start(12);
     content.set_margin_end(12);
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    // Goes on below itself in the smallest window.
+    let top = wrap_box(8, 8);
     let title = label("");
     title.set_widget_name("sy-start-title");
     title.add_css_class("heading");
@@ -387,7 +388,7 @@ impl Sheet {
         self.folder.connect_changed(move |entry| {
             if let Some(sheet) = weak.upgrade() {
                 let text = entry.text().to_string();
-                sheet.owner(|plan| plan.folder = text);
+                sheet.owner(|plan| plan.set_folder(text));
             }
         });
         for (at, line) in self.lines.iter().enumerate() {

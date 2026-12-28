@@ -26,6 +26,8 @@ struct Page {
     run: Cell<Run>,
     /// The shell's process, to tell whether a program runs in it.
     pid: Cell<Option<i32>>,
+    /// The number of the shell's session, kept after it ended: what it left running is of it.
+    session: Cell<Option<i32>>,
     /// A shell that ended or was replaced does not change the page of the one that follows.
     generation: Cell<u64>,
 }
@@ -34,6 +36,48 @@ pub struct PlainTerminals {
     pub root: gtk::Stack,
     ctx: Rc<Ctx>,
     pages: RefCell<HashMap<String, Rc<Page>>>,
+    watchers: RefCell<Vec<gtk::gio::Settings>>,
+    reload_pending: Cell<bool>,
+}
+
+/// The stat lines of every process there is, None when they cannot be read.
+fn process_stats() -> Option<Vec<String>> {
+    let dir = std::fs::read_dir("/proc").ok()?;
+    Some(
+        dir.flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+            })
+            .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+            .collect(),
+    )
+}
+
+/// Ends the shell of session `session` and everything of that session: the hangup a terminal that is closed
+/// gives (and a continue, for what was stopped with Ctrl+Z, which would not hear it otherwise).
+fn hang_up(session: i32, shell_alive: bool) {
+    let stats = process_stats().unwrap_or_default();
+    let members = plainterm::session_members(
+        stats.iter().map(String::as_str),
+        session as i64,
+        shell_alive,
+    );
+    for pid in members {
+        // SAFETY: plain system calls with a process id and a signal number.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGHUP);
+            libc::kill(pid as i32, libc::SIGCONT);
+        }
+    }
+    if shell_alive {
+        // SAFETY: as above.
+        unsafe {
+            libc::kill(-session, libc::SIGHUP);
+        }
+    }
 }
 
 /// The owner's login shell, from the password file, else `$SHELL`.
@@ -60,11 +104,51 @@ impl PlainTerminals {
         root.set_hexpand(true);
         root.add_css_class("sy-terminal-frame");
         root.add_named(&adw::StatusPage::new(), Some("none"));
-        Rc::new(PlainTerminals {
+        let this = Rc::new(PlainTerminals {
             root,
             ctx,
             pages: RefCell::default(),
-        })
+            watchers: RefCell::default(),
+            reload_pending: Cell::new(false),
+        });
+        this.watch();
+        this
+    }
+
+    /// Follows the desktop's terminal as the terminals of agents do: its profile, light or dark, the font.
+    fn watch(self: &Rc<Self>) {
+        let mut watchers = vec![];
+        for (schema, path) in terminal_look::watched(&SystemStore) {
+            let Some(settings) = terminal_look::open(schema, path.as_deref()) else {
+                continue;
+            };
+            let weak = Rc::downgrade(self);
+            settings.connect_changed(None, move |_, _| {
+                let Some(this) = weak.upgrade() else { return };
+                // One reload for a burst of changes.
+                if this.reload_pending.replace(true) {
+                    return;
+                }
+                glib::idle_add_local_once(move || {
+                    this.reload_pending.set(false);
+                    this.reload();
+                });
+            });
+            watchers.push(settings);
+        }
+        *self.watchers.borrow_mut() = watchers;
+    }
+
+    fn reload(self: &Rc<Self>) {
+        let look = terminal_look::load(&SystemStore);
+        for page in self.pages.borrow().values() {
+            if let Some(terminal) = page.terminal.borrow().as_ref() {
+                let holder = terminal.parent().and_downcast::<gtk::ScrolledWindow>();
+                crate::terminal::apply(terminal, &look, holder.as_ref());
+            }
+        }
+        // The default profile may be another one now.
+        self.watch();
     }
 
     fn saved(&self, id: &str) -> Option<app_core::plainterm::SavedTerminal> {
@@ -122,6 +206,7 @@ impl PlainTerminals {
             terminal: RefCell::new(None),
             run: Cell::new(Run::NotStarted),
             pid: Cell::new(None),
+            session: Cell::new(None),
             generation: Cell::new(0),
         });
         self.root.add_named(&page.outer, Some(id));
@@ -161,6 +246,17 @@ impl PlainTerminals {
         self.update(id, arrives);
     }
 
+    /// The keyboard goes to the shell of `id`, when it runs: coming back to a terminal from another page.
+    pub fn focus(&self, id: &str) {
+        let page = self.pages.borrow().get(id).cloned();
+        if let Some(t) = page
+            .filter(|p| p.run.get() == Run::Running)
+            .and_then(|p| p.terminal.borrow().clone())
+        {
+            t.grab_focus();
+        }
+    }
+
     /// What the page shows now, from the state of the shell and of the folder.
     fn update(self: &Rc<Self>, id: &str, focus: bool) {
         let (Some(page), Some(saved)) = (self.pages.borrow().get(id).cloned(), self.saved(id))
@@ -168,7 +264,10 @@ impl PlainTerminals {
             return;
         };
         page.ended_bar.set_visible(false);
-        match plainterm::view(page.run.get(), plainterm::folder_there(&saved.folder)) {
+        // A shell that runs is not taken away by its folder, and the folder is not looked at then: on a
+        // network mount that has gone, looking would block the app at every refresh.
+        let there = page.run.get() == Run::Running || plainterm::folder_there(&saved.folder);
+        match plainterm::view(page.run.get(), there) {
             View::Start => self.start(id),
             View::Terminal => {
                 page.stack.set_visible_child_name("terminal");
@@ -183,7 +282,9 @@ impl PlainTerminals {
             View::FolderGone => {
                 page.status.set_icon_name(Some("dialog-warning-symbolic"));
                 page.status.set_title("The folder is gone");
-                page.status.set_description(Some(&saved.folder));
+                // The description of a status page is markup, and a folder name may hold anything.
+                page.status
+                    .set_description(Some(&glib::markup_escape_text(&saved.folder)));
                 page.stack.set_visible_child_name("status");
             }
         }
@@ -204,23 +305,37 @@ impl PlainTerminals {
 
     /// Runs the owner's login shell in the folder of the terminal, in a terminal of its own.
     fn start(self: &Rc<Self>, id: &str) {
+        // "Start again" may come after the folder went: the page says so, and no shell is made for nothing.
+        if self
+            .saved(id)
+            .is_some_and(|s| !plainterm::folder_there(&s.folder))
+        {
+            self.update(id, false);
+            return;
+        }
         let argv = plainterm::shell_argv(user_shell().as_deref());
         self.start_with(id, argv);
     }
 
     /// `start` with another program, for a test.
     pub(crate) fn start_with(self: &Rc<Self>, id: &str, argv: Vec<String>) {
-        let (Some(page), Some(saved)) = (self.pages.borrow().get(id).cloned(), self.saved(id))
-        else {
+        let Some(saved) = self.saved(id) else {
             return;
         };
-        // The screen of an earlier shell goes with it.
-        if let Some(old) = page.terminal.borrow_mut().take() {
+        let page = self.page_for(id);
+        // What an earlier shell left running goes with it.
+        if let Some(session) = page.session.take() {
+            hang_up(session, page.pid.take().is_some());
+        }
+        // The screen of an earlier shell goes with it. Its end is not the end of the shell that follows, and
+        // the page is not borrowed while it is let go of.
+        let old = page.terminal.borrow_mut().take();
+        page.generation.set(page.generation.get() + 1);
+        if let Some(old) = old {
             if let Some(holder) = old.parent() {
                 page.stack.remove(&holder);
             }
         }
-        page.generation.set(page.generation.get() + 1);
         let generation = page.generation.get();
         let terminal = vte::Terminal::new();
         // Read out as a terminal, not as the terminal of an agent.
@@ -245,33 +360,53 @@ impl PlainTerminals {
             ended_page.run.set(Run::Ended);
             ended_page.pid.set(None);
             if let Some(this) = this.upgrade() {
+                this.publish();
                 this.update(&ended_id, false);
             }
         });
         page.run.set(Run::Running);
         let (this, failed_id, started_page) = (Rc::downgrade(self), id.to_string(), page.clone());
+        let env = crate::runterm::shell_environment();
+        let app_vars: Vec<(String, String)> = std::env::vars().collect();
         crate::runterm::spawn_in(
             &terminal,
             Some(&saved.folder),
-            // VTE only adds to the app's environment: `env -i` leaves out what must not reach the shell.
-            &plainterm::with_only(&crate::runterm::shell_environment(), &argv),
-            &[],
-            move |result| match result {
-                Ok(pid) => started_page.pid.set(Some(pid.0)),
-                Err(e) => {
-                    // The shell never ran: the page offers to start it again.
-                    started_page.run.set(Run::Ended);
-                    if let Some(this) = this.upgrade() {
-                        this.ctx
-                            .toast(&format!("Could not open the terminal: {}", e.message()));
-                        this.update(&failed_id, false);
+            // VTE only adds to the app's environment: `env -u NAME` leaves out what must not reach the shell,
+            // by name, so that no value is on a command line.
+            &plainterm::unsetting_the_rest(&app_vars, &env, &argv),
+            &env,
+            move |result| {
+                let closed = started_page.generation.get() != generation;
+                match result {
+                    // The terminal was closed or started again while the shell was on its way.
+                    Ok(pid) if closed => hang_up(pid.0, true),
+                    Ok(pid) => {
+                        started_page.pid.set(Some(pid.0));
+                        started_page.session.set(Some(pid.0));
+                    }
+                    Err(_) if closed => {}
+                    Err(e) => {
+                        // The shell never ran: the page offers to start it again.
+                        started_page.run.set(Run::Ended);
+                        if let Some(this) = this.upgrade() {
+                            this.publish();
+                            this.ctx
+                                .toast(&format!("Could not open the terminal: {}", e.message()));
+                            this.update(&failed_id, false);
+                        }
                     }
                 }
             },
         );
         *page.terminal.borrow_mut() = Some(terminal);
         page.stack.set_visible_child_name("terminal");
+        self.publish();
         self.update(id, true);
+    }
+
+    /// Tells the rest of the app how many shells run (an update asks before it ends them).
+    fn publish(&self) {
+        self.ctx.open_shells.set(self.open_count());
     }
 
     /// How many shells run: what quitting closes.
@@ -286,8 +421,16 @@ impl PlainTerminals {
     /// Whether a program runs in the shell, when it can be told.
     fn program_runs(page: &Page) -> Option<bool> {
         let pid = page.pid.get()?;
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        plainterm::program_runs(&stat)
+        let front = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| plainterm::program_runs(&stat));
+        // Whatever process is of the shell's session, whoever owns it: sudo and top are seen too.
+        let stats = process_stats();
+        let behind = plainterm::background_runs(
+            stats.as_ref().map(|all| all.iter().map(String::as_str)),
+            pid as i64,
+        );
+        plainterm::busy(front, behind)
     }
 
     /// "Close": ends the shell and what runs in it, and removes the row. It asks first when a program
@@ -326,13 +469,10 @@ impl PlainTerminals {
     fn remove(self: &Rc<Self>, id: &str) {
         if let Some(page) = self.pages.borrow_mut().remove(id) {
             page.generation.set(page.generation.get() + 1);
-            // The hangup a terminal that is closed gives its shell, which passes it on to what runs in it.
-            if let Some(pid) = page.pid.take() {
-                // SAFETY: plain system call with a process id and a signal number.
-                unsafe {
-                    libc::kill(-pid, libc::SIGHUP);
-                    libc::kill(pid, libc::SIGHUP);
-                }
+            // The hangup a terminal that is closed gives its shell and what runs in its session, also what a
+            // shell that ended by itself left behind.
+            if let Some(session) = page.session.take() {
+                hang_up(session, page.pid.take().is_some());
             }
             // After the signal that asked for it is done: the button of the page is in it. The terminal
             // widget being let go of closes the pty, and the shell and what runs in it get the hangup.
@@ -353,8 +493,15 @@ impl PlainTerminals {
             let mut view = self.ctx.view.borrow_mut();
             plainterm::remove(&mut view.terminals, id);
         }
+        self.publish();
         self.ctx.save_view();
         self.ctx.command(UiCommand::Refresh);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn busy_of(&self, id: &str) -> Option<bool> {
+        let page = self.pages.borrow().get(id).cloned()?;
+        Self::program_runs(&page)
     }
 
     #[cfg(test)]

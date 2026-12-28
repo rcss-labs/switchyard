@@ -173,8 +173,12 @@ pub(crate) fn prepare(terminal: &vte::Terminal) {
     }
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_PRIMARY);
-    let target = terminal.clone();
+    // Weak: a controller of the terminal that held it would keep it alive for ever.
+    let target = terminal.downgrade();
     click.connect_released(move |gesture, _, x, y| {
+        let Some(target) = target.upgrade() else {
+            return;
+        };
         if !gesture
             .current_event_state()
             .contains(gdk::ModifierType::CONTROL_MASK)
@@ -196,8 +200,11 @@ pub(crate) fn prepare(terminal: &vte::Terminal) {
 /// Ctrl+Shift+C and Ctrl+Shift+V, as in every GNOME terminal. Plain Ctrl+C goes to the agent.
 pub(crate) fn clipboard_keys(terminal: &vte::Terminal) {
     let keys = gtk::EventControllerKey::new();
-    let target = terminal.clone();
+    let target = terminal.downgrade();
     keys.connect_key_pressed(move |_, key, _, modifiers| {
+        let Some(target) = target.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         let wanted = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
         if !modifiers.contains(wanted) {
             return glib::Propagation::Proceed;
@@ -233,12 +240,19 @@ pub(crate) fn context_menu(terminal: &vte::Terminal) -> gtk::PopoverMenu {
     popover.set_halign(gtk::Align::Start);
     let actions = gio::SimpleActionGroup::new();
     let copy = gio::SimpleAction::new("copy", None);
-    let target = terminal.clone();
-    copy.connect_activate(move |_, _| target.copy_clipboard_format(vte::Format::Text));
+    let target = terminal.downgrade();
+    copy.connect_activate(move |_, _| {
+        if let Some(target) = target.upgrade() {
+            target.copy_clipboard_format(vte::Format::Text)
+        }
+    });
     let paste = gio::SimpleAction::new("paste", None);
-    let target = terminal.clone();
+    let target = terminal.downgrade();
     // With pictures and files where the terminal has that.
     paste.connect_activate(move |_, _| {
+        let Some(target) = target.upgrade() else {
+            return;
+        };
         if target.activate_action("files.paste", None).is_err() {
             target.paste_clipboard();
         }
@@ -246,8 +260,8 @@ pub(crate) fn context_menu(terminal: &vte::Terminal) -> gtk::PopoverMenu {
     actions.add_action(&copy);
     actions.add_action(&paste);
     terminal.insert_action_group("term", Some(&actions));
-    let (target, copy_action) = (terminal.clone(), copy.clone());
-    terminal.connect_selection_changed(move |_| copy_action.set_enabled(target.has_selection()));
+    let copy_action = copy.clone();
+    terminal.connect_selection_changed(move |t| copy_action.set_enabled(t.has_selection()));
     copy.set_enabled(terminal.has_selection());
 
     let click = gtk::GestureClick::new();
@@ -731,7 +745,11 @@ impl Terminals {
 
     fn spawn_run(self: &Rc<Self>, id: &str, page: &Rc<TermPage>, argv: Vec<String>) {
         // A terminal of an earlier run (it ended) is replaced; its scrollback goes with it.
-        if let Some(old) = page.terminal.borrow_mut().take() {
+        let old = page.terminal.borrow_mut().take();
+        // Letting go of the old terminal may report the end of its process: that is not the end of this run,
+        // and the page is not borrowed while it does.
+        page.generation.set(page.generation.get() + 1);
+        if let Some(old) = old {
             if let Some(holder) = old.parent() {
                 page.stack.remove(&holder);
             }

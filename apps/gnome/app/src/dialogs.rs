@@ -438,7 +438,7 @@ fn new_agent_form(
     });
 
     let update_visibility = {
-        let (workspace, repo, picker, branch, folder, warning, scratch_hint) = (
+        let (workspace, repo, picker, branch, folder, warning, scratch_hint, suggest) = (
             workspace.clone(),
             repo.clone(),
             picker.clone(),
@@ -446,6 +446,7 @@ fn new_agent_form(
             folder.clone(),
             warning.clone(),
             scratch_hint.clone(),
+            suggest.clone(),
         );
         move || {
             let kind = workspace.selected();
@@ -457,6 +458,8 @@ fn new_agent_form(
             folder.set_visible(kind == 1);
             warning.set_visible(kind == 1);
             scratch_hint.set_visible(kind == 2);
+            // What is said of the repository goes with its row.
+            suggest.show_for_place(kind == 0);
         }
     };
     update_visibility();
@@ -782,7 +785,7 @@ pub fn send_to_agent(
     content.append(&scratch_hint);
     // Only the fields of the chosen place are shown; what was typed in the others stays.
     let show_place = {
-        let (place, repo, picker, branch, folder, warning, scratch_hint) = (
+        let (place, repo, picker, branch, folder, warning, scratch_hint, suggest) = (
             place.clone(),
             repo.clone(),
             picker.clone(),
@@ -790,6 +793,7 @@ pub fn send_to_agent(
             folder.clone(),
             warning.clone(),
             scratch_hint.clone(),
+            suggest.clone(),
         );
         move || {
             let kind = place.selected();
@@ -801,6 +805,8 @@ pub fn send_to_agent(
             folder.set_visible(kind == 1);
             warning.set_visible(kind == 1);
             scratch_hint.set_visible(kind == 2);
+            // What is said of the repository goes with its row.
+            suggest.show_for_place(kind == 0);
         }
     };
     show_place();
@@ -809,6 +815,16 @@ pub fn send_to_agent(
     let kind_picked = Rc::new(std::cell::Cell::new(false));
     let kind_set_by_code = Rc::new(std::cell::Cell::new(false));
     let folder_from_template = Rc::new(RefCell::new(None::<String>));
+    // A folder the owner typed or chose with the file dialog is theirs, even if it is the template's.
+    let folder_by_code = Rc::new(std::cell::Cell::new(false));
+    folder.connect_changed({
+        let (from_template, by_code) = (folder_from_template.clone(), folder_by_code.clone());
+        move |_| {
+            if !by_code.get() {
+                *from_template.borrow_mut() = None;
+            }
+        }
+    });
 
     let setup = group("Agent", "");
     let agent = combo_row("Agent", &names(&choices), position(&choices, form0.agent));
@@ -820,7 +836,25 @@ pub fn send_to_agent(
     if let Some(row) = &remote_control {
         setup.add(row);
     }
-    if let Some(preview) = crate::account_marks::preview(ctx, &repo, &host, hosts.clone()) {
+    if let Some(preview) = crate::account_marks::preview_of(
+        ctx,
+        &[repo.clone(), folder.clone()],
+        Some(&place),
+        {
+            let (place, repo, folder) = (place.downgrade(), repo.downgrade(), folder.downgrade());
+            Rc::new(move || {
+                let text = |row: Option<adw::EntryRow>| row.map(|r| r.text().to_string());
+                match place.upgrade().map(|p| p.selected()) {
+                    Some(0) => text(repo.upgrade()),
+                    Some(1) => text(folder.upgrade()),
+                    _ => None,
+                }
+                .unwrap_or_default()
+            })
+        },
+        &host,
+        hosts.clone(),
+    ) {
         setup.add(&preview);
     }
     content.append(&setup);
@@ -937,6 +971,7 @@ pub fn send_to_agent(
             );
             let (state, settings, form0) = (state.clone(), settings.clone(), form0.clone());
             let choices = choices.clone();
+            let folder_by_code = folder_by_code.clone();
             let (folder_from_template, kind_picked, kind_set_by_code) = (
                 folder_from_template.clone(),
                 kind_picked.clone(),
@@ -953,7 +988,9 @@ pub fn send_to_agent(
                     template,
                 );
                 if folder.text() != text {
+                    folder_by_code.set(true);
                     folder.set_text(&text);
+                    folder_by_code.set(false);
                 }
                 *folder_from_template.borrow_mut() = from;
                 // "None" leaves the place as the owner has it.

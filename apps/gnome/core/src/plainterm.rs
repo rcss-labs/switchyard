@@ -165,11 +165,22 @@ pub fn shell_environment(vars: &[(String, String)], vte_version: u32) -> Vec<Str
     env
 }
 
-/// The program that runs the shell with exactly `env`: VTE only adds to the environment of the app, so what
-/// is to be left out has to be cleared by a program that starts the shell.
-pub fn with_only(env: &[String], argv: &[String]) -> Vec<String> {
-    let mut all = vec!["/usr/bin/env".to_string(), "-i".to_string()];
-    all.extend(env.iter().cloned());
+/// The program that starts the shell without what the app's environment has besides `env`. VTE only adds to
+/// the environment of the app, so what is to be left out is unset by `env -u NAME`: names only, as values
+/// (tokens among them) on a command line can be read by every user. The values go to VTE as its `envv`.
+pub fn unsetting_the_rest(
+    app_vars: &[(String, String)],
+    env: &[String],
+    argv: &[String],
+) -> Vec<String> {
+    let kept: Vec<&str> = env.iter().filter_map(|e| e.split('=').next()).collect();
+    let mut all = vec!["/usr/bin/env".to_string()];
+    for (name, _) in app_vars {
+        if !kept.contains(&name.as_str()) && !name.is_empty() && !name.contains('=') {
+            all.push("-u".to_string());
+            all.push(name.clone());
+        }
+    }
     all.extend(argv.iter().cloned());
     all
 }
@@ -189,6 +200,46 @@ pub fn program_runs(stat: &str) -> Option<bool> {
     let (group, foreground) = (fields.nth(2)?, fields.nth(2)?);
     let (group, foreground) = (group.parse::<i64>().ok()?, foreground.parse::<i64>().ok()?);
     (foreground > 0).then_some(group != foreground)
+}
+
+/// From the `/proc/<pid>/stat` of every process there is: the living processes of the shell's session, as a
+/// program in the background or one stopped with Ctrl+Z is (`npm run dev &`). The shell itself is counted
+/// only with `leader_too`: when it ended, a process that has its number now is not one of its own.
+pub fn session_members<'a>(
+    stats: impl IntoIterator<Item = &'a str>,
+    session: i64,
+    leader_too: bool,
+) -> Vec<i64> {
+    stats
+        .into_iter()
+        .filter_map(|stat| {
+            let (pid, rest) = stat.split_once(' ')?;
+            let pid = pid.parse::<i64>().ok()?;
+            let mut fields = rest.rsplit_once(')')?.1.split_whitespace();
+            // state, parent, process group, session.
+            let (state, of) = (fields.next()?, fields.nth(2)?.parse::<i64>().ok()?);
+            let alive = state != "Z" && state != "X";
+            (alive && of == session && (leader_too || pid != session)).then_some(pid)
+        })
+        .collect()
+}
+
+/// Whether anything but the shell lives in its session. None when the list could not be read.
+pub fn background_runs<'a>(
+    stats: Option<impl IntoIterator<Item = &'a str>>,
+    shell_pid: i64,
+) -> Option<bool> {
+    Some(!session_members(stats?, shell_pid, false).is_empty())
+}
+
+/// Whether a program runs in the shell, in front or behind: the one in front is told from the shell's own
+/// stat, those behind from the session; when one of them cannot be read and the other says no, it is unknown.
+pub fn busy(foreground: Option<bool>, background: Option<bool>) -> Option<bool> {
+    match (foreground, background) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -321,9 +372,19 @@ mod tests {
                 ("DISPLAY", ":0"),
                 ("XDG_DATA_DIRS", "/usr/share"),
                 ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus"),
+                ("TERM", "dumb"),
+                ("COLORTERM", "24bit"),
             ]),
             7603,
         );
+        // The terminal's own, once, whatever the agent's terminal said.
+        let of = |name: &str| {
+            env.iter()
+                .filter(|e| e.starts_with(name))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("TERM="), ["TERM=xterm-256color"]);
+        assert_eq!(of("COLORTERM="), ["COLORTERM=truecolor"]);
         for gone in ["SWITCHYARD_SESSION_ID", "AWS_CONFIG_FILE", "GITHUB_TOKEN"] {
             assert!(!env.iter().any(|e| e.starts_with(gone)), "{gone}: {env:?}");
         }
@@ -340,25 +401,30 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_is_started_by_a_program_that_clears_the_environment() {
-        let argv = with_only(
-            &[
-                "HOME=/home/sam".to_string(),
-                "TERM=xterm-256color".to_string(),
-            ],
+    fn the_shell_is_started_by_a_program_that_unsets_names_and_no_value_is_on_its_command_line() {
+        let app = vars(&[
+            ("HOME", "/home/sam"),
+            ("GITHUB_TOKEN", "s3cret"),
+            ("SWITCHYARD_SESSION_ID", "ag-1"),
+        ]);
+        let argv = unsetting_the_rest(
+            &app,
+            &["HOME=/home/sam".to_string()],
             &shell_argv(Some("/usr/bin/zsh")),
         );
         assert_eq!(
             argv,
             [
                 "/usr/bin/env",
-                "-i",
-                "HOME=/home/sam",
-                "TERM=xterm-256color",
+                "-u",
+                "GITHUB_TOKEN",
+                "-u",
+                "SWITCHYARD_SESSION_ID",
                 "/usr/bin/zsh",
                 "-l"
             ]
         );
+        assert!(!argv.iter().any(|a| a.contains("s3cret")));
     }
 
     #[test]
@@ -366,6 +432,27 @@ mod tests {
         assert!(close_asks(Some(true)));
         assert!(close_asks(None));
         assert!(!close_asks(Some(false)));
+    }
+
+    #[test]
+    fn a_program_in_the_background_or_stopped_counts_as_running_in_the_shell() {
+        // pid (comm) state ppid pgrp session ...: the shell is 812 and leads session 812.
+        let shell = "812 (zsh) S 800 812 812 34816 812 4194560 1";
+        let dev_server = "9120 (node) S 812 9120 812 34816 812 4194560 1";
+        let stopped_editor = "9130 (vim) T 812 9130 812 34816 812 4194560 1";
+        let other_session = "9140 (sleep) S 1 9140 9140 0 -1 4194560 1";
+        let dead = "9150 (sh) Z 812 9150 812 34816 812 4194560 1";
+        let with = |list: &[&'static str]| background_runs(Some(list.iter().copied()), 812);
+        assert_eq!(with(&[shell, other_session, dead]), Some(false));
+        assert_eq!(with(&[shell, dev_server]), Some(true));
+        assert_eq!(with(&[shell, stopped_editor]), Some(true));
+        assert_eq!(background_runs(None::<Vec<&str>>, 812), None);
+        // Whichever says yes wins; an unreadable half with a no from the other is not a no.
+        assert_eq!(busy(Some(false), Some(true)), Some(true));
+        assert_eq!(busy(None, Some(true)), Some(true));
+        assert_eq!(busy(Some(false), Some(false)), Some(false));
+        assert_eq!(busy(Some(false), None), None);
+        assert_eq!(busy(None, Some(false)), None);
     }
 
     #[test]

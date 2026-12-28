@@ -97,6 +97,9 @@ fn nav_row(name: &str, icon: &str, title: &str, count: usize) -> gtk::ListBoxRow
     line.append(&gtk::Image::from_icon_name(icon));
     let text = label(title);
     text.set_hexpand(true);
+    // A long name is cut, never widens the sidebar.
+    text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    text.set_xalign(0.0);
     if count > 0 {
         text.add_css_class("heading");
     }
@@ -584,7 +587,7 @@ impl Sidebar {
                 &terminal.name,
                 0,
             );
-            row.set_tooltip_text(Some(&terminal.folder));
+            row.set_tooltip_text(Some(&format!("{}\n{}", terminal.name, terminal.folder)));
             let menu = Menu {
                 terminal: Some(terminal.id.clone()),
                 ..Menu::default()

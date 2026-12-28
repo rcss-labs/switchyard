@@ -77,6 +77,8 @@ pub struct MainWindow {
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
     disconnected: Rc<DisconnectedView>,
+    /// Over an open terminal while Core is away: the terminal goes on, and this says what is the matter.
+    core_banner: adw::Banner,
     selection: RefCell<Selection>,
     tray: RefCell<Option<TrayHandle>>,
     notifications: Rc<Notifications>,
@@ -96,6 +98,10 @@ pub struct MainWindow {
     discarded: Cell<bool>,
     /// The question about unsaved edits was already asked for the automatic restart after an update.
     restart_asked: Cell<bool>,
+    /// The owner said no to the question an update's restart asked: it is not asked again by itself.
+    update_declined: Cell<bool>,
+    /// A question for the restart that came by itself is open: another is not put over it.
+    restart_pending: Cell<bool>,
     /// The terminals of the agents. Core can ask for one while its page is not shown (direct terminal).
     terminals: Rc<Terminals>,
     /// The plain terminals of the sidebar: shells of the owner, no agents.
@@ -265,6 +271,9 @@ impl MainWindow {
         split.set_vexpand(true);
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         outer.append(&update_banner.root);
+        let core_banner = adw::Banner::new("Switchyard Core is not running. Your terminals go on.");
+        core_banner.set_button_label(Some("Start Core"));
+        outer.append(&core_banner);
         outer.append(&split);
         // The jump field lies over everything.
         let jumping: Rc<RefCell<std::rc::Weak<MainWindow>>> = Rc::default();
@@ -345,6 +354,7 @@ impl MainWindow {
             agent,
             settings,
             disconnected,
+            core_banner,
             selection: RefCell::new(Selection::Inbox),
             tray: RefCell::new(None),
             notifications,
@@ -358,12 +368,17 @@ impl MainWindow {
             leaving: Leaving::new(),
             discarded: Cell::new(false),
             restart_asked: Cell::new(false),
+            update_declined: Cell::new(false),
+            restart_pending: Cell::new(false),
             terminals,
             plain,
             stopping: Cell::new(false),
         });
 
         *jumping.borrow_mut() = Rc::downgrade(&win);
+        let disconnected_view = win.disconnected.clone();
+        win.core_banner
+            .connect_button_clicked(move |_| disconnected_view.start_core());
 
         // Nothing is read for what the window shows while it is closed away or out of sight; one
         // that comes back reads again.
@@ -403,6 +418,12 @@ impl MainWindow {
                 if close_action(&win.ctx.controller.snapshot()) == CloseAction::Hide {
                     win.keep_running_without_a_window();
                     window.set_visible(false);
+                    return gtk::glib::Propagation::Stop;
+                }
+                // Without the direct terminal the window closing is quitting, and that ends the open shells:
+                // the owner is asked, through the same question as Quit.
+                if win.plain.open_count() > 0 {
+                    win.quit_app();
                     return gtk::glib::Propagation::Stop;
                 }
                 // Edits of a global file are asked about, not dropped with the window.
@@ -768,6 +789,10 @@ impl MainWindow {
         }
         self.split.set_show_content(true);
         self.refresh();
+        // Back at a terminal from another page: the keyboard is in it.
+        if let Selection::Terminal(id) = &selection {
+            self.plain.focus(id);
+        }
         if arrives {
             self.questions.entered();
         }
@@ -824,7 +849,16 @@ impl MainWindow {
                     }
                     win.select(selection, None);
                 }
-                None => {}
+                // Core is away: a terminal that was open is still there to go on with.
+                None => {
+                    let saved = win.ctx.view.borrow().selection.clone();
+                    if let Some(SavedSelection::Terminal { id }) = saved {
+                        let there = win.ctx.view.borrow().terminals.iter().any(|t| t.id == id);
+                        if there {
+                            win.select(Selection::Terminal(id), None);
+                        }
+                    }
+                }
             }
             glib::ControlFlow::Break
         });
@@ -1276,8 +1310,38 @@ impl MainWindow {
         if let Some(version) = state.relaunch_target() {
             if !self.relaunching.get() {
                 self.restart_app(Some(version));
-                return;
+                // Only a restart that really started ends this: after "Cancel" the pages go on.
+                if self.relaunching.get() {
+                    return;
+                }
             }
+        }
+
+        // Core does not know the plain terminals: with one in front it stays, and the banner says what is
+        // the matter. What starts Core by itself goes on, and so does the button that starts it.
+        let core_away = matches!(state.connection, Connection::Disconnected { .. })
+            || (matches!(state.connection, Connection::Connecting) && !state.loaded_once);
+        let terminal = match self.selected() {
+            Selection::Terminal(id) => Some(id),
+            _ => None,
+        };
+        let restarting = matches!(state.connection, Connection::Disconnected { .. })
+            && state.core_restarting(Instant::now());
+        self.core_banner
+            .set_revealed(core_away && terminal.is_some());
+        if let (true, Some(id)) = (core_away, terminal) {
+            self.core_banner.set_title(if restarting {
+                "Switchyard is restarting. Your terminals go on."
+            } else {
+                "Switchyard Core is not running. Your terminals go on."
+            });
+            self.core_banner
+                .set_button_label((!restarting).then_some("Start Core"));
+            if restarting {
+                self.arm_restart_fallback();
+            }
+            self.show_terminal(&id);
+            return;
         }
 
         match &state.connection {
@@ -1374,24 +1438,7 @@ impl MainWindow {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
             }
-            Selection::Terminal(id) => {
-                let saved = self
-                    .ctx
-                    .view
-                    .borrow()
-                    .terminals
-                    .iter()
-                    .find(|t| t.id == id)
-                    .cloned();
-                match saved {
-                    Some(t) => {
-                        self.plain.show(&id);
-                        self.show_page("terminal", &t.name, &t.folder);
-                    }
-                    // Closed from its row, or by its own page.
-                    None => self.select(Selection::Inbox, None),
-                }
-            }
+            Selection::Terminal(id) => self.show_terminal(&id),
             Selection::Agent(id) => {
                 if state.agents.contains_key(&id) {
                     self.agent.refresh(&state);
@@ -1402,6 +1449,26 @@ impl MainWindow {
             }
         }
         self.search.refresh(&state);
+    }
+
+    /// The page of a plain terminal.
+    fn show_terminal(self: &Rc<Self>, id: &str) {
+        let saved = self
+            .ctx
+            .view
+            .borrow()
+            .terminals
+            .iter()
+            .find(|t| t.id == id)
+            .cloned();
+        match saved {
+            Some(t) => {
+                self.plain.show(id);
+                self.show_page("terminal", &t.name, &t.folder);
+            }
+            // Closed from its row, or by its own page.
+            None => self.select(Selection::Inbox, None),
+        }
     }
 
     fn show_page(&self, page: &str, title: &str, subtitle: &str) {
@@ -1547,7 +1614,11 @@ impl MainWindow {
     ) {
         let state = self.ctx.controller.snapshot();
         // Quitting closes the shells of the plain terminals, with or without Core.
-        let shells = self.plain.open_count();
+        let mut shells = self.plain.open_count();
+        // "Update Now" asked about them already: the restart that follows does not ask again.
+        if reason == QuitReason::Update && shells <= self.ctx.shells_agreed.get() {
+            shells = 0;
+        }
         if !state.direct_terminal() || !state.is_connected() {
             match shells_dialog(reason, shells) {
                 None => then(self),
@@ -1556,7 +1627,7 @@ impl MainWindow {
                     let win = self.clone();
                     crate::quit::present(&self.window, &dialog, move |answer| match answer {
                         QuitAnswer::Quit => then(&win),
-                        QuitAnswer::Cancel => win.quit_gate.reset(),
+                        QuitAnswer::Cancel => win.declined(reason),
                     });
                 }
             }
@@ -1592,10 +1663,17 @@ impl MainWindow {
                 crate::quit::present(&self.window, &dialog, move |answer| match answer {
                     QuitAnswer::Quit => stop(),
                     // Not quitting after all: the next quit asks about unsaved edits again.
-                    QuitAnswer::Cancel => win.quit_gate.reset(),
+                    QuitAnswer::Cancel => win.declined(reason),
                 });
             }
         }
+    }
+
+    /// The owner said no to the question before quitting or updating.
+    fn declined(&self, reason: QuitReason) {
+        self.quit_gate.reset();
+        self.restart_pending.set(false);
+        self.update_declined.set(reason == QuitReason::Update);
     }
 
     /// Runs `then` at once when nothing would be lost, otherwise after the owner has answered the
@@ -1613,7 +1691,7 @@ impl MainWindow {
                 let Some(win) = weak.upgrade() else { return };
                 match discard {
                     true => win.stop_agents_then(reason, then),
-                    false => win.quit_gate.reset(),
+                    false => win.declined(reason),
                 }
             });
         };
@@ -1646,6 +1724,15 @@ impl MainWindow {
         if self.relaunching.get() {
             return;
         }
+        // The restart that came by itself was said no to: only the banner's button asks again.
+        if version.is_some() && self.update_declined.get() {
+            return;
+        }
+        if version.is_none() {
+            self.update_declined.set(false);
+        } else if self.restart_pending.replace(true) {
+            return;
+        }
         // An automatic restart asks only once: after "Keep Editing" the owner restarts it from the banner.
         let asked = version.is_some().then_some(&self.restart_asked);
         self.when_quit_allowed(asked, QuitReason::Update, move |win| {
@@ -1672,6 +1759,7 @@ impl MainWindow {
             }
             Err(message) => {
                 self.quit_gate.reset();
+                self.restart_pending.set(false);
                 // An automatic restart that failed is not tried again on every refresh.
                 self.relaunching.set(on_its_own);
                 self.ctx
