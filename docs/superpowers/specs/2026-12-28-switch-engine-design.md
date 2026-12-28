@@ -80,7 +80,7 @@ FIX-214  Fix login timeout                    ● Working   [Finish…]
   ```
 
   Only engines that can start are offered. One whose own limit is known to be reached is offered last and says so. Waiting needs no button: doing nothing is waiting.
-- **While it works or asks something**, a switch asks first: "Claude Code is working. Switching stops it in the middle of its turn." Buttons "Switch" and "Cancel". An open question is closed unanswered, and the handover says so.
+- **While it works or asks something**, a switch asks first: "Claude Code is working. Switching stops it in the middle of its turn." Buttons "When it has finished", which is the clean cutoff described under "Back to the preferred engine", "Switch now" and "Cancel". An open question is closed unanswered, and the handover says so.
 - **Leaving a remark.** A small sheet, the same for every way to switch, has an optional field, "Anything to add for Codex?", and the button "Continue with Codex". It says once for each engine: "The conversation of this agent is given to Codex and its provider."
 - **A paused tab** shows that engine's conversation to read, commands and output folded, and a bar: "Claude Code is paused." with "Continue here". When a limit stopped it, the bar also says "New at 18:40". It takes no typing.
 - **"Continue here"** is a switch like any other: same sheet, same question.
@@ -119,12 +119,19 @@ Switch engine at a limit          [ on ]
 - **It does not switch** when the owner has unsent text at the prompt, when a conversation could not be read whole, or when the app has no terminal for the agent. The buttons on the limit line stay, and the notice says why.
 - **The new engine does not start:** the next one in the order is tried, each once. When none starts, the record goes back to the engine that stopped, with its limit stop, as an interrupted agent with the buttons, and the notice names the reasons. A question of the new engine before it begins (trust this folder, a login) is no failure: the owner gets a notice that it asks in its terminal, and nothing else is tried.
 - **Back to the preferred engine (decided by the owner).** When the limit of an engine higher in the order is over, the agent goes back to it, also when the engine it has still has room. Example: Claude Code is first and stops at its limit, Codex takes over, Claude Code's limit is new at 18:40: the agent goes back to Claude Code then.
-  - *When exactly (our call):* at the first moment at which nothing is cut off: the turn is over, or a step has just ended and no other command, subagent or question is open. The message says to go on with the task; after a turn that was over, to wait for the owner.
-  - *What that needs:* Claude Code and Codex tell Core today when a tool call ends, not when one begins. `PreToolUse` is added for both as an event that only reports, so that Core can count what is open. For a run without it (started before the update, or where it turns out not to be reliable) the agent goes back at the end of the turn.
+  - **A clean cutoff (decided by the owner).** Nothing is stopped in the middle. The engine that works starts no new task, finishes what it has begun, and only then everything moves.
+    1. When the reset has passed, Core tells the working engine, as `sessions.tell` does: "Finish the task you are on and start no new one. Then stop, and say what is done, what is left and what to know for going on. Claude Code takes over from you."
+    2. The agent shows "Codex is finishing its task, then Claude Code goes on", with "Switch now" and "Stay with Codex". `Session.switching` has the phase `finishing`.
+    3. When the turn is over and none of its subagents or commands that Core knows of still runs, the switch happens. The closing words of the engine are in the handover, word for word.
+    4. The message to the preferred engine says to go on with what is left; when nothing is left, to wait for the owner.
+  - An agent whose turn is over already when the reset passes needs no telling and moves at once.
+  - There is no time limit: a long task is waited for. An open question waits for the owner's answer. When the working engine reaches its own limit meanwhile, the agent moves at once, as at any limit.
+  - The telling is a request: an engine may still begin something new in the same turn. The switch waits for the end of the turn in any case.
+  - "Stay with Codex" keeps the engine until its next limit, like one chosen by hand.
   - The reset is the one of the stop: the latest of the windows that were full. The figures may be old, since the engine did not run here meanwhile. If it is at a limit again, it stops at once, that stop brings a new reset, and the order is asked again.
   - It needs a reset time that is known and past, with every window of that engine below its limit. Without one the agent stays until the next limit.
   - Only an agent that Switchyard moved by itself goes back by itself. An engine that the owner chose by hand, or started the agent with, stays until its next limit (our call).
-  - Unsent text at the prompt holds it back until it is sent.
+  - Unsent text at the prompt holds both the telling and the switch back until it is sent.
   - The notice: "FIX-214 is back with Claude Code: its limit is over."
 - **OpenCode tells no limits.** Switchyard cannot tell a limit from another error there, so nothing goes on by itself *from* OpenCode. The Info tab says so when OpenCode is ticked and is not the last.
 
@@ -180,7 +187,7 @@ If a conversation cannot be read, the switch does not go on silently. The owner 
 
 **The methods.** Capability `engine_switch`.
 - `sessions.switch_options {id}` -> each engine with `{agent, available, reason?, has_tab, limit_reached?, resets_at?}`.
-- `sessions.switch_engine {id, agent, remark?, stop_working?, accept_gaps?}` -> `Session`, as soon as the checks have passed. The rest goes on in the background, since stopping and reading can take longer than an app waits for a call. `Session.switching?` `{to, phase, gaps?}` shows it: `stopping`, `reading`, `starting`, or `asks` when a gap was found on the way; `accept_gaps` or a cancel answers that. -32005 with a reason the app can tell apart: it works or asks (`stop_working` needed), a conversation cannot be read (`accept_gaps` needed), the engine cannot start, another change of this agent is under way.
+- `sessions.switch_engine {id, agent, remark?, when? ("finished" or "now"), accept_gaps?}` -> `Session`, as soon as the checks have passed. The rest goes on in the background, since stopping and reading can take longer than an app waits for a call. `Session.switching?` `{to, phase, gaps?}` shows it: `finishing`, `stopping`, `reading`, `starting`, or `asks` when a gap was found on the way; `accept_gaps` or a cancel answers that. -32005 with a reason the app can tell apart: it works or asks (`when` needed), a conversation cannot be read (`accept_gaps` needed), the engine cannot start, another change of this agent is under way.
 - `sessions.conversation {id, agent, from?, count?}` -> pages of a tab's conversation, in the shape of `ConversationView`.
 
 `switch_engine` refuses a caller that is a process of an agent, by the check that answers to questions use. This also keeps the rule that agents open no OpenCode agents.
@@ -214,7 +221,7 @@ A failure in 3, or a cancel, leaves an interrupted agent with the old engine and
 - Going on by itself: the order is kept, an engine at its limit is passed over, all at their limits means waiting, unsent text means no switch, off means no switch.
 - A change in Settings reaches an agent without a choice of its own, and no other. "Use the default" undoes the own choice.
 - Many agents at one limit: 20 seconds apart. No engine starts: back at the first one, with its buttons.
-- Going back: at the reset of a higher engine, not in the middle of a command, not from an engine chosen by hand, not without a known reset. Off means no going back.
+- Going back: at the reset of a higher engine, only after the turn and its subagents have ended, with the closing words in the handover, at once when the other engine reaches its limit meanwhile, not from an engine chosen by hand, not without a known reset. Off means no going back.
 - An engine that cannot start: the old one still runs. A retry during a switch starts nothing.
 - After `/clear`: the handover holds both conversations. Two agents in one folder: each has its own history file.
 - A conversation of 10 MB: the message stays under 48 KB, and every message is in the history file.
@@ -226,7 +233,7 @@ A failure in 3, or a cancel, leaves an interrupted agent with the old engine and
 
 ## Order of the work
 
-1. Try with the real programs: the OpenCode reading, the new id after `/clear` and `/new`, `PreToolUse` as a report. Then the shared reader and the history file.
+1. Try with the real programs: the OpenCode reading, the new id after `/clear` and `/new`. Then the shared reader and the history file.
 2. Core: record, switch, message, limits, usage. Then remote hosts.
 3. The Mac app, then KDE and GNOME, against the same contract.
 4. `docs/agents.md`, `docs/api.md`, `docs/opencode.md`.
@@ -245,7 +252,7 @@ Claude Code and Codex can be released first if the OpenCode reading turns out ha
 | The history is one file in the agent's folder, readable by whatever runs there | Move it to Switchyard's own folder; engines may then ask before reading outside the project |
 | Paused tabs show the conversation read by Switchyard, not the old terminal's picture | It looks different from the terminal; keeping the old terminal's text would work only until the app restarts |
 | Agents move 20 seconds apart, with no cap on how many | A second plan is used up quickly by many agents; a cap can be added |
-| Going back waits for a step to end, not for the whole turn | Waiting for the turn is gentler, but a turn can last for hours |
+| The clean cutoff has no time limit | An agent with a very long turn stays long with the second engine; "Switch now" is there for that |
 | An engine chosen by hand stays until its next limit | The owner is moved off an engine they just picked, or has to turn the switch off first |
 | Agents without a choice of their own follow Settings, also those that exist already | A change in Settings reaches agents the owner did not think of; copying it at the start is the other way |
 | The new engine goes on working at once | An owner who wants to look first has to interrupt it |
