@@ -33,6 +33,7 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
         ping["capabilities"],
         json!([
             "direct_terminal",
+            "engine_switch",
             "pulls",
             "search",
             "circles",
