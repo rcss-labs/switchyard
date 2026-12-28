@@ -93,7 +93,7 @@ impl<W: Write> Writer<W> {
 
 /// One `~` more than the longest run of `~` anywhere in the text, and at least four, so that no
 /// line of the text can close the fence, indented or not.
-fn fence_for(text: &str) -> String {
+pub fn fence_for(text: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
     for byte in text.bytes() {
