@@ -539,15 +539,15 @@ fn own_place(root: &Path, path: &Path) -> bool {
 }
 
 /// A worktree as `git worktree list` names it.
-struct Listed {
-    path: PathBuf,
+pub(crate) struct Listed {
+    pub(crate) path: PathBuf,
     branch: Option<String>,
     locked: bool,
 }
 
 impl Git {
     /// The linked worktrees of a repository; the checkout itself is not one.
-    fn linked(&self, repo: &Path) -> Result<Vec<Listed>> {
+    pub(crate) fn linked(&self, repo: &Path) -> Result<Vec<Listed>> {
         let args = ["worktree", "list", "--porcelain"];
         let mut zero = args.to_vec();
         zero.push("-z");
