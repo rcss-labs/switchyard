@@ -128,7 +128,10 @@ struct DetailView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        if !store.hasLoaded, case .disconnected(let reason) = store.connection {
+        // The owner's own terminals work without Core.
+        if case .terminal(let id) = store.route {
+            PlainTerminalView(id: id)
+        } else if !store.hasLoaded, case .disconnected(let reason) = store.connection {
             CoreUnavailableView(reason: reason)
         } else if !store.hasLoaded {
             VStack(spacing: 10) { ProgressView(); Text("Connecting to Switchyard Core").foregroundStyle(.secondary) }
@@ -151,6 +154,7 @@ struct DetailView: View {
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
                 else { EmptyState(title: "Agent not found", symbol: "questionmark.folder", message: "It may have been discarded.") }
+            case .terminal(let id): PlainTerminalView(id: id)
             case .usage: UsageView()
             case .machine: MachineView()
             case .branches: BranchesView()
@@ -304,6 +308,8 @@ struct SidebarView: View {
                         .accessibilityLabel("Group agents by")
                 }
             }
+
+            TerminalsSection()
 
             Section {
                 if store.branches.supported { Label("Branches", systemImage: "arrow.triangle.branch").tag(Route.branches) }

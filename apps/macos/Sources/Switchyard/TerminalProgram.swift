@@ -13,14 +13,27 @@ struct TerminalProgram: Equatable {
     /// which client holds the run; `takeOver` claims a run that another window holds.
     static func run(session agentId: String, yard: String, clientId: String, takeOver: Bool = false,
                     environment: [String: String] = ProcessInfo.processInfo.environment) -> TerminalProgram {
-        var environment = environment
-        environment["TERM"] = "xterm-256color"
-        environment["COLORTERM"] = "truecolor"
-        // An app started from the Dock has no language, and the agent's CLI then shows no character beyond ASCII.
-        if ["LC_ALL", "LC_CTYPE", "LANG"].allSatisfy({ environment[$0, default: ""].isEmpty }) { environment["LANG"] = "en_US.UTF-8" }
+        var environment = forTerminal(environment)
         environment["SWITCHYARD_SOCKET"] = CoreClient.defaultSocketPath()
         environment["SWITCHYARD_CLIENT_ID"] = clientId
         return TerminalProgram(arguments: [yard, "run"] + (takeOver ? ["--take-over"] : []) + [agentId], environment: environment)
+    }
+
+    /// The owner's own login shell, in a plain terminal.
+    static func shell(_ path: String, folder: String,
+                      environment: [String: String] = ProcessInfo.processInfo.environment) -> TerminalProgram {
+        var environment = forTerminal(PlainShell.environment(inherited: environment))
+        environment["SHELL"] = path
+        return TerminalProgram(arguments: [path, "-l"], environment: environment, folder: folder)
+    }
+
+    private static func forTerminal(_ environment: [String: String]) -> [String: String] {
+        var environment = environment
+        environment["TERM"] = "xterm-256color"
+        environment["COLORTERM"] = "truecolor"
+        // An app started from the Dock has no language, and programs then show no character beyond ASCII.
+        if ["LC_ALL", "LC_CTYPE", "LANG"].allSatisfy({ environment[$0, default: ""].isEmpty }) { environment["LANG"] = "en_US.UTF-8" }
+        return environment
     }
 
     /// One line for /bin/sh, which Ghostty starts. The shell becomes the program, so it has its process id.

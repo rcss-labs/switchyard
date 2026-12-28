@@ -6,6 +6,7 @@ import SwitchyardKit
 final class AppModel {
     let store: AppStore
     let terminals: TerminalRegistry
+    let plainTerminals: PlainTerminalRegistry
     let notifier: SystemNotifier
     /// Opens what Spotlight or a `switchyard://` address asks for.
     let places: PlaceOpener
@@ -14,6 +15,7 @@ final class AppModel {
     init(store: AppStore, terminals: TerminalRegistry) {
         self.store = store
         self.terminals = terminals
+        plainTerminals = PlainTerminalRegistry(store: nil)
         notifier = SystemNotifier { _ in }
         places = PlaceOpener(store: store, writer: nil)
         connectAnswers()
@@ -27,6 +29,13 @@ final class AppModel {
         terminals.dialogOpen = { [store] id in store.dialogIsOpen(id) }
         terminals.takesFiles = { [store] in store.attachmentsSupported }
         terminals.onFiles = { [store] id, content in Task { await store.give(content, to: id) } }
+    }
+
+    /// Closes every terminal, of agents and the owner's own, all at the same time.
+    func endTerminals(limit: Duration = TerminalProcesses.stopLimit) async {
+        async let plain: Void = plainTerminals.endAll(limit: limit)
+        await terminals.endAll(limit: limit)
+        await plain
     }
 
     init() {
@@ -49,6 +58,8 @@ final class AppModel {
         if suite == nil, Snapshotter.directory == nil { AttachedFiles.emptyPasted() }
         let viewState: (any ViewStateStoring)? = suite.map { UserDefaultsViewStateStore(defaults: $0) }
             ?? (Snapshotter.directory != nil ? nil : UserDefaultsViewStateStore())
+        plainTerminals = PlainTerminalRegistry(store: suite.map { UserDefaultsPlainTerminalStore(defaults: $0) }
+            ?? (Snapshotter.directory != nil ? nil : UserDefaultsPlainTerminalStore()))
         store = AppStore(client: client, notifier: notifier, viewState: viewState,
                          appVersion: AppVersion.current, relaunchRecord: UserDefaultsRelaunchRecord(defaults: relaunchDefaults))
         box.store = store
@@ -61,7 +72,11 @@ final class AppModel {
         terminals.clientId = store.terminalClientId
         store.startTerminal = { [terminals] id in terminals.start(id) }
         terminals.onEnded = { [store] id in store.terminalEnded(id) }
-        terminals.onLiveChange = { count in LiveRuns.set(count > 0) }
+        terminals.onLiveChange = { [store] count in LiveRuns.set(count + store.openTerminalCount > 0) }
+        plainTerminals.onLiveChange = { [store, terminals] count in
+            store.openTerminalCount = count
+            LiveRuns.set(count + terminals.liveCount > 0)
+        }
         // A click on a notification brings the app to the front first: that is not "it was in front".
         let front = FrontWatch()
         store.wasInFront = { front.wasInFront }
@@ -116,7 +131,7 @@ extension ThemePreference {
     }
 }
 
-/// While agents run in this app, macOS must not end it suddenly (no automatic or sudden termination), or their
+/// While agents or the owner's terminals run in this app, macOS must not end it suddenly (no automatic or sudden termination), or their
 /// programs would be killed without the chance to stop properly.
 @MainActor
 enum LiveRuns {

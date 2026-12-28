@@ -20,40 +20,10 @@ import Testing
         #expect(PlainShell.path(account: "", environment: ["SHELL": "/bin/fish"]) == "/bin/fish")
     }
 
-    @Test func noArgumentsWithoutAgentVariables() {
-        let inherited = ["PATH": "/usr/bin:/bin", "HOME": "/Users/someone"]
-        #expect(PlainShell.arguments(shell: "/bin/zsh", inherited: inherited) == ["/bin/zsh", "-l"])
-    }
-
-    @Test func removesSwitchyardVariablesExceptSocketInSortedOrder() {
-        let inherited = [
-            "SWITCHYARD_SESSION_ID": "x",
-            "SWITCHYARD_AGENT": "y",
-            "SWITCHYARD_SOCKET": "/tmp/core.sock",
-            "PATH": "/usr/bin:/bin",
-        ]
-        #expect(PlainShell.arguments(shell: "/bin/zsh", inherited: inherited)
-            == ["/usr/bin/env", "-u", "SWITCHYARD_AGENT", "-u", "SWITCHYARD_SESSION_ID", "/bin/zsh", "-l"])
-    }
-
-    @Test func runsShellWithoutAgentVariable() throws {
-        let inherited = ["PATH": "/usr/bin:/bin", "SWITCHYARD_SESSION_ID": "x"]
-        var arguments = PlainShell.arguments(shell: "/bin/sh", inherited: inherited)
-        #expect(arguments.last == "-l")
-        arguments[arguments.count - 1] = "-c"
-        arguments.append("echo [$SWITCHYARD_SESSION_ID]")
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: arguments[0])
-        process.arguments = Array(arguments.dropFirst())
-        process.environment = inherited
-        let output = Pipe()
-        process.standardOutput = output
-        try process.run()
-        process.waitUntilExit()
-
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        #expect(text.trimmingCharacters(in: .whitespacesAndNewlines) == "[]")
+    /// An app that was itself opened from an agent's terminal must not hand that agent's identity on.
+    @Test func theVariablesOfAnAgentAreLeftOut() {
+        let inherited = ["SWITCHYARD_SESSION_ID": "x", "SWITCHYARD_CLIENT_ID": "y", "SWITCHYARD_SOCKET": "/tmp/core.sock", "PATH": "/bin"]
+        #expect(PlainShell.environment(inherited: inherited) == ["SWITCHYARD_SOCKET": "/tmp/core.sock", "PATH": "/bin"])
     }
 
     @Test func existingFolderIsReturned() throws {

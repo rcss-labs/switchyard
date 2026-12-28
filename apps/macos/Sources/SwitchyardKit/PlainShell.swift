@@ -17,18 +17,10 @@ public enum PlainShell {
         return value.isEmpty ? nil : value
     }
 
-    /// The command: the shell as a login shell, without the variables that belong to an agent.
-    /// An app that was itself opened from an agent's terminal would otherwise hand that agent's identity on.
-    /// SWITCHYARD_SOCKET stays, because the `yard` command finds Switchyard with it.
-    public static func arguments(shell: String,
-                                 inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
-        let names = inherited.keys
-            .filter { $0.hasPrefix("SWITCHYARD_") && $0 != "SWITCHYARD_SOCKET" }
-            .sorted()
-        if names.isEmpty { return [shell, "-l"] }
-        var command = ["/usr/bin/env"]
-        for name in names { command += ["-u", name] }
-        return command + [shell, "-l"]
+    /// Without the variables that belong to an agent: an app that was itself opened from an agent's terminal would
+    /// hand that agent's identity on. SWITCHYARD_SOCKET stays, because `yard` finds Switchyard with it.
+    public static func environment(inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        inherited.filter { !$0.key.hasPrefix("SWITCHYARD_") || $0.key == "SWITCHYARD_SOCKET" }
     }
 
     /// Where it starts; nil when the folder is not there (or is a file). A leading "~" is expanded.
