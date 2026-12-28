@@ -184,37 +184,25 @@ impl Fill {
     }
 }
 
-/// An "Existing folder" template that names none: the owner says which.
-pub fn needs_folder(template: Option<&Template>) -> bool {
-    template.is_some_and(|t| {
-        t.workspace == WorkspaceKind::Folder && t.repo_path.as_deref().unwrap_or("").is_empty()
-    })
-}
-
-/// Where an agent started from a ticket works: the template says whether it is a worktree at all.
-pub fn workspace(
-    template: Option<&Template>,
-    repo: &str,
-    branch: &str,
-    base_branch: &str,
-    folder: &str,
-) -> WorkspaceRequest {
-    let some = |s: &str| Some(s.to_string()).filter(|s| !s.is_empty());
-    match template.map_or(WorkspaceKind::Worktree, |t| t.workspace) {
-        WorkspaceKind::Worktree => WorkspaceRequest::Worktree {
-            repo_path: repo.to_string(),
-            branch: some(branch),
-            base_branch: some(base_branch),
-        },
-        WorkspaceKind::Folder => WorkspaceRequest::Folder {
-            path: match needs_folder(template) {
-                true => folder.to_string(),
-                false => template
-                    .and_then(|t| t.repo_path.clone())
-                    .unwrap_or_default(),
-            },
-        },
-        WorkspaceKind::Scratch => WorkspaceRequest::Scratch,
+/// The folder of "Existing folder" after a template was picked (None: no template). `from_template`
+/// is the folder the earlier template put there: that one goes with it, what the owner typed stays, and
+/// a folder that a template names is not the owner's typing. Returns the folder and where it came from.
+pub fn folder_after_pick(
+    current: &str,
+    from_template: Option<&str>,
+    picked: Option<&Template>,
+) -> (String, Option<String>) {
+    let folder = match from_template == Some(current) {
+        true => String::new(),
+        false => current.to_string(),
+    };
+    let named = picked
+        .filter(|t| t.workspace == WorkspaceKind::Folder)
+        .and_then(|t| t.repo_path.clone())
+        .filter(|p| !p.is_empty());
+    match named {
+        Some(path) => (path.clone(), Some(path)),
+        None => (folder, None),
     }
 }
 
@@ -896,17 +884,34 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_template_without_a_folder_asks_for_one() {
-        let mut t = template("1", "F", "");
-        t.workspace = WorkspaceKind::Folder;
-        assert!(needs_folder(Some(&t)));
-        t.repo_path = Some("/srv/x".into());
-        assert!(!needs_folder(Some(&t)));
+    fn a_folder_of_a_template_goes_with_it_and_a_typed_one_stays() {
+        let mut named = template("1", "F", "");
+        named.workspace = WorkspaceKind::Folder;
+        named.repo_path = Some("/srv/x".into());
+        let mut unnamed = template("2", "G", "");
+        unnamed.workspace = WorkspaceKind::Folder;
+        let (folder, from) = folder_after_pick("", None, Some(&named));
         assert_eq!(
-            workspace(Some(&t), "/r", "b", "main", "/other"),
-            WorkspaceRequest::Folder {
-                path: "/srv/x".into()
-            }
+            (folder.as_str(), from.as_deref()),
+            ("/srv/x", Some("/srv/x"))
+        );
+        // Another template that names none, or none at all: the template's folder goes.
+        assert_eq!(
+            folder_after_pick(&folder, from.as_deref(), Some(&unnamed)),
+            (String::new(), None)
+        );
+        assert_eq!(
+            folder_after_pick(&folder, from.as_deref(), None),
+            (String::new(), None)
+        );
+        // What the owner typed over it, or alone, stays.
+        assert_eq!(
+            folder_after_pick("/mine", from.as_deref(), Some(&unnamed)),
+            ("/mine".into(), None)
+        );
+        assert_eq!(
+            folder_after_pick("/mine", None, None),
+            ("/mine".into(), None)
         );
     }
 

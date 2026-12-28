@@ -64,11 +64,13 @@ private struct TerminalPruner: View {
 
 private struct TopBanners: View {
     @Environment(AppStore.self) private var store
+    /// A terminal is shown even before Core was reached, and then this banner is what says so and starts Core.
+    private var showsTerminal: Bool { if case .terminal = store.route { true } else { false } }
     var body: some View {
         VStack(spacing: 0) {
             if store.updatePresentation.kind == .restarting {
                 RestartingBanner()
-            } else if store.hasLoaded, case .disconnected(let reason) = store.connection {
+            } else if store.hasLoaded || showsTerminal, case .disconnected(let reason) = store.connection {
                 DisconnectedBanner(reason: reason)
             }
             UpdateBanner()
@@ -128,7 +130,10 @@ struct DetailView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        if !store.hasLoaded, case .disconnected(let reason) = store.connection {
+        // The owner's own terminals work without Core.
+        if case .terminal(let id) = store.route {
+            PlainTerminalView(id: id)
+        } else if !store.hasLoaded, case .disconnected(let reason) = store.connection {
             CoreUnavailableView(reason: reason)
         } else if !store.hasLoaded {
             VStack(spacing: 10) { ProgressView(); Text("Connecting to Switchyard Core").foregroundStyle(.secondary) }
@@ -151,6 +156,7 @@ struct DetailView: View {
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
                 else { EmptyState(title: "Agent not found", symbol: "questionmark.folder", message: "It may have been discarded.") }
+            case .terminal(let id): PlainTerminalView(id: id)
             case .usage: UsageView()
             case .machine: MachineView()
             case .branches: BranchesView()
@@ -305,6 +311,8 @@ struct SidebarView: View {
                 }
             }
 
+            TerminalsSection(go: go(to:))
+
             Section {
                 if store.branches.supported { Label("Branches", systemImage: "arrow.triangle.branch").tag(Route.branches) }
                 Label("Usage", systemImage: "chart.bar").tag(Route.usage)
@@ -334,6 +342,11 @@ struct SidebarView: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                     .help(costText(store.usageToday))
             }
+        }
+        // A line of its own: the one above is full when the sidebar is narrow.
+        if let version = AppVersion.current {
+            Text(verbatim: "Switchyard \(version)").font(.caption).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)

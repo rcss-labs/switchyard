@@ -10,7 +10,7 @@ TerminalSlot::TerminalSlot(QQuickItem *parent) : QQuickItem(parent) {}
 
 TerminalSlot::~TerminalSlot()
 {
-    if (s_bridge) s_bridge->setSlot({}, false, 0);
+    if (s_bridge) s_bridge->setSlot({}, false, 0, 0, this);
 }
 
 void TerminalSlot::setActive(bool active)
@@ -59,7 +59,7 @@ void TerminalSlot::report()
 {
     if (!s_bridge) return;
     const QRectF scene = mapRectToScene(QRectF(0, 0, width(), height()));
-    s_bridge->setSlot(scene.toAlignedRect(), m_active && isVisible() && window() && width() > 8 && height() > 8, qRound(m_covered), qRound(m_coveredTop));
+    s_bridge->setSlot(scene.toAlignedRect(), m_active && isVisible() && window() && width() > 8 && height() > 8, qRound(m_covered), qRound(m_coveredTop), this);
 }
 
 void registerSwitchyardQmlTypes()

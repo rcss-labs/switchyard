@@ -59,7 +59,7 @@ impl DisconnectedView {
         view
     }
 
-    fn start_core(self: &Rc<Self>) {
+    pub fn start_core(self: &Rc<Self>) {
         if self.starting.replace(true) {
             return;
         }

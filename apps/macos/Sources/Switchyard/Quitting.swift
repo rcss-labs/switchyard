@@ -116,7 +116,7 @@ enum AppRelauncher {
             // What hangs is left behind: its terminals close when this app goes, and `yard run` stops its agent then.
             await AppQuit.within(.seconds(AppQuit.limit)) {
                 await model.store.stopForRestart()
-                await model.terminals.endAll()
+                await model.endTerminals()
             }
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let began = ContinuousClock.now
             await model.store.stopAllRuns(reason: .appQuit, limit: cause == .system ? .seconds(8) : .seconds(10))
             let left = Duration.seconds(10) - (ContinuousClock.now - began)
-            await model.terminals.endAll(limit: cause == .system ? max(.seconds(2), min(left, TerminalProcesses.stopLimit)) : TerminalProcesses.stopLimit)
+            await model.endTerminals(limit: cause == .system ? max(.seconds(2), min(left, TerminalProcesses.stopLimit)) : TerminalProcesses.stopLimit)
         }
         UnsavedEdits.unsaved = { model.store.unsavedWork }
     }

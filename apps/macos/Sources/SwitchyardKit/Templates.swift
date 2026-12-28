@@ -124,20 +124,6 @@ public struct TemplateFill: Sendable, Equatable {
         return out
     }
 
-    /// Where an agent started from a ticket works: the template says whether it is a worktree at all.
-    public static func workspace(_ template: AgentTemplate?, repo: String, branch: String, baseBranch: String, folder: String = "") -> WorkspaceRequest {
-        switch template?.workspace ?? .worktree {
-        case .worktree: return .worktree(repoPath: repo, branch: branch.isEmpty ? nil : branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch)
-        case .folder: return .folder(path: needsFolder(template) ? folder : template?.repoPath ?? "")
-        case .scratch: return .scratch
-        }
-    }
-
-    /// An "Existing folder" template that names none: the owner says which, never a folder that is not shown.
-    public static func needsFolder(_ template: AgentTemplate?) -> Bool {
-        template?.workspace == .folder && (template?.repoPath ?? "").isEmpty
-    }
-
     /// The blanks the owner fills, in the order they first appear.
     public var blanks: [String] {
         Blanks.names(in: template.firstPrompt + "\n" + (template.branchPattern ?? "")).filter { ticket[$0] == nil }

@@ -41,6 +41,8 @@ public enum Route: Hashable, Sendable {
     case inbox
     case search
     case agent(String)
+    /// A plain terminal of the owner. It is not an agent.
+    case terminal(String)
     case usage
     case machine
     case branches
@@ -57,6 +59,7 @@ public enum Route: Hashable, Sendable {
         case .inbox: return "inbox"
         case .search: return "search"
         case .agent(let id): return "agent:\(id)"
+        case .terminal(let id): return "terminal:\(id)"
         case .usage: return "usage"
         case .machine: return "machine"
         case .branches: return "branches"
@@ -67,6 +70,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
+        else if saved.hasPrefix("terminal:") { self = .terminal(String(saved.dropFirst(9))) }
         else { self = [Route.questions, .plan, .timeline, .logs, .search, .usage, .machine, .branches, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
@@ -511,10 +515,14 @@ public final class AppStore {
         return sessions.filter { [.running, .preparing].contains($0.state) }
     }
 
+    /// Plain terminals with a live shell, told by the app: Core does not know them.
+    public var openTerminalCount = 0
+
     /// What to ask before the app goes away; nil when nothing would be lost.
     public func quitQuestion(reason: QuitReason) -> QuitQuestion? {
         let working = workingAgents
-        return working.isEmpty ? nil : QuitQuestion(reason: reason, agents: working.map { title(for: $0) })
+        guard !working.isEmpty || openTerminalCount > 0 else { return nil }
+        return QuitQuestion(reason: reason, agents: working.map { title(for: $0) }, terminals: openTerminalCount)
     }
 
     /// The question on screen before working agents are stopped (quit, update), if any. Shown by the window as a sheet.

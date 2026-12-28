@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <functional>
+#include <optional>
 
 class QMimeData;
 
@@ -26,6 +27,12 @@ public:
     /// Empty when the Konsole KPart can be loaded; otherwise a human-readable reason (shown in the UI).
     static QString unavailableReason();
 
+    /// What runs in a terminal of no agent: the owner's login shell on this computer, in `folder`. The variables of
+    /// an agent are not in its environment: SWITCHYARD_* but the socket, and when this app was started from an agent's terminal
+    /// (SWITCHYARD_SESSION_ID is set) everything but what a shell and a desktop need, as the agent's credentials have names of their own.
+    static QStringList shellArgv(const QString &folder);
+    /// Whether a program other than the shell runs in the terminal; empty when the app cannot tell.
+    std::optional<bool> programRuns(const QString &agentId) const;
     /// Creates the terminal for `agentId` running `argv` (program first), unless one already exists.
     /// Returns an error message, or an empty string on success.
     QString ensureTerminal(const QString &agentId, const QStringList &argv);

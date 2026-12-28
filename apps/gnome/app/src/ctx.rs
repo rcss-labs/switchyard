@@ -134,6 +134,12 @@ pub enum UiCommand {
     UsageSplit(app_core::modelusage::Split),
     MachinePeriod(switchyard_proto::MachinePeriod),
     NewAgent,
+    /// A plain terminal in the home folder, or in a folder the owner chooses first.
+    NewTerminal,
+    NewTerminalInFolder,
+    OpenTerminal(String),
+    RenameTerminal(String),
+    CloseTerminal(String),
     /// The agent at its question, asked for by the desktop's search: the keys that brought the
     /// app up may still be held.
     AskFromSearch(String),
@@ -192,6 +198,11 @@ pub struct Ctx {
     pub screen_files: RefCell<Vec<PathBuf>>,
     /// Files on their way into running agents.
     pub giving: RefCell<app_core::attach::Giving>,
+    /// How many plain terminals have a shell running: what an update or a restart ends.
+    pub open_shells: std::cell::Cell<usize>,
+    /// How many shells the owner agreed to end with an update: the restart that follows does not ask again
+    /// unless more are open by then.
+    pub shells_agreed: std::cell::Cell<usize>,
 }
 
 impl Ctx {
@@ -222,6 +233,8 @@ impl Ctx {
             files: RefCell::default(),
             screen_files: RefCell::default(),
             giving: RefCell::default(),
+            open_shells: Default::default(),
+            shells_agreed: Default::default(),
         }
     }
 

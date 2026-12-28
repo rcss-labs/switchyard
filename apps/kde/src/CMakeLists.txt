@@ -18,6 +18,7 @@ add_library(switchyard_client STATIC
     models/itemactions.cpp models/itemactions.h
     models/templates.cpp models/templates.h
     models/startplan.cpp models/startplan.h
+    models/plainterminals.cpp models/plainterminals.h
     models/pulls.cpp models/pulls.h
     models/search.cpp models/search.h
     models/progress.cpp models/progress.h
@@ -191,7 +192,7 @@ qt_add_qml_module(switchyard_ui
         qml/SourcesPane.qml
         qml/Swatch.qml
         qml/SyDialog.qml
-        qml/TerminalTab.qml
+        qml/TerminalTab.qml qml/TerminalList.qml qml/TerminalPage.qml qml/TerminalDialogs.qml
         qml/UpdateBanner.qml
         qml/ClosableMessage.qml
         qml/ErrorBar.qml

@@ -332,31 +332,55 @@ pub fn working_agents(state: &AppState) -> Vec<&Session> {
 /// How many names the question lists before it says "and N more".
 const NAMES_SHOWN: usize = 5;
 
-/// The question to ask before quitting, or None when nothing would be interrupted (or when Core
-/// predates the direct terminal: nothing runs here).
-/// The question to ask before quitting, or None when nothing would be lost.
-pub fn quit_dialog(state: &AppState, reason: QuitReason) -> Option<QuitDialog> {
+/// The question to ask before quitting, or None when nothing would be lost. `shells`: the plain
+/// terminals that are open, which quitting closes.
+pub fn quit_dialog(state: &AppState, reason: QuitReason, shells: usize) -> Option<QuitDialog> {
+    let terminals = shells_words(reason, shells);
     let untold = untold_words(state);
-    match stops_agents(state, reason) {
+    match stops_agents(state, reason, terminals.as_deref()) {
         Some(mut dialog) => {
             if let Some(untold) = untold {
                 dialog.body.push_str(&format!("\n\n{untold}"));
             }
             Some(dialog)
         }
-        None => untold.map(|body| QuitDialog {
-            heading: match reason {
-                QuitReason::Quit => "Quit Switchyard?".into(),
-                QuitReason::Update => "Update now?".into(),
-            },
-            body,
-            quit_label: match reason {
-                QuitReason::Quit => "Quit",
-                QuitReason::Update => "Update",
-            },
-            cancel_label: "Cancel",
-            names: vec![],
-        }),
+        None => {
+            let body: Vec<String> = [terminals, untold].into_iter().flatten().collect();
+            (!body.is_empty()).then(|| question_without_names(reason, body.join("\n\n")))
+        }
+    }
+}
+
+/// The question about the open plain terminals alone: when Core is away, no agent is asked about.
+pub fn shells_dialog(reason: QuitReason, shells: usize) -> Option<QuitDialog> {
+    shells_words(reason, shells).map(|body| question_without_names(reason, body))
+}
+
+fn question_without_names(reason: QuitReason, body: String) -> QuitDialog {
+    QuitDialog {
+        heading: match reason {
+            QuitReason::Quit => "Quit Switchyard?".into(),
+            QuitReason::Update => "Update now?".into(),
+        },
+        body,
+        quit_label: match reason {
+            QuitReason::Quit => "Quit",
+            QuitReason::Update => "Update",
+        },
+        cancel_label: "Cancel",
+        names: vec![],
+    }
+}
+
+fn shells_words(reason: QuitReason, shells: usize) -> Option<String> {
+    let does = match reason {
+        QuitReason::Quit => "Quitting ends",
+        QuitReason::Update => "Updating ends",
+    };
+    match shells {
+        0 => None,
+        1 => Some(format!("1 terminal is open. {does} what runs in it.")),
+        n => Some(format!("{n} terminals are open. {does} what runs in them.")),
     }
 }
 
@@ -383,7 +407,11 @@ fn untold_words(state: &AppState) -> Option<String> {
     })
 }
 
-fn stops_agents(state: &AppState, reason: QuitReason) -> Option<QuitDialog> {
+fn stops_agents(
+    state: &AppState,
+    reason: QuitReason,
+    terminals: Option<&str>,
+) -> Option<QuitDialog> {
     if !state.direct_terminal() {
         return None;
     }
@@ -417,6 +445,9 @@ fn stops_agents(state: &AppState, reason: QuitReason) -> Option<QuitDialog> {
             listed.push_str(&format!(" and {} more", names.len() - NAMES_SHOWN));
         }
         body.push_str(&format!("\n\n{listed}"));
+    }
+    if let Some(terminals) = terminals {
+        body.push_str(&format!("\n\n{terminals}"));
     }
     body.push_str(
         "\n\nWhen you open Switchyard again, they come back with their conversation. Press Continue to let them go on.",
@@ -689,7 +720,7 @@ mod tests {
         odd.terminal = TerminalStatus::Elsewhere;
         assert_eq!(terminal_view(&state, &odd, None, Duration::ZERO), too_old);
         // Nothing runs here, so quitting asks nothing.
-        assert!(quit_dialog(&state, QuitReason::Quit).is_none());
+        assert!(quit_dialog(&state, QuitReason::Quit, 0).is_none());
     }
 
     /// The words are the macOS app's: they are looked up in its source, so a change there shows up here.
@@ -730,7 +761,7 @@ mod tests {
                 TerminalStatus::Elsewhere,
             ),
         ]);
-        let dialog = quit_dialog(&state, QuitReason::Quit).expect("asks");
+        let dialog = quit_dialog(&state, QuitReason::Quit, 0).expect("asks");
         assert_eq!(dialog.heading, "Quit Switchyard?");
         assert_eq!(dialog.quit_label, "Quit");
         assert_eq!(dialog.cancel_label, "Cancel");
@@ -766,14 +797,14 @@ mod tests {
             SessionState::Running,
             TerminalStatus::Live,
         )]);
-        let quit = quit_dialog(&state, QuitReason::Quit).unwrap();
+        let quit = quit_dialog(&state, QuitReason::Quit, 0).unwrap();
         assert!(
             quit.body
                 .starts_with("\u{201c}Only\u{201d} is working. Quitting stops it."),
             "{}",
             quit.body
         );
-        let update = quit_dialog(&state, QuitReason::Update).unwrap();
+        let update = quit_dialog(&state, QuitReason::Update, 0).unwrap();
         assert_eq!(update.heading, "Update now?");
         assert_eq!(update.quit_label, "Update");
         assert_eq!(update.cancel_label, "Cancel");
@@ -787,12 +818,70 @@ mod tests {
     }
 
     #[test]
+    fn open_terminals_are_counted_apart_from_the_agents_and_ask_alone() {
+        let idle = direct_state(vec![agent(
+            "Idle",
+            SessionState::WaitingOnMe,
+            TerminalStatus::Live,
+        )]);
+        assert!(quit_dialog(&idle, QuitReason::Quit, 0).is_none());
+        let two = quit_dialog(&idle, QuitReason::Quit, 2).expect("terminals are lost");
+        assert_eq!(
+            two.body,
+            "2 terminals are open. Quitting ends what runs in them."
+        );
+        assert_eq!(
+            (two.heading.as_str(), two.quit_label),
+            ("Quit Switchyard?", "Quit")
+        );
+        assert!(two.names.is_empty(), "a terminal is no agent");
+        let one = quit_dialog(&idle, QuitReason::Quit, 1).unwrap();
+        assert_eq!(
+            one.body,
+            "1 terminal is open. Quitting ends what runs in it."
+        );
+        let update = quit_dialog(&idle, QuitReason::Update, 1).unwrap();
+        assert_eq!(
+            update.body,
+            "1 terminal is open. Updating ends what runs in it."
+        );
+        // With agents working, their words come first and their names are the only names.
+        let busy = direct_state(vec![agent(
+            "Work",
+            SessionState::Running,
+            TerminalStatus::Live,
+        )]);
+        let both = quit_dialog(&busy, QuitReason::Quit, 3).unwrap();
+        assert!(
+            both.body.starts_with("\u{201c}Work\u{201d} is working."),
+            "{}",
+            both.body
+        );
+        // After the paragraph on agents, before the line on coming back, which is for agents only.
+        let (terminals, back) = (
+            both.body
+                .find("3 terminals are open. Quitting ends what runs in them.")
+                .unwrap(),
+            both.body
+                .find("they come back with their conversation")
+                .unwrap(),
+        );
+        assert!(terminals < back, "{}", both.body);
+        assert!(!two.body.contains("conversation"));
+        assert_eq!(both.names, ["Work"]);
+        // Without Core the agents are not asked about, and the terminals still are.
+        let alone = shells_dialog(QuitReason::Quit, 2).unwrap();
+        assert_eq!(alone.body, two.body);
+        assert!(shells_dialog(QuitReason::Quit, 0).is_none());
+    }
+
+    #[test]
     fn nothing_working_means_no_question() {
         let state = direct_state(vec![
             agent("Idle", SessionState::WaitingOnMe, TerminalStatus::Live),
             agent("Done", SessionState::Done, TerminalStatus::None),
         ]);
-        assert!(quit_dialog(&state, QuitReason::Quit).is_none());
+        assert!(quit_dialog(&state, QuitReason::Quit, 0).is_none());
         assert!(direct_state(vec![]).agents.is_empty());
     }
 
@@ -807,7 +896,7 @@ mod tests {
                 )
             })
             .collect();
-        let dialog = quit_dialog(&direct_state(many), QuitReason::Quit).unwrap();
+        let dialog = quit_dialog(&direct_state(many), QuitReason::Quit, 0).unwrap();
         assert_eq!(dialog.names.len(), 14);
         assert!(dialog.body.contains("and 9 more"), "{}", dialog.body);
         assert!(dialog.body.contains("agent 04"));

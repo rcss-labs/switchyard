@@ -7,6 +7,7 @@
 #include <QSettings>
 #include <QString>
 #include <QStringList>
+#include <QVariantList>
 #include <QVariantMap>
 
 class ViewState {
@@ -17,6 +18,9 @@ public:
     void setSection(const QString &section);
     QString settingsSection() const;
     void setSettingsSection(const QString &section);
+    /// The terminals without an AI: id, name and folder of each, nothing else.
+    QVariantList terminals() const;
+    void setTerminals(const QVariantList &rows);
     QString selectedAgent() const;           // empty when a page (inbox, settings, skills) was open
     void setSelectedAgent(const QString &id);
 

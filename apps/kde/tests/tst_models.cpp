@@ -1,12 +1,14 @@
 #include <QAbstractItemModelTester>
 #include <QSignalSpy>
 #include <QtTest>
+#include <QTemporaryDir>
 #include <QElapsedTimer>
 
 #include "models/jump.h"
 #include "models/startplan.h"
 #include "models/templates.h"
 #include "models/listmodels.h"
+#include "models/plainterminals.h"
 #include "models/spelled.h"
 
 using namespace sy;
@@ -346,6 +348,79 @@ private slots:
         QVERIFY(!itemValues({{"source", "slack"}, {"externalId", "C1/2"}, {"title", "t"}}).contains("ticket"));
         QCOMPARE(itemValues({{"source", "github"}, {"externalId", "a#1"}, {"url", "https://github.com/a/b/pull/1"}}).value("pull request").toString(),
                  QString("https://github.com/a/b/pull/1"));
+    }
+
+    // ---- plain terminals (0.1.31) ----
+
+    void aTerminalIsNamedAfterItsFolderAndNamesAreNotUsedTwice()
+    {
+        PlainTerminals terminals("/home/sam");
+        const QString home = terminals.add();
+        QCOMPARE(terminals.nameOf(home), QString("Home"));
+        QCOMPARE(terminals.folderOf(home), QString("/home/sam"));
+        const QString first = terminals.add("/work/infra/");
+        QCOMPARE(terminals.nameOf(first), QString("infra"));
+        QCOMPARE(terminals.nameOf(terminals.add("/work/infra")), QString("infra 2"));
+        QCOMPARE(terminals.nameOf(terminals.add("/other/infra")), QString("infra 3"));
+        QCOMPARE(terminals.nameOf(terminals.add("/home/sam")), QString("Home 2"));
+        terminals.rename(first, "  My   shell ");
+        QCOMPARE(terminals.nameOf(first), QString("My shell"));
+        terminals.rename(first, "  "); // a name cannot be emptied
+        QCOMPARE(terminals.nameOf(first), QString("My shell"));
+        QCOMPARE(terminals.nameOf(terminals.add("/work/infra")), QString("infra")); // the name was free again
+    }
+
+    void aFolderNameKeepsTheSpacesItBeginsAndEndsWith()
+    {
+        PlainTerminals terminals("/home/sam");
+        const QString id = terminals.add("/work/ odd name ");
+        QCOMPARE(terminals.folderOf(id), QString("/work/ odd name "));
+    }
+
+    void terminalsComeBackWithNameAndFolderOnlyAndTheirShellsAreNotRunning()
+    {
+        PlainTerminals terminals("/home/sam");
+        int kept = 0;
+        terminals.keep = [&] { ++kept; };
+        const QString a = terminals.add("/work/infra");
+        terminals.rename(a, "Build");
+        terminals.setOpen(a, true);
+        QCOMPARE(kept, 2); // what runs is not kept: a change of it saves nothing
+        const QVariantList saved = terminals.saved();
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved[0].toMap().keys(), (QStringList{"folder", "id", "name"}));
+
+        PlainTerminals again("/home/sam");
+        again.restore(QVariantList{saved[0], QVariantMap{{"id", "x"}}, QVariantMap{{"folder", "/y"}}, saved[0]}); // a half row and a twin are no rows
+        QCOMPARE(again.rows().size(), 1);
+        QCOMPARE(again.nameOf(a), QString("Build"));
+        QCOMPARE(again.folderOf(a), QString("/work/infra"));
+        QVERIFY(again.openNames().isEmpty());
+    }
+
+    void aFolderThatIsGoneIsToldAndNothingIsCreated()
+    {
+        QTemporaryDir home;
+        PlainTerminals terminals(home.path());
+        const QString gone = terminals.add(home.filePath("gone"));
+        QVERIFY(terminals.folderMissing(gone));
+        QVERIFY(terminals.rows()[0].toMap().value("missing").toBool());
+        QVERIFY(!QFileInfo::exists(home.filePath("gone")));
+        terminals.useHome(gone);
+        QVERIFY(!terminals.folderMissing(gone));
+        QCOMPARE(terminals.folderOf(gone), QDir::cleanPath(home.path()));
+    }
+
+    void quittingCountsOnlyTheShellsThatRun()
+    {
+        PlainTerminals terminals("/home/sam");
+        const QString a = terminals.add(), b = terminals.add("/work/infra");
+        QVERIFY(terminals.openNames().isEmpty());
+        terminals.setOpen(b, true);
+        QCOMPARE(terminals.openNames(), QStringList{"infra"});
+        terminals.setOpen(a, true);
+        terminals.remove(b);
+        QCOMPARE(terminals.openNames(), QStringList{"Home"});
     }
 
     void spelledKnowsTheInvisibleMarks()

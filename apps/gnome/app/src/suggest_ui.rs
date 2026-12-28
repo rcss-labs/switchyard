@@ -29,6 +29,8 @@ pub struct SuggestUi {
     problem: gtk::Label,
     /// The agent chosen in the sheet, read when a question is asked.
     agent: RefCell<Option<(adw::ComboRow, Vec<Kind>)>>,
+    /// The repository row is on show: the hint under it goes with it.
+    row_shown: std::cell::Cell<bool>,
 }
 
 fn quiet(text: &str) -> gtk::Label {
@@ -72,6 +74,7 @@ impl SuggestUi {
             candidates,
             problem,
             agent: RefCell::new(None),
+            row_shown: std::cell::Cell::new(true),
         });
         // Whatever the owner types or picks is a choice; what this panel filled in is not.
         let weak = Rc::downgrade(&ui);
@@ -83,6 +86,12 @@ impl SuggestUi {
         });
         ui.render();
         ui
+    }
+
+    /// The repository row is shown or hidden with the place the agent works in.
+    pub fn show_for_place(self: &Rc<Self>, shown: bool) {
+        self.row_shown.set(shown);
+        self.render();
     }
 
     /// The sheet closed: nothing that arrives later changes anything.
@@ -178,10 +187,11 @@ impl SuggestUi {
         );
         show(&self.problem, view.problem.clone());
         self.hint.set_visible(
-            view.looking
-                || view.reason.is_some()
-                || view.not_sure.is_some()
-                || view.problem.is_some(),
+            self.row_shown.get()
+                && (view.looking
+                    || view.reason.is_some()
+                    || view.not_sure.is_some()
+                    || view.problem.is_some()),
         );
     }
 }
