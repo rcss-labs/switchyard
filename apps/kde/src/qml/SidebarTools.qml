@@ -227,4 +227,14 @@ ColumnLayout {
             text: app.connectionState === "connected" ? "Core " + app.coreVersion : app.connectionState === "connecting" ? "Connecting to Core..." : "Core not connected"
         }
     }
+    // Its own line: the row above is full on a narrow sidebar.
+    Words {
+        objectName: "appVersionLine"
+        Layout.fillWidth: true
+        Layout.leftMargin: 11 + 8 + Look.s
+        small: true
+        quiet: true
+        elide: Text.ElideRight
+        text: "Switchyard " + app.appVersion
+    }
 }

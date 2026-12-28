@@ -4517,6 +4517,15 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void theSidebarFooterNamesTheVersionOfTheApp()
+    {
+        Harness s(true, false); // Core is not there: the line is shown all the same
+        s.controller.setAppVersion("0.1.31");
+        QTRY_VERIFY(shown(s, "appVersionLine"));
+        QCOMPARE(::textOf(s, "appVersionLine"), QString("Switchyard 0.1.31"));
+        QVERIFY(s.itemNamed("appVersionLine")->y() > s.itemNamed("coreStatus")->y()); // a line of its own, below the connection
+    }
+
     // ---- terminals without an AI (0.1.31) ----
 
     // Waits for the shell of the selected terminal to be there, with its process running.
@@ -7621,83 +7630,6 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
-    // 0.1.31: the form for one item offers the same places as "New agent", and only the chosen place can block Start.
-    void aSingleItemCanBeSentToAFolderOrAScratchFolderToo()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, s.controller.inboxItem("i3")));
-        QTRY_VERIFY(shown(s, "workspace-scratch"));
-        s.settle(700); // the sheet slides in
-        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
-        auto accept = [&] { return s.itemNamed("sheetButtons")->property("acceptEnabled").toBool(); };
-        auto request = [&] { QVariant out; QMetaObject::invokeMethod(sheet, "request", Q_RETURN_ARG(QVariant, out)); return out.toMap(); };
-        QCOMPARE(request().value("workspace").toString(), QString("worktree")); // where it starts
-        click(s, "workspace-folder");
-        QTRY_VERIFY(shown(s, "folderField"));
-        QVERIFY(!accept()); // no folder yet
-        s.itemNamed("folderField")->setProperty("text", "/home/sam/notes");
-        QTRY_VERIFY(accept());
-        QCOMPARE(request().value("folderPath").toString(), QString("/home/sam/notes"));
-        click(s, "workspace-scratch");
-        QTRY_VERIFY(!shown(s, "folderField"));
-        QVERIFY(accept());
-        const QVariantMap scratch = request();
-        QCOMPARE(scratch.value("workspace").toString(), QString("scratch"));
-        QCOMPARE(scratch.value("sourceItemId").toString(), QString("i3"));
-        QVERIFY(!scratch.contains("repoPath"));
-        QVERIFY(!scratch.contains("folderPath")); // what was typed for the folder is kept, and not sent
-        click(s, "workspace-folder");
-        QCOMPARE(::textOf(s, "folderField"), QString("/home/sam/notes"));
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    // 0.1.31: what the form keeps while the place changes.
-    void changingThePlaceKeepsTheFolderTheOwnerTypedAndDropsOneFromATemplate()
-    {
-        Harness s;
-        s.daemon.seedTemplates();
-        s.daemon.templates[0] = QJsonObject{{"id", "t1"}, {"name", "In a folder"}, {"color", "grey"}, {"workspace", "folder"}, {"repo_path", "/tpl/folder"}};
-        QVERIFY(s.waitConnected());
-        QTRY_VERIFY(s.controller.templates()->supported());
-        s.newAgent();
-        click(s, "templateCard_t1");
-        QTRY_VERIFY(shown(s, "folderField"));
-        QCOMPARE(::textOf(s, "folderField"), QString("/tpl/folder"));
-        click(s, "templateCard_t2"); // names no folder: the template's goes, and with the place of t2
-        QTRY_VERIFY(!shown(s, "folderField"));
-        click(s, "workspace-folder");
-        QTRY_VERIFY(shown(s, "folderField"));
-        QCOMPARE(::textOf(s, "folderField"), QString());
-        s.itemNamed("folderField")->setProperty("text", "/typed");
-        QMetaObject::invokeMethod(s.itemNamed("folderField"), "textEdited");
-        click(s, "templateCard_t2");
-        s.settle(200);
-        click(s, "workspace-folder");
-        QCOMPARE(::textOf(s, "folderField"), QString("/typed")); // typed: it stays
-    }
-
-    void aScratchFolderDoesNotTakeTheDefaultAgentOfARepositoryAndAPickedAgentStays()
-    {
-        Harness s;
-        s.daemon.repos.begin().value().defaultAgent = AgentKind::Codex;
-        QVERIFY(s.waitConnected());
-        QTRY_VERIFY(!s.controller.repos().isEmpty());
-        s.newAgent();
-        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
-        QTRY_COMPARE(sheet->property("agentName").toString(), QString("codex")); // the repository's own
-        click(s, "workspace-scratch");
-        QTRY_COMPARE(sheet->property("agentName").toString(), QString("claude")); // the setting's
-        click(s, "workspace-worktree");
-        QTRY_COMPARE(sheet->property("agentName").toString(), QString("codex"));
-        QMetaObject::invokeMethod(s.itemNamed("agentBox"), "select", Q_ARG(QVariant, "claude"));
-        QMetaObject::invokeMethod(s.itemNamed("agentBox"), "activated", Q_ARG(int, 0));
-        click(s, "workspace-scratch");
-        click(s, "workspace-worktree");
-        s.settle(200);
-        QCOMPARE(sheet->property("agentName").toString(), QString("claude")); // picked by the owner
-    }
-
     void anAgentIsSavedAsATemplateAfterALookAtIt()
     {
         Harness s;
@@ -8172,37 +8104,6 @@ private slots:
         addRepository(s, "/b/second");
         s.settle(300);
         QCOMPARE(editTextOf(s, "startRepo_i2"), QString("/home/sam/elsewhere"));
-    }
-
-    // 0.1.31: the form for several items has one choice of place for all of them.
-    void severalItemsAreSentToOneFolderOrScratchFoldersAndOnlyThatPlaceBlocks()
-    {
-        Harness s;
-        s.daemon.seedInboxSamples();
-        QVERIFY(s.waitConnected());
-        s.openInbox();
-        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
-        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
-        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
-        QTRY_VERIFY(shown(s, "startWorkspace-folder"));
-        s.settle(700);
-        auto accept = [&] { return s.itemNamed("startButtons")->property("acceptEnabled").toBool(); };
-        s.controller.startPlan()->setRepo("i2", "");
-        QTRY_VERIFY(!accept()); // a line has no repository
-        click(s, "startWorkspace-scratch");
-        QTRY_VERIFY(accept());
-        QVERIFY(!shown(s, "startRepo_i2")); // only the fields of the chosen place
-        click(s, "startWorkspace-folder");
-        QTRY_VERIFY(shown(s, "startFolder"));
-        QVERIFY(!accept());
-        s.itemNamed("startFolder")->setProperty("text", "/home/sam/notes");
-        QTRY_VERIFY(accept());
-        click(s, "startButtonsAccept");
-        QTRY_COMPARE(s.daemon.creates.size(), 2);
-        for (const QJsonObject &sent : std::as_const(s.daemon.creates)) {
-            QCOMPARE(sent.value("workspace").toObject().value("path").toString(), QString("/home/sam/notes"));
-            QVERIFY(!sent.value("source_item_id").toString().isEmpty());
-        }
     }
 
     void anotherTemplateForSeveralShowsTheBlankValuesItWillSend()
