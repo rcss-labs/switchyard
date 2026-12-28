@@ -458,6 +458,9 @@ import FakeCoreKit
             var draft = AnswerDraft(); draft.text = "for the second"
             shown.store.questions.setDraft(draft, "s1", "p2")
             try await Task.sleep(for: .milliseconds(100))
+            // The new card's field takes the keyboard after 80 to 150 ms on the CI machine, well within the half
+            // second in which the card takes nothing.
+            #expect(await waitUntil { shown.window.firstResponder is NSTextView })
             func commandReturn(repeated: Bool) throws {
                 func event() throws -> NSEvent {
                     try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
