@@ -169,6 +169,13 @@ struct Record {
     /// The next message of a resumed conversation, until the agent has taken it.
     #[serde(default)]
     prompt: Option<String>,
+    /// The engine that message is for: a switch keeps it before the record changes. `None`: the
+    /// working one.
+    #[serde(default)]
+    prompt_for: Option<AgentKind>,
+    /// The message is no first prompt: it goes with the instructions of the launch.
+    #[serde(default)]
+    prompt_quiet: bool,
     /// Nothing starts it again until the owner acts.
     #[serde(default)]
     left_stopped: bool,
@@ -184,6 +191,8 @@ struct Slot {
     turn_open: Option<bool>,
     until_seeing: bool,
     prompt: Option<String>,
+    prompt_for: Option<AgentKind>,
+    prompt_quiet: bool,
     /// The connection the next offer is made for.
     claimer: Option<Reservation>,
     /// `yard run` waits in its terminal for a lost host: no other terminal is wanted.
@@ -209,6 +218,8 @@ impl Slot {
             .run
             .as_mut()
             .is_some_and(|r| std::mem::take(&mut r.record.message));
+        self.prompt_quiet = false;
+        self.prompt_for = None;
         self.prompt.take().is_some() || of_run
     }
 
@@ -220,6 +231,8 @@ impl Slot {
             turn_open: self.turn_open,
             until_seeing: self.until_seeing,
             prompt: self.prompt.clone(),
+            prompt_for: self.prompt_for,
+            prompt_quiet: self.prompt_quiet,
             left_stopped: self.left_stopped,
         }
     }
@@ -624,21 +637,35 @@ impl Engine {
                 && slot.prompt.as_deref().is_some_and(|kept| {
                     kept != CONTINUE_PROMPT && options.first_prompt.as_deref() != Some(kept)
                 });
-            // Only the message for a resumed conversation can get lost: the first prompt of a new
-            // one is in the stored request. The one of graduating (`keep_prompt`) is in neither.
-            slot.prompt = match options.resume {
-                Some(_) => options.first_prompt.clone(),
-                None => slot
-                    .prompt
-                    .take()
-                    .filter(|kept| options.first_prompt.as_ref() == Some(kept)),
-            };
+            // A note that goes with the instructions is kept until the agent has had a turn.
+            let note_goes_on = slot.prompt_quiet
+                && slot.prompt_for == Some(session.agent)
+                && options.note.is_some();
+            if !note_goes_on {
+                // Only the message for a resumed conversation can get lost: the first prompt of a
+                // new one is in the stored request. Those of graduating (`keep_prompt`) and of a
+                // switch are in neither.
+                let before = slot.prompt.clone();
+                slot.prompt = match options.resume {
+                    Some(_) => options.first_prompt.clone(),
+                    None => slot
+                        .prompt
+                        .take()
+                        .filter(|kept| options.first_prompt.as_ref() == Some(kept)),
+                };
+                if slot.prompt != before {
+                    slot.prompt_for = None;
+                    slot.prompt_quiet = false;
+                }
+            }
             slot.run.as_mut().and_then(|run| {
                 run.restarting = true;
                 Some((run.conn.clone()?, run.record.generation))
             })
         };
         self.slot_changed(&session.id);
+        // Any launch ends a switch that only waits for the owner.
+        self.drop_waiting_switch(&session.id);
         if replaced {
             self.say_message_in_doubt(&session.id);
         }
@@ -653,10 +680,26 @@ impl Engine {
     /// A message for a conversation that does not exist yet and is in no stored request: the
     /// next start finds it here, also after a restart of Core.
     pub(crate) fn keep_prompt(&self, id: &str, prompt: &str) {
+        self.keep_message(id, None, prompt, false);
+    }
+
+    /// The first message of an engine that takes over, kept from before the record names it.
+    pub(super) fn keep_prompt_for(&self, id: &str, agent: AgentKind, text: &str) {
+        self.keep_message(id, Some(agent), text, false);
+    }
+
+    /// The same for a text that goes with the instructions of a launch, with no first message.
+    pub(super) fn keep_note_for(&self, id: &str, agent: AgentKind, text: &str) {
+        self.keep_message(id, Some(agent), text, true);
+    }
+
+    fn keep_message(&self, id: &str, agent: Option<AgentKind>, text: &str, quiet: bool) {
         let record = {
             let mut inner = self.runs();
             let slot = inner.slot(id);
-            slot.prompt = Some(prompt.to_string());
+            slot.prompt = Some(text.to_string());
+            slot.prompt_for = agent;
+            slot.prompt_quiet = quiet;
             slot.record()
         };
         self.save_record(id, &record);
@@ -674,9 +717,32 @@ impl Engine {
         }
     }
 
+    /// What is kept for the session's engine: the text, whether it is of a switch, and whether it
+    /// goes with the instructions.
+    fn kept_message(&self, id: &str) -> Option<(String, bool, bool)> {
+        let agent = self.session(id).ok()?.agent;
+        let inner = self.runs();
+        let slot = inner.slots.get(id)?;
+        let text = slot.prompt.clone()?;
+        let mine = slot.prompt_for.is_none_or(|of| of == agent);
+        mine.then(|| (text, slot.prompt_for.is_some(), slot.prompt_quiet))
+    }
+
     /// A prompt that was offered to the session's conversation and never reached it.
     pub(crate) fn undelivered_prompt(&self, id: &str) -> Option<String> {
-        self.runs().slots.get(id).and_then(|s| s.prompt.clone())
+        let (text, _, quiet) = self.kept_message(id)?;
+        (!quiet).then_some(text)
+    }
+
+    /// The first message of the handover that the session's engine has not had yet.
+    pub(super) fn kept_handover(&self, id: &str) -> Option<String> {
+        let (text, switched, quiet) = self.kept_message(id)?;
+        (switched && !quiet).then_some(text)
+    }
+
+    pub(super) fn kept_note(&self, id: &str) -> Option<String> {
+        let (text, _, quiet) = self.kept_message(id)?;
+        quiet.then_some(text)
     }
 
     // ---- the methods ----
@@ -1275,7 +1341,7 @@ impl Engine {
         }
     }
 
-    fn say_message_in_doubt(&self, id: &str) {
+    pub(super) fn say_message_in_doubt(&self, id: &str) {
         let Ok(session) = self.session(id) else {
             return;
         };
@@ -2161,6 +2227,8 @@ impl Engine {
         slot.turn_open = record.turn_open;
         slot.until_seeing = record.until_seeing;
         slot.prompt = record.prompt;
+        slot.prompt_for = record.prompt_for;
+        slot.prompt_quiet = record.prompt_quiet;
         slot.left_stopped = record.left_stopped;
         slot.run = record.run.map(|record| Run {
             conn: None,

@@ -227,6 +227,7 @@ pub struct Engine {
     pulls: pulls::Pulls,
     /// The index of old conversations.
     search: search::Searcher,
+    switches: switch::Switches,
     circles: circles::Watcher,
     collisions: collisions::Collisions,
     limits: limits::LimitsWatch,
@@ -288,6 +289,7 @@ impl Engine {
             logs: Default::default(),
             pulls,
             search,
+            switches: Default::default(),
             workers: Arc::default(),
             cfg,
             store,
@@ -552,6 +554,7 @@ impl Api for Engine {
     fn capabilities(&self) -> Vec<String> {
         [
             switchyard_proto::CAPABILITY_DIRECT_TERMINAL,
+            switchyard_proto::CAPABILITY_ENGINE_SWITCH,
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
             switchyard_proto::CAPABILITY_CIRCLES,

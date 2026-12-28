@@ -500,7 +500,7 @@ impl Engine {
         });
     }
 
-    fn end_limit_stop(&self, id: &str) {
+    pub(super) fn end_limit_stop(&self, id: &str) {
         if !self.limits.state.lock().unwrap().stops.contains_key(id) {
             return;
         }

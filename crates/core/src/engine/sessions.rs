@@ -36,6 +36,8 @@ pub(crate) struct LaunchOptions {
     pub codex_home: Option<String>,
     /// Pictures that Codex gets with the first message.
     pub images: Vec<String>,
+    /// Goes with the instructions of the launch, not as a message.
+    pub note: Option<String>,
 }
 
 /// Where the agent's brief lives: inside the workspace, readable by the agent.
@@ -356,6 +358,7 @@ impl Engine {
             resume,
             codex_home: None,
             images: Vec::new(),
+            note: None,
         };
         files.add_to(&mut options);
         bundles.add_to(&mut options);
@@ -521,7 +524,12 @@ impl Engine {
         let parts = self.taught_on(&session.host, login);
         // What an OpenCode conversation that is new is told ahead of its first message.
         let mut ahead = None;
-        if let Some(text) = super::taught::taught_text(&parts, &yard) {
+        let taught = super::taught::taught_text(&parts, &yard);
+        let text = match (taught, &options.note) {
+            (Some(taught), Some(note)) => Some(format!("{taught}\n\n{note}")),
+            (taught, note) => taught.or_else(|| note.clone()),
+        };
+        if let Some(text) = text {
             match can(session.agent).instructions {
                 Instructions::SystemPrompt => spec.instructions = Some(text),
                 // Not when the owner's configuration has instructions of its own.
@@ -535,6 +543,9 @@ impl Engine {
                         .await;
                     if takes {
                         spec.instructions = Some(text);
+                    } else if options.note.is_some() {
+                        // The only way left to say it.
+                        spec.first_prompt = Some(text);
                     } else if spec.resume.is_none() {
                         // Else it ends the first message of a new agent.
                         let message = spec.first_prompt.take();
@@ -1010,6 +1021,7 @@ impl Engine {
                 first_prompt: prompt,
                 codex_home: None,
                 images: Vec::new(),
+                ..Default::default()
             },
         )
         .await
@@ -1277,7 +1289,7 @@ fn draft_pr_text(name: &str, typed: bool, source: Option<&SourceItem>) -> (Strin
 }
 
 /// What a new agent is told first.
-fn compose_prompt(source: Option<&SourceItem>, first: Option<&str>) -> Option<String> {
+pub(super) fn compose_prompt(source: Option<&SourceItem>, first: Option<&str>) -> Option<String> {
     let ticket = source.map(|item| {
         let from = match item.source {
             SourceKind::Yumdrake => "a failed deploy",
@@ -1360,6 +1372,13 @@ impl Engine {
             (Some(conv), AgentKind::Opencode) => session.agent_started.then(|| conv.clone()),
             (None, _) => None,
         };
+        // A note goes with the instructions, not as a message.
+        let note = (!start_over).then(|| self.kept_note(id)).flatten();
+        let prompt = prompt.filter(|_| note.is_none());
+        // The message of a switch that the engine has not had: it is what a new start says.
+        let handed = (!start_over && !session.agent_started)
+            .then(|| self.kept_handover(id))
+            .flatten();
         // What graduating had to say to a conversation that has not begun.
         let moved = (!start_over && !session.agent_started && session.agent == AgentKind::Opencode)
             .then(|| self.undelivered_prompt(id))
@@ -1368,24 +1387,43 @@ impl Engine {
         // The owner began a new conversation and said nothing in it: there is nothing to resume,
         // and the first message of the agent does not belong to it.
         let unbegun = !start_over && conversation.is_none() && self.is_unbegun(&session);
+        // An engine that took over has no original prompt of its own: it gets the history again.
+        let lost = !session.agent_started && conversation.is_none() && !as_moved && !unbegun;
+        let handed = match handed {
+            None if !session.engines.is_empty() && (start_over || lost && note.is_none()) => {
+                let text = self.handover_anew(&session).await.map_err(Keep)?;
+                self.keep_prompt_for(id, session.agent, &text);
+                Some(text)
+            }
+            handed => handed,
+        };
+        let as_handed = handed.is_some() && (start_over || conversation.is_none());
         let mut options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
                 first_prompt: prompt,
                 codex_home,
                 images: Vec::new(),
+                ..Default::default()
             },
+            _ if as_handed => LaunchOptions {
+                first_prompt: handed,
+                ..Default::default()
+            },
+            _ if note.is_some() && !session.agent_started => LaunchOptions::default(),
             _ if unbegun => LaunchOptions {
                 resume: None,
                 first_prompt: prompt,
                 codex_home: None,
                 images: Vec::new(),
+                ..Default::default()
             },
             _ if as_moved => LaunchOptions {
                 resume: None,
                 first_prompt: moved,
                 codex_home: None,
                 images: Vec::new(),
+                ..Default::default()
             },
             _ => {
                 if !start_over && session.agent_started {
@@ -1409,9 +1447,11 @@ impl Engine {
                     ),
                     codex_home: None,
                     images: Vec::new(),
+                    ..Default::default()
                 }
             }
         };
+        options.note = note;
         if options.resume.is_none() {
             // Claude takes its id again, and OpenCode's stays for an agent that never worked: see
             // above. A fresh Codex names its own.
@@ -1431,7 +1471,7 @@ impl Engine {
             });
         }
         let session = self.session(id).map_err(|e| Keep(e.message))?;
-        if options.resume.is_none() && !as_moved && !unbegun {
+        if options.resume.is_none() && !as_moved && !unbegun && !as_handed {
             let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
             files.add_to(&mut options);
             let paths = self.load_request(id).map(|r| r.bundles).unwrap_or_default();

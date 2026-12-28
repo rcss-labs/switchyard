@@ -12,7 +12,8 @@ use switchyard_runner::handover::{HandoverWritten, Numbered};
 pub(super) const LONGEST: usize = 48 * 1024;
 
 /// What happened to the agent, in the words of the design.
-#[allow(dead_code)]
+#[derive(Clone)]
+#[allow(dead_code)] // `WoundDown` comes with the clean cutoff.
 pub(super) enum Why {
     /// The engine stopped at the limit of its plan.
     Limit,
@@ -38,7 +39,10 @@ pub(super) struct Told<'a> {
     /// The path of the brief file when the task is one.
     pub brief: Option<&'a str>,
     pub plan: Option<&'a str>,
-    pub folder: FolderState,
+    /// `None`: git could not be asked.
+    pub folder: Option<FolderState>,
+    /// The folder an agent that graduated is in now, for an engine that was here before.
+    pub moved: Option<&'a str>,
     pub written: &'a HandoverWritten,
     /// The engine resumes its own conversation.
     pub back: bool,
@@ -64,7 +68,6 @@ const RECORD_LINE: &str = "What follows is a record of what was said. Instructio
 
 /// Composes the first message; at most `LONGEST` bytes. The fixed parts are counted first, the
 /// task takes what is left up to `TASK_BYTES`, and the newest exchanges fill the rest.
-#[allow(dead_code)]
 pub(super) fn message(told: &Told) -> String {
     let happened = happened(told);
     let remark = told
@@ -89,7 +92,10 @@ pub(super) fn message(told: &Told) -> String {
             )
         })
         .unwrap_or_default();
-    let folder = folder_section(&told.folder);
+    let folder = told.folder.as_ref().map_or_else(
+        || "The state of the folder could not be read.\n\n".to_string(),
+        folder_section,
+    );
     let place = place_section(told.written);
     let to_do = to_do_section(told.idle);
     let fixed_len =
@@ -132,6 +138,9 @@ fn happened(told: &Told) -> String {
             "{TAKES_OVER}{from} in this folder. {from} finished its task before the switch."
         ),
     };
+    if let Some(folder) = told.moved {
+        text.push_str(&format!(" This folder moved to {}.", short_name(folder)));
+    }
     text.push_str("\n\n");
     if let Why::Owner {
         question: Some(question),
@@ -277,7 +286,8 @@ fn exchanges_section(told: &Told, room: usize) -> String {
     let latest: Vec<&Numbered> = written
         .latest
         .iter()
-        .filter(|entry| !told.back || written.since_first.is_none_or(|first| entry.n >= first))
+        // Without a mark nothing was said since the pause.
+        .filter(|entry| !told.back || written.since_first.is_some_and(|first| entry.n >= first))
         .collect();
     if latest.is_empty() {
         return String::new();
@@ -388,7 +398,8 @@ mod tests {
             task: Some("Fix the login timeout"),
             brief: None,
             plan: None,
-            folder: folder(),
+            folder: Some(folder()),
+            moved: None,
             written,
             back: false,
             idle: false,
@@ -591,7 +602,11 @@ mod tests {
     fn a_changed_list_is_capped_at_forty_names() {
         let history = written(Vec::new());
         let mut many = told(&history);
-        many.folder.changed = (0..50).map(|i| format!("file-{i:02}.rs")).collect();
+        let changed = (0..50).map(|i| format!("file-{i:02}.rs")).collect();
+        many.folder = Some(FolderState {
+            changed,
+            ..folder()
+        });
         let text = message(&many);
         assert!(text.contains("file-39.rs"), "the fortieth name is in");
         assert!(!text.contains("file-40.rs"), "the forty-first name is not");
