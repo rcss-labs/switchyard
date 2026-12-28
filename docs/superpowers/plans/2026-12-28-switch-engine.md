@@ -42,16 +42,16 @@
 ## Review Focus
 
 1. A conversation of 10 MB or a line of 8 MB: the switch ends within the 45 s claim, memory stays bounded, the message stays under 48 KB (Tasks 5, 6, 7).
-2. A second click, or Finish, Retry, Remove or Quit while a switch is under way: one engine at most, and no switch survives the agent (Tasks 12, 13).
-3. The app or Core is closed in the middle of a switch: afterwards one engine, the handover not lost (Task 13).
-4. The new engine is missing, signed out or asks to trust the folder: the owner sees why, and the way back works (Tasks 13, 18).
+2. A second click, or Finish, Retry, Remove or Quit while a switch is under way: one engine at most, and no switch survives the agent (Tasks 12, 13c, 15).
+3. The app or Core is closed in the middle of a switch: afterwards one engine, the handover not lost (Task 13c).
+4. The new engine is missing, signed out or asks to trust the folder: the owner sees why, and the way back works (Tasks 13a, 18).
 5. Text of the history that looks like an instruction, or holds Markdown headings, cannot pass for Switchyard's own words or break the numbering (Tasks 5, 7).
 
 ## Who does what
 
-Haiku implements every task not marked **Sonnet**. Sonnet does the ones where state machines meet (6, 10, 12, 13, 15, 18, and the tab task of each app). Opus reviews each task, Fable the whole branch. A task that fails twice goes one tier up with what was tried.
+Haiku implements every task not marked **Sonnet**. Sonnet does the ones where state machines meet (6, 9, 10, 12, 13a-13c, 15, 16b, 18, 19, and the tab task of each app). Opus reviews each task, Fable the whole branch. A task that fails twice goes one tier up with what was tried.
 
-**Lanes.** Task 1 first. Then four lanes in worktrees of their own: Core (2 to 21, in order; 2-5, 8, 9 and 10 touch different files and may run side by side), Mac (M1-M5), KDE (K1-K5), GNOME (G1-G5). The apps need only Task 1's contract and their fake Core. Docs (D1) any time after Task 1.
+**Lanes.** Task 1 first, reviewed before the lanes fork, since three of them build on it. Then four lanes in worktrees of their own: Core (2 to 21, in order; 2-5, 8, 9 and 10 touch different files and may run side by side), Mac (M1-M5), KDE (K1-K5), GNOME (G1-G5). The apps need only Task 1's contract and their fake Core. Docs (D1) any time after Task 1.
 
 ## File map
 
@@ -103,11 +103,11 @@ impl Session {
 }
 ```
 
-`Session.engines` is empty while there is one engine. Otherwise it has one entry for each engine in the order of first use; the entry of the working engine keeps only `agent` (its values are the session's own). Refusals of `switch_engine` are -32005 with `data.why`: `working`, `gaps`, `unavailable`, `busy`. `sessions.conversation` answers `ConversationView` with `key` `"AGENT:ID"`.
+`Session.engines` is empty while there is one engine. Otherwise it has one entry for each engine in the order of first use; the entry of the working engine keeps only `agent` and `by_itself` (its other values are the session's own). Refusals of `switch_engine` are -32005 with `data.why`: `working`, `gaps`, `unavailable`, `busy`. `sessions.switch_cancel` takes `{id}`. `sessions.conversation` answers `ConversationView` with `key` `"AGENT:ID"`.
 
 - [ ] Tests in `switch.rs`: `a_session_without_tabs_has_none_on_the_wire` (no `engines`, `switching`, `on_limit` keys), `a_session_from_before_reads_as_one_engine`, `settings_from_before_are_off_in_the_shipped_order` (`{}` gives `on == false`, order claude, codex, opencode, all used), `conversations_of_a_paused_engine_are_found` (working codex with `c1`, paused claude with earlier `a`, current `b`: `conversations_of(Claude) == ["a","b"]`, `all_conversations()` has all three).
 - [ ] `cargo test -p switchyard-proto switch` fails to compile, then implement, then passes.
-- [ ] `call.rs`: the five calls with their id checks as `SessionsTell` has them; a `remark` over 16 KB is -32602. Until Task 13 `mod.rs` answers them with METHOD_NOT_FOUND. The capability is **not** listed yet.
+- [ ] `call.rs`: the five calls with their id checks as `SessionsTell` has them; a `remark` over 16 KB is -32602. Until Task 13a `mod.rs` answers them with METHOD_NOT_FOUND. The capability is **not** listed yet.
 - [ ] `cargo build --workspace --all-targets` and `cd apps/gnome && cargo build -p switchyard-app-core --all-targets` succeed. Commit `feat(proto): the contract for switching the engine of an agent`.
 
 ### Task 2: One reader for Claude's and Codex's files
@@ -122,6 +122,8 @@ pub struct Entry { pub at: Option<DateTime<Utc>>, pub who: Who, pub text: String
 pub fn read(agent: AgentKind, from: impl BufRead, each: &mut dyn FnMut(Entry)) -> io::Result<()>;
 pub const LINE_BYTES: usize = 8 * 1024 * 1024;
 ```
+
+`Who` and `Entry` derive `Serialize, Deserialize`, `Who` in snake_case: they cross the wire in Tasks 4 and 6. `Line` gets `missing: Vec<String>`, which search ignores. `read` tells broken JSON by parsing the line itself: `parse::line` answers `None` also for a line without a `type`, and drops unknown blocks without a word.
 
 - [ ] Tests: `claude_messages_calls_and_output_come_in_order`; `what_the_tool_put_in_is_left_out` (`isMeta`, `<system-reminder>`); `an_image_block_is_named` (`Missing`, "a picture"); `a_line_that_is_no_json_is_marked_and_the_rest_is_read` (`Missing`, "a line that could not be understood"); `a_line_over_the_limit_is_marked_without_being_kept` (9 MB line, the next line still read); `a_last_line_without_an_end_is_left_out`; `codex_messages_calls_and_output_come_in_order`. Small invented JSON lines in the test, no copies of real conversations.
 - [ ] `parse::line` keeps its behaviour for search; `read` is built on it. Known line types that carry no message (`ai-title`, `session_meta`, …) give nothing, not `Missing`: only broken JSON, over-long lines and pictures do.
@@ -138,9 +140,9 @@ pub const LINE_BYTES: usize = 8 * 1024 * 1024;
 
 ### Task 4: `yard conversation`
 
-**Files:** Create `crates/yard/src/conversation.rs`; modify `crates/yard/src/{commands,lib,main}.rs`; test `crates/yard/tests/conversation.rs` with the fake OpenCode server the tests in `crates/yard/tests` already use.
+**Files:** Create `crates/yard/src/conversation.rs`; modify `crates/yard/src/{commands,lib,main}.rs`, `crates/yard/tests/fixtures/fake-opencode/fake-opencode.py` (`/message` pages by `limit` and `cursor`; 404 for an unknown session); test `crates/yard/tests/conversation.rs`.
 
-**Produces:** hidden command `yard conversation --opencode PROGRAM --id ses_… ` that prints one JSON `{"at","who","text"}` for each entry, exit 0; exit 3 when the server does not answer, 4 when the session is unknown (404). Uses `opencode::server::Server::start` with an `opencode_server` helper, `Api::get`, pages with `cursor.next` until `data` is empty, and stops the server in every case, also on SIGTERM.
+**Produces:** hidden command `yard conversation --opencode PROGRAM --id ses_… ` that prints one JSON `{"at","who","text"}` for each entry, exit 0; exit 3 when the server does not answer, 4 when the session is unknown (404). Uses `opencode::server::Server::start` with the helper argv of `switchyard_workspace::launch::opencode_server(PROGRAM)` and a `Launch` with an empty env and the current folder, `Api::get`, pages with `cursor.next` until `data` is empty, and stops the server in every case, also on SIGTERM.
 
 - [ ] Tests: `a_conversation_of_two_pages_is_printed_whole`; `an_unknown_session_is_exit_4`; `the_server_is_gone_afterwards`; `the_password_is_in_no_output`; `a_cursor_that_repeats_ends_the_reading` (no endless loop).
 - [ ] Implement, `cargo test -p yard --test conversation`. Commit.
@@ -197,6 +199,7 @@ pub struct Numbered { pub n: u32, pub who: Who, pub agent: AgentKind, pub text: 
 `path` is `FOLDER/.switchyard/handover-SESSION_ID.md`, mode 0600, written beside itself and renamed. `latest` holds the newest entries, at most 64 KB together, each cut to 8 KB (Output to its first and last 1 KB). `gaps` are sentences ("The conversation of Codex could not be found."). A conversation of a paused engine is read whole; `since` only fills `since_first`. OpenCode is read by running the `yard` of that computer (Task 4) with a limit of 20 s, killed with its group.
 
 - [ ] Tests: `two_engines_become_one_file_in_order`; `a_conversation_that_is_gone_is_a_gap_and_the_rest_is_written`; `two_agents_in_one_folder_have_a_file_each`; `ten_megabytes_take_less_than_ten_seconds_and_the_answer_stays_small` (answer under 80 KB); `the_page_has_from_and_count`; `a_session_id_that_is_a_path_is_refused`; `the_file_is_for_the_owner_alone`; `a_link_in_the_place_of_the_file_is_not_followed`.
+- [ ] Before writing, when the folder is in a git work tree, make sure `.switchyard/` is in `info/exclude`, as `ignore_state_dir` in `crates/workspace/src/git.rs` does (make it callable from the Runner). An "Existing folder" agent has no such line today, and `git add -A` would commit the conversation. Test: `in_an_existing_repository_the_file_is_not_shown_by_git_status`.
 - [ ] Claude files by `usage::find_transcript`, Codex by `usage::rollouts_of` in both homes that `find_codex_conversation` knows. Commit.
 
 ### Task 7: The first message
@@ -226,9 +229,9 @@ The order and the words are those of "The first message" and "Going back" in the
 `offer_launch` puts `SWITCHYARD_RUN_ID` into the launch's `env` (also for hosts); `yard hook event` and the OpenCode reporter send it.
 
 - [ ] Tests: `an_event_of_a_run_that_is_over_changes_nothing` (Core: end run 1, start run 2, send `Stop` with run 1: state unchanged); `an_event_without_a_run_is_taken_as_before`; `the_hook_sends_the_run_of_its_environment` (yard).
-- [ ] In `hooks.rs` drop the event at the top when `run_id` is in the slot's `ended`. Commit.
+- [ ] In `hooks.rs`, at the top, drop the event when it has a `run_id` and the slot has a run with another id, or no run and the id is in `ended`. Once `Session.engines` is not empty, also drop an event without a `run_id`: `ended` does not outlive Core, and a late event of Claude must not become Codex's conversation. Test: `after_a_switch_an_event_without_a_run_is_dropped`. Commit.
 
-### Task 9: The newest conversation counts
+### Task 9 (Sonnet): The newest conversation counts
 
 **Files:** `crates/core/src/engine/{hooks,sessions,usage}.rs`, `crates/workspace/src/launch.rs`, `crates/runner/src/usage.rs`; tests in `crates/core/tests/engine.rs`, `launch.rs` and `runner/src/usage.rs`.
 
@@ -263,30 +266,56 @@ pub(super) async fn stop_for_switch(&self, id: &str) -> Result<(), RpcError>;
 pub(super) fn leave_stopped(&self, id: &str, on: bool);        // kept in the slot's record
 ```
 
-A claim of the waiting terminal while a switch is under way is held up to 40 s and then gets the new offer. `leave_stopped` keeps `start_waiting_agents` and `terminal_wanted` off this agent until the owner acts (Continue, Retry, a switch). `sessions_retry` takes `mark_busy`.
+- `yard run` claims once after `restart` (`yard/src/run.rs:985`) and gives up after 45 s. Its claim while a switch is under way waits for the lock, 40 s at most, and then gets the new offer. When there is no offer by then, the claim is answered with a conflict, its `claimer` is cleared, and `build_for_claim` does not run: today it would start the old engine again.
+- `stop_for_switch` sets `run.restarting`, a new `StopCause::Switch`, and `slot.claimer` to the run's connection for 60 s with the slot's current terminal status, then notifies `RUN_RESTART` with `run.record.generation` (another generation is ignored by `yard`). `run_over` records nothing for `StopCause::Switch`, as for `Ended`, but keeps `slot.prompt`. `Slot::terminal()` answers the claimer's status while it holds. A run without a connection is ended as `stop_run` does.
+- `leave_stopped` is read where `slot.held` is read: in `idle` of `start_waiting_agents` (`runs.rs:1961`) and in `nothing_offered` (`runs.rs:659`), so a claim is answered with a conflict and nothing is built. `sessions_continue`, `sessions_retry` and a switch clear it. `sessions_retry` takes `mark_busy`.
 
-- [ ] Tests: `the_terminal_stays_and_gets_the_later_launch` (fake `yard run` connection: `restart` notified, `runs.exited`, claim, offer made 1 s later, same connection has it); `without_a_live_run_the_offer_waits_for_a_terminal`; `an_agent_left_stopped_is_not_brought_back_until_the_owner_acts`; `also_after_a_restart_of_core`; `a_retry_while_a_switch_runs_is_refused`; `quitting_during_the_wait_stops_everything`.
+- [ ] Tests: `the_terminal_stays_and_gets_the_later_launch` (fake `yard run` connection: `restart` notified, `runs.exited`, claim, offer made 1 s later, same connection has it); `without_a_live_run_the_offer_waits_for_a_terminal`; `an_agent_left_stopped_is_not_brought_back_until_the_owner_acts`; `also_after_a_restart_of_core`; `a_retry_while_a_switch_runs_is_refused`; `quitting_during_the_wait_stops_everything`; `a_switch_that_ends_without_an_offer_starts_nothing_in_the_waiting_terminal`; `during_the_wait_the_agent_is_not_interrupted_and_no_other_terminal_is_asked_for`.
 - [ ] Commit.
 
-### Task 13 (Sonnet): The switch
+### Task 13a (Sonnet): What can be switched to, and the checks
 
-**Files:** Create `crates/core/src/engine/switch.rs`; modify `mod.rs`, `sessions.rs`, `askers.rs` (`not_an_agent` takes the sentence it refuses with), `remove.rs`; test `crates/core/tests/switch.rs` with the fake programs of `tests/common`.
+**Files:** Create `crates/core/src/engine/switch.rs`; modify `mod.rs`, `askers.rs` (`not_an_agent` takes the sentence it refuses with); test `crates/core/tests/switch.rs` with the fake programs of `tests/common`.
 
-**Consumes:** Tasks 6, 7, 12. **Produces:**
+**Produces:**
 
 ```rust
 pub(super) async fn switch_options(&self, id: &str) -> ApiResult;
-pub(super) async fn switch_engine(&self, call: SwitchEngine) -> ApiResult;     // checks, then the background part
+pub(super) async fn switch_engine(&self, call: SwitchEngine) -> ApiResult;     // the checks here, the work in 13b
 pub(super) fn switch_cancel(&self, id: &str) -> ApiResult;
+```
+
+`warning` comes from `CliCheck.logged_in == Some(false)`. A conversation that may lack a part from before this version (the agent's last event is newer than the end of its known conversation) is a sentence in `gaps`.
+
+- [ ] Tests: `an_engine_that_is_not_installed_changes_nothing`; `a_signed_out_engine_is_available_with_a_warning`; `a_working_agent_needs_when` (`data.why == "working"`); `an_agents_process_is_refused`; `review_and_done_cannot_switch`; `a_host_with_an_older_runner_is_told_to_update`; `a_conversation_from_before_that_may_lack_a_part_is_said`.
+- [ ] Commit.
+
+### Task 13b (Sonnet): The switch
+
+**Files:** `crates/core/src/engine/{switch,sessions,runs}.rs`; test `crates/core/tests/switch.rs`.
+
+**Consumes:** Tasks 6, 7, 12, 13a. **Produces:**
+
+```rust
 pub(super) async fn switch_now(&self, id: &str, to: AgentKind, why: Why, remark: Option<String>, by_itself: bool)
     -> Result<(), SwitchFailure>;                                              // what Tasks 15 and 18 call
 pub(super) enum SwitchFailure { Unavailable(String), Gaps(Vec<String>), Kept(String) }
+pub(super) fn keep_prompt_for(&self, id: &str, agent: AgentKind, text: &str);  // Record.prompt_for: Option<AgentKind>, serde default
 ```
 
-Order as in the spec: check, stop, read, change the record, offer. The message is kept with `keep_prompt` before the launch is offered and used by every retry for all three engines; "Start over" makes it anew. A paused engine with a conversation is resumed with the message as `first_prompt`; one whose conversation is gone starts anew with a full handover and a notice. `idle`: the text goes into a new `LaunchOptions.note`, which `launch_agent` adds to the instructions, with no first prompt (not for OpenCode).
+Order as in the spec: check, stop, read, change the record, offer. The message is kept **before** the record changes, with the engine it is for. `undelivered_prompt` gives it only when `prompt_for` is None or equals `session.agent`. In `resume_with`, a kept message for the session's engine is the first prompt of a never-started engine of any kind, before `compose_prompt`; every retry uses it, and "Start over" makes it anew. A paused engine with a conversation is resumed with the message as `first_prompt`; one whose conversation is gone starts anew with a full handover and a notice. `idle`: the text goes into a new `LaunchOptions.note`, which `launch_agent` adds to the instructions, with no first prompt (not for OpenCode).
 
-- [ ] Tests, each with fake engines: `each_of_six_directions_starts_the_other_with_the_history`; `there_and_back_resumes_the_old_conversation_with_only_what_is_new`; `the_old_one_is_gone_before_the_new_one_starts`; `an_engine_that_is_not_installed_changes_nothing`; `a_working_agent_needs_when` (`data.why == "working"`); `a_gap_is_asked_about_and_accept_goes_on`; `cancel_leaves_the_old_engine_stopped_with_continue`; `a_second_switch_is_refused_as_busy`; `an_agents_process_is_refused`; `finish_during_a_switch_ends_it`; `a_restart_of_core_after_the_record_changed_gives_the_handover_to_the_new_engine`; `a_restart_before_leaves_the_old_one`; `retry_of_an_engine_that_never_started_gives_the_handover_again`; `review_and_done_cannot_switch`; `a_host_with_an_older_runner_is_told_to_update`; `removing_the_agent_removes_its_history_file_only`; `graduating_takes_the_tabs_along`.
-- [ ] List `CAPABILITY_ENGINE_SWITCH` in `system.ping`. Commit in two steps: options and checks, then the switch.
+- [ ] Tests: `each_of_six_directions_starts_the_other_with_the_history`; `there_and_back_resumes_the_old_conversation_with_only_what_is_new`; `the_old_one_is_gone_before_the_new_one_starts`; `a_gap_is_asked_about_and_accept_goes_on`; `cancel_leaves_the_old_engine_stopped_with_continue`; `a_second_switch_is_refused_as_busy`; `retry_of_an_engine_that_never_started_gives_the_handover_again`.
+- [ ] List `CAPABILITY_ENGINE_SWITCH` in `system.ping`. Commit.
+
+### Task 13c (Sonnet): A switch that is interrupted
+
+**Files:** `crates/core/src/engine/{switch,sessions,remove}.rs`; test `crates/core/tests/switch.rs`.
+
+Graduating moves every paused entry's `conversation_id` into its `earlier_conversations` and clears `agent_started`: its next start is new, with the full handover and the sentence about the move.
+
+- [ ] Tests: `a_restart_of_core_after_the_record_changed_gives_the_handover_to_the_new_engine`; `a_restart_before_the_record_changed_does_not_give_the_handover_to_the_old_engine`; `finish_during_a_switch_ends_it`; `removing_the_agent_removes_its_history_file_only`; `after_graduating_a_paused_engine_starts_anew_with_the_move_and_the_handover`.
+- [ ] Commit.
 
 ### Task 14: Reading a paused tab
 
@@ -299,18 +328,28 @@ Order as in the spec: check, stop, read, change the record, offer. The message i
 
 **Files:** `crates/core/src/engine/{switch,limits,hooks,runs}.rs`; tests in `crates/core/tests/switch.rs`.
 
-**Produces:** `async fn ask_app(&self, id, reason: &str, steps: Vec<Step>) -> Typed` (`Typed::{Yes, OwnerInput, No}`, 30 s), taken out of `continue_after_limit` and used by it too; `fn finish_then_switch(&self, id, to, by_itself)`; `WIND_DOWN: &str` with the words of the spec.
+**Produces:** `async fn ask_app(&self, id, reason: &str, steps: Vec<Step>) -> Typed` (`Typed::{Yes, OwnerInput, No}`, 30 s), with a pending map of its own (`type_id` to a oneshot) where `terminals_typed` looks first and returns, so that `continue_after_limit`, `passing.asked` and the counting stay as they are; `fn finish_then_switch(&self, id, to, by_itself)`; `WIND_DOWN: &str` with the words of the spec.
 
-- [ ] Tests: `the_working_engine_is_told_once_and_then_waited_for`; `the_switch_comes_with_the_end_of_the_turn_and_its_last_words_are_handed_over`; `a_running_subagent_of_claude_is_waited_for`; `a_lost_subagent_end_holds_for_ten_minutes_at_most`; `an_open_question_is_waited_for`; `switch_now_and_stay_end_the_waiting`; `a_limit_meanwhile_switches_at_once`; `unsent_text_holds_the_telling_back`; `an_agent_in_the_owners_own_terminal_is_not_told_but_waited_for`; `finish_and_quit_work_while_it_waits`.
+- [ ] Tests: `the_working_engine_is_told_once_and_then_waited_for`; `the_switch_comes_with_the_end_of_the_turn_and_its_last_words_are_handed_over`; `a_running_subagent_of_claude_is_waited_for`; `a_lost_subagent_end_holds_for_ten_minutes_at_most`; `an_open_question_is_waited_for`; `switch_now_and_stay_end_the_waiting`; `a_limit_meanwhile_switches_at_once`; `unsent_text_holds_the_telling_back`; `an_agent_in_the_owners_own_terminal_is_not_told_but_waited_for`; `finish_and_quit_work_while_it_waits`; `removing_during_a_waiting_switch_ends_it`; `an_answer_to_check_empty_counts_nothing_and_raises_no_notice`; `after_stay_it_does_not_go_back_at_the_next_tick`.
+- [ ] `switch_cancel` in phase `finishing` clears `by_itself` of the working entry.
 - [ ] Commit.
 
-### Task 16: What is known of a limit
+### Task 16a: The reset in Claude's log
 
-**Files:** `crates/runner/src/limits.rs` and its op (`Op::ClaudeReset { conversation }` → `Option<DateTime<Utc>>`, from the last 256 KB of the file, only `error == "rate_limit"`), `crates/core/src/engine/{limits,runs}.rs`; tests beside them.
+**Files:** `crates/runner/src/limits.rs` (or a new `limit_log.rs` if that file does not exist) and `Op::ClaudeReset { conversation: String }` → `Option<DateTime<Utc>>` in `ops.rs`; tests beside it.
 
-**Produces:** `State.spent: Vec<Spent { agent, host, until: DateTime<Utc>, known: bool }>`; `fn spent_until(&self, agent, host) -> Option<DateTime<Utc>>` (None: not at a limit as far as is known); `async fn learn_reset(&self, session: &Session)`.
+Reads the last 256 KB of the conversation's file, takes the last `assistant` line, and answers `quotaLimits.resetsAt` only when that line has `error == "rate_limit"`.
 
-- [ ] Tests: `the_reset_is_read_from_the_log` (`resetsAt: 1798492800`); `an_older_stop_in_the_log_is_not_taken`; `without_a_time_it_is_five_hours`; `one_agents_stop_counts_for_all_on_that_computer`; `a_time_learned_later_replaces_the_guess`; `a_fuller_figure_keeps_it_spent`; `exit_at_a_limit_is_interrupted_and_stays_stopped` (exit code 0 with `limit_stop`: not `done`).
+- [ ] Tests: `the_reset_is_read_from_the_log` (`resetsAt: 1798492800`); `an_older_stop_in_the_log_is_not_taken`; `a_line_cut_by_the_start_of_the_piece_is_passed_over`.
+- [ ] Commit.
+
+### Task 16b (Sonnet): What is known of a limit
+
+**Files:** `crates/core/src/engine/{limits,runs,switch}.rs`; tests in `crates/core/tests/{limits,switch}.rs`.
+
+**Produces:** `State.spent: Vec<Spent { agent, host, until: DateTime<Utc>, known: bool }>`; `fn spent_until(&self, agent, host) -> Option<DateTime<Utc>>` (None: not at a limit as far as is known); `async fn learn_reset(&self, session: &Session)`. `switch_options` takes `limit_reached` and `resets_at` from `spent_until`; a switch writes the old engine's into its tab's `limit_resets_at`.
+
+- [ ] Tests: `without_a_time_it_is_five_hours`; `one_agents_stop_counts_for_all_on_that_computer`; `a_time_learned_later_replaces_the_guess`; `a_fuller_figure_keeps_it_spent`; `exit_at_a_limit_is_interrupted_and_stays_stopped` (exit code 0 with `limit_stop`: not `done`); `options_say_which_engine_is_at_its_limit`; `a_paused_tab_keeps_its_reset`.
 - [ ] Commit.
 
 ### Task 17: Which engine is next
@@ -344,6 +383,7 @@ One step in `limits_loop`, before `continue_after_limit`: `async fn on_limit_ste
 **Files:** `crates/core/tests/direct_remote.rs`, fixes where they fail.
 
 - [ ] Tests with the in-process Runner: `an_agent_on_a_host_switches_and_its_history_stays_there`; `a_host_that_goes_away_during_the_reading_leaves_the_old_engine`; `an_opencode_that_the_runner_is_too_old_for_is_not_offered`.
+- [ ] `WriteHandover` on a host waits up to 15 s until the Runner has no run of that session, else answers a gap. Test: `the_hosts_cli_is_gone_before_its_conversation_is_read`.
 - [ ] Commit.
 
 ### Task 20: The real OpenCode through a switch
@@ -412,9 +452,9 @@ Behaviour: the bar is always there; "+" opens a menu with the engines that have 
 
 - Mac: `Limits.swift:226-262`. KDE: `limits.cpp:245-280`. GNOME: `controller.rs:425-447`, `limits.rs TypeRequest`, `limit_typing.rs:40-83`.
 
-`wind_down` types like `limit_reset` but needs no `limit_stop`; `check_empty` types nothing and answers `typed: true` when the line is empty by the same check. An unknown reason stays without an answer.
+`wind_down` types like `limit_reset` but needs no `limit_stop`; `check_empty` types nothing and answers `typed: true` when the line is empty by the same check. An unknown reason stays without an answer. `check_empty` needs no `limit_stop` either, in all three apps: the working engine has none before going back. Without `submitted_at` both reasons answer `failed`, which Core counts as text.
 
-- [ ] Tests: `windDownIsTypedWithoutALimit`, `windDownIsNotTypedOverTheOwnersText` (`owner_input`), `anEmptyLineIsAnsweredWithoutTyping`, `aHalfTypedLineIsAnswered` , `limitResetStillNeedsItsMark`.
+- [ ] Tests: `windDownIsTypedWithoutALimit`, `windDownIsNotTypedOverTheOwnersText` (`owner_input`), `anEmptyLineIsAnsweredWithoutTyping`, `checkEmptyIsAnsweredWithoutALimit`, `aHalfTypedLineIsAnswered`, `limitResetStillNeedsItsMark`.
 - [ ] Commit.
 
 ### Task D1: Words for the owner
@@ -425,11 +465,22 @@ Behaviour: the bar is always there; "+" opens a menu with the engines that have 
 
 ---
 
+### Task R1 (Sonnet): The Mac tests that fail in every full run
+
+**Files:** in `apps/macos/Tests`: `AgentPanelViewTests.swift:88,95`, `PageHeightTests.swift:258`, `QuestionViewTests.swift:441`.
+
+`full` has failed on `main` in at least six runs, each time on the same three tests: `aPanelCoversTheTerminalAndNeverResizesIt` (the window is 736 wide, the test wants more than 800), `aVeryLongListAndTableAreOnScreenQuickly` (9.3 s, limit 4 s), `tabReachesTheButtonsAndSpacePressesThem`. The suite must be green before a tag.
+
+- [ ] Find for each whether the product or the assumption about the job's virtual machine is wrong, with evidence. A test may be changed only so that it still fails when the behaviour it is about breaks; none is skipped or loosened to pass. Commit.
+
+---
+
 ## Together, and the release
 
 - [ ] **Join.** Merge the three app branches into `feat/switch-engine`. `cargo test --workspace`; the KDE and GNOME containers' full tests; `apps/macos/scripts/test.sh`.
 - [ ] **By hand with the real programs** in a throwaway repository, Core and data folder: Claude Code to Codex and back, ask the new one about a word said early; `/clear` before a switch; Codex `/new`; quit the app during a switch. A screenshot of the tabs in each app.
 - [ ] **Final review** of the whole branch by Fable; its findings are fixed test first and reviewed again.
 - [ ] **Version 0.1.33** in `Cargo.toml` and `apps/gnome/Cargo.toml`, lock files, `packaging/release/check-version.sh 0.1.33`.
+- [ ] Migration 4 rewrites the owner's usage tables: run `scripts/upgrade-test` from 0.1.32 with usage rows before tagging.
 - [ ] Pull request; `ci` green; merge. `gh workflow run full.yml --ref main` green. Look at the latest nightly runs.
 - [ ] `git tag v0.1.33 && git push origin v0.1.33`; the `release` workflow publishes; check that the five packages and `update.json` are there and that the release is the latest.
