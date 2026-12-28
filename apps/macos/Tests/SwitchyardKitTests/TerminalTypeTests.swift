@@ -72,6 +72,35 @@ import FakeCoreKit
         #expect(terminal.typed.isEmpty)
     }
 
+    /// The answer lets Core type into the session: it is held to the checks of a typed line.
+    @Test func anEmptyLineIsNotVouchedForUnderADialogOrAfterALateStart() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        terminal.startedAt = Date(timeIntervalSinceNow: -10)
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        terminal.startedAt = Date(timeIntervalSinceNow: -60)
+        try asks(server, store)
+        #expect(await waitUntil { store.session("s1")?.question?.id == "p9" })
+        server.broadcast(request("t2", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers.last == "t2 failed" })
+    }
+
+    /// The words to wind down are for the engine that worked when they were asked for.
+    @Test(arguments: [nil, SwitchPhase.stopping, .reading, .starting])
+    func windDownStopsWhenTheEngineChangesBetweenTheWordsAndReturn(_ phase: SwitchPhase?) async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        store.questions.enterDelay = .milliseconds(500)
+        terminal.onType = {
+            terminal.onType = nil
+            var changed = store.session("s1")!
+            if let phase { changed.switching = Switching(to: .codex, phase: phase) } else { changed.agent = .codex }
+            server.broadcast(.sessionChanged(changed))
+        }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        #expect(terminal.typed == [steps[0]])
+    }
+
     private func asks(_ server: FakeCoreServer, _ store: AppStore) throws {
         var asking = try #require(store.session("s1"))
         asking.question = Question(id: "p9", kind: .permission, title: "Wants to run a command", text: "ls", detail: "ls", yesNo: true)

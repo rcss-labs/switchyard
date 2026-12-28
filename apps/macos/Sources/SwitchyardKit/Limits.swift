@@ -246,13 +246,12 @@ extension AppStore {
         guard request.submittedAt != nil else { return .failed }
         guard !isRestarting, typingAfterLimit.insert(id).inserted else { return .failed }
         defer { typingAfterLimit.remove(id) }
-        // check_empty has no steps: it types nothing, and the empty line is its answer.
-        let steps = request.reason == "check_empty" ? [] : request.steps
         // As it was before the first step, and then after each of the app's own.
         var mark = terminal.inputAt
         var pasted = false
-        for step in steps {
-            if case .key(.enter) = step, pasted { try? await Task.sleep(for: questions.enterDelay) }
+        // A wind-down is for the engine that works now: not for the one a switch brings.
+        let engine = request.reason == "wind_down" ? session(id)?.agent : nil
+        func objection() -> NotTyped? {
             guard let now = questions.terminal?(id), now === terminal, terminal.canType else { return .noTerminal }
             guard terminal.inputAt == mark else { return .ownerInput }
             if needsMark, session(id)?.limitStop == nil { return .noMark }
@@ -260,6 +259,17 @@ extension AppStore {
             guard session(id)?.question?.kind.isDialog != true else { return .failed }
             // A program started since may still be loading, or ask something.
             guard let started = terminal.startedAt, let submitted = request.submittedAt, started < submitted else { return .failed }
+            if request.reason == "wind_down" {
+                guard let session = session(id), session.agent == engine else { return .failed }
+                if let phase = session.switching?.phase, [.stopping, .reading, .starting].contains(phase) { return .failed }
+            }
+            return nil
+        }
+        if let why = objection() { return why }
+        // check_empty has no steps: it types nothing, and the empty line is its answer.
+        for step in request.reason == "check_empty" ? [] : request.steps {
+            if case .key(.enter) = step, pasted { try? await Task.sleep(for: questions.enterDelay) }
+            if let why = objection() { return why }
             switch step {
             case .key(let key): terminal.press(key, intoDialog: !pasted)
             case .paste(let text):
