@@ -160,3 +160,38 @@ async fn told(listener: &mut Client) -> Vec<Value> {
     }
     events
 }
+
+/// Stores an engine of the session that is paused: its conversation is not the working one's.
+fn pause_engine(rig: &Rig, id: &str, agent: &str, conversation: &str) {
+    let store = rig.store();
+    let mut session = store
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    let tab = json!({"agent": agent, "conversation_id": conversation});
+    session.engines.push(serde_json::from_value(tab).unwrap());
+    store.upsert_session(&session).unwrap();
+}
+
+#[tokio::test]
+async fn a_hit_in_a_paused_conversation_names_its_agent() {
+    let mut rig = rig().await;
+    conversation(&rig, &rig.root.display().to_string());
+    let id = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    pause_engine(&rig, &id, "claude", ID);
+    assert_eq!(hit(&mut rig).await["session_id"], json!(id));
+}
+
+#[tokio::test]
+async fn a_paused_conversation_is_not_continued_by_a_second_agent() {
+    let mut rig = rig().await;
+    conversation(&rig, &rig.root.display().to_string());
+    let id = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    pause_engine(&rig, &id, "claude", ID);
+    hit(&mut rig).await;
+    let key = format!("claude:{ID}");
+    let (code, message) = rig.err("search.continue", json!({"key": key})).await;
+    assert_eq!(code, -32005, "{message}");
+}

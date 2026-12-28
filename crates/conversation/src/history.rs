@@ -50,6 +50,11 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
+    /// Writes a line between entries that is none of them.
+    pub fn note(&mut self, text: &str) -> io::Result<()> {
+        writeln!(self.out, "> {}\n", one_line(text))
+    }
+
     /// Writes one entry and returns its number, which counts over all parts.
     pub fn entry(&mut self, entry: &Entry) -> io::Result<u32> {
         let who = match entry.who {
@@ -88,7 +93,7 @@ impl<W: Write> Writer<W> {
 
 /// One `~` more than the longest run of `~` anywhere in the text, and at least four, so that no
 /// line of the text can close the fence, indented or not.
-fn fence_for(text: &str) -> String {
+pub fn fence_for(text: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
     for byte in text.bytes() {
