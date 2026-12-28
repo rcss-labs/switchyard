@@ -38,6 +38,7 @@ mod oldtmux;
 mod on_limit;
 mod opencode;
 mod own_file;
+mod paused;
 mod plan;
 mod procs;
 mod programs;
@@ -54,6 +55,7 @@ pub(crate) mod servers;
 mod sessions;
 mod slack_marks;
 mod suggest;
+mod switch;
 mod taught;
 mod teach;
 mod teach_files;
@@ -687,11 +689,11 @@ impl Api for Engine {
             Call::RunsClaim(_)
             | Call::RunsStopAll(_)
             | Call::TerminalsRegister(_)
-            | Call::ConnectorsConnect(_)
-            | Call::SessionsSwitchOptions(_)
-            | Call::SessionsSwitchEngine(_)
-            | Call::SessionsSwitchCancel(_)
-            | Call::SessionsConversation(_) => Err(unknown_method(&call)),
+            | Call::ConnectorsConnect(_) => Err(unknown_method(&call)),
+            Call::SessionsConversation(p) => self.conversation_page(p).await,
+            Call::SessionsSwitchOptions(p) => self.switch_options(&p.id).await,
+            Call::SessionsSwitchEngine(p) => self.switch_engine(p).await,
+            Call::SessionsSwitchCancel(p) => self.switch_cancel(&p.id),
             Call::SessionsOnLimit(p) => self.sessions_on_limit(p),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,

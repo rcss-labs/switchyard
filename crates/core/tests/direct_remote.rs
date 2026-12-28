@@ -3,7 +3,8 @@
 mod common;
 
 use common::direct::{
-    created_for, id_of, rig_on, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
+    created_for, id_of, old_runner, rig_on, rig_with, with_secret, RemoteHost, Rig, DOING,
+    MARKER_SECRET,
 };
 use common::yumdrake::{self, AGENTS, OWNERS, SERVER};
 use common::Client;
@@ -394,34 +395,6 @@ async fn a_host_can_be_checked_and_what_was_found_is_remembered() {
         rig.err("hosts.check", json!({"name": "nobody"})).await.0,
         error_code::NOT_FOUND
     );
-}
-
-/// A Runner from before direct runs. Returns the protocols Core asked for.
-fn old_runner(host: &RemoteHost) -> std::sync::Arc<std::sync::Mutex<Vec<u64>>> {
-    let listener = tokio::net::UnixListener::bind(host.run_dir.join("control.sock")).unwrap();
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = asked.clone();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let (r, mut w) = stream.into_split();
-                let mut lines = BufReader::new(r).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let req: Value = serde_json::from_str(&line).unwrap();
-                    let mut result = json!({});
-                    if req["method"] == "runner.hello" {
-                        let protocol = req["params"]["protocol"].as_u64().unwrap();
-                        seen.lock().unwrap().push(protocol);
-                        result = json!({"runner_version": "0.1.1", "protocol": 1});
-                    }
-                    let answer = json!({"jsonrpc": "2.0", "id": req["id"], "result": result});
-                    let _ = w.write_all(format!("{answer}\n").as_bytes()).await;
-                }
-            });
-        }
-    });
-    asked
 }
 
 #[tokio::test]
