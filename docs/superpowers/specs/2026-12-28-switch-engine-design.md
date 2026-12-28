@@ -115,21 +115,23 @@ Switch engine at a limit          [ on ]
 - **Unsent text.** Only the app knows what is typed at the prompt. Before a switch by itself Core asks the app that has the terminal, by the same check that guards typing after a reset (`docs/api.md`, "Typing after a reset"). No answer within 30 seconds, or an app that does not know the question, counts as text.
 - **When it is turned on**, for one agent or in Settings, while an agent that it covers already waits at a limit, it acts at once. A stop from before a restart of Core or the app is left to the owner, so that opening the app does not move many agents.
 - **Many agents** stop together, because a limit belongs to the plan. They switch one after the other, 20 seconds apart (`BETWEEN_AGENTS`), and the limit of the next engine is looked at before each.
+- **Typing into the working engine** goes through the app that has the terminal (`terminal_type` with a new reason), and the check in all three apps has to allow it without a `limit_stop`. An agent in a terminal outside the app cannot be told: there the end of the turn is waited for without telling. Whether OpenCode takes such a message within the turn has to be tried.
 - **What is known of a limit** is kept for each engine and computer, not for each agent, so that one agent's stop also counts for the others.
 - **It does not switch** when the owner has unsent text at the prompt, when a conversation could not be read whole, or when the app has no terminal for the agent. The buttons on the limit line stay, and the notice says why.
 - **The new engine does not start:** the next one in the order is tried, each once. When none starts, the record goes back to the engine that stopped, with its limit stop, as an interrupted agent with the buttons, and the notice names the reasons. A question of the new engine before it begins (trust this folder, a login) is no failure: the owner gets a notice that it asks in its terminal, and nothing else is tried.
 - **Back to the preferred engine (decided by the owner).** When the limit of an engine higher in the order is over, the agent goes back to it, also when the engine it has still has room. Example: Claude Code is first and stops at its limit, Codex takes over, Claude Code's limit is new at 18:40: the agent goes back to Claude Code then.
   - **A clean cutoff (decided by the owner).** Nothing is stopped in the middle. The engine that works starts no new task, finishes what it has begun, and only then everything moves.
-    1. When the reset has passed, Core tells the working engine, as `sessions.tell` does: "Finish the task you are on and start no new one. Then stop, and say what is done, what is left and what to know for going on. Claude Code takes over from you."
+    1. When the reset has passed, Core tells the working engine, as `sessions.tell` does: "Finish the task you are on and start no new one. Wait for commands you left running in the background, or say that they still run. Then stop, and say what is done, what is left and what to know for going on. Claude Code takes over from you."
     2. The agent shows "Codex is finishing its task, then Claude Code goes on", with "Switch now" and "Stay with Codex". `Session.switching` has the phase `finishing`.
-    3. When the turn is over and none of its subagents or commands that Core knows of still runs, the switch happens. The closing words of the engine are in the handover, word for word.
+    3. When the turn is over, the switch happens. The end of the turn as the engine tells it decides; for Claude Code, Core also counts the subagents it was told of, and does not wait for a count it is not sure of (after a restart of Core, or 10 minutes after the end of the turn). Commands in the background are not seen by Core: what still runs is ended with the engine, and the handover says so. The closing words of the engine are in the handover, word for word.
     4. The message to the preferred engine says to go on with what is left; when nothing is left, to wait for the owner.
-  - An agent whose turn is over already when the reset passes needs no telling and moves at once.
+  - An agent whose turn is over already when the reset passes needs no telling and moves at once, but nothing is sent to the preferred engine: its conversation is opened and waits for the owner, so that idle agents do not spend the new limit. The handover is then given with Switchyard's instructions for that start (system prompt or configuration), which for OpenCode is not possible: there it goes with a message.
   - There is no time limit: a long task is waited for. An open question waits for the owner's answer. When the working engine reaches its own limit meanwhile, the agent moves at once, as at any limit.
   - The telling is a request: an engine may still begin something new in the same turn. The switch waits for the end of the turn in any case.
   - "Stay with Codex" keeps the engine until its next limit, like one chosen by hand.
-  - The reset is the one of the stop: the latest of the windows that were full. The figures may be old, since the engine did not run here meanwhile. If it is at a limit again, it stops at once, that stop brings a new reset, and the order is asked again.
-  - It needs a reset time that is known and past, with every window of that engine below its limit. Without one the agent stays until the next limit.
+  - **Knowing the reset time.** Claude Code's limit event names no time, and Core learns it only from a status line that may come later, while a switch by itself stops Claude at once. So before the switch Core reads the time from the end of Claude's log (`quotaLimits … resetsAt`, seen on 2026-12-23, not documented) and else waits up to 10 seconds for the status line. A time that is learned later, from any agent on that computer, still counts. If none is known, the limit counts as over 5 hours after the stop.
+  - **When a limit counts as over:** the latest known reset has passed and no newer figure shows a full window. More cannot be known of an engine that does not run. If it is at a limit after all, it stops, that stop brings a new reset, and the order is asked again.
+  - This holds from OpenCode too: going back depends on the preferred engine's limit, not on the working one's.
   - Only an agent that Switchyard moved by itself goes back by itself. An engine that the owner chose by hand, or started the agent with, stays until its next limit (our call).
   - Unsent text at the prompt holds both the telling and the switch back until it is sent.
   - The notice: "FIX-214 is back with Claude Code: its limit is over."
@@ -176,7 +178,7 @@ An engine that was here before resumes its own conversation. Its message has the
 ## Reading each engine's conversation
 
 - **Claude Code and Codex:** their files, through the Runner of the computer the agent runs on. All conversations the agent had there count (`earlier_conversations` too).
-- **A conversation the owner began inside the program** (`/clear`, `/new`) is not known to Core today, and the handover would miss the newest work. So Core takes the new id from the events and keeps the one before in `earlier_conversations`, for all three engines. This also changes what a restart resumes: the newest conversation, no longer the first. Whether Claude Code names the new id in `SessionStart` after `/clear` has to be tried first. For an agent where this happened before the update, the ids are not known; the sheet says that parts may be missing when the last thing Core heard is newer than the end of the conversation it knows.
+- **A conversation the owner began inside the program** (`/clear`, `/new`) is not known to Core today, and the handover would miss the newest work. So Core takes the new id from the events and keeps the one before in `earlier_conversations`, for all three engines. This also changes what a restart resumes: the newest conversation, no longer the first. Whether Claude Code names the new id in `SessionStart` after `/clear` has to be tried first. A Claude conversation has the agent's own id today, and usage reads only that file: both have to go by the tracked ids, also so that "Start over" can begin a second one. For an agent where this happened before the update, the ids are not known; the sheet says that parts may be missing when the last thing Core heard is newer than the end of the conversation it knows.
 - **OpenCode:** its database is not read. Its own server is asked over the interface that `yard run` uses already (`GET /api/session/ID/message`). The server of a stopped agent is gone, so the Runner starts one for the reading, on loopback with a fresh password, and stops it. This makes no model request. Paging through a long conversation, and reading without a run, are **not tested**: OpenCode is not installed on the computer this was written on. The first task of the plan is to try it with the real program, OpenCode 2.6.7 or newer, and record fixtures.
 
 If a conversation cannot be read, the switch does not go on silently. The owner is told what is missing and may switch with what there is, or cancel.
@@ -198,6 +200,10 @@ If a conversation cannot be read, the switch does not go on silently. The owner 
 3. Read the conversations and write the history file.
 4. Change the record, drop the open questions, and end the limit stop of this agent (what is known of the engine's limit stays), so that nothing is typed later.
 5. Offer the launch; the waiting `yard run` takes it. Without one, a terminal is opened as for any launch.
+
+The lock is held from 1 to 5 only. `finishing` and `asks` can last for hours, and Finish, Retry and Stop have to work meanwhile; each of them ends the waiting switch.
+
+Core restarts an interrupted agent by itself today. An agent that waits in `asks`, that was ended with `/exit` at a limit, or for which no engine started gets a mark, "leave it stopped", that the owner's next action takes away. After a rollback the first engine is started again with its message when its limit is over, since nothing is typed into a program that was started again.
 
 A failure in 3, or a cancel, leaves an interrupted agent with the old engine and "Continue". After a crash of Core the record decides: before 4 it is an interrupted agent with the old engine, after 4 one with the new engine.
 
@@ -233,7 +239,7 @@ A failure in 3, or a cancel, leaves an interrupted agent with the old engine and
 
 ## Order of the work
 
-1. Try with the real programs: the OpenCode reading, the new id after `/clear` and `/new`. Then the shared reader and the history file.
+1. Try with the real programs: the OpenCode reading, the new id after `/clear` and `/new`, the reset time in Claude's log at a real limit. Then the shared reader and the history file.
 2. Core: record, switch, message, limits, usage. Then remote hosts.
 3. The Mac app, then KDE and GNOME, against the same contract.
 4. `docs/agents.md`, `docs/api.md`, `docs/opencode.md`.
