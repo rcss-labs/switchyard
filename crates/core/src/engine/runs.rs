@@ -102,8 +102,6 @@ struct Switch {
     conn: Option<u64>,
     /// Agents were stopped meanwhile: that terminal gets nothing.
     cancelled: bool,
-    /// The host's Runner has reported the end of the run.
-    confirmed: bool,
 }
 
 struct Run {
@@ -209,6 +207,8 @@ struct Slot {
     switch: Option<Switch>,
     /// Counts the switches begun, so that a claim sees one that began while it waited.
     switches: u64,
+    /// A run on a host that was stopped to switch, until the host's Runner reports its end.
+    unconfirmed: Option<String>,
 }
 
 impl Slot {
@@ -1212,6 +1212,9 @@ impl Engine {
             if from_host.is_none() {
                 run.record.process = Some(process);
                 run.record.proven = proven;
+            } else {
+                // A CLI that starts there means that the Runner has ended the ones before.
+                inner.slot(&id).unconfirmed = None;
             }
         }
         // What the run before this one asked or could not see is over before anybody hears that
@@ -1247,8 +1250,17 @@ impl Engine {
         self.forget_blind(id);
         let mut in_doubt = false;
         // A switch that this Core knows nothing of.
-        let forgotten =
-            run.as_ref().is_none_or(|r| r.stop.is_none()) && self.runs().slot(id).left_stopped;
+        let forgotten = {
+            let mut inner = self.runs();
+            let slot = inner.slot(id);
+            let unknown = slot.switch.is_none();
+            slot.left_stopped
+                && run.as_ref().is_none_or(|r| match r.stop {
+                    None => true,
+                    Some(StopCause::TakeOver | StopCause::All(_)) => unknown,
+                    Some(StopCause::Ended | StopCause::Switch) => false,
+                })
+        };
         let offered = {
             let mut inner = self.runs();
             let closed_by = match (&run, exit.cause) {
@@ -1366,45 +1378,35 @@ impl Engine {
             return;
         }
         let mut changes = self.runs.changed.subscribe();
-        let switching = self
-            .runs()
-            .slots
-            .get(&p.session_id)
-            .and_then(|s| s.run.as_ref())
-            .is_some_and(|r| r.stop == Some(StopCause::Switch));
-        let came = async {
-            loop {
-                let open = self
-                    .runs()
+        let asked = tokio::time::Instant::now();
+        loop {
+            // Looked at each time: a switch may begin while the report is held.
+            let limit = {
+                let inner = self.runs();
+                let run = inner
                     .slots
                     .get(&p.session_id)
                     .and_then(|s| s.run.as_ref())
-                    .is_some_and(|r| {
-                        r.record.run_id == p.run_id
-                            && (r.record.message || r.stop == Some(StopCause::Switch))
-                    });
-                if !open || changes.changed().await.is_err() {
-                    return;
+                    .filter(|r| r.record.run_id == p.run_id);
+                match run {
+                    Some(r) if r.stop == Some(StopCause::Switch) => HOSTS_WORD_IN_A_SWITCH,
+                    Some(r) if r.record.message => HOSTS_WORD,
+                    _ => return,
                 }
+            };
+            let changed = tokio::time::timeout_at(asked + limit, changes.changed()).await;
+            if !matches!(changed, Ok(Ok(()))) {
+                return;
             }
-        };
-        let limit = match switching {
-            true => HOSTS_WORD_IN_A_SWITCH,
-            false => HOSTS_WORD,
-        };
-        let _ = tokio::time::timeout(limit, came).await;
+        }
     }
 
     /// The host's Runner reports the end of a run.
     pub(crate) fn note_hosts_word(&self, p: &RunExited) {
         let mut inner = self.runs();
         let slot = inner.slot(&p.session_id);
-        let known = slot
-            .run
-            .as_ref()
-            .is_some_and(|r| r.record.run_id == p.run_id);
-        if let Some(switch) = slot.switch.as_mut().filter(|_| known) {
-            switch.confirmed = true;
+        if slot.unconfirmed.as_ref() == Some(&p.run_id) {
+            slot.unconfirmed = None;
         }
     }
 
@@ -1825,8 +1827,17 @@ impl Engine {
 
     /// `sessions.continue`.
     pub(crate) async fn sessions_continue(&self, id: &str) -> ApiResult {
-        // A switch of the engine holds this: Continue would undo what it decides.
-        let _busy = self.mark_busy(id)?;
+        // A switch of the engine that holds this refuses at once: Continue would undo what it
+        // decides. Whatever else holds it is waited for.
+        let switches = self.runs().slot(id).switches;
+        let _busy = match self.mark_busy(id) {
+            Ok(busy) => busy,
+            Err(refusal) if self.runs().slot(id).switch.is_some() => return Err(refusal),
+            Err(_) => self.wait_until_free(id).await?,
+        };
+        if self.runs().slot(id).switches != switches {
+            return Err(conflict("the session is busy; try again in a moment"));
+        }
         let session = self.session(id)?;
         if session.state != SessionState::WaitingOnMe
             || session.waiting_reason != Some(WaitingReason::Interrupted)
@@ -1952,7 +1963,6 @@ impl Engine {
             let mut switch = Switch {
                 conn: about_to_claim.map(|r| r.conn),
                 cancelled: false,
-                confirmed: false,
             };
             let mut kept = about_to_claim.map(|r| (r.conn, r.terminal));
             let target = slot.run.as_mut().map(|run| {
@@ -1979,11 +1989,17 @@ impl Engine {
                 });
             }
             slot.switch = Some(switch);
+            if remote {
+                if let Some((run_id, ..)) = &target {
+                    slot.unconfirmed = Some(run_id.clone());
+                }
+            }
             (was_left_stopped, target)
         };
         self.slot_changed(id);
         let Some((run_id, generation, conn, quitting)) = target else {
-            return Ok(());
+            // Also a second try after an error: nothing is known to be better than before.
+            return self.check_stopped(id).await;
         };
         let mut limit = STOP_LIMIT;
         if remote {
@@ -1997,7 +2013,16 @@ impl Engine {
             None => {
                 // On a host only its Runner knows when the CLI is gone.
                 let word = HOSTS_WORD_IN_A_SWITCH;
-                if !remote || !self.run_is_gone(id, &run_id, changes.clone(), word).await {
+                let gone = remote && self.run_is_gone(id, &run_id, changes.clone(), word).await;
+                // Its `yard run` may be back meanwhile; it was then told to restart.
+                let adopted = remote
+                    && self
+                        .runs()
+                        .slots
+                        .get(id)
+                        .and_then(|s| s.run.as_ref())
+                        .is_some_and(|r| r.conn.is_some());
+                if !gone && !adopted {
                     self.end_left_behind(id, &run_id);
                 }
             }
@@ -2023,7 +2048,12 @@ impl Engine {
                 "the agent is still running; try again in a moment",
             ));
         }
-        if remote && !self.runs().slot(id).switch.is_some_and(|s| s.confirmed) {
+        self.check_stopped(id).await
+    }
+
+    /// What has to be so, besides the run being gone, for a stop to switch to have worked.
+    async fn check_stopped(&self, id: &str) -> Result<(), RpcError> {
+        if self.runs().slot(id).unconfirmed.is_some() {
             let mut error = conflict("the host has not confirmed that the agent stopped");
             error.data = Some(json!({"reason": STOP_NOT_CONFIRMED}));
             return Err(error);

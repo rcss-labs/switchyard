@@ -1657,6 +1657,23 @@ async fn a_stop_that_the_host_does_not_confirm_says_so() {
     // `yard run` gives a call 10 s.
     assert!(answered >= Duration::from_secs(7), "{answered:?}");
     assert!(answered < Duration::from_secs(10), "{answered:?}");
+    // A second try finds no run any more, and knows no more than the first.
+    let error = switch.stop().await.unwrap_err();
+    assert_eq!(
+        error.data,
+        Some(json!({"reason": "stop_not_confirmed"})),
+        "{error:?}"
+    );
+    let report = over(&run, "terminal_closed");
+    ok(&mut run.there, "runs.exited", report).await;
+    // The Runner passes it on after it has answered.
+    for _ in 0..100 {
+        if switch.stop().await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the word of the host was not taken");
 }
 
 #[tokio::test]
@@ -1742,4 +1759,60 @@ async fn a_switch_that_fits_between_two_resumes_is_not_resumed_again() {
 #[tokio::test]
 async fn an_agent_left_stopped_between_two_resumes_stays_stopped() {
     switched_while_the_loop_is_busy(false).await;
+}
+
+#[tokio::test]
+async fn a_switch_that_begins_while_an_exit_report_is_held_waits_for_the_host_too() {
+    let (mut rig, host) = remote().await;
+    host.install("opencode", "exit 0");
+    let asked = json!({"host": "box", "agent": "opencode", "first_prompt": "x"});
+    let id = id_of(&rig.scratch(asked).await);
+    let mut first = started(&rig, &host, &id).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "x"}))
+        .await;
+    let report = over(&first, "terminal_closed");
+    ok(&mut first.there, "runs.exited", report.clone()).await;
+    ok(&mut first.here, "runs.exited", report).await;
+    // This one is started with a message, so the report of this side is held for the host's.
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let mut run = started(&rig, &host, &id).await;
+    let report = over(&run, "exited");
+    run.here.send(3, "runs.exited", report).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let switch = engine.switch_for_test(&id).unwrap();
+    let report = over(&run, "terminal_closed");
+    let ends = async {
+        // Longer than a report is held without a switch.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        ok(&mut run.there, "runs.exited", report).await;
+    };
+    let (stopped, ()) = tokio::join!(switch.stop(), ends);
+    stopped.unwrap();
+}
+
+#[tokio::test]
+async fn a_remote_run_adopted_during_a_switch_is_left_to_its_terminal() {
+    let (mut rig, host) = remote().await;
+    let mut run = running(&mut rig, &host).await;
+    run.here = Client::connect(&rig.cfg.socket_path).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let switch = engine.switch_for_test(&run.id).unwrap();
+    let adopt = json!({"session_id": run.id, "run_id": run.run_id, "generation": run.generation,
+        "pid": run.cli.id(), "pgid": run.cli.id(),
+        "process_start_time": common::direct::start_time(run.cli.id())});
+    let report = over(&run, "restart");
+    let word = over(&run, "terminal_closed");
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        run.here.send(3, "runs.adopt", adopt).await;
+        // Slower than the word of the host is waited for.
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        assert!(run.cli.try_wait().unwrap().is_none(), "Core ended it");
+        run.here.send(4, "runs.exited", report).await;
+        ok(&mut run.there, "runs.exited", word).await;
+    };
+    let (stopped, ()) = tokio::join!(switch.stop(), ends);
+    stopped.unwrap();
 }
