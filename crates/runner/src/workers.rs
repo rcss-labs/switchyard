@@ -27,7 +27,7 @@ const STEPS: usize = 30;
 pub struct WorkersAsk {
     pub id: String,
     pub agent: AgentKind,
-    /// Codex's own ids of the conversations.
+    /// The CLI's own ids of the conversations, the current one last.
     pub conversations: Vec<String>,
     /// The agent's CLI runs now.
     pub alive: bool,

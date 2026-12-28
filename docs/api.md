@@ -1393,13 +1393,14 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
 
 ```json
 {"from":"2026-11-23","to":"2026-12-22","times_since":"2026-12-22T08:00:00Z",
- "entries":[{"day":"2026-12-22","session_id":"s1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5,"unpriced_models":[]}}],
+ "entries":[{"day":"2026-12-22","session_id":"s1","agent":"claude","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5,"unpriced_models":[]}}],
  "sessions":[{"id":"s1","name":"Move dev Mongo","agent":"claude","repo":"infra","state":"running","created_at":"...","ended_at":null,
               "worked_seconds":5400,"waited_seconds":600,"pull_request":true}]}
 ```
 
 - Days are local calendar days of the computer Core runs on (midnight to midnight, daylight saving respected); `usage.summary` and `usage.history` cut them the same way, and so do the times below. Days of a session whose transcript no longer exists keep the figures recorded earlier, which were cut at UTC midnight.
-- `model` is null for days recorded before Core kept the model. A log that names no model is reported as `<unknown>`. A day and session has either entries with a model or one without, never both, so entries can be summed.
+- An entry's `agent` is the engine that used it: an agent that switched engines has entries for each, and `sessions[].agent` is only the one it works with now. It is left out when the engine is not known (usage of an agent removed before engines were recorded); clients then use the session's.
+- `model` is null for days recorded before Core kept the model. A log that names no model is reported as `<unknown>`. A day, session and engine has either entries with a model or one without, never both, so entries can be summed.
 - `sessions` lists every session with an entry in the period or active in it. A session that was discarded keeps its name, agent and repository here (`state` is null only when the session row was deleted).
 - A session deleted before Core kept history (an upgrade from v0.1.0) has usage but no record of its own. It is still listed, with only what is known: `name`, `agent` and `created_at` are null (the tool is given only when a recorded model names it), as are `repo`, `state`, `ended_at`, `worked_seconds` and `waited_seconds`; `pull_request` is false. Clients show "Not available" for the null fields and place the session by its entries.
 - `worked_seconds` (preparing, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.

@@ -661,7 +661,7 @@ impl CodexTotals {
 /// priced on its increase over the previous total, at the model of the latest
 /// `turn_context`. With `day`, only increases from events on that UTC day count.
 pub fn parse_codex_session(text: &str, day: Option<NaiveDate>, prices: &PriceTable) -> UsageReport {
-    let mut days = codex_by(text, &utc_bucket(day), prices);
+    let mut days = codex_by(&[text], &utc_bucket(day), prices);
     days.remove(&day.unwrap_or_default()).unwrap_or_default()
 }
 
@@ -671,44 +671,55 @@ pub fn parse_codex_days(
     zone: &dyn DayZone,
     prices: &PriceTable,
 ) -> BTreeMap<NaiveDate, UsageReport> {
-    codex_by(text, &zone_bucket(zone), prices)
+    codex_by(&[text], &zone_bucket(zone), prices)
 }
 
-fn codex_by(
-    text: &str,
+/// The same for several conversations, each given as its whole log: every one counts from zero.
+pub fn parse_codex_conversations<T: AsRef<str>>(
+    conversations: &[T],
+    zone: &dyn DayZone,
+    prices: &PriceTable,
+) -> BTreeMap<NaiveDate, UsageReport> {
+    codex_by(conversations, &zone_bucket(zone), prices)
+}
+
+fn codex_by<T: AsRef<str>>(
+    conversations: &[T],
     bucket: &Bucket<'_>,
     prices: &PriceTable,
 ) -> BTreeMap<NaiveDate, UsageReport> {
-    let mut model: Option<String> = None;
-    let mut previous = CodexTotals::default();
     let mut by_day: BTreeMap<NaiveDate, Vec<Turn>> = BTreeMap::new();
-    for raw in text.lines() {
-        let Ok(line) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        match line["type"].as_str() {
-            Some("turn_context") => {
-                if let Some(name) = line["payload"]["model"].as_str() {
-                    model = Some(name.to_string());
+    for text in conversations {
+        let mut model: Option<String> = None;
+        let mut previous = CodexTotals::default();
+        for raw in text.as_ref().lines() {
+            let Ok(line) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            match line["type"].as_str() {
+                Some("turn_context") => {
+                    if let Some(name) = line["payload"]["model"].as_str() {
+                        model = Some(name.to_string());
+                    }
                 }
-            }
-            Some("event_msg") if line["payload"]["type"].as_str() == Some("token_count") => {
-                let info = &line["payload"]["info"]["total_token_usage"];
-                if !info.is_object() {
-                    continue;
+                Some("event_msg") if line["payload"]["type"].as_str() == Some("token_count") => {
+                    let info = &line["payload"]["info"]["total_token_usage"];
+                    if !info.is_object() {
+                        continue;
+                    }
+                    let totals = CodexTotals::from(info);
+                    let mut turn = totals.since(&previous);
+                    previous = totals;
+                    let Some(day) = bucket(&line) else {
+                        continue;
+                    };
+                    turn.model = model.clone();
+                    turn.prompt_tokens =
+                        line["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64();
+                    by_day.entry(day).or_default().push(turn);
                 }
-                let totals = CodexTotals::from(info);
-                let mut turn = totals.since(&previous);
-                previous = totals;
-                let Some(day) = bucket(&line) else {
-                    continue;
-                };
-                turn.model = model.clone();
-                turn.prompt_tokens =
-                    line["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64();
-                by_day.entry(day).or_default().push(turn);
+                _ => {}
             }
-            _ => {}
         }
     }
     by_day

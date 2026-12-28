@@ -1385,3 +1385,189 @@ async fn changes_of_the_taught_text_are_told_no_oftener_than_those_of_the_plan()
     assert!(!plan_changed(&mut listener, 1_500).await, "at once");
     assert!(plan_changed(&mut listener, 10_000).await, "later");
 }
+
+// ---- the owner begins a new conversation inside the agent ----
+
+const CLEARED: &str = "0b6d2c1e-8f4a-4d0e-9a1b-2c3d4e5f6a7b";
+
+async fn begins(rig: &mut Rig, id: &str, source: &str, conversation: &str) {
+    let payload = json!({"source": source, "session_id": conversation});
+    rig.event(id, "SessionStart", payload).await;
+}
+
+/// The current conversation of the agent, and those before it.
+async fn conversations(rig: &mut Rig, id: &str) -> (Value, Value) {
+    let s = rig.session(id).await;
+    (
+        s["conversation_id"].clone(),
+        s["earlier_conversations"].clone(),
+    )
+}
+
+/// The agent's terminal closes and another one is opened for it.
+async fn restarted(rig: &mut Rig, id: &str, yard: Yard) -> (Yard, Launch) {
+    yard.close_terminal();
+    yard.ended().await;
+    rig.wait_terminal(id, "none").await;
+    let yard = rig.yard(id).await;
+    let launch = yard.launch();
+    (yard, launch)
+}
+
+fn claude_transcript(rig: &Rig, conversation: &str) {
+    let project = rig.cfg.home.join(".claude/projects/fake");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
+}
+
+fn pair(launch: &Launch, a: &str, b: &str) -> bool {
+    launch.argv.windows(2).any(|w| w[0] == a && w[1] == b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_clear_the_new_conversation_is_resumed() {
+    let mut rig = rig().await;
+    let (id, yard, _) = launched(&mut rig, json!({"first_prompt": "hello"})).await;
+    begins(&mut rig, &id, "startup", &id).await;
+    rig.event(&id, "UserPromptSubmit", json!({"session_id": id}))
+        .await;
+    rig.event(
+        &id,
+        "SessionEnd",
+        json!({"session_id": id, "reason": "clear"}),
+    )
+    .await;
+    begins(&mut rig, &id, "clear", CLEARED).await;
+    begins(&mut rig, &id, "clear", CLEARED).await;
+    rig.event(&id, "UserPromptSubmit", json!({"session_id": CLEARED}))
+        .await;
+    assert_eq!(
+        conversations(&mut rig, &id).await,
+        (json!(CLEARED), json!([id]))
+    );
+
+    claude_transcript(&rig, &id);
+    claude_transcript(&rig, CLEARED);
+    let (_yard, again) = restarted(&mut rig, &id, yard).await;
+    assert!(pair(&again, "--resume", CLEARED), "{:?}", again.argv);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleared_conversation_with_nothing_said_starts_blank() {
+    let mut rig = rig().await;
+    for agent in ["claude", "codex"] {
+        let extra = json!({"agent": agent, "first_prompt": "the task"});
+        let (id, yard, _) = launched(&mut rig, extra).await;
+        begins(&mut rig, &id, "startup", "0a-first").await;
+        rig.event(&id, "UserPromptSubmit", json!({})).await;
+        rig.event(&id, "Stop", json!({})).await;
+        claude_transcript(&rig, &id);
+        begins(&mut rig, &id, "clear", CLEARED).await;
+
+        let (mut yard, mut again) = restarted(&mut rig, &id, yard).await;
+        // and once more, with still nothing said
+        for turn in 0..2 {
+            assert!(!again.argv.contains(&"--".to_string()), "{:?}", again.argv);
+            assert!(!again.argv.contains(&"--resume".to_string()));
+            assert!(!again.argv.contains(&"resume".to_string()));
+            if agent == "claude" {
+                assert!(pair(&again, "--session-id", CLEARED), "{:?}", again.argv);
+            }
+            let s = rig.session(&id).await;
+            assert_eq!(s["state"], "waiting_on_me", "{s}");
+            if turn == 0 {
+                if agent == "claude" {
+                    // The stand-in writes a transcript at once; Claude has nothing to write yet.
+                    let file = rig
+                        .conversation_files()
+                        .join(format!("fake/{CLEARED}.jsonl"));
+                    let written = || std::fs::remove_file(&file).is_ok();
+                    until("the CLI wrote its file", written).await;
+                }
+                (yard, again) = restarted(&mut rig, &id, yard).await;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagents_start_changes_nothing() {
+    let mut rig = rig().await;
+    for agent in ["claude", "codex"] {
+        let (id, _yard, _) = launched(&mut rig, json!({"agent": agent})).await;
+        begins(&mut rig, &id, "startup", &id).await;
+        rig.event(&id, "UserPromptSubmit", json!({"session_id": id}))
+            .await;
+        rig.event(
+            &id,
+            "SessionStart",
+            json!({"source": "clear", "session_id": CLEARED, "agent_id": "sub-1"}),
+        )
+        .await;
+        assert_eq!(conversations(&mut rig, &id).await, (json!(id), Value::Null));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_the_known_id_changes_nothing() {
+    let mut rig = rig().await;
+    let (id, _yard, _) = launched(&mut rig, json!({"agent": "claude"})).await;
+    for source in ["startup", "compact", "clear"] {
+        begins(&mut rig, &id, source, &id).await;
+    }
+    // Only a new conversation is followed, and only an id that can name a file.
+    begins(&mut rig, &id, "resume", CLEARED).await;
+    begins(&mut rig, &id, "compact", CLEARED).await;
+    begins(&mut rig, &id, "clear", "../../x").await;
+    begins(&mut rig, &id, "clear", "--help").await;
+    assert_eq!(conversations(&mut rig, &id).await, (json!(id), Value::Null));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_conversation_of_codex_and_opencode_is_followed() {
+    let mut rig = rig().await;
+    let (id, _yard, _) = launched(&mut rig, json!({"agent": "codex"})).await;
+    begins(&mut rig, &id, "startup", "conv-1").await;
+    begins(&mut rig, &id, "startup", "conv-2").await;
+    begins(&mut rig, &id, "clear", "conv-3").await;
+    // Back to an earlier one: each is kept once.
+    begins(&mut rig, &id, "clear", "conv-1").await;
+    assert_eq!(
+        conversations(&mut rig, &id).await,
+        (json!("conv-1"), json!(["conv-2", "conv-3"]))
+    );
+
+    let (id, _yard, _) = launched(&mut rig, json!({"agent": "opencode"})).await;
+    let first = rig.session(&id).await["conversation_id"].clone();
+    // `yard run` names no source.
+    rig.event(&id, "SessionStart", json!({"session_id": "ses_new"}))
+        .await;
+    assert_eq!(
+        conversations(&mut rig, &id).await,
+        (json!("ses_new"), json!([first]))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_over_gives_claude_a_new_conversation() {
+    let mut rig = rig().await;
+    let (id, _yard, _) = launched(&mut rig, json!({"first_prompt": "the task"})).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    claude_transcript(&rig, &id);
+    let path = rig.session(&id).await["path"].as_str().unwrap().to_string();
+    let exit = Path::new(&path).join(".switchyard/exit");
+    std::fs::write(&exit, "3").unwrap();
+    rig.wait_for(&id, "failed", |s| s["state"] == "failed")
+        .await;
+    std::fs::remove_file(exit).unwrap();
+
+    rig.ok("sessions.retry", json!({"id": id, "start_over": true}))
+        .await;
+    let again = rig.yard(&id).await.launch();
+    let (current, earlier) = conversations(&mut rig, &id).await;
+    let current = current.as_str().unwrap();
+    assert_ne!(current, id);
+    assert!(uuid::Uuid::parse_str(current).is_ok(), "{current}");
+    assert!(pair(&again, "--session-id", current), "{:?}", again.argv);
+    assert_eq!(earlier, json!([id]));
+}

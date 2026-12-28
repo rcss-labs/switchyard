@@ -3,6 +3,7 @@
 use super::{Result, Store};
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use switchyard_proto::AgentKind;
 
 /// Kept as it is reported.
 pub type Totals = switchyard_proto::UsageTotals;
@@ -84,7 +85,13 @@ impl Store {
     /// Adds what the totals grew by since the last of their conversation to the day and the model
     /// they name, and keeps them, in one step. Totals that went down are a new base and add
     /// nothing.
-    pub fn count_usage(&self, session_id: &str, day: NaiveDate, totals: &Totals) -> Result<()> {
+    pub fn count_usage(
+        &self,
+        session_id: &str,
+        agent: AgentKind,
+        day: NaiveDate,
+        totals: &Totals,
+    ) -> Result<()> {
         let totals = &capped(totals);
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -100,11 +107,12 @@ impl Store {
             if input | output | read | write > 0 || cost > 0.0 {
                 let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
                 let day = day.to_string();
+                let agent = super::enum_text(&agent);
                 tx.execute(
                     "INSERT INTO usage (session_id, day, input_tokens, output_tokens,
-                        cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]')
-                     ON CONFLICT(session_id, day) DO UPDATE SET
+                        cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models, agent)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8)
+                     ON CONFLICT(session_id, day, agent) DO UPDATE SET
                        input_tokens = input_tokens + excluded.input_tokens,
                        output_tokens = output_tokens + excluded.output_tokens,
                        cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
@@ -117,14 +125,15 @@ impl Store {
                         n(output),
                         n(read),
                         n(write),
-                        cost
+                        cost,
+                        agent
                     ],
                 )?;
                 tx.execute(
                     "INSERT INTO usage_models (session_id, day, model, input_tokens, output_tokens,
-                        cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]')
-                     ON CONFLICT(session_id, day, model) DO UPDATE SET
+                        cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models, agent)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9)
+                     ON CONFLICT(session_id, day, agent, model) DO UPDATE SET
                        input_tokens = input_tokens + excluded.input_tokens,
                        output_tokens = output_tokens + excluded.output_tokens,
                        cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
@@ -138,7 +147,8 @@ impl Store {
                         n(output),
                         n(read),
                         n(write),
-                        cost
+                        cost,
+                        agent
                     ],
                 )?;
             }

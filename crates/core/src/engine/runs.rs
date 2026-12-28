@@ -474,6 +474,21 @@ impl Engine {
         )
     }
 
+    /// Whether a hook event of this session belongs to a run that is over, or, once the session
+    /// has engines, names no run at all: then it changes nothing. `ended` lasts as long as Core,
+    /// so a late report of an earlier engine is not taken for the working one after a restart.
+    pub(crate) fn is_late_event(&self, session: &Session, run_id: Option<&str>) -> bool {
+        let inner = self.runs.inner.lock().unwrap();
+        let slot = inner.slots.get(&session.id);
+        match run_id {
+            Some(run_id) => match slot.and_then(|s| s.run.as_ref()) {
+                Some(run) => run.record.run_id != run_id,
+                None => slot.is_some_and(|s| s.ended.iter().any(|ended| ended == run_id)),
+            },
+            None => !session.engines.is_empty(),
+        }
+    }
+
     /// When the CLI that runs for this session now was started.
     pub(crate) fn run_started(&self, id: &str) -> Option<DateTime<Utc>> {
         let inner = self.runs.inner.lock().unwrap();
@@ -556,6 +571,13 @@ impl Engine {
                 own.clone_from(program);
             }
         }
+        // Named before the launch is offered, so that the hooks of this run say which run they
+        // are from.
+        let run_id = uuid::Uuid::new_v4().to_string();
+        env.insert(
+            switchyard_proto::rpc::RUN_ID_VARIABLE.to_string(),
+            run_id.clone(),
+        );
         let whole = (session.host == LOCAL_HOST).then(|| env.clone());
         self.agent_envs.started(&session.id, added, whole);
         self.account_at_start(&session.id);
@@ -578,7 +600,7 @@ impl Engine {
             });
             slot.offer = Some(Offer {
                 launch: Launch {
-                    run_id: uuid::Uuid::new_v4().to_string(),
+                    run_id,
                     generation: slot.generation,
                     kind: LaunchKind::Local,
                     argv,
