@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use switchyard_proto::{AgentKind, TokenUsage};
-use switchyard_usage::{parse_claude_days, parse_codex_days, DayZone, PriceTable};
+use switchyard_usage::{parse_claude_days, parse_codex_conversations, DayZone, PriceTable};
 
 /// Per day: the total and the figures by model.
 pub type DayTotals = BTreeMap<NaiveDate, (TokenUsage, BTreeMap<String, TokenUsage>)>;
@@ -81,7 +81,8 @@ pub(crate) fn find_transcript(projects: &Path, session_id: &str) -> Option<PathB
 
 /// Claude: the transcript named after the session. Codex: the rollout files of the conversations in
 /// the owner's `CODEX_HOME`, and all that an earlier version kept in a `CODEX_HOME` of the
-/// session's own. Several are read in order as one log, so cumulative totals carry on.
+/// session's own. Those of one conversation are read in order as one log, so its cumulative totals
+/// carry on.
 fn session_logs(
     claude_home: &Path,
     codex_home: &Path,
@@ -137,13 +138,22 @@ pub fn read(
     if ask.seen.as_ref() == Some(&mark) {
         return None;
     }
-    let texts: std::io::Result<Vec<String>> = files.iter().map(std::fs::read_to_string).collect();
-    let text = texts.ok()?.join("\n");
+    // By conversation, each in the order of its files. A file of an earlier version's own home
+    // that names none of them carries on the first.
+    let mut texts: BTreeMap<Option<&String>, String> = BTreeMap::new();
+    for file in &files {
+        let own = ask.conversations.iter().find(|id| is_of(file, id));
+        let key = own.or(ask.conversations.first());
+        let text = texts.entry(key).or_default();
+        text.push_str(&std::fs::read_to_string(file).ok()?);
+        text.push('\n');
+    }
+    let texts: Vec<String> = texts.into_values().collect();
     // Core and Runner come from the same release, and so does the price list.
     let prices = PriceTable::builtin();
     let parsed = match ask.agent {
-        AgentKind::Claude => parse_claude_days(&text, days, &prices),
-        AgentKind::Codex => parse_codex_days(&text, days, &prices),
+        AgentKind::Claude => parse_claude_days(&texts.concat(), days, &prices),
+        AgentKind::Codex => parse_codex_conversations(&texts, days, &prices),
         AgentKind::Opencode => return None,
     };
     let days = parsed.into_iter().map(|(day, report)| {
@@ -227,5 +237,36 @@ mod tests {
         );
         ask.conversations.clear();
         assert_eq!(logs(&ask).len(), 1);
+    }
+
+    #[test]
+    fn a_second_codex_conversation_is_counted_from_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("codex/sessions/2026/01/02");
+        std::fs::create_dir_all(&day).unwrap();
+        let count = |total: u64| {
+            format!(
+                r#"{{"type":"event_msg","timestamp":"2026-01-02T03:04:05Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total}}}}}}}}}"#
+            )
+        };
+        // the first conversation was resumed into a second file, then a second one was begun
+        for (name, total) in [
+            ("rollout-2026-01-02T00-00-00-first.jsonl", 10_000),
+            ("rollout-2026-01-02T00-00-01-first.jsonl", 12_000),
+            ("rollout-2026-01-02T00-00-02-second.jsonl", 8_000),
+        ] {
+            std::fs::write(day.join(name), count(total)).unwrap();
+        }
+        let ask = UsageAsk {
+            id: "s-1".into(),
+            agent: AgentKind::Codex,
+            conversations: vec!["first".into(), "second".into()],
+            seen: None,
+        };
+        let zone = OffsetZone::fixed(0);
+        let codex = dir.path().join("codex");
+        let found = read(dir.path(), &codex, dir.path(), &ask, "here", &zone).unwrap();
+        let (_, (total, _)) = found.days.iter().next().unwrap();
+        assert_eq!(total.input_tokens, 20_000);
     }
 }
