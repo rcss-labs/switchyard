@@ -3005,6 +3005,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "stringprep",
+ "switchyard-conversation",
  "switchyard-core",
  "switchyard-intake",
  "switchyard-proto",

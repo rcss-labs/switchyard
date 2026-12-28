@@ -110,6 +110,16 @@ pub enum Command {
     Connect(crate::connect::ConnectArgs),
     /// Run one read-only statement on one of this agent's databases, by its name
     Query(crate::query::QueryArgs),
+    /// Print a stopped OpenCode session's conversation as JSON lines, from a server started for it
+    #[command(hide = true)]
+    Conversation {
+        /// OpenCode's program
+        #[arg(long)]
+        opencode: String,
+        /// Session id
+        #[arg(long)]
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -401,6 +411,11 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         let _ = out.flush();
         std::process::exit(code)
     }
+    if let Command::Conversation { opencode, id } = &cli.command {
+        let code = crate::conversation::run(opencode, id, out);
+        let _ = out.flush();
+        std::process::exit(code)
+    }
     // Prints the owner's status line with or without a Core.
     if let Command::Statusline { session } = &cli.command {
         let socket = paths::socket_path(cli.socket.clone());
@@ -450,7 +465,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             hook_event(&ctx, event, session, agent, out);
             Ok(())
         }
-        Command::Statusline { .. } => Ok(()),
+        Command::Statusline { .. } | Command::Conversation { .. } => Ok(()),
         Command::Plan(command) => crate::plan::run(&ctx.socket, command, require_session, out),
         Command::Telemetry(command) => crate::telemetry::run(&ctx.socket, command, out),
         Command::Creds(CredsCommand::Aws { session, binding }) => {
