@@ -279,6 +279,12 @@ private func loadedStore(_ state: FakeCoreState = .sample(), viewState: (any Vie
         for r in [Route.inbox, .extensions, .hosts, .settings, .usage, .machine, .agent("s4")] { #expect(Route(saved: r.saved) == r) }
     }
 
+    @Test func aPlainTerminalRouteIsSavedAndReadBack() {
+        #expect(Route.terminal("s5").saved == "terminal:s5")
+        #expect(Route(saved: "terminal:s5") == .terminal("s5"))
+        #expect(Route.terminal("s5") != .agent("s5"))
+    }
+
     @Test func extensionWarningsAreLoadedAndAnOldCoreHasNone() async throws {
         let state = FakeCoreState.sample(); state.extensionWarnings = ["Codex did not answer, so its plugins were read from its settings. Something may be out of date."]
         let (server, store) = try await loadedStore(state); defer { store.stop(); server.stop() }

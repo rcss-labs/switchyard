@@ -208,6 +208,26 @@ import FakeCoreKit
         #expect(ContinuousClock.now - began < .seconds(2))
     }
 
+    @Test func terminalsAloneAreToldInTheirOwnParagraph() {
+        let one = QuitQuestion(reason: .quit, agents: [], terminals: 1)
+        #expect(one.message == "1 terminal is open. Quitting ends what runs in it.")
+        let three = QuitQuestion(reason: .quit, agents: [], terminals: 3)
+        #expect(three.message == "3 terminals are open. Quitting ends what runs in them.")
+        let update = QuitQuestion(reason: .update, agents: [], terminals: 1)
+        #expect(update.message == "1 terminal is open. Updating ends what runs in it.")
+    }
+
+    @Test func agentsAndTerminalsKeepTheirParagraphOrder() {
+        let both = QuitQuestion(reason: .quit, agents: ["DO-1"], terminals: 3)
+        #expect(both.message == "\u{201C}DO-1\u{201D} is working. Quitting stops it.\n\n3 terminals are open. Quitting ends what runs in them.\n\nWhen you open Switchyard again, they come back with their conversation. Press Continue to let them go on.")
+    }
+
+    @Test func withoutTerminalsTheAgentsMessageIsUnchanged() {
+        let one = QuitQuestion(reason: .quit, agents: ["DO-1"])
+        #expect(one.terminals == 0)
+        #expect(one.message == "\u{201C}DO-1\u{201D} is working. Quitting stops it.\n\nWhen you open Switchyard again, they come back with their conversation. Press Continue to let them go on.")
+    }
+
     @Test func theQuitQuestionUsesTheSharedWording() {
         let one = QuitQuestion(reason: .quit, agents: ["DO-1"])
         #expect(one.title == "Quit Switchyard?" && one.confirmTitle == "Quit")
@@ -218,6 +238,36 @@ import FakeCoreKit
         let many = QuitQuestion(reason: .update, agents: (1...8).map { "A\($0)" })
         #expect(many.title == "Update now?" && many.confirmTitle == "Update")
         #expect(many.message.contains("Updating stops them.") && many.message.contains("A5 and 3 more") && !many.message.contains("A6,"))
+    }
+
+    @Test func openTerminalsAloneAreAskedAboutAndCountedInTheQuestion() async throws {
+        let core = try server(capable: true); defer { core.stop() }
+        let store = makeStore(server: core)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        for s in store.sessions { var s = s; s.state = .done; store.apply(.sessionChanged(s)) }
+        #expect(store.quitQuestion(reason: .quit) == nil)
+        store.openTerminalCount = 2
+        let question = try #require(store.quitQuestion(reason: .quit))
+        #expect(question.agents.isEmpty && question.terminals == 2)
+        #expect(question.message == "2 terminals are open. Quitting ends what runs in them.")
+        store.openTerminalCount = 0
+        #expect(store.quitQuestion(reason: .quit) == nil)
+    }
+
+    @Test func confirmingTerminalsOnlyQuestionGoesOn() async throws {
+        let core = try server(capable: true); defer { core.stop() }
+        let store = makeStore(server: core)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.directTerminal })
+        for s in store.sessions { var s = s; s.state = .done; store.apply(.sessionChanged(s)) }
+        store.openTerminalCount = 1
+        let answers = Box<[Bool]>([])
+        Task { let answer = await store.askToStop(for: .quit); answers.mutate { $0.append(answer) } }
+        #expect(await waitUntil { store.pendingStop != nil })
+        store.pendingStop?.resolve(.button(1))
+        #expect(await waitUntil { answers.value == [true] })
+        #expect(store.pendingStop == nil)
     }
 
     @Test func anUpdateAsksFirstAndLeavesTheAgentsToCore() async throws {
