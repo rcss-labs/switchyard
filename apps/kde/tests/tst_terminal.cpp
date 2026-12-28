@@ -53,6 +53,79 @@ private slots:
         QVERIFY(host.isProcessAlive("b"));
     }
 
+    // A terminal of no agent: the owner's shell in a folder, with nothing of an agent in its environment.
+    // Returns the shell's working folder and its environment, as the shell started by `argv` sees them.
+    static QPair<QString, QMap<QString, QString>> shellSees(const QStringList &argv, const QString &dir)
+    {
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        QPair<QString, QMap<QString, QString>> seen;
+        if (!host.ensureTerminal("t", argv).isEmpty() || !QTest::qWaitFor([&] { return host.processId("t") > 0; }, 5000)) return seen;
+        const QString out = dir + "/out";
+        QTest::qWait(500); // the shell reads its input once it has started
+        host.sendInput("t", "{ pwd; env; } > '" + out + ".tmp'; mv '" + out + ".tmp' '" + out + "'\r");
+        if (!QTest::qWaitFor([&] { return QFile::exists(out); }, 10000)) return seen;
+        QFile file(out);
+        if (!file.open(QIODevice::ReadOnly)) return seen;
+        const QStringList lines = QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
+        seen.first = lines.value(0);
+        for (const QString &line : lines.mid(1))
+            if (const int eq = line.indexOf('='); eq > 0) seen.second.insert(line.left(eq), line.mid(eq + 1));
+        return seen;
+    }
+
+    void aPlainShellRunsInItsFolderWithoutTheVariablesOfAnAgent()
+    {
+        QTemporaryDir dir;
+        qunsetenv("SWITCHYARD_SESSION_ID");
+        qputenv("SWITCHYARD_SOCKET", "/the/socket");
+        qputenv("SWITCHYARD_CLIENT_ID", "client");
+        qputenv("SWITCHYARD_ANYTHING", "leaked");
+        const auto seen = shellSees(TerminalHost::shellArgv(dir.path()), dir.path());
+        qunsetenv("SWITCHYARD_SOCKET");
+        qunsetenv("SWITCHYARD_CLIENT_ID");
+        qunsetenv("SWITCHYARD_ANYTHING");
+        QCOMPARE(QDir(seen.first).canonicalPath(), QDir(dir.path()).canonicalPath());
+        QVERIFY(!seen.second.isEmpty());
+        QCOMPARE(seen.second.value("SWITCHYARD_SOCKET"), QString("/the/socket")); // the owner's own yard may need it
+        QVERIFY(!seen.second.contains("SWITCHYARD_CLIENT_ID"));
+        QVERIFY(!seen.second.contains("SWITCHYARD_ANYTHING"));
+        QVERIFY(!seen.second.contains("SWITCHYARD_SESSION_ID"));
+    }
+
+    // The app was opened from an agent's terminal: the credentials of that agent have names of their own.
+    void aShellOfAnAppOpenedFromAnAgentGetsOnlyWhatAShellAndADesktopNeed()
+    {
+        QTemporaryDir dir;
+        qputenv("SWITCHYARD_SESSION_ID", "s1");
+        qputenv("SWITCHYARD_SOCKET", "/the/socket");
+        qputenv("AWS_CONFIG_FILE", "/private/aws-config");
+        qputenv("GITHUB_TOKEN", "secret-token");
+        qputenv("XDG_RUNTIME_DIR", "/run/user/1000");
+        const auto seen = shellSees(TerminalHost::shellArgv(dir.path()), dir.path());
+        for (const char *name : {"SWITCHYARD_SESSION_ID", "SWITCHYARD_SOCKET", "AWS_CONFIG_FILE", "GITHUB_TOKEN", "XDG_RUNTIME_DIR"}) qunsetenv(name);
+        QVERIFY(!seen.second.isEmpty());
+        QVERIFY(!seen.second.contains("SWITCHYARD_SESSION_ID"));
+        QVERIFY(!seen.second.contains("AWS_CONFIG_FILE"));
+        QVERIFY(!seen.second.contains("GITHUB_TOKEN"));
+        QCOMPARE(seen.second.value("SWITCHYARD_SOCKET"), QString("/the/socket"));
+        QCOMPARE(seen.second.value("XDG_RUNTIME_DIR"), QString("/run/user/1000"));
+        QVERIFY(seen.second.contains("HOME") && seen.second.contains("PATH"));
+    }
+
+    void theAppCanTellWhetherAProgramRunsInAShell()
+    {
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        QCOMPARE(host.ensureTerminal("t", TerminalHost::shellArgv(QDir::tempPath())), QString());
+        QVERIFY(QTest::qWaitFor([&] { return host.programRuns("t") == std::optional<bool>(false); }, 8000));
+        QVERIFY(host.sendInput("t", "sleep 300\r"));
+        QVERIFY(QTest::qWaitFor([&] { return host.programRuns("t") == std::optional<bool>(true); }, 8000));
+        QVERIFY(!host.programRuns("nobody").has_value()); // no terminal: it cannot tell
+    }
+
     void ensureTerminalTwiceDoesNotStartASecondProgram()
     {
         TerminalHost host;

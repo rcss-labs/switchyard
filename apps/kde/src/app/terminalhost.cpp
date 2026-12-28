@@ -12,6 +12,7 @@
 #include <kde_terminal_interface.h>
 #include <KPluginMetaData>
 #include <QAccessible>
+#include <QProcessEnvironment>
 #include <QCoreApplication>
 #include <QKeyEvent>
 #include <QScrollBar>
@@ -22,6 +23,8 @@
 #include <QVBoxLayout>
 #include <csignal>
 #include <cerrno>
+#include <pwd.h>
+#include <unistd.h>
 
 namespace {
 KPluginMetaData konsolePartMetaData()
@@ -192,6 +195,45 @@ QString TerminalHost::unavailableReason()
     if (!konsolePartMetaData().isValid())
         return QStringLiteral("The Konsole KPart (konsolepart) is not installed. Install the konsole-kpart package.");
     return {};
+}
+
+QStringList TerminalHost::shellArgv(const QString &folder)
+{
+    QString shell;
+    if (const passwd *entry = getpwuid(getuid()); entry && entry->pw_shell) shell = QString::fromLocal8Bit(entry->pw_shell);
+    if (shell.isEmpty()) shell = qEnvironmentVariable("SHELL");
+    if (shell.isEmpty()) shell = QStringLiteral("/bin/sh");
+    QStringList argv{QStringLiteral("env")};
+    const QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    if (environment.contains(QStringLiteral("SWITCHYARD_SESSION_ID"))) {
+        // This app was opened from an agent's terminal: its credentials have names of their own (AWS_CONFIG_FILE, tokens),
+        // so only what a shell and a desktop need is taken over, and nothing else.
+        static const QStringList kept{"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "SSH_AUTH_SOCK",
+                                      "SWITCHYARD_SOCKET", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"};
+        // Removed one by one, not `env -i`: Konsole adds TERM and the like to the program's environment itself.
+        for (const QString &name : environment.keys())
+            if (!kept.contains(name) && !name.startsWith(QLatin1String("XDG_"))) argv << QStringLiteral("-u") << name;
+    } else {
+        // The variables of an agent, except the way to Core, which the owner's own `yard` may use.
+        for (const QString &name : environment.keys())
+            if (name.startsWith(QLatin1String("SWITCHYARD_")) && name != QLatin1String("SWITCHYARD_SOCKET")) argv << QStringLiteral("-u") << name;
+    }
+    // The folder is an argument, never part of the script: no quoting to get wrong.
+    argv << QStringLiteral("/bin/sh") << QStringLiteral("-c") << QStringLiteral("cd -- \"$1\" && shift && exec \"$@\"") << QStringLiteral("sh")
+         << folder << shell << QStringLiteral("-l");
+    return argv;
+}
+
+std::optional<bool> TerminalHost::programRuns(const QString &agentId) const
+{
+    const auto it = m_terminals.constFind(agentId);
+    auto *terminal = it != m_terminals.constEnd() && !it->exited && it->part ? qobject_cast<TerminalInterface *>(it->part.data()) : nullptr;
+    if (!terminal) return std::nullopt;
+    const int shell = processId(agentId), foreground = terminal->foregroundProcessId();
+    if (shell <= 0 || !isProcessAlive(agentId)) return std::nullopt;
+    // Konsole says -1 when the shell itself is in front: nothing else runs. It asks the pty, so a program of another
+    // user (sudo, top as root) is seen as well as the owner's own.
+    return foreground > 0 && foreground != shell;
 }
 
 QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &argv)

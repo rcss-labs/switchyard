@@ -10,7 +10,7 @@ ColumnLayout {
     signal questionsRequested()
     signal planRequested()
     function focusSearch() { search.forceActiveFocus() }
-    readonly property bool onPage: app.selectedAgentId === ""
+    readonly property bool onPage: app.selectedAgentId === "" && app.shells.selected === ""
     spacing: 2
 
     ActionButton {

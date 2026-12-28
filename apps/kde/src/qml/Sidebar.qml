@@ -18,6 +18,11 @@ Rectangle {
     signal logsRequested()
     signal teachRequested(string project)
     signal agentRequested(string id)
+    signal terminalRequested(string id)
+    signal terminalNewRequested()
+    signal terminalRenameRequested(string id)
+    signal terminalCloseRequested(string id)
+    signal terminalInFolderRequested()
     signal settingsRequested(string name)
     signal newAgentRequested()
     function focusSearch() { nav.focusSearch() }
@@ -48,16 +53,26 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             // The agents are what the sidebar is for.
-            Layout.minimumHeight: Math.ceil(sidebar.height * 0.4)
+            // Together with the terminals below them.
+            Layout.minimumHeight: Math.ceil(sidebar.height * 0.4) - shells.implicitHeight - column.spacing
             onAgentRequested: (id) => sidebar.agentRequested(id)
             onTeachRequested: (project) => sidebar.teachRequested(project)
             onLeftRunningRequested: sidebar.leftRunningRequested()
             onRemoveRequested: (ids) => sidebar.askRemove(ids)
         }
+        TerminalList {
+            id: shells
+            Layout.fillWidth: true
+            onOpenRequested: (id) => sidebar.terminalRequested(id)
+            onNewRequested: sidebar.terminalNewRequested()
+            onRenameRequested: (id) => sidebar.terminalRenameRequested(id)
+            onCloseRequested: (id) => sidebar.terminalCloseRequested(id)
+            onInFolderRequested: sidebar.terminalInFolderRequested()
+        }
         SidebarTools {
             Layout.fillWidth: true
             Layout.fillHeight: false
-            Layout.preferredHeight: Math.min(implicitHeight, Math.max(0, column.height - nav.implicitHeight - agents.Layout.minimumHeight - column.spacing * 2))
+            Layout.preferredHeight: Math.min(implicitHeight, Math.max(0, column.height - nav.implicitHeight - agents.Layout.minimumHeight - (shells.visible ? shells.implicitHeight + column.spacing : 0) - column.spacing * 2))
             section: sidebar.section
             onBranchesRequested: sidebar.branchesRequested()
             onSkillsRequested: sidebar.skillsRequested()

@@ -1027,6 +1027,7 @@ void AppController::selectAgent(const QString &id) { select(id, {}); }
 
 void AppController::select(const QString &id, const QString &panel)
 {
+    if (!id.isEmpty()) m_shells.deselect(); // an agent and a terminal are never on screen together
     if (m_selected == id) return;
     m_selected = id;
     if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
@@ -1219,6 +1220,8 @@ void AppController::setViewState(ViewState *state)
     setAgentSearch(m_view->agentSearch());
     m_recent = m_view->recentAgents();
     m_agentsFiltered.setGroupBy(m_view->groupAgentsBy());
+    m_shells.restore(m_view->terminals());
+    m_shells.keep = [this] { if (m_view) m_view->setTerminals(m_shells.saved()); };
     Q_EMIT viewChanged();
 }
 
@@ -1679,10 +1682,11 @@ QStringList AppController::workingAgentNames() const
     return names;
 }
 
-void AppController::askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled)
+void AppController::askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled, bool agents)
 {
-    const auto names = workingAgentNames();
-    if (names.isEmpty()) { proceed(); return; }
+    // The open terminals of this app end with it, whatever happens to the agents.
+    const auto names = agents ? workingAgentNames() : QStringList();
+    if (names.isEmpty() && m_shells.openNames().isEmpty()) { proceed(); return; }
     if (m_quitProceed) { if (cancelled) cancelled(); return; } // already asking
     m_quitProceed = std::move(proceed);
     m_quitCancelled = std::move(cancelled);
@@ -1701,8 +1705,10 @@ void AppController::stopAllRuns(const QString &reason, std::function<void()> the
 
 void AppController::askQuit(std::function<void()> proceed, std::function<void()> cancelled)
 {
-    if (!directTerminal()) { proceed(); return; }
-    askBeforeStopping(QStringLiteral("app_quit"), [this, proceed = std::move(proceed)]() mutable { stopAllRuns(QStringLiteral("app_quit"), std::move(proceed)); }, std::move(cancelled));
+    askBeforeStopping(QStringLiteral("app_quit"), [this, proceed = std::move(proceed)]() mutable {
+        if (directTerminal()) stopAllRuns(QStringLiteral("app_quit"), std::move(proceed));
+        else proceed();
+    }, std::move(cancelled), directTerminal()); // without the direct terminal quitting stops no agent
 }
 
 void AppController::confirmQuit()

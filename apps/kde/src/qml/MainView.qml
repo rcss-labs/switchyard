@@ -11,12 +11,20 @@ Item {
     readonly property string section: app.section
     readonly property string settingsSection: app.settingsSection
     readonly property bool agentSelected: app.selectedAgentId !== ""
+    readonly property bool terminalSelected: app.shells.selected !== ""
+    /// A page of the sections: no agent and no terminal is open.
+    readonly property bool pageShown: !agentSelected && !terminalSelected
     readonly property bool connected: app.connectionState === "connected"
 
     // Leaving the global files with unsaved edits asks first; every other move goes straight through.
-    function leave(step) {
-        if (view.section === "skills" && !view.agentSelected && skills.tab === "files") unsaved.run(step); else step()
+    function leave(step, toTerminal) {
+        // Whatever page or agent opens, a terminal is not on screen any more.
+        const go = function() { if (!toTerminal) app.shells.deselect(); step() }
+        if (view.section === "skills" && view.pageShown && skills.tab === "files") unsaved.run(go); else go()
     }
+    function openTerminal(id) { leave(function() { app.selectAgent(""); app.shells.select(id) }, true) }
+    /// "+": the row is made only once the screen may be left, as for every other way of leaving it.
+    function newTerminal(folder) { leave(function() { app.selectAgent(""); app.shells.select(app.shells.add(folder || "")) }, true) }
     function openSettings(name) { leave(function() { if (name) app.settingsSection = name; app.selectAgent(""); app.section = "settings" }) }
     function openQuestions() { leave(function() { app.selectAgent(""); app.section = "questions" }) }
     function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
@@ -90,6 +98,11 @@ Item {
             onTimelineRequested: view.openTimeline()
             onLogsRequested: view.openLogs()
             onAgentRequested: (id) => view.openAgentPage(id)
+            onTerminalRequested: (id) => view.openTerminal(id)
+            onTerminalNewRequested: view.newTerminal()
+            onTerminalRenameRequested: (id) => shellDialogs.rename(id)
+            onTerminalCloseRequested: (id) => shellDialogs.close(id)
+            onTerminalInFolderRequested: shellDialogs.inFolder()
             onSettingsRequested: (name) => view.openSettings(name)
             onNewAgentRequested: view.newAgent(null)
         }
@@ -127,63 +140,72 @@ Item {
 
             QuestionsPage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "questions"
+                visible: view.connected && view.pageShown && view.section === "questions"
                 onOpenAgent: (id) => view.openAgentPage(id)
             }
             BranchesPage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "branches"
+                visible: view.connected && view.pageShown && view.section === "branches"
                 onOpenAgent: (id) => view.openAgentPage(id)
             }
             SearchPage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "search"
+                visible: view.connected && view.pageShown && view.section === "search"
                 onOpenAgent: (id) => view.openAgentPage(id)
             }
             InboxPage {
                 id: inboxPage
                 onStartSeveral: (items) => startSheet.start(items)
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "inbox"
+                visible: view.connected && view.pageShown && view.section === "inbox"
                 onSendToAgent: (item) => view.newAgent(item)
                 onOpenSettings: (name) => view.openSettings(name)
             }
             UsagePage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "usage"
+                visible: view.connected && view.pageShown && view.section === "usage"
             }
             PlanPage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "plan"
+                visible: view.connected && view.pageShown && view.section === "plan"
             }
             TimelinePage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "timeline"
+                visible: view.connected && view.pageShown && view.section === "timeline"
             }
             LogReaderPage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "logs"
+                visible: view.connected && view.pageShown && view.section === "logs"
             }
             TeachPage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "teach"
+                visible: view.connected && view.pageShown && view.section === "teach"
             }
             MachinePage {
                 id: machine
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "machine"
+                visible: view.connected && view.pageShown && view.section === "machine"
             }
             SkillsPage {
                 id: skills
                 anchors.fill: parent
                 guard: unsaved
-                visible: view.connected && !view.agentSelected && view.section === "skills"
+                visible: view.connected && view.pageShown && view.section === "skills"
             }
             SettingsPage {
                 anchors.fill: parent
-                visible: view.connected && !view.agentSelected && view.section === "settings"
+                visible: view.connected && view.pageShown && view.section === "settings"
                 section: view.settingsSection
                 onSectionChanged: app.settingsSection = section
+            }
+            // A shell needs no Core, so it stays when Core is gone.
+            TerminalPage {
+                id: terminalPage
+                anchors.fill: parent
+                // Without Core the page that says so covers the window; a shell goes on behind it.
+                visible: view.terminalSelected && view.connected
+                onRenameRequested: (id) => shellDialogs.rename(id)
+                onCloseRequested: (id) => shellDialogs.close(id)
             }
             AgentPage {
                 id: agentPage
@@ -223,6 +245,7 @@ Item {
     }
 
     StartSheet { id: startSheet }
+    TerminalDialogs { id: shellDialogs; onChosen: (folder) => view.newTerminal(folder) }
     TemplateDialog { id: templateDialog }
     Connections { target: app.templates; function onProposed(values) { templateDialog.propose(values) } }
 

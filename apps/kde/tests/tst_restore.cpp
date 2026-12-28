@@ -130,6 +130,39 @@ private slots:
         QCOMPARE(second.controller.agents()->rowCount(), 1);       // the search filter applies again
     }
 
+    void terminalsComeBackWithNameAndFolderAndTheirShellsStartAnew()
+    {
+        FakeServer server(sock());
+        FakeDaemon daemon(server);
+        daemon.seedDemo();
+        QVERIFY(server.listen());
+        QString id;
+        int agents = 0;
+        {
+            Run first(ini(), sock());
+            QVERIFY(first.loaded());
+            agents = first.controller.agentCount();
+            id = first.controller.shells()->add("/work/infra");
+            first.controller.shells()->rename(id, "Build");
+            first.controller.shells()->setOpen(id, true);
+            first.settle();
+        }
+        // What is kept is the id, the name and the folder: nothing that was typed or shown.
+        QSettings kept(ini(), QSettings::IniFormat);
+        kept.beginGroup("terminals");
+        QStringList keys = kept.allKeys();
+        keys.sort();
+        QCOMPARE(keys, (QStringList{"1/folder", "1/id", "1/name", "size"}));
+        kept.endGroup();
+        Run second(ini(), sock());
+        QCOMPARE(second.controller.shells()->rows().size(), 1);
+        QCOMPARE(second.controller.shells()->nameOf(id), QString("Build"));
+        QCOMPARE(second.controller.shells()->folderOf(id), QString("/work/infra"));
+        QVERIFY(second.controller.shells()->openNames().isEmpty()); // no shell until the row is opened
+        QVERIFY(second.loaded());
+        QCOMPARE(second.controller.agentCount(), agents); // and it is no agent
+    }
+
     void windowGeometryComesBack()
     {
         {

@@ -4536,6 +4536,135 @@ private slots:
         return id; // a test that has none fails on its next line
     }
 
+    void aPlainTerminalOpensAtOnceIsNoAgentAndKeepsRunningWhenYouLeave()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QVERIFY(shown(s, "noTerminals"));
+        const int agents = s.controller.agentCount();
+        click(s, "newTerminalButton");
+        const QString id = openedShell(s);
+        QVERIFY(s.window->terminalHost()->hasTerminal(id));
+        QVERIFY(!shown(s, "noTerminals"));
+        QCOMPARE(s.controller.shells()->folderOf(id), QDir::homePath());
+        QCOMPARE(s.controller.shells()->nameOf(id), QString("Home"));
+        QVERIFY(shown(s, "terminalPage"));
+        QVERIFY(!shown(s, "agentHeader"));
+        // The shell is not the one of an agent: no `yard run`, and none of an agent's variables.
+        const QStringList argv = hostArgv(s, id);
+        QVERIFY(!argv.contains("yard"));
+        QCOMPARE(argv.value(0), QString("env")); // the shell is started with the variables of an agent taken out
+        QCOMPARE(s.controller.agentCount(), agents); // in no count and no list of agents
+        QCOMPARE(s.controller.agents()->rowCount(), agents);
+        QCOMPARE(s.server.countOf("sessions.create"), 0);
+        QVERIFY(s.window->terminalHost()->isVisible());
+        const int pid = s.window->terminalHost()->processId(id);
+        // Another screen: the shell goes on, and is the same one when the row is opened again.
+        s.controller.selectAgent("s3");
+        QTRY_VERIFY(!s.window->terminalHost()->isVisible() || s.window->terminalHost()->currentAgent() != id);
+        QVERIFY(!shown(s, "terminalPage"));
+        QVERIFY(s.window->terminalHost()->isProcessAlive(id));
+        click(s, "terminalRow_Home");
+        QTRY_VERIFY(shown(s, "terminalPage"));
+        QTRY_COMPARE(s.window->terminalHost()->currentAgent(), id);
+        QCOMPARE(s.window->terminalHost()->processId(id), pid);
+        s.controller.selectAgent("");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aShellThatEndedOffersStartAgainAndCloseAndAnIdleOneClosesWithoutAsking()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        const QString id = s.controller.shells()->add(QDir::tempPath());
+        QCOMPARE(s.controller.shells()->nameOf(id), QDir(QDir::tempPath()).dirName());
+        QMetaObject::invokeMethod(s.mainView(), "openTerminal", Q_ARG(QVariant, id));
+        QCOMPARE(openedShell(s), id);
+        QVERIFY(s.window->terminalHost()->hasTerminal(id));
+        const int first = s.window->terminalHost()->processId(id);
+        QTRY_VERIFY_WITH_TIMEOUT(s.window->terminalHost()->programRuns(id) == std::optional<bool>(false), 8000); // the shell reads its input
+        QVERIFY(s.window->terminalHost()->sendInput(id, "exit\r"));
+       
+        QTRY_VERIFY_WITH_TIMEOUT(shown(s, "startAgainButton"), 8000);
+        QVERIFY(s.controller.shells()->has(id)); // the row stays
+        QVERIFY(shown(s, "closeEndedButton"));
+        click(s, "startAgainButton");
+        QTRY_VERIFY_WITH_TIMEOUT(s.window->terminalHost()->hasTerminal(id) && !s.window->terminalHost()->hasEnded(id) && s.window->terminalHost()->processId(id) > 0, 8000);
+        QVERIFY(s.window->terminalHost()->processId(id) != first);
+        QVERIFY(!shown(s, "startAgainButton"));
+        // Nothing runs in the shell, and the app can tell: Close does not ask.
+        QTRY_VERIFY_WITH_TIMEOUT(s.window->terminalHost()->programRuns(id) == std::optional<bool>(false), 8000);
+        const int pid = s.window->terminalHost()->processId(id);
+        click(s, "closeTerminalButton");
+        QTRY_VERIFY(!s.controller.shells()->has(id));
+        QVERIFY(!s.window->terminalHost()->hasTerminal(id));
+        QTRY_VERIFY_WITH_TIMEOUT(::kill(pid, 0) != 0, 8000); // the shell is gone with the row
+        QVERIFY(shown(s, "noTerminals"));
+    }
+
+    void closingATerminalWithAProgramInItAsksFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        const QString id = s.controller.shells()->add(QDir::tempPath());
+        QMetaObject::invokeMethod(s.mainView(), "openTerminal", Q_ARG(QVariant, id));
+        QCOMPARE(openedShell(s), id);
+        QVERIFY(s.window->terminalHost()->sendInput(id, "sleep 300\r"));
+        QTRY_VERIFY_WITH_TIMEOUT(s.window->terminalHost()->programRuns(id) == std::optional<bool>(true), 8000);
+        click(s, "closeTerminalButton");
+        QTRY_VERIFY(shown(s, "closeTerminalButtonsAccept"));
+        QVERIFY(s.controller.shells()->has(id));
+        QMetaObject::invokeMethod(s.itemNamed("closeTerminalButtonsCancel"), "clicked");
+        s.settle(300);
+        QVERIFY(s.controller.shells()->has(id) && s.window->terminalHost()->hasTerminal(id));
+        click(s, "closeTerminalButton");
+        QTRY_VERIFY(shown(s, "closeTerminalButtonsAccept"));
+        QMetaObject::invokeMethod(s.itemNamed("closeTerminalButtonsAccept"), "clicked");
+        QTRY_VERIFY(!s.controller.shells()->has(id));
+    }
+
+    void aTerminalWhoseFolderIsGoneSaysSoAndOffersTheHomeFolder()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QTemporaryDir gone;
+        const QString path = gone.filePath("gone");
+        const QString id = s.controller.shells()->add(path);
+        QMetaObject::invokeMethod(s.mainView(), "openTerminal", Q_ARG(QVariant, id));
+        QTRY_VERIFY(shown(s, "folderGone"));
+        s.settle(500);
+        QVERIFY(!s.window->terminalHost()->hasTerminal(id)); // no shell, and no folder made
+        QVERIFY(!QFileInfo::exists(path));
+        click(s, "useHomeButton");
+        QCOMPARE(openedShell(s), id);
+        QVERIFY(s.window->terminalHost()->hasTerminal(id));
+        QCOMPARE(s.controller.shells()->folderOf(id), QDir::homePath());
+        QVERIFY(!shown(s, "folderGone"));
+    }
+
+    void quittingCountsTheOpenTerminalsAndEndsThem()
+    {
+        Harness s(false); // no agents: only a terminal is there to ask about
+        QVERIFY(s.waitConnected());
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->requestQuit(); // nothing is open: no question
+        QTRY_COMPARE(quits, 1);
+        const int stops = int(s.daemon.stopAllCalls.size());
+        const QString id = s.controller.shells()->add(QDir::tempPath());
+        QMetaObject::invokeMethod(s.mainView(), "openTerminal", Q_ARG(QVariant, id));
+        QCOMPARE(openedShell(s), id);
+        QVERIFY(s.window->terminalHost()->hasTerminal(id));
+        s.window->requestQuit();
+        QTRY_VERIFY(shown(s, "quitShells"));
+        QCOMPARE(s.itemNamed("quitShells")->property("text").toString(), QString("1 terminal is open. Quitting ends what runs in it."));
+        QVERIFY(!shown(s, "quitMessage")); // no agent works
+        QCOMPARE(quits, 1);
+        QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+        QTRY_COMPARE(quits, 2);
+        QCOMPARE(s.daemon.stopAllCalls.size(), stops + 1); // as always: the agents' runs are stopped by the same question
+    }
+
     void closingTheWindowHidesItWhenThereIsATrayAndFollowsTheQuitPathWhenThereIsNone()
     {
         Harness s;
@@ -7630,6 +7759,83 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // 0.1.31: the form for one item offers the same places as "New agent", and only the chosen place can block Start.
+    void aSingleItemCanBeSentToAFolderOrAScratchFolderToo()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, s.controller.inboxItem("i3")));
+        QTRY_VERIFY(shown(s, "workspace-scratch"));
+        s.settle(700); // the sheet slides in
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        auto accept = [&] { return s.itemNamed("sheetButtons")->property("acceptEnabled").toBool(); };
+        auto request = [&] { QVariant out; QMetaObject::invokeMethod(sheet, "request", Q_RETURN_ARG(QVariant, out)); return out.toMap(); };
+        QCOMPARE(request().value("workspace").toString(), QString("worktree")); // where it starts
+        click(s, "workspace-folder");
+        QTRY_VERIFY(shown(s, "folderField"));
+        QVERIFY(!accept()); // no folder yet
+        s.itemNamed("folderField")->setProperty("text", "/home/sam/notes");
+        QTRY_VERIFY(accept());
+        QCOMPARE(request().value("folderPath").toString(), QString("/home/sam/notes"));
+        click(s, "workspace-scratch");
+        QTRY_VERIFY(!shown(s, "folderField"));
+        QVERIFY(accept());
+        const QVariantMap scratch = request();
+        QCOMPARE(scratch.value("workspace").toString(), QString("scratch"));
+        QCOMPARE(scratch.value("sourceItemId").toString(), QString("i3"));
+        QVERIFY(!scratch.contains("repoPath"));
+        QVERIFY(!scratch.contains("folderPath")); // what was typed for the folder is kept, and not sent
+        click(s, "workspace-folder");
+        QCOMPARE(::textOf(s, "folderField"), QString("/home/sam/notes"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // 0.1.31: what the form keeps while the place changes.
+    void changingThePlaceKeepsTheFolderTheOwnerTypedAndDropsOneFromATemplate()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[0] = QJsonObject{{"id", "t1"}, {"name", "In a folder"}, {"color", "grey"}, {"workspace", "folder"}, {"repo_path", "/tpl/folder"}};
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.newAgent();
+        click(s, "templateCard_t1");
+        QTRY_VERIFY(shown(s, "folderField"));
+        QCOMPARE(::textOf(s, "folderField"), QString("/tpl/folder"));
+        click(s, "templateCard_t2"); // names no folder: the template's goes, and with the place of t2
+        QTRY_VERIFY(!shown(s, "folderField"));
+        click(s, "workspace-folder");
+        QTRY_VERIFY(shown(s, "folderField"));
+        QCOMPARE(::textOf(s, "folderField"), QString());
+        s.itemNamed("folderField")->setProperty("text", "/typed");
+        QMetaObject::invokeMethod(s.itemNamed("folderField"), "textEdited");
+        click(s, "templateCard_t2");
+        s.settle(200);
+        click(s, "workspace-folder");
+        QCOMPARE(::textOf(s, "folderField"), QString("/typed")); // typed: it stays
+    }
+
+    void aScratchFolderDoesNotTakeTheDefaultAgentOfARepositoryAndAPickedAgentStays()
+    {
+        Harness s;
+        s.daemon.repos.begin().value().defaultAgent = AgentKind::Codex;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(!s.controller.repos().isEmpty());
+        s.newAgent();
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        QTRY_COMPARE(sheet->property("agentName").toString(), QString("codex")); // the repository's own
+        click(s, "workspace-scratch");
+        QTRY_COMPARE(sheet->property("agentName").toString(), QString("claude")); // the setting's
+        click(s, "workspace-worktree");
+        QTRY_COMPARE(sheet->property("agentName").toString(), QString("codex"));
+        QMetaObject::invokeMethod(s.itemNamed("agentBox"), "select", Q_ARG(QVariant, "claude"));
+        QMetaObject::invokeMethod(s.itemNamed("agentBox"), "activated", Q_ARG(int, 0));
+        click(s, "workspace-scratch");
+        click(s, "workspace-worktree");
+        s.settle(200);
+        QCOMPARE(sheet->property("agentName").toString(), QString("claude")); // picked by the owner
+    }
+
     void anAgentIsSavedAsATemplateAfterALookAtIt()
     {
         Harness s;
@@ -8104,6 +8310,37 @@ private slots:
         addRepository(s, "/b/second");
         s.settle(300);
         QCOMPARE(editTextOf(s, "startRepo_i2"), QString("/home/sam/elsewhere"));
+    }
+
+    // 0.1.31: the form for several items has one choice of place for all of them.
+    void severalItemsAreSentToOneFolderOrScratchFoldersAndOnlyThatPlaceBlocks()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        QTRY_VERIFY(shown(s, "startWorkspace-folder"));
+        s.settle(700);
+        auto accept = [&] { return s.itemNamed("startButtons")->property("acceptEnabled").toBool(); };
+        s.controller.startPlan()->setRepo("i2", "");
+        QTRY_VERIFY(!accept()); // a line has no repository
+        click(s, "startWorkspace-scratch");
+        QTRY_VERIFY(accept());
+        QVERIFY(!shown(s, "startRepo_i2")); // only the fields of the chosen place
+        click(s, "startWorkspace-folder");
+        QTRY_VERIFY(shown(s, "startFolder"));
+        QVERIFY(!accept());
+        s.itemNamed("startFolder")->setProperty("text", "/home/sam/notes");
+        QTRY_VERIFY(accept());
+        click(s, "startButtonsAccept");
+        QTRY_COMPARE(s.daemon.creates.size(), 2);
+        for (const QJsonObject &sent : std::as_const(s.daemon.creates)) {
+            QCOMPARE(sent.value("workspace").toObject().value("path").toString(), QString("/home/sam/notes"));
+            QVERIFY(!sent.value("source_item_id").toString().isEmpty());
+        }
     }
 
     void anotherTemplateForSeveralShowsTheBlankValuesItWillSend()
@@ -9058,7 +9295,9 @@ private slots:
         const QRect view = sceneRect(s.itemNamed("lowerPart"));
         QVERIFY2(view.contains(sceneRect(s.itemNamed("toolsRow"))), "Tools itself");
         QVERIFY2(view.contains(sceneRect(s.itemNamed("timelineRow"))), qPrintable(QString("the first row under Tools ends at %1 of %2").arg(sceneRect(s.itemNamed("timelineRow")).bottom()).arg(view.bottom())));
-        QVERIFY2(list->height() >= bar->height() * 0.4, qPrintable(QString("%1 of %2").arg(list->height()).arg(bar->height())));
+        // The agents keep their share, together with the terminals under them.
+        auto *terminalsBelow = s.itemNamed("terminalList");
+        QVERIFY2(list->height() + terminalsBelow->height() + 8 >= bar->height() * 0.4, qPrintable(QString("%1 of %2").arg(list->height()).arg(bar->height())));
         const QRect edge = sceneRect(bar);
         for (const char *name : {"newAgentButton", "agentSearchField", "inboxNav", "questionsRow", "settingsRow", "coreStatus", "agentList", "lowerPart"}) {
             auto *item = s.itemNamed(name);

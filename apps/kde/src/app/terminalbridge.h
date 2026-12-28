@@ -25,15 +25,16 @@ public:
     TerminalBridge(AppController *controller, TerminalHost *host, QObject *parent = nullptr);
 
     QString unavailableReason() const { return TerminalHost::unavailableReason(); }
-    QString error() const { return m_errors.value(m_controller->selectedAgentId()).message; }
-    bool exited() const { return m_exited.contains(m_controller->selectedAgentId()); }
-    bool starting() const { return m_attaching.contains(m_controller->selectedAgentId()); }
+    QString error() const { return m_errors.value(current()).message; }
+    bool exited() const { return m_exited.contains(current()); }
+    bool starting() const { return m_attaching.contains(current()); }
     QString mode() const;
     bool ready() const;
 
     /// Called by TerminalSlot: where the terminal should be (window coordinates), whether it may show, and how much of it,
     /// from the right, a panel covers.
-    void setSlot(const QRect &rect, bool visible, int covered, int coveredTop = 0);
+    /// `from` is the slot that says it: an agent's page and a terminal's page each have one, and one that hides must not hide the other.
+    void setSlot(const QRect &rect, bool visible, int covered, int coveredTop = 0, const void *from = nullptr);
     /// Gives the keyboard to the agent on screen, when its terminal is there.
     Q_INVOKABLE void focusTerminal();
     /// The window's QML: a tooltip is placed with it (Wayland), and it takes the keyboard of a terminal that hides.
@@ -46,18 +47,32 @@ public:
     /// "Bring it here": takes the agent's run from the other window (`yard run --take-over`) into a terminal here.
     Q_INVOKABLE void bringHere();
 
+    // Terminals without an AI (app.shells), shown where an agent's terminal is.
+    /// A shell that ended: the row stays, and this starts it again.
+    Q_INVOKABLE void restartShell();
+    /// Ends the shell and what runs in it, and removes the row.
+    Q_INVOKABLE void closeShell(const QString &id);
+    /// Whether closing should ask first: a program runs in the shell, or the app cannot tell.
+    Q_INVOKABLE bool closeNeedsAsking(const QString &id) const;
+    /// The folder of the row is gone: it goes on in the home folder.
+    Q_INVOKABLE void useHomeFolder(const QString &id);
+
 Q_SIGNALS:
     void statusChanged();
     void slotChanged(const QRect &rect, bool visible, int covered, int coveredTop);
 
 private:
     void sync();
+    /// What is on screen: the terminal of a row of "Terminals", or else the selected agent.
+    QString current() const;
+    void startShell(const QString &id);
     /// Starts `yard run` for the session in a terminal here, shown or not. `takeOver` asks Core to stop a run held elsewhere first.
     void attach(const QString &id, bool takeOver = false);
     void terminalWanted(const QString &id);
     AppController *m_controller;
     TerminalHost *m_host;
     QWidget *m_scene = nullptr;
+    const void *m_slotOwner = nullptr;
     QRect m_rect;
     bool m_holding = false;
     bool m_visible = false;

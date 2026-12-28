@@ -5,14 +5,17 @@
 #include <QScreen>
 #include <QToolTip>
 
+#include "models/plainterminals.h"
+
 TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QObject *parent)
     : QObject(parent), m_controller(controller), m_host(host)
 {
     connect(controller, &AppController::selectedAgentChanged, this, &TerminalBridge::sync);
+    connect(controller->shells(), &sy::PlainTerminals::selectedChanged, this, &TerminalBridge::sync);
     // However a panel is closed, typing goes to the agent again.
     connect(controller, &AppController::panelChanged, this, [this] {
         // Not when it closes for another agent: sync decides about that one's terminal.
-        if (m_controller->panel().isEmpty() && !m_controller->question()->open() && m_host->currentAgent() == m_controller->selectedAgentId()) focusTerminal();
+        if (m_controller->panel().isEmpty() && !m_controller->question()->open() && m_host->currentAgent() == current()) focusTerminal();
     });
     // The dropdown of the orange bar, too.
     sy::QuestionsController *question = controller->question();
@@ -51,12 +54,20 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     connect(controller, &AppController::terminalWanted, this, &TerminalBridge::terminalWanted);
     connect(host, &TerminalHost::terminalExited, this, [this](const QString &id) {
         m_exited.insert(id);
+        m_controller->shells()->setOpen(id, false);
         sync(); // keeps the last screen in view, and tells the page once
     });
 }
 
+QString TerminalBridge::current() const
+{
+    const QString shell = m_controller->shells()->selected();
+    return shell.isEmpty() ? m_controller->selectedAgentId() : shell;
+}
+
 QString TerminalBridge::mode() const
 {
+    if (!m_controller->shells()->selected().isEmpty()) return {};
     // A Core without the direct terminal cannot run agents in a terminal here; the tab says so.
     if (m_controller->connectionState() == QLatin1String("connected") && !m_controller->directTerminal()) return QStringLiteral("oldcore");
     const QString id = m_controller->selectedAgentId();
@@ -82,11 +93,15 @@ void TerminalBridge::terminalWanted(const QString &id)
 
 bool TerminalBridge::ready() const
 {
-    return m_host->hasTerminal(m_controller->selectedAgentId()) && !exited();
+    return m_host->hasTerminal(current()) && !exited();
 }
 
-void TerminalBridge::setSlot(const QRect &rect, bool visible, int covered, int coveredTop)
+void TerminalBridge::setSlot(const QRect &rect, bool visible, int covered, int coveredTop, const void *from)
 {
+    // The slot of a page that is left says so when the one of the next page may have said it already.
+    if (visible) m_slotOwner = from;
+    else if (m_slotOwner && from != m_slotOwner) return;
+    else m_slotOwner = nullptr;
     const bool moved = rect != m_rect || visible != m_visible;
     if (!moved && covered == m_covered && coveredTop == m_coveredTop) return;
     m_coveredTop = coveredTop;
@@ -99,7 +114,7 @@ void TerminalBridge::setSlot(const QRect &rect, bool visible, int covered, int c
 
 void TerminalBridge::focusTerminal()
 {
-    if (m_host->isVisible() && m_host->hasTerminal(m_controller->selectedAgentId())) m_host->showTerminal(m_controller->selectedAgentId());
+    if (m_host->isVisible() && m_host->hasTerminal(current())) m_host->showTerminal(current());
 }
 
 void TerminalBridge::showToolTip(const QString &text, qreal x, qreal y)
@@ -117,7 +132,9 @@ void TerminalBridge::hideToolTip() { QToolTip::hideText(); }
 
 void TerminalBridge::sync()
 {
-    const QString id = m_controller->selectedAgentId();
+    const QString id = current();
+    // A shell starts when its row is opened, not before.
+    if (m_visible && m_controller->shells()->has(id) && !m_host->hasTerminal(id) && !m_exited.contains(id) && !m_errors.contains(id)) startShell(id);
     const bool show = m_visible && !id.isEmpty();
     // Core asks for terminals (`terminal_wanted`); a run in another window is not taken without being asked. So a
     // terminal is not started just because the agent is on screen.
@@ -176,6 +193,11 @@ void TerminalBridge::attach(const QString &id, bool takeOver)
 
 void TerminalBridge::retry()
 {
+    if (!m_controller->shells()->selected().isEmpty()) {
+        m_errors.remove(m_controller->shells()->selected());
+        sync();
+        return;
+    }
     const QString id = m_controller->selectedAgentId();
     if (!id.isEmpty()) attach(id, m_errors.value(id).takeOver);
 }
@@ -196,5 +218,51 @@ void TerminalBridge::bringHere()
     m_exited.remove(id);
     m_host->dropTerminal(id);
     attach(id, true);
+    sync();
+}
+
+void TerminalBridge::startShell(const QString &id)
+{
+    sy::PlainTerminals *shells = m_controller->shells();
+    if (shells->folderMissing(id)) return; // the row says so, and offers the home folder
+    if (const QString reason = TerminalHost::unavailableReason(); !reason.isEmpty()) {
+        m_errors.insert(id, {reason, false});
+        return;
+    }
+    const QString failure = m_host->ensureTerminal(id, TerminalHost::shellArgv(shells->folderOf(id)));
+    if (failure.isEmpty()) shells->setOpen(id, true);
+    else m_errors.insert(id, {failure, false});
+}
+
+void TerminalBridge::restartShell()
+{
+    const QString id = m_controller->shells()->selected();
+    if (id.isEmpty()) return;
+    m_exited.remove(id);
+    m_errors.remove(id);
+    m_host->dropTerminal(id);
+    m_controller->shells()->setOpen(id, false);
+    sync();
+}
+
+void TerminalBridge::closeShell(const QString &id)
+{
+    if (!m_controller->shells()->has(id)) return;
+    m_host->dropTerminal(id);
+    m_exited.remove(id);
+    m_errors.remove(id);
+    m_controller->shells()->remove(id); // also takes it off the screen
+    sync();
+}
+
+bool TerminalBridge::closeNeedsAsking(const QString &id) const
+{
+    if (!m_host->hasTerminal(id) || m_exited.contains(id)) return false;
+    return m_host->programRuns(id).value_or(true); // when it cannot be told, it asks
+}
+
+void TerminalBridge::useHomeFolder(const QString &id)
+{
+    m_controller->shells()->useHome(id);
     sync();
 }

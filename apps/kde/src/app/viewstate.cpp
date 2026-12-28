@@ -17,6 +17,28 @@ void ViewState::setSection(const QString &s) { m_settings.setValue("view/section
 QString ViewState::settingsSection() const { return m_settings.value("view/settingsSection", "general").toString(); }
 void ViewState::setSettingsSection(const QString &s) { m_settings.setValue("view/settingsSection", s); }
 QString ViewState::selectedAgent() const { return m_settings.value("view/selectedAgent").toString(); }
+QVariantList ViewState::terminals() const
+{
+    QVariantList out;
+    const int count = m_settings.beginReadArray("terminals");
+    for (int i = 0; i < count; ++i) {
+        m_settings.setArrayIndex(i);
+        out << QVariantMap{{"id", m_settings.value("id")}, {"name", m_settings.value("name")}, {"folder", m_settings.value("folder")}};
+    }
+    m_settings.endArray();
+    return out;
+}
+void ViewState::setTerminals(const QVariantList &rows)
+{
+    m_settings.remove("terminals");
+    m_settings.beginWriteArray("terminals", int(rows.size()));
+    for (int i = 0; i < rows.size(); ++i) {
+        m_settings.setArrayIndex(i);
+        const QVariantMap row = rows[i].toMap();
+        for (const char *key : {"id", "name", "folder"}) m_settings.setValue(key, row.value(key).toString());
+    }
+    m_settings.endArray();
+}
 QString ViewState::planAgent() const { return m_settings.value("plan/agent").toString(); }
 void ViewState::setPlanAgent(const QString &id) { m_settings.setValue("plan/agent", id); }
 void ViewState::setSelectedAgent(const QString &id) { m_settings.setValue("view/selectedAgent", id); }

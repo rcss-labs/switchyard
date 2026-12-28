@@ -17,7 +17,7 @@ ColumnLayout {
     signal logsRequested()
     signal settingsRequested()
 
-    readonly property bool onPage: app.selectedAgentId === ""
+    readonly property bool onPage: app.selectedAgentId === "" && app.shells.selected === ""
     /// The page shown is one of Tools: it opens for it, whatever was remembered.
     readonly property bool holdsPage: onPage && ["timeline", "branches", "search", "logs", "usage", "machine", "skills"].includes(section)
     property bool forced: holdsPage
