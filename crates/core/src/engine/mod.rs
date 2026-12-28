@@ -669,6 +669,7 @@ impl Api for Engine {
             // From a Runner's link: the dispatcher checked that the session is on that host.
             Call::RunsExited(p) => {
                 self.wait_recovered().await;
+                self.note_hosts_word(&p);
                 self.runs_exited(p)
             }
             Call::RunsStarted(p) => match scope {

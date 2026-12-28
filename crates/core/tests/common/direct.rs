@@ -379,6 +379,9 @@ enum Do {
     Ignore,
 }
 
+type Refused = Arc<Mutex<Option<(i64, String)>>>;
+type Fate = Arc<Mutex<Option<&'static str>>>;
+
 /// `yard run` without a terminal.
 pub struct Yard {
     pub launches: Arc<Mutex<Vec<Launch>>>,
@@ -387,6 +390,8 @@ pub struct Yard {
     pub pid: Arc<Mutex<u32>>,
     /// What the report of an end says became of the launch's message; nothing when `None`.
     pub message: Arc<Mutex<Option<&'static str>>>,
+    /// Why the claim after a restart was turned down.
+    pub refused: Refused,
     tell: mpsc::UnboundedSender<Do>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -423,6 +428,7 @@ impl Yard {
         let causes = Arc::new(Mutex::new(Vec::new()));
         let pid = Arc::new(Mutex::new(0));
         let message = Arc::new(Mutex::new(None));
+        let refused = Arc::new(Mutex::new(None));
         let (tell, told) = mpsc::unbounded_channel();
         let task = tokio::spawn(serve(
             (client, held),
@@ -430,7 +436,7 @@ impl Yard {
             again,
             launches.clone(),
             causes.clone(),
-            (pid.clone(), message.clone()),
+            (pid.clone(), message.clone(), refused.clone()),
             told,
         ));
         let yard = Yard {
@@ -438,6 +444,7 @@ impl Yard {
             causes,
             pid,
             message,
+            refused,
             tell,
             task,
         };
@@ -520,7 +527,7 @@ async fn serve(
     launches: Arc<Mutex<Vec<Launch>>>,
     causes: Arc<Mutex<Vec<String>>>,
     // What the test reads and sets: the CLI's pid, and the word on the message.
-    (pid, message): (Arc<Mutex<u32>>, Arc<Mutex<Option<&'static str>>>),
+    (pid, message, refused): (Arc<Mutex<u32>>, Fate, Refused),
     mut told: mpsc::UnboundedReceiver<Do>,
 ) {
     let session = launch.env["SWITCHYARD_SESSION_ID"].clone();
@@ -545,7 +552,9 @@ async fn serve(
             tokio::select! {
                 line = next_line(&mut client, &mut held) => match line {
                     Some(l) if l["method"] == "stop" && !deaf => break "stopped",
-                    Some(l) if l["method"] == "restart" && !deaf => break "restart",
+                    // As `yard run` does: one meant for another launch is passed over.
+                    Some(l) if l["method"] == "restart" && !deaf
+                        && l["params"]["generation"] == launch.generation => break "restart",
                     Some(_) => {}
                     // Core is gone: the CLI goes on. (Adoption is tested by hand.)
                     None => std::future::pending().await,
@@ -580,8 +589,15 @@ async fn serve(
         }
         let params = claim_params(&session, &claim);
         let r = call_keeping(&mut client, &mut held, "runs.claim", params).await;
-        launch = serde_json::from_value(r["result"].clone())
-            .unwrap_or_else(|_| panic!("the restarted launch was not there: {}", r["error"]));
+        if r.get("error").is_some() {
+            *refused.lock().unwrap() = Some(error(&r));
+            return;
+        }
+        // Core went away while the claim waited.
+        if r.get("result").is_none() {
+            return;
+        }
+        launch = serde_json::from_value(r["result"].clone()).unwrap();
         launches.lock().unwrap().push(launch.clone());
     }
 }
