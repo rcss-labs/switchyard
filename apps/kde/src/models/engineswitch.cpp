@@ -7,11 +7,20 @@
 namespace sy {
 
 namespace {
+/// The engines there are, whatever agents.kinds says.
+bool known(const AgentKind &agent) { return agent == AgentKind::Claude || agent == AgentKind::Codex || agent == AgentKind::Opencode; }
+
+QString engineName(const AgentKind &agent)
+{
+    if (agent == AgentKind::Opencode && !agent_kinds::find(agent)) return QStringLiteral("OpenCode");
+    return agent_kinds::name(agent);
+}
+
 QVariantMap optionMap(const SwitchOption &option)
 {
     QVariantMap m;
     m["agent"] = toWire(option.agent);
-    m["name"] = agent_kinds::name(option.agent);
+    m["name"] = engineName(option.agent);
     m["available"] = option.available;
     m["reason"] = option.reason;
     m["warning"] = option.warning;
@@ -36,14 +45,17 @@ QVariantList EngineSwitchController::tabs(const Session &session) const
     if (engines.isEmpty()) engines << EngineTab{session.agent};
     QVariantList out;
     for (const EngineTab &engine : engines) {
-        if (!agent_kinds::find(engine.agent)) continue;
         const bool working = engine.agent == session.agent;
+        if (!working && !known(engine.agent)) continue;
+        // The working engine's own limit is the session's; its entry says nothing of it.
+        const QDateTime resets = !working ? engine.limitResetsAt.value_or(QDateTime())
+                                          : session.limitStop ? session.limitStop->resetsAt : QDateTime();
         QVariantMap tab;
         tab["agent"] = toWire(engine.agent);
-        tab["name"] = agent_kinds::name(engine.agent);
+        tab["name"] = engineName(engine.agent);
         tab["working"] = working;
-        tab["paused"] = !working && engine.pausedAt.has_value();
-        tab["resetsAt"] = engine.limitResetsAt.value_or(QDateTime());
+        tab["paused"] = !working;
+        tab["resetsAt"] = resets;
         out << tab;
     }
     return out;
@@ -54,11 +66,12 @@ void EngineSwitchController::options(const QString &id)
     if (!m_supported) return;
     m_rpc(QString::fromLatin1(method::SessionsSwitchOptions), {{"id", id}}, [this, id](const RpcResult &r) {
         if (!r.ok) {
-            emit failed(r.errorMessage);
+            emit failed(id, QString::fromLatin1(method::SessionsSwitchOptions), r.errorMessage);
             return;
         }
         QVariantList out;
-        for (const auto &value : r.result.toArray()) out << optionMap(SwitchOption::fromJson(value.toObject()));
+        for (const auto &value : r.result.toArray())
+            if (const SwitchOption option = SwitchOption::fromJson(value.toObject()); known(option.agent)) out << optionMap(option);
         emit optionsLoaded(id, out);
     });
 }
@@ -72,45 +85,48 @@ void EngineSwitchController::switchTo(const QString &id, const QString &agent, c
     if (acceptGaps) params.insert("accept_gaps", true);
     m_rpc(QString::fromLatin1(method::SessionsSwitchEngine), params, [this, id](const RpcResult &r) {
         if (r.ok) return; // the session comes back as session_changed
-        if (r.errorCode != error_code::Conflict) {
-            emit failed(r.errorMessage);
+        const QJsonObject data = r.errorData.toObject();
+        const QString why = data.value("why").toString();
+        if (r.errorCode != error_code::Conflict || why.isEmpty()) {
+            emit failed(id, QString::fromLatin1(method::SessionsSwitchEngine), r.errorMessage);
             return;
         }
-        const QJsonObject data = r.errorData.toObject();
         QStringList gaps;
         for (const auto &gap : data.value("gaps").toArray()) gaps << gap.toString();
-        emit refused(id, data.value("why").toString(), gaps);
+        emit refused(id, why, gaps, r.errorMessage);
     });
 }
 
 void EngineSwitchController::cancel(const QString &id)
 {
     if (!m_supported) return;
-    m_rpc(QString::fromLatin1(method::SessionsSwitchCancel), {{"id", id}}, [this](const RpcResult &r) {
-        if (!r.ok) emit failed(r.errorMessage);
+    m_rpc(QString::fromLatin1(method::SessionsSwitchCancel), {{"id", id}}, [this, id](const RpcResult &r) {
+        if (!r.ok) emit failed(id, QString::fromLatin1(method::SessionsSwitchCancel), r.errorMessage);
     });
 }
 
 void EngineSwitchController::conversation(const QString &id, const QString &agent, int from)
 {
     if (!m_supported) return;
-    m_rpc(QString::fromLatin1(method::SessionsConversation), {{"id", id}, {"agent", agent}, {"from", from}},
+    QJsonObject params{{"id", id}, {"agent", agent}};
+    if (from >= 0) params.insert("from", from);
+    m_rpc(QString::fromLatin1(method::SessionsConversation), params,
           [this, id, agent](const RpcResult &r) {
               if (!r.ok) {
-                  emit failed(r.errorMessage);
+                  emit failed(id, QString::fromLatin1(method::SessionsConversation), r.errorMessage);
                   return;
               }
               emit conversationLoaded(id, agent, r.result.toObject().toVariantMap());
           });
 }
 
-void EngineSwitchController::setOnLimit(const QString &id, const std::optional<OnLimit> &limit)
+void EngineSwitchController::setOnLimit(const QString &id, const QVariantMap &limit)
 {
     if (!m_supported) return;
     QJsonObject params{{"id", id}};
-    if (limit) params.insert("on_limit", limit->toJson());
-    m_rpc(QString::fromLatin1(method::SessionsOnLimit), params, [this](const RpcResult &r) {
-        if (!r.ok) emit failed(r.errorMessage);
+    if (!limit.isEmpty()) params.insert("on_limit", QJsonObject::fromVariantMap(limit));
+    m_rpc(QString::fromLatin1(method::SessionsOnLimit), params, [this, id](const RpcResult &r) {
+        if (!r.ok) emit failed(id, QString::fromLatin1(method::SessionsOnLimit), r.errorMessage);
     });
 }
 

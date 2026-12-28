@@ -567,8 +567,9 @@ QJsonObject Settings::toJson() const
             {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)},
             {"scratch_root", scratchRoot}, {"graduate_root", graduateRoot}, {"finish_defaults", finishDefaults.toJson()},
             {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates},
-            {"suggest_workspace", suggestWorkspace}, {"on_limit", onLimit.toJson()}};
+            {"suggest_workspace", suggestWorkspace}};
     for (auto it = known.begin(); it != known.end(); ++it) out.insert(it.key(), it.value());
+    if (onLimit) out.insert("on_limit", onLimit->toJson());
     if (remoteControl) out.insert("remote_control", *remoteControl);
     if (!yumdrakeUrl.isEmpty() || received.contains("yumdrake_url")) out.insert("yumdrake_url", yumdrakeUrl);
     if (teachOpenAgents) out.insert("teach_open_agents", *teachOpenAgents);

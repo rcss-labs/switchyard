@@ -378,8 +378,11 @@ public:
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);
     void installFollow();
     void pushSession(const sy::Session &session);
+    /// The turn a waiting switch waits for has ended.
+    void finishSwitch(const QString &id);
 
 private:
+    void switchNow(const QString &id, const sy::AgentKind &to);
     FakeReply withSession(const QJsonObject &params, const std::function<FakeReply(sy::Session &)> &then);
     void install();
     void stepInstall(int percent);

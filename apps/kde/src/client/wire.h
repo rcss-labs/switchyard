@@ -383,7 +383,7 @@ struct Settings {
     /// None: this Core has no desktop search.
     std::optional<LauncherSettings> launcher;
     /// The switch at a limit for every agent that follows Settings.
-    OnLimit onLimit;
+    std::optional<OnLimit> onLimit; ///< none from a Core that does not switch engines
     static Settings fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };

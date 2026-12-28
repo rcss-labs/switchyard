@@ -24,20 +24,21 @@ public:
     void setSupported(bool on);
 
     /// One tab per engine of the agent, in order of first use: {agent, name, working, paused, resetsAt}. An agent with one
-    /// engine has one tab, for the working engine. An engine this app does not know has no tab.
+    /// engine has one tab, for the working engine. Another engine than the working one that this app does not know has no tab.
     QVariantList tabs(const Session &session) const;
     /// sessions.switch_options: `optionsLoaded` with one {agent, name, available, reason, warning, hasTab, limitReached, resetsAt}
     /// for each engine.
-    void options(const QString &id);
+    Q_INVOKABLE void options(const QString &id);
     /// sessions.switch_engine. `when` is "finished" or "now", or empty for an agent that is not working. A refusal is
     /// `refused` with Core's `why` and, for "gaps", the conversations that could not be read.
-    void switchTo(const QString &id, const QString &agent, const QString &remark, const QString &when, bool acceptGaps);
+    Q_INVOKABLE void switchTo(const QString &id, const QString &agent, const QString &remark, const QString &when, bool acceptGaps);
     /// sessions.switch_cancel: ends a switch that waits.
-    void cancel(const QString &id);
-    /// sessions.conversation: `conversationLoaded` with the page of one engine's conversation as Core sent it.
-    void conversation(const QString &id, const QString &agent, int from);
-    /// sessions.on_limit. Without a value the agent goes back to the setting.
-    void setOnLimit(const QString &id, const std::optional<OnLimit> &limit);
+    Q_INVOKABLE void cancel(const QString &id);
+    /// sessions.conversation: `conversationLoaded` with the page of one engine's conversation as Core sent it. Without
+    /// `from` (below 0) the last page.
+    Q_INVOKABLE void conversation(const QString &id, const QString &agent, int from = -1);
+    /// sessions.on_limit: {on, order: [{agent, use}]}. Without a value the agent goes back to the setting.
+    Q_INVOKABLE void setOnLimit(const QString &id, const QVariantMap &limit = {});
     /// The order with the engine at `index` moved by `by` places. A move past either end changes nothing; no engine is lost.
     static QList<EngineChoice> move(QList<EngineChoice> order, int index, int by);
 
@@ -45,8 +46,9 @@ signals:
     void changed();
     void optionsLoaded(const QString &id, const QVariantList &options);
     void conversationLoaded(const QString &id, const QString &agent, const QVariantMap &view);
-    void refused(const QString &id, const QString &why, const QStringList &gaps);
-    void failed(const QString &message);
+    void refused(const QString &id, const QString &why, const QStringList &gaps, const QString &message);
+    /// `call` is the method that failed.
+    void failed(const QString &id, const QString &call, const QString &message);
 
 private:
     RpcFunction m_rpc;

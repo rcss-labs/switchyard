@@ -403,6 +403,7 @@ public:
     sy::CollisionsController *collisions() { return &m_collisions; }
     Q_PROPERTY(sy::LimitsController *limits READ limits CONSTANT)
     sy::LimitsController *limits() { return &m_limits; }
+    Q_PROPERTY(sy::EngineSwitchController *engineSwitch READ engineSwitch CONSTANT)
     sy::EngineSwitchController *engineSwitch() { return &m_engineSwitch; }
     Q_PROPERTY(sy::PlanController *plan READ plan CONSTANT)
     sy::PlanController *plan() { return &m_plan; }
