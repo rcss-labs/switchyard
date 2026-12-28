@@ -48,12 +48,38 @@ const StartPlan::Line *StartPlan::line(const QString &id) const { return const_c
 
 QVariantMap StartPlan::theTemplate() const { return m_template.isEmpty() ? QVariantMap() : m_templates->stored(m_template); }
 
-bool StartPlan::needsRepo() const { return theTemplate().value("workspace", "worktree").toString() == "worktree"; }
-
-bool StartPlan::needsFolder() const
+QString StartPlan::namedFolder() const
 {
     const QVariantMap t = theTemplate();
-    return t.value("workspace").toString() == "folder" && t.value("repo_path").toString().isEmpty();
+    return t.value("workspace").toString() == "folder" ? t.value("repo_path").toString() : QString();
+}
+
+// A folder template's path is a folder, never the repository of a worktree.
+QString StartPlan::namedRepo() const
+{
+    const QVariantMap t = theTemplate();
+    return t.value("workspace", "worktree").toString() == "worktree" ? t.value("repo_path").toString() : QString();
+}
+
+bool StartPlan::needsRepo() const { return m_workspace == "worktree"; }
+
+bool StartPlan::needsFolder() const { return m_workspace == "folder" && namedFolder().isEmpty(); }
+
+void StartPlan::setWorkspace(const QString &workspace)
+{
+    if (m_workspace == workspace || !fromWire<WorkspaceKind>(workspace)) return;
+    m_workspace = workspace;
+    askAgain();
+    touch();
+}
+
+// At a repository (again): the lines that were not looked at, because the place was another, are looked at now.
+void StartPlan::askAgain()
+{
+    if (needsRepo())
+        for (const Line &l : m_lines)
+            if (l.included && !m_asked.contains(l.item.id) && !m_toAsk.contains(l.item.id)) m_toAsk << l.item.id;
+    ask();
 }
 
 void StartPlan::setFolder(const QString &path)
@@ -67,7 +93,7 @@ QString StartPlan::repoOf(const Line &l) const
 {
     const QString id = l.item.id;
     if (m_repos.contains(id)) return m_repos.value(id);
-    if (const QString path = theTemplate().value("repo_path").toString(); needsRepo() && !path.isEmpty()) return path;
+    if (const QString path = namedRepo(); needsRepo() && !path.isEmpty()) return path;
     if (m_suggested.contains(id)) return m_suggested.value(id);
     const auto saved = m_world.repos();
     return saved.size() == 1 ? saved.first().path : QString();
@@ -77,9 +103,10 @@ QString StartPlan::agentOf(const Line &l) const
 {
     if (m_agents.contains(l.item.id)) return m_agents.value(l.item.id);
     if (const QString agent = theTemplate().value("agent").toString(); !agent.isEmpty()) return agent;
-    const QString repo = repoOf(l);
+    // The default of a repository that is not used does not count.
+    const QString repo = needsRepo() ? repoOf(l) : QString();
     for (const RepoConfig &r : m_world.repos())
-        if (r.path == repo) return toWire(r.defaultAgent);
+        if (!repo.isEmpty() && r.path == repo) return toWire(r.defaultAgent);
     return toWire(m_world.settings().defaultAgent);
 }
 
@@ -129,8 +156,8 @@ const StartPlan::View &StartPlan::view() const
     for (const Line &l : m_lines) {
         const QVariantMap use = m_template.isEmpty() ? QVariantMap() : useOf(l);
         const QString status = statusOf(l);
-        const QString workspace = theTemplate().value("workspace").toString(), named = theTemplate().value("repo_path").toString();
-        const QString folder = workspace == "scratch" ? QString() : workspace == "folder" ? (named.isEmpty() ? m_folder.trimmed() : named) : repoOf(l).trimmed();
+        const QString named = namedFolder();
+        const QString folder = m_workspace == "scratch" ? QString() : m_workspace == "folder" ? (named.isEmpty() ? m_folder.trimmed() : named) : repoOf(l).trimmed();
         view.lines << QVariantMap{{"folder", folder}, {"id", l.item.id}, {"ticket", readableId(l.item)}, {"title", l.item.title}, {"agentName", l.agentName},
                                   {"included", l.included}, {"looking", l.looking}, {"repo", repoOf(l)}, {"agent", agentOf(l)},
                                   {"host", hostOf(l)}, {"branch", branchOf(l, &use)}, {"status", status}, {"error", errorOf(l)}};
@@ -175,10 +202,12 @@ void StartPlan::begin(const QStringList &items)
     ++m_plan;
     m_lines.clear();
     m_template.clear();
+    m_workspace = QStringLiteral("worktree");
     m_folder.clear();
     m_values.clear();
     m_repos.clear(); m_suggested.clear(); m_agents.clear(); m_hosts.clear(); m_branches.clear();
     m_toAsk.clear();
+    m_asked.clear();
     m_starting.clear();
     m_asking = 0;
     for (const QString &id : items) {
@@ -209,8 +238,9 @@ void StartPlan::ask()
     while (m_asking < kAsking && !m_toAsk.isEmpty()) {
         const QString id = m_toAsk.takeFirst();
         Line *l = line(id);
-        if (!l || m_repos.contains(id) || !needsRepo() || !theTemplate().value("repo_path").toString().isEmpty() || hostOf(*l) != "local") continue;
+        if (!l || m_repos.contains(id) || !needsRepo() || !namedRepo().isEmpty() || hostOf(*l) != "local") continue;
         l->looking = true;
+        m_asked << id;
         ++m_asking;
         m_rpc(QStringLiteral("workspace.suggest"), {{"source_item_id", id}, {"agent", agentOf(*l)}}, [this, id, plan = m_plan](const RpcResult &r) {
             if (plan != m_plan) return;
@@ -231,8 +261,10 @@ void StartPlan::useTemplate(const QString &key)
 {
     m_template = key;
     const QVariantMap t = theTemplate();
+    m_workspace = t.value("workspace", "worktree").toString(); // the owner may change it after
+    askAgain();
     // The template is for all lines: what it names replaces what was chosen line by line.
-    if (!t.value("repo_path").toString().isEmpty()) m_repos.clear();
+    if (!namedRepo().isEmpty()) m_repos.clear(); // a folder's path names no repository: what was chosen stays
     if (!t.value("agent").toString().isEmpty()) m_agents.clear();
     if (!t.value("host").toString().isEmpty()) m_hosts.clear();
     touch();
@@ -272,7 +304,7 @@ void StartPlan::setIncluded(const QString &item, bool on)
     Line *l = line(item);
     if (!l || l->included == on) return;
     l->included = on;
-    if (on && !m_suggested.contains(item)) {
+    if (on && !m_asked.contains(item)) {
         m_toAsk << item;
         ask();
     }
@@ -316,7 +348,7 @@ void StartPlan::launch(const QStringList &ids)
         QJsonObject params{{"id", l->sessionId}};
         if (l->sessionId.isEmpty()) {
             const QVariantMap t = theTemplate();
-            const QString repo = repoOf(*l), workspace = t.value("workspace", "worktree").toString();
+            const QString repo = repoOf(*l), workspace = m_workspace;
             CreateSessionRequest request;
             request.name = l->item.title;
             request.workspace = fromWire<WorkspaceKind>(workspace).value_or(WorkspaceKind::Worktree);
@@ -327,7 +359,7 @@ void StartPlan::launch(const QStringList &ids)
                 for (const RepoConfig &r : m_world.repos())
                     if (request.baseBranch.isEmpty() && r.path == repo) request.baseBranch = r.defaultBaseBranch;
             } else if (request.workspace == WorkspaceKind::Folder) {
-                const QString named = t.value("repo_path").toString();
+                const QString named = namedFolder();
                 request.folderPath = named.isEmpty() ? m_folder.trimmed() : named; // never some repository's own folder
             }
             request.sourceItemId = id;

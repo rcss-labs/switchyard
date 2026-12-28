@@ -53,6 +53,18 @@ SyDialog {
                 onActivated: sheet.plan.useTemplate(currentValue)
             }
         }
+        // One place for all the agents; a template sets it, and it can be changed after that.
+        RowLayout {
+            spacing: Look.s
+            Words { text: "Work in" }
+            Segments {
+                objectName: "startWorkspaceChoice"
+                prefix: "startWorkspace-"
+                options: [{ id: "worktree", label: "Repo + new worktree" }, { id: "folder", label: "Existing folder" }, { id: "scratch", label: "Scratch folder" }]
+                current: sheet.plan.workspace
+                onPicked: (id) => sheet.plan.setWorkspace(id)
+            }
+        }
         RowLayout {
             visible: sheet.plan.needsFolder
             spacing: Look.s

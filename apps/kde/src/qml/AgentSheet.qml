@@ -38,16 +38,24 @@ SyDialog {
 
     /// A template's computer stays a choice when it is gone: the start then fails, and never runs here instead.
     readonly property var hostChoices: app.hostNames.concat(template.host && app.hostNames.indexOf(template.host) < 0 ? [template.host] : [])
+    property bool folderFromTemplate: false
+    /// The owner chose the agent (or a template did): another place does not change it.
+    property bool agentPicked: false
+    /// A suggestion that came while another place was chosen: put in once the repository is the place again.
+    property string suggestedRepo: ""
     /// Fills the form from a template; "" empties it again.
     function useTemplate(key) {
         templateKey = key // what was typed into blanks stays: a field of the same name keeps showing it
         app.suggest.ownerChose()
         const t = key === "" ? {} : app.templates.stored(key)
         name.text = sourced ? sourceItem.title : (t.name || "")
-        workspace.current = sourced ? "worktree" : (t.workspace || "worktree")
+        workspace.current = t.workspace || "worktree"
         branch.text = ""
         base.text = ""
-        folder.text = t.workspace === "folder" ? (t.repo_path || "") : ""
+        // A folder the owner typed stays; one that came from a template goes with it.
+        if (t.workspace === "folder" && t.repo_path) { folder.text = t.repo_path; folderFromTemplate = true }
+        else if (folderFromTemplate) { folder.text = ""; folderFromTemplate = false }
+        agentPicked = !!t.agent
         if (t.repo_path && t.workspace !== "folder") {
             const index = repo.find(t.repo_path)
             if (index >= 0) repo.currentIndex = index
@@ -62,7 +70,7 @@ SyDialog {
     }
     /// What the form says, as app.createAgent takes it.
     function request() {
-        const kind = sheet.sourced ? "worktree" : workspace.current
+        const kind = workspace.current
         const request = {
             name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
             workspace: kind,
@@ -144,17 +152,27 @@ SyDialog {
     /// The tool with more left when the form opened; empty when the owner asked for no suggestion.
     property string limitSuggestion: ""
     function applyRepoDefaults() {
+        if (workspace.current !== "worktree") return // the default of a repository that is not used does not count
         const r = repoByPath(repo.editText)
         if (!r) return
         if (base.text === "") base.text = r.default_base_branch
         agentBox.select(r.default_agent)
+    }
+    /// Another place: the agent follows the repository only while it is the place, unless the owner chose one.
+    function placeChosen(id) {
+        workspace.current = id
+        if (id === "worktree") {
+            if (suggestedRepo !== "") { const path = suggestedRepo; suggestedRepo = ""; fillRepository(path) }
+            if (!agentPicked) applyRepoDefaults()
+        } else if (!agentPicked) agentBox.select(limitSuggestion || app.settings.default_agent || "claude")
     }
     readonly property string agentName: agentBox.wire
     readonly property var agentKind: app.kindByWire[agentName] || ({ name: agentName, abilities: {} })
     readonly property bool canRemote: agentKind.abilities.remote_control === true
     /// The suggestion for the repository arrived and the owner has chosen nothing since: put it in the field.
     function fillRepository(path) {
-        if (!sheet.visible || sheet.busy || workspace.current !== "worktree") return
+        if (!sheet.visible || sheet.busy) return
+        if (workspace.current !== "worktree") { suggestedRepo = path; return }
         const index = repo.find(path)
         if (index >= 0) repo.currentIndex = index
         else repo.editText = path
@@ -162,6 +180,7 @@ SyDialog {
         base.text = ""
         applyRepoDefaults()
     }
+    Connections { target: agentBox; function onActivated() { sheet.agentPicked = true } }
     Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
     Connections { target: prompt.area; function onTextChanged() {
         // White space alone is no edit: a stray Return must not send words the owner has not read.
@@ -184,6 +203,7 @@ SyDialog {
         given = ""
         prompt.text = ""
         folder.text = ""
+        folderFromTemplate = false; agentPicked = false; suggestedRepo = ""
         workspace.current = "worktree"
         repo.currentIndex = app.repos.length > 0 ? 0 : -1
         if (app.repos.length === 0) repo.editText = ""
@@ -317,14 +337,13 @@ SyDialog {
         Connections { target: prompt.area.Keys; function onPressed(event) { chips.paste(event) } }
 
         LabeledField {
-            visible: !sheet.sourced
             label: "Work in"
             Segments {
                 objectName: "workspaceChoice"
                 prefix: "workspace-"
                 options: [{ id: "worktree", label: "Repo + new worktree" }, { id: "folder", label: "Existing folder" }, { id: "scratch", label: "Scratch folder" }]
                 current: workspace.current
-                onPicked: (id) => { workspace.current = id; app.suggest.ownerChose() }
+                onPicked: (id) => sheet.placeChosen(id) // the suggestion goes on: only a choice of the repository ends it
             }
         }
 
@@ -370,7 +389,7 @@ SyDialog {
             label: "Folder"
             RowLayout {
                 spacing: Look.s
-                EntryField { id: folder; Layout.fillWidth: true; mono: true; placeholderText: "/path/to/folder"; Accessible.name: "Folder" }
+                EntryField { id: folder; objectName: "folderField"; Layout.fillWidth: true; onTextEdited: sheet.folderFromTemplate = false; mono: true; placeholderText: "/path/to/folder"; Accessible.name: "Folder" }
                 ActionButton { text: "Browse\u2026"; icon.name: "document-open-folder"; onClicked: folderDialog.open() }
             }
             Kirigami.InlineMessage {
