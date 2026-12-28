@@ -165,7 +165,7 @@ AppController::AppController(QObject *parent)
     connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
         const auto s = m_agents.find(id);
         if (m_fromNotice.remove(id) && s) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
-        else if (s && m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
+        else if (s && m_windowShown && pageShown() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
         else if (s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
     connect(&m_questions, &QuestionsController::endedQuietly, this, [this](const QString &id) { m_fromNotice.remove(id); });
@@ -255,12 +255,13 @@ AppController::AppController(QObject *parent)
     // when "All agents" was what was shown (PlanController).
     // Each is read only while it is on screen.
     const auto instrumentsShown = [this] {
-        const bool page = m_windowShown && m_selected.isEmpty();
+        const bool page = m_windowShown && pageShown();
         m_timeline.setShown(page && m_section == QLatin1String("timeline"));
         m_logReader.setShown(page && m_section == QLatin1String("logs"));
     };
     connect(this, &AppController::windowShownChanged, this, instrumentsShown);
     connect(this, &AppController::selectedAgentChanged, this, instrumentsShown);
+    connect(&m_shells, &PlainTerminals::selectedChanged, this, instrumentsShown);
     connect(this, &AppController::viewChanged, this, instrumentsShown);
     connect(&m_timeline, &TimelineController::agentRequested, this, [this](const QString &id) { openAgent(id, QStringLiteral("terminal")); });
     connect(&m_tunnels, &TunnelsController::linkRequested, this, [this](const QString &url) { openWebLink(url); });
@@ -268,8 +269,8 @@ AppController::AppController(QObject *parent)
     connect(&m_logReader, &LogReaderController::copyRequested, this, [](const QString &text) { QGuiApplication::clipboard()->setText(text); });
     const auto planShown = [this] {
         m_plan.setWindowShown(m_windowShown);
-        m_plan.setShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("plan"));
-        m_plan.setSettingsShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("settings")
+        m_plan.setShown(m_windowShown && pageShown() && m_section == QLatin1String("plan"));
+        m_plan.setSettingsShown(m_windowShown && pageShown() && m_section == QLatin1String("settings")
                                 && m_settingsSection == QLatin1String("general"));
     };
     connect(this, &AppController::windowShownChanged, this, planShown);
@@ -456,7 +457,7 @@ void AppController::showConnector(const QString &service)
     const auto show = [this, service] {
         m_connectorCards.focus(service);
         setSettingsSection(service == QLatin1String("onepassword") ? QStringLiteral("credentials") : QStringLiteral("sources"));
-        selectAgent({});
+        leaveForPage();
         setSection(QStringLiteral("settings"));
     };
     // Only the global files lose edits when their page is left; everything else stays while the app runs.
@@ -467,7 +468,7 @@ void AppController::showConnector(const QString &service)
 void AppController::showWaiting()
 {
     const auto show = [this] {
-        selectAgent({});
+        leaveForPage();
         setSection(QStringLiteral("questions"));
     };
     if (m_toolFiles.dirty()) requestLeave(show);
@@ -905,7 +906,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String("search.continue")) {
         upsertSession(result.toObject());
         const QString id = result.toObject().value("id").toString();
-        if (m_selected.isEmpty() && m_section == QLatin1String("search")) selectAgent(id);
+        if (pageShown() && m_section == QLatin1String("search")) selectAgent(id);
         else if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("search_continued"), s->name, QStringLiteral("The conversation was continued."), id);
     } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
@@ -1027,6 +1028,7 @@ void AppController::selectAgent(const QString &id) { select(id, {}); }
 
 void AppController::select(const QString &id, const QString &panel)
 {
+    if (!id.isEmpty()) m_shells.deselect(); // an agent and a terminal are never on screen together
     if (m_selected == id) return;
     m_selected = id;
     if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
@@ -1063,7 +1065,13 @@ void AppController::setPanel(const QString &name)
     Q_EMIT panelChanged();
 }
 
-void AppController::showInbox() { selectAgent(QString()); }
+void AppController::showInbox() { leaveForPage(); }
+
+void AppController::leaveForPage()
+{
+    m_shells.deselect(); // a terminal is in front of the page too
+    selectAgent({});
+}
 
 QVariantMap AppController::agentMap(const Session &s) const
 {
@@ -1219,6 +1227,8 @@ void AppController::setViewState(ViewState *state)
     setAgentSearch(m_view->agentSearch());
     m_recent = m_view->recentAgents();
     m_agentsFiltered.setGroupBy(m_view->groupAgentsBy());
+    m_shells.restore(m_view->terminals());
+    m_shells.keep = [this] { if (m_view) m_view->setTerminals(m_shells.saved()); };
     Q_EMIT viewChanged();
 }
 
@@ -1566,6 +1576,7 @@ void AppController::applyUpdate(const UpdateStatus &status)
     // A failed install ends the request; "Try Again" makes a new one. This app stays, so it hosts terminals again.
     if (m_installRequested && status.phase == UpdatePhase::Idle && !status.error.isEmpty()) {
         m_installRequested = false;
+        m_endingConfirmed = false;
         if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     }
     evaluateVersions();
@@ -1618,6 +1629,7 @@ QString AppController::relaunchedFor() const { return m_view ? m_view->relaunche
 void AppController::relaunchFailed()
 {
     m_relaunching = false;
+    m_endingConfirmed = false;
     m_installRequested = false;
     if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     evaluateVersions();
@@ -1679,10 +1691,11 @@ QStringList AppController::workingAgentNames() const
     return names;
 }
 
-void AppController::askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled)
+void AppController::askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled, bool agents)
 {
-    const auto names = workingAgentNames();
-    if (names.isEmpty()) { proceed(); return; }
+    // The open terminals of this app end with it, whatever happens to the agents.
+    const auto names = agents ? workingAgentNames() : QStringList();
+    if (names.isEmpty() && m_shells.openNames().isEmpty()) { proceed(); return; }
     if (m_quitProceed) { if (cancelled) cancelled(); return; } // already asking
     m_quitProceed = std::move(proceed);
     m_quitCancelled = std::move(cancelled);
@@ -1701,8 +1714,10 @@ void AppController::stopAllRuns(const QString &reason, std::function<void()> the
 
 void AppController::askQuit(std::function<void()> proceed, std::function<void()> cancelled)
 {
-    if (!directTerminal()) { proceed(); return; }
-    askBeforeStopping(QStringLiteral("app_quit"), [this, proceed = std::move(proceed)]() mutable { stopAllRuns(QStringLiteral("app_quit"), std::move(proceed)); }, std::move(cancelled));
+    askBeforeStopping(QStringLiteral("app_quit"), [this, proceed = std::move(proceed)]() mutable {
+        if (directTerminal()) stopAllRuns(QStringLiteral("app_quit"), std::move(proceed));
+        else proceed();
+    }, std::move(cancelled), directTerminal()); // without the direct terminal quitting stops no agent
 }
 
 void AppController::confirmQuit()
@@ -1741,8 +1756,15 @@ void AppController::cancelLeave()
 void AppController::restartSwitchyard()
 {
     if (m_updatedTo.isEmpty() || m_relaunching) return;
-    requestRelaunch(m_updatedTo);
-    Q_EMIT updateChanged();
+    // Restarting ends the open terminals: asked, unless the owner agreed to it already with the update.
+    const auto restart = [this] {
+        m_endingConfirmed = true;
+        if (m_updatedTo.isEmpty() || m_relaunching) return;
+        requestRelaunch(m_updatedTo);
+        Q_EMIT updateChanged();
+    };
+    if (m_endingConfirmed) restart();
+    else askBeforeStopping(QStringLiteral("update"), restart, {}, false);
 }
 
 void AppController::setRestarting(bool on)
@@ -1795,8 +1817,8 @@ void AppController::installUpdate()
     if (!updateInfo().value("canInstall").toBool()) return;
     // With the direct terminal an update stops the agents (Core refuses to install while runs are live unless told to):
     // the owner is asked first when any of them is working.
-    if (!directTerminal()) { install(false); return; }
-    askBeforeStopping(QStringLiteral("update"), [this] { install(true); }, {});
+    // The terminals of this app end with the restart that follows, with any Core.
+    askBeforeStopping(QStringLiteral("update"), [this, direct = directTerminal()] { m_endingConfirmed = true; install(direct); }, {}, directTerminal());
 }
 
 void AppController::install(bool stopAgents)
@@ -1810,6 +1832,7 @@ void AppController::install(bool stopAgents)
         if (r.ok) return;
         // Not on offer any more, or already running: show what Core has now instead of a stale offer.
         m_installRequested = false;
+        m_endingConfirmed = false;
         m_updateLocalError = r.errorMessage;
         Q_EMIT updateChanged();
         // Core's own message stays on screen when it refused even though the owner agreed to stop the agents.

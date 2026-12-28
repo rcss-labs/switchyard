@@ -3,6 +3,7 @@
 #pragma once
 
 #include "viewstate.h"
+#include <QDir>
 #include <QJSValue>
 #include <QObject>
 #include <QProcess>
@@ -43,6 +44,7 @@
 #include "models/itemactions.h"
 #include "models/templates.h"
 #include "models/startplan.h"
+#include "models/plainterminals.h"
 #include "models/pulls.h"
 #include "models/search.h"
 
@@ -105,6 +107,8 @@ class AppController : public QObject {
     Q_PROPERTY(sy::ToolFilesController *toolFiles READ toolFiles CONSTANT)
     // The repository suggested for a new agent (workspace.suggest).
     Q_PROPERTY(sy::WorkspaceSuggestController *suggest READ suggest CONSTANT)
+    /// The terminals without an AI (not agents: Core does not know them).
+    Q_PROPERTY(sy::PlainTerminals *shells READ shells CONSTANT)
     // What extensions.list could not read, in plain words (extensions.warnings); empty when everything was read.
     Q_PROPERTY(QStringList extensionWarnings READ extensionWarnings NOTIFY extensionsChanged)
     // "system", "light" or "dark": kept in the view state and applied at once.
@@ -172,6 +176,7 @@ public:
     QVariantMap aboutAgent(const sy::Session &session) const;
     sy::ToolFilesController *toolFiles() { return &m_toolFiles; }
     sy::WorkspaceSuggestController *suggest() { return &m_suggest; }
+    sy::PlainTerminals *shells() { return &m_shells; }
     QStringList extensionWarnings() const { return m_extensionWarnings; }
     /// Not owned. Replaces the system calls that open links and folders (tests).
     void setLinkOpener(sy::LinkOpener *opener) { m_opener = opener ? opener : m_systemOpener.get(); }
@@ -291,6 +296,8 @@ public:
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
+    /// A page of the sections is in front: no agent and no terminal.
+    bool pageShown() const { return m_selected.isEmpty() && m_shells.selected().isEmpty(); }
     QVariantMap selectedAgent() const;
     QString panel() const { return m_panel; }
     /// The icon of a panel: opens it, switches to it, or closes the one it opened.
@@ -520,6 +527,7 @@ private:
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
     sy::WorkspaceSuggestController m_suggest;
+    sy::PlainTerminals m_shells{QDir::homePath()};
     sy::InboxReader m_reader;
     sy::ItemActions m_itemActions;
     sy::TicketCheckController m_ticketCheck; // after the reader it follows
@@ -554,7 +562,9 @@ private:
     QString m_quitReason;
     int m_quitWaitMs = kQuitWaitMs;
     void registerTerminalHost();
-    void askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled);
+    void leaveForPage();
+    bool m_endingConfirmed = false; ///< the owner agreed to the end of the open terminals with an update
+    void askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled, bool agents = true);
     void install(bool stopAgents);
     QStringList m_extensionWarnings;
     ThemeApplier *m_themeApplier = nullptr;

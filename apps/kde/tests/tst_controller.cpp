@@ -1103,6 +1103,27 @@ private slots:
         QCOMPARE(relaunch.count(), 1);
     }
 
+    void restartingSwitchyardAsksFirstWhenATerminalIsOpenAndOnlyOnce()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.update.currentVersion = "0.2.0";
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updatedTo() == "0.2.0"; }));
+        env.controller.shells()->setOpen(env.controller.shells()->add("/work"), true);
+        env.controller.restartSwitchyard(); // it ends what runs in the terminal: the owner is asked
+        QCOMPARE(asked.count(), 1);
+        QCOMPARE(relaunch.count(), 0);
+        env.controller.cancelQuit();
+        QCOMPARE(relaunch.count(), 0);
+        env.controller.restartSwitchyard();
+        QCOMPARE(asked.count(), 2);
+        env.controller.confirmQuit();
+        QCOMPARE(relaunch.count(), 1);
+    }
+
     void versionsAreComparedAsNumbersNotText()
     {
         Env env;
@@ -2342,6 +2363,143 @@ private slots:
         plan->start();
         QTRY_COMPARE(env.daemon.creates.size(), 2);
         QCOMPARE(env.daemon.creates[0].value("workspace").toObject().value("path").toString(), QString("/home/sam/notes"));
+    }
+
+    // 0.1.31: a Slack message may have nothing to do with a repository.
+    void severalItemsStartInTheChosenPlaceAndOnlyThatPlaceCanBlock()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i3"});
+        QCOMPARE(plan->workspace(), QString("worktree")); // where it starts
+        plan->setRepo("i2", "");
+        plan->setRepo("i3", "");
+        QVERIFY(!plan->canStart()); // no repository
+        plan->setWorkspace("scratch");
+        QVERIFY(plan->canStart());
+        plan->setWorkspace("folder");
+        QVERIFY(plan->needsFolder());
+        QVERIFY(!plan->needsRepo());
+        QVERIFY(!plan->canStart()); // no folder
+        plan->setFolder("/home/sam/notes");
+        QVERIFY(plan->canStart());
+        plan->setWorkspace("worktree"); // what was typed for the folder is kept, and not sent
+        QVERIFY(!plan->canStart());
+        plan->setRepo("i2", "/home/sam/IdeaProjects/infra");
+        plan->setRepo("i3", "/home/sam/IdeaProjects/infra");
+        plan->setWorkspace("folder");
+        QCOMPARE(lineField(plan, "i2", "folder").toString(), QString("/home/sam/notes"));
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        for (const QJsonObject &sent : std::as_const(env.daemon.creates)) { // one folder for both, each with its item as the brief
+            QCOMPARE(sent.value("workspace").toObject().value("kind").toString(), QString("folder"));
+            QCOMPARE(sent.value("workspace").toObject().value("path").toString(), QString("/home/sam/notes"));
+            QVERIFY(!sent.value("workspace").toObject().contains("repo_path"));
+            QVERIFY(!sent.value("source_item_id").toString().isEmpty());
+        }
+    }
+
+    void aScratchFolderIsStartedForAnItemWithoutAnyRepository()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i3"});
+        plan->setWorkspace("scratch");
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 1);
+        QCOMPARE(env.daemon.creates[0].value("workspace").toObject().value("kind").toString(), QString("scratch"));
+        QCOMPARE(env.daemon.creates[0].value("source_item_id").toString(), QString("i3"));
+    }
+
+    void aTemplateSetsThePlaceAndTheOwnerChangesItAfterwards()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.templates[0] = QJsonObject{{"id", "t1"}, {"name", "Scratch"}, {"color", "grey"}, {"workspace", "scratch"}, {"first_prompt", "Look."}};
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i3"});
+        plan->useTemplate("t1");
+        QCOMPARE(plan->workspace(), QString("scratch"));
+        plan->setWorkspace("folder");
+        QVERIFY(plan->needsFolder()); // the template names none of its own for a folder it did not ask for
+        plan->setFolder("/home/sam/notes");
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 1);
+        QCOMPARE(env.daemon.creates[0].value("workspace").toObject().value("path").toString(), QString("/home/sam/notes"));
+        QCOMPARE(env.daemon.creates[0].value("first_prompt").toString(), QString("Look.")); // the rest of the template stays
+    }
+
+    void aFolderTemplateIsNoRepositoryAndRepositoriesChosenBeforeStay()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.templates[0] = QJsonObject{{"id", "t1"}, {"name", "In a folder"}, {"color", "grey"}, {"workspace", "folder"}, {"repo_path", "/home/sam/notes"}};
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i3"});
+        plan->setRepo("i2", "/home/sam/chosen2");
+        plan->setRepo("i3", "/home/sam/chosen3");
+        plan->useTemplate("t1");
+        QCOMPARE(plan->workspace(), QString("folder"));
+        QCOMPARE(lineField(plan, "i2", "folder").toString(), QString("/home/sam/notes"));
+        plan->setWorkspace("worktree");
+        QCOMPARE(lineField(plan, "i2", "repo").toString(), QString("/home/sam/chosen2")); // chosen before, and not the template's folder
+        QCOMPARE(lineField(plan, "i3", "repo").toString(), QString("/home/sam/chosen3"));
+        QVERIFY(plan->canStart());
+    }
+
+    void comingBackToTheRepositoryAsksCoreOnlyForLinesWithoutAnAnswer()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        env.daemon.suggestDeferred = true;
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i3"});
+        QTRY_COMPARE(env.daemon.suggestAsked.size(), 2);
+        plan->setWorkspace("scratch"); // while Core is asked
+        plan->setWorkspace("worktree");
+        QVERIFY(env.server.release("workspace.suggest", FakeReply::ok(QJsonObject{{"primary", QJsonObject{{"path", "/elsewhere"}, {"name", "x"}}},
+                                                                                    {"confidence", "high"}, {"method", "link"}})));
+        QTest::qWait(200);
+        QCOMPARE(lineField(plan, "i2", "repo").toString(), QString("/elsewhere")); // the answer was not lost
+        plan->setWorkspace("folder");
+        plan->setWorkspace("worktree");
+        QTest::qWait(200);
+        QCOMPARE(env.daemon.suggestAsked.size(), 2); // and nobody was asked again
+    }
+
+    void aScratchAgentDoesNotTakeTheDefaultAgentOfARepositoryItDoesNotUse()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        env.daemon.repos.begin().value().defaultAgent = AgentKind::Codex;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i3"});
+        plan->setRepo("i3", env.controller.repos().first().toMap().value("path").toString());
+        QCOMPARE(lineField(plan, "i3", "agent").toString(), QString("codex"));
+        plan->setWorkspace("scratch");
+        QCOMPARE(lineField(plan, "i3", "agent").toString(), QString("claude")); // the setting's
     }
 
     void tryingAgainAfterAnUnclearStartTakesTheAgentThatAppeared()

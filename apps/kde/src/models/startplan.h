@@ -29,6 +29,8 @@ class StartPlan : public QObject {
     /// The blanks that no ticket fills, typed once for all lines.
     Q_PROPERTY(QStringList blanks READ blanks NOTIFY changed)
     Q_PROPERTY(QString templateKey READ templateKey NOTIFY changed)
+    /// Where all the agents work: "worktree" (a repository each), "folder" (one for all) or "scratch".
+    Q_PROPERTY(QString workspace READ workspace NOTIFY changed)
     Q_PROPERTY(bool needsFolder READ needsFolder NOTIFY changed)
     Q_PROPERTY(bool needsRepo READ needsRepo NOTIFY changed)
     Q_PROPERTY(int startCount READ startCount NOTIFY changed)
@@ -47,6 +49,12 @@ public:
     QVariantList lines() const { return view().lines; }
     QStringList blanks() const { return view().blanks; }
     QString templateKey() const { return m_template; }
+    /// The folder the chosen template names, "" when it names none.
+    Q_PROPERTY(QString templateFolder READ templateFolder NOTIFY changed)
+    QString templateFolder() const { return namedFolder(); }
+    QString workspace() const { return m_workspace; }
+    /// Starts at a repository with a worktree; a template sets it, and the owner changes it after that.
+    Q_INVOKABLE void setWorkspace(const QString &workspace);
     bool needsRepo() const;
     /// A template for a folder that names none: the owner does, once for all lines.
     bool needsFolder() const;
@@ -102,6 +110,9 @@ private:
     void touch() { m_view.reset(); emit changed(); }
     Line *line(const QString &id);
     const Line *line(const QString &id) const;
+    QString namedRepo() const;   ///< the repository a template names, when it is for worktrees
+    QString namedFolder() const; ///< the folder a template names, when it is for a folder
+    void askAgain();
     QString repoOf(const Line &line) const;
     QString agentOf(const Line &line) const;
     QString hostOf(const Line &line) const;
@@ -122,12 +133,13 @@ private:
     World m_world;
     TemplatesController *m_templates;
     QList<Line> m_lines;
-    QString m_template, m_folder;
+    QString m_template, m_folder, m_workspace = QStringLiteral("worktree");
     QStringList m_attachments, m_bundles;
     QVariantMap m_values;
     QHash<QString, QString> m_repos, m_suggested, m_agents, m_hosts, m_branches;
     QStringList m_toAsk;
     QSet<QString> m_starting;
+    QStringList m_asked; ///< the lines Core was asked about: not again when the place changes back
     int m_asking = 0, m_plan = 0;
 };
 

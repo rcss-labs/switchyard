@@ -18,6 +18,11 @@ Rectangle {
     signal logsRequested()
     signal teachRequested(string project)
     signal agentRequested(string id)
+    signal terminalRequested(string id)
+    signal terminalNewRequested()
+    signal terminalRenameRequested(string id)
+    signal terminalCloseRequested(string id)
+    signal terminalInFolderRequested()
     signal settingsRequested(string name)
     signal newAgentRequested()
     function focusSearch() { nav.focusSearch() }
@@ -54,10 +59,22 @@ Rectangle {
             onLeftRunningRequested: sidebar.leftRunningRequested()
             onRemoveRequested: (ids) => sidebar.askRemove(ids)
         }
+        TerminalList {
+            id: shells
+            Layout.fillWidth: true
+            // Close under the agents, and no wider than it must be: a low window needs the room for the agents.
+            Layout.topMargin: -Look.xs
+            Layout.bottomMargin: -Look.xs
+            onOpenRequested: (id) => sidebar.terminalRequested(id)
+            onNewRequested: sidebar.terminalNewRequested()
+            onRenameRequested: (id) => sidebar.terminalRenameRequested(id)
+            onCloseRequested: (id) => sidebar.terminalCloseRequested(id)
+            onInFolderRequested: sidebar.terminalInFolderRequested()
+        }
         SidebarTools {
             Layout.fillWidth: true
             Layout.fillHeight: false
-            Layout.preferredHeight: Math.min(implicitHeight, Math.max(0, column.height - nav.implicitHeight - agents.Layout.minimumHeight - column.spacing * 2))
+            Layout.preferredHeight: Math.min(implicitHeight, Math.max(0, column.height - nav.implicitHeight - agents.Layout.minimumHeight - (shells.visible ? shells.implicitHeight + column.spacing - Look.xs * 2 : 0) - column.spacing * 2))
             section: sidebar.section
             onBranchesRequested: sidebar.branchesRequested()
             onSkillsRequested: sidebar.skillsRequested()
