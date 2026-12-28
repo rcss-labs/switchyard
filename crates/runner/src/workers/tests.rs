@@ -642,3 +642,21 @@ fn the_workers_of_an_earlier_conversation_stay_beside_the_new_ones() {
     let main = home.worker("main").activity.unwrap();
     assert!(main.contains("new"), "{main}");
 }
+
+#[test]
+fn the_main_box_and_its_detail_are_of_the_current_conversation() {
+    let mut home = Home::new(AgentKind::Claude);
+    append(&home.main_log(), &[prompt(1, "first task")]);
+    let project = home.dir.path().join("claude/projects/p");
+    append(&project.join("cleared.jsonl"), &[prompt(20, "new task")]);
+    home.ask.conversations = vec![SESSION.into(), "cleared".into()];
+    home.look();
+    // Back to the first one, whose log was read first.
+    home.ask.conversations = vec!["cleared".into(), SESSION.into()];
+    home.look();
+    assert_eq!(home.detail("main").task.as_deref(), Some("first task"));
+
+    // A log of before that is gone takes nothing else away.
+    std::fs::remove_file(project.join("cleared.jsonl")).unwrap();
+    assert!(home.look().supported);
+}

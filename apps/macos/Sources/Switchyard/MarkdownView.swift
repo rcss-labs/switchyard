@@ -90,7 +90,8 @@ private struct MarkdownBlockView: View {
     var body: some View {
         switch block.kind {
         case .paragraph(let text):
-            Text(styled(text)).lineSpacing(2.5).fixedSize(horizontal: false, vertical: true)
+            // A checklist item with no words: still a line high, or its box is drawn over what follows.
+            Text(text.characters.isEmpty ? " " : styled(text)).lineSpacing(2.5).fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let text):
             Text(styled(text))
                 .font(level == 1 ? .system(size: 18, weight: .bold) : level == 2 ? .system(size: 15.5, weight: .semibold) : level == 3 ? .system(size: 13.5, weight: .semibold) : .system(size: 12, weight: .semibold))
@@ -137,11 +138,14 @@ private struct MarkdownList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(items) { item in
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    marker(item.marker).frame(width: markerWidth, alignment: .trailing)
-                    MarkdownBlocks(blocks: item.blocks, spacing: 5)
-                }
-                .environment(\.layoutDirection, item.rightToLeft ? .rightToLeft : .leftToRight)
+                // The marker is laid over the room left for it, not beside the text in an HStack: on macOS 26 such
+                // rows inside each other take three times as long with every list, seconds at ten.
+                MarkdownBlocks(blocks: item.blocks, spacing: 5)
+                    .padding(.leading, markerWidth + 7)
+                    .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
+                        marker(item.marker).frame(width: markerWidth, alignment: .trailing)
+                    }
+                    .environment(\.layoutDirection, item.rightToLeft ? .rightToLeft : .leftToRight)
             }
         }
         .padding(.leading, 2)
@@ -165,12 +169,14 @@ private struct MarkdownQuote: View {
 
     var body: some View {
         if let callout {
-            HStack(alignment: .top, spacing: 9) {
-                Image(systemName: callout.symbol).foregroundStyle(callout.tone.ink).padding(.top, 1)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(callout.rawValue.capitalized).fontWeight(.semibold).foregroundStyle(callout.tone.ink)
-                    MarkdownBlocks(blocks: blocks, spacing: 6)
-                }
+            // The symbol beside it in an overlay, as in a list: callouts inside each other took seconds at six.
+            VStack(alignment: .leading, spacing: 4) {
+                Text(callout.rawValue.capitalized).fontWeight(.semibold).foregroundStyle(callout.tone.ink)
+                MarkdownBlocks(blocks: blocks, spacing: 6)
+            }
+            .padding(.leading, 25)
+            .overlay(alignment: .topLeading) {
+                Image(systemName: callout.symbol).foregroundStyle(callout.tone.ink).frame(width: 16).padding(.top, 1)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 8).fill(callout.tone.fill))

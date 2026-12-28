@@ -108,6 +108,7 @@ fn session_logs(
                 files.extend(rollouts_of(codex_home, conversation));
             }
             files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+            files.dedup();
             files
         }
         // It tells its usage itself: there is no log to read.
@@ -298,5 +299,30 @@ mod tests {
             let (_, (total, _)) = found.days.iter().next().unwrap();
             assert_eq!(total.input_tokens, 12);
         }
+    }
+
+    #[test]
+    fn a_conversation_named_twice_is_counted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("codex/sessions/2026/01/02");
+        std::fs::create_dir_all(&day).unwrap();
+        let count = |total: u64| {
+            format!(
+                r#"{{"type":"event_msg","timestamp":"2026-01-02T03:04:05Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total}}}}}}}}}"#
+            )
+        };
+        let text = format!("{}\n{}\n", count(100), count(200));
+        std::fs::write(day.join("rollout-2026-01-02T00-00-00-mine.jsonl"), text).unwrap();
+        let ask = UsageAsk {
+            id: "s-1".into(),
+            agent: AgentKind::Codex,
+            conversations: vec!["mine".into(), "mine".into()],
+            seen: None,
+        };
+        let zone = OffsetZone::fixed(0);
+        let codex = dir.path().join("codex");
+        let found = read(dir.path(), &codex, dir.path(), &ask, "here", &zone).unwrap();
+        let (_, (total, _)) = found.days.iter().next().unwrap();
+        assert_eq!(total.input_tokens, 200);
     }
 }

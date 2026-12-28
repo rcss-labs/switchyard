@@ -38,6 +38,7 @@ mod oldtmux;
 mod on_limit;
 mod opencode;
 mod own_file;
+mod paused;
 mod plan;
 mod procs;
 mod programs;
@@ -691,8 +692,8 @@ impl Api for Engine {
             Call::RunsClaim(_)
             | Call::RunsStopAll(_)
             | Call::TerminalsRegister(_)
-            | Call::ConnectorsConnect(_)
-            | Call::SessionsConversation(_) => Err(unknown_method(&call)),
+            | Call::ConnectorsConnect(_) => Err(unknown_method(&call)),
+            Call::SessionsConversation(p) => self.conversation_page(p).await,
             Call::SessionsSwitchOptions(p) => self.switch_options(&p.id).await,
             Call::SessionsSwitchEngine(p) => self.switch_engine(p).await,
             Call::SessionsSwitchCancel(p) => self.switch_cancel(&p.id),

@@ -729,8 +729,9 @@ impl Engine {
         };
         // One in which nothing was said yet may not be on disk: that is no gap.
         let unbegun = working
-            && std::fs::read_to_string(self.unbegun_note(&session.id))
-                .is_ok_and(|noted| noted == current);
+            && self
+                .noted_unbegun(&session.id)
+                .is_some_and(|noted| noted == current);
         if (!started || unbegun)
             && !self
                 .has_conversation(ws, &session.id, agent, current, started)

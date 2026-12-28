@@ -369,6 +369,8 @@ impl Conversation {
                     // made later is the owner's `/new`, and the agent's own from then on.
                     self.note(&sid);
                     self.root = sid.clone();
+                    // A message was sent to the one before, not to this one.
+                    self.expected = false;
                     steps.push(self.tell(&sid, "SessionStart", Value::Null));
                 }
             }
@@ -830,6 +832,21 @@ mod tests {
             (event, &payload["session_id"]),
             ("SessionStart", &json!(new))
         );
+    }
+
+    #[test]
+    fn a_new_session_has_no_turn_to_come() {
+        let mut sum = Sum::new();
+        sum.conversation.expect_turn();
+        sum.see("session.created", json!({"sessionID": "ses_new"}));
+        let idle = Seen::Resync(Snapshot {
+            active: BTreeSet::new(),
+            sessions: Vec::new(),
+            unread: false,
+        });
+        assert_eq!(names(&sum.conversation.to_hook(&idle, sum.now)), none());
+        sum.after(0);
+        assert_eq!(sum.after(5000), none(), "no end of a turn that never was");
     }
 
     #[test]

@@ -649,6 +649,9 @@ async fn scratch_sessions_can_be_discarded_and_graduated() {
     );
     assert!(dest.join("My Idea/code.txt").exists());
     assert!(!Path::new(b["path"].as_str().unwrap()).exists());
+    assert_eq!(graduated["conversation_id"], b["id"], "{graduated}");
+    let kept = rig.session(b["id"].as_str().unwrap()).await;
+    assert_eq!(kept["conversation_id"], b["id"], "{kept}");
     assert_eq!(
         rig.err(82, "sessions.discard", json!({"id": b["id"]}))
             .await,

@@ -226,6 +226,11 @@ impl Engine {
         if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
             self.mark_started(&mut session);
         }
+        // Claude's idle notice comes also where nothing was said.
+        let speaks = !matches!(
+            event.event.as_str(),
+            "SessionStart" | "SessionEnd" | "Notification"
+        ) && agent_of(&event.payload).is_none();
         if !child {
             self.last_events
                 .lock()
@@ -244,13 +249,16 @@ impl Engine {
             AgentKind::Codex | AgentKind::Claude | AgentKind::Opencode => None,
         };
         if let Some(conversation) = learned {
-            let _ = self.update_session(&session.id, |s| {
-                s.conversation_id = Some(conversation.to_string());
-                true
-            });
+            self.learn_conversation(&session.id, conversation);
+        }
+        // After the learning, which may name the noted conversation.
+        if speaks {
+            self.forget_unbegun(&session.id, event.payload["session_id"].as_str());
         }
         if let Some(conversation) = begun_by_owner(&session, event) {
-            self.follow_conversation(&session, conversation);
+            // One that was resumed has been spoken in.
+            let unbegun = event.payload["source"] != "resume";
+            self.follow_conversation(&session, conversation, unbegun);
         }
         let asked = self.apply_event(&session, event);
         self.watch_circles(&session, event);
@@ -330,14 +338,7 @@ impl Engine {
         match event.event.as_str() {
             "SessionStart" => {
                 if let Some(conversation) = text("session_id") {
-                    let _ = self.update_session(id, |s| {
-                        if s.conversation_id.is_none() {
-                            s.conversation_id = Some(conversation);
-                            true
-                        } else {
-                            false
-                        }
-                    });
+                    self.learn_conversation(id, &conversation);
                 }
                 // It says that the CLI is up, not that it works: what else the session waits for
                 // (Continue after an interruption, the owner's next message) stays.
@@ -515,15 +516,19 @@ fn begun_by_owner<'a>(session: &Session, event: &'a HookEvent) -> Option<&'a str
         return None;
     }
     let source = event.payload["source"].as_str();
-    let begins = match session.agent {
-        AgentKind::Claude => source == Some("clear"),
-        AgentKind::Codex => matches!(source, Some("clear" | "startup")),
-        // `yard run` names no source, and tells a start only of the agent's own sessions.
-        AgentKind::Opencode => true,
-    };
     let id = event.payload["session_id"]
         .as_str()
         .filter(|id| is_plain_id(id))?;
+    let earlier = session.earlier_conversations.iter().any(|c| c == id);
+    // `/resume` to a conversation of this agent. Another one is not taken up.
+    let back = source == Some("resume") && earlier;
+    let begins = match session.agent {
+        AgentKind::Claude => back || source == Some("clear"),
+        AgentKind::Codex => back || matches!(source, Some("clear" | "startup")),
+        // `yard run` names no source, and tells a start only of the agent's own sessions. An
+        // older one tells its first session again after Core was away.
+        AgentKind::Opencode => !earlier,
+    };
     let current = super::sessions::current_conversation(session)?;
     (begins && current != id).then_some(id)
 }

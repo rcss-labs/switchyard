@@ -116,7 +116,7 @@ impl WorkerCache {
             data: data_dir,
         };
         self.look(&homes, ask, |logs| match logs {
-            Logs::Claude(logs) => logs.detail(worker),
+            Logs::Claude(logs) => logs.detail(ask, worker),
             Logs::Codex(logs) => logs.detail(worker),
         })
         .unwrap_or_default()
