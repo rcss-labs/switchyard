@@ -6,19 +6,21 @@ use crate::programs::ProgramFinder;
 use crate::usage;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter};
-use std::os::unix::fs::OpenOptionsExt;
+use std::collections::{BTreeSet, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use switchyard_conversation::history::{Part, Writer};
-use switchyard_conversation::{Entry, Who, TAKES_OVER, UNREADABLE_LINE};
+use switchyard_conversation::{Entry, Who, TAKES_OVER, TOO_LONG_LINE, UNREADABLE_LINE};
 use switchyard_proto::{kinds, AgentKind};
 use switchyard_workspace::git::Git;
+use switchyard_workspace::safeio::Dir;
+use switchyard_workspace::WorkspaceError;
 
 /// One engine whose conversations are asked for, the earlier ones first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,7 @@ pub(crate) struct Sources<'a> {
     pub programs: &'a ProgramFinder,
     pub opencode: Option<String>,
     pub opencode_limit: Duration,
+    pub limit: Duration,
 }
 
 /// `latest` holds at most this much text, and each of its entries and `first` at most `QUOTE_BYTES`.
@@ -107,6 +110,8 @@ const STOP_GRACE: Duration = Duration::from_secs(6);
 const UNKNOWN_SESSION: i32 = 4;
 /// What stands in the history for a message by which an earlier switch handed the work over.
 const HANDED_OVER: &str = "a message of Switchyard that handed the work over";
+const MAY_SHOW_IN_GIT: &str =
+    "Git could not be asked to leave out the history file, so it may show up in git.";
 
 /// What one engine's conversations hold.
 struct Conversations {
@@ -131,6 +136,8 @@ impl Sources<'_> {
         engines: &[EngineAsk],
     ) -> OpResult<HandoverWritten> {
         self.check_session(session_id)?;
+        let _writing = Writing::start(self.data_dir.join(session_id))?;
+        let deadline = Instant::now() + self.limit;
         let folder = Path::new(folder);
         if !folder.is_absolute() || !folder.is_dir() {
             return Err(OpError("not a folder".into()));
@@ -139,11 +146,11 @@ impl Sources<'_> {
         if std::fs::symlink_metadata(&state).is_ok_and(|m| m.is_symlink()) {
             return Err(OpError(format!("{} is a link", state.display())));
         }
-        git.ignore_state_dir_in_work_tree(folder)?;
+        let hidden = git.ignore_state_dir_in_work_tree(folder);
 
         let read: Vec<Conversations> = engines
             .iter()
-            .map(|engine| self.read(session_id, engine, folder))
+            .map(|engine| self.read(session_id, engine, folder, deadline))
             .collect();
         let order = in_order(&read);
 
@@ -160,13 +167,41 @@ impl Sources<'_> {
             Some((place, agent))
         });
 
-        std::fs::create_dir_all(&state)?;
-        let path = state.join(format!("handover-{session_id}.md"));
-        let beside = state.join(format!(".tmp-{}", uuid_like()));
-        let count = write_history(&beside, title, &read, &order, mark)
-            .and_then(|count| std::fs::rename(&beside, &path).map(|()| count));
-        let count = count.inspect_err(|_| {
-            let _ = std::fs::remove_file(&beside);
+        // Opened now and written through: the reading took a while, and the folder is the
+        // agent's to change.
+        let opened = Dir::open(&std::fs::canonicalize(folder)?)?;
+        match opened.mkdir(".switchyard") {
+            Ok(()) | Err(WorkspaceError::DestinationExists(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let dir = opened
+            .subdir(".switchyard")
+            .map_err(|_| OpError(format!("{} is a link or not a folder", state.display())))?;
+        if !git.state_dir_is_tracked(folder) {
+            match dir.create_private(".gitignore") {
+                Ok(mut file) => file.write_all(b"*\n")?,
+                Err(WorkspaceError::DestinationExists(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let name = format!("handover-{session_id}.md");
+        let path = state.join(&name);
+        if dir.subdir(&name).is_ok() {
+            return Err(OpError(format!(
+                "{} is a folder, not a file: remove it.",
+                path.display()
+            )));
+        }
+        let beside = format!(".tmp-{}", uuid_like());
+        let file = dir.create_private(&beside)?;
+        let written = write_history(file, title, &read, &order, mark)
+            .map_err(OpError::from)
+            .and_then(|count| {
+                dir.rename(&beside, &name)?;
+                Ok(count)
+            });
+        let count = written.inspect_err(|_| {
+            let _ = dir.unlink(&beside);
         })?;
 
         let numbered = |at: usize| {
@@ -187,7 +222,7 @@ impl Sources<'_> {
         let mut bytes = 0;
         for at in (0..order.len()).rev() {
             let entry = numbered(at);
-            bytes += entry.text.len();
+            bytes += serde_json::to_string(&entry).map_or(LATEST_BYTES, |json| json.len() + 1);
             if bytes > LATEST_BYTES {
                 break;
             }
@@ -201,19 +236,26 @@ impl Sources<'_> {
             first: first.map(numbered),
             latest,
             since_first: mark.map(|(place, _)| place as u32 + 1),
-            gaps: read.into_iter().flat_map(|engine| engine.gaps).collect(),
+            gaps: read
+                .into_iter()
+                .flat_map(|engine| engine.gaps)
+                .chain(hidden.err().map(|_| MAY_SHOW_IN_GIT.to_string()))
+                .collect(),
         })
     }
 
     pub fn page(
         &self,
         session_id: &str,
+        folder: Option<&str>,
         engine: &EngineAsk,
         from: Option<u32>,
         count: u32,
     ) -> OpResult<ConversationPage> {
         self.check_session(session_id)?;
-        let read = self.read(session_id, engine, self.home);
+        let folder = folder.map(Path::new).filter(|folder| folder.is_dir());
+        let deadline = Instant::now() + self.limit;
+        let read = self.read(session_id, engine, folder.unwrap_or(self.home), deadline);
         let total = read.entries.len();
         let count = count as usize;
         let start = match from {
@@ -222,7 +264,7 @@ impl Sources<'_> {
         };
         let end = total.min(start.saturating_add(count));
         let paged = |entry: &Entry| {
-            let (text, cut) = cut_to(&entry.text, PAGE_TEXT_BYTES);
+            let (text, cut) = cut_to(&entry.text, PAGE_TEXT_BYTES, char::len_utf8);
             PagedEntry {
                 at: entry.at,
                 who: entry.who,
@@ -268,7 +310,13 @@ impl Sources<'_> {
 
     /// The conversations of one engine, whole and in the order they are asked for. What cannot
     /// be read is a gap; what was read of it before that stays.
-    fn read(&self, session_id: &str, ask: &EngineAsk, folder: &Path) -> Conversations {
+    fn read(
+        &self,
+        session_id: &str,
+        ask: &EngineAsk,
+        folder: &Path,
+        deadline: Instant,
+    ) -> Conversations {
         let name = kinds::of(ask.agent).name;
         let mut entries = Vec::new();
         let mut gaps: Vec<String> = Vec::new();
@@ -281,8 +329,8 @@ impl Sources<'_> {
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
             let result = match ask.agent {
                 _ if !plain => Err(Failure::NotFound),
-                AgentKind::Opencode => self.read_opencode(id, folder, &mut entries),
-                agent => self.read_files(agent, session_id, id, &mut entries),
+                AgentKind::Opencode => self.read_opencode(id, folder, deadline, &mut entries),
+                agent => self.read_files(agent, session_id, id, deadline, &mut entries),
             };
             let Err(failure) = result else {
                 continue;
@@ -304,7 +352,9 @@ impl Sources<'_> {
         }
         let unreadable = entries
             .iter()
-            .filter(|e| e.who == Who::Missing && e.text == UNREADABLE_LINE)
+            .filter(|e| {
+                e.who == Who::Missing && [UNREADABLE_LINE, TOO_LONG_LINE].contains(&e.text.as_str())
+            })
             .count();
         if unreadable > 0 {
             let lines = if unreadable == 1 { "line" } else { "lines" };
@@ -324,6 +374,7 @@ impl Sources<'_> {
         agent: AgentKind,
         session_id: &str,
         id: &str,
+        deadline: Instant,
         entries: &mut Vec<Entry>,
     ) -> Result<(), Failure> {
         let files = match agent {
@@ -345,15 +396,18 @@ impl Sources<'_> {
         if files.is_empty() {
             return Err(Failure::NotFound);
         }
+        let mut result = Ok(());
         for file in files {
-            File::open(file)
-                .and_then(|file| {
-                    let each = &mut |entry| entries.push(entry);
-                    switchyard_conversation::read(agent, BufReader::new(file), each)
-                })
-                .map_err(|_| Failure::Unread)?;
+            let read = File::open(file).and_then(|inner| {
+                let each = &mut |entry| entries.push(entry);
+                let file = Until { inner, deadline };
+                switchyard_conversation::read(agent, BufReader::new(file), each)
+            });
+            if read.is_err() {
+                result = Err(Failure::Unread);
+            }
         }
-        Ok(())
+        result
     }
 
     /// Runs `yard conversation` and takes its entries as they come. What it writes to stderr is
@@ -362,8 +416,12 @@ impl Sources<'_> {
         &self,
         id: &str,
         folder: &Path,
+        deadline: Instant,
         entries: &mut Vec<Entry>,
     ) -> Result<(), Failure> {
+        if Instant::now() >= deadline {
+            return Err(Failure::Unread);
+        }
         let program = self.opencode.as_deref().unwrap_or("opencode");
         let env = if Path::new(program).is_absolute() {
             self.programs
@@ -394,7 +452,7 @@ impl Sources<'_> {
             }
         });
 
-        let deadline = Instant::now() + self.opencode_limit;
+        let deadline = deadline.min(Instant::now() + self.opencode_limit);
         let mut understood = true;
         let mut take = |line: Vec<u8>| match serde_json::from_slice(&line) {
             Ok(entry) => entries.push(entry),
@@ -452,12 +510,19 @@ fn handed_over(agent: AgentKind, entry: &Entry) -> bool {
 /// order; one without a time goes with the one before it.
 fn in_order(read: &[Conversations]) -> Vec<(usize, usize)> {
     let mut order = Vec::new();
+    // An engine without any time comes after those asked before it.
+    let mut so_far = None;
     for (engine, conversations) in read.iter().enumerate() {
-        let mut latest = conversations.entries.iter().find_map(|entry| entry.at);
+        let mut latest = conversations
+            .entries
+            .iter()
+            .find_map(|entry| entry.at)
+            .or(so_far);
         for (place, entry) in conversations.entries.iter().enumerate() {
             latest = latest.max(entry.at);
             order.push((latest, engine, place));
         }
+        so_far = so_far.max(latest);
     }
     order.sort();
     order
@@ -467,7 +532,7 @@ fn in_order(read: &[Conversations]) -> Vec<(usize, usize)> {
 }
 
 fn write_history(
-    path: &Path,
+    file: File,
     title: &str,
     read: &[Conversations],
     order: &[(usize, usize)],
@@ -482,11 +547,6 @@ fn write_history(
             to: engine.entries.iter().filter_map(|e| e.at).max(),
         })
         .collect();
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
     let mut writer = Writer::new(BufWriter::new(file), title, &parts)?;
     let mut current = None;
     for (at, &(engine, place)) in order.iter().enumerate() {
@@ -502,27 +562,88 @@ fn write_history(
     writer.finish()
 }
 
-/// An entry's text as the first message quotes it, and whether that is not all of it.
+/// An entry's text as the first message quotes it, and whether that is not all of it. It is
+/// measured as the answer carries it, escapes included.
 fn quote(entry: &Entry) -> (String, bool) {
     let text = &entry.text;
-    if entry.who != Who::Output {
-        return cut_to(text, QUOTE_BYTES);
-    }
-    if text.len() <= 2 * OUTPUT_END_BYTES {
-        return (text.clone(), false);
+    let ends_only = entry.who == Who::Output && text.len() > 2 * OUTPUT_END_BYTES;
+    if !ends_only {
+        return cut_to(text, QUOTE_BYTES, quoted_size);
     }
     let head = &text[..text.floor_char_boundary(OUTPUT_END_BYTES)];
     let tail = &text[text.ceil_char_boundary(text.len() - OUTPUT_END_BYTES)..];
-    (format!("{head}{CUT_MARK}{tail}"), true)
+    let ends = format!("{head}{CUT_MARK}{tail}");
+    (cut_to(&ends, QUOTE_BYTES, quoted_size).0, true)
 }
 
-/// At most `limit` bytes of a text, the mark of the cut included.
-fn cut_to(text: &str, limit: usize) -> (String, bool) {
-    if text.len() <= limit {
-        return (text.to_string(), false);
+/// What a character takes in a JSON string.
+fn quoted_size(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        c => c.len_utf8(),
     }
-    let head = &text[..text.floor_char_boundary(limit - CUT_MARK.len())];
-    (format!("{head}{CUT_MARK}"), true)
+}
+
+/// A text of at most `limit`, the mark of the cut included, as `size` counts its characters.
+fn cut_to(text: &str, limit: usize, size: fn(char) -> usize) -> (String, bool) {
+    let room = limit - CUT_MARK.chars().map(size).sum::<usize>();
+    let mut used = 0;
+    let mut head = 0;
+    for (at, c) in text.char_indices() {
+        used += size(c);
+        if used <= room {
+            head = at + c.len_utf8();
+        }
+        if used > limit {
+            return (format!("{}{CUT_MARK}", &text[..head]), true);
+        }
+    }
+    (text.to_string(), false)
+}
+
+/// Reads until the time of the whole writing is over.
+struct Until<R> {
+    inner: R,
+    deadline: Instant,
+}
+
+impl<R: Read> Read for Until<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.inner.read(buffer)
+    }
+}
+
+/// The histories that are being written, one of each agent at a time.
+static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+struct Writing(PathBuf);
+
+impl Writing {
+    fn start(agent: PathBuf) -> OpResult<Self> {
+        let free = WRITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(agent.clone());
+        match free {
+            true => Ok(Writing(agent)),
+            false => Err(OpError(
+                "The history of this agent is being written already.".into(),
+            )),
+        }
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        WRITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
 }
 
 #[cfg(test)]

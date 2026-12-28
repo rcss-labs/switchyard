@@ -8,7 +8,8 @@ use crate::{Result, WorkspaceError};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -38,6 +39,24 @@ fn invalid(what: &'static str, reason: impl Into<String>) -> WorkspaceError {
         what,
         reason: reason.into(),
     }
+}
+
+fn not_a_repository(error: &WorkspaceError) -> bool {
+    matches!(error, WorkspaceError::Command { message, .. } if message.contains("not a git repository"))
+}
+
+/// Opens without following a link and without waiting for the other end of a pipe.
+fn open_regular(options: &mut fs::OpenOptions, path: &Path) -> std::io::Result<fs::File> {
+    let file = options
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(file)
 }
 
 // ---------------------------------------------------------------- naming
@@ -182,29 +201,45 @@ impl Git {
 
     /// The same for a folder that Switchyard did not make, when it is in a work tree.
     pub fn ignore_state_dir_in_work_tree(&self, dir: &Path) -> Result<()> {
-        let inside = self.run(dir, &["rev-parse", "--is-inside-work-tree"]);
-        if inside.is_ok_and(|answer| answer.trim() == "true") {
-            self.ignore_state_dir(dir)?;
+        match self.run(dir, &["rev-parse", "--is-inside-work-tree"]) {
+            Ok(answer) if answer.trim() == "true" => self.ignore_state_dir(dir),
+            Ok(_) => Ok(()),
+            Err(e) if not_a_repository(&e) => Ok(()),
+            Err(e) => Err(e),
         }
-        Ok(())
     }
 
-    /// Keeps Switchyard's own files in a workspace out of `git status`.
+    /// Whether git has files below `.switchyard` in its index, or cannot say.
+    pub fn state_dir_is_tracked(&self, dir: &Path) -> bool {
+        match self.run(dir, &["ls-files", "--", ".switchyard"]) {
+            Ok(files) => !files.is_empty(),
+            Err(e) => !not_a_repository(&e),
+        }
+    }
+
+    /// Keeps Switchyard's own files in a workspace out of `git status`. The exclude file can be
+    /// the owner's own: it is only added to, and only when it is a regular file.
     fn ignore_state_dir(&self, dir: &Path) -> Result<()> {
         let file = dir.join(self.run(dir, &["rev-parse", "--git-path", "info/exclude"])?);
-        let mut text = fs::read_to_string(&file).unwrap_or_default();
-        if text.lines().any(|l| l.trim() == EXCLUDE_LINE) {
+        let mut text = Vec::new();
+        match open_regular(fs::OpenOptions::new().read(true), &file) {
+            Ok(mut open) => {
+                open.read_to_end(&mut text)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let mut lines = text.split(|byte| *byte == b'\n');
+        if lines.any(|line| line.trim_ascii() == EXCLUDE_LINE.as_bytes()) {
             return Ok(());
         }
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(EXCLUDE_LINE);
-        text.push('\n');
+        let ended = text.is_empty() || text.ends_with(b"\n");
+        let start = if ended { "" } else { "\n" };
         if let Some(info) = file.parent() {
             fs::create_dir_all(info)?;
         }
-        Ok(fs::write(file, text)?)
+        let mut open = open_regular(fs::OpenOptions::new().append(true).create(true), &file)?;
+        Ok(open.write_all(format!("{start}{EXCLUDE_LINE}\n").as_bytes())?)
     }
 
     /// Creates `<worktree_root>/<branch with '/' as '-'>` on a new `branch` from `base`.
@@ -1184,6 +1219,40 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn an_exclude_file_that_is_not_utf8_keeps_its_content() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        let exclude = repo.join(".git/info/exclude");
+        fs::write(&exclude, b"caf\xe9/\n*.log").unwrap();
+        for _ in 0..2 {
+            git().ignore_state_dir_in_work_tree(&repo).unwrap();
+        }
+        assert_eq!(
+            fs::read(&exclude).unwrap(),
+            b"caf\xe9/\n*.log\n.switchyard/\n"
+        );
+    }
+
+    #[test]
+    fn an_exclude_that_is_not_a_regular_file_is_left_alone() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        let exclude = repo.join(".git/info/exclude");
+        let other = tmp.path().join("other");
+        fs::write(&other, "kept\n").unwrap();
+        fs::remove_file(&exclude).unwrap();
+        std::os::unix::fs::symlink(&other, &exclude).unwrap();
+        assert!(git().ignore_state_dir_in_work_tree(&repo).is_err());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "kept\n");
+
+        fs::remove_file(&exclude).unwrap();
+        let name = std::ffi::CString::new(exclude.to_str().unwrap()).unwrap();
+        // SAFETY: a path that ends in NUL.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(git().ignore_state_dir_in_work_tree(&repo).is_err());
     }
 
     #[test]

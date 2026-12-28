@@ -98,6 +98,9 @@ pub enum Op {
     /// A page of one engine's conversations.
     ConversationPage {
         session_id: String,
+        /// The agent's folder, where OpenCode is started.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
         engine: EngineAsk,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<u32>,
@@ -590,6 +593,7 @@ pub struct LocalBackend {
     yard: PathBuf,
     check_limit: std::time::Duration,
     opencode_limit: std::time::Duration,
+    handover_limit: std::time::Duration,
     programs: Arc<ProgramFinder>,
     data_dir: PathBuf,
     workers: Arc<WorkerCache>,
@@ -614,6 +618,7 @@ impl LocalBackend {
             yard: PathBuf::from("yard"),
             check_limit: std::time::Duration::from_secs(52),
             opencode_limit: std::time::Duration::from_secs(20),
+            handover_limit: std::time::Duration::from_secs(35),
         }
     }
 
@@ -657,6 +662,12 @@ impl LocalBackend {
         self
     }
 
+    /// How long the whole writing of a history file gets: the waiting terminal gives up at 45 s.
+    pub fn with_handover_limit(mut self, limit: std::time::Duration) -> Self {
+        self.handover_limit = limit;
+        self
+    }
+
     fn handover_sources(&self, opencode: Option<String>) -> handover::Sources<'_> {
         handover::Sources {
             home: &self.home,
@@ -665,6 +676,7 @@ impl LocalBackend {
             programs: &self.programs,
             opencode,
             opencode_limit: self.opencode_limit,
+            limit: self.handover_limit,
         }
     }
 
@@ -780,13 +792,18 @@ impl LocalBackend {
             )?),
             Op::ConversationPage {
                 session_id,
+                folder,
                 engine,
                 from,
                 count,
                 opencode,
-            } => json!(self
-                .handover_sources(opencode)
-                .page(&session_id, &engine, from, count)?),
+            } => json!(self.handover_sources(opencode).page(
+                &session_id,
+                folder.as_deref(),
+                &engine,
+                from,
+                count
+            )?),
             Op::ServerCheck { session_id, name } => json!(self.server_check(&session_id, &name)?),
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
@@ -1238,6 +1255,7 @@ impl Workspace {
     pub async fn conversation_page(
         &self,
         session_id: &str,
+        folder: Option<&str>,
         engine: EngineAsk,
         from: Option<u32>,
         count: u32,
@@ -1245,6 +1263,7 @@ impl Workspace {
     ) -> OpResult<ConversationPage> {
         self.typed(Op::ConversationPage {
             session_id: session_id.into(),
+            folder: folder.map(str::to_string),
             engine,
             from,
             count,

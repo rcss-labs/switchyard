@@ -15,6 +15,9 @@ use switchyard_proto::AgentKind;
 /// The text of the entry in the place of a line that is not JSON.
 pub const UNREADABLE_LINE: &str = "a line that could not be understood";
 
+/// The same for a line over `LINE_BYTES`.
+pub const TOO_LONG_LINE: &str = "a line longer than 8 MB";
+
 /// The first words of the message by which Switchyard hands the work of one engine to another.
 pub const TAKES_OVER: &str = "You continue the work of ";
 
@@ -61,7 +64,7 @@ pub fn read(
                     each(entry);
                 }
             }
-            Taken::TooLong => each(missing(None, "a line longer than 8 MB")),
+            Taken::TooLong => each(missing(None, TOO_LONG_LINE)),
             Taken::Unfinished | Taken::End => return Ok(()),
         }
     }
