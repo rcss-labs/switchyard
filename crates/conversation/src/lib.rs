@@ -1,6 +1,7 @@
 //! Reads the conversations of Claude Code, Codex and OpenCode as entries, for search and for the
 //! history file of a switch. The files are only read.
 
+pub mod history;
 pub mod opencode;
 pub mod parse;
 
