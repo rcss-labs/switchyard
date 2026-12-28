@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime};
 use switchyard_core::api::{Api, Scope};
 use switchyard_core::call::Call;
 use switchyard_core::peer;
-use switchyard_proto::{error_code, Launch, RpcError, SessionState};
+use switchyard_proto::{
+    error_code, AgentKind, Launch, RpcError, Session, SessionState, SwitchPhase, Switching,
+};
 
 const REFUSAL: &str = "Only the owner chooses which engine an agent goes on with.";
 
@@ -815,4 +817,170 @@ async fn the_switch_is_said_among_the_capabilities() {
     let pong = rig.ok("system.ping", Value::Null).await;
     let capabilities = pong["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("engine_switch")), "{pong}");
+}
+
+// ---- a switch that is interrupted ----
+
+/// Stops Core, changes the stored session, and starts Core again.
+async fn restart_with(rig: &mut Rig, id: &str, change: impl FnOnce(&mut Session)) {
+    rig.stop_core().await;
+    let store = rig.store();
+    let mut session = store.get_session(id).unwrap().unwrap();
+    change(&mut session);
+    store.upsert_session(&session).unwrap();
+    drop(store);
+    rig.start_core().await;
+}
+
+fn under_way(to: AgentKind, phase: SwitchPhase) -> Switching {
+    Switching {
+        to,
+        phase,
+        gaps: Vec::new(),
+        by_itself: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_of_core_after_the_record_changed_gives_the_handover_to_the_new_engine() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "remember me").await;
+    // No terminal waits for the new engine.
+    yard.close_terminal();
+    yard.ended().await;
+    switch(&mut rig, &id, "codex", json!({})).await;
+    let session = switched(&mut rig, &id, "codex").await;
+
+    restart_with(&mut rig, &id, |s| {
+        s.switching = Some(under_way(AgentKind::Codex, SwitchPhase::Starting));
+    })
+    .await;
+
+    let after = rig.session(&id).await;
+    assert!(after.get("switching").is_none(), "{after}");
+    let yard = rig.yard(&id).await;
+    assert!(yard.launch().argv[0].ends_with("/codex"));
+    let given = received(&session, &yard.launch()).await;
+    assert!(
+        given.contains("You continue the work of Claude Code"),
+        "{given}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_before_the_record_changed_does_not_give_the_handover_to_the_old_engine() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    yard.close_terminal();
+    yard.ended().await;
+    rig.stop_core().await;
+    // The message was kept for the new engine; the record did not change yet.
+    let run = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&run).unwrap()).unwrap();
+    record["prompt"] = json!("You continue the work of Claude Code. HANDED");
+    record["prompt_for"] = json!("codex");
+    std::fs::write(&run, record.to_string()).unwrap();
+    let store = rig.store();
+    let mut session = store.get_session(&id).unwrap().unwrap();
+    session.switching = Some(under_way(AgentKind::Codex, SwitchPhase::Reading));
+    store.upsert_session(&session).unwrap();
+    drop(store);
+    rig.start_core().await;
+
+    let after = rig.session(&id).await;
+    assert_left_with_continue(&after);
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let yard = rig.yard(&id).await;
+    assert!(yard.launch().argv[0].ends_with("/claude"));
+    assert!(
+        !yard.launch().argv.iter().any(|a| a.contains("HANDED")),
+        "{:?}",
+        yard.launch().argv
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_during_a_switch_ends_it() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "opencode", "hello").await;
+    std::fs::write(rig.root.join("reading-takes"), "2").unwrap();
+    switch(&mut rig, &id, "codex", json!({})).await;
+    rig.wait_for(&id, "reading", |s| s["switching"]["phase"] == "reading")
+        .await;
+
+    rig.ok("sessions.finish", json!({"id": id})).await;
+
+    let session = rig.session(&id).await;
+    assert_eq!(session["state"], "done", "{session}");
+    assert_eq!(session["agent"], "opencode", "{session}");
+    assert!(session.get("switching").is_none(), "{session}");
+    assert_eq!(yard.starts(), 1, "nothing is started");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_agent_removes_its_history_file_only() {
+    let mut rig = engines_rig().await;
+    let work = rig.root.join("home/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let session = rig
+        .create(json!({"kind": "folder", "path": work}), json!({}))
+        .await;
+    let id = id_of(&session);
+    let yard = rig.yard(&id).await;
+    talk(
+        &mut rig,
+        &id,
+        &yard.launch(),
+        "hello",
+        "2026-01-02T10:00:00Z",
+    )
+    .await;
+    switch(&mut rig, &id, "codex", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    let own = work.join(format!(".switchyard/handover-{id}.md"));
+    let other = work.join(".switchyard/handover-another.md");
+    assert!(own.exists());
+    std::fs::write(&other, "theirs").unwrap();
+
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    assert!(own.exists(), "finishing keeps it");
+    let removed = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert_eq!(removed["removed"], json!([id]), "{removed}");
+
+    assert!(!own.exists());
+    assert!(other.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_graduating_a_paused_engine_starts_anew_with_the_move_and_the_handover() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "said at first").await;
+    let first = rig.session(&id).await["conversation_id"].clone();
+    switch(&mut rig, &id, "codex", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+
+    let destination = rig.root.join("home/moved");
+    let session = rig
+        .ok(
+            "sessions.graduate",
+            json!({"id": id, "destination": destination}),
+        )
+        .await;
+    let claude = &session["engines"][0];
+    assert!(claude.get("conversation_id").is_none(), "{session}");
+    assert!(claude.get("agent_started").is_none(), "{session}");
+    assert_eq!(claude["earlier_conversations"], json!([first]), "{session}");
+    yard.close_terminal();
+    yard.ended().await;
+
+    switch(&mut rig, &id, "claude", json!({"when": "now"})).await;
+    let session = switched(&mut rig, &id, "claude").await;
+    let yard = rig.yard(&id).await;
+    assert!(!yard.launch().argv.contains(&"--resume".to_string()));
+    let given = received(&session, &yard.launch()).await;
+    assert!(given.contains("This folder moved to "), "{given}");
+    assert!(given.contains(TASK), "{given}");
+    assert!(given.contains("said at first"), "{given}");
 }

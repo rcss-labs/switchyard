@@ -913,6 +913,7 @@ impl Engine {
         }
         let ws = self.workspace(&session.host)?;
         // Nothing brings the agent back while its folder goes away.
+        self.end_switch(id);
         let _busy = self.wait_until_free(id).await?;
         self.stop_agent(&session).await?;
         if session.workspace_kind == WorkspaceKind::Worktree {
@@ -937,6 +938,7 @@ impl Engine {
             s.state = SessionState::Done;
             s.waiting_reason = None;
             s.interruption = None;
+            s.switching = None;
             s.ended_at = Some(self.now());
             true
         })?;
@@ -1002,6 +1004,17 @@ impl Engine {
             s.graduated_to = Some(new_path.clone());
             s.workspace_kind = WorkspaceKind::Folder;
             s.base_branch = Some("main".into());
+            s.switching = None;
+            // A paused engine's conversation was about the folder where it was: its next start is
+            // new, with the whole history.
+            let working = s.agent;
+            for tab in s.engines.iter_mut().filter(|tab| tab.agent != working) {
+                if let Some(conversation) = tab.conversation_id.take() {
+                    tab.earlier_conversations.retain(|c| *c != conversation);
+                    tab.earlier_conversations.push(conversation);
+                }
+                tab.agent_started = false;
+            }
             // Core cannot see into OpenCode's database: its new conversation has not begun.
             s.agent_started &= s.agent != AgentKind::Opencode;
             true
@@ -1049,7 +1062,10 @@ impl Engine {
 
         // Nothing brings the agent back while it is finished. It stops before anything leaves this
         // computer: one that goes on is not finished, and a second try must not comment twice.
+        self.end_switch(id);
         let _busy = self.wait_until_free(id).await?;
+        // A switch may have changed the engine while it was waited for.
+        let session = self.session(id)?;
         self.stop_agent(&session).await?;
         if steps.open_draft_pr {
             if !has_branch {
@@ -1106,6 +1122,7 @@ impl Engine {
             s.state = self.state_when_finished(id, pr_url.as_deref());
             s.waiting_reason = None;
             s.interruption = None;
+            s.switching = None;
             s.pinned = false;
             s.pr_url = pr_url.clone();
             s.ended_at = Some(self.now());
@@ -1173,6 +1190,7 @@ impl Engine {
             }
         }
         for session in sessions {
+            let session = self.recover_switch(session);
             match session.state {
                 // A retry of an agent that was prepared before: nothing of it is undone.
                 SessionState::Preparing if self.retry_note(&session.id).exists() => {

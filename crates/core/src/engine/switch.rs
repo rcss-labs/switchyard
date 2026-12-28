@@ -6,7 +6,7 @@ use super::handover::{message, FolderState, Told, Why};
 use super::kinds::program_kinds;
 use super::on_limit::OWNER_CHOOSES_ENGINE;
 use super::opencode::new_conversation_id;
-use super::runs::CONTINUE_PROMPT;
+use super::runs::{is_live, CONTINUE_PROMPT};
 use super::sessions::{compose_prompt, current_conversation, Busy};
 use super::*;
 use chrono::TimeDelta;
@@ -237,11 +237,16 @@ impl Engine {
         self.not_an_agent(id, OWNER_CHOOSES_ENGINE)?;
         self.session(id)?;
         // Both: a switch that has just begun to wait still holds the session for a moment.
+        self.end_switch(id);
+        self.drop_waiting_switch(id);
+        to_value(&self.shown(self.session(id)?))
+    }
+
+    /// Tells a switch that is going on to end.
+    pub(super) fn end_switch(&self, id: &str) {
         if let Some(switch) = self.switches.going.lock().unwrap().get_mut(id) {
             switch.cancelled |= !switch.committed;
         }
-        self.drop_waiting_switch(id);
-        to_value(&self.shown(self.session(id)?))
     }
 
     /// A switch that only waits, for the end of a turn or for the owner's word, is over.
@@ -659,6 +664,19 @@ impl Engine {
             s.switching = switching;
             true
         });
+    }
+
+    /// A switch that Core was stopped in: after the record changed the new engine gets the kept
+    /// message, before it the old one stays interrupted.
+    pub(super) fn recover_switch(&self, session: Session) -> Session {
+        let Some(switching) = &session.switching else {
+            return session;
+        };
+        if switching.phase != SwitchPhase::Finishing && is_live(session.state) {
+            self.leave_stopped(&session.id, session.agent != switching.to);
+        }
+        self.not_switching(&session.id);
+        self.session(&session.id).unwrap_or(session)
     }
 
     /// Whether the computer has this conversation. Core cannot look into OpenCode's database:
