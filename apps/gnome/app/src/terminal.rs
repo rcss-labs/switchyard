@@ -92,7 +92,7 @@ fn rgba(css: &str) -> Option<gdk::RGBA> {
 
 /// Puts the look of the desktop's own terminal on `terminal`. Nothing of the app's own design is applied:
 /// whatever the look leaves out stays at VTE's default.
-fn apply(terminal: &vte::Terminal, look: &Look, holder: Option<&gtk::ScrolledWindow>) {
+pub(crate) fn apply(terminal: &vte::Terminal, look: &Look, holder: Option<&gtk::ScrolledWindow>) {
     let colour = |css: &Option<String>| css.as_deref().and_then(rgba);
     let palette: Vec<gdk::RGBA> = look.palette.iter().filter_map(|c| rgba(c)).collect();
     let palette = if palette.len() == look.palette.len() {
@@ -162,7 +162,7 @@ const LINK_PATTERN: &str =
 
 /// What does not depend on the desktop's terminal: size in the layout, and links. A link is followed by
 /// the user's own Ctrl+click, as in GNOME Terminal and Ptyxis.
-fn prepare(terminal: &vte::Terminal) {
+pub(crate) fn prepare(terminal: &vte::Terminal) {
     terminal.set_hexpand(true);
     terminal.set_vexpand(true);
     terminal.set_allow_hyperlink(true);
@@ -194,7 +194,7 @@ fn prepare(terminal: &vte::Terminal) {
 }
 
 /// Ctrl+Shift+C and Ctrl+Shift+V, as in every GNOME terminal. Plain Ctrl+C goes to the agent.
-fn clipboard_keys(terminal: &vte::Terminal) {
+pub(crate) fn clipboard_keys(terminal: &vte::Terminal) {
     let keys = gtk::EventControllerKey::new();
     let target = terminal.clone();
     keys.connect_key_pressed(move |_, key, _, modifiers| {

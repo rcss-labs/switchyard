@@ -134,6 +134,12 @@ pub enum UiCommand {
     UsageSplit(app_core::modelusage::Split),
     MachinePeriod(switchyard_proto::MachinePeriod),
     NewAgent,
+    /// A plain terminal in the home folder, or in a folder the owner chooses first.
+    NewTerminal,
+    NewTerminalInFolder,
+    OpenTerminal(String),
+    RenameTerminal(String),
+    CloseTerminal(String),
     /// The agent at its question, asked for by the desktop's search: the keys that brought the
     /// app up may still be held.
     AskFromSearch(String),

@@ -508,15 +508,15 @@ fn quitting_names_a_bundle_that_was_not_told() {
     for agent in state.agents.values_mut() {
         agent.state = switchyard_proto::SessionState::Done;
     }
-    let dialog = quit_dialog(&state, QuitReason::Quit).expect("it asks");
+    let dialog = quit_dialog(&state, QuitReason::Quit, 0).expect("it asks");
     assert!(dialog.body.contains("support-bundle"), "{}", dialog.body);
     assert!(dialog.body.contains("Tell the agent"), "{}", dialog.body);
     state.insight.told(session, &list[0].id);
-    assert_eq!(quit_dialog(&state, QuitReason::Quit), None);
+    assert_eq!(quit_dialog(&state, QuitReason::Quit, 0), None);
     // Nothing could be typed: it is not tried again by itself, and a quit still names it.
     state.insight.hold_back(session, &list[0].id);
     assert!(state.insight.take_ready(session, false).is_empty());
-    let dialog = quit_dialog(&state, QuitReason::Quit).expect("it asks");
+    let dialog = quit_dialog(&state, QuitReason::Quit, 0).expect("it asks");
     assert!(dialog.body.contains("support-bundle"), "{}", dialog.body);
 }
 

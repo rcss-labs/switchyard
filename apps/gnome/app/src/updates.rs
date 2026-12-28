@@ -49,7 +49,7 @@ pub fn start_again_after_exit() -> Result<(), String> {
 pub fn update_now(ctx: &Rc<Ctx>, version: &str) {
     let state = ctx.controller.snapshot();
     // With agents in this app's terminals the update stops them: working ones are named first.
-    if let Some(question) = quit_dialog(&state, QuitReason::Update) {
+    if let Some(question) = quit_dialog(&state, QuitReason::Update, 0) {
         let (ctx, version) = (ctx.clone(), version.to_string());
         crate::quit::present(&ctx.toasts.clone(), &question, move |answer| {
             if answer == QuitAnswer::Quit {

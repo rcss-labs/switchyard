@@ -13,6 +13,7 @@ use crate::leaving::Leaving;
 use crate::log_reader::LogReader;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
+use crate::plainterm::PlainTerminals;
 use crate::plan::PlanView;
 use crate::questions_page::QuestionsPage;
 use crate::search_page::SearchPage;
@@ -34,7 +35,7 @@ use app_core::panel::Panel;
 use app_core::state::Connectors;
 use app_core::state::{AppState, Connection};
 use app_core::terminalhost::{
-    close_action, quit_dialog, CloseAction, QuitAnswer, QuitReason, STOP_ALL_LIMIT,
+    close_action, quit_dialog, shells_dialog, CloseAction, QuitAnswer, QuitReason, STOP_ALL_LIMIT,
 };
 use app_core::toolfiles::{QuitGate, QuitStep};
 use app_core::viewstate::{self, SavedSelection, ViewState};
@@ -97,6 +98,8 @@ pub struct MainWindow {
     restart_asked: Cell<bool>,
     /// The terminals of the agents. Core can ask for one while its page is not shown (direct terminal).
     terminals: Rc<Terminals>,
+    /// The plain terminals of the sidebar: shells of the owner, no agents.
+    plain: Rc<PlainTerminals>,
     /// Agents are being stopped for a quit: the question is answered, nothing else may start a quit.
     stopping: Cell<bool>,
 }
@@ -164,6 +167,7 @@ impl MainWindow {
 
         // Content
         let terminals = Terminals::new(ctx.clone());
+        let plain = PlainTerminals::new(ctx.clone());
         let inbox = InboxView::new(ctx.clone());
 
         let extensions = ExtensionsView::new(ctx.clone());
@@ -209,6 +213,7 @@ impl MainWindow {
         stack.add_named(&search.root, Some("search"));
         let branches = crate::branches_page::BranchesPage::new(ctx.clone());
         stack.add_named(&branches.root, Some("branches"));
+        stack.add_named(&plain.root, Some("terminal"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let (title, shown) = (window_title.clone(), stack.downgrade());
@@ -354,6 +359,7 @@ impl MainWindow {
             discarded: Cell::new(false),
             restart_asked: Cell::new(false),
             terminals,
+            plain,
             stopping: Cell::new(false),
         });
 
@@ -545,6 +551,23 @@ impl MainWindow {
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
             UiCommand::UsageSplit(split) => self.usage.set_split(split),
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
+            UiCommand::NewTerminal => self.new_terminal(&crate::plainterm::home_folder()),
+            UiCommand::NewTerminalInFolder => {
+                let dialog = gtk::FileDialog::new();
+                dialog.set_title("Open a terminal in a folder");
+                let weak = Rc::downgrade(self);
+                dialog.select_folder(Some(&self.window), gtk::gio::Cancellable::NONE, move |r| {
+                    let folder = r.ok().and_then(|f| f.path());
+                    if let (Some(win), Some(folder)) = (weak.upgrade(), folder) {
+                        win.new_terminal(&folder.to_string_lossy());
+                    }
+                });
+            }
+            UiCommand::OpenTerminal(id) => self.select(Selection::Terminal(id), None),
+            UiCommand::RenameTerminal(id) => {
+                crate::plainterm::rename_dialog(&self.ctx, &self.window, &id)
+            }
+            UiCommand::CloseTerminal(id) => self.plain.close(&id, &self.window),
             UiCommand::NewAgent => {
                 dialogs::new_agent(&self.ctx, &self.window, "", None);
             }
@@ -615,12 +638,38 @@ impl MainWindow {
             Selection::Logs => SavedSelection::Logs,
             Selection::Search => SavedSelection::Search,
             Selection::Branches => SavedSelection::Branches,
+            Selection::Terminal(id) => SavedSelection::Terminal { id: id.clone() },
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
         };
         self.ctx.view.borrow_mut().selection = Some(saved);
         self.ctx.save_view();
+    }
+
+    /// A plain terminal in `folder`, opened at once.
+    fn new_terminal(self: &Rc<Self>, folder: &str) {
+        // Like any other way to leave a screen: unsaved edits are asked about first.
+        let folder = folder.to_string();
+        self.leave_then(move |win| {
+            let added = {
+                let mut view = win.ctx.view.borrow_mut();
+                let home = crate::plainterm::home_folder();
+                app_core::plainterm::add(&mut view.terminals, &folder, &home)
+            };
+            win.ctx.save_view();
+            win.go(Selection::Terminal(added.id), None);
+        });
+    }
+
+    /// Runs `then` at once, or after the owner let unsaved edits of a global file go.
+    fn leave_then(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
+        if self.selected() == Selection::Extensions && self.extensions.files.has_unsaved_edits() {
+            let win = self.clone();
+            self.extensions.files.confirm_leave(move || then(&win));
+            return;
+        }
+        then(self);
     }
 
     /// Ctrl+Shift+K, and the menu.
@@ -739,6 +788,15 @@ impl MainWindow {
             SavedSelection::Machine => Selection::Machine,
             SavedSelection::Search => Selection::Search,
             SavedSelection::Branches => Selection::Branches,
+            // A terminal that was closed is not come back to.
+            SavedSelection::Terminal { id } => {
+                let there = self.ctx.view.borrow().terminals.iter().any(|t| t.id == id);
+                if there {
+                    Selection::Terminal(id)
+                } else {
+                    Selection::Inbox
+                }
+            }
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -1316,6 +1374,24 @@ impl MainWindow {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
             }
+            Selection::Terminal(id) => {
+                let saved = self
+                    .ctx
+                    .view
+                    .borrow()
+                    .terminals
+                    .iter()
+                    .find(|t| t.id == id)
+                    .cloned();
+                match saved {
+                    Some(t) => {
+                        self.plain.show(&id);
+                        self.show_page("terminal", &t.name, &t.folder);
+                    }
+                    // Closed from its row, or by its own page.
+                    None => self.select(Selection::Inbox, None),
+                }
+            }
             Selection::Agent(id) => {
                 if state.agents.contains_key(&id) {
                     self.agent.refresh(&state);
@@ -1470,8 +1546,20 @@ impl MainWindow {
         then: impl FnOnce(&Rc<Self>) + 'static,
     ) {
         let state = self.ctx.controller.snapshot();
+        // Quitting closes the shells of the plain terminals, with or without Core.
+        let shells = self.plain.open_count();
         if !state.direct_terminal() || !state.is_connected() {
-            then(self);
+            match shells_dialog(reason, shells) {
+                None => then(self),
+                Some(dialog) => {
+                    self.window.present();
+                    let win = self.clone();
+                    crate::quit::present(&self.window, &dialog, move |answer| match answer {
+                        QuitAnswer::Quit => then(&win),
+                        QuitAnswer::Cancel => win.quit_gate.reset(),
+                    });
+                }
+            }
             return;
         }
         if self.stopping.get() {
@@ -1496,7 +1584,7 @@ impl MainWindow {
                 then(&win_done);
             });
         };
-        match quit_dialog(&state, reason) {
+        match quit_dialog(&state, reason, shells) {
             None => stop(),
             Some(dialog) => {
                 self.window.present();

@@ -28,6 +28,10 @@ pub enum SavedSelection {
     Machine,
     Search,
     Branches,
+    /// A plain terminal of the sidebar.
+    Terminal {
+        id: String,
+    },
 }
 
 /// The colour scheme the owner chose. Kept by the client, not by Core, and applied at once.
@@ -93,6 +97,8 @@ pub struct ViewState {
     pub relaunched_for: Option<String>,
     /// Whose plan the owner picked on the Plan screen: "all", "none" or an agent's id.
     pub plan_agent: Option<String>,
+    /// The plain terminals of the sidebar: name and folder only, never what was typed or shown.
+    pub terminals: Vec<crate::plainterm::SavedTerminal>,
     /// The owner has started an OpenCode agent, and so has read that it asks less than others.
     pub opencode_told: bool,
 }
