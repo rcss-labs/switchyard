@@ -368,6 +368,10 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// When a Claude conversation's limit resets, if its last turn was stopped by a limit.
+    ClaudeReset {
+        conversation: String,
+    },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
     HasTranscript {
         id: String,
@@ -974,6 +978,10 @@ impl LocalBackend {
                     _ => json!({}),
                 }
             }
+            Op::ClaudeReset { conversation } => json!(crate::limits::claude_reset(
+                &self.programs.claude_home(&self.home),
+                &conversation
+            )),
             Op::HasTranscript { id } => {
                 let projects = self.programs.claude_home(&self.home).join("projects");
                 let name = format!("{id}.jsonl");
