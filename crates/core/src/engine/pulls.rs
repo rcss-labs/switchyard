@@ -160,6 +160,12 @@ impl Pulls {
         f(followed.entry(id.to_string()).or_default())
     }
 
+    /// Whether the agent's pull request at `url` was seen merged or closed; known after a restart too.
+    fn ended(&self, id: &str, url: &str) -> bool {
+        let mark = self.mark(id);
+        mark.url == url && over(mark.state)
+    }
+
     pub(super) fn view(&self, id: &str) -> PullView {
         self.with(id, |f| PullView {
             session_id: id.to_string(),
@@ -278,12 +284,52 @@ impl Engine {
         ))
     }
 
+    /// What an agent that finishes becomes: in review while its pull request is not known to be
+    /// merged or closed.
+    pub(super) fn state_when_finished(&self, id: &str, pr_url: Option<&str>) -> SessionState {
+        match pr_url {
+            Some(url) if !self.pulls.ended(id, url) => SessionState::Review,
+            _ => SessionState::Done,
+        }
+    }
+
+    /// An agent in review whose pull request is merged or closed is done.
+    fn end_review(&self, id: &str) {
+        // One that is being taken up again keeps its state, and the passwords that `done` deletes.
+        // The next round looks again.
+        let Ok(_busy) = self.mark_busy(id) else {
+            return;
+        };
+        let ended = self.update_session(id, |s| {
+            let url = s.pr_url.as_deref();
+            let ends =
+                s.state == SessionState::Review && url.is_some_and(|url| self.pulls.ended(id, url));
+            if ends {
+                s.state = SessionState::Done;
+            }
+            ends
+        });
+        if let Err(e) = ended {
+            tracing::debug!(session = %id, "still in review: {}", e.message);
+        }
+    }
+
     /// Starts everything that is due now, each agent for itself.
     async fn follow_due(&self) {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };
         self.pulls.forget(|id| sessions.iter().any(|s| s.id == id));
+        // A pull request that is over is not read again, so its last read may not be what ends the
+        // review: the agent was busy then, or an earlier version left it there.
+        for session in &sessions {
+            let url = session.pr_url.as_deref();
+            if session.state == SessionState::Review
+                && url.is_some_and(|url| self.pulls.ended(&session.id, url))
+            {
+                self.end_review(&session.id);
+            }
+        }
         if self.pulls.limit().is_some() {
             return;
         }
@@ -313,7 +359,7 @@ impl Engine {
             });
             let wanted = match &session.pr_url {
                 // Followed to the end, finished agent or not.
-                Some(url) => due && !(mark.url == *url && over(mark.state)),
+                Some(url) => due && !self.pulls.ended(&session.id, url),
                 None => {
                     find && session.state != SessionState::Done
                         && session.workspace_kind != WorkspaceKind::Scratch
@@ -462,6 +508,9 @@ impl Engine {
             self.timeline
                 .pull_request(id, &read.pull, state, opened, since, self.now());
             self.needs_owner(id, needs_you(&read.pull));
+            if over(Some(read.pull.state)) {
+                self.end_review(id);
+            }
         }
         if changed {
             let view = self.pulls.view(id);

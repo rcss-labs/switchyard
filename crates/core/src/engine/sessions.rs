@@ -1083,11 +1083,7 @@ impl Engine {
             }
         }
         let finished = self.update_session(id, |s| {
-            s.state = if pr_url.is_some() {
-                SessionState::Review
-            } else {
-                SessionState::Done
-            };
+            s.state = self.state_when_finished(id, pr_url.as_deref());
             s.waiting_reason = None;
             s.interruption = None;
             s.pinned = false;
