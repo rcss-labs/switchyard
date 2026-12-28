@@ -182,6 +182,9 @@ struct QuestionCard: View {
                     .onDisappear { if card.store.questions.focusedCard == card.cardId { card.store.questions.focusedCard = nil } }
             } else {
                 content
+                    // With the system's "Keyboard navigation", Tab goes through every button of the window row by
+                    // row: Shift-Tab from the field reached the panel strip's buttons beside the card, not its own.
+                    .focusSection()
                     .background {
                         Rectangle().fill(card.palette.fill)
                             .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
