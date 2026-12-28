@@ -48,3 +48,29 @@ async fn finish_keeps_a_worktree_with_an_ignored_file() {
         assert_eq!(path.join(file).exists(), name == "keeps", "{name}");
     }
 }
+
+#[tokio::test]
+async fn finish_says_nothing_of_a_worktree_that_is_already_gone() {
+    let mut rig = rig().await;
+    let repo = rig.root.join("home/shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+                       "export_to_obsidian": false, "remove_worktree": true});
+    // Taken away with git, and only its folder deleted.
+    for with_git in [true, false] {
+        let workspace = json!({"kind": "worktree", "repo_path": repo,
+                               "branch": format!("gone-{with_git}"), "base_branch": "main"});
+        let s = rig.create(workspace, json!({"first_prompt": "x"})).await;
+        let path = s["path"].as_str().unwrap();
+        match with_git {
+            true => git(&repo, &["worktree", "remove", "--force", path]),
+            false => std::fs::remove_dir_all(path).unwrap(),
+        }
+        let params = json!({"id": id_of(&s), "steps": steps});
+        let done: Value = rig.ok("sessions.finish", params).await;
+        assert_eq!(done["warnings"], json!([]), "with git: {with_git}");
+        assert_eq!(done["session"]["state"], "done");
+    }
+}

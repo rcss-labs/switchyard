@@ -280,7 +280,7 @@ A saved password or passphrase is deleted when you:
 - finish or discard the agent. The list stays, without buttons;
 - remove the agent, or forget its host together with its agents.
 
-An agent whose pull request is in review keeps its passwords until it is done or removed. An agent that you take up again after it was done keeps the list, and you type its passwords again. An agent that failed, was retried or continued keeps its servers and passwords. If the key store does not answer, the deletion is done at the next start of Switchyard.
+An agent whose pull request is in review keeps its passwords until it is done, which it is when the pull request is merged or closed, or removed. An agent that you take up again after it was done keeps the list, and you type its passwords again. An agent that failed, was retried or continued keeps its servers and passwords. If the key store does not answer, the deletion is done at the next start of Switchyard.
 
 On KDE a deleted password leaves an empty entry in KWallet. It holds nothing.
 

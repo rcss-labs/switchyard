@@ -715,6 +715,95 @@ async fn a_finished_agent_is_followed_to_the_end_of_its_pull_request() {
     assert!(told.contains(&"checks".to_string()), "{told:?}");
 }
 
+const NO_STEPS: &str = r#"{"open_draft_pr": false, "comment_back": false,
+    "export_to_obsidian": false, "remove_worktree": false}"#;
+
+impl Rig {
+    async fn state(&mut self, id: &str) -> Value {
+        self.ok("sessions.get", json!({"id": id})).await["state"].clone()
+    }
+
+    /// Waits for what Core does by itself.
+    async fn is_done_by_itself(&mut self, id: &str) {
+        for _ in 0..150 {
+            if self.state(id).await == "done" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{id} is still in {}", self.state(id).await);
+    }
+}
+
+#[tokio::test]
+async fn finishing_ends_in_review_only_while_the_pull_request_is_open() {
+    let mut rig = rig().await;
+    let steps: Value = serde_json::from_str(NO_STEPS).unwrap();
+    for (id, pull, expected) in [
+        ("s1", "open", "review"),
+        ("s2", "merged", "done"),
+        ("s3", "closed", "done"),
+    ] {
+        rig.agent(id, json!({"state": "waiting_on_me", "pr_url": URL}));
+        rig.change(|w| w.state = pull);
+        rig.get(id).await;
+        assert_eq!(
+            rig.state(id).await,
+            "waiting_on_me",
+            "{pull}: it still works"
+        );
+        let params = json!({"id": id, "steps": steps});
+        let done = rig.ok("sessions.finish", params).await;
+        assert_eq!(done["session"]["state"], expected, "{pull}: {done}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_in_review_is_done_once_its_pull_request_is_merged_or_closed() {
+    let mut rig = rig().await;
+    for (id, end) in [("s1", "merged"), ("s2", "closed")] {
+        rig.agent(
+            id,
+            json!({"pr_url": URL, "ended_at": "2026-12-20T01:00:00Z"}),
+        );
+        rig.change(|w| w.state = "open");
+        rig.get(id).await;
+        assert_eq!(rig.state(id).await, "review", "{end}");
+        rig.change(|w| w.state = end);
+        rig.get(id).await;
+        let s = rig.ok("sessions.get", json!({"id": id})).await;
+        assert_eq!(s["state"], "done", "{end}: {s}");
+        assert_eq!(s["ended_at"], "2026-12-20T01:00:00Z", "it ended then: {s}");
+        let removed = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+        assert_eq!(removed["removed"], json!([id]), "{removed}");
+    }
+}
+
+/// Core reads a pull request that is over no more, so nothing new comes to move these.
+#[tokio::test]
+async fn an_agent_left_in_review_by_an_earlier_version_is_done_by_itself() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"state": "done", "pr_url": URL}));
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    assert_eq!(rig.mark("s1")["state"], "merged");
+    rig.agent("s1", json!({"pr_url": URL}));
+    // The merge that is known is of another pull request than this agent has.
+    rig.agent("s2", json!({"state": "done", "pr_url": URL}));
+    rig.get("s2").await;
+    let other = URL.replace("/7", "/8");
+    rig.change(|w| {
+        w.eight = Some(Box::new(World {
+            state: "open",
+            ..World::default()
+        }))
+    });
+    rig.agent("s2", json!({"pr_url": other}));
+    rig.restart().await;
+    rig.is_done_by_itself("s1").await;
+    assert_eq!(rig.state("s2").await, "review");
+}
+
 #[tokio::test]
 async fn after_a_rate_limit_github_is_left_alone_and_it_is_said() {
     let mut rig = rig().await;
@@ -1012,7 +1101,7 @@ async fn a_waiting_agent_with_a_merged_pull_request_is_finished_by_freeing() {
     }
     assert!(!copy.exists());
     let s = rig.ok("sessions.get", json!({"id": "s1"})).await;
-    assert_eq!(s["state"], "review", "{s}");
+    assert_eq!(s["state"], "done", "{s}");
     assert!(
         s["copy_removed_at"].is_string() && s["ended_at"].is_string(),
         "{s}"

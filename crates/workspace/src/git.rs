@@ -279,7 +279,26 @@ impl Git {
                 return Err(WorkspaceError::Keeps(why));
             }
         }
-        self.run_remove(repo, path, false)
+        match self.run_remove(repo, path, false) {
+            Err(_) if self.is_gone(repo, path) => Ok(()),
+            result => result,
+        }
+    }
+
+    /// Whether nothing is left of a worktree: no folder, and git does not name it. One that git
+    /// still names may only be out of reach, as a locked one on a disk that is not connected.
+    fn is_gone(&self, repo: &Path, path: &Path) -> bool {
+        let missing =
+            fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        // Git names the real path; the folder it was in may still be there to ask.
+        let real = |path: &Path| match (path.parent().map(fs::canonicalize), path.file_name()) {
+            (Some(Ok(parent)), Some(name)) => parent.join(name),
+            _ => path.to_path_buf(),
+        };
+        missing
+            && self
+                .linked(repo)
+                .is_ok_and(|all| all.iter().all(|w| real(&w.path) != real(path)))
     }
 
     fn run_remove(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
@@ -1199,6 +1218,25 @@ mod tests {
         assert!(dirty.exists());
         git().remove_worktree(&repo, &dirty, true).unwrap();
         assert!(!dirty.exists());
+    }
+
+    #[test]
+    fn removing_a_worktree_that_is_gone_is_no_error_unless_git_still_names_it() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        let root = tmp.path().join("wt");
+        let gone = git().create_worktree(&repo, &root, "gone", "main").unwrap();
+        git().remove_worktree(&repo, &gone, false).unwrap();
+        git().remove_worktree(&repo, &gone, false).unwrap();
+
+        // As on a disk that is not connected now.
+        let away = git().create_worktree(&repo, &root, "away", "main").unwrap();
+        let shown = away.to_string_lossy();
+        git()
+            .run(&repo, &["worktree", "lock", "--", &shown])
+            .unwrap();
+        fs::remove_dir_all(&away).unwrap();
+        assert!(git().remove_worktree(&repo, &away, false).is_err());
     }
 
     #[test]

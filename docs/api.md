@@ -137,7 +137,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 `CreateSession`: `{workspace, name?, source_item_id?, agent?, host?, first_prompt?, remote_control?}`; `workspace` is `{kind: "worktree", repo_path, branch?, base_branch?}`, `{kind: "folder", path}` or `{kind: "scratch"}`. Without `base_branch`, or with the project's configured one, an agent starts from the repository's default branch when the configured one does not exist; any other `base_branch` must exist.
 
-`Session.state` is `preparing`, `running`, `waiting_on_me`, `review`, `done` or `failed`. `Session.waiting_reason` (only with `waiting_on_me`) is `question` (the turn is over; the agent waits for the next message), `terminal` (it asks something in its terminal, where the owner answers) or `interrupted` (stopped in the middle of its work; offer Continue).
+`Session.state` is `preparing`, `running`, `waiting_on_me`, `review`, `done` or `failed`. A finished agent is in `review` while its pull request is not known to be merged or closed; Core then moves it to `done` by itself, with `ended_at` unchanged. `Session.waiting_reason` (only with `waiting_on_me`) is `question` (the turn is over; the agent waits for the next message), `terminal` (it asks something in its terminal, where the owner answers) or `interrupted` (stopped in the middle of its work; offer Continue).
 
 `Session.question` (omitted when none) is the oldest open question of the agent (see "Questions"). Core keeps it in memory only; after a restart of Core a session may still wait without it.
 

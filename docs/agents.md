@@ -132,10 +132,10 @@ An agent that states no plan still appears on the Plan: under its project, with 
 
 - **Open a draft pull request.** This pushes the agent's branch and opens the pull request on GitHub.
 - **Comment** on the ticket or thread, with a summary and the link of the pull request.
-- **Remove the worktree.** A worktree with changes that are not committed, or with other work that would be lost, is kept, and you are told why. The branch stays.
+- **Remove the worktree.** A worktree with changes that are not committed, or with other work that would be lost, is kept, and you are told why. A worktree that is already gone is not mentioned. The branch stays.
 - **Export** the plan, decisions and summary to Obsidian.
 
-Press "Finish". The agent stops. With a pull request it goes to Review, else it is done.
+Press "Finish". The agent stops. With an open pull request it goes to Review, and it is done by itself once the pull request is merged or closed. Without one, or when it is already merged or closed, the agent is done at once.
 
 **Remove from list.** An agent that is done or failed stays on the list until you press "Remove from list". This does not delete its worktree or its folder.
 

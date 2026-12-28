@@ -842,10 +842,7 @@ impl Engine {
             let updated = self.update_session(owner, |s| {
                 finishes = !super::is_over(s.state);
                 if finishes {
-                    s.state = match s.pr_url {
-                        Some(_) => SessionState::Review,
-                        None => SessionState::Done,
-                    };
+                    s.state = self.state_when_finished(owner, s.pr_url.as_deref());
                     s.waiting_reason = None;
                     s.interruption = None;
                     s.pinned = false;
