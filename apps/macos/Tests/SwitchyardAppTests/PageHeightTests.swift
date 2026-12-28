@@ -277,6 +277,42 @@ import FakeCoreKit
         #expect(MarkdownCache.shared.known(MarkdownSource(text)) != nil)
     }
 
+    @Test func aChecklistItemWithNoWordsIsStillALineHigh() {
+        func height(_ text: String) -> CGFloat {
+            _ = MarkdownCache.shared.document(text)
+            return NSHostingView(rootView: MarkdownView(text: text).frame(width: 300)).fittingSize.height
+        }
+        #expect(height("- [ ]\n- [ ]\n- [ ]") == height("- [ ] a\n- [ ] a\n- [ ] a"))
+        #expect(height("- [ ]\n  - a") == height("- [ ] a\n  - a"), "its marker is not over the nested list")
+    }
+
+    /// The marker is drawn over the room beside its item: VoiceOver still has to say it first.
+    @Test func voiceOverSaysTheMarkerBeforeItsItem() async throws {
+        // SwiftUI makes its accessibility tree only for who asks, as VoiceOver does, and in a window that is shown.
+        for attribute in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
+            NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: true), with: attribute)
+        }
+        let text = "- [x] done words\n  - nested words\n\n9. nine words\n\n> **Warning**\n>\n> callout words"
+        _ = MarkdownCache.shared.document(text)
+        let view = NSHostingView(rootView: MarkdownView(text: text).frame(width: 400))
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFrontRegardless()
+        // Far outside every screen: the owner must not see it.
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        defer { window.orderOut(nil) }
+        func spoken(_ element: Any) -> [String] {
+            guard let object = element as? NSObject else { return [] }
+            func get(_ key: String) -> Any? { object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil }
+            let own = [get("accessibilityLabel"), get("accessibilityValue")].compactMap { $0 as? String }.filter { !$0.isEmpty }
+            return own + ((get("accessibilityChildren") as? [Any]) ?? []).flatMap(spoken)
+        }
+        for _ in 0..<40 where spoken(view).count < 9 { try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded() }
+        #expect(spoken(view) == ["Done", "done words", "•", "nested words", "9.", "nine words", "Warning", "Warning", "callout words"])
+    }
+
     private func onScreen(_ content: some View) -> NSView {
         let view = NSHostingView(rootView: ScrollView { content })
         view.sizingOptions = []

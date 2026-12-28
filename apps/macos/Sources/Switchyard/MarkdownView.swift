@@ -90,7 +90,8 @@ private struct MarkdownBlockView: View {
     var body: some View {
         switch block.kind {
         case .paragraph(let text):
-            Text(styled(text)).lineSpacing(2.5).fixedSize(horizontal: false, vertical: true)
+            // A checklist item with no words: still a line high, or its box is drawn over what follows.
+            Text(text.characters.isEmpty ? " " : styled(text)).lineSpacing(2.5).fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let text):
             Text(styled(text))
                 .font(level == 1 ? .system(size: 18, weight: .bold) : level == 2 ? .system(size: 15.5, weight: .semibold) : level == 3 ? .system(size: 13.5, weight: .semibold) : .system(size: 12, weight: .semibold))
