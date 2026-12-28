@@ -15,7 +15,6 @@ use app_core::forms::*;
 use app_core::markdown::graduate_destination;
 use app_core::state::AppState;
 use app_core::suggest::SuggestionField;
-use app_core::templates::{needs_folder, workspace};
 use app_core::viewmodel::item_name;
 use app_core::viewmodel::*;
 use gtk::glib;
@@ -141,6 +140,16 @@ fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw::ComboRow>
     Some(combo)
 }
 
+/// The places an agent can work in, in the order of `WorkspaceChoice`.
+pub(crate) const WORK_IN: [&str; 3] = [
+    "Repo and worktree",
+    "Existing folder",
+    "Empty scratch folder",
+];
+const FOLDER_WARNING: &str =
+    "The agent edits this folder directly. There is no worktree to discard.";
+const SCRATCH_HINT: &str =
+    "A new folder under the scratch root, with git initialised so the Diff tab works.";
 const BLANK_AGENT: &str = "A blank agent starts at a terminal with no ticket behind it.";
 
 /// The words of a `combo_row` with these names, when the list has to change.
@@ -330,15 +339,7 @@ fn new_agent_form(
     let name = entry_row("Name (default: Untitled agent)", "");
     name.set_widget_name("sy-new-name");
     basics.add(&name);
-    let workspace = combo_row(
-        "Workspace",
-        &[
-            "Repo and worktree",
-            "Existing folder",
-            "Empty scratch folder",
-        ],
-        0,
-    );
+    let workspace = combo_row("Workspace", &WORK_IN, 0);
     basics.add(&workspace);
 
     let repo = entry_row(
@@ -353,12 +354,10 @@ fn new_agent_form(
     let folder = entry_row("Folder", "");
     folder.set_widget_name("sy-new-folder");
     add_folder_button(&folder, parent);
-    let warning = label("The agent edits this folder directly. There is no worktree to discard.");
+    let warning = label(FOLDER_WARNING);
     warning.set_wrap(true);
     warning.add_css_class("warning");
-    let scratch_hint = dim_label(
-        "A new folder under the scratch root, with git initialised so the Diff tab works.",
-    );
+    let scratch_hint = dim_label(SCRATCH_HINT);
     scratch_hint.set_wrap(true);
     basics.add(&repo);
     if let Some(picker) = &picker {
@@ -753,6 +752,8 @@ pub fn send_to_agent(
     }
     let target = group("", &format!("{}: {}", item_name(&item), item.title));
     let name = entry_row("Agent name", &form0.name);
+    let place = combo_row("Work in", &WORK_IN, 0);
+    place.set_widget_name("sy-send-place");
     let repo = entry_row("Repository path", &form0.repo_path);
     repo.set_widget_name("sy-send-repo");
     add_folder_button(&repo, parent);
@@ -760,6 +761,7 @@ pub fn send_to_agent(
     let suggest = SuggestUi::new(ctx, SuggestionField::for_item(&item.id), &repo);
     let branch = entry_row("Branch (default: named from the item)", "");
     target.add(&name);
+    target.add(&place);
     target.add(&repo);
     if let Some(p) = &picker {
         target.add(p);
@@ -768,10 +770,45 @@ pub fn send_to_agent(
     let folder = entry_row("Folder", "");
     folder.set_widget_name("sy-new-folder");
     add_folder_button(&folder, parent);
-    folder.set_visible(false);
     target.add(&folder);
     content.append(&target);
     content.append(&suggest.hint);
+    let warning = label(FOLDER_WARNING);
+    warning.set_wrap(true);
+    warning.add_css_class("warning");
+    let scratch_hint = dim_label(SCRATCH_HINT);
+    scratch_hint.set_wrap(true);
+    content.append(&warning);
+    content.append(&scratch_hint);
+    // Only the fields of the chosen place are shown; what was typed in the others stays.
+    let show_place = {
+        let (place, repo, picker, branch, folder, warning, scratch_hint) = (
+            place.clone(),
+            repo.clone(),
+            picker.clone(),
+            branch.clone(),
+            folder.clone(),
+            warning.clone(),
+            scratch_hint.clone(),
+        );
+        move || {
+            let kind = place.selected();
+            repo.set_visible(kind == 0);
+            if let Some(p) = &picker {
+                p.set_visible(kind == 0);
+            }
+            branch.set_visible(kind == 0);
+            folder.set_visible(kind == 1);
+            warning.set_visible(kind == 1);
+            scratch_hint.set_visible(kind == 2);
+        }
+    };
+    show_place();
+    // The kind of agent is the repository's only while a worktree of it is the place, unless the owner
+    // picked one. A change of place does not end the suggestion of a repository.
+    let kind_picked = Rc::new(std::cell::Cell::new(false));
+    let kind_set_by_code = Rc::new(std::cell::Cell::new(false));
+    let folder_from_template = Rc::new(RefCell::new(None::<String>));
 
     let setup = group("Agent", "");
     let agent = combo_row("Agent", &names(&choices), position(&choices, form0.agent));
@@ -790,6 +827,32 @@ pub fn send_to_agent(
     let files = files_group(ctx, &content);
     // Under the group of the agent, above the files.
     content.insert_child_after(&follow_kind(ctx, &agent, &choices, &files), Some(&setup));
+    agent.connect_selected_notify({
+        let (picked, by_code) = (kind_picked.clone(), kind_set_by_code.clone());
+        move |_| {
+            if !by_code.get() {
+                picked.set(true);
+            }
+        }
+    });
+    place.connect_selected_notify({
+        let (agent, choices, state) = (agent.clone(), choices.clone(), state.clone());
+        let (picked, by_code, repo_kind) =
+            (kind_picked.clone(), kind_set_by_code.clone(), form0.agent);
+        move |place| {
+            show_place();
+            if !picked.get() {
+                let kind = if place.selected() == 0 {
+                    repo_kind
+                } else {
+                    state.default_agent()
+                };
+                by_code.set(true);
+                agent.set_selected(position(&choices, kind));
+                by_code.set(false);
+            }
+        }
+    });
     suggest.set_agent_source(&agent, &choices);
     host.connect_selected_notify({
         let (suggest, hosts) = (suggest.clone(), hosts.clone());
@@ -803,7 +866,7 @@ pub fn send_to_agent(
 
     let preview_group = group(
         "Brief preview",
-        "Core writes the full brief into the worktree.",
+        "Core writes the full brief into the agent's folder.",
     );
     let preview = gtk::TextView::new();
     preview.set_editable(false);
@@ -857,10 +920,9 @@ pub fn send_to_agent(
     let starting = Rc::new(std::cell::Cell::new(false));
     if let Some(part) = &templates {
         part.connect_picked({
-            let (repo, picker, branch, folder, agent, host, hosts) = (
+            let (place, repo, folder, agent, host, hosts) = (
+                place.clone(),
                 repo.clone(),
-                picker.clone(),
-                branch.clone(),
                 folder.clone(),
                 agent.clone(),
                 host.clone(),
@@ -875,17 +937,26 @@ pub fn send_to_agent(
             );
             let (state, settings, form0) = (state.clone(), settings.clone(), form0.clone());
             let choices = choices.clone();
+            let (folder_from_template, kind_picked, kind_set_by_code) = (
+                folder_from_template.clone(),
+                kind_picked.clone(),
+                kind_set_by_code.clone(),
+            );
             move |template| {
                 preview_group.set_visible(template.is_none());
                 brief_note.set_visible(template.is_some());
                 *base_branch.borrow_mut() = template.and_then(|t| t.base_branch.clone());
-                let kind = template.map_or(WorkspaceKind::Worktree, |t| t.workspace);
-                repo.set_visible(kind == WorkspaceKind::Worktree);
-                if let Some(p) = &picker {
-                    p.set_visible(kind == WorkspaceKind::Worktree);
+                // The folder of the earlier template goes with it; what the owner typed stays.
+                let (text, from) = app_core::templates::folder_after_pick(
+                    &folder.text(),
+                    folder_from_template.borrow().as_deref(),
+                    template,
+                );
+                if folder.text() != text {
+                    folder.set_text(&text);
                 }
-                branch.set_visible(kind == WorkspaceKind::Worktree);
-                folder.set_visible(needs_folder(template));
+                *folder_from_template.borrow_mut() = from;
+                // "None" leaves the place as the owner has it.
                 let Some(t) = template else {
                     return;
                 };
@@ -894,12 +965,26 @@ pub fn send_to_agent(
                 if named || t.workspace != WorkspaceKind::Worktree {
                     suggest.owner_chose_workspace();
                 }
-                if let Some(path) = t.repo_path.as_deref().filter(|p| !p.is_empty()) {
-                    if kind == WorkspaceKind::Worktree {
-                        repo.set_text(path);
-                    }
+                place.set_selected(match t.workspace {
+                    WorkspaceKind::Worktree => 0,
+                    WorkspaceKind::Folder => 1,
+                    WorkspaceKind::Scratch => 2,
+                });
+                let path = t.repo_path.as_deref().unwrap_or("");
+                match t.workspace {
+                    WorkspaceKind::Worktree if !path.is_empty() => repo.set_text(path),
+                    _ => {}
                 }
-                agent.set_selected(position(&choices, t.agent.unwrap_or(form0.agent)));
+                let unused_repo = t.workspace != WorkspaceKind::Worktree;
+                let fallback = if unused_repo {
+                    state.default_agent()
+                } else {
+                    form0.agent
+                };
+                kind_set_by_code.set(true);
+                agent.set_selected(position(&choices, t.agent.unwrap_or(fallback)));
+                kind_set_by_code.set(false);
+                kind_picked.set(t.agent.is_some());
                 set_hosts(
                     &host,
                     &hosts,
@@ -933,17 +1018,18 @@ pub fn send_to_agent(
             return;
         }
         let fill = templates.as_ref().and_then(|p| p.fill());
-        let template = fill.as_ref().map(|f| &f.template);
-        let worktree = template.is_none_or(|t| t.workspace == WorkspaceKind::Worktree);
         let form = SendToAgentForm {
             source_item_id: source_item_id.clone(),
             name: name.text().to_string(),
-            // The form asks for a repository; a template for a folder needs none.
-            repo_path: match worktree {
-                true => repo.text().to_string(),
-                false => "-".to_string(),
+            workspace: match place.selected() {
+                1 => WorkspaceChoice::ExistingFolder,
+                2 => WorkspaceChoice::EmptyScratch,
+                _ => WorkspaceChoice::RepoWorktree,
             },
+            repo_path: repo.text().to_string(),
             branch: branch.text().to_string(),
+            base_branch: base_branch.borrow().clone().unwrap_or_default(),
+            folder_path: folder.text().to_string(),
             agent: chosen(&choices, agent.selected()),
             host: hosts
                 .borrow()
@@ -952,24 +1038,11 @@ pub fn send_to_agent(
                 .unwrap_or_else(|| LOCAL_HOST.into()),
             remote_control: remote_control.as_ref().map(|row| row.is_active()),
         };
-        if needs_folder(template) && folder.text().trim().is_empty() {
-            error.set_text("Choose the folder the agent should work in.");
-            error.set_visible(true);
-            return;
-        }
-        let branch_name = form.branch.clone();
         let kind = form.agent;
         let mut request = match form.to_request() {
             Ok(mut r) => {
                 if let Some(fill) = &fill {
                     r.first_prompt = Some(fill.message()).filter(|m| !m.trim().is_empty());
-                    r.workspace = workspace(
-                        Some(&fill.template),
-                        &form.repo_path,
-                        &branch_name,
-                        base_branch.borrow().as_deref().unwrap_or(""),
-                        &folder.text(),
-                    );
                 }
                 r
             }

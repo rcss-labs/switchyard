@@ -9,6 +9,7 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::agent_kinds::{self, Kind};
 use app_core::api_types::Template;
+use app_core::forms::WorkspaceChoice;
 use app_core::startplan::{LineState, Plan, Work};
 use app_core::state::AppState;
 use std::cell::{Cell, RefCell};
@@ -42,6 +43,7 @@ struct Sheet {
     title: gtk::Label,
     blanks: gtk::Box,
     blank_names: RefCell<Vec<String>>,
+    place: gtk::DropDown,
     folder: gtk::Entry,
     lines: Vec<LineWidgets>,
     hint: gtk::Label,
@@ -151,6 +153,11 @@ pub fn open(
     names.extend(templates.iter().map(|t| t.name.as_str()));
     let template = gtk::DropDown::from_strings(&names);
     template.set_widget_name("sy-start-template");
+    // One place for all the agents, as in "New agent".
+    let place = gtk::DropDown::from_strings(&crate::dialogs::WORK_IN);
+    place.set_widget_name("sy-start-place");
+    top.append(&dim_label("Work in"));
+    top.append(&place);
     if !templates.is_empty() {
         top.append(&dim_label("Template for all"));
         top.append(&template);
@@ -289,6 +296,7 @@ pub fn open(
         title,
         blanks,
         blank_names: RefCell::default(),
+        place,
         folder,
         lines,
         hint,
@@ -358,7 +366,21 @@ impl Sheet {
             };
             let at = d.selected() as usize;
             let chosen = at.checked_sub(1).and_then(|at| sheet.templates.get(at));
-            sheet.owner(|plan| plan.template = chosen.cloned());
+            sheet.owner(|plan| plan.choose_template(chosen.cloned()));
+            sheet.ask();
+        });
+        let weak = Rc::downgrade(self);
+        self.place.connect_selected_notify(move |d| {
+            let Some(sheet) = weak.upgrade() else {
+                return;
+            };
+            let place = match d.selected() {
+                1 => WorkspaceChoice::ExistingFolder,
+                2 => WorkspaceChoice::EmptyScratch,
+                _ => WorkspaceChoice::RepoWorktree,
+            };
+            sheet.owner(|plan| plan.place = place);
+            // Repositories are asked for only for worktrees.
             sheet.ask();
         });
         let weak = Rc::downgrade(self);
@@ -630,10 +652,15 @@ impl Sheet {
         self.filling.set(true);
         self.follow_kinds(&plan);
         self.folder.set_visible(plan.needs_folder());
-        let worktree = plan
-            .template
-            .as_ref()
-            .is_none_or(|t| t.workspace == WorkspaceKind::Worktree);
+        if self.folder.text() != plan.folder {
+            self.folder.set_text(&plan.folder);
+        }
+        self.place.set_selected(match plan.place {
+            WorkspaceChoice::RepoWorktree => 0,
+            WorkspaceChoice::ExistingFolder => 1,
+            WorkspaceChoice::EmptyScratch => 2,
+        });
+        let worktree = plan.place == WorkspaceChoice::RepoWorktree;
         let known: Vec<String> = self.state.repos.iter().map(|r| r.path.clone()).collect();
         for (at, widgets) in self.lines.iter().enumerate() {
             let line = &plan.lines[at];

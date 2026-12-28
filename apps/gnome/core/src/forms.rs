@@ -12,6 +12,54 @@ pub enum WorkspaceChoice {
     EmptyScratch,
 }
 
+impl From<WorkspaceKind> for WorkspaceChoice {
+    fn from(kind: WorkspaceKind) -> Self {
+        match kind {
+            WorkspaceKind::Worktree => WorkspaceChoice::RepoWorktree,
+            WorkspaceKind::Folder => WorkspaceChoice::ExistingFolder,
+            WorkspaceKind::Scratch => WorkspaceChoice::EmptyScratch,
+        }
+    }
+}
+
+impl WorkspaceChoice {
+    /// What is missing for this place, and nothing about the others: what was typed for them stays
+    /// in the form without blocking it.
+    pub fn missing(self, repo: &str, folder: &str) -> Option<&'static str> {
+        match self {
+            WorkspaceChoice::RepoWorktree if repo.trim().is_empty() => {
+                Some("Choose a repository for the worktree.")
+            }
+            WorkspaceChoice::ExistingFolder if folder.trim().is_empty() => {
+                Some("Choose the folder the agent should work in.")
+            }
+            _ => None,
+        }
+    }
+
+    /// The `workspace` of the request: only the fields of this place are sent.
+    pub fn request(
+        self,
+        repo: &str,
+        branch: &str,
+        base_branch: &str,
+        folder: &str,
+    ) -> WorkspaceRequest {
+        let some = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        match self {
+            WorkspaceChoice::RepoWorktree => WorkspaceRequest::Worktree {
+                repo_path: repo.trim().to_string(),
+                branch: some(branch),
+                base_branch: some(base_branch),
+            },
+            WorkspaceChoice::ExistingFolder => WorkspaceRequest::Folder {
+                path: folder.trim().to_string(),
+            },
+            WorkspaceChoice::EmptyScratch => WorkspaceRequest::Scratch,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewAgentForm {
     pub name: String,
@@ -50,13 +98,10 @@ impl NewAgentForm {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.workspace == WorkspaceChoice::RepoWorktree && self.repo_path.trim().is_empty() {
-            return Err("Choose a repository for the worktree.".into());
+        match self.workspace.missing(&self.repo_path, &self.folder_path) {
+            Some(why) => Err(why.into()),
+            None => Ok(()),
         }
-        if self.workspace == WorkspaceChoice::ExistingFolder && self.folder_path.trim().is_empty() {
-            return Err("Choose the folder the agent should work in.".into());
-        }
-        Ok(())
     }
 
     pub fn to_request(&self) -> Result<CreateSession, String> {
@@ -65,17 +110,12 @@ impl NewAgentForm {
             let t = s.trim();
             (!t.is_empty()).then(|| t.to_string())
         };
-        let workspace = match self.workspace {
-            WorkspaceChoice::RepoWorktree => WorkspaceRequest::Worktree {
-                repo_path: self.repo_path.trim().to_string(),
-                branch: non_empty(&self.branch),
-                base_branch: non_empty(&self.base_branch),
-            },
-            WorkspaceChoice::ExistingFolder => WorkspaceRequest::Folder {
-                path: self.folder_path.trim().to_string(),
-            },
-            WorkspaceChoice::EmptyScratch => WorkspaceRequest::Scratch,
-        };
+        let workspace = self.workspace.request(
+            &self.repo_path,
+            &self.branch,
+            &self.base_branch,
+            &self.folder_path,
+        );
         let first_prompt = non_empty(&self.first_prompt);
         Ok(CreateSession {
             attachments: Vec::new(),
@@ -101,6 +141,10 @@ pub struct SendToAgentForm {
     pub host: String,
     /// What the switch says; None when Core has no such setting, so nothing is sent.
     pub remote_control: Option<bool>,
+    /// Where the agent works. What is typed for the other places stays here, and is not sent.
+    pub workspace: WorkspaceChoice,
+    pub folder_path: String,
+    pub base_branch: String,
 }
 
 pub const REMOTE_CONTROL: &str = "Remote control";
@@ -145,6 +189,9 @@ impl SendToAgentForm {
                 .into(),
             host: LOCAL_HOST.into(),
             remote_control: Some(settings.remote_control),
+            workspace: WorkspaceChoice::RepoWorktree,
+            folder_path: String::new(),
+            base_branch: String::new(),
         }
     }
 
@@ -155,19 +202,19 @@ impl SendToAgentForm {
     }
 
     pub fn to_request(&self) -> Result<CreateSession, String> {
-        if self.repo_path.trim().is_empty() {
-            return Err("Choose the repository the agent should work in.".into());
+        if let Some(why) = self.workspace.missing(&self.repo_path, &self.folder_path) {
+            return Err(why.into());
         }
-        let branch = self.branch.trim();
         Ok(CreateSession {
             attachments: Vec::new(),
             bundles: Vec::new(),
             name: Some(self.name.trim().to_string()).filter(|n| !n.is_empty()),
-            workspace: WorkspaceRequest::Worktree {
-                repo_path: self.repo_path.trim().to_string(),
-                branch: (!branch.is_empty()).then(|| branch.to_string()),
-                base_branch: None,
-            },
+            workspace: self.workspace.request(
+                &self.repo_path,
+                &self.branch,
+                &self.base_branch,
+                &self.folder_path,
+            ),
             source_item_id: Some(self.source_item_id.clone()),
             agent: self.agent.shared(),
             host: Some(self.host.clone()),
@@ -427,6 +474,50 @@ mod tests {
         assert_eq!(request.agent, Some(AgentKind::Codex));
         let empty = SendToAgentForm::new(&item, &Settings::default(), &[]);
         assert!(empty.to_request().is_err());
+    }
+
+    #[test]
+    fn an_item_goes_to_an_agent_in_each_of_the_three_places() {
+        let item = crate::testing::sample_data().inbox.remove(0);
+        let mut form = SendToAgentForm::new(&item, &Settings::default(), &[]);
+        form.repo_path = "/home/u/code/app".into();
+        form.branch = "fix-it".into();
+        form.folder_path = " /srv/notes ".into();
+        let sent = |form: &SendToAgentForm| {
+            let request = form.to_request().unwrap();
+            assert_eq!(request.source_item_id.as_deref(), Some(item.id.as_str()));
+            request.workspace
+        };
+        assert_eq!(
+            sent(&form),
+            WorkspaceRequest::Worktree {
+                repo_path: "/home/u/code/app".into(),
+                branch: Some("fix-it".into()),
+                base_branch: None,
+            }
+        );
+        // What was typed for the other places is kept in the form, and not sent.
+        form.workspace = WorkspaceChoice::ExistingFolder;
+        assert_eq!(
+            sent(&form),
+            WorkspaceRequest::Folder {
+                path: "/srv/notes".into()
+            }
+        );
+        form.workspace = WorkspaceChoice::EmptyScratch;
+        assert_eq!(sent(&form), WorkspaceRequest::Scratch);
+        assert_eq!(form.repo_path, "/home/u/code/app");
+    }
+
+    #[test]
+    fn a_place_blocks_the_start_only_for_what_it_needs() {
+        let item = crate::testing::sample_data().inbox.remove(0);
+        let mut form = SendToAgentForm::new(&item, &Settings::default(), &[]);
+        assert!(form.to_request().is_err(), "no repository");
+        form.workspace = WorkspaceChoice::ExistingFolder;
+        assert!(form.to_request().unwrap_err().contains("folder"));
+        form.workspace = WorkspaceChoice::EmptyScratch;
+        assert!(form.to_request().is_ok());
     }
 
     #[test]
