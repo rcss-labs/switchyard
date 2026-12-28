@@ -117,6 +117,24 @@ async fn a_remote_agent_gets_the_environment_of_its_own_computer() {
     assert_eq!(env["SWITCHYARD_SOCKET"], socket);
 }
 
+#[tokio::test]
+async fn an_event_of_an_agent_on_a_host_is_taken() {
+    let (mut rig, host) = remote().await;
+    let run = running(&mut rig, &host).await;
+    // The hook there takes the run from its environment, `yard run` there from its launch.
+    let of_hook = run.launch["env"]["SWITCHYARD_RUN_ID"].clone();
+    let of_reporter = run.launch["run_id"].clone();
+    let mut relay = Client::connect(&host.run_dir.join("agent.sock")).await;
+    for (run_id, event, state) in [
+        (&of_hook, "Stop", "waiting_on_me"),
+        (&of_reporter, "UserPromptSubmit", "running"),
+    ] {
+        let params = json!({"session_id": run.id, "event": event, "payload": {}, "run_id": run_id});
+        ok(&mut relay, "hook.event", params).await;
+        assert_eq!(rig.session(&run.id).await["state"], state, "{event}");
+    }
+}
+
 /// A Core with both Yumdrake logins for `server`, and a host.
 async fn remote_with_yumdrake(server: &str) -> (Rig, RemoteHost) {
     let (_, services) = yumdrake::Stand::new();

@@ -365,8 +365,10 @@ impl Conversation {
                         steps.push(self.tell(&sid, "SubagentStart", Value::Null));
                     }
                 } else if new {
-                    // The agent's own session is told by `yard run` itself, at every start.
+                    // The agent's own session is told by `yard run` itself, at every start. One
+                    // made later is the owner's `/new`, and the agent's own from then on.
                     self.note(&sid);
+                    self.root = sid.clone();
                     steps.push(self.tell(&sid, "SessionStart", Value::Null));
                 }
             }
@@ -808,6 +810,26 @@ mod tests {
             Some(Step::Tell { event, payload }) => (event, payload.clone()),
             other => panic!("the last step is not a tell: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_new_session_is_the_agents_own_from_then_on() {
+        let mut sum = Sum::new();
+        let new = "ses_new";
+        assert_eq!(
+            sum.see("session.created", json!({"sessionID": new})),
+            ["SessionStart"]
+        );
+        // Telling Core again where the agent stands must not bring back the one before.
+        let Some(Step::Tell { event, payload }) =
+            sum.conversation.present(false).into_iter().next()
+        else {
+            panic!("nothing told");
+        };
+        assert_eq!(
+            (event, &payload["session_id"]),
+            ("SessionStart", &json!(new))
+        );
     }
 
     #[test]

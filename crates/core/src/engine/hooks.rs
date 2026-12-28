@@ -245,6 +245,9 @@ impl Engine {
                 true
             });
         }
+        if let Some(conversation) = begun_by_owner(&session, event) {
+            self.follow_conversation(&session, conversation);
+        }
         let asked = self.apply_event(&session, event);
         self.watch_circles(&session, event);
         self.note_files(&session, event);
@@ -499,6 +502,32 @@ impl Engine {
             }
         }
     }
+}
+
+/// The conversation that the owner began inside the agent (`/clear`, `/new`), when this event
+/// says so. A subagent's start says nothing about it.
+fn begun_by_owner<'a>(session: &Session, event: &'a HookEvent) -> Option<&'a str> {
+    if event.event != "SessionStart" || agent_of(&event.payload).is_some() {
+        return None;
+    }
+    let source = event.payload["source"].as_str();
+    let begins = match session.agent {
+        AgentKind::Claude => source == Some("clear"),
+        AgentKind::Codex => matches!(source, Some("clear" | "startup")),
+        // `yard run` names no source, and tells a start only of the agent's own sessions.
+        AgentKind::Opencode => true,
+    };
+    let id = event.payload["session_id"]
+        .as_str()
+        .filter(|id| is_plain_id(id))?;
+    let current = super::sessions::current_conversation(session)?;
+    (begins && current != id).then_some(id)
+}
+
+/// The id names files and goes on command lines.
+fn is_plain_id(id: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !id.is_empty() && id.len() <= 200 && !id.starts_with('-') && id.chars().all(plain)
 }
 
 /// Whether a notice that `peer` sends may speak for a session on `host`. Over a host's link

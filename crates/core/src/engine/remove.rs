@@ -163,6 +163,7 @@ impl Engine {
             }
         }
         let _ = std::fs::remove_file(self.cfg.requests_dir().join(format!("{id}.json")));
+        let _ = std::fs::remove_file(self.unbegun_note(id));
         // Ids Core made are plain; anything that could leave the folder is not touched.
         if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             let _ = std::fs::remove_dir_all(self.cfg.data_dir.join("sessions").join(id));

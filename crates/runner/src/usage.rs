@@ -4,7 +4,7 @@
 use crate::ops::session_dir;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use switchyard_proto::{AgentKind, TokenUsage};
 use switchyard_usage::{parse_claude_days, parse_codex_conversations, DayZone, PriceTable};
@@ -17,8 +17,7 @@ pub type DayTotals = BTreeMap<NaiveDate, (TokenUsage, BTreeMap<String, TokenUsag
 pub struct UsageAsk {
     pub id: String,
     pub agent: AgentKind,
-    /// Codex's own ids of the conversations, which their logs in the owner's `CODEX_HOME` are named
-    /// by.
+    /// The CLI's own ids of the conversations, which their logs are named by.
     pub conversations: Vec<String>,
     /// The mark of what was read last; logs that still look like it are not read again.
     pub seen: Option<String>,
@@ -79,10 +78,10 @@ pub(crate) fn find_transcript(projects: &Path, session_id: &str) -> Option<PathB
         .find(|p| p.is_file())
 }
 
-/// Claude: the transcript named after the session. Codex: the rollout files of the conversations in
-/// the owner's `CODEX_HOME`, and all that an earlier version kept in a `CODEX_HOME` of the
-/// session's own. Those of one conversation are read in order as one log, so its cumulative totals
-/// carry on.
+/// Claude: the transcripts of the conversations, and the one named after the session. Codex: the
+/// rollout files of the conversations in the owner's `CODEX_HOME`, and all that an earlier version
+/// kept in a `CODEX_HOME` of the session's own. Those of one conversation are read in order as one
+/// log, so its cumulative totals carry on.
 fn session_logs(
     claude_home: &Path,
     codex_home: &Path,
@@ -94,9 +93,14 @@ fn session_logs(
         return Vec::new();
     };
     match ask.agent {
-        AgentKind::Claude => find_transcript(&claude_home.join("projects"), &ask.id)
-            .into_iter()
-            .collect(),
+        AgentKind::Claude => {
+            // An older record names no conversation: its one has the session's id.
+            let ids: BTreeSet<&String> = ask.conversations.iter().chain([&ask.id]).collect();
+            let projects = claude_home.join("projects");
+            ids.into_iter()
+                .filter_map(|id| find_transcript(&projects, id))
+                .collect()
+        }
         AgentKind::Codex => {
             let mut files = Vec::new();
             collect_rollouts(&dir.join(".switchyard/sessions"), 0, &mut files);
@@ -268,5 +272,31 @@ mod tests {
         let found = read(dir.path(), &codex, dir.path(), &ask, "here", &zone).unwrap();
         let (_, (total, _)) = found.days.iter().next().unwrap();
         assert_eq!(total.input_tokens, 20_000);
+    }
+
+    #[test]
+    fn usage_of_both_conversations_counts() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        for (conversation, id, input) in [("s-1", "a", 7), ("second", "b", 5)] {
+            let line = format!(
+                r#"{{"type":"assistant","timestamp":"2026-01-02T03:04:05Z","requestId":"{id}","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":{input},"output_tokens":1}}}}}}"#
+            );
+            std::fs::write(project.join(format!("{conversation}.jsonl")), line).unwrap();
+        }
+        let zone = OffsetZone::fixed(0);
+        // a record from before knows no ids; one of today names the first one too
+        for conversations in [vec!["second"], vec!["s-1", "second"]] {
+            let ask = UsageAsk {
+                id: "s-1".into(),
+                agent: AgentKind::Claude,
+                conversations: conversations.into_iter().map(String::from).collect(),
+                seen: None,
+            };
+            let found = read(home.path(), home.path(), home.path(), &ask, "here", &zone).unwrap();
+            let (_, (total, _)) = found.days.iter().next().unwrap();
+            assert_eq!(total.input_tokens, 12);
+        }
     }
 }

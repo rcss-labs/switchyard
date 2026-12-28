@@ -617,3 +617,28 @@ mod codex {
         assert_eq!(home.detail("fork").task.as_deref(), Some("own job"));
     }
 }
+
+#[test]
+fn the_workers_of_an_earlier_conversation_stay_beside_the_new_ones() {
+    let mut home = Home::new(AgentKind::Claude);
+    append(&home.main_log(), &[prompt(1, "first")]);
+    home.subagent("a1", None, 2);
+    home.ask.conversations = vec![SESSION.into()];
+    home.look();
+
+    // `/clear`: another log, with its own subagents
+    let project = home.dir.path().join("claude/projects/p");
+    let subagents = project.join("cleared/subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    append(
+        &project.join("cleared.jsonl"),
+        &[uses(20, "u9", "Read", json!({"file_path": "/made/up/new"}))],
+    );
+    append(&subagents.join("agent-a2.jsonl"), &[prompt(21, "more")]);
+    home.ask.conversations.push("cleared".into());
+
+    assert_eq!(home.worker("a1").kind, WorkerKind::Subagent);
+    assert_eq!(home.worker("a2").kind, WorkerKind::Subagent);
+    let main = home.worker("main").activity.unwrap();
+    assert!(main.contains("new"), "{main}");
+}
