@@ -251,7 +251,13 @@ import FakeCoreKit
     /// Drawn whole, 3,000 rows or 5,000 items stopped the app for a quarter of a minute.
     @Test func aVeryLongListAndTableAreOnScreenQuickly() {
         let table = "| a | b | c |\n|---|---|---|\n" + String(repeating: "| row | some words | ok |\n", count: 3_000)
-        for text in [table, String(repeating: "- an item of the list\n", count: 5_000), String(repeating: "> - ", count: 20_000) + "x"] {
+        // On macOS 26 each list inside a list took three times as long as the one in it: 9 s for these twelve.
+        let nested = String(repeating: "- ", count: 12) + "x"
+        // Callouts inside each other took ten times as long with every two of them.
+        let callouts = (1...6).map { depth in
+            ["**Note**", "", "words", ""].map { String(repeating: "> ", count: depth) + $0 + "\n" }.joined()
+        }.joined()
+        for text in [table, String(repeating: "- an item of the list\n", count: 5_000), String(repeating: "> - ", count: 20_000) + "x", nested, callouts] {
             _ = MarkdownCache.shared.document(text)
             let began = Date()
             _ = onScreen(MarkdownView(text: text))
