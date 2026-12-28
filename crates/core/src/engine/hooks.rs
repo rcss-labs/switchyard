@@ -51,6 +51,10 @@ impl Engine {
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
         let session = self.session(&event.session_id)?;
         if self.is_late_event(&session, event.run_id.as_deref()) {
+            // The last figures of an engine that stopped still count, for its own conversation.
+            if event.event == EVENT_USAGE {
+                self.agent_usage(&session, &event.payload)?;
+            }
             return empty();
         }
         self.telemetry.recorder.hook(&session, &event, self.now());
