@@ -405,6 +405,9 @@ public:
     sy::LimitsController *limits() { return &m_limits; }
     Q_PROPERTY(sy::EngineSwitchController *engineSwitch READ engineSwitch CONSTANT)
     sy::EngineSwitchController *engineSwitch() { return &m_engineSwitch; }
+    /// The line about the engine's provider is shown once for each engine.
+    Q_INVOKABLE bool engineNoticeSeen(const QString &engine) const;
+    Q_INVOKABLE void setEngineNoticeSeen(const QString &engine);
     Q_PROPERTY(sy::PlanController *plan READ plan CONSTANT)
     sy::PlanController *plan() { return &m_plan; }
     // 0.1.19
@@ -455,6 +458,8 @@ Q_SIGNALS:
     void connectionStateChanged();
     void countsChanged();
     void selectedAgentChanged();
+    /// The agent was asked for at its terminal (`openAgent`).
+    void terminalAsked(const QString &id);
     void panelChanged();
     void settingsChanged();
     void configChanged();
@@ -545,6 +550,7 @@ private:
     sy::CollisionsController m_collisions;
     sy::LimitsController m_limits;
     sy::EngineSwitchController m_engineSwitch;
+    QSet<QString> m_engineNoticesSeen; ///< also where there is no view state
     sy::PlanController m_plan;
     sy::TimelineController m_timeline;
     sy::TunnelsController m_tunnels;

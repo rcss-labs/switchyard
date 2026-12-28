@@ -68,6 +68,7 @@ QVariant MessagesModel::data(const QModelIndex &index, int role) const
         return kind != "command" && kind != "output" && plainOf(m.value("text").toArray()).isRightToLeft();
     }
     case CutRole: return m.value("cut").toBool();
+    case FirstRole: return plainOf(m.value("text").toArray()).section(QLatin1Char('\n'), 0, 0);
     case AtRole: return day(m.value("at").toString(), QStringLiteral("d MMM yyyy, HH:mm"));
     }
     return {};
@@ -75,7 +76,7 @@ QVariant MessagesModel::data(const QModelIndex &index, int role) const
 
 QHash<int, QByteArray> MessagesModel::roleNames() const
 {
-    return {{NumberRole, "n"}, {KindRole, "kind"}, {HtmlRole, "html"}, {RtlRole, "rtl"}, {CutRole, "cut"}, {AtRole, "at"}};
+    return {{NumberRole, "n"}, {KindRole, "kind"}, {HtmlRole, "html"}, {RtlRole, "rtl"}, {CutRole, "cut"}, {AtRole, "at"}, {FirstRole, "first"}};
 }
 
 void MessagesModel::reset(const QList<QJsonObject> &rows)

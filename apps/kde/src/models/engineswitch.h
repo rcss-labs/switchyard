@@ -10,12 +10,19 @@
 
 #include "client/wire.h"
 #include "models/insightcontrollers.h" // RpcFunction
+#include "models/search.h"             // MessagesModel
 
 namespace sy {
 
 class EngineSwitchController : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool supported READ supported NOTIFY changed)
+    /// The conversation of the paused tab that is read: its messages, whether older ones exist, and why it was not read.
+    Q_PROPERTY(sy::MessagesModel *messages READ messages CONSTANT)
+    Q_PROPERTY(bool earlier READ earlier NOTIFY readChanged)
+    Q_PROPERTY(QString readProblem READ readProblem NOTIFY readChanged)
+    /// The conversation that was chosen is on its way.
+    Q_PROPERTY(bool loading READ loading NOTIFY readChanged)
 public:
     explicit EngineSwitchController(RpcFunction rpc, QObject *parent = nullptr);
 
@@ -31,12 +38,22 @@ public:
     Q_INVOKABLE void options(const QString &id);
     /// sessions.switch_engine. `when` is "finished" or "now", or empty for an agent that is not working. A refusal is
     /// `refused` with Core's `why` and, for "gaps", the conversations that could not be read.
-    Q_INVOKABLE void switchTo(const QString &id, const QString &agent, const QString &remark, const QString &when, bool acceptGaps);
+    /// `ticket` comes back with the answer, so that whoever asked knows the answer is to this asking.
+    Q_INVOKABLE void switchTo(const QString &id, const QString &agent, const QString &remark, const QString &when, bool acceptGaps, int ticket = 0);
     /// sessions.switch_cancel: ends a switch that waits.
     Q_INVOKABLE void cancel(const QString &id);
     /// sessions.conversation: `conversationLoaded` with the page of one engine's conversation as Core sent it. Without
     /// `from` (below 0) the last page.
     Q_INVOKABLE void conversation(const QString &id, const QString &agent, int from = -1);
+    MessagesModel *messages() { return &m_messages; }
+    bool earlier() const { return m_earlier; }
+    QString readProblem() const { return m_readProblem; }
+    bool loading() const { return m_loading; }
+    /// Reads the last page of one engine's conversation into `messages`, and `readEarlier` the page above it.
+    Q_INVOKABLE void read(const QString &id, const QString &agent);
+    Q_INVOKABLE void readEarlier();
+    /// Asks again for the page that did not come.
+    Q_INVOKABLE void readAgain();
     /// sessions.on_limit: {on, order: [{agent, use}]}. Without a value the agent goes back to the setting.
     Q_INVOKABLE void setOnLimit(const QString &id, const QVariantMap &limit = {});
     /// The order with the engine at `index` moved by `by` places. A move past either end changes nothing; no engine is lost.
@@ -46,13 +63,25 @@ signals:
     void changed();
     void optionsLoaded(const QString &id, const QVariantList &options);
     void conversationLoaded(const QString &id, const QString &agent, const QVariantMap &view);
-    void refused(const QString &id, const QString &why, const QStringList &gaps, const QString &message);
+    void readChanged();
+    /// The last page is in `messages`.
+    void readLoaded();
+    /// Core took the switch: it is made, or it waits and `Session.switching` says for what.
+    void switched(const QString &id, int ticket);
+    void refused(const QString &id, const QString &why, const QStringList &gaps, const QString &message, int ticket);
     /// `call` is the method that failed.
-    void failed(const QString &id, const QString &call, const QString &message);
+    void failed(const QString &id, const QString &call, const QString &message, int ticket = 0);
 
 private:
+    void page(int from);
+
     RpcFunction m_rpc;
     bool m_supported = false;
+    MessagesModel m_messages;
+    QString m_readId, m_readAgent, m_readProblem;
+    int m_reading = 0; ///< counts the conversations asked for: a late page of another one is dropped
+    bool m_earlier = false, m_paging = false, m_loading = false;
+    std::optional<int> m_failedFrom; ///< the page that did not come; below 0 the last one
 };
 
 } // namespace sy

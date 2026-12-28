@@ -7,6 +7,9 @@
 namespace sy {
 
 namespace {
+/// As Core pages a conversation.
+constexpr int kPage = 60;
+
 /// The engines there are, whatever agents.kinds says.
 bool known(const AgentKind &agent) { return agent == AgentKind::Claude || agent == AgentKind::Codex || agent == AgentKind::Opencode; }
 
@@ -37,6 +40,7 @@ void EngineSwitchController::setSupported(bool on)
 {
     m_supported = on;
     emit changed();
+    if (on) readAgain(); // Core is back
 }
 
 QVariantList EngineSwitchController::tabs(const Session &session) const
@@ -76,24 +80,27 @@ void EngineSwitchController::options(const QString &id)
     });
 }
 
-void EngineSwitchController::switchTo(const QString &id, const QString &agent, const QString &remark, const QString &when, bool acceptGaps)
+void EngineSwitchController::switchTo(const QString &id, const QString &agent, const QString &remark, const QString &when, bool acceptGaps, int ticket)
 {
     if (!m_supported) return;
     QJsonObject params{{"id", id}, {"agent", agent}};
     if (!remark.isEmpty()) params.insert("remark", remark);
     if (!when.isEmpty()) params.insert("when", when);
     if (acceptGaps) params.insert("accept_gaps", true);
-    m_rpc(QString::fromLatin1(method::SessionsSwitchEngine), params, [this, id](const RpcResult &r) {
-        if (r.ok) return; // the session comes back as session_changed
+    m_rpc(QString::fromLatin1(method::SessionsSwitchEngine), params, [this, id, ticket](const RpcResult &r) {
+        if (r.ok) {
+            emit switched(id, ticket); // the session itself comes back as session_changed
+            return;
+        }
         const QJsonObject data = r.errorData.toObject();
         const QString why = data.value("why").toString();
         if (r.errorCode != error_code::Conflict || why.isEmpty()) {
-            emit failed(id, QString::fromLatin1(method::SessionsSwitchEngine), r.errorMessage);
+            emit failed(id, QString::fromLatin1(method::SessionsSwitchEngine), r.errorMessage, ticket);
             return;
         }
         QStringList gaps;
         for (const auto &gap : data.value("gaps").toArray()) gaps << gap.toString();
-        emit refused(id, why, gaps, r.errorMessage);
+        emit refused(id, why, gaps, r.errorMessage, ticket);
     });
 }
 
@@ -118,6 +125,69 @@ void EngineSwitchController::conversation(const QString &id, const QString &agen
               }
               emit conversationLoaded(id, agent, r.result.toObject().toVariantMap());
           });
+}
+
+void EngineSwitchController::read(const QString &id, const QString &agent)
+{
+    if (!m_supported) return;
+    m_readId = id;
+    m_readAgent = agent;
+    ++m_reading;
+    m_paging = false;
+    m_earlier = false;
+    m_loading = true;
+    m_failedFrom.reset();
+    m_readProblem.clear();
+    m_messages.reset({});
+    emit readChanged();
+    page(-1);
+}
+
+void EngineSwitchController::readEarlier()
+{
+    if (!m_earlier || m_paging) return;
+    page(qMax(0, m_messages.firstNumber() - kPage));
+}
+
+void EngineSwitchController::readAgain()
+{
+    if (!m_failedFrom || m_paging) return;
+    if (*m_failedFrom < 0) read(m_readId, m_readAgent);
+    else page(*m_failedFrom);
+}
+
+void EngineSwitchController::page(int from)
+{
+    m_paging = true;
+    m_failedFrom.reset();
+    m_readProblem.clear();
+    emit readChanged();
+    const int first = m_messages.firstNumber();
+    QJsonObject params{{"id", m_readId}, {"agent", m_readAgent}};
+    if (from >= 0) {
+        // Only up to what is there: an answer that is too large keeps its end, and more would be wasted.
+        params.insert("from", from);
+        params.insert("count", first - from);
+    }
+    m_rpc(QString::fromLatin1(method::SessionsConversation), params, [this, from, first, asked = m_reading](const RpcResult &r) {
+        if (asked != m_reading) return;
+        m_paging = m_loading = false;
+        if (!r.ok) {
+            m_failedFrom = from;
+            m_readProblem = r.errorMessage;
+            emit readChanged();
+            return;
+        }
+        const QJsonObject view = r.result.toObject();
+        QList<QJsonObject> rows;
+        for (const auto &value : view.value("messages").toArray())
+            if (from < 0 || value.toObject().value("n").toInt() < first) rows << value.toObject();
+        m_earlier = view.value("earlier").toBool();
+        if (from < 0) m_messages.reset(rows);
+        else m_messages.prepend(rows);
+        emit readChanged();
+        if (from < 0) emit readLoaded();
+    });
 }
 
 void EngineSwitchController::setOnLimit(const QString &id, const QVariantMap &limit)

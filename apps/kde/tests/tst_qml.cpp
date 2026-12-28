@@ -508,6 +508,48 @@ static void changedKey(Harness &s)
         {"state", "needs_you"}, {"problem", QJsonObject{{"kind", "host_key_changed"}, {"text", "The server's key has changed."}}}});
 }
 
+// ---- the engines of an agent (docs/superpowers/specs/2026-12-28-switch-engine-design.md) --------------------------
+
+/// s3 is interrupted, so that no switch asks what to do with its work. `agent` works; `paused` has a paused tab.
+static void engines(Harness &s, const AgentKind &agent, const std::optional<AgentKind> &paused = std::nullopt)
+{
+    Session session = s.daemon.sessions.value("s3");
+    session.agent = agent;
+    session.state = SessionState::WaitingOnMe;
+    session.waitingReason = WaitingReason::Interrupted;
+    session.engines.clear();
+    if (paused) {
+        EngineTab first{*paused};
+        first.pausedAt = QDateTime::currentDateTimeUtc().addSecs(-600);
+        first.limitResetsAt = QDateTime::currentDateTimeUtc().addSecs(3600);
+        session.engines << first << EngineTab{agent};
+    }
+    s.daemon.pushSession(session);
+}
+
+static void seedEngines(Harness &s)
+{
+    s.daemon.seedOpenCode();
+    s.daemon.seedSwitch();
+}
+
+static bool chosenTab(Harness &s, const QString &name)
+{
+    auto *tab = s.itemNamed(name);
+    return tab && tab->isVisible() && tab->property("checked").toBool();
+}
+
+static QString wordsOf(Harness &s, const char *name)
+{
+    auto *item = s.itemNamed(name);
+    return item ? item->property("text").toString() : QString();
+}
+
+static QJsonObject engineMessage(int n, const QString &kind, const QString &text)
+{
+    return {{"n", n}, {"kind", kind}, {"at", "2026-12-28T10:00:00Z"}, {"text", QJsonArray{QJsonObject{{"text", text}}}}};
+}
+
 class TstQml : public QObject {
     Q_OBJECT
 private slots:
@@ -605,6 +647,370 @@ private slots:
                 QVERIFY2(outer.adjusted(-0.5, -0.5, 0.5, 0.5).contains(words), name);
             }
         }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theBarHasAPlusWithTheOtherEngines()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        QTRY_VERIFY(shown(s, "engineBar"));
+        QVERIFY(chosenTab(s, "engineTab_claude"));
+        QVERIFY(!shown(s, "engineTab_codex"));
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+        QVERIFY(!shown(s, "engineAdd_claude")); // it has a tab
+        QVERIFY(s.itemNamed("engineAdd_codex")->isEnabled());
+        QCOMPARE(spokenName(s.itemNamed("engineAdd_codex")), QString("Continue with Codex"));
+        auto *open = s.itemNamed("engineAdd_opencode");
+        QVERIFY(open && !open->isEnabled());
+        QCOMPARE(spokenName(open), QString("Continue with OpenCode. OpenCode is not installed on this computer"));
+        QPoint at;
+        popupIsSeenOverTheTerminal(s, &at);
+        s.shot(schemeName() + "-engine-menu");
+
+        click(s, "engineAdd_codex");
+        QTRY_VERIFY(shown(s, "engineButtonsAccept"));
+        click(s, "engineButtonsCancel");
+
+        Session all = s.daemon.sessions.value("s3");
+        all.engines = {EngineTab{AgentKind::Claude}, EngineTab{AgentKind::Codex}, EngineTab{AgentKind::Opencode}};
+        s.daemon.pushSession(all);
+        QTRY_VERIFY(shown(s, "engineTab_opencode"));
+        QVERIFY(!shown(s, "engineAdd"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void lookingAtAPausedTabLeavesTheTerminalRunning()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.conversationPages.insert("claude", QJsonObject{{"messages", QJsonArray{engineMessage(0, "owner", "Fix the login timeout.")}}});
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        QCOMPARE(spokenName(s.itemNamed("engineTab_claude")), QString("Claude Code, paused"));
+        QCOMPARE(spokenName(s.itemNamed("engineTab_codex")), QString("Codex, working"));
+        QVERIFY(chosenTab(s, "engineTab_codex"));
+        s.settle(400);
+        auto *host = s.window->terminalHost();
+        const QRect place = host->geometry();
+        const int program = host->processId("s3");
+
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(!host->isVisible());
+        QTRY_VERIFY(shown(s, "messageText_0"));
+        QCOMPARE(wordsOf(s, "pausedLine"), QString("Claude Code is paused."));
+        QVERIFY(wordsOf(s, "pausedNewAt").startsWith("New at "));
+        QCOMPARE(s.daemon.conversationAsks.first().value("agent").toString(), QString("claude"));
+        QVERIFY(!s.daemon.conversationAsks.first().contains("from")); // the last page
+        QVERIFY(s.daemon.switches.isEmpty());
+        QVERIFY(host->isProcessAlive("s3"));
+        s.shot(schemeName() + "-engine-paused");
+
+        click(s, "engineTab_codex");
+        QTRY_VERIFY(host->isVisible());
+        QCOMPARE(host->geometry(), place);
+        QCOMPARE(host->processId("s3"), program);
+        QVERIFY(!shown(s, "pausedEngine"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aSwitchShowsTheNewTab()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "pausedEngine"));
+        // Core switches by itself while the paused tab is looked at.
+        Session session = s.daemon.sessions.value("s3");
+        session.agent = AgentKind::Opencode;
+        session.engines << EngineTab{AgentKind::Opencode};
+        s.daemon.pushSession(session);
+        QTRY_VERIFY(chosenTab(s, "engineTab_opencode"));
+        QVERIFY(!shown(s, "pausedEngine"));
+        QTRY_VERIFY(s.window->terminalHost()->isVisible());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void continueHereOpensTheSheet()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "continueHere"));
+        click(s, "continueHere");
+        QTRY_VERIFY(shown(s, "engineRemark"));
+        QCOMPARE(wordsOf(s, "dialogTitle"), QString("Continue with Claude Code"));
+        QCOMPARE(wordsOf(s, "engineButtonsAccept"), QString("Continue with Claude Code"));
+        QCOMPARE(spokenName(s.itemNamed("engineRemark")), QString("Anything to add for Claude Code?"));
+        QCOMPARE(wordsOf(s, "enginePrivacy"), QString("The conversation of this agent is given to Claude Code and its provider."));
+        QVERIFY(shown(s, "enginePrivacy"));
+        QVERIFY(!shown(s, "engineWorking"));
+        s.itemNamed("engineRemark")->setProperty("text", "Keep the tests green.");
+        s.shot(schemeName() + "-engine-sheet");
+
+        // Core refuses: what was typed stays, and the reason is said.
+        const QJsonArray all = s.daemon.switchOptions;
+        s.daemon.switchOptions = {QJsonObject{{"agent", "claude"}, {"available", false}, {"has_tab", true}}};
+        click(s, "engineButtonsAccept");
+        QTRY_VERIFY(shown(s, "engineButtonsError"));
+        QCOMPARE(wordsOf(s, "engineRemark"), QString("Keep the tests green."));
+
+        s.daemon.switchOptions = all;
+        click(s, "engineButtonsAccept");
+        QTRY_COMPARE(s.daemon.switches.size(), 2);
+        QCOMPARE(s.daemon.switches.last().value("agent").toString(), QString("claude"));
+        QCOMPARE(s.daemon.switches.last().value("remark").toString(), QString("Keep the tests green."));
+        QVERIFY(!s.daemon.switches.last().contains("when"));
+        QTRY_VERIFY(!shown(s, "engineRemark"));
+        QTRY_VERIFY(chosenTab(s, "engineTab_claude"));
+        QVERIFY(!shown(s, "pausedEngine"));
+
+        // The line about the provider was read for Claude Code, not yet for Codex.
+        engines(s, AgentKind::Claude, AgentKind::Codex);
+        QTRY_COMPARE(spokenName(s.itemNamed("engineTab_codex")), QString("Codex, paused"));
+        click(s, "engineTab_codex");
+        QTRY_VERIFY(shown(s, "continueHere"));
+        click(s, "continueHere");
+        QTRY_VERIFY(shown(s, "enginePrivacy"));
+        click(s, "engineButtonsCancel");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_COMPARE(spokenName(s.itemNamed("engineTab_claude")), QString("Claude Code, paused"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "continueHere"));
+        click(s, "continueHere");
+        QTRY_VERIFY(shown(s, "engineRemark"));
+        QVERIFY(!shown(s, "enginePrivacy"));
+        QCOMPARE(wordsOf(s, "engineRemark"), QString()); // a new sheet starts empty
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aWorkingAgentIsAskedWhenToSwitch()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000"); // s3 is running
+        QTRY_VERIFY(shown(s, "engineAdd"));
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+        click(s, "engineAdd_codex");
+        QTRY_VERIFY(shown(s, "engineWorking"));
+        QCOMPARE(wordsOf(s, "engineWorking"), QString("Claude Code is working. Switching stops it in the middle of its turn."));
+        QCOMPARE(wordsOf(s, "engineButtonsAccept"), QString("When it has finished"));
+        QCOMPARE(wordsOf(s, "engineButtonsNow"), QString("Switch now"));
+        QCOMPARE(wordsOf(s, "engineButtonsCancel"), QString("Cancel"));
+        s.shot(schemeName() + "-engine-sheet-working");
+        click(s, "engineButtonsNow");
+        QTRY_COMPARE(s.daemon.switches.size(), 1);
+        QCOMPARE(s.daemon.switches.first().value("when").toString(), QString("now"));
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void gapsAreShownWithContinueAnyway()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.switchGaps = {"Claude Code 1a2b: the file is gone", "Codex c3d4: two lines could not be read"};
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Claude);
+        QTRY_VERIFY(!s.controller.selectedAgent().value("atWork").toBool());
+        QTRY_VERIFY(shown(s, "engineAdd"));
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+        click(s, "engineAdd_codex");
+        QTRY_VERIFY(shown(s, "engineRemark"));
+        s.itemNamed("engineRemark")->setProperty("text", "Go on.");
+        click(s, "engineButtonsAccept");
+        QTRY_VERIFY(shown(s, "engineGaps"));
+        QCOMPARE(wordsOf(s, "engineGaps"), QString("Not all of the conversation could be read:\n"
+            "Claude Code 1a2b: the file is gone\nCodex c3d4: two lines could not be read"));
+        QCOMPARE(wordsOf(s, "engineButtonsAccept"), QString("Continue anyway"));
+        QCOMPARE(wordsOf(s, "engineButtonsCancel"), QString("Cancel"));
+        s.shot(schemeName() + "-engine-sheet-gaps");
+        click(s, "engineButtonsAccept");
+        QTRY_COMPARE(s.daemon.switches.size(), 2);
+        QVERIFY(s.daemon.switches.last().value("accept_gaps").toBool());
+        QCOMPARE(s.daemon.switches.last().value("remark").toString(), QString("Go on."));
+        QTRY_VERIFY(!shown(s, "engineRemark"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void outputIsFoldedAndOpens()
+    {
+        Harness s;
+        seedEngines(s);
+        QJsonArray messages;
+        for (int n = 0; n < 70; ++n) messages << engineMessage(n, n % 2 ? "agent" : "owner", QString("Step %1.").arg(n));
+        messages << engineMessage(70, "command", "cargo test --workspace\n  --no-fail-fast")
+                 << engineMessage(71, "output", "running 3 tests\ntest one ... ok\ntest two ... <b>ok</b>");
+        s.daemon.conversationPages.insert("claude", QJsonObject{{"messages", messages}});
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "firstLine_71")); // opened at the end
+        QCOMPARE(wordsOf(s, "firstLine_71"), QString("running 3 tests"));
+        QCOMPARE(wordsOf(s, "firstLine_70"), QString("cargo test --workspace"));
+        QVERIFY(!shown(s, "messageText_71"));
+        QVERIFY(shown(s, "messageText_69"));
+        s.shot(schemeName() + "-engine-paused-folded");
+        click(s, "fold_71");
+        QTRY_VERIFY(shown(s, "messageText_71"));
+        QVERIFY(!shown(s, "firstLine_71"));
+        QVERIFY(!shown(s, "messageText_70"));
+        s.shot(schemeName() + "-engine-paused-open");
+        click(s, "fold_71");
+        QTRY_VERIFY(shown(s, "firstLine_71"));
+
+        // Earlier messages come on top.
+        auto *list = s.itemNamed("pausedList");
+        QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+        QTRY_VERIFY(shown(s, "pausedEarlier"));
+        s.settle(300);
+        click(s, "pausedEarlier");
+        QTRY_COMPARE(list->property("count").toInt(), 72);
+        QCOMPARE(s.daemon.conversationAsks.last().value("from").toInt(), 0);
+        QTRY_VERIFY(!shown(s, "pausedEarlier"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void showingAQuestionInTheTerminalLooksAtTheWorkingEngine()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "pausedEngine"));
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        click(s, "showInTerminal");
+        QTRY_VERIFY(!shown(s, "pausedEngine"));
+        QVERIFY(s.window->terminalHost()->isVisible());
+
+        // So does opening the agent at its terminal, as a notification about its question does.
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "pausedEngine"));
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(!shown(s, "pausedEngine"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aSheetCannotBeLeftWhileItSendsAndALateAnswerChangesNoNewerOne()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000"); // s3 is running
+        s.server.setHandler("sessions.switch_engine", [](const QJsonObject &) { return FakeReply::defer(); });
+        QTRY_VERIFY(shown(s, "engineAdd"));
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+        click(s, "engineAdd_codex");
+        QTRY_VERIFY(shown(s, "engineButtonsNow"));
+        click(s, "engineButtonsNow");
+        QTRY_COMPARE(s.server.countOf("sessions.switch_engine"), 1);
+        QVERIFY(!s.itemNamed("engineButtonsCancel")->isEnabled());
+        QVERIFY(!s.itemNamed("dialogClose")->isEnabled());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        s.settle(300);
+        QVERIFY(shown(s, "engineRemark"));
+
+        // The sheet goes all the same, and another one is opened for the same engine.
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("engineSheet");
+        QVERIFY(sheet);
+        QMetaObject::invokeMethod(sheet, "close");
+        QTRY_VERIFY(!shown(s, "engineRemark"));
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+        click(s, "engineAdd_codex");
+        QTRY_VERIFY(shown(s, "engineRemark"));
+        QVERIFY(s.itemNamed("engineButtonsCancel")->isEnabled());
+        QVERIFY(s.server.release("sessions.switch_engine", FakeReply::ok(s.daemon.sessions.value("s3").toJson())));
+        s.settle(400);
+        QVERIFY(shown(s, "engineRemark"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aPausedConversationThatDidNotLoadCanBeTriedAgain()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        s.server.setHandler("sessions.conversation", [](const QJsonObject &) { return FakeReply::defer(); });
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "pausedLoading"));
+        QCOMPARE(wordsOf(s, "pausedLoading"), QString("Loading..."));
+        QVERIFY(!shown(s, "pausedRetry"));
+        QVERIFY(s.server.release("sessions.conversation", FakeReply::error(error_code::Internal, "the file cannot be read")));
+        QTRY_VERIFY(shown(s, "pausedRetry"));
+        QVERIFY(!shown(s, "pausedLoading"));
+        QCOMPARE(wordsOf(s, "pausedProblem"), QString("the file cannot be read"));
+        s.shot(schemeName() + "-engine-paused-failed");
+        click(s, "pausedRetry");
+        QTRY_COMPARE(s.server.countOf("sessions.conversation"), 2);
+        QVERIFY(s.server.release("sessions.conversation", FakeReply::error(error_code::Internal, "the file cannot be read")));
+        QTRY_VERIFY(shown(s, "pausedRetry"));
+
+        // Core comes back: what did not load is asked again by itself.
+        s.server.setHandler("sessions.conversation", [](const QJsonObject &) {
+            return FakeReply::ok(QJsonObject{{"messages", QJsonArray{engineMessage(0, "owner", "Fix the login timeout.")}}});
+        });
+        s.server.dropClients();
+        QTRY_VERIFY(shown(s, "messageText_0"));
+        QVERIFY(!shown(s, "pausedRetry"));
+        const int asked = s.server.countOf("sessions.conversation");
+        // What loaded well is not read again.
+        s.server.dropClients();
+        QTRY_COMPARE(s.controller.connectionState(), QString("disconnected"));
+        QVERIFY(s.waitConnected());
+        s.settle(600);
+        QCOMPARE(s.server.countOf("sessions.conversation"), asked);
+        QVERIFY(shown(s, "messageText_0"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aSwitchFromElsewhereLeavesTheKeyboardInTheFieldBeingTypedIn()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "pausedEngine"));
+        click(s, "agentSearchField");
+        auto *field = s.itemNamed("agentSearchField");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+
+        Session session = s.daemon.sessions.value("s3");
+        session.agent = AgentKind::Claude; // the very tab that is looked at starts to work
+        s.daemon.pushSession(session);
+        QTRY_VERIFY(s.window->terminalHost()->isVisible());
+        s.settle(400);
+        QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+        QVERIFY(field->hasActiveFocus());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anOlderCoreShowsNoEngineBar()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        QVERIFY(!shown(s, "engineBar"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

@@ -1053,6 +1053,7 @@ void AppController::openAgent(const QString &id, const QString &panel)
     const QString name = panel == QLatin1String("terminal") ? QString() : panel;
     if (id != m_selected) select(id, name);
     else setPanel(name);
+    if (panel == QLatin1String("terminal")) Q_EMIT terminalAsked(id);
 }
 
 void AppController::togglePanel(const QString &name)
@@ -1088,6 +1089,8 @@ QVariantMap AppController::agentMap(const Session &s) const
     // The engines of the agent, and the switch under way (docs/api.md "Switching the engine").
     m["engines"] = m_engineSwitch.tabs(s);
     m["switchPhase"] = s.switching ? toWire(s.switching->phase) : QString();
+    // Work or an open dialog: a switch then asks when (docs/api.md "Switching the engine").
+    m["atWork"] = s.state == SessionState::Running || s.question || s.waitingReason == WaitingReason::Terminal;
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
     m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents);
@@ -1528,6 +1531,17 @@ void AppController::dismissOpenCodeNotice()
     m_openCodeNoticeDone = true;
     if (m_view) m_view->setOpenCodeNoticeSeen();
     Q_EMIT openCodeNoticeChanged();
+}
+
+bool AppController::engineNoticeSeen(const QString &engine) const
+{
+    return m_engineNoticesSeen.contains(engine) || (m_view && m_view->engineNoticeSeen(engine));
+}
+
+void AppController::setEngineNoticeSeen(const QString &engine)
+{
+    m_engineNoticesSeen.insert(engine);
+    if (m_view) m_view->setEngineNoticeSeen(engine);
 }
 
 void AppController::refreshPrograms()

@@ -150,7 +150,8 @@ qt_add_qml_module(switchyard_ui
         qml/AccountMarks.qml qml/AccountLine.qml qml/WorksAs.qml qml/PlainLine.qml qml/FilesTab.qml qml/EnvironmentTab.qml qml/BundlesTab.qml qml/BranchesPage.qml qml/LeftRunning.qml qml/InsightSettings.qml
         qml/ContinueButtons.qml
         qml/SearchIndexDialog.qml
-        qml/SearchPage.qml
+        qml/SearchPage.qml qml/ConversationList.qml
+        qml/EngineTabs.qml qml/EngineSheet.qml qml/PausedEngine.qml
         qml/StartSheet.qml
         qml/TemplateCards.qml
         qml/TemplateDialog.qml

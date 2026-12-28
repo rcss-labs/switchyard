@@ -90,6 +90,11 @@ QString lengthText(const QJsonObject &window)
 bool past(const QDateTime &at, const QDateTime &now) { return at.isValid() && at <= now; }
 }
 
+QString LimitsController::clock(const QDateTime &at, double nowMs) const
+{
+    return clockText(at, QDateTime::fromMSecsSinceEpoch(qint64(nowMs)));
+}
+
 QString LimitsController::toolName(const QString &agent) const
 {
     return agent == "claude" ? QStringLiteral("Claude Code") : agent == "codex" ? QStringLiteral("Codex") : agent;

@@ -37,6 +37,9 @@ public:
     void setSlot(const QRect &rect, bool visible, int covered, int coveredTop = 0, const void *from = nullptr);
     /// Gives the keyboard to the agent on screen, when its terminal is there.
     Q_INVOKABLE void focusTerminal();
+    /// A paused engine's tab lies over the terminal. When the terminal comes back by itself, a field that is being typed
+    /// in keeps the keyboard.
+    Q_INVOKABLE void pausedTabShown() { m_overPaused = true; }
     /// The window's QML: a tooltip is placed with it (Wayland), and it takes the keyboard of a terminal that hides.
     void setScene(QWidget *widget) { m_scene = widget; }
     /// A native tooltip left of a point of the screen: the terminal widget lies over what QML would draw there.
@@ -63,6 +66,7 @@ Q_SIGNALS:
 
 private:
     void sync();
+    bool typingInScene() const;
     /// What is on screen: the terminal of a row of "Terminals", or else the selected agent.
     QString current() const;
     void startShell(const QString &id);
@@ -74,7 +78,7 @@ private:
     QWidget *m_scene = nullptr;
     const void *m_slotOwner = nullptr;
     QRect m_rect;
-    bool m_holding = false;
+    bool m_holding = false, m_overPaused = false;
     bool m_visible = false;
     int m_covered = 0, m_coveredTop = 0;
     QSet<QString> m_attaching;

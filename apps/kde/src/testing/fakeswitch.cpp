@@ -105,15 +105,18 @@ void FakeDaemon::installSwitch()
         conversationAsks << p;
         const QString agent = p.value("agent").toString();
         QJsonObject view = conversationPages.value(agent);
-        // Core: the last 60 messages without `from`.
+        // Core: the last 60 messages without `from`. A page that is too large for the link keeps its end.
         const QJsonArray all = view.value("messages").toArray();
-        const int count = 60;
-        const int from = p.contains("from") ? p.value("from").toInt() : qMax(0, int(all.size()) - count);
+        const int count = p.value("count").toInt(60);
+        int from = p.contains("from") ? p.value("from").toInt() : qMax(0, int(all.size()) - count);
+        const int to = qMin(int(all.size()), from + count);
+        from = qMax(from, to - conversationLimit);
         QJsonArray page;
-        for (int i = from; i < all.size() && page.size() < count; ++i) page << all.at(i);
+        for (int i = from; i < to; ++i) page << all.at(i);
+        view.insert("from", from);
         view.insert("messages", page);
         view.insert("earlier", from > 0);
-        view.insert("later", from + page.size() < all.size());
+        view.insert("later", to < all.size());
         QString conversation;
         for (const EngineTab &tab : sessions.value(p.value("id").toString()).engines)
             if (tab.agent.word() == agent) conversation = tab.conversationId;

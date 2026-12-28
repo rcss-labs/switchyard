@@ -250,6 +250,35 @@ private slots:
         QVERIFY(!env.daemon.sessions.value("s1").switching.has_value());
     }
 
+    void anEarlierPageAsksOnlyUpToWhatIsThereAndKeepsWhatAShorterAnswerGives()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        env.daemon.conversationLimit = 10; // a page too large for the link keeps its end
+        QJsonArray messages;
+        for (int n = 0; n < 100; ++n) messages << QJsonObject{{"n", n}};
+        env.daemon.conversationPages.insert("claude", QJsonObject{{"messages", messages}});
+        auto *engines = env.controller.engineSwitch();
+        auto *model = qobject_cast<QAbstractItemModel *>(engines->property("messages").value<QObject *>());
+        QVERIFY(model);
+        const auto first = [model] { return model->index(0, 0).data(MessagesModel::NumberRole).toInt(); };
+        QVERIFY(QMetaObject::invokeMethod(engines, "read", Q_ARG(QString, "s1"), Q_ARG(QString, "claude")));
+        QTRY_COMPARE(model->rowCount(), 10);
+        QCOMPARE(first(), 90);
+        QVERIFY(QMetaObject::invokeMethod(engines, "readEarlier"));
+        QTRY_COMPARE(model->rowCount(), 20);
+        QCOMPARE(env.daemon.conversationAsks.last(), (QJsonObject{{"id", "s1"}, {"agent", "claude"}, {"from", 30}, {"count", 60}}));
+        QCOMPARE(first(), 80);
+        QVERIFY(engines->property("earlier").toBool());
+        for (int rows = 30; rows <= 100; rows += 10) {
+            QVERIFY(QMetaObject::invokeMethod(engines, "readEarlier"));
+            QTRY_COMPARE(model->rowCount(), rows);
+        }
+        QCOMPARE(env.daemon.conversationAsks.last(), (QJsonObject{{"id", "s1"}, {"agent", "claude"}, {"from", 0}, {"count", 10}}));
+        QCOMPARE(first(), 0);
+        QVERIFY(!engines->property("earlier").toBool());
+    }
+
     void anOlderCoreIsAskedNothing()
     {
         CoreEnv env; // no engine_switch capability

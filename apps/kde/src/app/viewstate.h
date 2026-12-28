@@ -46,6 +46,10 @@ public:
     bool openCodeNoticeSeen() const { return m_settings.value("notices/openCodeAsksLess", false).toBool(); }
     void setOpenCodeNoticeSeen() { m_settings.setValue("notices/openCodeAsksLess", true); }
 
+    /// The owner has read, for this engine, that the conversation is given to its provider.
+    bool engineNoticeSeen(const QString &engine) const { return m_settings.value("notices/engine_" + engine, false).toBool(); }
+    void setEngineNoticeSeen(const QString &engine) { m_settings.setValue("notices/engine_" + engine, true); }
+
     QString theme() const;                   // "system", "light" or "dark"
     void setTheme(const QString &theme);
 

@@ -173,6 +173,7 @@ public:
     QJsonArray switchOptions;             // sessions.switch_options
     QJsonArray switchGaps;                // gaps refused unless accept_gaps is sent; empty: none
     QMap<QString, QJsonObject> conversationPages; // agent word -> ConversationView of sessions.conversation
+    int conversationLimit = 60;           // a larger page keeps its end
     QList<QJsonObject> conversationAsks;  // params of sessions.conversation
     QList<QJsonObject> onLimitAsks;       // params of sessions.on_limit
     // 0.1.19 (fake019.cpp). `seedX` reads Core's fixtures and adds the capability.

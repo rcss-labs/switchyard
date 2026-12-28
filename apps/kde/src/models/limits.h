@@ -51,6 +51,8 @@ public:
     /// "claude" or "codex": the tool with more left, when the owner asked for that suggestion; otherwise empty.
     Q_INVOKABLE QString suggested() const;
     Q_INVOKABLE QString toolName(const QString &agent) const;
+    /// A time as the app writes it short: "18:40", with the day when it is not today.
+    Q_INVOKABLE QString clock(const QDateTime &at, double now) const;
     /// What the page of a stopped agent says; empty for one that is not stopped.
     Q_INVOKABLE QString stopLine(const QString &session, double now) const;
     Q_INVOKABLE bool switchOn(const QString &key) const;
