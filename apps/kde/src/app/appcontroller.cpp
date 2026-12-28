@@ -98,6 +98,7 @@ AppController::AppController(QObject *parent)
                {[this](const QString &id) { return m_agents.find(id); }, [this] { return m_settings.received; },
                 [this](const QJsonObject &settings) { applySettings(settings); }, [this] { return m_clientId; }},
                &m_questions),
+      m_engineSwitch([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_plan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
              [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_timeline([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
@@ -221,6 +222,7 @@ AppController::AppController(QObject *parent)
         m_circles.setSupported(m_client.hasCapability(QStringLiteral("circles")));
         m_collisions.setSupported(m_client.hasCapability(QStringLiteral("collisions")));
         m_limits.setSupported(m_client.hasCapability(QStringLiteral("limits")));
+        m_engineSwitch.setSupported(m_client.hasCapability(QStringLiteral("engine_switch")));
         m_plan.setSupported(m_client.hasCapability(QStringLiteral("plan")));
         m_timeline.setSupported(m_client.hasCapability(QStringLiteral("timeline")));
         m_tunnels.setSupported(m_client.hasCapability(QStringLiteral("tunnels")));
@@ -1083,6 +1085,9 @@ QVariantMap AppController::agentMap(const Session &s) const
     // Why something is off for this agent; empty for one on this computer.
     m["notYetReason"] = isLocalHost(s.host) ? QString() : QStringLiteral("Not available for agents on %1 yet").arg(s.host);
     m["workspaceKind"] = toWire(s.workspaceKind);
+    // The engines of the agent, and the switch under way (docs/api.md "Switching the engine").
+    m["engines"] = m_engineSwitch.tabs(s);
+    m["switchPhase"] = s.switching ? toWire(s.switching->phase) : QString();
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
     m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents);

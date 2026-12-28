@@ -182,6 +182,97 @@ QJsonObject RunProgress::toJson() const
     return o;
 }
 
+EngineTab EngineTab::fromJson(const QJsonObject &o)
+{
+    EngineTab tab;
+    tab.agent = enumField(o, "agent", AgentKind::Claude);
+    tab.conversationId = str(o, "conversation_id");
+    tab.earlierConversations = stringList(o, "earlier_conversations");
+    tab.agentStarted = flag(o, "agent_started", false);
+    if (const QDateTime at = parseTime(o.value("paused_at")); at.isValid()) tab.pausedAt = at;
+    if (const QDateTime at = parseTime(o.value("limit_resets_at")); at.isValid()) tab.limitResetsAt = at;
+    tab.byItself = flag(o, "by_itself", false);
+    return tab;
+}
+
+QJsonObject EngineTab::toJson() const
+{
+    QJsonObject o{{"agent", toWire(agent)}};
+    putIf(o, "conversation_id", conversationId);
+    if (!earlierConversations.isEmpty()) o.insert("earlier_conversations", QJsonArray::fromStringList(earlierConversations));
+    if (agentStarted) o.insert("agent_started", true);
+    if (pausedAt) o.insert("paused_at", formatTime(*pausedAt));
+    if (limitResetsAt) o.insert("limit_resets_at", formatTime(*limitResetsAt));
+    if (byItself) o.insert("by_itself", true);
+    return o;
+}
+
+std::optional<Switching> Switching::fromJson(const QJsonObject &o)
+{
+    const auto to = fromWire<AgentKind>(str(o, "to"));
+    const auto phase = fromWire<SwitchPhase>(str(o, "phase"));
+    if (!to || !phase) return std::nullopt;
+    Switching s;
+    s.to = *to;
+    s.phase = *phase;
+    s.gaps = stringList(o, "gaps");
+    s.byItself = flag(o, "by_itself", false);
+    return s;
+}
+
+QJsonObject Switching::toJson() const
+{
+    QJsonObject o{{"to", toWire(to)}, {"phase", toWire(phase)}};
+    if (!gaps.isEmpty()) o.insert("gaps", QJsonArray::fromStringList(gaps));
+    if (byItself) o.insert("by_itself", true);
+    return o;
+}
+
+EngineChoice EngineChoice::fromJson(const QJsonObject &o)
+{
+    EngineChoice choice;
+    choice.agent = enumField(o, "agent", AgentKind::Claude);
+    choice.used = flag(o, "use", false);
+    return choice;
+}
+
+QJsonObject EngineChoice::toJson() const { return QJsonObject{{"agent", toWire(agent)}, {"use", used}}; }
+
+OnLimit::OnLimit()
+    : order{EngineChoice{AgentKind::Claude, true}, EngineChoice{AgentKind::Codex, true}, EngineChoice{AgentKind::Opencode, true}} {}
+
+OnLimit OnLimit::fromJson(const QJsonObject &o)
+{
+    OnLimit limit;
+    limit.on = flag(o, "on", false);
+    if (o.value("order").isArray()) {
+        limit.order.clear();
+        for (const auto &value : o.value("order").toArray())
+            if (value.isObject() && !str(value.toObject(), "agent").isEmpty()) limit.order << EngineChoice::fromJson(value.toObject());
+    }
+    return limit;
+}
+
+QJsonObject OnLimit::toJson() const
+{
+    QJsonArray choices;
+    for (const EngineChoice &choice : order) choices.append(choice.toJson());
+    return QJsonObject{{"on", on}, {"order", choices}};
+}
+
+SwitchOption SwitchOption::fromJson(const QJsonObject &o)
+{
+    SwitchOption option;
+    option.agent = enumField(o, "agent", AgentKind::Claude);
+    option.available = flag(o, "available", false);
+    option.reason = str(o, "reason");
+    option.warning = str(o, "warning");
+    option.hasTab = flag(o, "has_tab", false);
+    option.limitReached = flag(o, "limit_reached", false);
+    if (const QDateTime at = parseTime(o.value("resets_at")); at.isValid()) option.resetsAt = at;
+    return option;
+}
+
 Circles Circles::fromJson(const QJsonObject &o)
 {
     Circles c;
@@ -243,6 +334,10 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.circlesQuiet = o.value("circles_quiet").toBool();
     s.collisions = o.value("collisions").toInt();
     if (const auto stop = o.value("limit_stop"); stop.isObject()) s.limitStop = LimitStop::fromJson(stop.toObject());
+    for (const auto &value : o.value("engines").toArray())
+        if (value.isObject() && !str(value.toObject(), "agent").isEmpty()) s.engines << EngineTab::fromJson(value.toObject());
+    if (const auto sw = o.value("switching"); sw.isObject()) s.switching = Switching::fromJson(sw.toObject());
+    if (const auto limit = o.value("on_limit"); limit.isObject()) s.onLimit = OnLimit::fromJson(limit.toObject());
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
@@ -281,6 +376,13 @@ QJsonObject Session::toJson() const
     if (circlesQuiet) o.insert("circles_quiet", true);
     if (collisions) o.insert("collisions", collisions);
     if (limitStop) o.insert("limit_stop", limitStop->toJson());
+    if (!engines.isEmpty()) {
+        QJsonArray tabs;
+        for (const EngineTab &tab : engines) tabs.append(tab.toJson());
+        o.insert("engines", tabs);
+    }
+    if (switching) o.insert("switching", switching->toJson());
+    if (onLimit) o.insert("on_limit", onLimit->toJson());
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
@@ -444,6 +546,7 @@ Settings Settings::fromJson(const QJsonObject &o)
     if (o.value("remote_control").isBool()) s.remoteControl = o.value("remote_control").toBool();
     text("yumdrake_url", s.yumdrakeUrl);
     if (o.value("teach_open_agents").isBool()) s.teachOpenAgents = o.value("teach_open_agents").toBool();
+    if (o.value("on_limit").isObject()) s.onLimit = OnLimit::fromJson(o.value("on_limit").toObject());
     if (o.value("launcher").isObject()) {
         const auto l = o.value("launcher").toObject();
         s.launcher = LauncherSettings{flag(l, "agents", true), flag(l, "inbox", false)};
@@ -461,7 +564,7 @@ QJsonObject Settings::toJson() const
             {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)},
             {"scratch_root", scratchRoot}, {"graduate_root", graduateRoot}, {"finish_defaults", finishDefaults.toJson()},
             {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates},
-            {"suggest_workspace", suggestWorkspace}};
+            {"suggest_workspace", suggestWorkspace}, {"on_limit", onLimit.toJson()}};
     for (auto it = known.begin(); it != known.end(); ++it) out.insert(it.key(), it.value());
     if (remoteControl) out.insert("remote_control", *remoteControl);
     if (!yumdrakeUrl.isEmpty() || received.contains("yumdrake_url")) out.insert("yumdrake_url", yumdrakeUrl);

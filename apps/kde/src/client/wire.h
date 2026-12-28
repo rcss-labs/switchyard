@@ -34,13 +34,14 @@ public:
     explicit AgentKind(const QString &word) : m_word(word) {}
     const QString &word() const { return m_word; }
     bool operator==(const AgentKind &) const = default;
-    static const AgentKind Claude, Codex;
+    static const AgentKind Claude, Codex, Opencode;
 
 private:
     QString m_word;
 };
 inline const AgentKind AgentKind::Claude{QStringLiteral("claude")};
 inline const AgentKind AgentKind::Codex{QStringLiteral("codex")};
+inline const AgentKind AgentKind::Opencode{QStringLiteral("opencode")};
 enum class SuggestConfidence { High, Medium, Low, None };
 enum class WorkspaceKind { Worktree, Folder, Scratch };
 enum class SessionState { Preparing, WaitingOnMe, Running, Review, Done, Failed };
@@ -189,6 +190,69 @@ struct LimitStop {
     bool operator==(const LimitStop &) const = default;
 };
 
+/// `Session.switching.phase`: what a switch of the engine waits for or does now.
+enum class SwitchPhase { Finishing, Stopping, Reading, Asks, Starting };
+SY_WIRE_ENUM(SwitchPhase, "finishing", "stopping", "reading", "asks", "starting")
+
+/// An engine of an agent that has a tab (`Session.engines`). The working engine's entry keeps only its agent and by_itself;
+/// the other values are the session's own.
+struct EngineTab {
+    AgentKind agent;
+    QString conversationId;
+    QStringList earlierConversations;
+    bool agentStarted = false;
+    std::optional<QDateTime> pausedAt;
+    std::optional<QDateTime> limitResetsAt;
+    bool byItself = false;
+    static EngineTab fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const EngineTab &) const = default;
+};
+
+/// A switch of the engine that is under way (`Session.switching`).
+struct Switching {
+    AgentKind to;
+    SwitchPhase phase = SwitchPhase::Starting;
+    QStringList gaps;
+    bool byItself = false;
+    /// None for a phase this app does not know: the switch is not shown then.
+    static std::optional<Switching> fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const Switching &) const = default;
+};
+
+/// One engine in the order of the switch at a limit, and whether it is used there.
+struct EngineChoice {
+    AgentKind agent;
+    bool used = false;
+    static EngineChoice fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const EngineChoice &) const = default;
+};
+
+/// The switch at a limit (`Settings.on_limit`, `Session.on_limit`): whether it is on, and the order of the engines.
+struct OnLimit {
+    bool on = false;
+    /// A fresh install: all three engines used, in the order Claude Code, Codex, OpenCode.
+    QList<EngineChoice> order;
+    OnLimit();
+    static OnLimit fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const OnLimit &) const = default;
+};
+
+/// One engine that a switch can go to (`sessions.switch_options`).
+struct SwitchOption {
+    AgentKind agent;
+    bool available = false;
+    QString reason, warning;
+    bool hasTab = false;
+    bool limitReached = false;
+    std::optional<QDateTime> resetsAt;
+    static SwitchOption fromJson(const QJsonObject &o);
+    bool operator==(const SwitchOption &) const = default;
+};
+
 /// Who opened an agent (Core's opened_by): the name of the agent that opened it, empty when it was opened in an app or a shell.
 struct OpenedBy {
     QString agent, host;
@@ -221,6 +285,9 @@ struct Session {
     bool circlesQuiet = false;           // "It is fine"
     int collisions = 0;                  // cards of two agents on one file that are not quiet
     std::optional<LimitStop> limitStop;
+    QList<EngineTab> engines;        ///< one per engine, in order of first use; empty while the agent has one engine
+    std::optional<Switching> switching;
+    std::optional<OnLimit> onLimit;  ///< none while the agent follows Settings
     // Instruments on agents (docs/api.md): kept as Core sent them.
     std::optional<QJsonObject> files;   ///< {read, changed}
     int running = 0;                    ///< servers left running; left out when none
@@ -315,6 +382,8 @@ struct Settings {
     std::optional<bool> teachOpenAgents;
     /// None: this Core has no desktop search.
     std::optional<LauncherSettings> launcher;
+    /// The switch at a limit for every agent that follows Settings.
+    OnLimit onLimit;
     static Settings fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -488,6 +557,11 @@ inline constexpr auto SessionsTell = "sessions.tell";
 inline constexpr auto SessionsCircles = "sessions.circles";
 inline constexpr auto SessionsCirclesQuiet = "sessions.circles_quiet";
 inline constexpr auto LimitsGet = "limits.get";
+inline constexpr auto SessionsSwitchOptions = "sessions.switch_options";
+inline constexpr auto SessionsSwitchEngine = "sessions.switch_engine";
+inline constexpr auto SessionsSwitchCancel = "sessions.switch_cancel";
+inline constexpr auto SessionsConversation = "sessions.conversation";
+inline constexpr auto SessionsOnLimit = "sessions.on_limit";
 inline constexpr auto TerminalsTyped = "terminals.typed";
 inline constexpr auto CollisionsList = "collisions.list";
 inline constexpr auto CollisionsNotes = "collisions.notes";

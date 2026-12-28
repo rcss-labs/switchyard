@@ -24,6 +24,7 @@ add_library(switchyard_client STATIC
     models/progress.cpp models/progress.h
     models/circles.cpp models/circles.h
     models/limits.cpp models/limits.h
+    models/engineswitch.cpp models/engineswitch.h
     models/collisions.cpp models/collisions.h
     models/tell.cpp models/tell.h
     models/attachments.cpp models/attachments.h
@@ -48,7 +49,7 @@ set_target_properties(switchyard_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(BUILD_TESTING)
     # In-process fake of Switchyard Core for tests, screenshots and the `switchyard-fake-core` tool.
-    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp testing/fakeplan.cpp testing/fake015.cpp testing/fake019.cpp testing/fakeservers.cpp testing/fakekinds.cpp testing/faketelemetry.cpp testing/fakecalendar.cpp)
+    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp testing/fakeplan.cpp testing/fake015.cpp testing/fake019.cpp testing/fakeservers.cpp testing/fakekinds.cpp testing/faketelemetry.cpp testing/fakecalendar.cpp testing/fakeswitch.cpp)
     target_compile_definitions(switchyard_testing PRIVATE SY_PLAN_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/core/tests/fixtures")
     target_compile_definitions(switchyard_testing PRIVATE SY_PROTO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/proto/tests/fixtures")
     target_link_libraries(switchyard_testing PUBLIC switchyard_client)

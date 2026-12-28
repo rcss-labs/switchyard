@@ -21,6 +21,7 @@
 #include "models/circles.h"
 #include "models/collisions.h"
 #include "models/limits.h"
+#include "models/engineswitch.h"
 #include "models/logreader.h"
 #include "models/plan.h"
 #include "models/timeline.h"
@@ -402,6 +403,7 @@ public:
     sy::CollisionsController *collisions() { return &m_collisions; }
     Q_PROPERTY(sy::LimitsController *limits READ limits CONSTANT)
     sy::LimitsController *limits() { return &m_limits; }
+    sy::EngineSwitchController *engineSwitch() { return &m_engineSwitch; }
     Q_PROPERTY(sy::PlanController *plan READ plan CONSTANT)
     sy::PlanController *plan() { return &m_plan; }
     // 0.1.19
@@ -541,6 +543,7 @@ private:
     sy::TellController m_tell;
     sy::CollisionsController m_collisions;
     sy::LimitsController m_limits;
+    sy::EngineSwitchController m_engineSwitch;
     sy::PlanController m_plan;
     sy::TimelineController m_timeline;
     sy::TunnelsController m_tunnels;
