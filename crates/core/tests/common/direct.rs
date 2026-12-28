@@ -593,6 +593,10 @@ async fn serve(
             *refused.lock().unwrap() = Some(error(&r));
             return;
         }
+        // Core went away while the claim waited.
+        if r.get("result").is_none() {
+            return;
+        }
         launch = serde_json::from_value(r["result"].clone()).unwrap();
         launches.lock().unwrap().push(launch.clone());
     }

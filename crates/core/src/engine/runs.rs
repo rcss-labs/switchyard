@@ -37,6 +37,11 @@ const CLAIM_WAIT: Duration = Duration::from_secs(15);
 /// On a host two report a run's end: the Runner there, which knows what became of the message,
 /// and the `yard run` here when its ssh ends. The first is waited for this long.
 const HOSTS_WORD: Duration = Duration::from_secs(3);
+/// In a switch that word says whether the CLI is gone, so it is waited for longer; still less than
+/// the 10 s `yard run` gives its call.
+const HOSTS_WORD_IN_A_SWITCH: Duration = Duration::from_secs(8);
+/// `data.reason` of the error of `stop_for_switch` when the host has not said that its CLI is gone.
+pub(super) const STOP_NOT_CONFIRMED: &str = "stop_not_confirmed";
 /// What `sessions.continue` says to the agent.
 pub(super) const CONTINUE_PROMPT: &str =
     "You were interrupted. Check what is already done, then continue.";
@@ -97,6 +102,8 @@ struct Switch {
     conn: Option<u64>,
     /// Agents were stopped meanwhile: that terminal gets nothing.
     cancelled: bool,
+    /// The host's Runner has reported the end of the run.
+    confirmed: bool,
 }
 
 struct Run {
@@ -586,6 +593,8 @@ impl Engine {
                 announced: None,
             });
             slot.next_try = None;
+            // Every launch that gets here was asked for.
+            slot.left_stopped = false;
             // What waited after it did not arrive, and another message takes its place. (That
             // of a run that is still there is judged when the run ends.)
             replaced = session.agent == AgentKind::Opencode
@@ -1149,6 +1158,9 @@ impl Engine {
         self.end_questions(id);
         self.forget_blind(id);
         let mut in_doubt = false;
+        // A switch that this Core knows nothing of.
+        let forgotten =
+            run.as_ref().is_none_or(|r| r.stop.is_none()) && self.runs().slot(id).left_stopped;
         let offered = {
             let mut inner = self.runs();
             let closed_by = match (&run, exit.cause) {
@@ -1230,6 +1242,9 @@ impl Engine {
             }
             (None, ExitCause::Exited) => self.cli_exited(id, &exit, quick, heard),
         }
+        if forgotten {
+            self.show_left_stopped(id);
+        }
         self.slot_changed(id);
         // `stop_run` waits for the sweep itself; a waiting launch is swept for when it is claimed.
         if !offered && !matches!(stop, Some(StopCause::Ended | StopCause::Switch)) {
@@ -1263,6 +1278,12 @@ impl Engine {
             return;
         }
         let mut changes = self.runs.changed.subscribe();
+        let switching = self
+            .runs()
+            .slots
+            .get(&p.session_id)
+            .and_then(|s| s.run.as_ref())
+            .is_some_and(|r| r.stop == Some(StopCause::Switch));
         let came = async {
             loop {
                 let open = self
@@ -1279,7 +1300,24 @@ impl Engine {
                 }
             }
         };
-        let _ = tokio::time::timeout(HOSTS_WORD, came).await;
+        let limit = match switching {
+            true => HOSTS_WORD_IN_A_SWITCH,
+            false => HOSTS_WORD,
+        };
+        let _ = tokio::time::timeout(limit, came).await;
+    }
+
+    /// The host's Runner reports the end of a run.
+    pub(crate) fn note_hosts_word(&self, p: &RunExited) {
+        let mut inner = self.runs();
+        let slot = inner.slot(&p.session_id);
+        let known = slot
+            .run
+            .as_ref()
+            .is_some_and(|r| r.record.run_id == p.run_id);
+        if let Some(switch) = slot.switch.as_mut().filter(|_| known) {
+            switch.confirmed = true;
+        }
     }
 
     /// Ends what the session's earlier runs left behind on this computer (a host's Runner does it
@@ -1429,11 +1467,26 @@ impl Engine {
             run.lost = gone.then(Instant::now);
             let stop = run.stop.is_some_and(|c| c != StopCause::Switch);
             let restart = run.restarting;
-            // The terminal of a switch may be back on a new connection.
-            if run.stop == Some(StopCause::Switch) {
-                if let Some(switch) = &mut slot.switch {
-                    switch.conn = Some(conn.id);
+            let hosted = run.record.hosted;
+            match run.stop {
+                // The CLI runs and nothing stops it: a switch before this Core did not happen.
+                None => slot.left_stopped = false,
+                // The terminal of a switch may be back on a new connection.
+                Some(StopCause::Switch) => {
+                    if let Some(switch) = &mut slot.switch {
+                        switch.conn = Some(conn.id);
+                    }
+                    slot.claimer = Some(Reservation {
+                        conn: conn.id,
+                        until: Instant::now() + KEPT_FOR_SWITCH,
+                        terminal: if hosted {
+                            TerminalStatus::Live
+                        } else {
+                            TerminalStatus::Elsewhere
+                        },
+                    });
                 }
+                Some(_) => {}
             }
             (stop, restart, lost)
         };
@@ -1684,6 +1737,8 @@ impl Engine {
 
     /// `sessions.continue`.
     pub(crate) async fn sessions_continue(&self, id: &str) -> ApiResult {
+        // A switch of the engine holds this: Continue would undo what it decides.
+        let _busy = self.mark_busy(id)?;
         let session = self.session(id)?;
         if session.state != SessionState::WaitingOnMe
             || session.waiting_reason != Some(WaitingReason::Interrupted)
@@ -1712,7 +1767,7 @@ impl Engine {
             .then(|| self.undelivered_prompt(id))
             .flatten();
         let prompt = kept.unwrap_or_else(|| CONTINUE_PROMPT.to_string());
-        if !self.restart_run(id, Some(prompt)).await {
+        if !self.restart_held(id, Some(prompt)).await {
             let why = self.session(id).ok().and_then(|s| s.failure_reason);
             return Err(conflict(why.unwrap_or_else(|| {
                 "the agent could not be started again; it is still interrupted".into()
@@ -1756,6 +1811,11 @@ impl Engine {
         let Ok(_busy) = self.wait_until_free(id).await else {
             return false;
         };
+        self.restart_held(id, prompt).await
+    }
+
+    /// `restart_run` for a caller that holds the session.
+    async fn restart_held(&self, id: &str, prompt: Option<String>) -> bool {
         // The owner wants it to go on, so its terminal may be opened again.
         self.runs().slot(id).closed_by = None;
         let Ok(session) = self.session(id) else {
@@ -1780,21 +1840,33 @@ impl Engine {
     }
 
     /// Tells the live run to stop and to wait in its terminal for the next launch, and returns
-    /// when the CLI is gone. A waiting launch is taken back. The caller holds `mark_busy` from
-    /// before this until it has offered the next launch, or has given up.
+    /// when the CLI is gone. A waiting launch is taken back. The agent is left stopped from here
+    /// until a launch is offered, so that nothing else starts it, also after a restart of Core.
+    /// The caller holds `mark_busy` from before this until it has offered the next launch, or has
+    /// given up.
+    ///
+    /// The error with [`STOP_NOT_CONFIRMED`] means that the CLI of a remote agent may still run.
     pub(super) async fn stop_for_switch(&self, id: &str) -> Result<(), RpcError> {
+        let remote = self.session(id)?.host != LOCAL_HOST;
         let changes = self.runs.changed.subscribe();
-        let target = {
+        let (was_left_stopped, target) = {
             let mut inner = self.runs();
             let slot = inner.slot(id);
-            slot.offer = None;
-            slot.left_stopped = false;
-            slot.switches += 1;
+            let was_left_stopped = std::mem::replace(&mut slot.left_stopped, true);
             let terminal = slot.terminal();
+            // Without a run: the terminal that is about to claim the launch that is taken back.
+            let about_to_claim = slot
+                .offer
+                .take()
+                .and_then(|o| o.reserved)
+                .filter(|r| r.until > Instant::now() && slot.run.is_none());
+            slot.switches += 1;
             let mut switch = Switch {
-                conn: None,
+                conn: about_to_claim.map(|r| r.conn),
                 cancelled: false,
+                confirmed: false,
             };
+            let mut kept = about_to_claim.map(|r| (r.conn, r.terminal));
             let target = slot.run.as_mut().map(|run| {
                 // A quit that is under way goes on as it is.
                 switch.cancelled = matches!(run.stop, Some(StopCause::All(_)));
@@ -1802,6 +1874,7 @@ impl Engine {
                 run.restarting = true;
                 if !switch.cancelled {
                     run.stop = Some(StopCause::Switch);
+                    kept = switch.conn.map(|conn| (conn, terminal));
                 }
                 (
                     run.record.run_id.clone(),
@@ -1810,7 +1883,7 @@ impl Engine {
                     switch.cancelled,
                 )
             });
-            if let Some(conn) = switch.conn.filter(|_| !switch.cancelled) {
+            if let Some((conn, terminal)) = kept {
                 slot.claimer = Some(Reservation {
                     conn,
                     until: Instant::now() + KEPT_FOR_SWITCH,
@@ -1818,24 +1891,36 @@ impl Engine {
                 });
             }
             slot.switch = Some(switch);
-            target
+            (was_left_stopped, target)
         };
         self.slot_changed(id);
         let Some((run_id, generation, conn, quitting)) = target else {
             return Ok(());
         };
+        let mut limit = STOP_LIMIT;
+        if remote {
+            limit += HOSTS_WORD_IN_A_SWITCH;
+        }
         match conn {
             Some(conn) => {
                 conn.notify(method::RUN_RESTART, json!({"generation": generation}));
             }
-            None if !quitting => self.end_left_behind(id, &run_id),
-            None => {}
+            None if quitting => {}
+            None => {
+                // On a host only its Runner knows when the CLI is gone.
+                let word = HOSTS_WORD_IN_A_SWITCH;
+                if !remote || !self.run_is_gone(id, &run_id, changes.clone(), word).await {
+                    self.end_left_behind(id, &run_id);
+                }
+            }
         }
-        if !self.run_is_gone(id, &run_id, changes).await {
-            // The switch does not happen, and the agent goes on as it was.
+        if !self.run_is_gone(id, &run_id, changes, limit).await {
+            // The switch does not happen. A `yard run` that was only slow still obeys the restart
+            // later, and the agent is then started again as after any restart.
             {
                 let mut inner = self.runs();
                 let slot = inner.slot(id);
+                slot.left_stopped = was_left_stopped;
                 slot.switch = None;
                 slot.claimer = None;
                 if let Some(run) = slot.run.as_mut() {
@@ -1850,7 +1935,16 @@ impl Engine {
                 "the agent is still running; try again in a moment",
             ));
         }
-        self.sweep_leftovers(id, None).await;
+        if remote && !self.runs().slot(id).switch.is_some_and(|s| s.confirmed) {
+            let mut error = conflict("the host has not confirmed that the agent stopped");
+            error.data = Some(json!({"reason": STOP_NOT_CONFIRMED}));
+            return Err(error);
+        }
+        if !self.sweep_leftovers(id, None).await {
+            return Err(conflict(
+                "a process of the agent does not end; try again in a moment",
+            ));
+        }
         Ok(())
     }
 
@@ -1869,8 +1963,14 @@ impl Engine {
         self.runs.kick();
     }
 
-    /// False when the run is still there after `STOP_LIMIT`.
-    async fn run_is_gone(&self, id: &str, run_id: &str, mut changes: watch::Receiver<u64>) -> bool {
+    /// False when the run is still there after `limit`.
+    async fn run_is_gone(
+        &self,
+        id: &str,
+        run_id: &str,
+        mut changes: watch::Receiver<u64>,
+        limit: Duration,
+    ) -> bool {
         let gone = async {
             loop {
                 {
@@ -1885,7 +1985,7 @@ impl Engine {
                 }
             }
         };
-        tokio::time::timeout(STOP_LIMIT, gone).await.is_ok()
+        tokio::time::timeout(limit, gone).await.is_ok()
     }
 
     /// Stops the session's CLI, withdraws a waiting launch (except for `runs.stop_all`), and
@@ -1920,7 +2020,7 @@ impl Engine {
             // Nobody is there to stop it properly.
             None => self.end_left_behind(id, &run_id),
         }
-        if !self.run_is_gone(id, &run_id, changes).await {
+        if !self.run_is_gone(id, &run_id, changes, STOP_LIMIT).await {
             // What the stop was for does not happen, so the agent goes on: how it ends later is
             // judged by that end. Only a stop of everything (quit, update) still counts then.
             let mut inner = self.runs();
@@ -2081,10 +2181,38 @@ impl Engine {
                 }
             }
         }
+        if self.runs().slot(id).left_stopped {
+            self.show_left_stopped(id);
+        }
         self.slot_changed(id);
         // No run waits to be adopted, so whatever carries the session's mark is a leftover.
         let (engine, id) = (self.arc(), id.to_string());
         tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });
+    }
+
+    /// An agent that stays stopped, also one that was idle, offers Continue.
+    fn show_left_stopped(&self, id: &str) {
+        if !self.session(id).is_ok_and(|s| is_live(s.state)) {
+            return;
+        }
+        let at = self.now();
+        let _ = self.update_session(id, |s| {
+            s.interruption.get_or_insert(Interruption {
+                cause: InterruptionCause::Unknown,
+                was_working: false,
+                at,
+            });
+            s.state = SessionState::WaitingOnMe;
+            s.waiting_reason = Some(WaitingReason::Interrupted);
+            true
+        });
+    }
+
+    /// May the loop still bring the agent back? What it listed may be out of date.
+    pub(super) fn may_be_brought_back(&self, id: &str) -> bool {
+        self.runs().slots.get(id).is_none_or(|slot| {
+            slot.run.is_none() && slot.offer.is_none() && slot.held.is_none() && !slot.left_stopped
+        })
     }
 
     /// Two agents in one conversation would spoil it, so nothing starts by itself.
