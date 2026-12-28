@@ -50,18 +50,22 @@ struct AgentView: View {
                     let palette = AskPalette.of(session)
                     if store.questionOpen { palette.fill.overlay(alignment: .leading) { Rectangle().fill(palette.accent).frame(width: 3) } }
                 }
-            if store.engineSwitch.shows(session) { EngineTabBar(session: session) }
-            HStack(spacing: 0) {
-                DirectTerminalPane(session: session, panel: store.panel, covered: paused != nil)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityHidden(paused != nil)
-                    .background { PanelEvents(store: store, rest: rest) }
-                    // Over the terminal, which stays as it is underneath.
-                    .overlay { if let paused { PausedEngineView(session: session, agent: paused).id("\(session.id) \(paused.rawValue)") } }
-                    .overlay { AgentPanelOverlay(session: session) }
-                    .overlay { QuestionOverlay(session: session) }
-                AgentPanelStrip(session: session)
+            VStack(spacing: 0) {
+                if store.engineSwitch.shows(session) { EngineTabBar(session: session) }
+                HStack(spacing: 0) {
+                    DirectTerminalPane(session: session, panel: store.panel, covered: paused != nil)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityHidden(paused != nil)
+                        .background { PanelEvents(store: store, rest: rest) }
+                        // Over the terminal, which stays as it is underneath.
+                        .overlay { if let paused { PausedEngineView(session: session, agent: paused).id("\(session.id) \(paused.rawValue)") } }
+                        .overlay { AgentPanelOverlay(session: session) }
+                    AgentPanelStrip(session: session)
+                }
             }
+            // The dropdown hangs from the bar above over the tab bar and the terminal, and stays as wide as the terminal
+            // was before: the strip at the right is not covered.
+            .overlay { QuestionOverlay(session: session).padding(.trailing, AgentPanelStrip.width) }
         }
         // Whether the strip has a bundle icon.
         .task(id: "\(session.id) \(store.connection == .connected) \(store.bundles.supported)") { await store.bundles.load(session.id) }
