@@ -114,6 +114,9 @@ impl Logs {
             }
         }
         let mut mains = std::mem::take(&mut self.mains);
+        // A log of before that is gone takes nothing else with it.
+        let current = ask.conversations.last().unwrap_or(&ask.id);
+        mains.retain(|(id, file, _)| id == current || file.exists());
         let read = mains
             .iter_mut()
             .try_for_each(|(_, file, agent)| self.read_conversation(file, agent));
@@ -413,13 +416,10 @@ impl Logs {
         workers
     }
 
-    pub(super) fn detail(&self, worker: &str) -> WorkerDetail {
+    pub(super) fn detail(&self, ask: &WorkersAsk, worker: &str) -> WorkerDetail {
         if worker == MAIN {
-            // The newest log that was read.
-            let main = self.mains.last();
-            return main
-                .map(|(.., main)| main.says.detail())
-                .unwrap_or_default();
+            let main = self.main_of(ask);
+            return main.map(|main| main.says.detail()).unwrap_or_default();
         }
         if let Some(sub) = self.subagents.get(worker) {
             return sub.log.says.detail();
