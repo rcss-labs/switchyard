@@ -376,7 +376,12 @@ fn usage(input: u64) -> TokenUsage {
 fn used(r: &Rig, agent: &Value, tokens: u64) {
     let day = Utc::now().date_naive();
     r.store()
-        .set_usage_total(agent["id"].as_str().unwrap(), day, &usage(tokens))
+        .set_usage_total(
+            agent["id"].as_str().unwrap(),
+            switchyard_proto::AgentKind::Claude,
+            day,
+            &usage(tokens),
+        )
         .unwrap();
 }
 
@@ -531,7 +536,13 @@ async fn more_than_a_megabyte_is_not_posted() {
         .collect();
     let day = Utc::now().date_naive();
     r.store()
-        .set_usage_day(agent["id"].as_str().unwrap(), day, &usage(1500), &models)
+        .set_usage_day(
+            agent["id"].as_str().unwrap(),
+            switchyard_proto::AgentKind::Claude,
+            day,
+            &usage(1500),
+            &models,
+        )
         .unwrap();
     forward(&r, 61);
     let status = status_when(&mut r, "too much", |s| s["state"] == "problem").await;
