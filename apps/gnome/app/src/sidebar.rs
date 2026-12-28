@@ -35,6 +35,8 @@ pub enum Selection {
     Logs,
     Search,
     Branches,
+    /// A plain terminal.
+    Terminal(String),
     Settings(SettingsPage),
 }
 
@@ -80,6 +82,7 @@ fn row_name(selection: &Selection) -> String {
         Selection::Logs => "logs".into(),
         Selection::Search => "search".into(),
         Selection::Branches => "branches".into(),
+        Selection::Terminal(id) => format!("terminal:{id}"),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
     }
@@ -94,6 +97,9 @@ fn nav_row(name: &str, icon: &str, title: &str, count: usize) -> gtk::ListBoxRow
     line.append(&gtk::Image::from_icon_name(icon));
     let text = label(title);
     text.set_hexpand(true);
+    // A long name is cut, never widens the sidebar.
+    text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    text.set_xalign(0.0);
     if count > 0 {
         text.add_css_class("heading");
     }
@@ -187,6 +193,14 @@ impl Sidebar {
         footer_scroll.set_propagate_natural_height(true);
         footer_scroll.set_min_content_height(FOOTER_LEAST);
         root.append(&footer_scroll);
+        // The version of the running app, whether or not Core is there.
+        let version = dim_label(&app_core::updates::version_line());
+        version.set_widget_name("sy-version");
+        version.add_css_class("caption");
+        version.set_margin_start(12);
+        version.set_margin_top(2);
+        version.set_margin_bottom(6);
+        root.append(&version);
         // The list's height is told by its adjustment; the two share what is there.
         let (above, below) = (scroller.downgrade(), footer_scroll.downgrade());
         scroller.vadjustment().connect_changed(move |_| {
@@ -250,6 +264,19 @@ impl Sidebar {
         });
         let actions = gio::SimpleActionGroup::new();
         actions.add_action(&grouping);
+        for (name, command) in [
+            ("terminal", UiCommand::NewTerminal),
+            ("terminal-in-folder", UiCommand::NewTerminalInFolder),
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(&sidebar);
+            action.connect_activate(move |_, _| {
+                if let Some(s) = weak.upgrade() {
+                    s.ctx.command(command.clone());
+                }
+            });
+            actions.add_action(&action);
+        }
         sidebar.root.insert_action_group("sidebar", Some(&actions));
         // The menu key opens the menu of the row that has the keyboard, as a right click does.
         let menu_keys = gtk::EventControllerKey::new();
@@ -324,9 +351,13 @@ impl Sidebar {
             "search" => UiCommand::OpenSearch,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
             "settings" => UiCommand::OpenSettings(SettingsPage::General),
-            other => match other.strip_prefix("agent:") {
-                Some(id) => UiCommand::OpenAgent(id.to_string(), None),
-                None => return,
+            other => match (
+                other.strip_prefix("agent:"),
+                other.strip_prefix("terminal:"),
+            ) {
+                (Some(id), _) => UiCommand::OpenAgent(id.to_string(), None),
+                (_, Some(id)) => UiCommand::OpenTerminal(id.to_string()),
+                _ => return,
             },
         };
         self.ctx.command(command);
@@ -422,6 +453,7 @@ impl Sidebar {
             })
             .collect();
         let finished = finished_agent_ids(state, &search);
+        let terminals = self.ctx.view.borrow().terminals.clone();
         self.draw_shared_files(state);
         // "Plan" and how many things wait for the owner there.
         let plan = app_core::plan::supported(&state.capabilities)
@@ -435,6 +467,7 @@ impl Sidebar {
                 app_core::logs::supported(&state.capabilities),
             ),
             &search,
+            &terminals,
             state.loaded_once,
             state.remove_supported,
             (state.projects_supported, &state.project_colors, grouping),
@@ -532,8 +565,36 @@ impl Sidebar {
             hint.set_margin_top(8);
             self.list.append(&fixed_row(&hint));
         }
+        self.terminals_section(&terminals);
         self.set_marks(state);
         self.apply_selection();
+    }
+
+    /// "Terminals" directly below the agents: always there, with "+" and its menu.
+    fn terminals_section(&self, terminals: &[app_core::plainterm::SavedTerminal]) {
+        self.list.append(&terminals_heading());
+        if terminals.is_empty() {
+            let empty = dim_label("No terminals yet.");
+            empty.set_widget_name("sy-no-terminals");
+            empty.set_margin_start(12);
+            empty.set_margin_top(4);
+            self.list.append(&fixed_row(&empty));
+        }
+        for terminal in terminals {
+            let row = nav_row(
+                &format!("terminal:{}", terminal.id),
+                "utilities-terminal-symbolic",
+                &terminal.name,
+                0,
+            );
+            row.set_tooltip_text(Some(&format!("{}\n{}", terminal.name, terminal.folder)));
+            let menu = Menu {
+                terminal: Some(terminal.id.clone()),
+                ..Menu::default()
+            };
+            attach_menu(&self.ctx, &row, menu, self.menu_watch());
+            self.list.append(&row);
+        }
     }
 
     /// What is watched about each agent, under its row, set into the rows as they are.
@@ -717,6 +778,31 @@ fn agents_heading() -> gtk::ListBoxRow {
     fixed_row(&line)
 }
 
+/// "Terminals", with "+" for a terminal in the home folder at once and a menu for another folder.
+fn terminals_heading() -> gtk::ListBoxRow {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let heading = label("Terminals");
+    heading.add_css_class("sy-group-header");
+    heading.set_hexpand(true);
+    line.append(&heading);
+    let menu = gio::Menu::new();
+    menu.append(
+        Some("New terminal in folder\u{2026}"),
+        Some("sidebar.terminal-in-folder"),
+    );
+    let plus = adw::SplitButton::new();
+    plus.set_widget_name("sy-new-terminal");
+    plus.set_icon_name("list-add-symbolic");
+    plus.set_menu_model(Some(&menu));
+    plus.set_tooltip_text(Some("New terminal"));
+    plus.set_action_name(Some("sidebar.terminal"));
+    plus.add_css_class("flat");
+    plus.set_valign(gtk::Align::End);
+    plus.set_margin_end(4);
+    line.append(&plus);
+    fixed_row(&line)
+}
+
 /// The colour of a group's header: not orange when nobody under it asks anything.
 fn header_class(kind: &SectionKind, agents: &[&Session]) -> Option<&'static str> {
     match kind {
@@ -735,6 +821,8 @@ type MenuWatch = Rc<dyn Fn(bool)>;
 /// What a right click on a row offers.
 #[derive(Default)]
 struct Menu {
+    /// The plain terminal that Rename and Close are for.
+    terminal: Option<String>,
     /// The agent, and whether it is pinned.
     pin: Option<(String, bool)>,
     /// The project whose colour is chosen, and the one it has.
@@ -750,7 +838,8 @@ struct Menu {
 
 impl Menu {
     fn is_empty(&self) -> bool {
-        self.pin.is_none()
+        self.terminal.is_none()
+            && self.pin.is_none()
             && self.colors.is_none()
             && self.remove.is_none()
             && self.template.is_none()
@@ -761,6 +850,7 @@ impl Menu {
 
 fn agent_menu(state: &AppState, agent: &Session, color: Option<ProjectColor>) -> Menu {
     Menu {
+        terminal: None,
         pin: state
             .projects_supported
             .then(|| (agent.id.clone(), agent.pinned)),
@@ -850,6 +940,30 @@ fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    if let Some(id) = &menu.terminal {
+        for (name, text, command) in [
+            (
+                "sy-term-rename",
+                "Rename\u{2026}",
+                UiCommand::RenameTerminal(id.clone()),
+            ),
+            (
+                "sy-term-menu-close",
+                "Close",
+                UiCommand::CloseTerminal(id.clone()),
+            ),
+        ] {
+            let button = menu_button(name, text);
+            let (ctx, weak) = (ctx.clone(), popover.downgrade());
+            button.connect_clicked(move |_| {
+                if let Some(popover) = weak.upgrade() {
+                    popover.popdown();
+                }
+                ctx.command(command.clone());
+            });
+            column.append(&button);
+        }
+    }
     if let Some((id, pinned)) = &menu.pin {
         let button = menu_button("sy-pin", if *pinned { "Unpin" } else { "Pin" });
         let (ctx, weak, id, pinned) = (ctx.clone(), popover.downgrade(), id.clone(), *pinned);

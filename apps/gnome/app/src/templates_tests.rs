@@ -245,6 +245,56 @@ fn a_ticket_fills_its_blanks_and_names_the_branch() {
     screen.close();
 }
 
+/// A ticket need not belong to a repository: "Work in" has the three places of "New agent", only the
+/// fields of the chosen one are shown, and the ticket is linked to the agent in each.
+fn a_ticket_goes_to_a_folder_or_a_scratch_folder() {
+    let screen = screen();
+    let open =
+        || crate::dialogs::send_to_agent(&screen.ctx, &screen.window, "item-do-4710").unwrap();
+    let place = |d: &adw::Dialog| -> adw::ComboRow {
+        named(d.upcast_ref(), "sy-send-place").downcast().unwrap()
+    };
+    let dialog = open();
+    assert_eq!(place(&dialog).selected(), 0, "it starts with a worktree");
+    assert!(row(&dialog, "sy-send-repo").is_visible());
+    assert!(!row(&dialog, "sy-new-folder").is_visible());
+    place(&dialog).set_selected(1);
+    pump_until_idle();
+    assert!(!row(&dialog, "sy-send-repo").is_visible());
+    assert!(row(&dialog, "sy-new-folder").is_visible());
+    // No folder yet: nothing is sent, and the repository it was given does not matter.
+    button(&dialog, "sy-start").emit_clicked();
+    pump_until_idle();
+    assert!(screen.sent("sessions.create").is_empty());
+    row(&dialog, "sy-new-folder").set_text("/srv/notes");
+    button(&dialog, "sy-start").emit_clicked();
+    screen.until("the agent to be asked for", |s| {
+        s.sent("sessions.create").len() == 1
+    });
+    let sent = &screen.sent("sessions.create")[0];
+    assert_eq!(sent["workspace"]["kind"], "folder");
+    assert_eq!(sent["workspace"]["path"], "/srv/notes");
+    assert_eq!(sent["source_item_id"], "item-do-4710");
+    // A start that went through closes its dialog itself.
+    pump_until_idle();
+
+    // A scratch folder needs nothing, not even a repository.
+    let dialog = open();
+    row(&dialog, "sy-send-repo").set_text("");
+    place(&dialog).set_selected(2);
+    pump_until_idle();
+    assert!(!row(&dialog, "sy-send-repo").is_visible());
+    assert!(!row(&dialog, "sy-new-folder").is_visible());
+    button(&dialog, "sy-start").emit_clicked();
+    screen.until("the second agent", |s| s.sent("sessions.create").len() == 2);
+    let sent = &screen.sent("sessions.create")[1];
+    assert_eq!(sent["workspace"]["kind"], "scratch");
+    assert_eq!(sent["source_item_id"], "item-do-4710");
+    // A start that went through closes its dialog itself.
+    pump_until_idle();
+    screen.close();
+}
+
 /// A key in a blank or a card picked while the start is on its way starts no second agent.
 fn one_start_at_a_time() {
     for to_agent in [false, true] {
@@ -384,6 +434,7 @@ pub(crate) fn templates() {
     a_list_that_could_not_be_read_says_why();
     a_huge_line_is_cut_in_the_preview();
     a_ticket_fills_its_blanks_and_names_the_branch();
+    a_ticket_goes_to_a_folder_or_a_scratch_folder();
     a_blank_is_asked_for_and_what_is_typed_survives_other_cards();
     a_folder_is_asked_for_and_a_missing_computer_is_kept();
     settings_save_once_and_keep_what_is_not_saved();

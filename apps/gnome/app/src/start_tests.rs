@@ -142,6 +142,45 @@ fn the_template_and_the_blanks_agree() {
     screen.close();
 }
 
+/// One place for all the agents of the sheet: a scratch folder needs no repository, a shared folder
+/// is asked for once, and every ticket stays linked.
+fn all_the_agents_work_in_the_chosen_place() {
+    let screen = screen(|_| {});
+    let dialog = open_sheet(&screen);
+    let place: gtk::DropDown = named(dialog.upcast_ref(), "sy-start-place")
+        .downcast()
+        .unwrap();
+    let start = button(&dialog, "sy-start-all");
+    assert_eq!(place.selected(), 0, "it starts with worktrees");
+    assert!(many(&dialog, "sy-line-repo").iter().all(|w| w.is_visible()));
+    place.set_selected(1);
+    pump_until_idle();
+    let folder: gtk::Entry = named(dialog.upcast_ref(), "sy-start-folder")
+        .downcast()
+        .unwrap();
+    assert!(gtk::prelude::WidgetExt::is_visible(&folder));
+    assert!(many(&dialog, "sy-line-repo")
+        .iter()
+        .all(|w| !w.is_visible()));
+    assert!(!start.is_sensitive(), "the folder is missing");
+    folder.set_text("/srv/shared");
+    assert!(start.is_sensitive());
+    place.set_selected(2);
+    pump_until_idle();
+    assert!(!gtk::prelude::WidgetExt::is_visible(&folder));
+    assert!(start.is_sensitive(), "a scratch folder needs nothing");
+    start.emit_clicked();
+    screen.until("the agents to be asked for", |s| {
+        s.sent("sessions.create").len() == 3
+    });
+    for (sent, ticket) in screen.sent("sessions.create").iter().zip(TICKETS) {
+        assert_eq!(sent["workspace"]["kind"], "scratch");
+        assert_eq!(sent["source_item_id"], ticket);
+    }
+    dialog.force_close();
+    screen.close();
+}
+
 /// A template edited in Settings and not saved is not what a start uses.
 fn a_start_uses_the_saved_template() {
     let screen = screen(|_| {});
@@ -235,5 +274,6 @@ pub(crate) fn starting_several() {
     picking_shows_what_can_be_done_with_several();
     each_line_says_how_it_went_and_a_failed_one_is_tried_again();
     the_template_and_the_blanks_agree();
+    all_the_agents_work_in_the_chosen_place();
     a_start_uses_the_saved_template();
 }

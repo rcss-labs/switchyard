@@ -892,3 +892,102 @@ fn keys_held_over_from_the_search_are_dropped() {
         app.controller.stop();
     });
 }
+
+#[test]
+fn a_page_opened_from_elsewhere_comes_in_front_of_an_open_terminal() {
+    alone(
+        "a_page_opened_from_elsewhere_comes_in_front_of_an_open_terminal",
+        &[],
+        || {
+            let app = App::new(|_| {});
+            let shows = |page: &'static str| {
+                !app.widgets(|w| {
+                    w.downcast_ref::<gtk::Stack>()
+                        .and_then(|s| s.visible_child_name())
+                        .is_some_and(|name| name == page)
+                })
+                .is_empty()
+            };
+            app.win.command(UiCommand::NewTerminal);
+            pump_until("the terminal", || shows("terminal"));
+            // A notification, a held question, a connector's settings: each brings its page.
+            app.open("questions", "", false);
+            pump_until("the questions", || shows("questions"));
+            app.win.command(UiCommand::NewTerminal);
+            pump_until("the second terminal", || shows("terminal"));
+            app.win
+                .command(UiCommand::OpenSettings(crate::ctx::SettingsPage::General));
+            pump_until("the settings", || shows("settings"));
+            app.win.command(UiCommand::NewTerminal);
+            pump_until("the third terminal", || shows("terminal"));
+            app.win.command(UiCommand::OpenInbox);
+            pump_until("the inbox", || shows("inbox"));
+            app.controller.stop();
+        },
+    );
+}
+
+#[test]
+fn coming_back_to_a_terminal_gives_it_the_keyboard() {
+    alone(
+        "coming_back_to_a_terminal_gives_it_the_keyboard",
+        &[],
+        || {
+            let app = App::new(|_| {});
+            app.win.command(UiCommand::NewTerminal);
+            let terminal = || {
+                app.widgets(|w| w.is::<vte::Terminal>())
+                    .pop()
+                    .and_then(|w| w.downcast::<vte::Terminal>().ok())
+            };
+            pump_until("the terminal", || terminal().is_some());
+            app.win.command(UiCommand::OpenInbox);
+            pump_until("the inbox", || {
+                !app.widgets(|w| w.widget_name() == "terminal:term-1")
+                    .is_empty()
+            });
+            gtk::prelude::GtkWindowExt::set_focus(&app.win.window, gtk::Widget::NONE);
+            app.win.command(UiCommand::OpenTerminal("term-1".into()));
+            pump_until("the keyboard", || terminal().is_some_and(|t| t.is_focus()));
+            app.controller.stop();
+        },
+    );
+}
+
+#[test]
+fn a_restart_that_is_said_no_to_leaves_the_pages_working() {
+    alone(
+        "a_restart_that_is_said_no_to_leaves_the_pages_working",
+        &[],
+        || {
+            let app = App::new(|_| {});
+            let shows = |page: &'static str| {
+                !app.widgets(|w| {
+                    w.downcast_ref::<gtk::Stack>()
+                        .and_then(|s| s.visible_child_name())
+                        .is_some_and(|name| name == page)
+                })
+                .is_empty()
+            };
+            app.win.command(UiCommand::NewTerminal);
+            pump_until("the terminal", || shows("terminal"));
+            // A terminal is open: the restart asks, once, and "Cancel" leaves it all as it was.
+            app.win.command(UiCommand::RestartApp);
+            pump_until("the question", || app.win.window.visible_dialog().is_some());
+            assert_eq!(app.win.window.dialogs().n_items(), 1);
+            let asked = app.win.window.visible_dialog().unwrap();
+            crate::plainterm_tests::press(&asked, "Cancel");
+            // The answer is what counts: the dialog itself may still be fading out.
+            pump_for(Duration::from_millis(500));
+            app.open("questions", "", false);
+            pump_until("the questions", || shows("questions"));
+            assert_eq!(
+                app.win.window.visible_dialog().as_ref(),
+                Some(&asked),
+                "no other question was put over it"
+            );
+            assert_eq!(app.win.window.dialogs().n_items(), 1);
+            app.controller.stop();
+        },
+    );
+}

@@ -3,7 +3,8 @@
 
 use crate::agent_kinds::{self, Defaults, Kind};
 use crate::api_types::Template;
-use crate::templates::{branch_for_item, needs_folder, workspace, Fill};
+use crate::forms::WorkspaceChoice;
+use crate::templates::{branch_for_item, folder_after_pick, Fill};
 use crate::RpcError;
 use std::collections::{BTreeMap, BTreeSet};
 use switchyard_proto::*;
@@ -149,8 +150,12 @@ pub struct Plan {
     pub template: Option<Template>,
     /// What is typed into the blanks, also of a template chosen before.
     pub values: BTreeMap<String, String>,
-    /// For an "Existing folder" template that names none.
+    /// Where all the agents work; a template sets it, the owner changes it after.
+    pub place: WorkspaceChoice,
+    /// The folder of "Existing folder", which all the agents share.
     pub folder: String,
+    /// The folder the template put there: not the owner's typing, and gone with the template.
+    folder_from_template: Option<String>,
     settings: Settings,
     repos: Vec<RepoConfig>,
     /// The default agents `settings` and `repos` cannot name.
@@ -181,11 +186,35 @@ impl Plan {
             lines,
             template: None,
             values: BTreeMap::new(),
+            place: WorkspaceChoice::RepoWorktree,
             folder: String::new(),
+            folder_from_template: None,
             settings,
             repos,
             defaults: Defaults::default(),
         }
+    }
+
+    /// The template for all: its place is the place now.
+    pub fn choose_template(&mut self, template: Option<Template>) {
+        if let Some(t) = &template {
+            self.place = t.workspace.into();
+        }
+        let (folder, from) = folder_after_pick(
+            &self.folder,
+            self.folder_from_template.as_deref(),
+            template.as_ref(),
+        );
+        self.folder = folder;
+        self.folder_from_template = from;
+        self.template = template;
+    }
+
+    /// The folder the owner typed or chose with a file dialog: it is theirs from now on, even when it is
+    /// the folder a template named, and no later template takes it away.
+    pub fn set_folder(&mut self, folder: String) {
+        self.folder = folder;
+        self.folder_from_template = None;
     }
 
     pub fn fill(&self, at: usize) -> Option<Fill> {
@@ -216,10 +245,7 @@ impl Plan {
             }
         }
         let template = self.template.as_ref();
-        let fixed = template
-            .filter(|t| t.workspace == WorkspaceKind::Worktree)
-            .and_then(|t| t.repo_path.clone())
-            .filter(|p| !p.is_empty());
+        let fixed = self.fixed_repo();
         let repo = line
             .choices
             .repo
@@ -233,8 +259,11 @@ impl Plan {
             .agent
             .or(template.and_then(|t| t.agent))
             .or_else(|| {
+                // The kind of a repository that is not used does not count.
                 let known = self.repos.iter().find(|r| r.path == repo);
-                known.map(|r| self.defaults.of_repo(r))
+                known
+                    .filter(|_| self.place == WorkspaceChoice::RepoWorktree)
+                    .map(|r| self.defaults.of_repo(r))
             })
             .unwrap_or_else(|| self.defaults.of_settings(&self.settings));
         let host = line
@@ -255,8 +284,17 @@ impl Plan {
         }
     }
 
+    /// The repository a template of worktrees names for all.
+    fn fixed_repo(&self) -> Option<String> {
+        let template = self.template.as_ref();
+        template
+            .filter(|t| t.workspace == WorkspaceKind::Worktree)
+            .and_then(|t| t.repo_path.clone())
+            .filter(|p| !p.is_empty())
+    }
+
     pub fn needs_folder(&self) -> bool {
-        needs_folder(self.template.as_ref())
+        self.place == WorkspaceChoice::ExistingFolder
     }
 
     /// How many agents "Start" makes now.
@@ -272,10 +310,7 @@ impl Plan {
             let starting = self.lines.iter().any(|l| l.state == LineState::Starting);
             return (!starting).then(|| "No ticket to start.".to_string());
         }
-        let worktree = self
-            .template
-            .as_ref()
-            .is_none_or(|t| t.workspace == WorkspaceKind::Worktree);
+        let worktree = self.place == WorkspaceChoice::RepoWorktree;
         for at in (0..self.lines.len()).filter(|at| self.will_start(*at)) {
             if let Some(fill) = self.fill(at).filter(|f| !f.is_complete()) {
                 let filled = fill.filled();
@@ -297,10 +332,8 @@ impl Plan {
 
     /// The items to ask Core a repository for, now.
     pub fn next_asks(&mut self) -> Vec<String> {
-        let needed = self.template.as_ref().is_none_or(|t| {
-            t.workspace == WorkspaceKind::Worktree
-                && t.repo_path.as_deref().unwrap_or("").is_empty()
-        });
+        // Only a worktree needs a repository, and one the template names is not asked for.
+        let needed = self.place == WorkspaceChoice::RepoWorktree && self.fixed_repo().is_none();
         let pending = self.lines.iter().filter(|l| l.asked && !l.answered).count();
         let mut asks = vec![];
         if !needed {
@@ -358,8 +391,7 @@ impl Plan {
                 attachments: Vec::new(),
                 bundles: Vec::new(),
                 name: Some(name),
-                workspace: workspace(
-                    template,
+                workspace: self.place.request(
                     &view.repo,
                     &view.branch,
                     template
@@ -382,6 +414,7 @@ impl Plan {
                 agent: view.agent,
             });
         }
+        let worktree = self.place == WorkspaceChoice::RepoWorktree;
         for w in &work {
             let at = self.lines.iter().position(|l| l.item.id == w.item);
             let shown = at.map(|at| self.view(at));
@@ -391,8 +424,15 @@ impl Plan {
                 .map(|s| s.id.clone())
                 .collect();
             if let Some(line) = self.line(&w.item) {
-                // What was sent is what the line shows from now on.
-                line.sent = shown;
+                // What was sent is what the line shows from now on. Outside a worktree no repository was
+                // sent, so none is kept for the line either.
+                line.sent = shown.map(|mut v| {
+                    if !worktree {
+                        v.repo.clear();
+                        v.branch.clear();
+                    }
+                    v
+                });
                 line.state = LineState::Starting;
                 line.before = before;
             }
@@ -665,7 +705,7 @@ mod tests {
         let mut plan = plan();
         let mut t = template("x");
         t.workspace = WorkspaceKind::Folder;
-        plan.template = Some(t);
+        plan.choose_template(Some(t));
         assert!(plan.needs_folder());
         assert!(plan.missing().unwrap().contains("folder"));
         plan.folder = "/srv/x".into();
@@ -675,5 +715,194 @@ mod tests {
                 path: "/srv/x".into()
             }
         );
+    }
+
+    #[test]
+    fn a_folder_template_that_names_one_brings_it() {
+        let mut plan = plan();
+        let mut t = template("x");
+        t.workspace = WorkspaceKind::Folder;
+        t.repo_path = Some("/srv/named".into());
+        plan.choose_template(Some(t));
+        assert_eq!(plan.missing(), None);
+        assert_eq!(
+            plan.launch(&[])[0].request.workspace,
+            WorkspaceRequest::Folder {
+                path: "/srv/named".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_scratch_folder_needs_no_repository_and_every_item_stays_linked() {
+        // No repository is known, and none is asked for.
+        let mut items = tickets();
+        for item in &mut items {
+            item.session_id = None;
+        }
+        let mut plan = Plan::new(items, Settings::default(), vec![]);
+        assert!(plan.missing().unwrap().contains("repository"));
+        plan.place = WorkspaceChoice::EmptyScratch;
+        assert_eq!(plan.missing(), None);
+        assert!(plan.next_asks().is_empty(), "nothing to suggest");
+        let sent = plan.launch(&[]);
+        assert_eq!(sent.len(), 3);
+        for work in &sent {
+            assert_eq!(work.request.workspace, WorkspaceRequest::Scratch);
+            assert_eq!(
+                work.request.source_item_id.as_deref(),
+                Some(work.item.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn an_existing_folder_is_one_for_all_and_blocks_until_it_is_chosen() {
+        let mut plan = plan();
+        plan.place = WorkspaceChoice::ExistingFolder;
+        assert!(plan.missing().unwrap().contains("folder"));
+        plan.folder = " /srv/shared ".into();
+        assert_eq!(plan.missing(), None);
+        let sent = plan.launch(&[]);
+        let folder = WorkspaceRequest::Folder {
+            path: "/srv/shared".into(),
+        };
+        assert!(sent.iter().all(|w| w.request.workspace == folder));
+    }
+
+    #[test]
+    fn the_owner_can_leave_the_place_of_a_template_and_what_was_typed_stays() {
+        let mut plan = plan();
+        let mut t = template("x");
+        t.workspace = WorkspaceKind::Scratch;
+        plan.choose_template(Some(t));
+        assert_eq!(plan.place, WorkspaceChoice::EmptyScratch);
+        plan.lines[0].choices.repo = Some("/code/mine".into());
+        plan.place = WorkspaceChoice::RepoWorktree;
+        let sent = plan.launch(&[]);
+        assert!(matches!(
+            &sent[0].request.workspace,
+            WorkspaceRequest::Worktree { repo_path, .. } if repo_path == "/code/mine"
+        ));
+        // A repository chosen for a line, then another place: the repository is not sent.
+        let mut again = self::plan();
+        again.lines[0].choices.repo = Some("/code/mine".into());
+        again.place = WorkspaceChoice::EmptyScratch;
+        assert_eq!(
+            again.launch(&[])[0].request.workspace,
+            WorkspaceRequest::Scratch
+        );
+    }
+
+    #[test]
+    fn a_folder_template_does_not_stand_for_the_repository_and_chosen_ones_stay() {
+        let mut plan = plan();
+        plan.lines[1].choices.repo = Some("/code/mine".into());
+        let mut t = template("x");
+        t.workspace = WorkspaceKind::Folder;
+        t.repo_path = Some("/srv/named".into());
+        plan.choose_template(Some(t));
+        plan.place = WorkspaceChoice::RepoWorktree;
+        assert_eq!(
+            plan.view(0).repo,
+            "/code/first",
+            "not the folder of the template"
+        );
+        assert_eq!(plan.view(1).repo, "/code/mine");
+        let sent = plan.launch(&[]);
+        assert!(matches!(&sent[0].request.workspace,
+            WorkspaceRequest::Worktree { repo_path, .. } if repo_path == "/code/first"));
+    }
+
+    #[test]
+    fn another_place_and_back_neither_ends_the_suggestions_nor_asks_again() {
+        let mut plan = plan();
+        assert_eq!(plan.next_asks().len(), 2);
+        plan.suggested("item-do-4710", Some("/code/suggested".into()));
+        plan.place = WorkspaceChoice::EmptyScratch;
+        assert!(plan.next_asks().is_empty());
+        plan.place = WorkspaceChoice::RepoWorktree;
+        // The one still waiting for its answer is not asked twice; the third goes on being asked.
+        assert_eq!(plan.next_asks(), ["item-gh-240"]);
+        assert!(plan.next_asks().is_empty());
+        assert_eq!(plan.view(0).repo, "/code/suggested");
+    }
+
+    #[test]
+    fn the_folder_of_a_template_goes_when_another_names_none_and_a_typed_one_stays() {
+        let mut plan = plan();
+        let mut named = template("x");
+        named.workspace = WorkspaceKind::Folder;
+        named.repo_path = Some("/srv/named".into());
+        let mut unnamed = template("y");
+        unnamed.workspace = WorkspaceKind::Folder;
+        plan.choose_template(Some(named.clone()));
+        assert_eq!(plan.folder, "/srv/named");
+        plan.choose_template(Some(unnamed.clone()));
+        assert_eq!(plan.folder, "");
+        assert!(plan.missing().unwrap().contains("folder"));
+        plan.folder = "/mine".into();
+        plan.choose_template(Some(named));
+        plan.folder = "/typed over it".into();
+        plan.choose_template(Some(unnamed));
+        assert_eq!(plan.folder, "/typed over it");
+    }
+
+    #[test]
+    fn a_folder_the_owner_chose_stays_even_when_it_is_the_one_a_template_named() {
+        let mut plan = plan();
+        let mut named = template("x");
+        named.workspace = WorkspaceKind::Folder;
+        named.repo_path = Some("/srv/named".into());
+        let mut unnamed = template("y");
+        unnamed.workspace = WorkspaceKind::Folder;
+        plan.choose_template(Some(named));
+        // The same folder, chosen with the file dialog: it is the owner's now.
+        plan.set_folder("/srv/named".into());
+        plan.choose_template(Some(unnamed));
+        assert_eq!(plan.folder, "/srv/named");
+    }
+
+    #[test]
+    fn a_start_outside_a_worktree_keeps_no_repository_for_the_line_even_when_it_fails() {
+        let mut plan = plan();
+        plan.place = WorkspaceChoice::EmptyScratch;
+        let item = plan.lines[0].item.id.clone();
+        plan.launch(&[]);
+        assert_eq!(plan.view(0).repo, "", "what the line shows while it starts");
+        plan.answered(
+            &item,
+            Err(&RpcError::Rpc {
+                code: -1,
+                message: "no".into(),
+            }),
+        );
+        assert!(plan.lines[0].choices.repo.is_none());
+        // Back to a worktree, the line is asked about like any other: nothing was kept from the failure.
+        plan.place = WorkspaceChoice::RepoWorktree;
+        assert_eq!(plan.view(0).repo, "/code/first");
+        assert!(plan.lines[0].suggested.is_none());
+    }
+
+    #[test]
+    fn an_unused_repository_gives_a_folder_or_scratch_agent_no_kind_and_a_picked_kind_stays() {
+        let mut plan = plan();
+        plan.defaults = Defaults::default();
+        let mut by_repo = repo("/code/first");
+        by_repo.default_agent = AgentKind::Codex;
+        plan.repos = vec![by_repo];
+        assert_eq!(
+            plan.view(0).agent,
+            Kind::CODEX,
+            "a worktree of that repository"
+        );
+        plan.place = WorkspaceChoice::EmptyScratch;
+        assert_eq!(
+            plan.view(0).agent,
+            Kind::CLAUDE,
+            "the default of the settings"
+        );
+        plan.lines[0].choices.agent = Some(Kind::CODEX);
+        assert_eq!(plan.view(0).agent, Kind::CODEX);
     }
 }

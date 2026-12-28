@@ -70,6 +70,9 @@ mod panel_tests;
 mod place_open;
 #[cfg(test)]
 mod place_tests;
+mod plainterm;
+#[cfg(test)]
+mod plainterm_tests;
 mod plan;
 #[cfg(test)]
 mod plan_tests;

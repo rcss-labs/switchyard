@@ -248,6 +248,26 @@ pub fn preview(
     host: &adw::ComboRow,
     hosts: Rc<RefCell<Vec<String>>>,
 ) -> Option<gtk::Box> {
+    let source = repo.downgrade();
+    let folder = Rc::new(move || {
+        source
+            .upgrade()
+            .map(|r| r.text().to_string())
+            .unwrap_or_default()
+    });
+    preview_of(ctx, std::slice::from_ref(repo), None, folder, host, hosts)
+}
+
+/// As `preview`, for a sheet that has places to work in: asked about `folder`, which is what the chosen place
+/// works in (nothing for a scratch folder), and asked again when one of `fields` or the `place` changes.
+pub fn preview_of(
+    ctx: &Rc<Ctx>,
+    fields: &[adw::EntryRow],
+    place: Option<&adw::ComboRow>,
+    folder_of: Rc<dyn Fn() -> String>,
+    host: &adw::ComboRow,
+    hosts: Rc<RefCell<Vec<String>>>,
+) -> Option<gtk::Box> {
     if !ctx.controller.snapshot().has(CAPABILITY_ACCOUNT) {
         return None;
     }
@@ -258,15 +278,13 @@ pub fn preview(
     let asked = Rc::new(Cell::new(0u64));
     let ask: Rc<Ask> = Rc::new({
         let ctx = Rc::downgrade(ctx);
-        let (repo, host, words) = (repo.downgrade(), host.downgrade(), words.downgrade());
+        let (host, words) = (host.downgrade(), words.downgrade());
         move |ask_aws, answered: Box<dyn FnOnce()>| {
-            let (Some(ctx), Some(repo), Some(host)) =
-                (ctx.upgrade(), repo.upgrade(), host.upgrade())
-            else {
+            let (Some(ctx), Some(host)) = (ctx.upgrade(), host.upgrade()) else {
                 return;
             };
             let mut params = serde_json::json!({});
-            let folder = repo.text().trim().to_string();
+            let folder = folder_of().trim().to_string();
             if !folder.is_empty() {
                 params["repo"] = folder.into();
             }
@@ -303,8 +321,14 @@ pub fn preview(
             });
         }
     };
-    let typed = later.clone();
-    repo.connect_changed(move |_| typed());
+    for field in fields {
+        let typed = later.clone();
+        field.connect_changed(move |_| typed());
+    }
+    if let Some(place) = place {
+        let moved = later.clone();
+        place.connect_selected_notify(move |_| moved());
+    }
     host.connect_selected_notify(move |_| later());
     let again = ask.clone();
     root.append(&crate::insight_ui::buttons([crate::insight_ui::button(

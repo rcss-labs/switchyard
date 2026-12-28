@@ -13,18 +13,8 @@ use vte::prelude::*;
 /// what Core sent plus the terminal variables below, so the app's own environment stops there.
 /// What an outer terminal that started the app left behind is replaced by this widget's own.
 pub fn environment(client_id: &str) -> Vec<String> {
-    const OUTER_TERMINAL: [&str; 8] = [
-        "TERM",
-        "COLORTERM",
-        "TERM_PROGRAM",
-        "TERM_PROGRAM_VERSION",
-        "VTE_VERSION",
-        "KONSOLE_VERSION",
-        "COLORFGBG",
-        "SWITCHYARD_CLIENT_ID",
-    ];
     let mut env: Vec<String> = std::env::vars()
-        .filter(|(k, _)| !OUTER_TERMINAL.contains(&k.as_str()))
+        .filter(|(k, _)| !app_core::plainterm::OUTER_TERMINAL.contains(&k.as_str()))
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
     env.push("TERM=xterm-256color".into());
@@ -32,6 +22,13 @@ pub fn environment(client_id: &str) -> Vec<String> {
     env.push(format!("VTE_VERSION={}", vte_version_number()));
     env.push(format!("SWITCHYARD_CLIENT_ID={client_id}"));
     env
+}
+
+/// The environment of a plain terminal's shell: the app's own without what belongs to an agent
+/// (`SWITCHYARD_SESSION_ID` and the like), see `app_core::plainterm::shell_environment`.
+pub fn shell_environment() -> Vec<String> {
+    let vars: Vec<(String, String)> = std::env::vars().collect();
+    app_core::plainterm::shell_environment(&vars, vte_version_number())
 }
 
 /// The number terminals put in `VTE_VERSION`: major, minor and micro as 7603 for 0.76.3.
@@ -54,12 +51,22 @@ pub fn spawn(
     env: &[String],
     started: impl FnOnce(Result<glib::Pid, glib::Error>) + 'static,
 ) {
+    spawn_in(terminal, glib::home_dir().to_str(), argv, env, started)
+}
+
+/// As `spawn`, in `folder`.
+pub fn spawn_in(
+    terminal: &vte::Terminal,
+    folder: Option<&str>,
+    argv: &[String],
+    env: &[String],
+    started: impl FnOnce(Result<glib::Pid, glib::Error>) + 'static,
+) {
     let env_refs: Vec<&str> = env.iter().map(String::as_str).collect();
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let home = glib::home_dir();
     terminal.spawn_async(
         vte::PtyFlags::DEFAULT,
-        home.to_str(),
+        folder,
         &argv_refs,
         &env_refs,
         glib::SpawnFlags::SEARCH_PATH,
@@ -309,6 +316,7 @@ echo THE-LAST-LINE
         crate::item_actions_tests::changing_items();
         crate::templates_tests::templates();
         crate::start_tests::starting_several();
+        crate::plainterm_tests::plain_terminals();
         crate::later_tests::progress_tickets_lessons_and_files();
         crate::copies_tests::freeing_the_disk();
         crate::insight_tests::the_instruments_on_agents();
