@@ -18,7 +18,7 @@ Owner's request: when an agent is created from a ticket, message or text, Switch
 
 ## Part 2: the apps (macOS, GNOME, KDE)
 
-- New agent and "Send to agent": the repository field fills in from `workspace.suggest`, at once for an inbox item, and for typed text when typing pauses for 1.5 s and it has at least 20 characters. "Finding the right repository…" beside the field, which stays usable; Create never waits. A choice of the owner is never overwritten.
+- New agent and "Send to agent": the repository field (in "Send to agent", only for **Repo + worktree**) fills in from `workspace.suggest`, at once for an inbox item, and for typed text when typing pauses for 1.5 s and it has at least 20 characters. "Finding the right repository…" beside the field, which stays usable; Create never waits. A choice of the owner is never overwritten.
 - Under the field: the reason, in plain text. Low confidence or none: nothing is filled in, "Not sure which repository this needs", with the candidates as a hint.
 - Settings, General has the switch, with what is sent. It is called **Suggest the repository an agent needs** on KDE and **Suggest the repository for a new agent** on macOS and GNOME.
 - An OpenCode agent does not change this: OpenCode cannot answer the short question, so Claude Code or Codex makes the call.
