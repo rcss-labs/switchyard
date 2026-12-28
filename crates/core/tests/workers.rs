@@ -89,3 +89,27 @@ async fn the_workers_of_an_agent_on_another_computer_are_read_there() {
     let (code, _) = rig.err("sessions.workers", json!({"id": "nobody"})).await;
     assert_eq!(code, switchyard_proto::error_code::NOT_FOUND);
 }
+
+/// The workers are those of the working engine: a paused engine of another agent adds none.
+#[tokio::test]
+async fn workers_of_the_working_engine_only() {
+    let mut rig = rig_with(|_| {}).await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    write_logs(&rig.cfg.home, &id);
+    let before = workers(&mut rig, &id).await;
+    assert_eq!(before.len(), 2, "{before:?}");
+
+    let store = rig.store();
+    let mut session = store
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    let paused = json!({"agent": "codex", "conversation_id": "paused-codex"});
+    session
+        .engines
+        .push(serde_json::from_value(paused).unwrap());
+    store.upsert_session(&session).unwrap();
+    assert_eq!(workers(&mut rig, &id).await, before);
+}

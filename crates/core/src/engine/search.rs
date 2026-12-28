@@ -190,9 +190,8 @@ impl Engine {
     fn conversations_of_agents(&self) -> Result<HashMap<(AgentKind, String), String>, RpcError> {
         let mut out = HashMap::new();
         for session in self.store.list_sessions().map_err(store_err)? {
-            let all = session.earlier_conversations.iter();
-            for conversation in all.chain(&session.conversation_id) {
-                out.insert((session.agent, conversation.clone()), session.id.clone());
+            for (agent, conversation) in session.all_conversations() {
+                out.insert((agent, conversation), session.id.clone());
             }
         }
         Ok(out)
