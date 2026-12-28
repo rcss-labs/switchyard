@@ -2,6 +2,7 @@
 
 use super::creds::valid_env_name;
 use super::kinds::{program_kinds, settings_path};
+use super::on_limit::{tidied, OWNER_CHOOSES_ENGINE};
 use super::*;
 use crate::call::HostsAddParams;
 use switchyard_intake::check::yumdrake_server;
@@ -28,6 +29,12 @@ impl Engine {
         sent: switchyard_proto::Settings,
         keys: &[String],
     ) -> ApiResult {
+        // Only a change is refused: a save that leaves the order out or sends it as stored passes.
+        if keys.iter().any(|key| key == "on_limit")
+            && tidied(sent.on_limit.clone()) != self.settings().on_limit
+        {
+            self.not_an_agent("", OWNER_CHOOSES_ENGINE)?;
+        }
         // Before the merge: as JSON a number that is none becomes null.
         let amount = sent.aws.cost_min_usd;
         if keys.iter().any(|key| key == "aws") && !(amount.is_finite() && amount >= 0.0) {
@@ -58,6 +65,7 @@ impl Engine {
         }
         let mut settings: switchyard_proto::Settings =
             serde_json::from_value(merged).map_err(internal)?;
+        settings.on_limit = super::on_limit::tidied(settings.on_limit);
         // Stored as it is asked, so that no user name or password is kept with it.
         if keys.iter().any(|key| key == "yumdrake_url") {
             settings.yumdrake_url = match settings.yumdrake_url.trim() {
