@@ -794,6 +794,8 @@ impl Engine {
         } else {
             None
         };
+        // A switch of the engine holds this: a retry would start the engine it just stopped.
+        let _busy = self.mark_busy(id)?;
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
         }
@@ -806,6 +808,7 @@ impl Engine {
                  gave it; end it there first",
             ));
         }
+        self.leave_stopped(id, false);
         if session.path.is_empty() {
             // Preparation never finished and its leftovers were removed: run it again.
             let req = self

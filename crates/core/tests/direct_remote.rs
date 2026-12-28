@@ -1589,3 +1589,50 @@ async fn a_fetch_on_a_host_that_is_not_connected_is_unreachable() {
         .await;
     assert_eq!(code, error_code::CONNECTOR_UNREACHABLE, "{message}");
 }
+
+// ---- a switch of the engine ----
+
+#[tokio::test]
+async fn a_remote_agent_waits_in_its_terminal_for_the_later_launch() {
+    let (mut rig, host) = remote().await;
+    let mut run = running(&mut rig, &host).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let switch = engine.switch_for_test(&run.id).unwrap();
+    let mut stop = Box::pin(switch.stop());
+    let told = tokio::select! {
+        _ = &mut stop => panic!("returned before the terminal was told"),
+        line = run.here.recv_forever() => line.unwrap(),
+    };
+    assert_eq!(told["method"], "restart", "{told}");
+    assert_eq!(told["params"]["generation"], run.generation, "{told}");
+    let over = |cause: &str| json!({"session_id": run.id, "run_id": run.run_id, "cause": cause});
+    // ssh here ends at once; the CLI on the host may run a moment longer.
+    run.here.send(3, "runs.exited", over("restart")).await;
+    let early = tokio::time::timeout(Duration::from_millis(800), &mut stop).await;
+    assert!(early.is_err(), "the host has not said that its CLI is gone");
+    ok(&mut run.there, "runs.exited", over("terminal_closed")).await;
+    stop.await.unwrap();
+    let reported = run.here.recv_forever().await.unwrap();
+    assert_eq!(reported["id"], 3, "{reported}");
+    run.here
+        .send(2, "runs.claim", json!({"session_id": run.id}))
+        .await;
+    let early = tokio::time::timeout(Duration::from_millis(800), run.here.recv_forever()).await;
+    assert!(
+        early.is_err(),
+        "answered before there is a launch: {early:?}"
+    );
+    let now = rig.session(&run.id).await;
+    assert!(now.get("interruption").is_none(), "{now}");
+    assert_eq!(now["terminal"], "elsewhere", "{now}");
+    switch.offer().await;
+    drop(switch);
+    let answer = run.here.recv_forever().await.unwrap();
+    assert_eq!(answer["result"]["kind"], "ssh", "{answer}");
+    let mut there = host.run_socket().await;
+    let launch = ok(&mut there, "runs.claim", json!({"session_id": run.id})).await;
+    assert!(
+        launch["generation"].as_u64() > Some(run.generation),
+        "{launch}"
+    );
+}

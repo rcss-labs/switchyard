@@ -1506,3 +1506,228 @@ async fn core_starts_with_documents_of_a_later_version_and_leaves_them() {
         assert!(kept.contains(value), "{table}");
     }
 }
+
+// ---- a restart whose launch comes later (a switch of the engine) ----
+
+fn engine(rig: &Rig) -> Arc<switchyard_core::engine::Engine> {
+    rig.core.as_ref().unwrap().engine.clone()
+}
+
+/// Long enough for the loop to have brought an agent back if it was going to.
+async fn a_while() {
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+}
+
+/// An agent in an app's terminal, in the middle of a turn.
+async fn hosted_and_working(rig: &mut Rig) -> (String, App) {
+    let app = rig.app("app-1", None).await;
+    let s = rig.scratch(json!({"first_prompt": "work"})).await;
+    let id = id_of(&s);
+    app.hosts(&id).await;
+    rig.wait_terminal(&id, "live").await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "work"}))
+        .await;
+    (id, app)
+}
+
+/// An agent that was cut off, with no terminal and no app to bring it back.
+async fn cut_off(rig: &mut Rig) -> String {
+    let s = rig.scratch(json!({"first_prompt": "work"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "work"}))
+        .await;
+    yard.close_terminal();
+    yard.ended().await;
+    rig.wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+        .await;
+    id
+}
+
+#[tokio::test]
+async fn the_terminal_stays_and_gets_the_later_launch() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "work"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    let engine = engine(&rig);
+    let switch = engine.switch_for_test(&id).unwrap();
+    switch.stop().await.unwrap();
+    assert_eq!(*yard.causes.lock().unwrap(), ["restart"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(yard.is_live(), "{:?}", yard.refused.lock().unwrap());
+    assert_eq!(yard.starts(), 1, "nothing starts before the new launch");
+    assert_eq!(rig.session(&id).await["terminal"], "elsewhere");
+    switch.offer().await;
+    drop(switch);
+    let launch = yard.start_number(2).await;
+    assert!(has_pair(&launch.argv, "--resume", &id), "{:?}", launch.argv);
+    rig.wait_terminal(&id, "elsewhere").await;
+    assert!(yard.is_live());
+}
+
+#[tokio::test]
+async fn without_a_live_run_the_offer_waits_for_a_terminal() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "work"})).await;
+    let id = id_of(&s);
+    let engine = engine(&rig);
+    let switch = engine.switch_for_test(&id).unwrap();
+    switch.stop().await.unwrap();
+    // The launch of the engine that is left is taken back.
+    rig.wait_terminal(&id, "none").await;
+    // A terminal that was asked for before: it waits for the new one.
+    let (cfg, session) = (rig.cfg.clone(), id.clone());
+    let early = tokio::spawn(async move { Yard::claim(&cfg, &session, json!({})).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!early.is_finished(), "answered before there is a launch");
+    switch.offer().await;
+    drop(switch);
+    let yard = early.await.unwrap().unwrap();
+    assert!(yard.launch().generation > 1, "{:?}", yard.launch());
+}
+
+#[tokio::test]
+async fn an_agent_left_stopped_is_not_brought_back_until_the_owner_acts() {
+    let mut rig = rig().await;
+    let id = cut_off(&mut rig).await;
+    let engine = engine(&rig);
+    engine.switch_for_test(&id).unwrap().leave_stopped();
+    let app = rig.app("app-1", Some(&id)).await;
+    a_while().await;
+    assert_eq!(app.wanted(), Vec::<String>::new());
+    let (code, why) = rig.claim_error(&id, json!({})).await;
+    assert_eq!(code, CONFLICT);
+    assert!(why.contains("left stopped"), "{why}");
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    app.hosts(&id).await;
+}
+
+#[tokio::test]
+async fn also_after_a_restart_of_core() {
+    let mut rig = rig().await;
+    let id = cut_off(&mut rig).await;
+    engine(&rig).switch_for_test(&id).unwrap().leave_stopped();
+    rig.stop_core().await;
+    rig.start_core().await;
+    let app = rig.app("app-1", Some(&id)).await;
+    a_while().await;
+    assert_eq!(app.wanted(), Vec::<String>::new());
+    let (code, why) = rig.claim_error(&id, json!({})).await;
+    assert_eq!(code, CONFLICT);
+    assert!(why.contains("left stopped"), "{why}");
+}
+
+#[tokio::test]
+async fn a_retry_while_a_switch_runs_is_refused() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "work"})).await;
+    let id = id_of(&s);
+    let store = rig.store();
+    let mut stored = store.get_session(&id).unwrap().unwrap();
+    stored.state = SessionState::Failed;
+    store.upsert_session(&stored).unwrap();
+    let engine = engine(&rig);
+    let switch = engine.switch_for_test(&id).unwrap();
+    let (code, why) = rig.err("sessions.retry", json!({"id": id})).await;
+    assert_eq!(code, CONFLICT);
+    assert!(why.contains("busy"), "{why}");
+    drop(switch);
+    let s = rig.ok("sessions.retry", json!({"id": id})).await;
+    assert_eq!(s["state"], "running", "{s}");
+}
+
+#[tokio::test]
+async fn quitting_during_the_wait_stops_everything() {
+    let mut rig = rig().await;
+    let (id, app) = hosted_and_working(&mut rig).await;
+    let engine = engine(&rig);
+    let switch = engine.switch_for_test(&id).unwrap();
+    switch.stop().await.unwrap();
+    assert_eq!(
+        app.with_yard(&id, |y| y.causes.lock().unwrap().clone()),
+        ["restart"]
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(app.with_yard(&id, |y| y.is_live()), "it waits");
+    app.quit();
+    until("the waiting terminal is told", || {
+        app.with_yard(&id, |y| !y.is_live())
+    })
+    .await;
+    switch.offer().await;
+    drop(switch);
+    a_while().await;
+    assert_eq!(app.with_yard(&id, |y| y.starts()), 1);
+    assert_eq!(app.wanted().len(), 1, "the app that quits is not asked");
+}
+
+#[tokio::test]
+async fn a_switch_that_ends_without_an_offer_starts_nothing_in_the_waiting_terminal() {
+    let mut rig = rig().await;
+    // The claim of the terminal comes while the session is held, or after.
+    for held in [Duration::from_millis(500), Duration::ZERO] {
+        let s = rig.scratch(json!({"first_prompt": "work"})).await;
+        let id = id_of(&s);
+        let yard = rig.yard(&id).await;
+        let engine = engine(&rig);
+        let switch = engine.switch_for_test(&id).unwrap();
+        switch.stop().await.unwrap();
+        tokio::time::sleep(held).await;
+        drop(switch);
+        assert_eq!(yard.ended().await, "restart");
+        assert_eq!(yard.starts(), 1);
+        assert_eq!(yard.refused.lock().unwrap().as_ref().unwrap().0, CONFLICT);
+        rig.wait_terminal(&id, "none").await;
+    }
+}
+
+#[tokio::test]
+async fn during_the_wait_the_agent_is_not_interrupted_and_no_other_terminal_is_asked_for() {
+    let mut rig = rig().await;
+    let (id, app) = hosted_and_working(&mut rig).await;
+    let engine = engine(&rig);
+    let switch = engine.switch_for_test(&id).unwrap();
+    switch.stop().await.unwrap();
+    a_while().await;
+    assert_eq!(
+        app.with_yard(&id, |y| y.causes.lock().unwrap().clone()),
+        ["restart"]
+    );
+    assert_eq!(app.with_yard(&id, |y| y.starts()), 1);
+    let now = rig.session(&id).await;
+    assert!(now.get("interruption").is_none(), "{now}");
+    assert_eq!(now["state"], "running", "{now}");
+    assert_eq!(now["terminal"], "live", "{now}");
+    assert_eq!(app.wanted().len(), 1);
+    switch.offer().await;
+    drop(switch);
+    until("the same terminal goes on", || {
+        app.with_yard(&id, |y| y.starts()) == 2
+    })
+    .await;
+    assert_eq!(app.wanted().len(), 1);
+}
+
+#[tokio::test]
+async fn a_switch_whose_agent_does_not_stop_leaves_it_as_it_was() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "work"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    yard.ignore_core();
+    let engine = engine(&rig);
+    let switch = engine.switch_for_test(&id).unwrap();
+    let why = switch.stop().await.unwrap_err().message;
+    assert!(why.contains("still running"), "{why}");
+    drop(switch);
+    assert!(yard.is_live());
+    assert_eq!(rig.session(&id).await["terminal"], "elsewhere");
+    // Its end is judged as any other.
+    yard.close_terminal();
+    yard.ended().await;
+    let now = rig
+        .wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+        .await;
+    assert_eq!(now["interruption"]["cause"], "terminal_closed", "{now}");
+}
