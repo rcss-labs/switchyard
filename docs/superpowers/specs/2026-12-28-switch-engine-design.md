@@ -42,7 +42,9 @@ engine, in the same agent, without losing what was said and done.
 - Approach A below.
 - Not another agent: the new engine is a new tab on the same agent's screen, and the main tab is the engine it started with.
 - "+" on the tab bar offers the other engines.
-- It can also go on by itself with Codex and with OpenCode, by priority. It is on or off, with an order the owner chooses for each agent, set in the Info tab of the agent's right-hand menu. It switches at a limit, and goes back to the preferred engine when that one's limit is over, also when the other still has room.
+- It can also go on by itself with Codex and with OpenCode, by priority. It is on or off, with an order the owner chooses for each agent, set in the Info tab of the agent's right-hand menu.
+- The default, on or off and the order, is set in Settings.
+- It switches at a limit, and goes back to the preferred engine when that one's limit is over, also when the other still has room.
 - One tab works at a time. The other tabs are paused, can be read, and can be continued.
 
 ## Approaches
@@ -92,7 +94,9 @@ Shared by all tabs: name, folder, branch, ticket, pull request, plan, files, ser
 
 ## Going on by itself at a limit
 
-In the Info tab of each agent, off at first:
+The default is in Settings, Agents: "Switch engine at a limit", on or off, and the default priority. As Switchyard comes it is off, with the order Claude Code, Codex, OpenCode.
+
+The Info tab of each agent shows what counts for that agent, and changes it for that agent only:
 
 ```
 Switch engine at a limit          [ on ]
@@ -102,13 +106,14 @@ Switch engine at a limit          [ on ]
   3. OpenCode      [x]   [up] [down]
 ```
 
-- One switch, on or off, and one order, both for this agent only. The list has every engine, the working one too: after a switch it is the others that count. Taking the tick away leaves an engine out (our call: an owner may not want OpenCode to go on unwatched). Turning it on says once that the conversation is then given to these engines and their providers without a question, and shows `asks_less` of each engine that has one (OpenCode runs commands and edits files without asking, unless its configuration says otherwise).
+- **Default and own choice.** An agent follows Settings, also when Settings change later, until the owner changes something in its Info tab. From then on it has its own choice. The Info tab says which it is: "From Settings" or "Set for this agent", the second with "Use the default" (our call: follow, not copy at the start).
+- One switch, on or off, and one order. The list has every engine, the working one too: after a switch it is the others that count. Taking the tick away leaves an engine out (our call: an owner may not want OpenCode to go on unwatched). Turning it on says once that the conversation is then given to these engines and their providers without a question, and shows `asks_less` of each engine that has one (OpenCode runs commands and edits files without asking, unless its configuration says otherwise).
 - **When.** Only when Core has marked the agent with `limit_stop`. Not for another error, and not at a warning that a limit is near.
 - **Which.** The first ticked engine in the order that is not the working one, can start on that computer, is not known to be signed out, and is not known to be at its own limit. An engine that stopped at a limit does not count again until its reset has passed; without a known reset, for 5 hours. So a circle cannot form.
 - **None is left.** The agent waits, and the notice says that no engine is left and which is new first, and when. The first ticked engine whose limit is over takes it, the working one included: that one is told to continue, as `continue_after_limit` does, also when that setting is off. For an agent with this switched off, `continue_after_limit` applies as before.
 - **How.** The same switch without the sheet and without a remark. The notice says "FIX-214 continues with Codex: Claude Code reached its limit."
 - **Unsent text.** Only the app knows what is typed at the prompt. Before a switch by itself Core asks the app that has the terminal, by the same check that guards typing after a reset (`docs/api.md`, "Typing after a reset"). No answer within 30 seconds, or an app that does not know the question, counts as text.
-- **When it is turned on** while the agent already waits at a limit, it acts at once. A stop from before a restart of Core or the app is left to the owner, so that opening the app does not move many agents.
+- **When it is turned on**, for one agent or in Settings, while an agent that it covers already waits at a limit, it acts at once. A stop from before a restart of Core or the app is left to the owner, so that opening the app does not move many agents.
 - **Many agents** stop together, because a limit belongs to the plan. They switch one after the other, 20 seconds apart (`BETWEEN_AGENTS`), and the limit of the next engine is looked at before each.
 - **What is known of a limit** is kept for each engine and computer, not for each agent, so that one agent's stop also counts for the others.
 - **It does not switch** when the owner has unsent text at the prompt, when a conversation could not be read whole, or when the app has no terminal for the agent. The buttons on the limit line stay, and the notice says why.
@@ -123,7 +128,7 @@ Switch engine at a limit          [ on ]
   - The notice: "FIX-214 is back with Claude Code: its limit is over."
 - **OpenCode tells no limits.** Switchyard cannot tell a limit from another error there, so nothing goes on by itself *from* OpenCode. The Info tab says so when OpenCode is ticked and is not the last.
 
-Stored with the agent: `Session.on_limit?` `{on, order: [{agent, use}]}`, set by `sessions.on_limit {id, on, order}`, which refuses a process of an agent like `switch_engine`.
+Stored: `Settings.on_limit` and `Session.on_limit?`, both `{on, order: [{agent, use}]}`; the second is left out while the agent follows Settings. `sessions.on_limit {id, on_limit?}` sets it, and without `on_limit` returns to the default. It refuses a process of an agent like `switch_engine`, and so does a `settings.save` that changes `on_limit`.
 
 ## The handover
 
@@ -207,6 +212,7 @@ A failure in 3, or a cancel, leaves an interrupted agent with the old engine and
 - A limit stop, a switch, the reset time passes: nothing is typed, no `limit_waits`.
 - There and back: the old conversation is resumed, and only what is new since then is handed over.
 - Going on by itself: the order is kept, an engine at its limit is passed over, all at their limits means waiting, unsent text means no switch, off means no switch.
+- A change in Settings reaches an agent without a choice of its own, and no other. "Use the default" undoes the own choice.
 - Many agents at one limit: 20 seconds apart. No engine starts: back at the first one, with its buttons.
 - Going back: at the reset of a higher engine, not in the middle of a command, not from an engine chosen by hand, not without a known reset. Off means no going back.
 - An engine that cannot start: the old one still runs. A retry during a switch starts nothing.
@@ -241,7 +247,7 @@ Claude Code and Codex can be released first if the OpenCode reading turns out ha
 | Agents move 20 seconds apart, with no cap on how many | A second plan is used up quickly by many agents; a cap can be added |
 | Going back waits for a step to end, not for the whole turn | Waiting for the turn is gentler, but a turn can last for hours |
 | An engine chosen by hand stays until its next limit | The owner is moved off an engine they just picked, or has to turn the switch off first |
-| The choice is for each agent, with no default in Settings | The owner sets it again for each new agent; a default can be added |
+| Agents without a choice of their own follow Settings, also those that exist already | A change in Settings reaches agents the owner did not think of; copying it at the start is the other way |
 | The new engine goes on working at once | An owner who wants to look first has to interrupt it |
 
 ## Left to the builder
