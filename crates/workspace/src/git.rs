@@ -180,6 +180,15 @@ impl Git {
             .ok_or_else(|| invalid("scratch branch", "no free number"))
     }
 
+    /// The same for a folder that Switchyard did not make, when it is in a work tree.
+    pub fn ignore_state_dir_in_work_tree(&self, dir: &Path) -> Result<()> {
+        let inside = self.run(dir, &["rev-parse", "--is-inside-work-tree"]);
+        if inside.is_ok_and(|answer| answer.trim() == "true") {
+            self.ignore_state_dir(dir)?;
+        }
+        Ok(())
+    }
+
     /// Keeps Switchyard's own files in a workspace out of `git status`.
     fn ignore_state_dir(&self, dir: &Path) -> Result<()> {
         let file = dir.join(self.run(dir, &["rev-parse", "--git-path", "info/exclude"])?);

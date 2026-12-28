@@ -12,6 +12,9 @@ use serde_json::Value;
 use std::io::{self, BufRead};
 use switchyard_proto::AgentKind;
 
+/// The text of the entry in the place of a line that is not JSON.
+pub const UNREADABLE_LINE: &str = "a line that could not be understood";
+
 /// A longer line is not kept: it is a picture, or the output of a tool.
 pub const LINE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -112,7 +115,7 @@ fn entries_of_line(agent: AgentKind, bytes: &[u8]) -> Vec<Entry> {
         return Vec::new();
     }
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
-        return vec![missing(None, "a line that could not be understood")];
+        return vec![missing(None, UNREADABLE_LINE)];
     };
     match agent {
         AgentKind::Claude => record::claude(&value),
