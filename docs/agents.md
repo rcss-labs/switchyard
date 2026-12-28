@@ -7,7 +7,7 @@ This guide is for the everyday use of an agent: how to start one, how to answer 
 You have three ways to start one.
 
 - **New agent.** Press "New agent" and fill in the sheet. Choose the workspace, then the agent kind. Press "Start agent".
-- **From the Inbox.** On an item, press "Send to agent". The sheet is titled "Send to agent", and the agent starts with what the item says. Its page keeps the link to the item, so Finish can comment back on the ticket or thread, where the source takes comments.
+- **From the Inbox.** On an item, press "Send to agent". The sheet is titled "Send to agent", and the agent starts with what the item says. Choose where it works under **Work in**, as described below. Its page keeps the link to the item, so Finish can comment back on the ticket or thread, where the source takes comments.
 - **From a shell.** Run `yard new` in a terminal, or inside an agent. The main options are:
   - `--agent claude`, `codex` or `opencode`
   - `--repo PATH`, with `--branch` and `--base`, for a worktree of a repository
@@ -25,7 +25,23 @@ The workspace is where the agent works:
 - **Existing folder** (`--folder`): the folder as it is. No worktree is made.
 - **Scratch folder** (`--scratch`): an empty folder that Switchyard makes. This is the default when you give no workspace.
 
+The sheet of **Send to agent** offers the same three places under **Work in**. It starts at **Repo + worktree**, unless the template you pick sets another place; you can change it after that. Only the fields of the place you choose are shown. For several items there is one choice for all of them, and with **Existing folder** they share that folder. What you typed for another place stays while the sheet is open, but it is not sent.
+
 For how Switchyard suggests the repository, see [workspaces.md](workspaces.md).
+
+## Terminals
+
+Below the agents in the sidebar is a section **Terminals**. A terminal there is a plain shell, not an agent: it runs your login shell on this computer, and no agent is started in it.
+
+- **New terminal** ("+") opens one at once in your home folder. Its menu has **New terminal in folder...**.
+- A terminal is named after the last part of its folder, or "Home" for the home folder. A second one with the same name is "Name 2", "Name 3" and so on. You can rename it.
+- **Close** ends the shell and whatever runs in it, and removes the row. It asks first when a program is running in the shell. When the app cannot tell, it always asks.
+- When the shell ends by itself, for example with `exit`, the row stays and offers **Start again** and **Close**.
+- Switching screens does not restart a terminal, and it keeps running while the window is closed.
+- After you restart the app, the rows are back with their names and folders. The shell starts when you open the row.
+- If the folder of a terminal is gone, the row says so and offers the home folder. Nothing is created.
+
+Terminals do not have tabs or splits, and there are no terminals on remote hosts in this version.
 
 ## Questions and permissions
 
@@ -107,7 +123,7 @@ An agent that states no plan still appears on the Plan: under its project, with 
 
 ## When something ends
 
-**Stop.** Quitting Switchyard or installing an update stops the agents that are running. When agents are working, a dialog says so first: "NAME is working. Quitting stops it." The conversations are kept. When Switchyard starts again, each agent comes back with its conversation, and waits for you.
+**Stop.** Quitting Switchyard or installing an update stops the agents that are running. When agents are working, a dialog says so first: "NAME is working. Quitting stops it." The conversations are kept. When Switchyard starts again, each agent comes back with its conversation, and waits for you. Quitting also ends the open terminals, and the question before quitting counts them too.
 
 - An agent that was cut off in the middle of its work shows "Continue". Press it to go on. The agent does not continue on its own.
 - An agent that could not be resumed is failed. Press "Retry" to try again.

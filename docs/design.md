@@ -344,6 +344,7 @@ Both apps have the same structure and differ only in platform conventions.
     - Running
     - Review
     - Done
+  - Terminals: plain shells with your login shell, below the agents; not agents (`docs/superpowers/specs/2026-12-28-terminals-and-places-design.md`)
   - Plan and Timeline
   - Skills & Plugins
   - Hosts
@@ -391,7 +392,7 @@ Notifications auto-dismiss after a few seconds so they never sit on top of the c
 ### 12.5 Screens
 
 1. Inbox — sources, filters, items, "Send to agent".
-2. Send-to-agent sheet (from the inbox) — repo, branch, agent, host, brief preview.
+2. Send-to-agent sheet (from the inbox) — place under "Work in" (repo + worktree, existing folder or empty scratch folder), then only the fields of that place (repo and branch for a worktree), agent, host, brief preview.
 2a. New agent sheet (blank) — name, workspace (repo / folder / scratch), branch, agent, host, first prompt, remote control.
 3. Agent — header row, banner when needed; terminal fills the rest, with the views of 12.1 over it.
 4. Settings — a side menu with General, Sources, Agents, Repositories, Credentials, Hosts, Finishing work, Templates, Obsidian export, Telemetry, Disk.
