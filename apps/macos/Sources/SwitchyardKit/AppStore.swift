@@ -267,6 +267,7 @@ public final class AppStore {
     public let tells = TellModel()
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
+    public let engineSwitch = EngineSwitchModel()
     public let aws = AwsModel()
     public let calendar = CalendarModel()
     public let plan = PlanModel()
@@ -446,6 +447,7 @@ public final class AppStore {
         if calendar.holdSupported { Task { await calendar.loadHold() } }
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
+        engineSwitch.supported = caps.contains(Capabilities.engineSwitch)
         plan.supported = caps.contains(Capabilities.plan)
         if plan.supported { Task { await plan.connected() } }
         else if route == .plan { route = .inbox }
@@ -610,6 +612,7 @@ public final class AppStore {
         tells.store = self
         collisions.store = self
         limits.store = self
+        engineSwitch.store = self
         aws.attach(self)
         calendar.attach(self)
         plan.store = self
