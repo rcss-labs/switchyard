@@ -45,10 +45,15 @@ fn not_a_repository(error: &WorkspaceError) -> bool {
     matches!(error, WorkspaceError::Command { message, .. } if message.contains("not a git repository"))
 }
 
-/// Opens without following a link and without waiting for the other end of a pipe.
-fn open_regular(options: &mut fs::OpenOptions, path: &Path) -> std::io::Result<fs::File> {
+/// Opens a regular file, without waiting for the other end of a pipe.
+fn open_regular(
+    options: &mut fs::OpenOptions,
+    path: &Path,
+    follow_link: bool,
+) -> std::io::Result<fs::File> {
+    let no_follow = if follow_link { 0 } else { libc::O_NOFOLLOW };
     let file = options
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(no_follow | libc::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other(format!(
@@ -202,7 +207,7 @@ impl Git {
     /// The same for a folder that Switchyard did not make, when it is in a work tree.
     pub fn ignore_state_dir_in_work_tree(&self, dir: &Path) -> Result<()> {
         match self.run(dir, &["rev-parse", "--is-inside-work-tree"]) {
-            Ok(answer) if answer.trim() == "true" => self.ignore_state_dir(dir),
+            Ok(answer) if answer.trim() == "true" => self.ignore_state_dir(dir, false),
             Ok(_) => Ok(()),
             Err(e) if not_a_repository(&e) => Ok(()),
             Err(e) => Err(e),
@@ -219,10 +224,11 @@ impl Git {
 
     /// Keeps Switchyard's own files in a workspace out of `git status`. The exclude file can be
     /// the owner's own: it is only added to, and only when it is a regular file.
-    fn ignore_state_dir(&self, dir: &Path) -> Result<()> {
+    /// `follow_link`: a link there, as dotfile managers make, is written through.
+    fn ignore_state_dir(&self, dir: &Path, follow_link: bool) -> Result<()> {
         let file = dir.join(self.run(dir, &["rev-parse", "--git-path", "info/exclude"])?);
         let mut text = Vec::new();
-        match open_regular(fs::OpenOptions::new().read(true), &file) {
+        match open_regular(fs::OpenOptions::new().read(true), &file, follow_link) {
             Ok(mut open) => {
                 open.read_to_end(&mut text)?;
             }
@@ -238,7 +244,9 @@ impl Git {
         if let Some(info) = file.parent() {
             fs::create_dir_all(info)?;
         }
-        let mut open = open_regular(fs::OpenOptions::new().append(true).create(true), &file)?;
+        let mut append = fs::OpenOptions::new();
+        append.append(true).create(true);
+        let mut open = open_regular(&mut append, &file, follow_link)?;
         Ok(open.write_all(format!("{start}{EXCLUDE_LINE}\n").as_bytes())?)
     }
 
@@ -270,7 +278,7 @@ impl Git {
             base,
         ];
         self.output(repo, &args, &[], LONG)?;
-        self.ignore_state_dir(&destination)?;
+        self.ignore_state_dir(&destination, true)?;
         Ok(destination)
     }
 
@@ -529,7 +537,7 @@ impl Git {
             }
         })?;
         self.run(&dir, &["init", "--quiet", "--initial-branch=main"])?;
-        self.ignore_state_dir(&dir)?;
+        self.ignore_state_dir(&dir, true)?;
         Ok(dir)
     }
 
@@ -1253,6 +1261,27 @@ mod tests {
         // SAFETY: a path that ends in NUL.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         assert!(git().ignore_state_dir_in_work_tree(&repo).is_err());
+    }
+
+    #[test]
+    fn a_linked_exclude_file_still_works_for_a_new_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        let exclude = repo.join(".git/info/exclude");
+        let dotfiles = tmp.path().join("dotfiles-exclude");
+        fs::write(&dotfiles, "*.log\n").unwrap();
+        fs::remove_file(&exclude).unwrap();
+        std::os::unix::fs::symlink(&dotfiles, &exclude).unwrap();
+
+        git()
+            .create_worktree(&repo, &tmp.path().join("wt"), "feat/x", "main")
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&dotfiles).unwrap(),
+            "*.log\n.switchyard/\n"
+        );
+        assert!(fs::symlink_metadata(&exclude).unwrap().is_symlink());
     }
 
     #[test]
