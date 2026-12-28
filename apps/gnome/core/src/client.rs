@@ -412,6 +412,40 @@ fn handshake_request(
     }
 }
 
+/// What an `error` answer of Core means.
+fn error_of(error: &Value) -> RpcError {
+    let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown error")
+        .to_string();
+    let field = error.pointer("/data/field").and_then(Value::as_str);
+    let why = error.pointer("/data/why").and_then(Value::as_str);
+    // `connectors.connect` and `servers.save` name the field they refuse.
+    match (why, field) {
+        (Some(why), _) if code == error_code::CONFLICT => RpcError::SwitchRefused {
+            why: why.to_string(),
+            gaps: error
+                .pointer("/data/gaps")
+                .and_then(|gaps| serde_json::from_value(gaps.clone()).ok())
+                .unwrap_or_default(),
+            message,
+        },
+        (None, Some(field)) => RpcError::Refused {
+            field: field.to_string(),
+            message,
+        },
+        _ => match error.pointer("/data/command").and_then(Value::as_str) {
+            Some(command) if code == error_code::CONNECTOR_REFUSED => RpcError::RefusedCommand {
+                message,
+                command: command.to_string(),
+            },
+            _ => RpcError::Rpc { code, message },
+        },
+    }
+}
+
 fn handle_line(shared: &Shared, line: &str) {
     if line.is_empty() {
         return;
@@ -440,41 +474,31 @@ fn handle_line(shared: &Shared, line: &str) {
         return;
     };
     if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
-        let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown error")
-            .to_string();
-        let field = error.pointer("/data/field").and_then(Value::as_str);
-        let why = error.pointer("/data/why").and_then(Value::as_str);
-        // `connectors.connect` and `servers.save` name the field they refuse.
-        callback(Err(match (why, field) {
-            (Some(why), _) => RpcError::SwitchRefused {
-                why: why.to_string(),
-                gaps: error
-                    .pointer("/data/gaps")
-                    .and_then(|gaps| serde_json::from_value(gaps.clone()).ok())
-                    .unwrap_or_default(),
-                message,
-            },
-            (None, Some(field)) => RpcError::Refused {
-                field: field.to_string(),
-                message,
-            },
-            _ => match error.pointer("/data/command").and_then(Value::as_str) {
-                Some(command) if code == error_code::CONNECTOR_REFUSED => {
-                    RpcError::RefusedCommand {
-                        message,
-                        command: command.to_string(),
-                    }
-                }
-                _ => RpcError::Rpc { code, message },
-            },
-        }));
+        callback(Err(error_of(error)));
     } else {
         let mut result = value.get("result").cloned().unwrap_or(Value::Null);
         crate::agent_kinds::tolerate(&mut result);
         callback(Ok(result));
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_conflict_with_a_reason_is_a_refused_switch() {
+        let answer = |code: i64| {
+            error_of(&json!({"code": code, "message": "no", "data": {"why": "working"}}))
+        };
+        assert!(matches!(
+            answer(error_code::CONFLICT),
+            RpcError::SwitchRefused { .. }
+        ));
+        assert!(matches!(
+            answer(error_code::NOT_FOUND),
+            RpcError::Rpc { .. }
+        ));
     }
 }

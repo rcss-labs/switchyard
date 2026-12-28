@@ -17,6 +17,8 @@ pub struct FakeSwitch {
     /// Engines that cannot start on this computer, with the reason. A switch to one is refused
     /// with `unavailable`, and `sessions.switch_options` says why.
     pub unavailable: Vec<(AgentKind, String)>,
+    /// Rows that `sessions.switch_options` answers after those of the engines, as a newer Core may.
+    pub more_options: Vec<Value>,
     /// The messages of a conversation, by its key `AGENT:ID`: what `sessions.conversation` pages.
     pub pages: BTreeMap<String, Vec<(MessageKind, String)>>,
 }
@@ -88,7 +90,9 @@ impl FakeSwitch {
             SESSIONS_SWITCH_OPTIONS => {
                 let id = params["id"].as_str().unwrap_or_default();
                 let session = session_mut(data, id)?;
-                Ok(json!(self.options(session)))
+                let mut rows: Vec<Value> = self.options(session).iter().map(|o| json!(o)).collect();
+                rows.extend(self.more_options.clone());
+                Ok(json!(rows))
             }
             SESSIONS_SWITCH_ENGINE => {
                 let request: SwitchEngine = parse(params)?;
@@ -96,10 +100,7 @@ impl FakeSwitch {
                 if session.switching.is_some() {
                     return Err(refusal("busy", &[], "Another switch is under way."));
                 }
-                let working = matches!(
-                    session.state,
-                    SessionState::Running | SessionState::WaitingOnMe
-                );
+                let working = crate::engine_switch::works(session);
                 if working && request.when.is_none() {
                     return Err(refusal("working", &[], "The agent is working."));
                 }

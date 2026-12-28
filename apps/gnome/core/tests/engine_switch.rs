@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use std::sync::mpsc;
 use std::time::Duration;
 use switchyard_proto::{
-    AgentKind, EngineTab, MessageKind, OnLimit, Session, SessionState, SwitchWhen,
-    CAPABILITY_ENGINE_SWITCH,
+    AgentKind, EngineTab, MessageKind, OnLimit, Question, Session, SessionState, SwitchWhen,
+    WaitingReason, CAPABILITY_ENGINE_SWITCH,
 };
 
 fn start(edit: impl FnOnce(&mut FakeData)) -> (tempfile::TempDir, FakeCore, Controller, String) {
@@ -181,27 +181,58 @@ fn a_switch_sends_what_was_chosen() {
 
 #[test]
 fn a_refusal_for_work_is_asked_about() {
-    // The first session is waiting for an answer, so it is refused without `when`.
-    let (_dir, _core, controller, id) = start_with_switch(|_| {});
-    let refused =
-        answer(|done| controller.switch_to(&id, AgentKind::Codex, None, None, false, done));
-    assert!(matches!(
-        &refused,
-        Err(RpcError::SwitchRefused { why, .. }) if why == "working"
-    ));
-    let waiting = answer(|done| {
-        controller.switch_to(
-            &id,
-            AgentKind::Codex,
-            None,
-            Some(SwitchWhen::Finished),
-            false,
-            done,
-        )
-    })
+    let question: Question = serde_json::from_value(json!({
+        "id": "q1", "kind": "permission", "title": "Wants to run a command", "text": "ls",
+        "yes_no": true, "position": 1, "count": 1, "asked_at": "2026-12-28T11:00:00Z"
+    }))
     .unwrap();
-    assert!(waiting.switching.is_some());
-    assert_eq!(waiting.agent, AgentKind::Claude);
+    let waits = |reason| (SessionState::WaitingOnMe, Some(reason), None);
+    let cases = [
+        ((SessionState::Running, None, None), true),
+        (waits(WaitingReason::Terminal), true),
+        (
+            (
+                SessionState::WaitingOnMe,
+                Some(WaitingReason::Question),
+                Some(question),
+            ),
+            true,
+        ),
+        // The turn is over: nothing is stopped by a switch.
+        (waits(WaitingReason::Question), false),
+        (waits(WaitingReason::Interrupted), false),
+    ];
+    for ((state, reason, question), works) in cases {
+        let (_dir, _core, controller, id) = start_with_switch(|data| {
+            let session = &mut data.sessions[0];
+            session.state = state;
+            session.waiting_reason = reason;
+            session.question = question.clone();
+        });
+        let now =
+            answer(|done| controller.switch_to(&id, AgentKind::Codex, None, None, false, done));
+        if !works {
+            assert_eq!(now.unwrap().agent, AgentKind::Codex, "{state:?} {reason:?}");
+            continue;
+        }
+        assert!(
+            matches!(&now, Err(RpcError::SwitchRefused { why, .. }) if why == "working"),
+            "{state:?} {reason:?}: {now:?}"
+        );
+        let waiting = answer(|done| {
+            controller.switch_to(
+                &id,
+                AgentKind::Codex,
+                None,
+                Some(SwitchWhen::Finished),
+                false,
+                done,
+            )
+        })
+        .unwrap();
+        assert!(waiting.switching.is_some());
+        assert_eq!(waiting.agent, AgentKind::Claude);
+    }
 }
 
 #[test]
@@ -248,21 +279,65 @@ fn a_refusal_for_gaps_names_them_and_is_accepted_when_taken() {
 fn an_older_core_is_asked_nothing() {
     let (_dir, core, controller, id) = start(|_| {});
     assert!(!controller.snapshot().has(CAPABILITY_ENGINE_SWITCH));
-    let result = answer(|done| {
-        controller.switch_to(
-            &id,
-            AgentKind::Codex,
-            None,
-            Some(SwitchWhen::Now),
-            false,
-            done,
-        )
+    let refused = [
+        answer(|done| controller.switch_options(&id, done)).err(),
+        answer(|done| {
+            controller.switch_to(
+                &id,
+                AgentKind::Codex,
+                None,
+                Some(SwitchWhen::Now),
+                false,
+                done,
+            )
+        })
+        .err(),
+        answer(|done| controller.switch_cancel(&id, done)).err(),
+        answer(|done| controller.conversation(&id, AgentKind::Claude, None, done)).err(),
+        answer(|done| controller.set_on_limit(&id, None, done)).err(),
+    ];
+    for error in refused {
+        assert!(matches!(error, Some(RpcError::Local(_))), "{error:?}");
+    }
+    assert!(!core.methods_called().iter().any(|m| {
+        m.starts_with("sessions.switch") || m == "sessions.conversation" || m == "sessions.on_limit"
+    }));
+}
+
+#[test]
+fn an_unknown_engine_among_the_options_costs_only_its_entry() {
+    let (_dir, _core, controller, id) = start_with_switch(|data| {
+        data.switch.as_mut().unwrap().more_options =
+            vec![json!({"agent": "mystery", "available": true})];
     });
-    assert!(matches!(result, Err(RpcError::Local(_))));
-    assert!(!core
-        .methods_called()
-        .iter()
-        .any(|m| m.starts_with("sessions.switch")));
+    let options = answer(|done| controller.switch_options(&id, done)).unwrap();
+    let agents: Vec<AgentKind> = options.iter().map(|o| o.agent).collect();
+    assert_eq!(agents, AgentKind::ALL);
+}
+
+#[test]
+fn a_switch_in_an_unknown_phase_is_no_switch() {
+    let session = sample_data().sessions[0].clone();
+    let mut wire = serde_json::to_value(&session).unwrap();
+    wire["switching"] = json!({"to": "codex", "phase": "dreaming"});
+    agent_kinds::tolerate(&mut wire);
+    let read: Session = serde_json::from_value(wire).unwrap();
+    assert_eq!(read.id, session.id);
+    assert!(read.switching.is_none());
+}
+
+#[test]
+fn the_working_tab_has_the_reset_of_the_limit_it_stopped_at() {
+    let mut session = sample_data().sessions[0].clone();
+    session.limit_stop = Some(
+        serde_json::from_value(
+            json!({"agent": "claude", "resets_at": "2026-12-28T16:00:00Z", "continued": 0}),
+        )
+        .unwrap(),
+    );
+    let reset = session.limit_stop.as_ref().unwrap().resets_at;
+    assert!(reset.is_some());
+    assert_eq!(tabs(&session)[0].resets_at, reset);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! without `engine_switch` is not asked.
 
 use super::Controller;
+use crate::agent_kinds::Rows;
 use crate::error::{RpcError, RpcResult};
 use serde_json::json;
 use switchyard_proto::{
@@ -27,7 +28,12 @@ impl Controller {
         if !self.engine_switch_supported() {
             return done(Err(RpcError::Local(UNSUPPORTED.into())));
         }
-        self.request(method::SESSIONS_SWITCH_OPTIONS, json!({"id": id}), done);
+        // An engine this app does not know costs its row, not the list.
+        self.request(
+            method::SESSIONS_SWITCH_OPTIONS,
+            json!({"id": id}),
+            |answer: RpcResult<Rows<SwitchOption>>| done(answer.map(|rows| rows.0)),
+        );
     }
 
     /// `sessions.switch_engine`. A refusal is `RpcError::SwitchRefused`; the answer is the session
