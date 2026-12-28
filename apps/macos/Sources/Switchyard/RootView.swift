@@ -341,6 +341,11 @@ struct SidebarView: View {
                     .help(costText(store.usageToday))
             }
         }
+        // A line of its own: the one above is full when the sidebar is narrow.
+        if let version = AppVersion.current {
+            Text(verbatim: "Switchyard \(version)").font(.caption).foregroundStyle(.secondary).lineLimit(1).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
