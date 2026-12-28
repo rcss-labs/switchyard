@@ -868,7 +868,14 @@ fn hook_event(
         if waits {
             hook::watch_for_termination();
         }
-        let params = json!({"session_id": session_id, "event": event, "payload": payload});
+        let mut params = json!({"session_id": session_id, "event": event, "payload": payload});
+        // The run of the CLI that reports it: Core drops what a run that is over says.
+        if let Some(run_id) = std::env::var(switchyard_proto::rpc::RUN_ID_VARIABLE)
+            .ok()
+            .filter(|run_id| !run_id.is_empty())
+        {
+            params["run_id"] = json!(run_id);
+        }
         let heard = client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
             .map_err(|e| e.to_string())?;
         let question = heard.get("question_id").and_then(Value::as_str);

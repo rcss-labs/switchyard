@@ -48,11 +48,16 @@ const STOP_BUDGET: Duration = Duration::from_millis(7500);
 pub struct Core {
     socket: PathBuf,
     session: String,
+    run_id: String,
 }
 
 impl Core {
-    pub fn new(socket: PathBuf, session: String) -> Core {
-        Core { socket, session }
+    pub fn new(socket: PathBuf, session: String, run_id: String) -> Core {
+        Core {
+            socket,
+            session,
+            run_id,
+        }
     }
 
     fn session(&self) -> &str {
@@ -69,7 +74,8 @@ impl Core {
             "Interrupt" => Duration::from_secs(2),
             _ => Duration::from_secs(5),
         };
-        let params = json!({"session_id": self.session, "event": event, "payload": payload});
+        let params = json!({"session_id": self.session, "event": event, "payload": payload,
+                            "run_id": self.run_id});
         self.call(method::HOOK_EVENT, params, limit)
     }
 
