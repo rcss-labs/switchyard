@@ -50,7 +50,7 @@ fn what_the_tool_put_in_is_left_out() {
         "\n",
         r#"{"type":"user","timestamp":"2026-12-28T09:12:04Z","message":{"role":"user","content":"<system-reminder>Plan mode is on</system-reminder>Real question"}}"#,
         "\n",
-        r#"{"type":"user","timestamp":"2026-12-28T09:12:05Z","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:05Z","message":{"role":"user","content":"<local-command-stdout>done</local-command-stdout>"}}"#,
         "\n",
     );
     let entries = read_all(AgentKind::Claude, file.as_bytes());
@@ -154,4 +154,123 @@ fn a_text_longer_than_the_index_keeps_is_read_whole() {
     let file = format!("{line}\n");
     let entries = read_all(AgentKind::Claude, file.as_bytes());
     assert_eq!(shape(&entries), vec![(Who::Owner, words.as_str())]);
+}
+
+#[test]
+fn a_picture_in_a_tool_result_is_named_in_its_place() {
+    let file = concat!(
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"before"},{"type":"image","source":{"type":"base64","data":"AAAA"}},{"type":"text","text":"after"}]},{"type":"text","text":"Thanks"}]}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Claude, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Output, "before"),
+            (Who::Missing, "a picture"),
+            (Who::Output, "after"),
+            (Who::Owner, "Thanks"),
+        ]
+    );
+}
+
+#[test]
+fn a_picture_in_a_codex_message_is_named() {
+    let file = concat!(
+        r#"{"timestamp":"2026-12-28T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Look at this","images":["data:image/png;base64,AAAA"]}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Codex, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![(Who::Owner, "Look at this"), (Who::Missing, "a picture")]
+    );
+}
+
+#[test]
+fn what_the_owner_typed_while_claude_worked_is_kept() {
+    let file = concat!(
+        r#"{"type":"attachment","timestamp":"2026-12-28T09:12:03Z","attachment":{"type":"queued_command","commandMode":"prompt","humanTurn":true,"prompt":"also check the tests"}}"#,
+        "\n",
+        r#"{"type":"attachment","timestamp":"2026-12-28T09:12:04Z","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":[{"type":"text","text":"Task 1 finished"}]}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Claude, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Owner, "also check the tests"),
+            (Who::Output, "Task 1 finished")
+        ]
+    );
+}
+
+#[test]
+fn a_command_keeps_its_arguments_and_bash_its_input_and_output() {
+    let file = concat!(
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:03Z","message":{"role":"user","content":"<command-name>/x</command-name><command-message>x</command-message><command-args>fix the login</command-args>"}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:04Z","message":{"role":"user","content":"<command-name>/clear</command-name><command-message>clear</command-message><command-args></command-args>"}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:05Z","message":{"role":"user","content":"<bash-input>ls</bash-input>"}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:06Z","message":{"role":"user","content":"<bash-stdout>a.txt</bash-stdout><bash-stderr></bash-stderr>"}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Claude, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Owner, "/x fix the login"),
+            (Who::Owner, "/clear"),
+            (Who::Command, "ls"),
+            (Who::Output, "a.txt"),
+        ]
+    );
+}
+
+#[test]
+fn text_beside_an_interruption_stays_and_an_open_reminder_is_the_owners() {
+    let file = concat!(
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:03Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"},{"type":"text","text":"Use the other file"}]}}"#,
+        "\n",
+        r#"{"type":"user","timestamp":"2026-12-28T09:12:04Z","message":{"role":"user","content":"Real <system-reminder>not closed"}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Claude, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Owner, "Use the other file"),
+            (Who::Owner, "Real <system-reminder>not closed"),
+        ]
+    );
+}
+
+#[test]
+fn the_blocks_of_a_line_keep_their_order() {
+    let file = concat!(
+        r#"{"type":"assistant","timestamp":"2026-12-28T09:12:05Z","message":{"role":"assistant","content":[{"type":"text","text":"First"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}},{"type":"text","text":"Then"}]}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Claude, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Agent, "First"),
+            (Who::Command, "Bash\nls"),
+            (Who::Agent, "Then"),
+        ]
+    );
+}
+
+#[test]
+fn a_line_of_only_spaces_gives_nothing() {
+    let file = concat!(
+        "   \n",
+        r#"{"type":"user","message":{"role":"user","content":"Before"}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Claude, file.as_bytes());
+    assert_eq!(shape(&entries), vec![(Who::Owner, "Before")]);
 }

@@ -86,14 +86,15 @@ impl<W: Write> Writer<W> {
     }
 }
 
-/// One `~` more than the longest run of `~` that starts a line of the text, and at least four, so
-/// that no line of the text can close the fence.
+/// One `~` more than the longest run of `~` anywhere in the text, and at least four, so that no
+/// line of the text can close the fence, indented or not.
 fn fence_for(text: &str) -> String {
-    let longest = text
-        .lines()
-        .map(|line| line.bytes().take_while(|b| *b == b'~').count())
-        .max()
-        .unwrap_or(0);
+    let mut longest = 0;
+    let mut run = 0;
+    for byte in text.bytes() {
+        run = if byte == b'~' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
     "~".repeat(longest.max(3) + 1)
 }
 

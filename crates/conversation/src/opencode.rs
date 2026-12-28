@@ -1,18 +1,19 @@
 //! The messages of an OpenCode session, as its server gives them (`GET /api/session/ID/message`),
 //! one element of the `data` list at a time.
 
-use crate::{parse, Entry, Who};
+use crate::{missing, parse, record, text_entry, Entry, Who};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-/// The entries of one message, in order. Reasoning is left out; a part or message that is not
-/// known is named as missing.
+/// The entries of one message, in order.
 pub fn entries(message: &Value) -> Vec<Entry> {
     let created = time_of(&message["time"]["created"]);
     match message["type"].as_str() {
-        Some("user") => text_entry(created, Who::Owner, &message["text"])
-            .into_iter()
-            .collect(),
+        Some("user") => {
+            let mut out = record::user_text(created, message["text"].as_str().unwrap_or(""));
+            out.extend(files(created, &message["files"]));
+            out
+        }
         Some("assistant") => message["content"]
             .as_array()
             .into_iter()
@@ -27,22 +28,39 @@ pub fn entries(message: &Value) -> Vec<Entry> {
     }
 }
 
+fn files(at: Option<DateTime<Utc>>, files: &Value) -> Vec<Entry> {
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|file| {
+            let picture = file["mime"]
+                .as_str()
+                .is_some_and(|mime| mime.starts_with("image/"));
+            let text = if picture {
+                "a picture"
+            } else {
+                "a part of type file"
+            };
+            missing(at, text)
+        })
+        .collect()
+}
+
 fn part_entries(part: &Value, at: Option<DateTime<Utc>>) -> Vec<Entry> {
     match part["type"].as_str() {
-        Some("text") => text_entry(at, Who::Agent, &part["text"])
+        Some("text") => text_entry(at, Who::Agent, part["text"].as_str().unwrap_or(""))
             .into_iter()
             .collect(),
         Some("tool") => tool_entries(part, at),
-        Some("reasoning") => Vec::new(),
-        kind => vec![missing(
-            at,
-            &format!("a part of type {}", kind.unwrap_or("unknown")),
-        )],
+        _ => record::gap(at, part),
     }
 }
 
+/// A tool's call, then its output, then what OpenCode shortened and the error of a failed tool.
 fn tool_entries(part: &Value, at: Option<DateTime<Utc>>) -> Vec<Entry> {
     let started = time_of(&part["time"]["created"]).or(at);
+    let completed = time_of(&part["time"]["completed"]).or(started);
     let state = &part["state"];
     let mut out = vec![Entry {
         at: started,
@@ -50,12 +68,7 @@ fn tool_entries(part: &Value, at: Option<DateTime<Utc>>) -> Vec<Entry> {
         text: parse::call(part["name"].as_str().unwrap_or(""), &state["input"]),
     }];
     if !state["content"].is_null() {
-        let completed = time_of(&part["time"]["completed"]).or(started);
-        out.push(Entry {
-            at: completed,
-            who: Who::Output,
-            text: parse::output(&state["content"]),
-        });
+        out.extend(record::output_entries(completed, &state["content"]));
         if state["metadata"]["truncated"] == true {
             out.push(missing(
                 completed,
@@ -63,25 +76,12 @@ fn tool_entries(part: &Value, at: Option<DateTime<Utc>>) -> Vec<Entry> {
             ));
         }
     }
+    out.extend(text_entry(
+        completed,
+        Who::Output,
+        state["error"]["message"].as_str().unwrap_or(""),
+    ));
     out
-}
-
-fn text_entry(at: Option<DateTime<Utc>>, who: Who, text: &Value) -> Option<Entry> {
-    text.as_str()
-        .filter(|text| !text.is_empty())
-        .map(|text| Entry {
-            at,
-            who,
-            text: text.to_string(),
-        })
-}
-
-fn missing(at: Option<DateTime<Utc>>, text: &str) -> Entry {
-    Entry {
-        at,
-        who: Who::Missing,
-        text: text.to_string(),
-    }
 }
 
 fn time_of(millis: &Value) -> Option<DateTime<Utc>> {
@@ -168,6 +168,77 @@ mod tests {
         assert_eq!(read.len(), 3);
         assert_eq!(read[1].who, Who::Output);
         assert_eq!(read[2].who, Who::Missing);
+    }
+
+    #[test]
+    fn a_failed_tool_gives_its_error_after_its_content() {
+        let message = json!({
+            "type": "assistant",
+            "time": { "created": 1798492345463_i64 },
+            "content": [{
+                "type": "tool",
+                "name": "shell",
+                "state": {
+                    "status": "error",
+                    "input": { "command": "make" },
+                    "content": [{ "type": "text", "text": "partial" }],
+                    "error": { "message": "exit 1" }
+                }
+            }]
+        });
+        assert_eq!(
+            shape(&entries(&message)),
+            vec![
+                (Who::Command, "shell\nmake"),
+                (Who::Output, "partial"),
+                (Who::Output, "exit 1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_in_a_tool_output_and_attached_files_are_named() {
+        let user = json!({
+            "type": "user",
+            "time": { "created": 1798492345463_i64 },
+            "text": "See these",
+            "files": [
+                { "type": "file", "mime": "image/png", "url": "data:image/png;base64,AAAA" },
+                { "type": "file", "mime": "application/pdf", "url": "data:application/pdf;base64,AAAA" }
+            ]
+        });
+        assert_eq!(
+            shape(&entries(&user)),
+            vec![
+                (Who::Owner, "See these"),
+                (Who::Missing, "a picture"),
+                (Who::Missing, "a part of type file"),
+            ]
+        );
+        let tool = json!({
+            "type": "assistant",
+            "time": { "created": 1798492345463_i64 },
+            "content": [{
+                "type": "tool",
+                "name": "screenshot",
+                "state": {
+                    "status": "completed",
+                    "input": {},
+                    "content": [
+                        { "type": "image", "data": "AAAA" },
+                        { "type": "text", "text": "ok" }
+                    ]
+                }
+            }]
+        });
+        assert_eq!(
+            shape(&entries(&tool)),
+            vec![
+                (Who::Command, "screenshot"),
+                (Who::Missing, "a picture"),
+                (Who::Output, "ok"),
+            ]
+        );
     }
 
     fn from_millis(millis: i64) -> chrono::DateTime<chrono::Utc> {

@@ -22,16 +22,21 @@ fn entry(who: Who, text: &str) -> Entry {
 }
 
 /// The lines that stand outside the fences of entries, as a reader of the file sees them.
+/// A fence opens and closes on a line of only `~`, indented by up to three spaces; a lone CR ends
+/// a line too.
 fn outside_fences(text: &str) -> Vec<&str> {
     let mut fence: Option<usize> = None;
     let mut outside = Vec::new();
-    for line in text.lines() {
-        let tildes = line.chars().take_while(|c| *c == '~').count();
-        let only_tildes = tildes > 0 && tildes == line.len();
+    for line in text.split(['\n', '\r']) {
+        let unindented = line.trim_start_matches(' ');
+        let indent = line.len() - unindented.len();
+        let rest = unindented.trim_end();
+        let tildes = rest.len();
+        let fence_line = tildes > 0 && rest.bytes().all(|b| b == b'~') && indent <= 3;
         match fence {
-            Some(length) if only_tildes && tildes >= length => fence = None,
+            Some(length) if fence_line && tildes >= length => fence = None,
             Some(_) => {}
-            None if only_tildes && tildes >= 3 => fence = Some(tildes),
+            None if fence_line && tildes >= 3 => fence = Some(tildes),
             None => outside.push(line),
         }
     }
@@ -133,4 +138,23 @@ fn ten_megabytes_are_written_without_being_held() {
     assert_eq!(writer.finish().unwrap(), 10);
     assert_eq!(count, 10);
     assert!(counter.bytes >= 10 * 1024 * 1024);
+}
+
+#[test]
+fn a_closing_fence_can_not_come_from_indent_or_a_lone_cr() {
+    let tricky = "~~~~\n  ~~~~~\n\r~~~~~~ end\n### [2] User, 2026-12-28 09:12:03\nstill inside\n";
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out, "FIX-214", &[part("Claude Code")]).unwrap();
+    writer.part("Claude Code").unwrap();
+    writer.entry(&entry(Who::Owner, tricky)).unwrap();
+    writer.entry(&entry(Who::Agent, "after")).unwrap();
+    writer.finish().unwrap();
+
+    let text = String::from_utf8(out).unwrap();
+    let headings: Vec<&str> = outside_fences(&text)
+        .into_iter()
+        .filter(|line| line.starts_with("### ["))
+        .collect();
+    assert_eq!(headings.len(), 2);
+    assert!(headings[1].starts_with("### [2] Claude Code, "));
 }

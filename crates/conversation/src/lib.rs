@@ -4,11 +4,13 @@
 pub mod history;
 pub mod opencode;
 pub mod parse;
+mod record;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::io::{self, BufRead};
-use switchyard_proto::{AgentKind, MessageKind};
+use switchyard_proto::AgentKind;
 
 /// A longer line is not kept: it is a picture, or the output of a tool.
 pub const LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -106,31 +108,33 @@ fn take_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Taken>
 }
 
 fn entries_of_line(agent: AgentKind, bytes: &[u8]) -> Vec<Entry> {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return vec![missing(None, "a line that could not be understood")];
     };
-    let Some(line) = parse::from_value(agent, &value) else {
-        return Vec::new();
-    };
-    let at = line.at;
-    let messages = line.messages.into_iter().map(|(kind, text)| Entry {
-        at,
-        who: match kind {
-            MessageKind::Owner => Who::Owner,
-            MessageKind::Agent => Who::Agent,
-            MessageKind::Command => Who::Command,
-            MessageKind::Output => Who::Output,
-        },
-        text,
-    });
-    let missing_parts = line.missing.into_iter().map(|text| missing(at, &text));
-    messages.chain(missing_parts).collect()
+    match agent {
+        AgentKind::Claude => record::claude(&value),
+        AgentKind::Codex => record::codex(&value),
+        AgentKind::Opencode => Vec::new(),
+    }
 }
 
-fn missing(at: Option<DateTime<Utc>>, text: &str) -> Entry {
+/// What the record does not hold, said in its place.
+pub(crate) fn missing(at: Option<DateTime<Utc>>, text: &str) -> Entry {
     Entry {
         at,
         who: Who::Missing,
         text: text.to_string(),
     }
+}
+
+/// An entry of text; a text that is blank gives none.
+pub(crate) fn text_entry(at: Option<DateTime<Utc>>, who: Who, text: &str) -> Option<Entry> {
+    (!text.trim().is_empty()).then(|| Entry {
+        at,
+        who,
+        text: text.to_string(),
+    })
 }

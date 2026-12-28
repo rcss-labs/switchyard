@@ -1,12 +1,13 @@
-//! One line of a conversation file of Claude Code or Codex. Both formats are the tools' own and
-//! change between versions: what is not understood is left out. The texts are whole here; the
-//! search index cuts them.
+//! One line of a conversation file of Claude Code or Codex, as search indexes it. Both formats are
+//! the tools' own and change between versions: what is not understood is left out. The history
+//! reads the same lines in `record`, which keeps what the owner wrote.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use switchyard_proto::{AgentKind, MessageKind};
 
-#[derive(Debug, Default, PartialEq)]
+/// No `Debug`: the texts are conversation text.
+#[derive(Default, PartialEq)]
 pub struct Line {
     /// The id the tool resumes it with.
     pub conversation: Option<String>,
@@ -15,22 +16,14 @@ pub struct Line {
     pub title: Option<String>,
     pub at: Option<DateTime<Utc>>,
     pub messages: Vec<(MessageKind, String)>,
-    /// What is in the record but not in `messages`: a picture.
-    pub missing: Vec<String>,
 }
 
-/// None for broken JSON, a line without a `type`, and a line of an engine whose conversations are
-/// not read this way.
 pub fn line(agent: AgentKind, bytes: &[u8]) -> Option<Line> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
-    from_value(agent, &value)
-}
-
-pub fn from_value(agent: AgentKind, value: &Value) -> Option<Line> {
     let at = value["timestamp"].as_str().and_then(|t| t.parse().ok());
     let mut out = match agent {
-        AgentKind::Claude => claude(value)?,
-        AgentKind::Codex => codex(value)?,
+        AgentKind::Claude => claude(&value)?,
+        AgentKind::Codex => codex(&value)?,
         // Its conversations are not searched.
         AgentKind::Opencode => return None,
     };
@@ -43,7 +36,7 @@ fn text(value: &Value) -> Option<String> {
 }
 
 /// Text that the program put into a user message, not the owner.
-fn injected(text: &str) -> bool {
+pub(crate) fn injected(text: &str) -> bool {
     let start = text.trim_start();
     [
         "<command-",
@@ -160,7 +153,6 @@ fn claude(value: &Value) -> Option<Line> {
                             Some("tool_result") => out
                                 .messages
                                 .push((MessageKind::Output, output(&block["content"]))),
-                            Some("image") => out.missing.push("a picture".to_string()),
                             _ => {}
                         }
                     }
