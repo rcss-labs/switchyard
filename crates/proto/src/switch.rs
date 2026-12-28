@@ -61,7 +61,45 @@ pub struct EngineChoice {
 pub struct OnLimit {
     #[serde(default)]
     pub on: bool,
+    #[serde(deserialize_with = "known_engine_choices")]
     pub order: Vec<EngineChoice>,
+}
+
+/// Reads the entries that this build knows. An entry of a newer Core (an engine it does not
+/// name) is left out alone: the list and the thing that holds it are still read.
+fn known_entries<'de, D, T>(wire: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let values = Vec::<serde_json::Value>::deserialize(wire)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
+}
+
+pub(crate) fn known_engine_tabs<'de, D>(wire: D) -> Result<Vec<EngineTab>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    known_entries(wire)
+}
+
+fn known_engine_choices<'de, D>(wire: D) -> Result<Vec<EngineChoice>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    known_entries(wire)
+}
+
+/// A switch in a phase that this build does not know is no switch.
+pub(crate) fn known_switching<'de, D>(wire: D) -> Result<Option<Switching>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(wire)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 impl Default for OnLimit {
@@ -182,7 +220,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::{AgentKind, EngineChoice, OnLimit, Session, Settings, SwitchOption};
+    use crate::{AgentKind, EngineChoice, OnLimit, Session, Settings, SwitchOption, SwitchPhase};
     use serde_json::{json, Value};
 
     fn session_json(extra: Value) -> Session {
@@ -240,6 +278,54 @@ mod tests {
                 (AgentKind::Opencode, true),
             ]
         );
+    }
+
+    #[test]
+    fn an_unknown_engine_costs_only_its_entry() {
+        let session = session_json(json!({
+            "engines": [
+                {"agent": "claude", "conversation_id": "b"},
+                {"agent": "gemini", "conversation_id": "x"},
+                {"agent": "opencode", "conversation_id": "o"}
+            ],
+            "on_limit": {"on": true, "order": [{"agent": "gemini", "use": true}]}
+        }));
+        let agents: Vec<AgentKind> = session.engines.iter().map(|tab| tab.agent).collect();
+        assert_eq!(agents, vec![AgentKind::Claude, AgentKind::Opencode]);
+        let session_limit = session
+            .on_limit
+            .expect("the session keeps its limit switch");
+        assert!(session_limit.on);
+        assert!(session_limit.order.is_empty());
+
+        for on in [false, true] {
+            let settings: Settings = serde_json::from_value(json!({
+                "poll_interval_seconds": 30,
+                "on_limit": {"on": on, "order": [
+                    {"agent": "gemini", "use": true},
+                    {"agent": "codex", "use": true}
+                ]}
+            }))
+            .unwrap();
+            assert_eq!(settings.on_limit.on, on);
+            assert_eq!(
+                settings.on_limit.order,
+                vec![EngineChoice {
+                    agent: AgentKind::Codex,
+                    used: true
+                }]
+            );
+            assert_eq!(settings.poll_interval_seconds, 30);
+        }
+    }
+
+    #[test]
+    fn an_unknown_phase_is_no_switch() {
+        let session = session_json(json!({"switching": {"to": "claude", "phase": "sleeping"}}));
+        assert!(session.switching.is_none());
+        assert_eq!(session.id, "s1");
+        let known = session_json(json!({"switching": {"to": "claude", "phase": "asks"}}));
+        assert_eq!(known.switching.map(|s| s.phase), Some(SwitchPhase::Asks));
     }
 
     #[test]

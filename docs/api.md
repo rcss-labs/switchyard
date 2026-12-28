@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `launcher`: see "Desktop search") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -40,7 +40,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.switch_options` | `{id}` | `SwitchOption[]`, one for each engine (see "Switching the engine") |
 | `sessions.switch_engine` | `{id, agent, remark?, when?, accept_gaps?}` | `Session` (see "Switching the engine") |
 | `sessions.switch_cancel` | `{id}` | `Session` (see "Switching the engine") |
-| `sessions.conversation` | `{id, agent, from?, count?}` | `ConversationView`, `key` `"AGENT:ID"` (see "Switching the engine") |
+| `sessions.conversation` | `{id, agent, from?, count?}` | `ConversationView`, `key` `"ENGINE:CONVERSATION_ID"` (see "Switching the engine") |
 | `sessions.on_limit` | `{id, on_limit?}` | `Session` (see "Switching the engine") |
 | `sessions.circles` | `{id}` | `{tries}` |
 | `sessions.circles_quiet` | `{id, quiet}` | `Session` |
@@ -1285,10 +1285,12 @@ SwitchOption          {agent, available, reason?, warning?, has_tab?, limit_reac
   - `unavailable`: the new engine cannot start there,
   - `busy`: another change of this agent is under way.
 - `sessions.switch_cancel {id}` ends a switch that waits (for the running turn, or for an answer to `asks`).
-- `sessions.conversation {id, agent, from?, count?}` gives a page of one engine's conversation, in the shape of `ConversationView`; `key` is `"AGENT:ID"`.
-- `sessions.on_limit {id, on_limit?}` sets the limit switch of one agent; without `on_limit` the agent goes back to the setting. Stored in `Session.on_limit`.
+- `sessions.conversation {id, agent, from?, count?}` gives a page of one engine's conversation, in the shape of `ConversationView`; `key` is `ENGINE:CONVERSATION_ID`, for example `codex:c1`.
+- `sessions.on_limit {id, on_limit?}` sets the limit switch of one agent; without `on_limit` the agent goes back to the setting. Stored in `Session.on_limit`. Both answer the `Session`.
+- A process of an agent is refused by `sessions.switch_engine`, `sessions.on_limit` and a `settings.save` that changes `on_limit`, as it is refused for questions.
 - Limit switching: `on` and the order of `use: true` engines. OpenCode tells no limits, so nothing goes on by itself from it at its own limit.
-- Events: `terminal_type` with `reason` `wind_down` (the agent finishes its turn, then its engine is switched) and `check_empty` (the steps are empty: the app only answers). See "Limits".
+- Going back: when the limit of an engine higher in the order is over, the agent goes back to it, also when the engine it has still has room. Its conversation resumes with a handover that covers only what happened since it was paused. If that conversation is gone, it starts a new one with the full handover, and the owner is told.
+- Events: `terminal_type` with `reason` `wind_down` (the agent finishes its turn, then its engine is switched) or `check_empty` (the steps are empty: the app only answers). Both use the checks of "Typing after a reset", except `no_mark`, since they need no `limit_stop`. `wind_down` types its steps. `check_empty` types nothing and answers `typed: true` when the prompt line is empty. Without `submitted_at` both answer `failed`. An event with any other reason gets no answer.
 - A Runner before 0.1.33 has none of the switch operations: the app says "Update Switchyard on this computer to switch the engine."
 - The first message is at most 48 KB (`48 * 1024` bytes).
 

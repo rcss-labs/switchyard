@@ -1375,6 +1375,29 @@ mod tests {
         assert_eq!(refused.code, error_code::INVALID_PARAMS);
     }
 
+    #[test]
+    fn a_switch_call_refuses_an_empty_or_long_id() {
+        let long = "x".repeat(257);
+        let calls = [
+            ("sessions.switch_options", json!({})),
+            ("sessions.switch_engine", json!({"agent": "codex"})),
+            ("sessions.switch_cancel", json!({})),
+            ("sessions.conversation", json!({"agent": "claude"})),
+            ("sessions.on_limit", json!({})),
+        ];
+        for (method, params) in calls {
+            for id in ["", long.as_str()] {
+                let mut with_id = params.clone();
+                with_id["id"] = json!(id);
+                let refused = Call::parse(method, &with_id)
+                    .unwrap()
+                    .validate()
+                    .unwrap_err();
+                assert_eq!(refused.code, error_code::INVALID_PARAMS, "{method}");
+            }
+        }
+    }
+
     const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
 
     /// Every method of the servers with params that fit; `server` is what is saved.
