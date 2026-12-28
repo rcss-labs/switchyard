@@ -1923,6 +1923,44 @@ async fn a_switch_says_when_a_process_of_the_old_engine_does_not_end() {
     let engine = engine(&rig);
     let switch = engine.switch_for_test(&id).unwrap();
     A_PROCESS_STAYS.store(true, std::sync::atomic::Ordering::SeqCst);
-    let why = switch.stop().await.unwrap_err().message;
-    assert!(why.contains("does not end"), "{why}");
+    // Also on a second try, which finds no run any more.
+    for _ in 0..2 {
+        let why = switch.stop().await.unwrap_err().message;
+        assert!(why.contains("does not end"), "{why}");
+    }
+    A_PROCESS_STAYS.store(false, std::sync::atomic::Ordering::SeqCst);
+    switch.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_after_core_forgot_a_switch_still_offers_continue() {
+    for how in ["quit", "take over"] {
+        let mut rig = rig().await;
+        let (id, _yard, _) = core_restarted_while_stopping(&mut rig, false).await;
+        if how == "quit" {
+            rig.ok("runs.stop_all", json!({"reason": "app_quit"})).await;
+        } else {
+            rig.claim_error(&id, json!({"take_over": true})).await;
+        }
+        let now = rig
+            .wait_for(&id, "interrupted", |s| s.get("interruption").is_some())
+            .await;
+        assert_eq!(now["waiting_reason"], "interrupted", "{how}: {now}");
+    }
+}
+
+/// As while the loop resumes the agent: whoever holds it, it is not a switch.
+#[tokio::test]
+async fn continue_waits_for_whatever_else_holds_the_agent() {
+    let mut rig = rig().await;
+    let id = cut_off(&mut rig).await;
+    let engine = engine(&rig);
+    let held = engine.switch_for_test(&id).unwrap();
+    let mut owner = Client::connect(&rig.cfg.socket_path).await;
+    owner.send(1, "sessions.continue", json!({"id": id})).await;
+    let early = tokio::time::timeout(Duration::from_millis(500), owner.recv_forever()).await;
+    assert!(early.is_err(), "{early:?}");
+    drop(held);
+    let answer = owner.recv_forever().await.unwrap();
+    assert!(answer.get("error").is_none(), "{answer}");
 }
