@@ -58,7 +58,7 @@ fn is_free(agent: AgentKind, all: &[Candidate], now: DateTime<Utc>) -> bool {
     })
 }
 
-/// The engine that goes on at a limit of `working`: the first ticked one after it in the order
+/// The engine that goes on at a limit of `working`: the first other ticked one in the order
 /// that is free. None when switching at a limit is off.
 #[allow(dead_code)]
 pub(super) fn next(
