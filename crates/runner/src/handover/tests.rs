@@ -507,3 +507,92 @@ async fn an_opencode_reading_that_does_not_end_is_stopped_with_its_group() {
     // SAFETY: signal 0 only asks whether the process is there.
     assert_ne!(unsafe { libc::kill(child, 0) }, 0);
 }
+
+fn handed_over() -> String {
+    format!(
+        "{TAKES_OVER}Claude Code in this folder.\n\nThe whole history is in /w/.switchyard/handover-s-1.md."
+    )
+}
+
+const HANDED_OVER_LINE: &str = "a message of Switchyard that handed the work over";
+
+#[tokio::test]
+async fn a_handover_message_is_not_the_owners() {
+    let host = Host::new();
+    host.codex(
+        "x-1",
+        &[
+            codex_said("user_message", 1, &handed_over()),
+            codex_said("user_message", 2, "and the tests"),
+        ],
+    );
+    // A new OpenCode conversation has Switchyard's instructions ahead of its first message.
+    let told = line("owner", &format!("How to use yard.\n\n{}", handed_over()));
+    host.yard(&format!("printf '%s\\n' '{}'", told.replace('\'', "'\\''")));
+    let engines = vec![
+        ask(AgentKind::Codex, &["x-1"]),
+        ask(AgentKind::Opencode, &["ses_1"]),
+    ];
+
+    let written = host.write("s-1", engines.clone()).await;
+
+    assert!(written.gaps.is_empty(), "{:?}", written.gaps);
+    assert_eq!(written.first.as_ref().unwrap().text, "and the tests");
+    assert_eq!(
+        texts(&written.latest),
+        [
+            (1, HANDED_OVER_LINE),
+            (2, HANDED_OVER_LINE),
+            (3, "and the tests")
+        ]
+    );
+    assert!(written.latest[..2].iter().all(|e| e.who == Who::Missing));
+    let file = read(&written);
+    assert!(!file.contains(TAKES_OVER), "{file}");
+    assert!(file.contains(HANDED_OVER_LINE), "{file}");
+    let page = host.page(engines[0].clone(), None, 5).await;
+    assert!(page.entries[0].who == Who::Missing);
+    assert_eq!(page.entries[0].text, HANDED_OVER_LINE);
+}
+
+#[tokio::test]
+async fn an_owners_text_with_the_same_first_words_stays() {
+    let host = Host::new();
+    let own = format!("{TAKES_OVER}Dana: finish the login page.");
+    let quoted = format!("Why did it say this?\n\n{}", handed_over());
+    host.codex(
+        "x-1",
+        &[
+            codex_said("user_message", 1, &own),
+            codex_said("user_message", 2, &quoted),
+        ],
+    );
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Codex, &["x-1"])])
+        .await;
+    assert_eq!(
+        texts(&written.latest),
+        [(1, own.as_str()), (2, quoted.as_str())]
+    );
+    assert!(written.latest.iter().all(|e| e.who == Who::Owner));
+}
+
+#[tokio::test]
+async fn the_file_has_a_mark_where_the_engine_was_paused() {
+    let host = Host::new();
+    host.claude("c-1", &[claude_said("user", 1, "the task")]);
+    host.codex("x-1", &[codex_said("agent_message", 4, "codex works")]);
+    let paused_at = |minute| {
+        let mut claude = ask(AgentKind::Claude, &["c-1"]);
+        claude.since = Some(at(minute).parse().unwrap());
+        vec![claude, ask(AgentKind::Codex, &["x-1"])]
+    };
+
+    let file = read(&host.write("s-1", paused_at(2)).await);
+    assert!(
+        file.contains("~~~~\n\n> Claude Code was paused here.\n\n\n## Codex\n\n### [2] Codex"),
+        "{file}"
+    );
+    let file = read(&host.write("s-1", paused_at(5)).await);
+    assert!(!file.contains("paused here"), "{file}");
+}

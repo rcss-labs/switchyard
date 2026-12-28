@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use switchyard_conversation::history::{Part, Writer};
-use switchyard_conversation::{Entry, Who, UNREADABLE_LINE};
+use switchyard_conversation::{Entry, Who, TAKES_OVER, UNREADABLE_LINE};
 use switchyard_proto::{kinds, AgentKind};
 use switchyard_workspace::git::Git;
 
@@ -105,6 +105,8 @@ const CUT_MARK: &str = "\n[…]\n";
 const STOP_GRACE: Duration = Duration::from_secs(6);
 /// The exit code of `yard conversation` for a session OpenCode does not have.
 const UNKNOWN_SESSION: i32 = 4;
+/// What stands in the history for a message by which an earlier switch handed the work over.
+const HANDED_OVER: &str = "a message of Switchyard that handed the work over";
 
 /// What one engine's conversations hold.
 struct Conversations {
@@ -145,16 +147,28 @@ impl Sources<'_> {
             .collect();
         let order = in_order(&read);
 
+        // Where the engine that comes back was paused: nothing after it, no mark.
+        let paused = engines
+            .iter()
+            .filter_map(|engine| Some((engine.since?, engine.agent)))
+            .min_by_key(|(since, _)| *since);
+        let mark = paused.and_then(|(since, agent)| {
+            let after = |&(engine, entry): &(usize, usize)| {
+                read[engine].entries[entry].at.is_some_and(|at| at > since)
+            };
+            let place = order.iter().position(after)?;
+            Some((place, agent))
+        });
+
         std::fs::create_dir_all(&state)?;
         let path = state.join(format!("handover-{session_id}.md"));
         let beside = state.join(format!(".tmp-{}", uuid_like()));
-        let count = write_history(&beside, title, &read, &order)
+        let count = write_history(&beside, title, &read, &order, mark)
             .and_then(|count| std::fs::rename(&beside, &path).map(|()| count));
         let count = count.inspect_err(|_| {
             let _ = std::fs::remove_file(&beside);
         })?;
 
-        let since = engines.iter().filter_map(|engine| engine.since).min();
         let numbered = |at: usize| {
             let (engine, entry) = order[at];
             let entry = &read[engine].entries[entry];
@@ -169,10 +183,6 @@ impl Sources<'_> {
         };
         let entry_at = |&(engine, entry): &(usize, usize)| &read[engine].entries[entry];
         let first = order.iter().position(|at| entry_at(at).who == Who::Owner);
-        let since_first = since.and_then(|since| {
-            let after = |at: &(usize, usize)| entry_at(at).at.is_some_and(|at| at > since);
-            order.iter().position(after).map(|at| at as u32 + 1)
-        });
         let mut latest = Vec::new();
         let mut bytes = 0;
         for at in (0..order.len()).rev() {
@@ -190,7 +200,7 @@ impl Sources<'_> {
             count,
             first: first.map(numbered),
             latest,
-            since_first,
+            since_first: mark.map(|(place, _)| place as u32 + 1),
             gaps: read.into_iter().flat_map(|engine| engine.gaps).collect(),
         })
     }
@@ -284,6 +294,12 @@ impl Sources<'_> {
             let gap = format!("The conversation of {name} could not be {what}.");
             if !gaps.contains(&gap) {
                 gaps.push(gap);
+            }
+        }
+        for entry in &mut entries {
+            if handed_over(ask.agent, entry) {
+                entry.who = Who::Missing;
+                entry.text = HANDED_OVER.into();
             }
         }
         let unreadable = entries
@@ -423,6 +439,15 @@ impl Sources<'_> {
     }
 }
 
+/// Whether the entry is the handover of an earlier switch, which the record has as the owner's.
+/// It would nest at each switch. A new OpenCode conversation has Switchyard's instructions ahead
+/// of it.
+fn handed_over(agent: AgentKind, entry: &Entry) -> bool {
+    let begins = entry.text.starts_with(TAKES_OVER)
+        || (agent == AgentKind::Opencode && entry.text.contains(&format!("\n\n{TAKES_OVER}")));
+    entry.who == Who::Owner && begins && entry.text.contains("/.switchyard/handover-")
+}
+
 /// The place (engine, entry) of every entry, oldest first. The entries of one engine keep their
 /// order; one without a time goes with the one before it.
 fn in_order(read: &[Conversations]) -> Vec<(usize, usize)> {
@@ -446,6 +471,7 @@ fn write_history(
     title: &str,
     read: &[Conversations],
     order: &[(usize, usize)],
+    mark: Option<(usize, AgentKind)>,
 ) -> std::io::Result<u32> {
     let parts: Vec<Part> = read
         .iter()
@@ -463,7 +489,10 @@ fn write_history(
         .open(path)?;
     let mut writer = Writer::new(BufWriter::new(file), title, &parts)?;
     let mut current = None;
-    for &(engine, place) in order {
+    for (at, &(engine, place)) in order.iter().enumerate() {
+        if let Some((_, paused)) = mark.filter(|(before, _)| *before == at) {
+            writer.note(&format!("{} was paused here.", kinds::of(paused).name))?;
+        }
         if current != Some(engine) {
             writer.part(kinds::of(read[engine].agent).name)?;
             current = Some(engine);

@@ -15,6 +15,9 @@ use switchyard_proto::AgentKind;
 /// The text of the entry in the place of a line that is not JSON.
 pub const UNREADABLE_LINE: &str = "a line that could not be understood";
 
+/// The first words of the message by which Switchyard hands the work of one engine to another.
+pub const TAKES_OVER: &str = "You continue the work of ";
+
 /// A longer line is not kept: it is a picture, or the output of a tool.
 pub const LINE_BYTES: usize = 8 * 1024 * 1024;
 
