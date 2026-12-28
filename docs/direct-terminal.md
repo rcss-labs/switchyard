@@ -235,3 +235,14 @@ Chosen, told to the owner:
 3. At start every open agent resumes, two at a time, the one on screen first; agents not used for 3 days wait for a click on Start.
 4. Quitting while agents work: Quit or Cancel.
 5. An old Runner on a host is updated on a click, because it stops the agents there.
+
+## 11. Switching the engine of an agent (0.1.33)
+
+An agent can go on with another engine, in the same terminal. The switch is in [agents.md](agents.md#go-on-with-another-engine).
+
+- The terminal stays, and its `yard run` stays with it. Core asks it to stop the running engine and to wait for the next launch. The next launch is the other engine.
+- The old engine is stopped the usual way, and the switch waits until it is gone.
+- The launch of the new engine is built after that stop, not before. Built earlier, it would miss the last words of the old engine, which go into the handover.
+- An agent that runs in a terminal of yours, outside the app, goes on in that terminal.
+- Without a waiting `yard run`, a terminal is opened as for any launch.
+- A remote host needs Switchyard 0.1.33 or newer for these launch operations. An older one: "Update Switchyard on this computer to switch the engine."

@@ -43,10 +43,14 @@ Then `yard run` shows OpenCode's usual screen in the terminal.
 - **Usage and cost**, as OpenCode counts them. A model without a price shows a cost of 0.
 - **Rules** from `AGENTS.md`, your own and those of the repository and the folders above it.
 - **Remote hosts**, when OpenCode 2 is installed on the host and Switchyard there is 0.1.28 or newer. A host checks who may answer from 0.1.29 on; see [Keys](#keys).
+- **Going on with another engine.** An OpenCode agent can go on with Claude Code or Codex, and the other way round. Use "+" on the tab bar, or "Continue with another engine" in the agent's menu. Switchyard reads the OpenCode conversation through OpenCode's own server, and the new engine gets it. Reading it for a switch has not been tried with the real program yet. See [Go on with another engine](agents.md#go-on-with-another-engine).
+
+## Limits
+
+OpenCode tells no limits: nothing goes on by itself from it at its own limit. An OpenCode agent gets no limit line. To go on with another engine, choose it by hand.
 
 ## Not yet
 
-- Limits of a plan
 - Search of conversations
 - Steps and progress
 - Skills and plugins
@@ -121,7 +125,7 @@ The agent goes on. Answer it in its terminal. If the agent had a first message t
 ## Small things
 
 - On a Mac, **Stop** ends what an OpenCode agent started, its server too. A program that leaves the program that started it within half a second can still go on running after **Stop**.
-- After you type `/new` in the screen, **Continue** opens the older conversation, not the new one.
+- After you type `/new` in the screen, Switchyard follows the new conversation, and **Continue** opens it. The older conversation is kept.
 - Right after a resume, text that you type as soon as the screen looks ready may need a second Enter.
 
 ## Memory
