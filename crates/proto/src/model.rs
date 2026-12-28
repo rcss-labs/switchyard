@@ -615,6 +615,15 @@ pub struct Session {
     pub running: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::account::Account>,
+    /// The engines of the agent, in the order of first use. Left out while there is one engine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engines: Vec<crate::switch::EngineTab>,
+    /// The switch of the engine that is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching: Option<crate::switch::Switching>,
+    /// Switching at a limit for this agent. Left out while the agent follows Settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_limit: Option<crate::switch::OnLimit>,
 }
 
 pub(crate) fn is_zero(n: &u32) -> bool {
@@ -1011,6 +1020,8 @@ pub struct Settings {
     pub obsidian_export_dir: String,
     /// Look for new releases in the background. "Check now" works either way.
     pub check_for_updates: bool,
+    /// Switching at a limit, for every agent that has no setting of its own.
+    pub on_limit: crate::switch::OnLimit,
     /// Full path of `claude` on this computer (`~/` allowed). Empty: found automatically.
     pub claude_path: String,
     /// Full path of `codex` on this computer (`~/` allowed). Empty: found automatically.
@@ -1152,6 +1163,7 @@ impl Default for Settings {
             finish_defaults: FinishSteps::default(),
             obsidian_export_dir: String::new(),
             check_for_updates: true,
+            on_limit: crate::switch::OnLimit::default(),
             claude_path: String::new(),
             codex_path: String::new(),
             opencode_path: String::new(),

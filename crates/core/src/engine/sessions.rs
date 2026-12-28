@@ -118,6 +118,9 @@ impl Engine {
             .unwrap_or_else(|| "Untitled agent".into());
         let session = Session {
             account: None,
+            engines: Vec::new(),
+            switching: None,
+            on_limit: None,
             files: None,
             running: 0,
             id: id.clone(),

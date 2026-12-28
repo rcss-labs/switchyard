@@ -16,6 +16,9 @@ fn at(hour: u32, minute: u32) -> DateTime<Utc> {
 fn session(id: &str, state: SessionState) -> Session {
     Session {
         account: None,
+        engines: Vec::new(),
+        switching: None,
+        on_limit: None,
         files: None,
         running: 0,
         id: id.into(),

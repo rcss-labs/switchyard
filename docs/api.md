@@ -37,6 +37,11 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
 | `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
 | `sessions.tell` | `{id, text}` | `{type: Step[]}` (see "Circles, collisions and limits", also the next six) |
+| `sessions.switch_options` | `{id}` | `SwitchOption[]`, one for each engine (see "Switching the engine") |
+| `sessions.switch_engine` | `{id, agent, remark?, when?, accept_gaps?}` | `Session` (see "Switching the engine") |
+| `sessions.switch_cancel` | `{id}` | `Session` (see "Switching the engine") |
+| `sessions.conversation` | `{id, agent, from?, count?}` | `ConversationView`, `key` `"AGENT:ID"` (see "Switching the engine") |
+| `sessions.on_limit` | `{id, on_limit?}` | `Session` (see "Switching the engine") |
 | `sessions.circles` | `{id}` | `{tries}` |
 | `sessions.circles_quiet` | `{id, quiet}` | `Session` |
 | `collisions.list`, `collisions.notes` | none | `Collision[]`, `string[]` |
@@ -1217,7 +1222,7 @@ Limits      {tools: ToolLimits[], waiting: [{session_id, continues_at?}], sugges
 ToolLimits  {agent, host?, plan?, source, problem?, credits?, continues_itself?, windows: LimitWindow[]}
 LimitWindow {id, minutes, used_percent?, resets_at?, as_of, full_at?, outlook, reached}
 Session.limit_stop? {agent, window?, resets_at?, continued}
-terminal_type {type_id, session_id, client_id, steps: Step[], reason: "limit_reset", submitted_at?}   (event)
+terminal_type {type_id, session_id, client_id, steps: Step[], reason: "limit_reset" | "wind_down" | "check_empty", submitted_at?}   (event)
 terminals.typed {type_id, typed, reason?} -> {}
 ```
 
@@ -1257,6 +1262,34 @@ With Claude Code 2.1.357 and Codex 0.163.0, temporary `HOME`s without a login an
 | A message typed while the tool works | Both take it after the running tool call, in the same turn, with a `UserPromptSubmit` |
 
 Not tested: a real plan limit of either service, and a Team plan.
+
+## Switching the engine
+
+Capability `engine_switch`. An agent can change its engine (Claude Code, Codex, OpenCode) and keep its conversation: the conversation of the old engine is written to a history file that the new one reads. Switching by itself is off at first, and it is only for an agent that has reached its limit.
+
+```
+Session.engines?      EngineTab[]   (left out while there is one engine; else one entry per engine, in order of first use)
+EngineTab             {agent, conversation_id?, earlier_conversations?, agent_started?, paused_at?, limit_resets_at?, by_itself?}
+Session.switching?    {to, phase, gaps?, by_itself?}   phase: finishing | stopping | reading | asks | starting
+Session.on_limit?     OnLimit   (absent while the agent follows Settings)
+Settings.on_limit     OnLimit   {on, order: [{agent, use}]}; a fresh install: off, all three used, in the order claude, codex, opencode
+SwitchOption          {agent, available, reason?, warning?, has_tab?, limit_reached?, resets_at?}
+```
+
+- The working engine's entry in `engines` keeps only `agent` and `by_itself`; its other values are the session's own (`conversation_id`, `earlier_conversations`, `agent_started`). `Session.conversations_of(agent)` and `all_conversations()` read all of them; a client that does not know `engines` sees the working engine only.
+- `sessions.switch_options {id}` gives every engine once, with why it cannot be chosen (`reason`), a `warning` (for an engine that is signed out) and whether it has a tab.
+- `sessions.switch_engine {id, agent, remark?, when?, accept_gaps?}` answers as soon as the checks have passed; the rest goes on in the background and `Session.switching` shows it. `when` is `finished` (after the running turn) or `now`. `accept_gaps` says the owner accepts a conversation that could not be read in full. `remark` is the owner's note for the new engine, at most 16 KB; it is never written to a log. Refusals are -32005 with `data.why`:
+  - `working`: the agent works or asks and no `when` was sent,
+  - `gaps`: a conversation cannot be read and `accept_gaps` was not sent,
+  - `unavailable`: the new engine cannot start there,
+  - `busy`: another change of this agent is under way.
+- `sessions.switch_cancel {id}` ends a switch that waits (for the running turn, or for an answer to `asks`).
+- `sessions.conversation {id, agent, from?, count?}` gives a page of one engine's conversation, in the shape of `ConversationView`; `key` is `"AGENT:ID"`.
+- `sessions.on_limit {id, on_limit?}` sets the limit switch of one agent; without `on_limit` the agent goes back to the setting. Stored in `Session.on_limit`.
+- Limit switching: `on` and the order of `use: true` engines. OpenCode tells no limits, so nothing goes on by itself from it at its own limit.
+- Events: `terminal_type` with `reason` `wind_down` (the agent finishes its turn, then its engine is switched) and `check_empty` (the steps are empty: the app only answers). See "Limits".
+- A Runner before 0.1.33 has none of the switch operations: the app says "Update Switchyard on this computer to switch the engine."
+- The first message is at most 48 KB (`48 * 1024` bytes).
 
 ## Questions
 

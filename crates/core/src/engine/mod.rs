@@ -684,7 +684,12 @@ impl Api for Engine {
             Call::RunsClaim(_)
             | Call::RunsStopAll(_)
             | Call::TerminalsRegister(_)
-            | Call::ConnectorsConnect(_) => Err(unknown_method(&call)),
+            | Call::ConnectorsConnect(_)
+            | Call::SessionsSwitchOptions(_)
+            | Call::SessionsSwitchEngine(_)
+            | Call::SessionsSwitchCancel(_)
+            | Call::SessionsConversation(_)
+            | Call::SessionsOnLimit(_) => Err(unknown_method(&call)),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,

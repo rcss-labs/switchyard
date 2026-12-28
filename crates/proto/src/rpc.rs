@@ -261,6 +261,10 @@ pub const CAPABILITY_LIMITS: &str = "limits";
 
 /// `terminal_type.reason`: the limit has reset.
 pub const TYPE_LIMIT_RESET: &str = "limit_reset";
+/// `terminal_type.reason`: the agent is finishing its turn, then its engine is switched.
+pub const TYPE_WIND_DOWN: &str = "wind_down";
+/// `terminal_type.reason`: the steps are empty: the app only answers.
+pub const TYPE_CHECK_EMPTY: &str = "check_empty";
 
 /// In `capabilities` of `system.ping`: Core has `pulls.*`.
 pub const CAPABILITY_PULLS: &str = "pulls";
@@ -318,6 +322,9 @@ pub const CAPABILITY_DATABASES: &str = "databases";
 pub const CAPABILITY_AGENT_OPENCODE: &str = "agent_opencode";
 /// `telemetry.*` and the setting `telemetry`.
 pub const CAPABILITY_TELEMETRY: &str = "telemetry";
+/// Core has `sessions.switch_*`, `sessions.conversation` and `sessions.on_limit`, and
+/// `Session.engines`, `Session.switching` and `Session.on_limit`.
+pub const CAPABILITY_ENGINE_SWITCH: &str = "engine_switch";
 
 pub mod method {
     pub const SERVERS_LIST: &str = "servers.list";
@@ -374,6 +381,11 @@ pub mod method {
     pub const HOOK_ANSWER: &str = "hook.answer";
     pub const HOOK_STATUS_LINE: &str = "hook.status_line";
     pub const SESSIONS_TELL: &str = "sessions.tell";
+    pub const SESSIONS_SWITCH_OPTIONS: &str = "sessions.switch_options";
+    pub const SESSIONS_SWITCH_ENGINE: &str = "sessions.switch_engine";
+    pub const SESSIONS_SWITCH_CANCEL: &str = "sessions.switch_cancel";
+    pub const SESSIONS_CONVERSATION: &str = "sessions.conversation";
+    pub const SESSIONS_ON_LIMIT: &str = "sessions.on_limit";
     pub const SESSIONS_CIRCLES: &str = "sessions.circles";
     pub const SESSIONS_CIRCLES_QUIET: &str = "sessions.circles_quiet";
     pub const COLLISIONS_LIST: &str = "collisions.list";

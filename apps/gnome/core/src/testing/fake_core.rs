@@ -1404,6 +1404,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     .unwrap_or(data.settings.remote_control);
             let session = Session {
                 progress: None,
+                engines: Vec::new(),
+                switching: None,
+                on_limit: None,
                 circles: None,
                 circles_quiet: false,
                 collisions: 0,
