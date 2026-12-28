@@ -43,6 +43,8 @@ SyDialog {
     property bool agentPicked: false
     /// A suggestion that came while another place was chosen: put in once the repository is the place again.
     property string suggestedRepo: ""
+    /// The owner or a template chose the repository: a suggestion that waited does not replace it.
+    property bool repoChosen: false
     /// Fills the form from a template; "" empties it again.
     function useTemplate(key) {
         templateKey = key // what was typed into blanks stays: a field of the same name keeps showing it
@@ -57,6 +59,8 @@ SyDialog {
         else if (folderFromTemplate) { folder.text = ""; folderFromTemplate = false }
         agentPicked = !!t.agent
         if (t.repo_path && t.workspace !== "folder") {
+            suggestedRepo = "" // the template names the repository: the suggestion is not put over it
+            repoChosen = true
             const index = repo.find(t.repo_path)
             if (index >= 0) repo.currentIndex = index
             else repo.editText = t.repo_path
@@ -156,13 +160,13 @@ SyDialog {
         const r = repoByPath(repo.editText)
         if (!r) return
         if (base.text === "") base.text = r.default_base_branch
-        agentBox.select(r.default_agent)
+        if (!agentPicked) agentBox.select(r.default_agent) // an agent the owner chose stays
     }
     /// Another place: the agent follows the repository only while it is the place, unless the owner chose one.
     function placeChosen(id) {
         workspace.current = id
         if (id === "worktree") {
-            if (suggestedRepo !== "") { const path = suggestedRepo; suggestedRepo = ""; fillRepository(path) }
+            if (suggestedRepo !== "") { const path = suggestedRepo; suggestedRepo = ""; if (!repoChosen) fillRepository(path) }
             if (!agentPicked) applyRepoDefaults()
         } else if (!agentPicked) agentBox.select(limitSuggestion || app.settings.default_agent || "claude")
     }
@@ -188,7 +192,7 @@ SyDialog {
         sheet.given = ""
         if (sheet.visible && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName)
     } }
-    Connections { target: repo.contentItem; function onTextEdited() { repo.kept = repo.editText; app.suggest.ownerChose() } }
+    Connections { target: repo.contentItem; function onTextEdited() { repo.kept = repo.editText; repoChosen = true; app.suggest.ownerChose() } }
     onClosed: app.suggest.reset()
     onOpened: if (given === "" && !sourced && templateKey === "" && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
     // Before the sheet slides in: what is put into it from then on (the task of the jump field, typing) stays.
@@ -203,7 +207,7 @@ SyDialog {
         given = ""
         prompt.text = ""
         folder.text = ""
-        folderFromTemplate = false; agentPicked = false; suggestedRepo = ""
+        folderFromTemplate = false; agentPicked = false; suggestedRepo = ""; repoChosen = false
         workspace.current = "worktree"
         repo.currentIndex = app.repos.length > 0 ? 0 : -1
         if (app.repos.length === 0) repo.editText = ""
@@ -363,7 +367,7 @@ SyDialog {
                     if (kept === "") { kept = editText; sheet.applyRepoDefaults() }
                     else if (editText !== kept) editText = kept
                 }
-                onActivated: { kept = currentText; app.suggest.ownerChose(); base.text = ""; sheet.applyRepoDefaults() }
+                onActivated: { kept = currentText; sheet.repoChosen = true; app.suggest.ownerChose(); base.text = ""; sheet.applyRepoDefaults() }
                 onAccepted: sheet.applyRepoDefaults()
             }
             // What the suggestion says about the field above: quiet lines, never an error.
@@ -554,5 +558,5 @@ SyDialog {
         ]
     }
 
-    FolderDialog { id: folderDialog; onAccepted: folder.text = app.localPath(selectedFolder) }
+    FolderDialog { id: folderDialog; onAccepted: { folder.text = app.localPath(selectedFolder); sheet.folderFromTemplate = false } }
 }

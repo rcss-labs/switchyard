@@ -157,7 +157,7 @@ const StartPlan::View &StartPlan::view() const
         const QVariantMap use = m_template.isEmpty() ? QVariantMap() : useOf(l);
         const QString status = statusOf(l);
         const QString named = namedFolder();
-        const QString folder = m_workspace == "scratch" ? QString() : m_workspace == "folder" ? (named.isEmpty() ? m_folder.trimmed() : named) : repoOf(l).trimmed();
+        const QString folder = m_workspace == "scratch" ? QString() : m_workspace == "folder" ? (!m_folder.trimmed().isEmpty() ? m_folder.trimmed() : named) : repoOf(l).trimmed();
         view.lines << QVariantMap{{"folder", folder}, {"id", l.item.id}, {"ticket", readableId(l.item)}, {"title", l.item.title}, {"agentName", l.agentName},
                                   {"included", l.included}, {"looking", l.looking}, {"repo", repoOf(l)}, {"agent", agentOf(l)},
                                   {"host", hostOf(l)}, {"branch", branchOf(l, &use)}, {"status", status}, {"error", errorOf(l)}};
@@ -343,7 +343,7 @@ void StartPlan::launch(const QStringList &ids)
         Line *l = line(id);
         if (takeAppeared(*l)) continue;
         // A late suggestion must not change a line that was sent.
-        if (!m_repos.contains(id)) m_repos.insert(id, repoOf(*l));
+        if (needsRepo() && !m_repos.contains(id)) m_repos.insert(id, repoOf(*l));
         const QString method = l->sessionId.isEmpty() ? QString::fromLatin1(method::SessionsCreate) : QString::fromLatin1(method::SessionsRetry);
         QJsonObject params{{"id", l->sessionId}};
         if (l->sessionId.isEmpty()) {
@@ -360,7 +360,7 @@ void StartPlan::launch(const QStringList &ids)
                     if (request.baseBranch.isEmpty() && r.path == repo) request.baseBranch = r.defaultBaseBranch;
             } else if (request.workspace == WorkspaceKind::Folder) {
                 const QString named = namedFolder();
-                request.folderPath = named.isEmpty() ? m_folder.trimmed() : named; // never some repository's own folder
+                request.folderPath = !m_folder.trimmed().isEmpty() ? m_folder.trimmed() : named; // the owner's own wins over the template's; never some repository's own folder
             }
             request.sourceItemId = id;
             request.agent = agentOf(*l);

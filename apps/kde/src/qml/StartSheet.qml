@@ -10,7 +10,7 @@ SyDialog {
     readonly property var plan: app.startPlan
     title: plan.done ? "Started" : plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
     preferredWidth: Look.size(800)
-    function start(items) { plan.begin(items); template.currentIndex = 0; folder.text = ""; chips.files.clear(); open() }
+    function start(items) { plan.begin(items); template.currentIndex = 0; folder.text = ""; folder.fromTemplate = ""; chips.files.clear(); open() }
     Connections {
         target: chips.files
         function onChanged() {
@@ -66,7 +66,8 @@ SyDialog {
             }
         }
         RowLayout {
-            visible: sheet.plan.needsFolder
+            // Also when a template names the folder: it is there to be seen and changed.
+            visible: sheet.plan.workspace === "folder"
             spacing: Look.s
             Words { text: "Folder" }
             EntryField {
@@ -77,6 +78,17 @@ SyDialog {
                 placeholderText: "/path/to/folder"
                 Accessible.name: "Folder"
                 onTextChanged: sheet.plan.setFolder(text)
+                // What the template names is put in, and goes with it; what the owner typed stays.
+                property string fromTemplate: ""
+                Connections {
+                    target: sheet.plan
+                    function onChanged() {
+                        const named = sheet.plan.templateFolder
+                        if (named === folder.fromTemplate) return
+                        if (folder.text === "" || folder.text === folder.fromTemplate) folder.text = named
+                        folder.fromTemplate = named
+                    }
+                }
                 Keys.onPressed: (event) => chips.paste(event)
             }
         }

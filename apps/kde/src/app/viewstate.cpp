@@ -20,7 +20,8 @@ QString ViewState::selectedAgent() const { return m_settings.value("view/selecte
 QVariantList ViewState::terminals() const
 {
     QVariantList out;
-    const int count = m_settings.beginReadArray("terminals");
+    // A file that was edited or damaged must not make a list without end.
+    const int count = qMin(m_settings.beginReadArray("terminals"), 200);
     for (int i = 0; i < count; ++i) {
         m_settings.setArrayIndex(i);
         out << QVariantMap{{"id", m_settings.value("id")}, {"name", m_settings.value("name")}, {"folder", m_settings.value("folder")}};

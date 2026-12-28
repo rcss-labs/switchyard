@@ -1103,6 +1103,27 @@ private slots:
         QCOMPARE(relaunch.count(), 1);
     }
 
+    void restartingSwitchyardAsksFirstWhenATerminalIsOpenAndOnlyOnce()
+    {
+        Env env;
+        startedOn(env, "0.1.0");
+        env.daemon.update.currentVersion = "0.2.0";
+        QSignalSpy relaunch(&env.controller, &AppController::relaunchRequested);
+        QSignalSpy asked(&env.controller, &AppController::quitAsked);
+        QVERIFY(env.connected());
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.updatedTo() == "0.2.0"; }));
+        env.controller.shells()->setOpen(env.controller.shells()->add("/work"), true);
+        env.controller.restartSwitchyard(); // it ends what runs in the terminal: the owner is asked
+        QCOMPARE(asked.count(), 1);
+        QCOMPARE(relaunch.count(), 0);
+        env.controller.cancelQuit();
+        QCOMPARE(relaunch.count(), 0);
+        env.controller.restartSwitchyard();
+        QCOMPARE(asked.count(), 2);
+        env.controller.confirmQuit();
+        QCOMPARE(relaunch.count(), 1);
+    }
+
     void versionsAreComparedAsNumbersNotText()
     {
         Env env;

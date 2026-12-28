@@ -53,7 +53,8 @@ void PlainTerminals::touch(bool kept)
 
 QString PlainTerminals::add(const QString &folder)
 {
-    const QString path = folder.trimmed().isEmpty() ? m_home : QDir::cleanPath(folder.trimmed());
+    // As given: a folder's name may begin or end with a space.
+    const QString path = folder.trimmed().isEmpty() ? m_home : QDir::cleanPath(folder);
     Row row{QStringLiteral("term-") + QUuid::createUuid().toString(QUuid::WithoutBraces), nameFor(path), path, false};
     m_rows << row;
     touch(true);
@@ -99,6 +100,8 @@ bool PlainTerminals::folderMissing(const QString &id) const
     const int i = find(id);
     return i >= 0 && !QDir(m_rows[i].folder).exists();
 }
+
+void PlainTerminals::recheck() { emit changed(); }
 
 void PlainTerminals::setOpen(const QString &id, bool open)
 {

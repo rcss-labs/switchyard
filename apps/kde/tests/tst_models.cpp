@@ -370,6 +370,13 @@ private slots:
         QCOMPARE(terminals.nameOf(terminals.add("/work/infra")), QString("infra")); // the name was free again
     }
 
+    void aFolderNameKeepsTheSpacesItBeginsAndEndsWith()
+    {
+        PlainTerminals terminals("/home/sam");
+        const QString id = terminals.add("/work/ odd name ");
+        QCOMPARE(terminals.folderOf(id), QString("/work/ odd name "));
+    }
+
     void terminalsComeBackWithNameAndFolderOnlyAndTheirShellsAreNotRunning()
     {
         PlainTerminals terminals("/home/sam");

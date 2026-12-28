@@ -44,7 +44,8 @@ ColumnLayout {
         Layout.maximumHeight: content.implicitHeight
         Layout.minimumHeight: 0
         /// Opened on a low window the rows would be out of sight: "Tools" goes to the top, once they have their places.
-        property bool reveal: false
+        /// Closed, it is the row that must stay in view, below the notices, until the owner scrolls.
+        property bool reveal: true
         function bringUp() { if (reveal) contentY = Math.max(0, Math.min(toolsRow.y, contentHeight - height)) }
         onContentHeightChanged: Qt.callLater(bringUp)
         onHeightChanged: Qt.callLater(bringUp)
@@ -211,25 +212,38 @@ ColumnLayout {
         onClicked: foot.settingsRequested()
     }
     RowLayout {
+        id: coreRow
         objectName: "coreStatus"
         Layout.fillWidth: true
         Layout.preferredHeight: Look.size(24)
         spacing: Look.s
+        /// Both on one line when they fit, which saves a line on a low window; else the version has its own line below.
+        readonly property bool versionBeside: width >= 11 + 8 + spacing + coreText.implicitWidth + Look.m + versionText.implicitWidth
         Rectangle {
             Layout.leftMargin: 11
             implicitWidth: 8; implicitHeight: 8; radius: 4
             color: Look.toneDot(app.connectionState === "connected" ? "good" : "bad")
         }
         Words {
+            id: coreText
             Layout.fillWidth: true
             small: true
             quiet: true
+            elide: Text.ElideRight
             text: app.connectionState === "connected" ? "Core " + app.coreVersion : app.connectionState === "connecting" ? "Connecting to Core..." : "Core not connected"
         }
+        Words {
+            id: versionText
+            objectName: "appVersionLine"
+            visible: coreRow.versionBeside
+            small: true
+            quiet: true
+            text: "Switchyard " + app.appVersion
+        }
     }
-    // Its own line: the row above is full on a narrow sidebar.
     Words {
-        objectName: "appVersionLine"
+        objectName: "appVersionBelow"
+        visible: !coreRow.versionBeside
         Layout.fillWidth: true
         Layout.leftMargin: 11 + 8 + Look.s
         small: true

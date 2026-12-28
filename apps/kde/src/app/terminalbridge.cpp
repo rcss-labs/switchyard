@@ -24,7 +24,8 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     attachments->setTerminals(host);
     controller->bundles()->setTerminals(host);
     host->asks = [question](const QString &id) { return question->dialogOpen(id); };
-    host->takesFiles = [attachments](const QString &id) { return attachments->wants(id); };
+    // A terminal of no agent has no files to give to an agent: its paste and drops stay Konsole's own.
+    host->takesFiles = [attachments, shells = controller->shells()](const QString &id) { return !shells->has(id) && attachments->wants(id); };
     connect(host, &TerminalHost::filesGiven, attachments, &sy::AttachmentsController::give);
     connect(question, &sy::QuestionsController::openChanged, this, [this, question] {
         // Gone by itself while the owner was typing in it: the rest of the sentence must not reach the terminal.
@@ -224,7 +225,7 @@ void TerminalBridge::bringHere()
 void TerminalBridge::startShell(const QString &id)
 {
     sy::PlainTerminals *shells = m_controller->shells();
-    if (shells->folderMissing(id)) return; // the row says so, and offers the home folder
+    if (shells->folderMissing(id)) { shells->recheck(); return; } // the row says so, and offers the home folder
     if (const QString reason = TerminalHost::unavailableReason(); !reason.isEmpty()) {
         m_errors.insert(id, {reason, false});
         return;
@@ -243,6 +244,7 @@ void TerminalBridge::restartShell()
     m_host->dropTerminal(id);
     m_controller->shells()->setOpen(id, false);
     sync();
+    focusTerminal(); // typing goes to the new shell, as the owner pressed a button of this page
 }
 
 void TerminalBridge::closeShell(const QString &id)

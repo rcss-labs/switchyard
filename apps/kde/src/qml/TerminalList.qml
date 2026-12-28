@@ -34,18 +34,21 @@ ColumnLayout {
         ActionButton {
             objectName: "newTerminalButton"
             kind: "ghost"
-            implicitHeight: Look.size(24)
+            implicitHeight: Look.size(20)
             implicitWidth: implicitHeight
             icon.name: "list-add"
+            // Without Core a terminal would open out of sight (MainView shows the page that says Core is away).
+            enabled: app.connectionState === "connected"
             tip: "New terminal"
             onClicked: section.newRequested()
         }
         ActionButton {
             objectName: "newTerminalMenuButton"
             kind: "ghost"
-            implicitHeight: Look.size(24)
+            implicitHeight: Look.size(20)
             implicitWidth: implicitHeight
             icon.name: "arrow-down"
+            enabled: app.connectionState === "connected"
             tip: "More"
             Accessible.name: "More ways to open a terminal"
             onClicked: menu.popup(this, 0, height)
@@ -69,6 +72,12 @@ ColumnLayout {
         boundsBehavior: Flickable.StopAtBounds
         model: app.shells.rows
         QQC2.ScrollBar.vertical: ThinBar {}
+        // The row on screen stays in view when the list changes or another row is opened.
+        function reveal() {
+            const index = app.shells.rows.findIndex(r => r.id === app.shells.selected)
+            if (index >= 0) positionViewAtIndex(index, ListView.Contain)
+        }
+        Connections { target: app.shells; function onSelectedChanged() { Qt.callLater(rows.reveal) } function onChanged() { Qt.callLater(rows.reveal) } }
 
         delegate: T.ItemDelegate {
             id: row

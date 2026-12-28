@@ -3,6 +3,8 @@
 #include "models/attachments.h"
 
 #include <QClipboard>
+#include <QDir>
+#include <QFile>
 #include <QDropEvent>
 #include <QGuiApplication>
 #include <QMimeData>
@@ -197,6 +199,39 @@ QString TerminalHost::unavailableReason()
     return {};
 }
 
+namespace {
+/// Konsole expands $NAME in every argument of a program, so a folder is handed over as octal escapes: no dollar sign in it.
+QString octalEscaped(const QString &text)
+{
+    QString out;
+    for (const char byte : text.toUtf8()) out += QStringLiteral("\\0%1").arg(uchar(byte), 3, 8, QLatin1Char('0'));
+    return out;
+}
+
+/// Whether another process than the shell itself is in the shell's session: a job in the background or a stopped one.
+/// Empty when /proc cannot be read.
+std::optional<bool> otherProcessInSession(int shell)
+{
+    QDir proc(QStringLiteral("/proc"));
+    if (!proc.exists()) return std::nullopt;
+    bool read = false;
+    for (const QString &entry : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool number = false;
+        const int pid = entry.toInt(&number);
+        if (!number || pid == shell) continue;
+        QFile stat(QStringLiteral("/proc/") + entry + QStringLiteral("/stat"));
+        if (!stat.open(QIODevice::ReadOnly)) continue; // gone meanwhile, or not ours to read
+        read = true;
+        // "pid (name) state ppid pgrp session ...": the name may hold spaces and brackets, so read from its last bracket.
+        const QByteArray line = stat.readAll();
+        const QList<QByteArray> fields = line.mid(line.lastIndexOf(')') + 2).split(' ');
+        if (fields.size() > 3 && fields[0] != "Z" && fields[3].toInt() == shell) return true;
+    }
+    if (!read) return std::nullopt;
+    return false;
+}
+} // namespace
+
 QStringList TerminalHost::shellArgv(const QString &folder)
 {
     QString shell;
@@ -205,6 +240,10 @@ QStringList TerminalHost::shellArgv(const QString &folder)
     if (shell.isEmpty()) shell = QStringLiteral("/bin/sh");
     QStringList argv{QStringLiteral("env")};
     const QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    // Konsole sets these for its program after this app's own environment is read: they are never taken out.
+    const auto terminalsOwn = [](const QString &name) {
+        return name == QLatin1String("TERM") || name == QLatin1String("COLORTERM") || name == QLatin1String("COLORFGBG") || name.startsWith(QLatin1String("KONSOLE_"));
+    };
     if (environment.contains(QStringLiteral("SWITCHYARD_SESSION_ID"))) {
         // This app was opened from an agent's terminal: its credentials have names of their own (AWS_CONFIG_FILE, tokens),
         // so only what a shell and a desktop need is taken over, and nothing else.
@@ -212,28 +251,33 @@ QStringList TerminalHost::shellArgv(const QString &folder)
                                       "SWITCHYARD_SOCKET", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"};
         // Removed one by one, not `env -i`: Konsole adds TERM and the like to the program's environment itself.
         for (const QString &name : environment.keys())
-            if (!kept.contains(name) && !name.startsWith(QLatin1String("XDG_"))) argv << QStringLiteral("-u") << name;
+            if (!kept.contains(name) && !name.startsWith(QLatin1String("XDG_")) && !terminalsOwn(name)) argv << QStringLiteral("-u") << name;
     } else {
         // The variables of an agent, except the way to Core, which the owner's own `yard` may use.
         for (const QString &name : environment.keys())
             if (name.startsWith(QLatin1String("SWITCHYARD_")) && name != QLatin1String("SWITCHYARD_SOCKET")) argv << QStringLiteral("-u") << name;
     }
-    // The folder is an argument, never part of the script: no quoting to get wrong.
-    argv << QStringLiteral("/bin/sh") << QStringLiteral("-c") << QStringLiteral("cd -- \"$1\" && shift && exec \"$@\"") << QStringLiteral("sh")
-         << folder << shell << QStringLiteral("-l");
+    // The folder is an argument that the shell decodes (the trailing newlines of a name survive the `x`).
+    argv << QStringLiteral("/bin/sh") << QStringLiteral("-c")
+         << QStringLiteral("set -- \"$(printf %b \"$1\"; echo x)\" \"$@\"; cd -- \"${1%x}\" && shift 2 && exec \"$@\"") << QStringLiteral("sh")
+         << octalEscaped(folder) << shell << QStringLiteral("-l");
     return argv;
 }
 
 std::optional<bool> TerminalHost::programRuns(const QString &agentId) const
 {
     const auto it = m_terminals.constFind(agentId);
-    auto *terminal = it != m_terminals.constEnd() && !it->exited && it->part ? qobject_cast<TerminalInterface *>(it->part.data()) : nullptr;
-    if (!terminal) return std::nullopt;
-    const int shell = processId(agentId), foreground = terminal->foregroundProcessId();
+    if (it == m_terminals.constEnd() || it->exited || !it->part) return std::nullopt;
+    const int shell = processId(agentId);
+    // As processId says: Konsole must not be asked about a session that just ended.
     if (shell <= 0 || !isProcessAlive(agentId)) return std::nullopt;
-    // Konsole says -1 when the shell itself is in front: nothing else runs. It asks the pty, so a program of another
-    // user (sudo, top as root) is seen as well as the owner's own.
-    return foreground > 0 && foreground != shell;
+    auto *terminal = qobject_cast<TerminalInterface *>(it->part.data());
+    if (!terminal) return std::nullopt;
+    // Konsole says -1 when the shell itself is in front. It asks the pty, so a program of another user (sudo, top as root)
+    // is seen as well as the owner's own.
+    if (terminal->foregroundProcessId() != -1) return true;
+    // A job in the background or a stopped one is not in front: the shell's session holds it.
+    return otherProcessInSession(shell);
 }
 
 QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &argv)

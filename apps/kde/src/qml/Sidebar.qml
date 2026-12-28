@@ -62,6 +62,9 @@ Rectangle {
         TerminalList {
             id: shells
             Layout.fillWidth: true
+            // Close under the agents, and no wider than it must be: a low window needs the room for the agents.
+            Layout.topMargin: -Look.xs
+            Layout.bottomMargin: -Look.xs
             onOpenRequested: (id) => sidebar.terminalRequested(id)
             onNewRequested: sidebar.terminalNewRequested()
             onRenameRequested: (id) => sidebar.terminalRenameRequested(id)
@@ -71,7 +74,7 @@ Rectangle {
         SidebarTools {
             Layout.fillWidth: true
             Layout.fillHeight: false
-            Layout.preferredHeight: Math.min(implicitHeight, Math.max(0, column.height - nav.implicitHeight - agents.Layout.minimumHeight - (shells.visible ? shells.implicitHeight + column.spacing : 0) - column.spacing * 2))
+            Layout.preferredHeight: Math.min(implicitHeight, Math.max(0, column.height - nav.implicitHeight - agents.Layout.minimumHeight - (shells.visible ? shells.implicitHeight + column.spacing - Look.xs * 2 : 0) - column.spacing * 2))
             section: sidebar.section
             onBranchesRequested: sidebar.branchesRequested()
             onSkillsRequested: sidebar.skillsRequested()

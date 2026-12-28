@@ -296,6 +296,8 @@ public:
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
+    /// A page of the sections is in front: no agent and no terminal.
+    bool pageShown() const { return m_selected.isEmpty() && m_shells.selected().isEmpty(); }
     QVariantMap selectedAgent() const;
     QString panel() const { return m_panel; }
     /// The icon of a panel: opens it, switches to it, or closes the one it opened.
@@ -560,6 +562,8 @@ private:
     QString m_quitReason;
     int m_quitWaitMs = kQuitWaitMs;
     void registerTerminalHost();
+    void leaveForPage();
+    bool m_endingConfirmed = false; ///< the owner agreed to the end of the open terminals with an update
     void askBeforeStopping(const QString &reason, std::function<void()> proceed, std::function<void()> cancelled, bool agents = true);
     void install(bool stopAgents);
     QStringList m_extensionWarnings;

@@ -202,7 +202,7 @@ Item {
             TerminalPage {
                 id: terminalPage
                 anchors.fill: parent
-                // Without Core the page that says so covers the window; a shell goes on behind it.
+                // Without Core the page that says so is shown instead; the shell goes on, hidden, and is there when Core is back.
                 visible: view.terminalSelected && view.connected
                 onRenameRequested: (id) => shellDialogs.rename(id)
                 onCloseRequested: (id) => shellDialogs.close(id)

@@ -40,6 +40,8 @@ public:
     /// The folder of a row is gone: it goes on in the home folder.
     Q_INVOKABLE void useHome(const QString &id);
     Q_INVOKABLE bool folderMissing(const QString &id) const;
+    /// The rows say again whether their folders are there.
+    void recheck();
     /// The shell of the row started or ended.
     void setOpen(const QString &id, bool open);
 

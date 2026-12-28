@@ -163,6 +163,23 @@ private slots:
         QCOMPARE(second.controller.agentCount(), agents); // and it is no agent
     }
 
+    void aFileWithAHugeListOfTerminalsOnlyGivesTheFirstOnes()
+    {
+        {
+            QSettings file(ini(), QSettings::IniFormat);
+            file.beginWriteArray("terminals");
+            for (int i = 0; i < 5000; ++i) {
+                file.setArrayIndex(i);
+                file.setValue("id", QString("term-%1").arg(i));
+                file.setValue("name", QString("t%1").arg(i));
+                file.setValue("folder", "/work");
+            }
+            file.endArray();
+        }
+        ViewState view(ini());
+        QCOMPARE(view.terminals().size(), 200);
+    }
+
     void windowGeometryComesBack()
     {
         {

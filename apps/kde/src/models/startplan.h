@@ -49,6 +49,9 @@ public:
     QVariantList lines() const { return view().lines; }
     QStringList blanks() const { return view().blanks; }
     QString templateKey() const { return m_template; }
+    /// The folder the chosen template names, "" when it names none.
+    Q_PROPERTY(QString templateFolder READ templateFolder NOTIFY changed)
+    QString templateFolder() const { return namedFolder(); }
     QString workspace() const { return m_workspace; }
     /// Starts at a repository with a worktree; a template sets it, and the owner changes it after that.
     Q_INVOKABLE void setWorkspace(const QString &workspace);

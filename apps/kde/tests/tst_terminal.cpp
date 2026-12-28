@@ -126,6 +126,38 @@ private slots:
         QVERIFY(!host.programRuns("nobody").has_value()); // no terminal: it cannot tell
     }
 
+    // Konsole expands $NAME in the arguments of a program: the folder reaches the shell as it is.
+    void aFolderWithADollarSignOrASpaceIsOpenedAsItIs()
+    {
+        QTemporaryDir dir;
+        const QString odd = dir.filePath("$HOME and `x` $(y) 'q' \"z\" ");
+        QVERIFY(QDir().mkpath(odd));
+        const auto seen = shellSees(TerminalHost::shellArgv(odd), dir.path()); // the answer is written beside it
+        QCOMPARE(QDir(seen.first).canonicalPath(), QDir(odd).canonicalPath());
+    }
+
+    // Konsole puts these in the environment of the program itself, after what the app takes out.
+    void theVariablesOfTheTerminalItselfAreNeverTakenOut()
+    {
+        for (const char *name : {"SWITCHYARD_SESSION_ID", "TERM", "COLORTERM", "COLORFGBG", "KONSOLE_VERSION", "AWS_CONFIG_FILE"}) qputenv(name, "x");
+        const QStringList argv = TerminalHost::shellArgv(QDir::tempPath());
+        for (const char *name : {"SWITCHYARD_SESSION_ID", "TERM", "COLORTERM", "COLORFGBG", "KONSOLE_VERSION", "AWS_CONFIG_FILE"}) qunsetenv(name);
+        QVERIFY(argv.contains("AWS_CONFIG_FILE"));
+        for (const char *name : {"TERM", "COLORTERM", "COLORFGBG", "KONSOLE_VERSION"}) QVERIFY2(!argv.contains(name), name);
+    }
+
+    // A job in the background, or one stopped with Ctrl+Z, is not in front: Konsole says -1, and it still dies with the shell.
+    void aJobInTheBackgroundCountsAsAProgramInAShell()
+    {
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        QCOMPARE(host.ensureTerminal("t", TerminalHost::shellArgv(QDir::tempPath())), QString());
+        QVERIFY(QTest::qWaitFor([&] { return host.programRuns("t") == std::optional<bool>(false); }, 8000));
+        QVERIFY(host.sendInput("t", "sleep 300 &\r"));
+        QVERIFY(QTest::qWaitFor([&] { return host.programRuns("t") == std::optional<bool>(true); }, 8000));
+    }
+
     void ensureTerminalTwiceDoesNotStartASecondProgram()
     {
         TerminalHost host;
