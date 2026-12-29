@@ -15,6 +15,7 @@ use switchyard_proto::{
     SourceItem, SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers,
     WorkspaceKind, WorkspaceRequest, LOCAL_HOST,
 };
+use switchyard_runner::handover::Aside;
 use switchyard_runner::ops::CodexConversation;
 use switchyard_runner::programs::YUMDRAKE_PAIR;
 use switchyard_runner::workers::WorkersAsk;
@@ -50,6 +51,33 @@ fn state_path(session: &Session, file: &str) -> String {
 }
 
 impl Engine {
+    /// `with_own`, with the words put whole into the history when the message cuts them.
+    async fn with_whole_kept(
+        &self,
+        session: &Session,
+        handed: &str,
+        own: &str,
+        used: usize,
+    ) -> String {
+        let id = &session.id;
+        let history = format!("{}/.switchyard/handover-{id}.md", session.path);
+        let (text, cut) = with_own(handed, own, used, &history);
+        if cut {
+            let aside = Aside {
+                label: "A message of the owner, whole".into(),
+                text: own.into(),
+            };
+            let kept = match self.workspace(&session.host) {
+                Ok(ws) => ws.keep_asides(id, &session.path, vec![aside]).await,
+                Err(e) => Err(switchyard_runner::ops::OpError(e.message)),
+            };
+            if let Err(e) = kept {
+                tracing::warn!(session = %id, "the whole message was not kept: {}", e.0);
+            }
+        }
+        text
+    }
+
     /// Every session, or those of one host.
     pub(crate) fn sessions_list(&self, host: Option<&str>) -> ApiResult {
         let mut sessions = self.store.list_sessions().map_err(store_err)?;
@@ -1042,7 +1070,10 @@ impl Engine {
         self.move_kept_texts(id, &new_path, &format!("This folder moved to {new_path}."));
         let prompt = match self.kept_handover(id) {
             Some(handed) => match self.carried(id).own {
-                Some(own) => with_own(&handed, &own, 0),
+                Some(own) => {
+                    let note = self.kept_note(id).map_or(0, |note| note.text.len());
+                    self.with_whole_kept(&moved, &handed, &own, note).await
+                }
                 None => handed,
             },
             None => {
@@ -1496,16 +1527,19 @@ impl Engine {
             false => (note.text, false),
         });
         let used = note.as_ref().map_or(0, |(text, _)| text.len());
-        let handed = handed.map(|handed| match self.join_own_words(id, words.clone()) {
-            Some(own) => with_own(&handed, &own, used),
-            None => handed,
-        });
-        let prompt = match &handed {
-            Some(handed) => Some(handed.clone()),
-            None => prompt.map(|prompt| match used {
-                0 => prompt,
-                _ => with_own("", &prompt, used),
+        let handed = match handed {
+            Some(handed) => Some(match self.join_own_words(id, words.clone()) {
+                Some(own) => self.with_whole_kept(&session, &handed, &own, used).await,
+                None => handed,
             }),
+            None => None,
+        };
+        let prompt = match (&handed, prompt) {
+            (Some(handed), _) => Some(handed.clone()),
+            (None, Some(prompt)) if used > 0 => {
+                Some(self.with_whole_kept(&session, "", &prompt, used).await)
+            }
+            (None, prompt) => prompt,
         };
         let as_handed = handed.is_some() && (start_over || conversation.is_none());
         let mut options = match conversation {

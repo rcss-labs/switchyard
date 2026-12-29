@@ -20,9 +20,13 @@ pub(super) const COMMAND_LINE: usize = 100 * 1024;
 
 /// A handover, or nothing, with the words that came after it, cleaned and cut to what a command
 /// line still takes beside `used` bytes: the newest words are kept.
-pub(super) fn with_own(handed: &str, own: &str, used: usize) -> String {
-    const CUT: &str =
-        "Older words that came after this are cut here; they are not in this message.";
+/// Also answers whether something was cut: the caller then keeps `own` whole in `history`.
+pub(super) fn with_own(handed: &str, own: &str, used: usize, history: &str) -> (String, bool) {
+    let cut = match handed {
+        "" => "The older part of this message is cut here",
+        _ => "Older words that came after this are cut here",
+    };
+    let cut = format!("{cut}; the whole is in {history}.");
     let own = clean(own);
     let joined = |words: &str| match handed {
         "" => words.to_string(),
@@ -30,13 +34,13 @@ pub(super) fn with_own(handed: &str, own: &str, used: usize) -> String {
     };
     let room = COMMAND_LINE.saturating_sub(used + handed.len() + 2);
     if own.len() <= room {
-        return joined(&own);
+        return (joined(&own), false);
     }
-    let mut start = own.len() - room.saturating_sub(CUT.len() + 2);
+    let mut start = own.len() - room.saturating_sub(cut.len() + 2).min(own.len());
     while !own.is_char_boundary(start) {
         start += 1;
     }
-    joined(&format!("{CUT}\n\n{}", &own[start..]))
+    (joined(&format!("{cut}\n\n{}", &own[start..])), true)
 }
 
 /// A note that the engine has had: what was to be said or done once is left out.
@@ -128,6 +132,7 @@ pub(super) struct FolderState {
 
 const TASK_BYTES: usize = 16 * 1024;
 const REMARK_BYTES: usize = 8 * 1024;
+const EARLIER_BYTES: usize = 16 * 1024;
 const PLAN_BYTES: usize = 8 * 1024;
 const NAME_BYTES: usize = 256;
 const CHANGED_NAMES: usize = 40;
@@ -145,11 +150,10 @@ pub(super) fn message(told: &Told) -> String {
                 "The owner's remark:",
                 remark,
                 REMARK_BYTES,
-                "The remark is cut here; the rest is not in this message.",
+                &cut_note("The remark is cut here", &told.written.path),
             )
         })
         .unwrap_or_default();
-    let remark = remark + &earlier_section(told.earlier);
     let plan = told
         .plan
         .map(|plan| {
@@ -167,8 +171,15 @@ pub(super) fn message(told: &Told) -> String {
     );
     let place = place_section(told.written);
     let to_do = to_do_section(told.idle);
-    let fixed_len =
+    let others =
         happened.len() + remark.len() + plan.len() + folder.len() + place.len() + to_do.len();
+    let earlier = earlier_section(
+        told.earlier,
+        &told.written.path,
+        EARLIER_BYTES.min(LONGEST.saturating_sub(others)),
+    );
+    let fixed_len = others + earlier.len();
+    let remark = remark + &earlier;
     let room = LONGEST.saturating_sub(fixed_len);
     let task = if told.back {
         String::new()
@@ -221,44 +232,67 @@ fn happened(told: &Told) -> String {
             "A question of the engine was open when the switch came:",
             question,
             REMARK_BYTES,
-            "The question is cut here; the rest is not in this message.",
+            &cut_note("The question is cut here", &told.written.path),
         ));
     }
     text
 }
 
-/// The owner's words of earlier switches, at most `REMARK_BYTES`: the oldest are left out first.
-fn earlier_section(earlier: &[Remark]) -> String {
-    const OLDER_LEFT_OUT: &str = "Older words of the owner are not in this message.\n\n";
-    const CUT: &str = "It is cut here; the rest is not in this message.";
-    let section = |from: usize, max: usize| {
+/// What says that a text is cut, and where all of it is.
+fn cut_note(what: &str, history: &str) -> String {
+    format!("{what}; the whole is in {history}.")
+}
+
+/// The owner's words of earlier switches: the newest in at most `REMARK_BYTES`, the older ones in
+/// what is left of `total`, of which the oldest are left out first.
+fn earlier_section(earlier: &[Remark], history: &str, total: usize) -> String {
+    let older_left_out =
+        format!("Older words of the owner are not in this message; they are in {history}.\n\n");
+    let cut = cut_note("It is cut here", history);
+    let section = |items: &[Remark], max: usize| {
         let mut text = String::new();
-        let said: Vec<&str> = earlier[from..]
+        let said: Vec<&str> = items
             .iter()
             .filter(|r| !r.undelivered)
             .map(|r| r.text.as_str())
             .collect();
         if !said.is_empty() {
             let label = "Earlier remarks of the owner, oldest first:";
-            text.push_str(&labelled(label, &said.join("\n\n"), max, CUT));
+            text.push_str(&labelled(label, &said.join("\n\n"), max, &cut));
         }
-        for lost in earlier[from..].iter().filter(|r| r.undelivered) {
+        for lost in items.iter().filter(|r| r.undelivered) {
             let label = "A message of the owner that was not delivered:";
-            text.push_str(&labelled(label, &lost.text, max, CUT));
+            text.push_str(&labelled(label, &lost.text, max, &cut));
         }
         text
     };
-    let newest = earlier.len().saturating_sub(1);
-    let fits = (0..=newest).find(|&from| section(from, usize::MAX).len() <= REMARK_BYTES);
-    match fits {
-        Some(0) => section(0, usize::MAX),
-        Some(from) => OLDER_LEFT_OUT.to_string() + &section(from, usize::MAX),
-        // The newest one alone is too long.
-        None => {
-            let older = if newest > 0 { OLDER_LEFT_OUT } else { "" };
-            older.to_string() + &section(newest, REMARK_BYTES - older.len())
-        }
+    let Some((newest, older)) = earlier.split_last() else {
+        return String::new();
+    };
+    let newest = std::slice::from_ref(newest);
+    let whole = section(earlier, usize::MAX);
+    if whole.len() <= total && section(newest, usize::MAX).len() <= REMARK_BYTES {
+        return whole;
     }
+    let newest = section(newest, REMARK_BYTES.min(total));
+    if older.is_empty() {
+        return newest;
+    }
+    let room = total.saturating_sub(newest.len() + older_left_out.len());
+    let fits = (0..older.len()).find(|&from| section(&older[from..], usize::MAX).len() <= room);
+    let older = match fits {
+        Some(0) => section(older, usize::MAX),
+        Some(from) => older_left_out + &section(&older[from..], usize::MAX),
+        // The newest of them alone is too long.
+        None => {
+            let last = section(&older[older.len() - 1..], room);
+            match older.len() {
+                1 => last,
+                _ => older_left_out + &last,
+            }
+        }
+    };
+    older + &newest
 }
 
 /// No argument of a command can hold a NUL, and no terminal control belongs in a message.
@@ -793,11 +827,38 @@ mod tests {
         let newer = "b".repeat(48 * 1024);
         let own = format!("{older}\n\nOLD END\u{0}\n\n{newer}NEWEST");
         let note = 10 * 1024;
-        let text = with_own(&handed, &own, note);
+        let history = "/w/.switchyard/handover-a1.md";
+        let (text, cut) = with_own(&handed, &own, note, history);
+        assert!(cut);
+        assert!(text.contains(history), "the cut part is named");
         assert!(text.len() + note <= COMMAND_LINE, "{}", text.len());
         assert!(text.starts_with(&handed));
         assert!(text.ends_with("NEWEST"));
         assert!(text.contains("are cut here"));
+        let (short, cut) = with_own("", &own, note, history);
+        assert!(!cut || short.contains("older part of this message is cut here"));
         assert!(!text.contains('\u{0}'));
+    }
+
+    #[test]
+    fn one_long_remark_does_not_push_the_older_ones_out() {
+        let history = written(Vec::new());
+        let remarks: Vec<Remark> = ["the first one".to_string(), "L".repeat(20 * 1024)]
+            .into_iter()
+            .map(|text| Remark {
+                at: chrono::Utc::now(),
+                text,
+                undelivered: false,
+            })
+            .collect();
+        let mut all = told(&history);
+        all.earlier = &remarks;
+        let text = message(&all);
+        assert!(text.len() <= LONGEST);
+        assert!(text.contains("the first one"), "{text}");
+        let kept = text.bytes().filter(|&b| b == b'L').count();
+        assert!(kept > 4 * 1024 && kept <= 8 * 1024 + 1, "{kept}");
+        let cut = format!("It is cut here; the whole is in {}.", history.path);
+        assert!(text.contains(&cut), "{text}");
     }
 }

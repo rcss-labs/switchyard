@@ -2004,3 +2004,131 @@ async fn the_remark_of_a_switch_that_asks_survives_a_restart() {
     let given = received(&session, &yard.launch()).await;
     assert!(given.contains("use staging"), "{given}");
 }
+
+// ---- the owner's words are whole somewhere ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_words_are_whole_in_the_history_and_the_message_says_so() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "codex", json!({"remark": "keep the API"})).await;
+    let launch = yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    talk(&mut rig, &id, &launch, "what codex did", &now()).await;
+    switch(&mut rig, &id, "claude", json!({})).await;
+    yard.start_number(3).await;
+    switched(&mut rig, &id, "claude").await;
+    let long = format!("JOINED START {} JOINED END", "w ".repeat(10 * 1024));
+    let (yard, _) = brought_back(&mut rig, &id, yard, Some(&long)).await;
+    let launch = yard.launch();
+    event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "codex").await;
+
+    let history = history(&session);
+    assert!(history.contains(&long), "the joined words are whole");
+    assert!(history.contains("keep the API"));
+    let given = received(&session, &launch).await;
+    assert!(given.contains("keep the API"), "{given}");
+    assert!(given.contains("JOINED START"), "{given}");
+    let named = format!("handover-{id}.md.");
+    assert!(
+        given.contains("It is cut here; the whole is in ") && given.contains(&named),
+        "{given}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn words_cut_at_a_launch_are_put_into_the_history() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = untaken_way_back(&mut rig).await;
+    let long = format!("OLDEST WORDS {} NEWEST WORDS", "w ".repeat(60 * 1024));
+
+    let (yard, given) = brought_back(&mut rig, &id, yard, Some(&long)).await;
+
+    assert!(!given.contains("OLDEST WORDS"));
+    assert!(given.contains("NEWEST WORDS"));
+    let session = rig.session(&id).await;
+    assert!(history(&session).contains(&long), "{:?}", yard.launch().env);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_switch_forgets_its_remark() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    let conversation = rig.session(&id).await["conversation_id"].clone();
+    let file = format!("fake/{}.jsonl", conversation.as_str().unwrap());
+    std::fs::write(rig.conversation_files().join(file), "not json\n").unwrap();
+    switch(&mut rig, &id, "codex", json!({"remark": "never mind this"})).await;
+    asks(&mut rig, &id).await;
+    yard.ended().await;
+    rig.ok("sessions.switch_cancel", json!({"id": id})).await;
+
+    let extra = json!({"accept_gaps": true, "when": "now"});
+    switch(&mut rig, &id, "codex", extra).await;
+    let session = switched(&mut rig, &id, "codex").await;
+
+    let yard = rig.yard(&id).await;
+    let given = received(&session, &yard.launch()).await;
+    assert!(!given.contains("never mind this"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_given_up_leaves_no_false_gap_behind() {
+    let mut rig = engines_rig().await;
+    let id = id_of(&rig.scratch(json!({})).await);
+    let first = rig.yard(&id).await;
+    first.close_terminal();
+    first.ended().await;
+    let an_hour_ago = chrono::Utc::now() - chrono::TimeDelta::hours(1);
+    restart_with(&mut rig, &id, |s| {
+        s.conversation_id = None;
+        s.last_event_at = Some(an_hour_ago);
+    })
+    .await;
+    let yard = rig.yard(&id).await;
+    let log = rig.conversation_files().join(format!("fake/{id}.jsonl"));
+    common::direct::until("the conversation is written", || log.exists()).await;
+    std::fs::File::options()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let session = rig.session(&id).await;
+    let state = folder(&session).join(".switchyard");
+    std::fs::write(state.join("slow-end"), "sleep 1\n").unwrap();
+    // The history cannot be written: the switch is given up after the old engine stopped.
+    let history = state.join(format!("handover-{id}.md"));
+    std::fs::create_dir(&history).unwrap();
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    event_of(&mut rig, &id, &yard.launch(), "SessionEnd", json!({})).await;
+    rig.wait_for(&id, "given up", |s| s.get("switching").is_none())
+        .await;
+    std::fs::remove_dir(&history).unwrap();
+
+    switch(&mut rig, &id, "codex", json!({})).await;
+
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_agent_with_an_unreadable_run_record_is_not_removed() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    yard.ended().await;
+    rig.stop_core().await;
+    let record = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "half a rec").unwrap();
+    rig.start_core().await;
+
+    let removed = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+
+    assert_eq!(removed["removed"], json!([]), "{removed}");
+}

@@ -18,6 +18,7 @@ use switchyard_proto::{
     kinds, AgentKind, CliCheck, EngineTab, Interruption, InterruptionCause, NoticeKind, Session,
     StatedPlan, SwitchEngine, SwitchOption, SwitchPhase, SwitchWhen, Switching, WaitingReason,
 };
+use switchyard_runner::handover::Aside;
 use switchyard_runner::handover::{EngineAsk, HandoverWritten};
 
 /// The version that brought the switch.
@@ -68,7 +69,7 @@ pub(super) struct Switches {
     stopping: AtomicBool,
     going: Mutex<HashMap<String, Going>>,
     /// What happened and the owner's remark, for a switch that asks about gaps.
-    asked: Mutex<HashMap<String, (Why, Option<String>)>>,
+    pub(super) asked: Mutex<HashMap<String, (Why, Option<String>)>>,
     /// The `terminal_type` of a waiting switch that no app has answered yet, by `type_id`.
     pub(super) typing: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Typed>>>,
     /// The waiting switches that are being looked at.
@@ -322,6 +323,7 @@ impl Engine {
         });
         self.drop_finishing(id);
         self.drop_waiting_switch(id);
+        self.forget_asked_remark(id);
         to_value(&self.shown(self.session(id)?))
     }
 
@@ -644,7 +646,17 @@ impl Engine {
             self.not_switching(id);
             return Err(SwitchFailure::Kept(CANCELLED.into()));
         }
-        if let Err(e) = self.stop_for_switch(id).await {
+        let stopped = self.stop_for_switch(id).await;
+        // What the old engine says as it ends is no turn of its own: a later try must not take
+        // it for one that its log does not have.
+        if self.run_may_remain(id) != Some(true) {
+            let _ = self.update_session(id, |s| {
+                let ended = s.last_event_at != heard;
+                s.last_event_at = heard;
+                ended
+            });
+        }
+        if let Err(e) = stopped {
             // With its run still there nothing happened, and the agent goes on.
             if self.run_may_remain(id) == Some(true) {
                 self.not_switching(id);
@@ -663,11 +675,22 @@ impl Engine {
             true
         });
         // The old engine is gone: what it said last and where it is are final now.
-        let mut session = self
+        let session = self
             .session(id)
             .map_err(|e| SwitchFailure::Kept(e.message))?;
-        session.last_event_at = heard;
-        let prepared = match self.prepare_handover(&session, to).await {
+        let carried = self.carried(id);
+        let waiting = self.kept_handover(id).is_some();
+        let remarks = self.remarks_so_far(id, &carried, waiting, self.now());
+        let question = match &order.why {
+            Why::Owner { question, .. } => question.as_deref(),
+            _ => None,
+        };
+        let asides = asides(
+            &remarks,
+            [carried.asked.as_deref(), order.remark.as_deref()],
+            question,
+        );
+        let prepared = match self.prepare_handover(&session, to, asides).await {
             Ok(prepared) => prepared,
             Err(why) => return Err(self.give_up(id, was_working, why)),
         };
@@ -697,6 +720,7 @@ impl Engine {
             let going = self.switches.going.lock().unwrap();
             if going.get(id).is_some_and(|switch| switch.cancelled) {
                 drop(going);
+                self.forget_asked_remark(id);
                 return Err(self.cancelled(id, was_working));
             }
             self.stopped_without_offer(id, was_working, asks);
@@ -979,7 +1003,12 @@ impl Engine {
     }
 
     /// Reads the conversations of every engine and writes the history file, for a switch to `to`.
-    async fn prepare_handover(&self, session: &Session, to: AgentKind) -> Result<Prepared, String> {
+    async fn prepare_handover(
+        &self,
+        session: &Session,
+        to: AgentKind,
+        asides: Vec<Aside>,
+    ) -> Result<Prepared, String> {
         let ws = self.workspace(&session.host).map_err(|e| e.message)?;
         let tab = session
             .engines
@@ -1017,8 +1046,14 @@ impl Engine {
             false => None,
         };
         // No lock is held while this waits; a link to a host gives it a minute.
-        let written =
-            ws.write_handover(&session.id, &session.path, &session.name, engines, opencode);
+        let written = ws.write_handover(
+            &session.id,
+            &session.path,
+            &session.name,
+            engines,
+            asides,
+            opencode,
+        );
         let folder = self.folder_state(&ws, &session.path, session.base_branch.as_deref());
         let (written, folder) = tokio::join!(written, folder);
         let mut written =
@@ -1040,13 +1075,16 @@ impl Engine {
     /// The history and the first message for the working engine of an agent with several, when it
     /// starts with no conversation and none is kept.
     pub(super) async fn handover_anew(&self, session: &Session) -> Result<String, String> {
-        let prepared = self.prepare_handover(session, session.agent).await?;
+        let remarks = self.carried(&session.id).remarks;
+        let asides = asides(&remarks, [None, None], None);
+        let prepared = self
+            .prepare_handover(session, session.agent, asides)
+            .await?;
         let paused = session
             .engines
             .iter()
             .filter(|tab| tab.agent != session.agent)
             .max_by_key(|tab| tab.paused_at);
-        let remarks = self.carried(&session.id).remarks;
         let told = Telling {
             why: Why::Owner {
                 in_turn: false,
@@ -1281,4 +1319,23 @@ fn change_engine(s: &mut Session, to: AgentKind, prepared: &Prepared, by_itself:
         gaps: Vec::new(),
         by_itself,
     });
+}
+
+/// What the first message may cut, to be kept whole in the history.
+fn asides(remarks: &[Remark], said: [Option<&str>; 2], question: Option<&str>) -> Vec<Aside> {
+    let aside = |label: &str, text: &str| Aside {
+        label: label.into(),
+        text: text.into(),
+    };
+    let remarks = remarks.iter().map(|remark| match remark.undelivered {
+        true => aside(
+            "A message of the owner that was not delivered",
+            &remark.text,
+        ),
+        false => aside("A remark of the owner", &remark.text),
+    });
+    let said = said.into_iter().flatten();
+    let said = said.map(|text| aside("A remark of the owner", text));
+    let question = question.map(|text| aside("A question of the engine that was open", text));
+    remarks.chain(said).chain(question).collect()
 }

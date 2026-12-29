@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use switchyard_conversation::history::{Part, Writer};
+use switchyard_conversation::history::{self, Part, Writer};
 use switchyard_conversation::{Entry, Who, TAKES_OVER, TOO_LONG_LINE, UNREADABLE_LINE};
 use switchyard_proto::{kinds, AgentKind};
 use switchyard_workspace::git::Git;
@@ -30,6 +30,19 @@ pub struct EngineAsk {
     /// Only fills `since_first`: the conversations are always read whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<DateTime<Utc>>,
+}
+
+/// Words that the first message may cut, so the history holds them whole. No `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Aside {
+    pub label: String,
+    pub text: String,
+}
+
+impl std::fmt::Debug for Aside {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Aside")
+    }
 }
 
 /// The history file that was written, and the parts of it that the first message quotes.
@@ -103,6 +116,8 @@ const LATEST_BYTES: usize = 64 * 1024;
 const QUOTE_BYTES: usize = 8 * 1024;
 /// Of a quoted output its first and its last part of this size.
 const OUTPUT_END_BYTES: usize = 1024;
+/// A history that is added to is not larger than this.
+const HISTORY_BYTES: u64 = 512 * 1024 * 1024;
 const PAGE_TEXT_BYTES: usize = 64 * 1024;
 /// The answer is one line of the link, which holds 1 MB at most.
 const PAGE_BYTES: usize = 768 * 1024;
@@ -130,6 +145,36 @@ enum Failure {
 }
 
 impl Sources<'_> {
+    /// Adds `asides` to the history of the session, which is begun if there is none.
+    pub fn keep_asides(
+        &self,
+        git: &Git,
+        session_id: &str,
+        folder: &str,
+        asides: &[Aside],
+    ) -> OpResult<()> {
+        self.check_session(session_id)?;
+        let _writing = Writing::start(self.data_dir.join(session_id))?;
+        let folder = Path::new(folder);
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(OpError("not a folder".into()));
+        }
+        let state = state_dir(folder)?;
+        let _ = git.ignore_state_dir_in_work_tree(folder);
+        let dir = open_state_dir(git, folder)?;
+        let name = format!("handover-{session_id}.md");
+        let mut old = dir.open_regular_for_read(&name, HISTORY_BYTES)?;
+        replace(&dir, &state, &name, |mut file| {
+            if let Some(old) = &mut old {
+                std::io::copy(old, &mut file)?;
+            }
+            for aside in asides {
+                history::aside(&mut file, &aside.label, &aside.text)?;
+            }
+            file.flush()
+        })
+    }
+
     pub fn write(
         &self,
         git: &Git,
@@ -137,6 +182,7 @@ impl Sources<'_> {
         folder: &str,
         title: &str,
         engines: &[EngineAsk],
+        asides: &[Aside],
     ) -> OpResult<HandoverWritten> {
         self.check_session(session_id)?;
         let _writing = Writing::start(self.data_dir.join(session_id))?;
@@ -145,10 +191,7 @@ impl Sources<'_> {
         if !folder.is_absolute() || !folder.is_dir() {
             return Err(OpError("not a folder".into()));
         }
-        let state = folder.join(".switchyard");
-        if std::fs::symlink_metadata(&state).is_ok_and(|m| m.is_symlink()) {
-            return Err(OpError(format!("{} is a link", state.display())));
-        }
+        let state = state_dir(folder)?;
         let hidden = git.ignore_state_dir_in_work_tree(folder);
 
         let read: Vec<Conversations> = engines
@@ -172,39 +215,11 @@ impl Sources<'_> {
 
         // Opened now and written through: the reading took a while, and the folder is the
         // agent's to change.
-        let opened = Dir::open(&std::fs::canonicalize(folder)?)?;
-        match opened.mkdir(".switchyard") {
-            Ok(()) | Err(WorkspaceError::DestinationExists(_)) => {}
-            Err(e) => return Err(e.into()),
-        }
-        let dir = opened
-            .subdir(".switchyard")
-            .map_err(|_| OpError(format!("{} is a link or not a folder", state.display())))?;
-        if !git.state_dir_is_tracked(folder) {
-            match dir.create_private(".gitignore") {
-                Ok(mut file) => file.write_all(b"*\n")?,
-                Err(WorkspaceError::DestinationExists(_)) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let dir = open_state_dir(git, folder)?;
         let name = format!("handover-{session_id}.md");
         let path = state.join(&name);
-        if dir.subdir(&name).is_ok() {
-            return Err(OpError(format!(
-                "{} is a folder, not a file: remove it.",
-                path.display()
-            )));
-        }
-        let beside = format!(".tmp-{}", uuid_like());
-        let file = dir.create_private(&beside)?;
-        let written = write_history(file, title, &read, &order, mark)
-            .map_err(OpError::from)
-            .and_then(|count| {
-                dir.rename(&beside, &name)?;
-                Ok(count)
-            });
-        let count = written.inspect_err(|_| {
-            let _ = dir.unlink(&beside);
+        let count = replace(&dir, &state, &name, |file| {
+            write_history(file, title, &read, &order, mark, asides)
         })?;
 
         let numbered = |at: usize| {
@@ -527,12 +542,66 @@ fn in_order(read: &[Conversations]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+fn state_dir(folder: &Path) -> OpResult<PathBuf> {
+    let state = folder.join(".switchyard");
+    if std::fs::symlink_metadata(&state).is_ok_and(|m| m.is_symlink()) {
+        return Err(OpError(format!("{} is a link", state.display())));
+    }
+    Ok(state)
+}
+
+/// The state folder, made if need be, with its `.gitignore` where git does not track it.
+fn open_state_dir(git: &Git, folder: &Path) -> OpResult<Dir> {
+    let opened = Dir::open(&std::fs::canonicalize(folder)?)?;
+    match opened.mkdir(".switchyard") {
+        Ok(()) | Err(WorkspaceError::DestinationExists(_)) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let state = folder.join(".switchyard");
+    let dir = opened
+        .subdir(".switchyard")
+        .map_err(|_| OpError(format!("{} is a link or not a folder", state.display())))?;
+    if !git.state_dir_is_tracked(folder) {
+        match dir.create_private(".gitignore") {
+            Ok(mut file) => file.write_all(b"*\n")?,
+            Err(WorkspaceError::DestinationExists(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(dir)
+}
+
+/// Writes a private file beside `name` and puts it in its place.
+fn replace<T>(
+    dir: &Dir,
+    state: &Path,
+    name: &str,
+    write: impl FnOnce(File) -> std::io::Result<T>,
+) -> OpResult<T> {
+    if dir.subdir(name).is_ok() {
+        return Err(OpError(format!(
+            "{} is a folder, not a file: remove it.",
+            state.join(name).display()
+        )));
+    }
+    let beside = format!(".tmp-{}", uuid_like());
+    let file = dir.create_private(&beside)?;
+    let written = write(file).map_err(OpError::from).and_then(|value| {
+        dir.rename(&beside, name)?;
+        Ok(value)
+    });
+    written.inspect_err(|_| {
+        let _ = dir.unlink(&beside);
+    })
+}
+
 fn write_history(
     file: File,
     title: &str,
     read: &[Conversations],
     order: &[(usize, usize)],
     mark: Option<(usize, AgentKind)>,
+    asides: &[Aside],
 ) -> std::io::Result<u32> {
     let parts: Vec<Part> = read
         .iter()
@@ -554,6 +623,9 @@ fn write_history(
             current = Some(engine);
         }
         writer.entry(&read[engine].entries[place])?;
+    }
+    for aside in asides {
+        writer.aside(&aside.label, &aside.text)?;
     }
     writer.finish()
 }

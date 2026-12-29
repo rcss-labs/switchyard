@@ -68,7 +68,7 @@ impl Host {
     async fn try_write(&self, id: &str, engines: Vec<EngineAsk>) -> OpResult<HandoverWritten> {
         let folder = self.folder().display().to_string();
         Workspace(Arc::new(self.backend()))
-            .write_handover(id, &folder, "Fix the login", engines, None)
+            .write_handover(id, &folder, "Fix the login", engines, Vec::new(), None)
             .await
     }
 
@@ -424,7 +424,14 @@ async fn in_an_existing_repository_the_file_is_not_shown_by_git_status() {
     std::fs::create_dir(&below).unwrap();
     for folder in [&repo, &below] {
         Workspace(Arc::new(host.backend()))
-            .write_handover("s-1", &folder.display().to_string(), "t", Vec::new(), None)
+            .write_handover(
+                "s-1",
+                &folder.display().to_string(),
+                "t",
+                Vec::new(),
+                Vec::new(),
+                None,
+            )
             .await
             .unwrap();
     }
@@ -491,6 +498,7 @@ async fn an_opencode_reading_that_does_not_end_is_stopped_with_its_group() {
             &folder,
             "t",
             vec![ask(AgentKind::Opencode, &["ses_1"])],
+            Vec::new(),
             None,
         )
         .await
@@ -778,7 +786,7 @@ async fn what_was_read_is_written_when_the_time_is_over() {
         ask(AgentKind::Claude, &["c-1"]),
     ];
     let written = Workspace(Arc::new(backend))
-        .write_handover("s-1", &folder, "t", engines, None)
+        .write_handover("s-1", &folder, "t", engines, Vec::new(), None)
         .await
         .unwrap();
 
@@ -848,7 +856,7 @@ async fn a_server_in_a_group_of_its_own_is_ended_too() {
     let folder = host.folder().display().to_string();
     let engines = vec![ask(AgentKind::Opencode, &["ses_1"])];
     Workspace(Arc::new(backend))
-        .write_handover("s-1", &folder, "t", engines, None)
+        .write_handover("s-1", &folder, "t", engines, Vec::new(), None)
         .await
         .unwrap();
     let server: i32 = std::fs::read_to_string(&mark)
@@ -859,4 +867,30 @@ async fn a_server_in_a_group_of_its_own_is_ended_too() {
     std::thread::sleep(Duration::from_millis(200));
     // SAFETY: signal 0 only asks whether the process is there.
     assert_ne!(unsafe { libc::kill(server, 0) }, 0);
+}
+
+#[tokio::test]
+async fn asides_are_written_whole_and_added_to_a_history_that_is_there() {
+    let host = Host::new();
+    let folder = host.folder().display().to_string();
+    let workspace = Workspace(Arc::new(host.backend()));
+    let aside = |text: &str| Aside {
+        label: "A remark of the owner".into(),
+        text: text.into(),
+    };
+    let long = "r ".repeat(20 * 1024);
+    let written = workspace
+        .write_handover("s-1", &folder, "t", Vec::new(), vec![aside(&long)], None)
+        .await
+        .unwrap();
+
+    workspace
+        .keep_asides("s-1", &folder, vec![aside("said later")])
+        .await
+        .unwrap();
+
+    let history = std::fs::read_to_string(&written.path).unwrap();
+    assert!(history.contains(&long));
+    assert!(history.contains("said later"));
+    assert_eq!(written.count, 0);
 }

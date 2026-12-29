@@ -263,7 +263,6 @@ struct Slot {
 }
 
 impl Slot {
-    /// The message of the last launch is not to be given again, nor said to be in doubt.
     /// Words that followed a handover are the owner's words from then on.
     fn keep_own_words(&mut self) {
         if let Some(text) = self.carried.own.take() {
@@ -275,6 +274,7 @@ impl Slot {
         }
     }
 
+    /// The message of the last launch is not to be given again, nor said to be in doubt.
     fn forget_message(&mut self) -> bool {
         let of_run = self
             .run
@@ -820,6 +820,13 @@ impl Engine {
             }
             own.clone()
         })
+    }
+
+    pub(super) fn forget_asked_remark(&self, id: &str) {
+        self.switches.asked.lock().unwrap().remove(id);
+        if self.carried(id).asked.is_some() {
+            self.change_record(id, |slot| slot.carried.asked = None);
+        }
     }
 
     pub(super) fn keep_asked_remark(&self, id: &str, remark: Option<String>) {
@@ -2455,7 +2462,12 @@ impl Engine {
     /// any of them is picked up (`recover_run`).
     pub(crate) fn load_run(&self, session: &Session) {
         let id = session.id.as_str();
-        let record = self.load_record(id).unwrap_or_default();
+        let record = match self.load_record(id) {
+            Some(record) => record,
+            // Unreadable: without a slot, `run_may_remain` says that the agent may still run.
+            None if !is_live(session.state) && self.record_path(id).exists() => return,
+            None => Record::default(),
+        };
         let mut inner = self.runs();
         let slot = inner.slot(id);
         slot.generation = record.generation;

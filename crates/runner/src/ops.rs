@@ -3,7 +3,7 @@
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
-use crate::handover::{self, ConversationPage, EngineAsk, HandoverWritten};
+use crate::handover::{self, Aside, ConversationPage, EngineAsk, HandoverWritten};
 use crate::limits::LimitsRead;
 use crate::programs::ProgramFinder;
 use crate::server::Executor;
@@ -91,9 +91,17 @@ pub enum Op {
         folder: String,
         title: String,
         engines: Vec<EngineAsk>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        asides: Vec<Aside>,
         /// The owner's path of OpenCode on this computer; without it, `opencode` of their `PATH`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opencode: Option<String>,
+    },
+    /// Adds texts to an agent's history file, whole (`handover.rs`).
+    KeepAsides {
+        session_id: String,
+        folder: String,
+        asides: Vec<Aside>,
     },
     /// A page of one engine's conversations.
     ConversationPage {
@@ -791,13 +799,25 @@ impl LocalBackend {
                 folder,
                 title,
                 engines,
+                asides,
                 opencode,
             } => json!(self.handover_sources(opencode).write(
                 &self.git(),
                 &session_id,
                 &folder,
                 &title,
-                &engines
+                &engines,
+                &asides
+            )?),
+            Op::KeepAsides {
+                session_id,
+                folder,
+                asides,
+            } => json!(self.handover_sources(None).keep_asides(
+                &self.git(),
+                &session_id,
+                &folder,
+                &asides
             )?),
             Op::ConversationPage {
                 session_id,
@@ -1257,6 +1277,7 @@ impl Workspace {
         folder: &str,
         title: &str,
         engines: Vec<EngineAsk>,
+        asides: Vec<Aside>,
         opencode: Option<String>,
     ) -> OpResult<HandoverWritten> {
         self.typed(Op::WriteHandover {
@@ -1264,7 +1285,21 @@ impl Workspace {
             folder: folder.into(),
             title: title.into(),
             engines,
+            asides,
             opencode,
+        })
+        .await
+    }
+    pub async fn keep_asides(
+        &self,
+        session_id: &str,
+        folder: &str,
+        asides: Vec<Aside>,
+    ) -> OpResult<()> {
+        self.typed(Op::KeepAsides {
+            session_id: session_id.into(),
+            folder: folder.into(),
+            asides,
         })
         .await
     }
