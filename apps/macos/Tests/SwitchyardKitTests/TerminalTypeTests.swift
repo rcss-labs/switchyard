@@ -117,6 +117,20 @@ import FakeCoreKit
         #expect(terminal.typed.isEmpty)
     }
 
+    /// Of some dialogs only a notice comes: the session waits in its terminal, without a question.
+    @Test(arguments: ["limit_reset", "wind_down", "check_empty"])
+    func nothingIsTypedIntoADialogThatHasNoQuestion(_ reason: String) async throws {
+        let (server, store, terminal) = try await loaded(); defer { server.stop(); store.stop() }
+        var session = try #require(store.session("s1"))
+        session.state = .waitingOnMe
+        session.waitingReason = .terminal
+        server.broadcast(.sessionChanged(session))
+        #expect(await waitUntil { store.session("s1")?.waitingReason == .terminal })
+        server.broadcast(request("t1", client: store.terminalClientId, reason: reason))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
     @Test func aDialogThatOpensBetweenTheWordsAndReturnKeepsReturnBack() async throws {
         let (server, store, terminal) = try await loaded(); defer { server.stop(); store.stop() }
         store.questions.enterDelay = .milliseconds(500)

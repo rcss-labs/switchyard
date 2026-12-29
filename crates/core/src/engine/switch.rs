@@ -251,7 +251,15 @@ impl Engine {
         let checked = self.engine_checks(&session.host, others.clone()).await;
         let options: Vec<SwitchOption> = others
             .into_iter()
-            .map(|agent| option_of(&session, agent, &checked))
+            .map(|agent| {
+                let spent = self.spent(agent, &session.host);
+                SwitchOption {
+                    limit_reached: spent.is_some(),
+                    // A guess is not shown as the time of a reset.
+                    resets_at: spent.filter(|(_, known)| *known).map(|(until, _)| until),
+                    ..option_of(&session, agent, &checked)
+                }
+            })
             .collect();
         to_value(&options)
     }

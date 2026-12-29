@@ -255,6 +255,9 @@ struct Slot {
     /// only when the owner says so.
     held: Option<String>,
     left_stopped: bool,
+    /// Its CLI ended well and the log is still to be read for a limit. Not kept: a Core that
+    /// ends first has no interruption to tell of.
+    unread_exit: bool,
     switch: Option<Switch>,
     /// Counts the switches begun, so that a claim sees one that began while it waited.
     switches: u64,
@@ -697,6 +700,7 @@ impl Engine {
             slot.next_try = None;
             // Every launch that gets here was asked for.
             slot.left_stopped = false;
+            slot.unread_exit = false;
             // What waited after it did not arrive, and another message takes its place. (That
             // of a run that is still there is judged when the run ends.)
             // A waiting handover goes out, maybe with words after it: it stays kept as it is.
@@ -977,7 +981,7 @@ impl Engine {
             _ => {
                 let inner = self.runs();
                 let slot = inner.slots.get(&s.id)?;
-                if slot.left_stopped {
+                if slot.left_stopped || slot.unread_exit {
                     "nothing to start yet: the agent was left stopped".to_string()
                 } else {
                     format!("nothing to start yet: {}", slot.held.as_ref()?)
@@ -1671,10 +1675,58 @@ impl Engine {
                 ),
             );
         } else if exit.exit_code == Some(0) {
-            self.finish_quietly(id);
+            self.cli_left(id);
         } else {
             self.fail_session(id, &format!("the agent {how}"));
         }
+    }
+
+    /// The CLI ended well: the agent is finished, unless a limit is why it left.
+    fn cli_left(&self, id: &str) {
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        if self.limits.is_stopped(id) {
+            // Starting it again would only meet the limit again.
+            self.leave_stopped(id, true);
+            self.show_left_stopped(id);
+        } else if session.agent == AgentKind::Codex {
+            // Nothing starts it again while its log is read.
+            self.runs().slot(id).unread_exit = true;
+            let engine = self.arc();
+            let mut stopping = self.stop.subscribe();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = engine.codex_left(&session) => {}
+                    _ = stopping.wait_for(|stopped| *stopped) => {}
+                }
+            });
+        } else {
+            self.finish_quietly(id);
+        }
+    }
+
+    async fn codex_left(&self, session: &Session) {
+        let id = session.id.as_str();
+        self.read_codex_log_of(session).await;
+        // A switch or a finish begun meanwhile goes first.
+        let Ok(_busy) = self.wait_until_free(id).await else {
+            return;
+        };
+        let still_live = self
+            .session(id)
+            .is_ok_and(|s| is_live(s.state) && s.switching.is_none());
+        // A launch that was asked for meanwhile is what counts.
+        if !still_live || !self.runs().slot(id).unread_exit {
+            return;
+        }
+        if self.limits.is_stopped(id) {
+            self.leave_stopped(id, true);
+            self.show_left_stopped(id);
+        } else {
+            self.finish_quietly(id);
+        }
+        self.runs().slot(id).unread_exit = false;
     }
 
     /// Was the agent in the middle of something? `turn` is what its hooks said last.
@@ -2548,7 +2600,11 @@ impl Engine {
     /// May the loop still bring the agent back? What it listed may be out of date.
     pub(super) fn may_be_brought_back(&self, id: &str) -> bool {
         self.runs().slots.get(id).is_none_or(|slot| {
-            slot.run.is_none() && slot.offer.is_none() && slot.held.is_none() && !slot.left_stopped
+            slot.run.is_none()
+                && slot.offer.is_none()
+                && slot.held.is_none()
+                && !slot.left_stopped
+                && !slot.unread_exit
         })
     }
 
@@ -2641,6 +2697,7 @@ impl Engine {
                             && slot.waiting_conn.is_none()
                             && slot.held.is_none()
                             && !slot.left_stopped
+                            && !slot.unread_exit
                             && slot.next_try.is_none_or(|t| t < Instant::now());
                         if !idle {
                             return None;

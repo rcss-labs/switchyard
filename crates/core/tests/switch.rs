@@ -2132,3 +2132,23 @@ async fn an_ended_agent_with_an_unreadable_run_record_is_not_removed() {
 
     assert_eq!(removed["removed"], json!([]), "{removed}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn options_say_which_engine_is_at_its_limit() {
+    let mut rig = engines_rig().await;
+    let claude = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    let codex = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    rig.event(&claude, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let options = rig
+        .ok("sessions.switch_options", json!({"id": codex}))
+        .await;
+    let spent = option(&options, "claude");
+    assert_eq!(spent["limit_reached"], true, "{options}");
+    // Only a guess: no time is told.
+    assert!(spent.get("resets_at").is_none(), "{options}");
+    assert_eq!(spent["available"], true, "{options}");
+    let free = option(&options, "opencode");
+    assert!(free.get("limit_reached").is_none(), "{options}");
+    assert!(free.get("resets_at").is_none(), "{options}");
+}
