@@ -490,7 +490,7 @@ void QuestionsController::typeNext(std::shared_ptr<Typing> typing)
         const TerminalStep step = typing->steps.at(typing->next);
         if (typing->held && typing->held(typing->pastes)) return typed(typing, what + " was not sent.");
         // Enter in a dialog that opened meanwhile would accept it.
-        const bool dialog = dialogOpen(typing->id);
+        const bool dialog = hasDialog(m_session(typing->id));
         switch (step.type) {
         case TerminalStep::Type::Key:
             if (step.value == QLatin1String("enter") && typing->pasted) {
@@ -499,7 +499,9 @@ void QuestionsController::typeNext(std::shared_ptr<Typing> typing)
                     QTimer::singleShot(m_enterDelay, this, [this, typing] { typeNext(typing); });
                     return;
                 }
-                if (dialog) return typed(typing, asksElse);
+                // Also a dialog that is known only by the reason the agent waits for. A paste without Return may still be
+                // put there: the owner reads it before it is sent.
+                if (dialogOpen(typing->id)) return typed(typing, asksElse);
             }
             m_terminals->type(typing->id, keyInput(step.value));
             break;
