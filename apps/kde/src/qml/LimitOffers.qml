@@ -16,6 +16,13 @@ RowLayout {
     property var options: []
     readonly property var choices: app.limits.offerOrder(options.filter(option => option.available && option.agent !== workingEngine), app.limits.now)
 
+    // The buttons are made anew only for other engines or another order: a new answer must not take one from under a press.
+    property var engines: []
+    onChoicesChanged: {
+        const next = choices.map(option => option.agent)
+        if (next.join() !== engines.join()) engines = next
+    }
+
     // Several of these change together when the line appears: asked once for all of them.
     function load() { if (active && agentId !== "") app.engineSwitch.options(agentId) }
     function ask() { Qt.callLater(load) }
@@ -40,20 +47,22 @@ RowLayout {
     Layout.bottomMargin: Look.s
 
     Repeater {
-        model: offers.choices
+        model: offers.engines
         delegate: RowLayout {
-            required property var modelData
+            id: offer
+            required property string modelData
+            readonly property var option: offers.choices.find(option => option.agent === modelData) || ({})
             spacing: Look.s
             ActionButton {
-                objectName: "limitOffer_" + modelData.agent
-                text: "Continue with " + modelData.name
-                onClicked: offers.continueAsked(modelData.agent, modelData.name)
+                objectName: "limitOffer_" + offer.modelData
+                text: "Continue with " + (offer.option.name || "")
+                onClicked: offers.continueAsked(offer.modelData, offer.option.name)
             }
             Words {
-                objectName: "limitOfferNewAt_" + modelData.agent
+                objectName: "limitOfferNewAt_" + offer.modelData
                 visible: text !== ""
                 quiet: true
-                text: app.limits.limitWords(modelData, app.limits.now)
+                text: app.limits.limitWords(offer.option, app.limits.now)
             }
         }
     }

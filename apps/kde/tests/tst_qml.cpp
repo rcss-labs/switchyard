@@ -116,7 +116,9 @@ struct Harness {
         while (flick && flick->metaObject()->indexOfProperty("contentY") < 0) flick = flick->parentItem();
         if (!flick) return;
         const double y = flick->property("contentItem").value<QQuickItem *>()->mapFromItem(target, QPointF(0, 0)).y();
-        flick->setProperty("contentY", qMax(0.0, y - 8));
+        // Not past the end: the view would swing back, and a press on a moving view only stops it.
+        const double end = flick->property("contentHeight").toDouble() - flick->height();
+        flick->setProperty("contentY", qBound(0.0, y - 8, qMax(0.0, end)));
         settle(150);
     }
     void shot(const QString &name)
@@ -268,6 +270,8 @@ static void click(Harness &s, const QString &name)
     QVERIFY2(item && item->isVisible(), qPrintable(name + " is not on screen"));
     // An item is visible before the layouts have given it its place: a click would go where it is not yet.
     QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+    item = s.itemNamed(name);
+    QVERIFY2(item && item->isVisible(), qPrintable(name + " is not on screen"));
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(item).center());
     s.settle(400);
 }
@@ -10434,6 +10438,15 @@ private slots:
         limit.order.insert(1, EngineChoice{AgentKind(QStringLiteral("gemini")), true});
         return limit;
     }
+    /// The Info tab of s3 with the settings read and what loads by itself shown: nothing moves under the next click.
+    static void openInfoAtRest(Harness &s)
+    {
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(!s.controller.settings().value("on_limit").isNull());
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitUp_codex"));
+        s.settle(600);
+    }
     static QStringList agentsSent(const QJsonObject &limit)
     {
         QStringList out;
@@ -10462,8 +10475,7 @@ private slots:
         Harness s;
         seedEngines(s);
         s.daemon.settings.onLimit = orderWithAnUnknownEngine();
-        s.controller.openAgent("s3", "info");
-        QTRY_VERIFY(shown(s, "infoLimitUp_codex"));
+        openInfoAtRest(s);
         clickScrolled(s, "infoLimitUp_codex");
         QTRY_COMPARE(s.daemon.onLimitAsks.size(), 1);
         QCOMPARE(agentsSent(s.daemon.onLimitAsks.first().value("on_limit").toObject()), (QStringList{"codex", "gemini", "claude", "opencode"}));
@@ -10753,12 +10765,134 @@ private slots:
         QVERIFY(!shown(s, "rowContinueEngine"));
     }
 
+    // ---- a report that arrives while a button is held down -------------------------------------------------------
+
+    /// Presses `name`, lets `meanwhile` happen, and releases where it was pressed.
+    static void pressedThrough(Harness &s, const QString &name, const std::function<void()> &meanwhile)
+    {
+        s.scrollTo(name);
+        auto *item = s.itemNamed(name);
+        QVERIFY2(item && item->isVisible(), qPrintable(name + " is not on screen"));
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        const QPoint at = sceneRect(item).center();
+        QTest::mousePress(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, at);
+        meanwhile();
+        QTest::mouseRelease(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, at);
+        s.settle(400);
+    }
+    /// A report of s3 that changes nothing of its choice at a limit.
+    static void anUnrelatedReport(Harness &s)
+    {
+        static int n = 0;
+        Session session = s.daemon.sessions.value("s3");
+        session.lastMessage = "report " + QString::number(++n);
+        s.daemon.pushSession(session);
+        QTRY_COMPARE(s.controller.selectedAgent().value("lastMessage").toString(), session.lastMessage);
+        s.settle(200);
+    }
+    /// A report of s3 that changes what one row says; the engines and their order stay.
+    static void aReportThatUnticksOpenCode(Harness &s)
+    {
+        Session session = s.daemon.sessions.value("s3");
+        session.onLimit->order[2].used = false;
+        s.daemon.pushSession(session);
+        QTRY_VERIFY(!s.itemNamed("infoLimitUse_opencode")->property("checked").toBool());
+        s.settle(200);
+    }
+    /// s3 has its own choice, so that every report brings the choice anew, and its Info tab is open.
+    static void infoWithAChoiceOfItsOwn(Harness &s)
+    {
+        seedEngines(s);
+        QVERIFY(s.waitConnected());
+        Session own = s.daemon.sessions.value("s3");
+        own.onLimit = OnLimit{};
+        s.daemon.pushSession(own);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitUp_codex"));
+        s.scrollTo("infoLimitDown_codex");
+        s.settle(400);
+    }
+
+    void aMoveHeldThroughAReportIsMade()
+    {
+        Harness s;
+        infoWithAChoiceOfItsOwn(s);
+        pressedThrough(s, "infoLimitUp_codex", [&s] { aReportThatUnticksOpenCode(s); });
+        QTRY_COMPARE(s.daemon.onLimitAsks.size(), 1);
+    }
+
+    void aTickHeldThroughAReportIsMade()
+    {
+        Harness s;
+        infoWithAChoiceOfItsOwn(s);
+        pressedThrough(s, "infoLimitUse_codex", [&s] { aReportThatUnticksOpenCode(s); });
+        QTRY_COMPARE(s.daemon.onLimitAsks.size(), 1);
+        QVERIFY(!s.itemNamed("infoLimitUse_codex")->property("checked").toBool());
+    }
+
+    void theSwitchAtALimitHeldThroughAReportIsTurned()
+    {
+        Harness s;
+        infoWithAChoiceOfItsOwn(s);
+        pressedThrough(s, "infoLimitOnBox", [&s] { anUnrelatedReport(s); });
+        QTRY_COMPARE(s.daemon.onLimitAsks.size(), 1);
+    }
+
+    void theKeyboardStaysOnAMoveButtonThroughAReport()
+    {
+        Harness s;
+        infoWithAChoiceOfItsOwn(s);
+        s.itemNamed("infoLimitUp_codex")->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(s.itemNamed("infoLimitUp_codex")->hasActiveFocus());
+        anUnrelatedReport(s);
+        QVERIFY(s.itemNamed("infoLimitUp_codex")->hasActiveFocus());
+        aReportThatUnticksOpenCode(s);
+        QVERIFY(s.itemNamed("infoLimitUp_codex")->hasActiveFocus());
+    }
+
+    void theKeyboardGoesWithTheMovedEngine()
+    {
+        Harness s;
+        infoWithAChoiceOfItsOwn(s);
+        s.itemNamed("infoLimitUp_opencode")->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(s.itemNamed("infoLimitUp_opencode")->hasActiveFocus());
+        press(s, Qt::Key_Space);
+        QTRY_VERIFY(s.itemNamed("infoLimitUp_opencode")->hasActiveFocus());
+        QVERIFY(sceneRect(s.itemNamed("infoLimitUse_opencode")).y() < sceneRect(s.itemNamed("infoLimitUse_codex")).y());
+        // At the top there is no "up": the other button of the same engine has the keyboard.
+        press(s, Qt::Key_Space);
+        QTRY_VERIFY(s.itemNamed("infoLimitDown_opencode")->hasActiveFocus());
+        QVERIFY(!shown(s, "infoLimitUp_opencode"));
+    }
+
+    void anOfferHeldThroughANewAnswerIsTaken()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.seedLimits();
+        atLimit(s, AgentKind::Claude);
+        s.daemon.switchOptions = {
+            QJsonObject{{"agent", "claude"}, {"available", true}, {"has_tab", true}},
+            QJsonObject{{"agent", "codex"}, {"available", true}},
+            QJsonObject{{"agent", "opencode"}, {"available", true}},
+        };
+        openTerminalRunning(s, "exec sleep 100000");
+        QTRY_VERIFY(shown(s, "limitOffer_codex"));
+        pressedThrough(s, "limitOffer_codex", [&s] {
+            s.daemon.switchOptions.replace(2, QJsonObject{{"agent", "opencode"}, {"available", true}, {"limit_reached", true}});
+            QSignalSpy loaded(s.controller.engineSwitch(), &EngineSwitchController::optionsLoaded);
+            s.controller.engineSwitch()->options("s3");
+            QTRY_COMPARE(loaded.size(), 1);
+            s.settle(200);
+        });
+        QTRY_VERIFY(shown(s, "engineRemark"));
+    }
+
     void openCodeNotLastSaysThatItTellsNoLimits()
     {
         Harness s;
         seedEngines(s);
-        s.controller.openAgent("s3", "info");
-        QTRY_VERIFY(shown(s, "infoLimitUp_opencode"));
+        openInfoAtRest(s);
         QVERIFY(!shown(s, "infoLimitOpenCodeNote")); // last of the order
         clickScrolled(s, "infoLimitUp_opencode");
         QTRY_VERIFY(shown(s, "infoLimitOpenCodeNote"));

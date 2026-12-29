@@ -41,6 +41,16 @@ ColumnLayout {
     function setUse(agent, use) {
         changed({ on: value.on === true, order: fullOrder(rows.map(row => row.agent === agent ? { agent: agent, use: use } : row)) })
     }
+    /// A move by a button: the keyboard, when the button had it, goes with the engine.
+    function moveFrom(button, agent, by) {
+        const held = button.activeFocus, reason = button.focusReason
+        moveRow(agent, by)
+        const place = places.itemAt(rows.findIndex(row => row.agent === agent))
+        if (!held || !place) return
+        const same = by < 0 ? place.up : place.down
+        const to = same.visible ? same : by < 0 ? place.down : place.up
+        to.forceActiveFocus(reason)
+    }
     function moveRow(agent, by) {
         const list = rows.slice()
         const at = list.findIndex(row => row.agent === agent), to = at + by
@@ -85,43 +95,52 @@ ColumnLayout {
         font.weight: Font.DemiBold
         text: choice.priorityTitle
     }
+    // One row for each place, never made anew: a report under a pressed button or a focused one must not take it away.
     Repeater {
-        model: choice.rows
+        id: places
+        model: choice.known.length
         delegate: RowLayout {
             id: line
-            required property var modelData
             required property int index
+            readonly property var entry: choice.rows[index]
+            readonly property Item up: upButton
+            readonly property Item down: downButton
             Layout.fillWidth: true
             spacing: Look.s
             Words {
-                objectName: choice.namePrefix + "LimitNumber_" + line.modelData.agent
+                objectName: choice.namePrefix + "LimitNumber_" + line.entry.agent
                 text: (line.index + 1) + "."
                 quiet: true
             }
             Tick {
-                objectName: choice.namePrefix + "LimitUse_" + line.modelData.agent
+                objectName: choice.namePrefix + "LimitUse_" + line.entry.agent
                 Layout.fillWidth: true
-                text: choice.nameOf(line.modelData.agent)
-                checked: line.modelData.use
-                onToggled: choice.setUse(line.modelData.agent, checked)
+                text: choice.nameOf(line.entry.agent)
+                checked: line.entry.use
+                onToggled: {
+                    choice.setUse(line.entry.agent, checked)
+                    checked = Qt.binding(() => line.entry.use)
+                }
             }
             ActionButton {
-                objectName: choice.namePrefix + "LimitUp_" + line.modelData.agent
+                id: upButton
+                objectName: choice.namePrefix + "LimitUp_" + line.entry.agent
                 visible: line.index > 0
                 kind: "ghost"
                 icon.name: "go-up"
-                tip: "Move " + choice.nameOf(line.modelData.agent) + " up"
-                Accessible.name: "Move " + choice.nameOf(line.modelData.agent) + " up"
-                onClicked: choice.moveRow(line.modelData.agent, -1)
+                tip: "Move " + choice.nameOf(line.entry.agent) + " up"
+                Accessible.name: "Move " + choice.nameOf(line.entry.agent) + " up"
+                onClicked: choice.moveFrom(this, line.entry.agent, -1)
             }
             ActionButton {
-                objectName: choice.namePrefix + "LimitDown_" + line.modelData.agent
+                id: downButton
+                objectName: choice.namePrefix + "LimitDown_" + line.entry.agent
                 visible: line.index < choice.rows.length - 1
                 kind: "ghost"
                 icon.name: "go-down"
-                tip: "Move " + choice.nameOf(line.modelData.agent) + " down"
-                Accessible.name: "Move " + choice.nameOf(line.modelData.agent) + " down"
-                onClicked: choice.moveRow(line.modelData.agent, 1)
+                tip: "Move " + choice.nameOf(line.entry.agent) + " down"
+                Accessible.name: "Move " + choice.nameOf(line.entry.agent) + " down"
+                onClicked: choice.moveFrom(this, line.entry.agent, 1)
             }
         }
     }
