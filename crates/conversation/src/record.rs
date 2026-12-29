@@ -124,6 +124,8 @@ pub(crate) fn output_entries(at: Option<DateTime<Utc>>, content: &Value) -> Vec<
 pub(crate) fn gap(at: Option<DateTime<Utc>>, block: &Value) -> Vec<Entry> {
     match block["type"].as_str() {
         Some("thinking" | "redacted_thinking" | "reasoning") => Vec::new(),
+        // What Codex keeps to undo changes; nothing was said in it.
+        Some("ghost_snapshot") => Vec::new(),
         Some("image" | "input_image") => vec![missing(at, "a picture")],
         Some(kind) => vec![missing(at, &format!("a part of type {kind}"))],
         None => vec![missing(at, "a part of unknown type")],

@@ -314,6 +314,7 @@ fn a_codex_item_of_an_unknown_kind_is_named() {
     let file: String = [
         "message",
         "local_shell_call",
+        "ghost_snapshot",
         "reasoning",
         "web_search_call",
     ]
