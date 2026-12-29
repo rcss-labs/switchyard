@@ -4,7 +4,8 @@
 use super::Controller;
 use crate::agent_kinds::Rows;
 use crate::error::{RpcError, RpcResult};
-use serde_json::json;
+use crate::limit_choice;
+use serde_json::{json, Value};
 use switchyard_proto::{
     method, AgentConversation, AgentKind, ConversationView, OnLimit, Session, SetOnLimit,
     SwitchEngine, SwitchOption, SwitchWhen, CAPABILITY_ENGINE_SWITCH,
@@ -95,6 +96,36 @@ impl Controller {
         }
     }
 
+    /// The choice of Settings alone, over the settings as they are now.
+    /// It is sent also when it equals what the app last read, which may be old by now.
+    pub fn save_on_limit(
+        &self,
+        on_limit: OnLimit,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        if !self.engine_switch_supported() {
+            return done(Err(RpcError::Local(UNSUPPORTED.into())));
+        }
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::SETTINGS_GET,
+            json!({}),
+            move |fresh: RpcResult<Value>| {
+                if let Err(e) = fresh {
+                    return done(Err(e));
+                }
+                let mut on_limit = json!(on_limit);
+                if let Some(had) = this.inner.client.limit_order(limit_choice::SETTINGS) {
+                    limit_choice::keep_unknown(&had, &mut on_limit);
+                }
+                let params = json!({"settings": {"on_limit": on_limit}});
+                this.request(method::SETTINGS_SAVE, params, |r: RpcResult<Value>| {
+                    done(r.map(|_| ()))
+                });
+            },
+        );
+    }
+
     /// `sessions.on_limit`: the limit switch of one agent. None goes back to the setting.
     pub fn set_on_limit(
         &self,
@@ -110,7 +141,17 @@ impl Controller {
             on_limit,
         };
         match serde_json::to_value(&request) {
-            Ok(params) => self.request(method::SESSIONS_ON_LIMIT, params, done),
+            Ok(mut params) => {
+                // An agent that follows Settings takes its choice from the order there.
+                let client = &self.inner.client;
+                let had = client
+                    .limit_order(id)
+                    .or_else(|| client.limit_order(limit_choice::SETTINGS));
+                if let Some(had) = had {
+                    limit_choice::keep_unknown(&had, &mut params["on_limit"]);
+                }
+                self.request(method::SESSIONS_ON_LIMIT, params, done)
+            }
             Err(e) => done(Err(RpcError::Local(e.to_string()))),
         }
     }

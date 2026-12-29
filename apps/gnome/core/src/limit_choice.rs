@@ -3,6 +3,7 @@
 //! and no I/O.
 
 use crate::agent_kinds::{self, Kind};
+use serde_json::Value;
 use std::collections::HashMap;
 use switchyard_proto::{AgentKind, EngineChoice, OnLimit};
 
@@ -40,6 +41,54 @@ pub fn opencode_note(order: &[EngineChoice]) -> Option<&'static str> {
         .iter()
         .any(|choice| choice.used)
         .then_some(OPENCODE_NOTE)
+}
+
+/// The key of the order of Settings among the remembered orders; no agent's id is like it.
+pub const SETTINGS: &str = "settings";
+
+fn unknown(choice: &Value) -> bool {
+    let word = choice.get("agent").and_then(Value::as_str);
+    word.is_some_and(|word| agent_kinds::shared(word).is_none())
+}
+
+/// Remembers, from what Core sent, the limit orders that name an engine this version does not know,
+/// by the agent's id or `SETTINGS`: they are read without it, and a save has to put it back.
+pub fn note_orders(orders: &mut HashMap<String, Vec<Value>>, value: &Value) {
+    match value {
+        Value::Object(map) => {
+            let id = if map.contains_key("tmux_target") {
+                map.get("id").and_then(Value::as_str)
+            } else {
+                (map.contains_key("on_limit") && map.contains_key("default_agent"))
+                    .then_some(SETTINGS)
+            };
+            if let Some(id) = id {
+                let order = map.get("on_limit").and_then(|v| v.get("order"));
+                match order.and_then(Value::as_array) {
+                    Some(order) if order.iter().any(unknown) => {
+                        orders.insert(id.to_string(), order.clone());
+                    }
+                    _ => {
+                        orders.remove(id);
+                    }
+                }
+            }
+            map.values().for_each(|v| note_orders(orders, v));
+        }
+        Value::Array(list) => list.iter().for_each(|v| note_orders(orders, v)),
+        _ => {}
+    }
+}
+
+/// Puts the engines that this version does not know back into an order that is sent, each at the
+/// place it had.
+pub fn keep_unknown(had: &[Value], sent: &mut Value) {
+    let Some(sent) = sent.get_mut("order").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for (position, choice) in had.iter().enumerate().filter(|(_, c)| unknown(c)) {
+        sent.insert(position.min(sent.len()), choice.clone());
+    }
 }
 
 /// The value that a change of the choice shows at once, until Core has answered it. At most one call

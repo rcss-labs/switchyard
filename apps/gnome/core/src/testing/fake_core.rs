@@ -1755,6 +1755,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         | TEACH_REFUSE => super::fake_012::dispatch(data, name, params, events),
         SETTINGS_GET => {
             let mut answer = json!(data.settings);
+            if let Some(order) = data.switch.as_ref().and_then(|s| s.limit_order.clone()) {
+                answer["on_limit"]["order"] = json!(order);
+            }
             if data.settings_without_remote_control {
                 if let Some(map) = answer.as_object_mut() {
                     map.remove("remote_control");

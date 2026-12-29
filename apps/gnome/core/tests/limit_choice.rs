@@ -1,5 +1,7 @@
 //! The choice at a limit, of an agent and of Settings: its words and its pending value. No GTK.
 
+mod common;
+
 use app_core::agent_kinds::{self, Kind};
 use app_core::limit_choice::{self, Sync};
 use switchyard_proto::{AgentKind, EngineChoice, OnLimit};
@@ -149,4 +151,99 @@ fn a_pending_choice_is_kept_per_agent() {
         "a failed answer drops only that agent's pending value"
     );
     assert!(pending.shown("ag-b", &saved).on);
+}
+
+// ----- engines this version does not know -----
+
+use app_core::client::ClientConfig;
+use app_core::controller::Controller;
+use app_core::testing::{enable_engine_switch, sample_data, FakeCore};
+use common::wait_until;
+use serde_json::{json, Value};
+use std::sync::mpsc;
+use switchyard_proto::{method, CAPABILITY_ENGINE_SWITCH};
+
+fn order_with_a_newer_engine() -> Vec<Value> {
+    vec![
+        json!({"agent": "claude", "used": true}),
+        json!({"agent": "gemini", "used": true}),
+        json!({"agent": "codex", "used": true}),
+    ]
+}
+
+fn words(sent: &Value) -> Vec<String> {
+    sent.as_array()
+        .expect("an order")
+        .iter()
+        .map(|choice| choice["agent"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn answer(call: impl FnOnce(Box<dyn FnOnce(bool) + Send>)) {
+    let (tx, rx) = mpsc::channel();
+    call(Box::new(move |ok| tx.send(ok).unwrap()));
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+}
+
+/// Core knows an engine that this version does not: a save puts it back where it was, so that
+/// moving the others steps over it.
+#[test]
+fn an_unknown_engine_keeps_its_place_when_the_order_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("core.sock");
+    let mut data = sample_data();
+    enable_engine_switch(&mut data);
+    data.switch.as_mut().unwrap().limit_order = Some(order_with_a_newer_engine());
+    let mut session = json!(data.sessions[0]);
+    let id = data.sessions[0].id.clone();
+    let core = FakeCore::start(&socket, data);
+    let controller = Controller::new(ClientConfig::new(&socket));
+    controller.start();
+    wait_until("the settings", || {
+        let state = controller.snapshot();
+        state.settings.is_some() && state.has(CAPABILITY_ENGINE_SWITCH) && state.loaded_once
+    });
+    let settings = controller.snapshot().settings.unwrap();
+    let mut moved = settings.on_limit.clone();
+    assert_eq!(moved.order.len(), 2, "the newer engine is not shown");
+    moved.order.swap(0, 1);
+
+    // An agent that follows Settings and takes a choice of its own.
+    answer(|done| controller.set_on_limit(&id, Some(moved.clone()), |r| done(r.is_ok())));
+    let sent = core.last_params(method::SESSIONS_ON_LIMIT).unwrap();
+    assert_eq!(
+        words(&sent["on_limit"]["order"]),
+        ["codex", "gemini", "claude"]
+    );
+
+    // An agent with its own order, as an event tells it.
+    let mut own = order_with_a_newer_engine();
+    own.swap(0, 1);
+    session["on_limit"] = json!({"on": true, "order": own});
+    core.push_raw_event(json!({"type": "session_changed", "data": session}));
+    wait_until("the agent's own choice", || {
+        let choice = controller.snapshot().agents[&id].on_limit.clone();
+        choice.is_some_and(|c| c.order[0].agent == AgentKind::Claude)
+    });
+    let mine = controller.snapshot().agents[&id].on_limit.clone().unwrap();
+    answer(|done| controller.set_on_limit(&id, Some(mine), |r| done(r.is_ok())));
+    let sent = core.last_params(method::SESSIONS_ON_LIMIT).unwrap();
+    assert_eq!(
+        words(&sent["on_limit"]["order"]),
+        ["gemini", "claude", "codex"]
+    );
+
+    // The choice of Settings, alone and as part of all settings.
+    answer(|done| controller.save_on_limit(moved.clone(), |r| done(r.is_ok())));
+    let sent = core.last_params(method::SETTINGS_SAVE).unwrap();
+    assert_eq!(
+        words(&sent["settings"]["on_limit"]["order"]),
+        ["codex", "gemini", "claude"]
+    );
+    let base = controller.snapshot().settings.unwrap();
+    let mut draft = base.clone();
+    draft.on_limit.on = !draft.on_limit.on;
+    answer(|done| controller.save_settings(draft, base, |r| done(r.is_ok())));
+    let sent = core.last_params(method::SETTINGS_SAVE).unwrap();
+    assert_eq!(words(&sent["settings"]["on_limit"]["order"])[1], "gemini");
 }

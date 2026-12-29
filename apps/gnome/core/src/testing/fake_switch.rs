@@ -26,6 +26,9 @@ pub struct FakeSwitch {
     /// The most messages that fit in one answer of `sessions.conversation`: a page that is too
     /// long keeps its end, as Core's does.
     pub longest: Option<usize>,
+    /// The order of the limit switch in Settings, as a newer Core sends it: with engines that this
+    /// version does not know.
+    pub limit_order: Option<Vec<Value>>,
     /// The messages of a conversation, by its key `AGENT:ID`: what `sessions.conversation` pages.
     pub pages: BTreeMap<String, Vec<(MessageKind, String)>>,
 }

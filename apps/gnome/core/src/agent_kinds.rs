@@ -56,7 +56,7 @@ impl Kind {
     }
 }
 
-fn shared(word: &str) -> Option<AgentKind> {
+pub(crate) fn shared(word: &str) -> Option<AgentKind> {
     AgentKind::deserialize(StrDeserializer::<NoWord>::new(word)).ok()
 }
 

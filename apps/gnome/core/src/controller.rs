@@ -856,6 +856,12 @@ impl Controller {
                 let mut changes = settings_to_save(&draft, &base, &fresh);
                 // Only the calendar's switches store `calendar`.
                 changes.remove("calendar");
+                if let (Some(on_limit), Some(had)) = (
+                    changes.get_mut("on_limit"),
+                    this.inner.client.limit_order(crate::limit_choice::SETTINGS),
+                ) {
+                    crate::limit_choice::keep_unknown(&had, on_limit);
+                }
                 // Left out of the settings when empty, so clearing it is not a difference.
                 if draft.opencode_path.is_empty() && !base.opencode_path.is_empty() {
                     changes.insert("opencode_path".into(), json!(""));
