@@ -894,3 +894,55 @@ async fn asides_are_written_whole_and_added_to_a_history_that_is_there() {
     assert!(history.contains("said later"));
     assert_eq!(written.count, 0);
 }
+
+/// A Codex `/fork` of `parent`, as its log begins.
+fn codex_fork(host: &Host, parent: &str, id: &str, said: &str) {
+    let path = format!(".codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-{parent}.jsonl");
+    let length = std::fs::metadata(host.dir.path().join(path)).map_or(0, |m| m.len());
+    let meta = serde_json::json!({"type": "session_meta", "payload": {"id": id,
+        "history_base": {"thread_id": parent, "end_byte_offset": length}}});
+    host.codex(id, &[meta.to_string(), codex_said("user_message", 5, said)]);
+}
+
+#[tokio::test]
+async fn a_codex_fork_is_read_with_what_came_before_it_once() {
+    let host = Host::new();
+    let parent = codex_said("user_message", 1, "the task");
+    host.codex("x-1", std::slice::from_ref(&parent));
+    codex_fork(&host, "x-1", "x-2", "in the fork");
+    host.codex(
+        "x-1",
+        &[parent, codex_said("user_message", 9, "the parent goes on")],
+    );
+
+    let page = host.page(ask(AgentKind::Codex, &["x-2"]), None, 10).await;
+    let said: Vec<&str> = page.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(said, ["the task", "in the fork"]);
+    assert!(page.gaps.is_empty(), "{:?}", page.gaps);
+
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Codex, &["x-1", "x-2"])])
+        .await;
+    assert_eq!(
+        texts(&written.latest),
+        [
+            (1, "the task"),
+            (2, "the parent goes on"),
+            (3, "in the fork")
+        ]
+    );
+    assert!(written.gaps.is_empty(), "{:?}", written.gaps);
+}
+
+#[tokio::test]
+async fn a_fork_whose_parent_is_gone_names_the_gap() {
+    let host = Host::new();
+    codex_fork(&host, "x-1", "x-2", "in the fork");
+
+    let page = host.page(ask(AgentKind::Codex, &["x-2"]), None, 10).await;
+    assert_eq!(page.total, 1);
+    assert_eq!(
+        page.gaps,
+        ["What came before a /fork in the conversation of Codex could not be found."]
+    );
+}

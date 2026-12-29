@@ -8,13 +8,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use switchyard_conversation::fork::{Broken, Chain};
 use switchyard_conversation::history::{self, Part, Writer};
 use switchyard_conversation::{Entry, Who, TAKES_OVER, TOO_LONG_LINE, UNREADABLE_LINE};
 use switchyard_proto::{kinds, AgentKind};
@@ -142,6 +143,8 @@ struct Conversations {
 enum Failure {
     NotFound,
     Unread,
+    /// What a Codex fork began from; the fork's own part was read.
+    Before(Broken),
 }
 
 impl Sources<'_> {
@@ -332,6 +335,7 @@ impl Sources<'_> {
         let mut entries = Vec::new();
         let mut gaps: Vec<String> = Vec::new();
         let mut asked = HashSet::new();
+        let mut chain = Chain::default();
         for id in ask.conversations.iter().filter(|id| asked.insert(*id)) {
             // It names a file or an argument of a program.
             let plain = !id.is_empty()
@@ -341,16 +345,23 @@ impl Sources<'_> {
             let result = match ask.agent {
                 _ if !plain => Err(Failure::NotFound),
                 AgentKind::Opencode => self.read_opencode(id, folder, deadline, &mut entries),
-                agent => self.read_files(agent, session_id, id, deadline, &mut entries),
+                AgentKind::Codex => {
+                    self.read_codex(&mut chain, session_id, id, deadline, &mut entries)
+                }
+                AgentKind::Claude => self.read_claude(id, deadline, &mut entries),
             };
             let Err(failure) = result else {
                 continue;
             };
             let what = match failure {
-                Failure::NotFound => "found",
-                Failure::Unread => "read",
+                Failure::NotFound | Failure::Before(Broken::Missing) => "found",
+                Failure::Unread | Failure::Before(Broken::Unread) => "read",
             };
-            let gap = format!("The conversation of {name} could not be {what}.");
+            let which = match failure {
+                Failure::Before(_) => "What came before a /fork in the conversation",
+                _ => "The conversation",
+            };
+            let gap = format!("{which} of {name} could not be {what}.");
             if !gaps.contains(&gap) {
                 gaps.push(gap);
             }
@@ -380,39 +391,56 @@ impl Sources<'_> {
         }
     }
 
-    fn read_files(
+    fn read_claude(
         &self,
-        agent: AgentKind,
+        id: &str,
+        deadline: Instant,
+        entries: &mut Vec<Entry>,
+    ) -> Result<(), Failure> {
+        let projects = self.programs.claude_home(self.home).join("projects");
+        let file = usage::find_transcript(&projects, id).ok_or(Failure::NotFound)?;
+        let read = File::open(file).and_then(|inner| {
+            let each = &mut |entry| entries.push(entry);
+            let file = Until { inner, deadline };
+            switchyard_conversation::read(AgentKind::Claude, BufReader::new(file), each)
+        });
+        read.map_err(|_| Failure::Unread)
+    }
+
+    /// With what a fork began from, as far as `chain` has not read it.
+    fn read_codex(
+        &self,
+        chain: &mut Chain,
         session_id: &str,
         id: &str,
         deadline: Instant,
         entries: &mut Vec<Entry>,
     ) -> Result<(), Failure> {
-        let files = match agent {
-            AgentKind::Claude => {
-                let projects = self.programs.claude_home(self.home).join("projects");
-                usage::find_transcript(&projects, id).into_iter().collect()
+        // The `CODEX_HOME` of an earlier version first, as `find_codex_conversation` does.
+        let old = session_dir(self.data_dir, session_id).map(|d| d.join(".switchyard"));
+        let mut files_of = |id: &str| {
+            let files = old
+                .as_deref()
+                .map_or_else(Vec::new, |old| usage::rollouts_of(old, id));
+            if files.is_empty() {
+                return usage::rollouts_of(&self.programs.codex_home(self.home), id);
             }
-            _ => {
-                // The `CODEX_HOME` of an earlier version first, as `find_codex_conversation` does.
-                let old = session_dir(self.data_dir, session_id).map(|d| d.join(".switchyard"));
-                let mut files = old.map_or_else(Vec::new, |old| usage::rollouts_of(&old, id));
-                if files.is_empty() {
-                    files = usage::rollouts_of(&self.programs.codex_home(self.home), id);
-                }
-                files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-                files
-            }
+            files
         };
-        if files.is_empty() {
-            return Err(Failure::NotFound);
-        }
-        let mut result = Ok(());
-        for file in files {
-            let read = File::open(file).and_then(|inner| {
+        let pieces = chain.pieces(id, &mut files_of).ok_or(Failure::NotFound)?;
+        let mut result = match pieces.broken {
+            Some(broken) => Err(Failure::Before(broken)),
+            None => Ok(()),
+        };
+        for piece in pieces.pieces {
+            let read = File::open(piece.path).and_then(|mut inner| {
+                inner.seek(SeekFrom::Start(piece.from))?;
+                let file = Until {
+                    inner: inner.take(piece.to - piece.from),
+                    deadline,
+                };
                 let each = &mut |entry| entries.push(entry);
-                let file = Until { inner, deadline };
-                switchyard_conversation::read(agent, BufReader::new(file), each)
+                switchyard_conversation::read(AgentKind::Codex, BufReader::new(file), each)
             });
             if read.is_err() {
                 result = Err(Failure::Unread);

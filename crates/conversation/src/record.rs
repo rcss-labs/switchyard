@@ -51,6 +51,8 @@ pub(crate) fn codex(value: &Value) -> Vec<Entry> {
                 .into_iter()
                 .collect()
         }
+        // Codex with a paginated history keeps the words only here.
+        (Some("event_msg"), Some("item_completed")) => completed_item(at, &payload["item"]),
         (Some("response_item"), Some("function_call")) => {
             vec![call_entry(at, payload, "arguments")]
         }
@@ -60,6 +62,25 @@ pub(crate) fn codex(value: &Value) -> Vec<Entry> {
         (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
             output_entries(at, &payload["output"])
         }
+        _ => Vec::new(),
+    }
+}
+
+fn completed_item(at: Option<DateTime<Utc>>, item: &Value) -> Vec<Entry> {
+    match item["type"].as_str() {
+        Some("UserMessage") => {
+            let mut out = user_text(at, &parse::output(&item["content"]));
+            let pictures = item["content"].as_array().into_iter().flatten();
+            out.extend(
+                pictures
+                    .filter(|block| matches!(block["type"].as_str(), Some("image" | "local_image")))
+                    .map(|_| missing(at, "a picture")),
+            );
+            out
+        }
+        Some("AgentMessage") => text_entry(at, Who::Agent, &parse::output(&item["content"]))
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     }
 }

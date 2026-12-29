@@ -192,6 +192,17 @@ fn codex(value: &Value) -> Option<Line> {
             out.messages
                 .extend(text(&payload["message"]).map(|t| (MessageKind::Agent, t)));
         }
+        // Codex with a paginated history keeps the words only here.
+        ("event_msg", Some("item_completed")) => {
+            let item = &payload["item"];
+            let said = match item["type"].as_str() {
+                Some("UserMessage") => Some(MessageKind::Owner),
+                Some("AgentMessage") => Some(MessageKind::Agent),
+                _ => None,
+            };
+            let words = text(&Value::String(output(&item["content"])));
+            out.messages.extend(said.zip(words));
+        }
         ("response_item", Some("function_call")) => out.messages.push((
             MessageKind::Command,
             call(
