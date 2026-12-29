@@ -463,6 +463,10 @@ private struct AgentRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .projectBar(session, inset: -7)
         .help(([store.ask(for: session.id)?.summary ?? store.title(for: session)] + store.accountParts(of: session).map(\.text)).joined(separator: "\n"))
+        // A menu cannot ask while it opens: the pointer comes to the row first.
+        .onHover { inside in
+            if inside, store.engineSwitch.shows(session) { Task { await store.engineSwitch.loadMenuOptions(session.id) } }
+        }
         .contextMenu {
             if store.projectsSupported == true {
                 Button(session.pinned ? "Unpin" : "Pin") { Task { await store.setPinned(session.id, !session.pinned) } }
@@ -476,7 +480,7 @@ private struct AgentRow: View {
                 Button("Save as template…") { Task { store.templates.proposal = await store.templates.fromSession(session.id) } }
             }
             if store.engineSwitch.shows(session), !EngineSwitchModel.plus(session, options: []).isEmpty {
-                Menu("Continue with another engine") { ContinueWithEngines(session: session) }
+                Menu("Continue with another engine") { ContinueWithEngines(session: session, options: store.engineSwitch.menuOptions[session.id] ?? []) }
             }
             if store.canRemove(session) {
                 Button("Remove from list") { store.requestRemoval(of: [session.id]) }

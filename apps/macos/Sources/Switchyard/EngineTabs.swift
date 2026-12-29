@@ -31,10 +31,10 @@ struct EngineTabBar: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .bottom) { Divider() }
         // What Core says of an engine follows from these.
-        .task(id: "\(session.id) \(session.agent.rawValue) \(session.engines.count) \(session.state.rawValue) \(session.limitStop != nil) \(store.connection == .connected) \(activations)") {
+        .task(id: "\(EngineSwitchModel.optionsKey(session, connected: store.connection == .connected)) \(activations)") {
             let id = session.id
             // Without an answer the menu offers the engines as before, and Core refuses what cannot start.
-            guard let list = try? await engines.options(id), !Task.isCancelled else { return }
+            guard let list = await engines.keptOptions(id) else { return }
             options = (id, list)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in activations += 1 }
@@ -87,7 +87,7 @@ struct ContinueWithEngines: View {
     }
 }
 
-/// The limit of the agent, and under it the engines it can go on with. The options are asked for when the line appears.
+/// The limit of the agent, and under it the engines it can go on with.
 struct LimitLine: View {
     @Environment(AppStore.self) private var store
     let session: Session
@@ -116,9 +116,9 @@ struct LimitLine: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
-        .task(id: session.id) {
+        .task(id: EngineSwitchModel.optionsKey(session, connected: store.connection == .connected)) {
             let id = session.id
-            guard let list = try? await engines.options(id), !Task.isCancelled else { return }
+            guard let list = await engines.keptOptions(id) else { return }
             options = (id, list)
         }
     }

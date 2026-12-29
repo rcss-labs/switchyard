@@ -335,6 +335,54 @@ import Testing
         }
     }
 
+    @Test func theLimitLineAsksAgainWhenTheAgentChangesAndAfterAFailure() async throws {
+        try await withAgent(limit: LimitStop(.codex)) { shown in
+            #expect(shown.element("Continue with OpenCode") != nil)
+            shown.server.state.switchOptionsOverride = [SwitchOption(agent: .openCode, available: false)]
+            var session = shown.session
+            session.state = .running
+            shown.server.state.upsert(session)
+            try await shown.settle()
+            #expect(shown.element("Continue with OpenCode") == nil)
+
+            shown.store.engineSwitch.retry = .milliseconds(100)
+            shown.server.state.switchOptionsOverride = nil
+            shown.server.state.switchEnabled = false
+            session.state = .waitingOnMe
+            shown.server.state.upsert(session)
+            try await shown.settle()
+            shown.server.state.switchEnabled = true
+            try await shown.settle()
+            #expect(shown.element("Continue with OpenCode") != nil)
+        }
+    }
+
+    /// The agent's menu entry, chosen while another page is shown.
+    @Test func theMenuEntryOfAnAgentThatIsNotOpenShowsItsSheet() async throws {
+        try await withAgent { shown in
+            shown.store.route = .search
+            try await shown.settle()
+            shown.store.engineSwitch.ask("s1", .openCode)
+            try await shown.settle()
+            #expect(shown.store.route == .agent("s1"))
+            #expect(shown.window.attachedSheet != nil)
+            shown.store.engineSwitch.dismiss(try #require(shown.store.engineSwitch.sheet).token)
+            try await shown.settle()
+        }
+    }
+
+    @Test func twoQuickMovesInInfoBothCount() async throws {
+        try await withAgent { shown in
+            shown.store.open(agent: "s1", panel: .info)
+            try await shown.settle()
+            shown.server.delays = ["sessions.on_limit": .seconds(2)]
+            try await shown.press("Move Codex up")
+            try await shown.press("Move OpenCode up")
+            try await Task.sleep(for: .seconds(4))
+            #expect(shown.session.onLimit?.order.map(\.agent) == [.codex, .openCode, .claude])
+        }
+    }
+
     /// A waiting switch shows what it waits for and the two ways to end the wait.
     @Test func aWaitingSwitchShowsSwitchNowAndStay() async throws {
         try await withAgent(waiting: Switching(to: .claude, phase: .finishing)) { shown in

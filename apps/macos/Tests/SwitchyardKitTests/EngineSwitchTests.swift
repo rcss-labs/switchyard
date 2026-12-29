@@ -305,6 +305,57 @@ import FakeCoreKit
         return (server, store)
     }
 
+    /// The agent's menu works on an agent that is not open, and knows what cannot start.
+    @Test func askingOpensTheAgentFirst() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.switchOptionsOverride = [SwitchOption(agent: .openCode, available: false, reason: "OpenCode is not installed")]
+        store.route = .inbox
+        await store.engineSwitch.loadMenuOptions("s1")
+        let offered = EngineSwitchModel.plus(session(), options: store.engineSwitch.menuOptions["s1"] ?? [])
+        #expect(offered.map(\.reason) == ["OpenCode is not installed"])
+        store.engineSwitch.ask("s1", .openCode)
+        #expect(store.route == .agent("s1"))
+        #expect(store.engineSwitch.sheet?.sessionId == "s1")
+    }
+
+    @Test func aSecondChoiceIsBuiltOnTheFirst() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let engines = store.engineSwitch
+        func shown() -> OnLimit { engines.limitChoice(store.session("s1")!).value }
+        server.delays = ["sessions.on_limit": .milliseconds(300)]
+        var first = shown()
+        first.on = true
+        let saved = Task { try await engines.choose("s1", first) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(shown() == first, "the rows read it before Core has answered")
+        var second = shown()
+        second.order = EngineSwitchModel.move(second.order, 0, by: 1)
+        try await engines.choose("s1", second)
+        #expect(shown() == second)
+        try await saved.value
+        #expect(store.session("s1")?.onLimit == second && shown() == second)
+
+        // "Use the default" counts at once as well.
+        let back = Task { try await engines.choose("s1", nil) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engines.limitChoice(store.session("s1")!).source == .settings)
+        try await back.value
+
+        server.state.switchEnabled = false
+        await #expect(throws: (any Error).self) { try await engines.choose("s1", first) }
+        #expect(engines.limitChoice(store.session("s1")!).source == .settings, "what Core holds is shown again")
+    }
+
+    @Test func theOptionsAreAskedForAgainAfterAFailure() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.engineSwitch.retry = .milliseconds(50)
+        server.state.switchEnabled = false
+        let asked = Task { await store.engineSwitch.keptOptions("s1") }
+        try await Task.sleep(for: .milliseconds(200))
+        server.state.switchEnabled = true
+        #expect(await asked.value?.isEmpty == false)
+    }
+
     @Test func theBarHasAPlusWithTheOtherEngines() {
         let options = [SwitchOption(agent: .openCode, available: false, reason: "OpenCode is not installed")]
         #expect(EngineSwitchModel.plus(session(), options: options) == options)

@@ -242,6 +242,11 @@ public struct SwitchSheet: Identifiable, Equatable, Sendable {
     public var id: UUID { token }
 }
 
+/// A limit choice on its way to Core; `value` nil: back to the setting.
+private struct Choice: Equatable {
+    var value: OnLimit?
+}
+
 /// Which paused tab is looked at, and what held at that moment: any switch afterwards changes one of the two.
 private struct Look: Equatable {
     var agent: AgentKind
@@ -263,6 +268,13 @@ public final class EngineSwitchModel {
     /// The engines whose sheet has said where the conversation goes.
     @ObservationIgnored private var told: Set<String> = []
     @ObservationIgnored var changed: () -> Void = {}
+    /// The newest choice of each agent that Core has not answered yet, and whose call is under way.
+    private var choices: [String: Choice] = [:]
+    @ObservationIgnored private var saving: Set<String> = []
+    /// What the menu of an agent offers, for agents it was asked for.
+    public private(set) var menuOptions: [String: [SwitchOption]] = [:]
+    /// How long after a failed question for the options it is asked again.
+    @ObservationIgnored public var retry: Duration = .seconds(5)
 
     /// The tab bar of an agent; a Core without `engine_switch` has none.
     public func shows(_ session: Session) -> Bool { supported && AgentKind.switchEngines.contains(session.agent) }
@@ -309,8 +321,10 @@ public final class EngineSwitchModel {
     /// The name of an engine as `agents.kinds` has it.
     public func name(_ agent: AgentKind) -> String { store?.agentKinds.info(agent)?.name ?? agent.label }
 
+    /// The sheet belongs to the agent's page, so the agent is opened first.
     public func ask(_ id: String, _ agent: AgentKind) {
-        guard let session = store?.session(id) else { return }
+        guard let store, let session = store.session(id) else { return }
+        if store.onScreenAgent != id { store.open(agent: id) }
         // Core has the last word: a switch it finds working is refused, and the sheet then asks.
         let working = session.state == .running || session.question != nil
         sheet = SwitchSheet(sessionId: id, agent: agent, working: working, saysWhereItGoes: !told.contains(agent.rawValue))
@@ -436,6 +450,47 @@ public final class EngineSwitchModel {
 
     public func conversation(_ id: String, agent: AgentKind, from: UInt32? = nil, count: UInt32? = nil) async throws -> ConversationView {
         try await client().engineConversation(id, agent: agent, from: from, count: count)
+    }
+
+    /// What can change what Core says of the engines of an agent.
+    public static func optionsKey(_ session: Session, connected: Bool) -> String {
+        "\(session.id) \(session.agent.rawValue) \(session.engines.count) \(session.state.rawValue) \(session.limitStop != nil) \(connected)"
+    }
+
+    /// The options, asked for until Core answers or the asking view is gone.
+    public func keptOptions(_ id: String) async -> [SwitchOption]? {
+        while !Task.isCancelled {
+            if let list = try? await options(id) { return Task.isCancelled ? nil : list }
+            try? await Task.sleep(for: retry)
+        }
+        return nil
+    }
+
+    /// Before the menu of an agent opens. Without an answer it keeps what it had.
+    public func loadMenuOptions(_ id: String) async {
+        guard let list = try? await options(id) else { return }
+        menuOptions[id] = list
+    }
+
+    /// The limit choice the rows show: the one on its way, else what Core holds.
+    public func limitChoice(_ session: Session) -> (value: OnLimit, source: LimitChoiceSource) {
+        var session = session
+        if let choice = choices[session.id] { session.onLimit = choice.value }
+        return LimitChoice.current(session, settings: store?.settings ?? CoreSettings())
+    }
+
+    /// One call at a time for an agent, always with the newest choice; a later choice made meanwhile returns at once.
+    public func choose(_ id: String, _ onLimit: OnLimit?) async throws {
+        choices[id] = Choice(value: onLimit)
+        guard saving.insert(id).inserted else { return }
+        defer { saving.remove(id) }
+        while let sent = choices[id] {
+            do { _ = try await setOnLimit(id, sent.value) } catch {
+                choices[id] = nil
+                throw error
+            }
+            if choices[id] == sent { choices[id] = nil }
+        }
     }
 
     /// nil: the agent goes back to the setting.
