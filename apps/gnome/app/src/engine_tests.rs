@@ -99,7 +99,7 @@ fn press(root: &gtk::Widget, name: &str) {
     pump_until_idle();
 }
 
-fn sheets() -> Vec<gtk::Widget> {
+pub(crate) fn sheets() -> Vec<gtk::Widget> {
     gtk::Window::list_toplevels()
         .iter()
         .flat_map(|window| {
@@ -148,6 +148,7 @@ fn the_bar_has_a_plus_with_the_other_engines() {
             "OpenCode is not installed here.".into(),
         )];
         switch.warnings = vec![(AgentKind::Codex, "Codex is signed out.".into())];
+        switch.limits = vec![(AgentKind::Codex, None)];
     });
     until(&page, "the bar", || there(&page.root(), "sy-engine-bar"));
     let root = page.root();
@@ -168,6 +169,13 @@ fn the_bar_has_a_plus_with_the_other_engines() {
     assert!(codex.is_sensitive());
     assert!(says(&codex, "Continue with Codex"));
     assert!(says(&root, "Codex is signed out."));
+    // An engine at its own limit says so, is offered last and may be chosen.
+    assert!(says(&root, "At its limit"));
+    let offered: Vec<String> = all(&root, &|w| w.widget_name().starts_with("sy-engine-add-"))
+        .iter()
+        .map(|w| w.widget_name().to_string())
+        .collect();
+    assert_eq!(offered, ["sy-engine-add-opencode", "sy-engine-add-codex"]);
     let opencode = named(&root, "sy-engine-add-opencode");
     assert!(!opencode.is_sensitive());
     assert!(says(&root, "OpenCode is not installed here."));
@@ -898,6 +906,37 @@ fn the_question_of_core_waits_for_what_is_being_typed() {
     page.close();
 }
 
+/// While a switch is under way no other one is begun.
+fn a_switch_under_way_offers_no_other() {
+    let page = two_engines(talk(), |_| {});
+    look_at_claude(&page);
+    let add = named(&page.root(), "sy-engine-add");
+    let go = named(&page.root(), "sy-continue-here");
+    assert!(add.is_sensitive() && go.is_sensitive());
+    let switching = |switching: Option<Switching>| {
+        let session = {
+            let mut data = page._core.data();
+            data.sessions[0].switching = switching;
+            data.sessions[0].clone()
+        };
+        page._core.push_event(&Event::SessionChanged(session));
+    };
+    switching(Some(Switching {
+        to: AgentKind::Claude,
+        phase: SwitchPhase::Finishing,
+        gaps: vec![],
+        by_itself: false,
+    }));
+    until(&page, "no other switch", || {
+        !add.is_sensitive() && !go.is_sensitive()
+    });
+    switching(None);
+    until(&page, "the switches again", || {
+        add.is_sensitive() && go.is_sensitive()
+    });
+    page.close();
+}
+
 fn an_older_core_has_no_bar() {
     let page = Page::new(1200, |data| {
         data.sessions[0].state = SessionState::Running;
@@ -927,5 +966,6 @@ pub(crate) fn the_tabs_of_the_engines() {
     a_button_elsewhere_keeps_the_keyboard();
     the_question_of_core_waits_for_what_is_being_typed();
     a_sheet_closed_from_outside_is_left_alone();
+    a_switch_under_way_offers_no_other();
     an_older_core_has_no_bar();
 }

@@ -68,3 +68,25 @@ fn wind_down_fails_while_the_switch_is_moving() {
         );
     }
 }
+
+/// Before its first step a wind-down needs a switch that waits for the end of the turn.
+#[test]
+fn a_wind_down_starts_only_while_the_switch_waits() {
+    assert_eq!(
+        app_core::limits::wind_down_starts(Some(SwitchPhase::Finishing)),
+        Ok(())
+    );
+    for phase in [
+        None,
+        Some(SwitchPhase::Asks),
+        Some(SwitchPhase::Stopping),
+        Some(SwitchPhase::Reading),
+        Some(SwitchPhase::Starting),
+    ] {
+        assert_eq!(
+            app_core::limits::wind_down_starts(phase),
+            Err(NotTyped::Failed),
+            "{phase:?}"
+        );
+    }
+}

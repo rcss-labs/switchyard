@@ -19,8 +19,8 @@ pub struct FakeSwitch {
     pub unavailable: Vec<(AgentKind, String)>,
     /// Engines that `sessions.switch_options` warns about, such as one that is signed out.
     pub warnings: Vec<(AgentKind, String)>,
-    /// Engines at their own limit, with the time that their limit is new at.
-    pub limits: Vec<(AgentKind, DateTime<Utc>)>,
+    /// Engines at their own limit, with the time that their limit is new at, when it is known.
+    pub limits: Vec<(AgentKind, Option<DateTime<Utc>>)>,
     /// Rows that `sessions.switch_options` answers after those of the engines, as a newer Core may.
     pub more_options: Vec<Value>,
     /// The most messages that fit in one answer of `sessions.conversation`: a page that is too
@@ -107,12 +107,16 @@ impl FakeSwitch {
             SESSIONS_SWITCH_ENGINE => {
                 let request: SwitchEngine = parse(params)?;
                 let session = session_mut(data, &request.id)?;
-                // A switch that asks about gaps is answered by asking for it again.
-                let answers = request.accept_gaps
-                    && session
-                        .switching
-                        .as_ref()
-                        .is_some_and(|s| s.phase == SwitchPhase::Asks && s.to == request.agent);
+                // A switch that asks about gaps is answered by asking for it again, and one that
+                // waits for the end of a turn goes on when it is asked for now.
+                let answers = session.switching.as_ref().is_some_and(|s| {
+                    s.to == request.agent
+                        && match s.phase {
+                            SwitchPhase::Asks => request.accept_gaps,
+                            SwitchPhase::Finishing => request.when == Some(SwitchWhen::Now),
+                            _ => false,
+                        }
+                });
                 if session.switching.is_some() && !answers {
                     return Err(refusal("busy", &[], "Another switch is under way."));
                 }
@@ -251,7 +255,7 @@ impl FakeSwitch {
                         .map(|(_, warning)| warning.clone()),
                     has_tab: working || session.engines.iter().any(|tab| tab.agent == agent),
                     limit_reached: limit.is_some(),
-                    resets_at: limit.map(|(_, at)| *at),
+                    resets_at: limit.and_then(|(_, at)| *at),
                 }
             })
             .collect()
@@ -269,6 +273,7 @@ fn switch_engine(session: &mut Session, to: AgentKind, now: DateTime<Utc>) {
         agent_started: std::mem::take(&mut session.agent_started),
         paused_at: Some(now),
         limit_resets_at: None,
+        told_until: None,
         by_itself: false,
     };
     let mut tabs: Vec<EngineTab> = if session.engines.is_empty() {
@@ -296,6 +301,7 @@ fn switch_engine(session: &mut Session, to: AgentKind, now: DateTime<Utc>) {
         agent_started: false,
         paused_at: None,
         limit_resets_at: None,
+        told_until: None,
         by_itself,
     };
     let taken = match tabs.iter().position(|tab| tab.agent == to) {

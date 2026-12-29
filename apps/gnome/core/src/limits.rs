@@ -272,6 +272,15 @@ pub struct TypeRequest {
     pub reason: TypeReason,
 }
 
+/// A wind-down is typed only while the switch waits for the agent to finish; a phase that is not
+/// known leaves no switch here.
+pub fn wind_down_starts(phase: Option<SwitchPhase>) -> Result<(), NotTyped> {
+    match phase {
+        Some(SwitchPhase::Finishing) => Ok(()),
+        _ => Err(NotTyped::Failed),
+    }
+}
+
 /// The check of a wind-down before each step. It stops when the engine is no longer the one it
 /// started with, or when the switch is past waiting for the agent to finish.
 pub fn wind_down_holds(

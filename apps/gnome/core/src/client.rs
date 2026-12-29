@@ -161,14 +161,14 @@ impl Client {
         }
     }
 
-    /// Sends a request. `callback` runs exactly once: with the result, or with `Disconnected`
-    /// immediately when there is no connection and later if the connection drops first.
     /// The limit order of an agent, or of `limit_choice::SETTINGS`, as Core last sent it, when it
     /// named an engine this version does not know.
     pub fn limit_order(&self, id: &str) -> Option<Vec<Value>> {
         self.shared.limit_orders.lock().unwrap().get(id).cloned()
     }
 
+    /// Sends a request. `callback` runs exactly once: with the result, or with `Disconnected`
+    /// immediately when there is no connection and later if the connection drops first.
     pub fn call(
         &self,
         method: &str,

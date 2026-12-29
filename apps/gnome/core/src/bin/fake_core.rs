@@ -422,10 +422,13 @@ fn main() {
         app_core::testing::enable_engine_switch(&mut data);
         let now = chrono::Utc::now();
         if let Some(switch) = data.switch.as_mut() {
-            switch.limits = vec![(
-                switchyard_proto::AgentKind::Opencode,
-                now + chrono::Duration::hours(2),
-            )];
+            switch.limits = vec![
+                (
+                    switchyard_proto::AgentKind::Codex,
+                    Some(now + chrono::Duration::hours(2)),
+                ),
+                (switchyard_proto::AgentKind::Opencode, None),
+            ];
         }
         if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-flaky") {
             s.agent = switchyard_proto::AgentKind::Claude;

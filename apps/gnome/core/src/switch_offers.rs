@@ -7,14 +7,14 @@ use crate::limits;
 use chrono::{DateTime, Utc};
 use switchyard_proto::{AgentKind, Session, SessionState, SwitchOption, SwitchPhase};
 
-/// One engine that the limit line offers. `new_at` is set when its own limit is reached and its
-/// reset is still ahead.
+/// One engine that the limit line offers. `note` is set when its own limit is reached: when it is
+/// new, or that it is at its limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitOffer {
     pub agent: AgentKind,
-    /// Its own limit is reached: it cannot be chosen now.
+    /// Its own limit is reached: it is offered last, and the owner may still choose it.
     pub at_limit: bool,
-    pub new_at: Option<String>,
+    pub note: Option<String>,
 }
 
 /// The engines that the limit line offers: those that can start and are not the working one, in
@@ -28,22 +28,44 @@ pub fn limit_offers(
     let usable = options
         .iter()
         .filter(|option| option.available && Kind::from(option.agent) != working);
-    // An engine whose reset has passed is free again, so it is ordered with the others.
-    let still_at_limit =
-        |option: &SwitchOption| option.limit_reached && option.resets_at.is_none_or(|at| at > now);
-    let (free, at_limit): (Vec<&SwitchOption>, Vec<&SwitchOption>) =
-        usable.partition(|option| !still_at_limit(option));
-    free.into_iter()
-        .chain(at_limit)
+    at_limit_last(usable, now)
         .map(|option| LimitOffer {
             agent: option.agent,
-            at_limit: still_at_limit(option),
-            new_at: option
-                .resets_at
-                .filter(|at| *at > now && option.limit_reached)
-                .map(|at| limits::clock(at, now)),
+            at_limit: still_at_limit(option, now),
+            note: limit_note(option, now),
         })
         .collect()
+}
+
+/// The engines that "+" offers, those without a tab, with what is said of one at its own limit.
+pub fn menu_offers(
+    options: &[SwitchOption],
+    now: DateTime<Utc>,
+) -> Vec<(&SwitchOption, Option<String>)> {
+    at_limit_last(options.iter().filter(|option| !option.has_tab), now)
+        .map(|option| (option, limit_note(option, now)))
+        .collect()
+}
+
+/// An engine whose reset has passed is free again, so it is ordered with the others.
+fn still_at_limit(option: &SwitchOption, now: DateTime<Utc>) -> bool {
+    option.limit_reached && option.resets_at.is_none_or(|at| at > now)
+}
+
+fn at_limit_last<'a>(
+    options: impl Iterator<Item = &'a SwitchOption>,
+    now: DateTime<Utc>,
+) -> impl Iterator<Item = &'a SwitchOption> {
+    let (free, at_limit): (Vec<_>, Vec<_>) =
+        options.partition(|option| !still_at_limit(option, now));
+    free.into_iter().chain(at_limit)
+}
+
+fn limit_note(option: &SwitchOption, now: DateTime<Utc>) -> Option<String> {
+    still_at_limit(option, now).then(|| match option.resets_at {
+        Some(at) => format!("New at {}", limits::clock(at, now)),
+        None => "At its limit".into(),
+    })
 }
 
 /// Whether the agent is in a state in which its engine can be switched: it runs, waits or has failed.
