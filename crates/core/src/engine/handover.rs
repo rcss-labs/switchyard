@@ -20,13 +20,13 @@ pub(super) const COMMAND_LINE: usize = 100 * 1024;
 
 /// A handover, or nothing, with the words that came after it, cleaned and cut to what a command
 /// line still takes beside `used` bytes: the newest words are kept.
-/// Also answers whether something was cut: the caller then keeps `own` whole in `history`.
-pub(super) fn with_own(handed: &str, own: &str, used: usize, history: &str) -> (String, bool) {
+/// `older` says what became of the rest. Also answers whether something was cut.
+pub(super) fn with_own(handed: &str, own: &str, used: usize, older: &str) -> (String, bool) {
     let cut = match handed {
         "" => "The older part of this message is cut here",
         _ => "Older words that came after this are cut here",
     };
-    let cut = format!("{cut}; the whole is in {history}.");
+    let cut = format!("{cut}; {older}.");
     let own = clean(own);
     let joined = |words: &str| match handed {
         "" => words.to_string(),
@@ -85,8 +85,10 @@ pub(super) enum Why {
         in_turn: bool,
         question: Option<String>,
     },
-    /// The engine finished its task, and then the owner's switch took effect.
+    /// The engine finished its task, and then the switch took effect.
     WoundDown,
+    /// Switchyard went back to an engine higher in the owner's order; no task was finished for it.
+    ByItself,
 }
 
 /// Words of the owner that every later handover repeats. No `Debug`.
@@ -218,10 +220,17 @@ fn happened(told: &Told) -> String {
             }
         }
         Why::WoundDown => text.push_str(&format!(" {from} finished its task before the switch.")),
+        Why::ByItself => {
+            text.push_str(" Switchyard moved this agent to you by the owner's order of engines.")
+        }
     }
     if let Some(folder) = told.moved {
         text.push_str(&format!(" This folder moved to {}.", short_name(folder)));
     }
+    text.push_str(&format!(
+        " Commands and subagents that {from} left running were ended with it; start again what \
+         you need."
+    ));
     text.push_str("\n\n");
     if let Why::Owner {
         question: Some(question),
@@ -811,6 +820,31 @@ mod tests {
     }
 
     #[test]
+    fn every_reason_says_what_ended_with_the_engine() {
+        let history = written(Vec::new());
+        let by_owner = Why::Owner {
+            in_turn: true,
+            question: Some("Which database?".to_string()),
+        };
+        for why in [Why::Limit, by_owner, Why::WoundDown, Why::ByItself] {
+            for back in [false, true] {
+                let mut all = told(&history);
+                all.why = why.clone();
+                all.back = back;
+                let text = message(&all);
+                let (what_happened, _) = text.split_once("\n\n").unwrap();
+                assert!(
+                    what_happened.ends_with(
+                        "Commands and subagents that Claude Code left running were ended with \
+                         it; start again what you need."
+                    ),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn control_characters_are_replaced() {
         let history = written(vec![numbered(7, Who::Output, "a\u{0}b\tc\u{1b}d")]);
         let mut all = told(&history);
@@ -827,15 +861,15 @@ mod tests {
         let newer = "b".repeat(48 * 1024);
         let own = format!("{older}\n\nOLD END\u{0}\n\n{newer}NEWEST");
         let note = 10 * 1024;
-        let history = "/w/.switchyard/handover-a1.md";
-        let (text, cut) = with_own(&handed, &own, note, history);
+        let older = "the whole is in /w/.switchyard/handover-a1.md";
+        let (text, cut) = with_own(&handed, &own, note, older);
         assert!(cut);
-        assert!(text.contains(history), "the cut part is named");
+        assert!(text.contains(older), "the cut part is named");
         assert!(text.len() + note <= COMMAND_LINE, "{}", text.len());
         assert!(text.starts_with(&handed));
         assert!(text.ends_with("NEWEST"));
         assert!(text.contains("are cut here"));
-        let (short, cut) = with_own("", &own, note, history);
+        let (short, cut) = with_own("", &own, note, older);
         assert!(!cut || short.contains("older part of this message is cut here"));
         assert!(!text.contains('\u{0}'));
     }

@@ -5,6 +5,7 @@ use super::handover::{with_own, without_to_do};
 use super::kinds::can;
 use super::opencode::{new_conversation_id, UPDATE_FOR_OPENCODE};
 use super::runs::CONTINUE_PROMPT;
+use super::switch::{bytes_sent, name_of};
 use super::*;
 use std::path::Path;
 use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
@@ -22,6 +23,9 @@ use switchyard_runner::workers::WorkersAsk;
 use switchyard_workspace::branch::plain_base;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git, reporting};
+
+/// The longest message that one call to a Runner takes, beside the rest of its line.
+const MOST_SENT: usize = switchyard_runner::wire::MAX_LINE_BYTES - 64 * 1024;
 
 #[derive(Default)]
 struct Created {
@@ -61,21 +65,37 @@ impl Engine {
     ) -> String {
         let id = &session.id;
         let history = format!("{}/.switchyard/handover-{id}.md", session.path);
-        let (text, cut) = with_own(handed, own, used, &history);
-        if cut {
-            let aside = Aside {
-                label: "A message of the owner, whole".into(),
-                text: own.into(),
-            };
-            let kept = match self.workspace(&session.host) {
-                Ok(ws) => ws.keep_asides(id, &session.path, vec![aside]).await,
-                Err(e) => Err(switchyard_runner::ops::OpError(e.message)),
-            };
-            if let Err(e) = kept {
-                tracing::warn!(session = %id, "the whole message was not kept: {}", e.0);
-            }
+        let whole = format!("the whole is in {history}");
+        let (text, cut) = with_own(handed, own, used, &whole);
+        if !cut {
+            return text;
         }
-        text
+        let aside = Aside {
+            label: "A message of the owner, whole".into(),
+            text: own.into(),
+        };
+        // A line that is too long would close the link to the host.
+        let too_long = session.host != LOCAL_HOST && bytes_sent(&aside) > MOST_SENT;
+        let kept = match self.workspace(&session.host) {
+            _ if too_long => Err("it is too long for a host".to_string()),
+            Ok(ws) => ws
+                .keep_asides(id, &session.path, vec![aside])
+                .await
+                .map_err(|e| e.0),
+            Err(e) => Err(e.message),
+        };
+        let Err(why) = kept else {
+            return text;
+        };
+        tracing::warn!(session = %id, "the whole message was not kept: {why}");
+        let body = format!(
+            "Your message was too long: {} gets its newest part, and the older part could not be \
+             kept.",
+            name_of(session.agent)
+        );
+        let title = "a part of your message is lost";
+        self.notice(NoticeKind::WaitingOnYou, session, title, &body);
+        with_own(handed, own, used, "the older part could not be kept").0
     }
 
     /// Every session, or those of one host.
@@ -1619,7 +1639,9 @@ impl Engine {
             });
         }
         let session = self.session(id).map_err(|e| Keep(e.message))?;
-        if options.resume.is_none() && !as_moved && !unbegun && !as_handed {
+        // What took over reads of the files of the first message in the history.
+        let takes_over = as_handed || options.note.is_some();
+        if options.resume.is_none() && !as_moved && !unbegun && !takes_over {
             let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
             files.add_to(&mut options);
             let paths = self.load_request(id).map(|r| r.bundles).unwrap_or_default();
@@ -1635,8 +1657,9 @@ impl Engine {
             self.drop_staged(id);
         }
         // A resumed or blank conversation with no new prompt is waiting for the owner, not working.
+        let blank = unbegun || options.note.is_some();
         let idle_after_resume =
-            (options.resume.is_some() || unbegun) && options.first_prompt.is_none();
+            (options.resume.is_some() || blank) && options.first_prompt.is_none();
         if idle_after_resume {
             self.last_events.lock().unwrap().remove(id);
         }
