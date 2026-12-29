@@ -62,6 +62,9 @@ pub(crate) fn codex(value: &Value) -> Vec<Entry> {
         (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
             output_entries(at, &payload["output"])
         }
+        // Its words are read from the events.
+        (Some("response_item"), Some("message")) => Vec::new(),
+        (Some("response_item"), _) => gap(at, payload),
         _ => Vec::new(),
     }
 }

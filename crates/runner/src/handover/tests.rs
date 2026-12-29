@@ -694,6 +694,39 @@ async fn a_line_over_the_limit_is_counted_as_not_understood() {
     );
 }
 
+/// The handover reads a stopped engine; a page may read a log while a line is being written.
+#[tokio::test]
+async fn a_cut_last_line_is_a_gap_of_the_handover_and_not_of_a_page() {
+    let host = Host::new();
+    let whole = claude_said("user", 1, "the task");
+    host.put(".claude/projects/p/c-1.jsonl", std::slice::from_ref(&whole));
+    let path = host.dir.path().join(".claude/projects/p/c-1.jsonl");
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    std::io::Write::write_all(&mut file, br#"{"type":"assist"#).unwrap();
+
+    let engine = ask(AgentKind::Claude, &["c-1"]);
+    let written = host.write("s-1", vec![engine.clone()]).await;
+    assert_eq!(
+        written.gaps,
+        ["1 line of the conversation of Claude Code could not be understood."]
+    );
+    let page = host.page(engine, None, 10).await;
+    assert!(page.gaps.is_empty(), "{:?}", page.gaps);
+    assert_eq!(page.total, 1);
+}
+
+#[tokio::test]
+async fn a_codex_item_of_an_unknown_kind_is_no_gap() {
+    let host = Host::new();
+    let search = r#"{"type":"response_item","payload":{"type":"web_search_call"}}"#;
+    host.codex("x-1", &[search.into()]);
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Codex, &["x-1"])])
+        .await;
+    assert!(written.gaps.is_empty(), "{:?}", written.gaps);
+    assert!(read(&written).contains("a part of type web_search_call"));
+}
+
 #[tokio::test]
 async fn a_rollout_that_cannot_be_read_does_not_stop_the_later_ones() {
     let host = Host::new();

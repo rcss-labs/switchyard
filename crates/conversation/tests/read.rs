@@ -110,15 +110,22 @@ fn a_line_over_the_limit_is_marked_without_being_kept() {
     );
 }
 
+const CUT_LAST_LINE: &str = concat!(
+    r#"{"type":"user","message":{"role":"user","content":"Before"}}"#,
+    "\n",
+    r#"{"type":"user","message":{"role":"user","content":"Half"#,
+);
+
 #[test]
-fn a_last_line_without_an_end_is_left_out() {
-    let file = concat!(
-        r#"{"type":"user","message":{"role":"user","content":"Before"}}"#,
-        "\n",
-        r#"{"type":"user","message":{"role":"user","content":"Half"#,
+fn a_last_line_without_an_end_is_named() {
+    let entries = read_all(AgentKind::Claude, CUT_LAST_LINE.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Owner, "Before"),
+            (Who::Missing, "a line that could not be understood"),
+        ]
     );
-    let entries = read_all(AgentKind::Claude, file.as_bytes());
-    assert_eq!(shape(&entries), vec![(Who::Owner, "Before")]);
 }
 
 #[test]
@@ -295,6 +302,29 @@ fn the_words_of_a_paginated_codex_log_are_read() {
             (Who::Owner, "fix it"),
             (Who::Missing, "a picture"),
             (Who::Agent, "fixed"),
+        ]
+    );
+}
+
+#[test]
+fn a_codex_item_of_an_unknown_kind_is_named() {
+    let item = |kind: &str| {
+        format!("{{\"type\":\"response_item\",\"payload\":{{\"type\":\"{kind}\"}}}}\n")
+    };
+    let file: String = [
+        "message",
+        "local_shell_call",
+        "reasoning",
+        "web_search_call",
+    ]
+    .map(item)
+    .concat();
+    let entries = read_all(AgentKind::Codex, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Missing, "a part of type local_shell_call"),
+            (Who::Missing, "a part of type web_search_call"),
         ]
     );
 }

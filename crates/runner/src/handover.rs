@@ -147,6 +147,29 @@ enum Failure {
     Before(Broken),
 }
 
+/// Whether a log is still being written while it is read.
+#[derive(Clone, Copy)]
+enum Log {
+    /// Its engine has stopped: a last line without its end is a gap.
+    Ended,
+    /// A page of it may be read in the middle of a line.
+    Written,
+}
+
+impl Log {
+    fn read(
+        self,
+        agent: AgentKind,
+        from: impl BufRead,
+        each: &mut dyn FnMut(Entry),
+    ) -> std::io::Result<()> {
+        match self {
+            Log::Ended => switchyard_conversation::read(agent, from, each),
+            Log::Written => switchyard_conversation::read_live(agent, from, each).map(drop),
+        }
+    }
+}
+
 impl Sources<'_> {
     /// Adds `asides` to the history of the session, which is begun if there is none.
     pub fn keep_asides(
@@ -199,7 +222,7 @@ impl Sources<'_> {
 
         let read: Vec<Conversations> = engines
             .iter()
-            .map(|engine| self.read(session_id, engine, folder, deadline))
+            .map(|engine| self.read(session_id, engine, folder, deadline, Log::Ended))
             .collect();
         let order = in_order(&read);
 
@@ -277,7 +300,8 @@ impl Sources<'_> {
         self.check_session(session_id)?;
         let folder = folder.map(Path::new).filter(|folder| folder.is_dir());
         let deadline = Instant::now() + self.limit;
-        let read = self.read(session_id, engine, folder.unwrap_or(self.home), deadline);
+        let folder = folder.unwrap_or(self.home);
+        let read = self.read(session_id, engine, folder, deadline, Log::Written);
         let total = read.entries.len();
         let count = count as usize;
         let start = match from {
@@ -330,6 +354,7 @@ impl Sources<'_> {
         ask: &EngineAsk,
         folder: &Path,
         deadline: Instant,
+        log: Log,
     ) -> Conversations {
         let name = kinds::of(ask.agent).name;
         let mut entries = Vec::new();
@@ -348,9 +373,9 @@ impl Sources<'_> {
                 AgentKind::Opencode => self.read_opencode(id, folder, deadline, &mut entries),
                 AgentKind::Codex => {
                     let rollouts = rollouts.get_or_insert_with(|| self.rollouts(session_id));
-                    read_codex(&mut chain, rollouts, id, deadline, &mut entries)
+                    read_codex(&mut chain, rollouts, id, deadline, log, &mut entries)
                 }
-                AgentKind::Claude => self.read_claude(id, deadline, &mut entries),
+                AgentKind::Claude => self.read_claude(id, deadline, log, &mut entries),
             };
             let Err(failure) = result else {
                 continue;
@@ -397,6 +422,7 @@ impl Sources<'_> {
         &self,
         id: &str,
         deadline: Instant,
+        log: Log,
         entries: &mut Vec<Entry>,
     ) -> Result<(), Failure> {
         let projects = self.programs.claude_home(self.home).join("projects");
@@ -404,7 +430,7 @@ impl Sources<'_> {
         let read = File::open(file).and_then(|inner| {
             let each = &mut |entry| entries.push(entry);
             let file = Until { inner, deadline };
-            switchyard_conversation::read(AgentKind::Claude, BufReader::new(file), each)
+            log.read(AgentKind::Claude, BufReader::new(file), each)
         });
         read.map_err(|_| Failure::Unread)
     }
@@ -514,6 +540,7 @@ fn read_codex(
     rollouts: &[Vec<PathBuf>; 2],
     id: &str,
     deadline: Instant,
+    log: Log,
     entries: &mut Vec<Entry>,
 ) -> Result<(), Failure> {
     // The earlier version's home first, as `find_codex_conversation` does.
@@ -537,7 +564,7 @@ fn read_codex(
                 deadline,
             };
             let each = &mut |entry| entries.push(entry);
-            switchyard_conversation::read(AgentKind::Codex, BufReader::new(file), each)
+            log.read(AgentKind::Codex, BufReader::new(file), each)
         });
         if read.is_err() {
             result = Err(Failure::Unread);
