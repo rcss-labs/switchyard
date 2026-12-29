@@ -1,17 +1,18 @@
 //! The choice at a limit, in the Info tab of an agent and in Settings: the switch, the engines in
 //! order with a tick, and up and down. One view for both places. A change shows at once and is sent
-//! to Core by the owner's sender; what is shown until Core answers is `Sync` of app_core.
+//! to Core by the owner's sender; what is shown until Core answers is `PendingChoices` of app_core.
 
 use crate::util::*;
 use adw::prelude::*;
 use app_core::agent_kinds::{self, Kind};
-use app_core::limit_choice::{self, Sync};
+use app_core::limit_choice::{self, PendingChoices};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use switchyard_proto::{AgentKind, OnLimit};
 
-/// Sends a whole choice to Core; `done` is told whether Core took it.
-pub type Sender = Rc<dyn Fn(OnLimit, Box<dyn FnOnce(bool)>)>;
+/// Sends the whole choice of the agent with this id, or of "settings", to Core; `done` is told
+/// whether Core took it.
+pub type Sender = Rc<dyn Fn(String, OnLimit, Box<dyn FnOnce(bool)>)>;
 
 pub struct ChoiceView {
     pub root: gtk::Box,
@@ -22,8 +23,11 @@ pub struct ChoiceView {
     order: adw::PreferencesGroup,
     rows: RefCell<Vec<adw::ActionRow>>,
     note: gtk::Label,
+    /// The id and the saved choice of the agent shown.
+    id: RefCell<String>,
     saved: RefCell<OnLimit>,
-    sync: RefCell<Sync<OnLimit>>,
+    /// The changes not yet answered, per agent, so that another agent shown keeps its own.
+    pending: RefCell<PendingChoices<OnLimit>>,
     sender: Sender,
     /// True while the rows are drawn, so that the handlers of the widgets do not send.
     drawing: Cell<bool>,
@@ -33,24 +37,31 @@ pub struct ChoiceView {
 impl ChoiceView {
     /// `reset` is given for an agent: the button that goes back to the setting. `priority` titles the
     /// order of the engines: "Priority" for an agent, "Default priority" in Settings.
-    pub fn new(sender: Sender, reset: Option<Rc<dyn Fn()>>, priority: &str) -> Rc<ChoiceView> {
+    pub fn new(
+        sender: Sender,
+        reset: Option<Rc<dyn Fn(String)>>,
+        priority: &str,
+    ) -> Rc<ChoiceView> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let head = adw::PreferencesGroup::new();
         let switch = adw::SwitchRow::new();
         switch.set_title("Switch engine at a limit");
         switch.set_widget_name("sy-choice-on");
         head.add(&switch);
-        let source = reset.map(|reset| {
+        let source = reset.is_some().then(|| {
             let row = adw::ActionRow::new();
             row.set_widget_name("sy-choice-source");
             let button = gtk::Button::with_label("Use the default");
             button.set_widget_name("sy-use-default");
             button.set_valign(gtk::Align::Center);
-            button.connect_clicked(move |_| reset());
             row.add_suffix(&button);
             head.add(&row);
-            row
+            (row, button)
         });
+        let (source, reset_button) = match source {
+            Some((row, button)) => (Some(row), Some(button)),
+            None => (None, None),
+        };
         root.append(&head);
         let given = dim_label("");
         given.set_wrap(true);
@@ -73,12 +84,22 @@ impl ChoiceView {
                 order,
                 rows: RefCell::default(),
                 note,
+                id: RefCell::default(),
                 saved: RefCell::default(),
-                sync: RefCell::default(),
+                pending: RefCell::default(),
                 sender,
                 drawing: Cell::new(false),
                 me: me.clone(),
             };
+            if let (Some(button), Some(reset)) = (reset_button, reset) {
+                let weak = me.clone();
+                button.connect_clicked(move |_| {
+                    if let Some(this) = weak.upgrade() {
+                        let id = this.id.borrow().clone();
+                        reset(id);
+                    }
+                });
+            }
             let weak = me.clone();
             switch.connect_active_notify(move |switch| {
                 let on = switch.is_active();
@@ -95,12 +116,13 @@ impl ChoiceView {
 
     /// Shows what Core has, or the change that is still on its way. `own` says whether the agent
     /// has its own choice.
-    pub fn refresh(self: &Rc<Self>, saved: OnLimit, own: bool) {
+    pub fn refresh(self: &Rc<Self>, id: &str, saved: OnLimit, own: bool) {
+        *self.id.borrow_mut() = id.to_string();
         *self.saved.borrow_mut() = saved.clone();
         if let Some(source) = &self.source {
             source.set_title(limit_choice::source_words(&own.then(|| saved.clone())));
         }
-        let shown = self.sync.borrow().shown(&saved);
+        let shown = self.pending.borrow().shown(id, &saved);
         self.draw(&shown);
     }
 
@@ -180,35 +202,42 @@ impl ChoiceView {
 
     /// A change of what is shown: it is drawn at once and sent unless a call is in flight.
     fn edit(self: &Rc<Self>, change: impl FnOnce(OnLimit) -> OnLimit) {
+        let id = self.id.borrow().clone();
         let saved = self.saved.borrow().clone();
-        let sent = self.sync.borrow_mut().change(&saved, change);
-        let shown = self.sync.borrow().shown(&saved);
+        let sent = self.pending.borrow_mut().change(&id, &saved, change);
+        let shown = self.pending.borrow().shown(&id, &saved);
         self.draw(&shown);
         if let Some(value) = sent {
-            self.send(value);
+            self.send(id, value);
         }
     }
 
-    fn send(self: &Rc<Self>, value: OnLimit) {
+    fn send(self: &Rc<Self>, id: String, value: OnLimit) {
         let weak = Rc::downgrade(self);
+        let answered_id = id.clone();
         (self.sender)(
+            id,
             value,
             Box::new(move |ok| {
                 if let Some(this) = weak.upgrade() {
-                    this.answered(ok);
+                    this.answered(&answered_id, ok);
                 }
             }),
         );
     }
 
-    fn answered(self: &Rc<Self>, ok: bool) {
-        let next = self.sync.borrow_mut().answered(ok);
+    /// The answer for one agent: the next pending value of that agent is sent, and the rows are
+    /// drawn again only when that agent is the one shown.
+    fn answered(self: &Rc<Self>, id: &str, ok: bool) {
+        let next = self.pending.borrow_mut().answered(id, ok);
         if let Some(value) = next {
-            self.send(value);
+            self.send(id.to_string(), value);
         }
-        let saved = self.saved.borrow().clone();
-        let shown = self.sync.borrow().shown(&saved);
-        self.draw(&shown);
+        if *self.id.borrow() == id {
+            let saved = self.saved.borrow().clone();
+            let shown = self.pending.borrow().shown(id, &saved);
+            self.draw(&shown);
+        }
     }
 }
 

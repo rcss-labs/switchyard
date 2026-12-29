@@ -218,3 +218,28 @@ fn an_engine_whose_reset_has_passed_counts_as_free() {
         ]
     );
 }
+
+#[test]
+fn an_engine_at_its_limit_without_a_reset_time_is_last_and_says_no_time() {
+    let now = Utc::now();
+    let options = vec![
+        option(json!({"agent": "opencode", "available": true, "limit_reached": true})),
+        option(json!({"agent": "claude", "available": false,
+                      "reason": "This is the engine now."})),
+        option(json!({"agent": "codex", "available": true})),
+    ];
+    let offers = switch_offers::limit_offers(&working_claude(), &options, now);
+    assert_eq!(
+        offers,
+        vec![
+            LimitOffer {
+                agent: AgentKind::Codex,
+                new_at: None,
+            },
+            LimitOffer {
+                agent: AgentKind::Opencode,
+                new_at: None,
+            },
+        ]
+    );
+}

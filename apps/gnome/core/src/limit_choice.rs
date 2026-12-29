@@ -3,6 +3,7 @@
 //! and no I/O.
 
 use crate::agent_kinds::{self, Kind};
+use std::collections::HashMap;
 use switchyard_proto::{AgentKind, EngineChoice, OnLimit};
 
 const GIVEN_AWAY: &str =
@@ -88,5 +89,56 @@ impl<T: Clone + PartialEq> Sync<T> {
                 None
             }
         }
+    }
+}
+
+impl<T: Clone + PartialEq> Sync<T> {
+    fn idle(&self) -> bool {
+        self.pending.is_none() && self.sent.is_none()
+    }
+}
+
+/// The pending choice of each agent, kept apart from any view so that closing the panel or showing
+/// another agent loses nothing. Each agent has at most one call in flight, as in `Sync`.
+#[derive(Debug)]
+pub struct PendingChoices<T> {
+    by_id: HashMap<String, Sync<T>>,
+}
+
+impl<T> Default for PendingChoices<T> {
+    fn default() -> Self {
+        PendingChoices {
+            by_id: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> PendingChoices<T> {
+    /// What the agent's rows show: its pending value, else what Core has.
+    pub fn shown(&self, id: &str, saved: &T) -> T {
+        self.by_id
+            .get(id)
+            .map_or_else(|| saved.clone(), |sync| sync.shown(saved))
+    }
+
+    /// A change of the agent's shown value; see `Sync::change`.
+    pub fn change(&mut self, id: &str, saved: &T, edit: impl FnOnce(T) -> T) -> Option<T> {
+        self.by_id
+            .entry(id.to_string())
+            .or_insert_with(|| Sync {
+                pending: None,
+                sent: None,
+            })
+            .change(saved, edit)
+    }
+
+    /// The answer to the agent's call in flight; see `Sync::answered`.
+    pub fn answered(&mut self, id: &str, ok: bool) -> Option<T> {
+        let sync = self.by_id.get_mut(id)?;
+        let next = sync.answered(ok);
+        if sync.idle() {
+            self.by_id.remove(id);
+        }
+        next
     }
 }

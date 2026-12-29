@@ -55,6 +55,7 @@ fn says(root: &gtk::Widget, text: &str) -> bool {
 pub(crate) fn the_limit_line_and_the_waiting_switch() {
     the_limit_line_offers_the_other_engines();
     the_waiting_switch_shows_its_bar_and_stay_cancels();
+    switch_now_is_one_call_and_no_cancel();
 }
 
 fn the_limit_line_offers_the_other_engines() {
@@ -94,4 +95,43 @@ fn the_waiting_switch_shows_its_bar_and_stay_cancels() {
             .is_none()
     });
     assert!(!there(&page.root(), "sy-waiting-stay"));
+}
+
+/// "Switch now" is one call that asks for the switch now; the switch is not given up first.
+fn switch_now_is_one_call_and_no_cancel() {
+    let page = working(|data| {
+        data.sessions[0].switching = Some(Switching {
+            to: AgentKind::Codex,
+            phase: SwitchPhase::Finishing,
+            gaps: vec![],
+            by_itself: false,
+        });
+    });
+    until(&page, "the bar of the waiting switch", || {
+        there(&page.root(), "sy-waiting-now")
+    });
+    page.click("sy-waiting-now");
+    pump_until("the call of the switch", || {
+        page._core
+            .methods_called()
+            .iter()
+            .any(|m| *m == method::SESSIONS_SWITCH_ENGINE)
+    });
+    pump_until_idle();
+    let calls = |wanted: &str| {
+        page._core
+            .methods_called()
+            .iter()
+            .filter(|m| *m == wanted)
+            .count()
+    };
+    assert_eq!(calls(method::SESSIONS_SWITCH_ENGINE), 1);
+    assert_eq!(calls(method::SESSIONS_SWITCH_CANCEL), 0);
+    assert_eq!(
+        page._core
+            .last_params(method::SESSIONS_SWITCH_ENGINE)
+            .unwrap()["when"],
+        "now"
+    );
+    page.close();
 }

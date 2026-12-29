@@ -116,3 +116,37 @@ fn an_error_drops_the_pending_value() {
     assert_eq!(sync.answered(false), None);
     assert_eq!(sync.shown(&saved), saved);
 }
+
+#[test]
+fn a_pending_choice_is_kept_per_agent() {
+    use app_core::limit_choice::PendingChoices;
+    let saved = OnLimit {
+        on: false,
+        order: vec![],
+    };
+    let mut pending = PendingChoices::default();
+    let first = pending.change("ag-a", &saved, |mut value| {
+        value.on = true;
+        value
+    });
+    assert!(first.unwrap().on, "the first change is sent");
+    assert!(
+        !pending.shown("ag-b", &saved).on,
+        "another agent shows its own saved value"
+    );
+    assert!(
+        pending.shown("ag-a", &saved).on,
+        "the pending one still shows"
+    );
+    let second = pending.change("ag-b", &saved, |mut value| {
+        value.on = true;
+        value
+    });
+    assert!(second.is_some(), "another agent's change is not held back");
+    assert_eq!(pending.answered("ag-a", false), None);
+    assert!(
+        !pending.shown("ag-a", &saved).on,
+        "a failed answer drops only that agent's pending value"
+    );
+    assert!(pending.shown("ag-b", &saved).on);
+}

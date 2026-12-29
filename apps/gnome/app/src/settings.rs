@@ -1116,7 +1116,7 @@ impl SettingsView {
     /// The default choice at a limit. Each change is saved at once, with only that key changed.
     fn limit_choice_view(self: &Rc<Self>) -> Rc<ChoiceView> {
         let ctx = self.ctx.clone();
-        let sender: Sender = Rc::new(move |value, done| {
+        let sender: Sender = Rc::new(move |_id: String, value, done| {
             let Some(base) = ctx.controller.snapshot().settings.clone() else {
                 return done(false);
             };
@@ -1181,7 +1181,7 @@ impl SettingsView {
             *self.programs_group.borrow_mut() = Some(programs);
             let choice = self.limit_choice_view();
             choice.root.set_visible(state.has(CAPABILITY_ENGINE_SWITCH));
-            choice.refresh(settings.on_limit.clone(), false);
+            choice.refresh("settings", settings.on_limit.clone(), false);
             column.append(&choice.root);
             let help = later_switches(state, settings);
             let taught = help.plan.is_some().then(|| Taught::new(state));

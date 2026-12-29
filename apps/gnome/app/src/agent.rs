@@ -114,9 +114,8 @@ pub struct AgentView {
     watch: Rc<Watch>,
     /// The switch at the limit line and the bar of a switch that waits.
     offers: Rc<SwitchOffers>,
-    /// The choice at a limit of this agent, in the Info tab, and the agent it is for.
+    /// The choice at a limit of this agent, in the Info tab.
     choice: Rc<ChoiceView>,
-    limit_id: Rc<RefCell<String>>,
     notes: RefCell<Vec<Note>>,
     /// None until Core answered; an error is shown as one, never as "None".
     seen_extensions: RefCell<Option<Result<Vec<Extension>, String>>>,
@@ -220,12 +219,10 @@ impl AgentView {
         let watch = Watch::new(ctx.clone(), answering.clone());
         let offers = SwitchOffers::new(ctx.clone(), engines.clone());
         watch.attach_offers(&offers.root);
-        // The agent's own choice at a limit; the id is the agent shown.
-        let limit_id = Rc::new(RefCell::new(String::new()));
+        // The agent's own choice at a limit, sent for the agent whose id comes with each change.
         let sender: Sender = {
-            let (ctx, id) = (ctx.clone(), limit_id.clone());
-            Rc::new(move |value, done| {
-                let id = id.borrow().clone();
+            let ctx = ctx.clone();
+            Rc::new(move |id: String, value, done| {
                 let (controller, report) = (ctx.controller.clone(), ctx.clone());
                 on_answer(
                     move |sent| controller.set_on_limit(&id, Some(value), sent),
@@ -239,10 +236,9 @@ impl AgentView {
                 );
             })
         };
-        let reset: Rc<dyn Fn()> = {
-            let (ctx, id) = (ctx.clone(), limit_id.clone());
-            Rc::new(move || {
-                let id = id.borrow().clone();
+        let reset: Rc<dyn Fn(String)> = {
+            let ctx = ctx.clone();
+            Rc::new(move |id: String| {
                 let (controller, report) = (ctx.controller.clone(), ctx.clone());
                 on_answer(
                     move |sent| controller.set_on_limit(&id, None, sent),
@@ -302,7 +298,6 @@ impl AgentView {
             watch,
             offers,
             choice,
-            limit_id,
             pull_address: RefCell::default(),
             question,
             engines,
@@ -613,7 +608,6 @@ impl AgentView {
 
     /// The agent's choice at a limit: its own, else the one of Settings.
     fn refresh_choice(&self, state: &AppState, session: &Session) {
-        self.limit_id.replace(session.id.clone());
         let setting = state
             .settings
             .as_ref()
@@ -622,7 +616,8 @@ impl AgentView {
         self.choice
             .root
             .set_visible(state.has(CAPABILITY_ENGINE_SWITCH));
-        self.choice.refresh(saved, session.on_limit.is_some());
+        self.choice
+            .refresh(&session.id, saved, session.on_limit.is_some());
     }
 
     /// For screenshots: the first answer of the open dropdown.
