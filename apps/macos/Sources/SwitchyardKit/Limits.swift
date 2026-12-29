@@ -256,7 +256,8 @@ extension AppStore {
             guard terminal.inputAt == mark else { return .ownerInput }
             if needsMark, session(id)?.limitStop == nil { return .noMark }
             // Enter would accept a dialog.
-            guard session(id)?.question?.kind.isDialog != true else { return .failed }
+            // A dialog of which only a notice came has no question, just this reason.
+            guard session(id)?.question?.kind.isDialog != true, session(id)?.waitingReason != .terminal else { return .failed }
             // A program started since may still be loading, or ask something.
             guard let started = terminal.startedAt, let submitted = request.submittedAt, started < submitted else { return .failed }
             if request.reason == "wind_down" {
