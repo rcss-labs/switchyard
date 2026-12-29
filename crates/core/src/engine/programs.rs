@@ -48,7 +48,19 @@ impl Engine {
         ws: &Workspace,
         agent: AgentKind,
     ) -> Result<Option<String>, String> {
-        let stored = self.store.get_host(host).map_err(|e| e.to_string())?;
+        let asked = self.asked_program_on(host, ws, agent).await;
+        asked.map_err(|(why, _)| why)
+    }
+
+    /// The same, with whether the failure is only that the computer could not be asked.
+    async fn asked_program_on(
+        &self,
+        host: &str,
+        ws: &Workspace,
+        agent: AgentKind,
+    ) -> Result<Option<String>, (String, bool)> {
+        let stored = self.store.get_host(host);
+        let stored = stored.map_err(|e| (e.to_string(), true))?;
         let setting = stored.and_then(|h| host_kind_setting(&h, agent));
         let Some(setting) = setting.filter(|s| !s.trim().is_empty()) else {
             return Ok(None);
@@ -56,8 +68,8 @@ impl Engine {
         let path = format!("The path of {} on {host}", name(agent));
         match ws.check_program(&setting).await {
             Ok(Ok(found)) => Ok(Some(found)),
-            Ok(Err(why)) => Err(format!("{path}, set in Hosts: {why}")),
-            Err(e) => Err(format!("{path} could not be checked: {}", e.0)),
+            Ok(Err(why)) => Err((format!("{path}, set in Hosts: {why}"), false)),
+            Err(e) => Err((format!("{path} could not be checked: {}", e.0), true)),
         }
     }
 
@@ -87,7 +99,7 @@ impl Engine {
         // OpenCode is asked about only when it is named, "" for the one that is found there.
         let (mut chosen, mut problems) = ([None, None, Some(String::new())], Vec::new());
         for agent in program_kinds() {
-            match self.chosen_program_on(host, &ws, agent).await {
+            match self.asked_program_on(host, &ws, agent).await {
                 Ok(path) => match agent {
                     AgentKind::Claude => chosen[0] = path,
                     AgentKind::Codex => chosen[1] = path,
@@ -100,9 +112,11 @@ impl Engine {
         let third = clis.iter().position(|c| c.agent == AgentKind::Opencode);
         let third = check_row(third.map(|at| clis.remove(at)));
         clis.push(third);
-        for (agent, problem) in problems {
+        for (agent, (problem, unasked)) in problems {
             if let Some(entry) = clis.iter_mut().find(|c| c.agent == agent) {
                 *entry = unusable(agent, Some(problem));
+                // The program may well be there.
+                entry.found = unasked;
             }
         }
         Ok(clis)

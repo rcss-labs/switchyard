@@ -187,6 +187,16 @@ echo THE-LAST-LINE
             .unwrap()
             .set_gtk_enable_animations(false);
 
+        if std::env::var_os("SY_ONLY_LIMIT_TYPING").is_some() {
+            crate::watch_tests::the_wind_down_and_the_empty_check();
+            crate::watch_tests::refused_while_a_dialog_is_shown();
+            return;
+        }
+        if std::env::var_os("SY_ONLY_SWITCH_OFFERS").is_some() {
+            crate::switch_offers_tests::the_limit_line_and_the_waiting_switch();
+            return;
+        }
+
         // 1. A terminal that was never put on any window.
         runs_and_is_read(&vte::Terminal::new(), "never shown");
 
@@ -323,6 +333,9 @@ echo THE-LAST-LINE
         crate::servers_tests::the_servers_panel();
         crate::agent_kinds_tests::the_kinds_of_agents();
         crate::telemetry_tests::the_telemetry_page();
+        crate::engine_tests::the_tabs_of_the_engines();
+        crate::switch_offers_tests::the_limit_line_and_the_waiting_switch();
+        crate::limit_choice_tests::the_limit_choice_of_the_agent_and_of_settings();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

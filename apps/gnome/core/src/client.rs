@@ -100,6 +100,8 @@ struct Shared {
     next_id: AtomicU64,
     writer: Mutex<Option<UnixStream>>,
     pending: Mutex<HashMap<u64, Callback>>,
+    /// See `limit_choice::note_orders`.
+    limit_orders: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 pub struct Client {
@@ -117,6 +119,7 @@ impl Client {
                 next_id: AtomicU64::new(1),
                 writer: Mutex::new(None),
                 pending: Mutex::new(HashMap::new()),
+                limit_orders: Mutex::default(),
             }),
             thread: Mutex::new(None),
         }
@@ -160,6 +163,12 @@ impl Client {
 
     /// Sends a request. `callback` runs exactly once: with the result, or with `Disconnected`
     /// immediately when there is no connection and later if the connection drops first.
+    /// The limit order of an agent, or of `limit_choice::SETTINGS`, as Core last sent it, when it
+    /// named an engine this version does not know.
+    pub fn limit_order(&self, id: &str) -> Option<Vec<Value>> {
+        self.shared.limit_orders.lock().unwrap().get(id).cloned()
+    }
+
     pub fn call(
         &self,
         method: &str,
@@ -412,6 +421,40 @@ fn handshake_request(
     }
 }
 
+/// What an `error` answer of Core means.
+fn error_of(error: &Value) -> RpcError {
+    let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown error")
+        .to_string();
+    let field = error.pointer("/data/field").and_then(Value::as_str);
+    let why = error.pointer("/data/why").and_then(Value::as_str);
+    // `connectors.connect` and `servers.save` name the field they refuse.
+    match (why, field) {
+        (Some(why), _) if code == error_code::CONFLICT => RpcError::SwitchRefused {
+            why: why.to_string(),
+            gaps: error
+                .pointer("/data/gaps")
+                .and_then(|gaps| serde_json::from_value(gaps.clone()).ok())
+                .unwrap_or_default(),
+            message,
+        },
+        (None, Some(field)) => RpcError::Refused {
+            field: field.to_string(),
+            message,
+        },
+        _ => match error.pointer("/data/command").and_then(Value::as_str) {
+            Some(command) if code == error_code::CONNECTOR_REFUSED => RpcError::RefusedCommand {
+                message,
+                command: command.to_string(),
+            },
+            _ => RpcError::Rpc { code, message },
+        },
+    }
+}
+
 fn handle_line(shared: &Shared, line: &str) {
     if line.is_empty() {
         return;
@@ -424,6 +467,7 @@ fn handle_line(shared: &Shared, line: &str) {
             // An update status with a phase this version does not know is read as idle.
             let mut params = params.clone();
             crate::updates::tolerate_event(&mut params);
+            note_orders(shared, &params);
             // A session of a kind the shared types do not list keeps its word.
             crate::agent_kinds::tolerate(&mut params);
             // An event type or notice kind this version does not know is skipped, not fatal.
@@ -440,32 +484,37 @@ fn handle_line(shared: &Shared, line: &str) {
         return;
     };
     if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
-        let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown error")
-            .to_string();
-        let field = error.pointer("/data/field").and_then(Value::as_str);
-        // `connectors.connect` and `servers.save` name the field they refuse.
-        callback(Err(match field {
-            Some(field) => RpcError::Refused {
-                field: field.to_string(),
-                message,
-            },
-            _ => match error.pointer("/data/command").and_then(Value::as_str) {
-                Some(command) if code == error_code::CONNECTOR_REFUSED => {
-                    RpcError::RefusedCommand {
-                        message,
-                        command: command.to_string(),
-                    }
-                }
-                _ => RpcError::Rpc { code, message },
-            },
-        }));
+        callback(Err(error_of(error)));
     } else {
         let mut result = value.get("result").cloned().unwrap_or(Value::Null);
+        note_orders(shared, &result);
         crate::agent_kinds::tolerate(&mut result);
         callback(Ok(result));
+    }
+}
+
+fn note_orders(shared: &Shared, value: &Value) {
+    let mut orders = shared.limit_orders.lock().unwrap();
+    crate::limit_choice::note_orders(&mut orders, value);
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_conflict_with_a_reason_is_a_refused_switch() {
+        let answer = |code: i64| {
+            error_of(&json!({"code": code, "message": "no", "data": {"why": "working"}}))
+        };
+        assert!(matches!(
+            answer(error_code::CONFLICT),
+            RpcError::SwitchRefused { .. }
+        ));
+        assert!(matches!(
+            answer(error_code::NOT_FOUND),
+            RpcError::Rpc { .. }
+        ));
     }
 }

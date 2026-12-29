@@ -8,14 +8,15 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use switchyard_conversation::history::{Part, Writer};
+use switchyard_conversation::fork::{Broken, Chain};
+use switchyard_conversation::history::{self, Part, Writer};
 use switchyard_conversation::{Entry, Who, TAKES_OVER, TOO_LONG_LINE, UNREADABLE_LINE};
 use switchyard_proto::{kinds, AgentKind};
 use switchyard_workspace::git::Git;
@@ -30,6 +31,19 @@ pub struct EngineAsk {
     /// Only fills `since_first`: the conversations are always read whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<DateTime<Utc>>,
+}
+
+/// Words that the first message may cut, so the history holds them whole. No `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Aside {
+    pub label: String,
+    pub text: String,
+}
+
+impl std::fmt::Debug for Aside {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Aside")
+    }
 }
 
 /// The history file that was written, and the parts of it that the first message quotes.
@@ -50,6 +64,9 @@ pub struct HandoverWritten {
     /// The number of the first entry after `EngineAsk::since`.
     #[serde(default)]
     pub since_first: Option<u32>,
+    /// The time of the newest entry that was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<DateTime<Utc>>,
 }
 
 /// An entry with its number in the history file. `cut`: the text here is not all of it.
@@ -100,6 +117,8 @@ const LATEST_BYTES: usize = 64 * 1024;
 const QUOTE_BYTES: usize = 8 * 1024;
 /// Of a quoted output its first and its last part of this size.
 const OUTPUT_END_BYTES: usize = 1024;
+/// A history that is added to is not larger than this.
+const HISTORY_BYTES: u64 = 512 * 1024 * 1024;
 const PAGE_TEXT_BYTES: usize = 64 * 1024;
 /// The answer is one line of the link, which holds 1 MB at most.
 const PAGE_BYTES: usize = 768 * 1024;
@@ -124,9 +143,41 @@ struct Conversations {
 enum Failure {
     NotFound,
     Unread,
+    /// What a Codex fork began from; the fork's own part was read.
+    Before(Broken),
 }
 
 impl Sources<'_> {
+    /// Adds `asides` to the history of the session, which is begun if there is none.
+    pub fn keep_asides(
+        &self,
+        git: &Git,
+        session_id: &str,
+        folder: &str,
+        asides: &[Aside],
+    ) -> OpResult<()> {
+        self.check_session(session_id)?;
+        let _writing = Writing::start(self.data_dir.join(session_id))?;
+        let folder = Path::new(folder);
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(OpError("not a folder".into()));
+        }
+        let state = state_dir(folder)?;
+        let _ = git.ignore_state_dir_in_work_tree(folder);
+        let dir = open_state_dir(git, folder)?;
+        let name = format!("handover-{session_id}.md");
+        let mut old = dir.open_regular_for_read(&name, HISTORY_BYTES)?;
+        replace(&dir, &state, &name, |mut file| {
+            if let Some(old) = &mut old {
+                std::io::copy(old, &mut file)?;
+            }
+            for aside in asides {
+                history::aside(&mut file, &aside.label, &aside.text)?;
+            }
+            file.flush()
+        })
+    }
+
     pub fn write(
         &self,
         git: &Git,
@@ -134,6 +185,7 @@ impl Sources<'_> {
         folder: &str,
         title: &str,
         engines: &[EngineAsk],
+        asides: &[Aside],
     ) -> OpResult<HandoverWritten> {
         self.check_session(session_id)?;
         let _writing = Writing::start(self.data_dir.join(session_id))?;
@@ -142,10 +194,7 @@ impl Sources<'_> {
         if !folder.is_absolute() || !folder.is_dir() {
             return Err(OpError("not a folder".into()));
         }
-        let state = folder.join(".switchyard");
-        if std::fs::symlink_metadata(&state).is_ok_and(|m| m.is_symlink()) {
-            return Err(OpError(format!("{} is a link", state.display())));
-        }
+        let state = state_dir(folder)?;
         let hidden = git.ignore_state_dir_in_work_tree(folder);
 
         let read: Vec<Conversations> = engines
@@ -169,39 +218,11 @@ impl Sources<'_> {
 
         // Opened now and written through: the reading took a while, and the folder is the
         // agent's to change.
-        let opened = Dir::open(&std::fs::canonicalize(folder)?)?;
-        match opened.mkdir(".switchyard") {
-            Ok(()) | Err(WorkspaceError::DestinationExists(_)) => {}
-            Err(e) => return Err(e.into()),
-        }
-        let dir = opened
-            .subdir(".switchyard")
-            .map_err(|_| OpError(format!("{} is a link or not a folder", state.display())))?;
-        if !git.state_dir_is_tracked(folder) {
-            match dir.create_private(".gitignore") {
-                Ok(mut file) => file.write_all(b"*\n")?,
-                Err(WorkspaceError::DestinationExists(_)) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let dir = open_state_dir(git, folder)?;
         let name = format!("handover-{session_id}.md");
         let path = state.join(&name);
-        if dir.subdir(&name).is_ok() {
-            return Err(OpError(format!(
-                "{} is a folder, not a file: remove it.",
-                path.display()
-            )));
-        }
-        let beside = format!(".tmp-{}", uuid_like());
-        let file = dir.create_private(&beside)?;
-        let written = write_history(file, title, &read, &order, mark)
-            .map_err(OpError::from)
-            .and_then(|count| {
-                dir.rename(&beside, &name)?;
-                Ok(count)
-            });
-        let count = written.inspect_err(|_| {
-            let _ = dir.unlink(&beside);
+        let count = replace(&dir, &state, &name, |file| {
+            write_history(file, title, &read, &order, mark, asides)
         })?;
 
         let numbered = |at: usize| {
@@ -236,6 +257,7 @@ impl Sources<'_> {
             first: first.map(numbered),
             latest,
             since_first: mark.map(|(place, _)| place as u32 + 1),
+            newest: order.iter().filter_map(|at| entry_at(at).at).max(),
             gaps: read
                 .into_iter()
                 .flat_map(|engine| engine.gaps)
@@ -313,6 +335,8 @@ impl Sources<'_> {
         let mut entries = Vec::new();
         let mut gaps: Vec<String> = Vec::new();
         let mut asked = HashSet::new();
+        let mut chain = Chain::until(deadline);
+        let mut rollouts = None;
         for id in ask.conversations.iter().filter(|id| asked.insert(*id)) {
             // It names a file or an argument of a program.
             let plain = !id.is_empty()
@@ -322,16 +346,24 @@ impl Sources<'_> {
             let result = match ask.agent {
                 _ if !plain => Err(Failure::NotFound),
                 AgentKind::Opencode => self.read_opencode(id, folder, deadline, &mut entries),
-                agent => self.read_files(agent, session_id, id, deadline, &mut entries),
+                AgentKind::Codex => {
+                    let rollouts = rollouts.get_or_insert_with(|| self.rollouts(session_id));
+                    read_codex(&mut chain, rollouts, id, deadline, &mut entries)
+                }
+                AgentKind::Claude => self.read_claude(id, deadline, &mut entries),
             };
             let Err(failure) = result else {
                 continue;
             };
             let what = match failure {
-                Failure::NotFound => "found",
-                Failure::Unread => "read",
+                Failure::NotFound | Failure::Before(Broken::Missing) => "found",
+                Failure::Unread | Failure::Before(Broken::Unread) => "read",
             };
-            let gap = format!("The conversation of {name} could not be {what}.");
+            let which = match failure {
+                Failure::Before(_) => "What came before a /fork in the conversation",
+                _ => "The conversation",
+            };
+            let gap = format!("{which} of {name} could not be {what}.");
             if !gaps.contains(&gap) {
                 gaps.push(gap);
             }
@@ -361,45 +393,32 @@ impl Sources<'_> {
         }
     }
 
-    fn read_files(
+    fn read_claude(
         &self,
-        agent: AgentKind,
-        session_id: &str,
         id: &str,
         deadline: Instant,
         entries: &mut Vec<Entry>,
     ) -> Result<(), Failure> {
-        let files = match agent {
-            AgentKind::Claude => {
-                let projects = self.programs.claude_home(self.home).join("projects");
-                usage::find_transcript(&projects, id).into_iter().collect()
-            }
-            _ => {
-                // The `CODEX_HOME` of an earlier version first, as `find_codex_conversation` does.
-                let old = session_dir(self.data_dir, session_id).map(|d| d.join(".switchyard"));
-                let mut files = old.map_or_else(Vec::new, |old| usage::rollouts_of(&old, id));
-                if files.is_empty() {
-                    files = usage::rollouts_of(&self.programs.codex_home(self.home), id);
-                }
-                files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-                files
-            }
-        };
-        if files.is_empty() {
-            return Err(Failure::NotFound);
+        let projects = self.programs.claude_home(self.home).join("projects");
+        let file = usage::find_transcript(&projects, id).ok_or(Failure::NotFound)?;
+        let read = File::open(file).and_then(|inner| {
+            let each = &mut |entry| entries.push(entry);
+            let file = Until { inner, deadline };
+            switchyard_conversation::read(AgentKind::Claude, BufReader::new(file), each)
+        });
+        read.map_err(|_| Failure::Unread)
+    }
+
+    /// Codex's logs, listed once for a whole reading: those in the `CODEX_HOME` of an earlier
+    /// version, then those in the owner's.
+    fn rollouts(&self, session_id: &str) -> [Vec<PathBuf>; 2] {
+        let mut listed = [Vec::new(), Vec::new()];
+        if let Some(old) = session_dir(self.data_dir, session_id) {
+            usage::collect_rollouts(&old.join(".switchyard/sessions"), 0, &mut listed[0]);
         }
-        let mut result = Ok(());
-        for file in files {
-            let read = File::open(file).and_then(|inner| {
-                let each = &mut |entry| entries.push(entry);
-                let file = Until { inner, deadline };
-                switchyard_conversation::read(agent, BufReader::new(file), each)
-            });
-            if read.is_err() {
-                result = Err(Failure::Unread);
-            }
-        }
-        result
+        let owners = self.programs.codex_home(self.home).join("sessions");
+        usage::collect_rollouts(&owners, 0, &mut listed[1]);
+        listed
     }
 
     /// Runs `yard conversation` and takes its entries as they come. What it writes to stderr is
@@ -489,6 +508,44 @@ impl Sources<'_> {
     }
 }
 
+/// With what a fork began from, as far as `chain` has not read it.
+fn read_codex(
+    chain: &mut Chain,
+    rollouts: &[Vec<PathBuf>; 2],
+    id: &str,
+    deadline: Instant,
+    entries: &mut Vec<Entry>,
+) -> Result<(), Failure> {
+    // The earlier version's home first, as `find_codex_conversation` does.
+    let mut files_of = |id: &str| {
+        let mut of_home = rollouts.iter().map(|files| {
+            let own = files.iter().filter(|file| usage::is_of(file, id));
+            own.cloned().collect::<Vec<_>>()
+        });
+        of_home.find(|files| !files.is_empty()).unwrap_or_default()
+    };
+    let pieces = chain.pieces(id, &mut files_of).ok_or(Failure::NotFound)?;
+    let mut result = match pieces.broken {
+        Some(broken) => Err(Failure::Before(broken)),
+        None => Ok(()),
+    };
+    for piece in pieces.pieces {
+        let read = File::open(piece.path).and_then(|mut inner| {
+            inner.seek(SeekFrom::Start(piece.from))?;
+            let file = Until {
+                inner: inner.take(piece.to - piece.from),
+                deadline,
+            };
+            let each = &mut |entry| entries.push(entry);
+            switchyard_conversation::read(AgentKind::Codex, BufReader::new(file), each)
+        });
+        if read.is_err() {
+            result = Err(Failure::Unread);
+        }
+    }
+    result
+}
+
 /// Whether the entry is the handover of an earlier switch, which the record has as the owner's.
 /// It would nest at each switch. A new OpenCode conversation has Switchyard's instructions ahead
 /// of it.
@@ -523,12 +580,66 @@ fn in_order(read: &[Conversations]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+fn state_dir(folder: &Path) -> OpResult<PathBuf> {
+    let state = folder.join(".switchyard");
+    if std::fs::symlink_metadata(&state).is_ok_and(|m| m.is_symlink()) {
+        return Err(OpError(format!("{} is a link", state.display())));
+    }
+    Ok(state)
+}
+
+/// The state folder, made if need be, with its `.gitignore` where git does not track it.
+fn open_state_dir(git: &Git, folder: &Path) -> OpResult<Dir> {
+    let opened = Dir::open(&std::fs::canonicalize(folder)?)?;
+    match opened.mkdir(".switchyard") {
+        Ok(()) | Err(WorkspaceError::DestinationExists(_)) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let state = folder.join(".switchyard");
+    let dir = opened
+        .subdir(".switchyard")
+        .map_err(|_| OpError(format!("{} is a link or not a folder", state.display())))?;
+    if !git.state_dir_is_tracked(folder) {
+        match dir.create_private(".gitignore") {
+            Ok(mut file) => file.write_all(b"*\n")?,
+            Err(WorkspaceError::DestinationExists(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(dir)
+}
+
+/// Writes a private file beside `name` and puts it in its place.
+fn replace<T>(
+    dir: &Dir,
+    state: &Path,
+    name: &str,
+    write: impl FnOnce(File) -> std::io::Result<T>,
+) -> OpResult<T> {
+    if dir.subdir(name).is_ok() {
+        return Err(OpError(format!(
+            "{} is a folder, not a file: remove it.",
+            state.join(name).display()
+        )));
+    }
+    let beside = format!(".tmp-{}", uuid_like());
+    let file = dir.create_private(&beside)?;
+    let written = write(file).map_err(OpError::from).and_then(|value| {
+        dir.rename(&beside, name)?;
+        Ok(value)
+    });
+    written.inspect_err(|_| {
+        let _ = dir.unlink(&beside);
+    })
+}
+
 fn write_history(
     file: File,
     title: &str,
     read: &[Conversations],
     order: &[(usize, usize)],
     mark: Option<(usize, AgentKind)>,
+    asides: &[Aside],
 ) -> std::io::Result<u32> {
     let parts: Vec<Part> = read
         .iter()
@@ -550,6 +661,9 @@ fn write_history(
             current = Some(engine);
         }
         writer.entry(&read[engine].entries[place])?;
+    }
+    for aside in asides {
+        writer.aside(&aside.label, &aside.text)?;
     }
     writer.finish()
 }

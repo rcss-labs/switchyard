@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::Not;
 
 /// An engine of an agent that has a tab: its conversations, and when a switch paused it. The
-/// entry of the working engine keeps only `agent` and `by_itself`; its other values are the
+/// entry of the working engine keeps only `agent`, `by_itself` and `told_until`; its other values are the
 /// session's own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineTab {
@@ -23,6 +23,10 @@ pub struct EngineTab {
     pub limit_resets_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Not::not")]
     pub by_itself: bool,
+    /// Up to where this engine knows the conversation, by the clock of the agent's computer. A
+    /// way back tells it what was said after this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_until: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -65,6 +65,8 @@ pub struct RunnerConfig {
     pub old_agents: Option<String>,
     /// How long a relayed agent call may wait for Core.
     pub upstream_timeout: Duration,
+    /// How long the writing of a history waits for the agent's run to end.
+    pub history_wait: Duration,
     pub expected_uid: u32,
 }
 
@@ -81,6 +83,7 @@ impl RunnerConfig {
             version: env!("CARGO_PKG_VERSION").into(),
             old_agents: None,
             upstream_timeout: Duration::from_secs(30),
+            history_wait: Duration::from_secs(15),
             expected_uid: current_uid(),
         }
     }
@@ -113,6 +116,7 @@ struct ControlConn {
     executor: Arc<dyn Executor>,
     version: String,
     old_agents: Option<String>,
+    history_wait: Duration,
 }
 
 #[async_trait]
@@ -141,6 +145,18 @@ impl Handler for ControlConn {
                     .ok_or_else(|| rpc_error(error_code::INVALID_PARAMS, "op is required"))?
                     .to_owned();
                 let args = params.get("args").cloned().unwrap_or(Value::Null);
+                // A conversation is read for another engine only once its own is gone.
+                if op == "write_handover" {
+                    let session = args.get("session_id").and_then(Value::as_str);
+                    if let Some(session) = session {
+                        if !self.hub.gone_within(session, self.history_wait).await {
+                            return Err(rpc_error(
+                                error_code::CONFLICT,
+                                "The agent's earlier program still runs on this computer.",
+                            ));
+                        }
+                    }
+                }
                 self.executor.execute(&op, args).await
             }
             "offer_launch" => self.hub.offer(self.conn, params).await,
@@ -397,11 +413,12 @@ impl Runner {
                     let (executor, version, conn_hub) =
                         (self.executor.clone(), self.config.version.clone(), hub.clone());
                     let old_agents = self.config.old_agents.clone();
+                    let history_wait = self.config.history_wait;
                     // The newest Core with the same identity wins: after a network drop the old
                     // connection can look alive for minutes, and Core must be able to reconnect
                     // at once. A different Core is refused while this one is alive (see Hub).
                     let peer = Peer::start_cyclic(r, w, move |me| {
-                        Arc::new(ControlConn { hub: conn_hub, conn, me, executor, version, old_agents })
+                        Arc::new(ControlConn { hub: conn_hub, conn, me, executor, version, old_agents, history_wait })
                     }, None);
                     let (keep_hub, close_hub) = (hub.clone(), hub.clone());
                     supervise_conn(

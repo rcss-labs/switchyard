@@ -84,11 +84,27 @@ impl<W: Write> Writer<W> {
         Ok(self.count)
     }
 
+    /// Writes a text that is kept whole beside the conversations; it is no entry.
+    pub fn aside(&mut self, label: &str, text: &str) -> io::Result<()> {
+        aside(&mut self.out, label, text)
+    }
+
     /// Flushes the file and returns how many entries it holds.
     pub fn finish(mut self) -> io::Result<u32> {
         self.out.flush()?;
         Ok(self.count)
     }
+}
+
+/// The text of `Writer::aside`, also for a history that is written already.
+pub fn aside(out: &mut impl Write, label: &str, text: &str) -> io::Result<()> {
+    let fence = fence_for(text);
+    let newline = if text.ends_with('\n') { "" } else { "\n" };
+    writeln!(
+        out,
+        "## {}\n\n{fence}\n{text}{newline}{fence}\n",
+        one_line(label)
+    )
 }
 
 /// One `~` more than the longest run of `~` anywhere in the text, and at least four, so that no

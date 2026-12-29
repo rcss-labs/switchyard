@@ -265,6 +265,12 @@ fn sum_known(values: impl Iterator<Item = Option<u64>>) -> Option<u64> {
     })
 }
 
+/// The engine that used an entry: the entry's, else the agent's.
+pub(crate) fn engine_of(entry: &UsageEntry, session: Option<&UsageSession>) -> Option<Kind> {
+    let own = entry.agent.map(Kind::from);
+    own.or_else(|| session.and_then(|s| s.agent))
+}
+
 impl UsageReport {
     pub fn new(history: &UsageHistory) -> UsageReport {
         let sessions: BTreeMap<&str, &UsageSession> = history
@@ -277,7 +283,7 @@ impl UsageReport {
         let mut others: Vec<Kind> = history
             .entries
             .iter()
-            .filter_map(|e| sessions.get(e.session_id.as_str()).and_then(|s| s.agent))
+            .filter_map(|e| engine_of(e, sessions.get(e.session_id.as_str()).copied()))
             .filter(|k| !matches!(*k, Kind::CLAUDE | Kind::CODEX))
             .collect();
         others.sort_by_key(|k| k.cmp_key());
@@ -309,7 +315,7 @@ impl UsageReport {
             totals.add(&entry.usage);
             unpriced.extend(entry.usage.unpriced_models.iter().cloned());
             let session = sessions.get(entry.session_id.as_str());
-            let tool = session.and_then(|s| s.agent);
+            let tool = engine_of(entry, session.copied());
             // No known tool (deleted before Core kept it, or not listed): its own bucket, so the days
             // add up to the total.
             let bar = days.iter_mut().find(|bar| bar.day == entry.day);
@@ -1455,5 +1461,49 @@ mod tests {
             "{repos:?}"
         );
         assert!(repos.contains(&("infra".to_string(), 3.0)), "{repos:?}");
+    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+    use crate::testing::sample_usage_history;
+
+    #[test]
+    fn usage_of_a_switched_agent_is_shown_under_each_engine() {
+        let sample = sample_usage_history();
+        let mut history = sample.clone();
+        let session = history
+            .sessions
+            .iter()
+            .find(|s| s.agent == Some(Kind::CLAUDE))
+            .unwrap()
+            .id
+            .clone();
+        // The agent went on with Codex: what it used since is Codex's.
+        let mut moved = 0;
+        for entry in history.entries.iter_mut() {
+            if entry.session_id == session {
+                entry.agent = Some(AgentKind::Codex);
+                moved += 1;
+            }
+        }
+        assert!(moved > 0);
+        let (before, after) = (UsageReport::new(&sample), UsageReport::new(&history));
+        let tokens = |report: &UsageReport, kind| {
+            let found = report.tool_totals.iter().find(|(k, _)| *k == kind);
+            found.and_then(|(_, figures)| figures.tokens).unwrap_or(0)
+        };
+        assert!(tokens(&after, Kind::CODEX) > tokens(&before, Kind::CODEX));
+        assert!(tokens(&after, Kind::CLAUDE) < tokens(&before, Kind::CLAUDE));
+        assert_eq!(after.totals, before.totals);
+    }
+
+    #[test]
+    fn an_entry_of_an_unknown_engine_counts_for_the_agents_engine() {
+        let mut history = serde_json::to_value(sample_usage_history()).unwrap();
+        history["entries"][0]["agent"] = serde_json::json!("gemini");
+        let read: UsageHistory = serde_json::from_value(history).unwrap();
+        assert_eq!(read.entries[0].agent, None);
     }
 }

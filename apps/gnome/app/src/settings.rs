@@ -5,7 +5,9 @@ use crate::aws_card::AwsCard;
 use crate::calendar_card::CalendarCard;
 use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
+use crate::engine_tabs::on_answer;
 use crate::kind_notes::{chosen, names as kind_names, position, with_kind};
+use crate::limit_choice::{ChoiceView, Sender};
 use crate::programs::ProgramsGroup;
 use crate::telemetry_page::TelemetryPage;
 use crate::updates::UpdateGroup;
@@ -44,6 +46,8 @@ pub struct SettingsView {
     /// The programs group of the Agents page; its lines follow Core without a rebuild, which would
     /// lose what was typed.
     programs_group: RefCell<Option<Rc<ProgramsGroup>>>,
+    /// The default choice at a limit, which the agents without their own choice follow.
+    limit_choice: RefCell<Option<Rc<ChoiceView>>>,
     taught: RefCell<Option<Taught>>,
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
@@ -374,6 +378,7 @@ impl SettingsView {
             columns_breakpoint: RefCell::new(None),
             update_group: RefCell::new(None),
             programs_group: RefCell::new(None),
+            limit_choice: RefCell::new(None),
             taught: Default::default(),
             cards: RefCell::new(vec![]),
             aws_card: RefCell::new(None),
@@ -558,6 +563,14 @@ impl SettingsView {
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
         self.offer(state);
+        let choice = self.limit_choice.borrow().clone();
+        if let (Some(choice), Some(settings)) = (choice, &state.settings) {
+            choice.refresh(
+                "settings",
+                Some(settings.on_limit.clone()),
+                Default::default(),
+            );
+        }
         if self.current.get() == SettingsPage::Disk {
             if state.disk.supported {
                 return self.disk.refresh(state);
@@ -1108,6 +1121,38 @@ impl SettingsView {
         column
     }
 
+    /// The default choice at a limit. Each change is saved at once, with only that key changed.
+    /// One view for as long as the window lives: a change on its way is kept when the page is left.
+    fn limit_choice_view(self: &Rc<Self>) -> Rc<ChoiceView> {
+        if let Some(view) = self.limit_choice.borrow().clone() {
+            if let Some(column) = view.root.parent().and_downcast::<gtk::Box>() {
+                column.remove(&view.root);
+            }
+            return view;
+        }
+        let ctx = self.ctx.clone();
+        let sender: Sender = Rc::new(move |_id: String, value, done| {
+            // Settings has no default to go back to.
+            let Some(value) = value else {
+                return done(false);
+            };
+            let (controller, report) = (ctx.controller.clone(), ctx.clone());
+            on_answer(
+                move |sent| controller.save_on_limit(value, sent),
+                move |answer: app_core::RpcResult<()>| match answer {
+                    Ok(()) => done(true),
+                    Err(e) => {
+                        report.report(&e);
+                        done(false)
+                    }
+                },
+            );
+        });
+        let view = ChoiceView::new(sender, false, "Default priority");
+        *self.limit_choice.borrow_mut() = Some(view.clone());
+        view
+    }
+
     fn agents(self: &Rc<Self>, state: &AppState) -> gtk::Box {
         let column = self.page_column("Agents");
         let repos = group(
@@ -1148,6 +1193,14 @@ impl SettingsView {
             column.append(&programs.group);
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);
+            let choice = self.limit_choice_view();
+            choice.root.set_visible(state.has(CAPABILITY_ENGINE_SWITCH));
+            choice.refresh(
+                "settings",
+                Some(settings.on_limit.clone()),
+                Default::default(),
+            );
+            column.append(&choice.root);
             let help = later_switches(state, settings);
             let taught = help.plan.is_some().then(|| Taught::new(state));
             self.taught.replace(taught.clone());

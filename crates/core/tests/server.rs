@@ -357,3 +357,14 @@ async fn ping_names_the_capability() {
     let status = r.ok("telemetry.status", json!({})).await;
     assert_eq!(status["state"], "off");
 }
+
+#[tokio::test]
+async fn a_shutdown_asked_before_the_server_first_runs_still_ends_it() {
+    let h = common::start();
+    // On one thread the server's task has not been polled yet.
+    h.stop.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), h.task)
+        .await
+        .expect("the server did not stop")
+        .unwrap();
+}

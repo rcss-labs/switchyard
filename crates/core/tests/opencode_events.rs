@@ -733,6 +733,7 @@ async fn a_paused_opencode_still_counts_what_it_reports() {
         paused_at: None,
         limit_resets_at: None,
         by_itself: false,
+        told_until: None,
     }];
     store.upsert_session(&session).unwrap();
     rig.event(&id, "Usage", totals("ses_1", 100, None)).await;

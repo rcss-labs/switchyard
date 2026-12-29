@@ -21,14 +21,16 @@ account and no key.
                      opencode-real/record.sh in it, which drives OpenCode against provider.py;
                      copies the recorded events to crates/yard/tests/fixtures/opencode; then
                      does down.
-  test               builds the image and the Core and yard of this checkout (debug); starts a
+  test               builds the image, and the Core and yard of this checkout as Linux programs in
+                     a container of the Rust toolchain (whatever this computer is); starts a
                      container with --network none and no mount; copies in the binaries, the
-                     provider and opencode-real/session.py; runs the scenario there: OpenCode
-                     from the first message to the stop, through Core and yard run, then in a
-                     repository and a worktree of it with a configuration of their own. Prints
-                     "ok" or "FAILED" per check; exit 1 when one failed. Then does down.
-  down               removes the container, the image (unless --keep-image) and the folder
-                     $folder.
+                     provider, a fake Codex and opencode-real/session.py; runs the scenario
+                     there: OpenCode from the first message to the stop, through Core and yard
+                     run, a switch to the fake Codex and back, then in a repository and a
+                     worktree of it with a configuration of their own. Prints "ok" or "FAILED"
+                     per check; exit 1 when one failed. Then does down.
+  down               removes the container, the image (unless --keep-image), the volumes of the
+                     build and the folder $folder.
   check              fails when something of the above is left.
 
 Nothing is installed on this computer. Needs Docker.
@@ -51,7 +53,27 @@ down() {
   if [[ ${1:-} != --keep-image ]] && docker image inspect "$image" >/dev/null 2>&1; then
     docker rmi "$image" >/dev/null
   fi
+  local volume
+  for volume in "$name-target" "$name-cargo"; do
+    docker volume rm "$volume" >/dev/null 2>&1 || true
+  done
   rm -rf "$folder"
+}
+
+# The Core and yard that the container runs are Linux programs, whatever this computer is: they
+# are built in a container of the Rust toolchain. Its target and its cargo home are volumes, which
+# `down` removes; the programs are copied out to the folder.
+build_linux_programs() {
+  mkdir -p "$folder/bin"
+  docker run --rm -v "$root:/src:ro" -v "$name-target:/cargo-target" -v "$name-cargo:/cargo-home" \
+    -e CARGO_BUILD_JOBS=4 -e CARGO_TARGET_DIR=/cargo-target -e CARGO_HOME=/cargo-home \
+    -w /src rust:1.94.1-trixie cargo build --locked -p switchyard-core -p yard
+  local program
+  for program in switchyard-core yard; do
+    docker run --rm -v "$name-target:/cargo-target:ro" --entrypoint cat "$image" \
+      "/cargo-target/debug/$program" > "$folder/bin/$program"
+    chmod 755 "$folder/bin/$program"
+  done
 }
 
 check() {
@@ -69,14 +91,15 @@ test_run() {
   down --keep-image
   trap 'down '"$keep" EXIT
   trap 'exit 130' INT TERM
-  (cd "$root" && CARGO_BUILD_JOBS=4 cargo +1.94.1 build -p switchyard-core -p yard)
   docker build -t "$image" "$files"
+  build_linux_programs
   docker run -d --init --name "$name" --network none "$image" >/dev/null
-  docker exec "$name" mkdir -p /home/tester/switchyard /home/tester/.config/opencode
-  docker cp "$root/target/debug/switchyard-core" "$name:/home/tester/switchyard/switchyard-core"
-  docker cp "$root/target/debug/yard" "$name:/home/tester/switchyard/yard"
+  docker exec "$name" mkdir -p /home/tester/switchyard /home/tester/.config/opencode /home/tester/fakebin
+  docker cp "$folder/bin/switchyard-core" "$name:/home/tester/switchyard/switchyard-core"
+  docker cp "$folder/bin/yard" "$name:/home/tester/switchyard/yard"
   docker cp "$files/provider.py" "$name:/home/tester/provider.py"
   docker cp "$files/session.py" "$name:/home/tester/session.py"
+  docker cp "$files/fake-codex.py" "$name:/home/tester/fakebin/codex"
   docker cp "$files/opencode.jsonc" "$name:/home/tester/.config/opencode/opencode.jsonc"
   docker exec "$name" mkdir -p /home/tester/logs
   docker exec "$name" python3 -I /home/tester/session.py || status=$?

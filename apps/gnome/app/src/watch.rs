@@ -208,7 +208,9 @@ impl Watch {
     /// Another agent is shown.
     pub fn set_agent(&self, id: &str) {
         *self.agent.borrow_mut() = Some(id.to_string());
-        if let Some(tries) = self.tries.borrow_mut().take() {
+        // Taken first: closing tells the dialog's handler at once, which borrows it again.
+        let tries = self.tries.borrow_mut().take();
+        if let Some(tries) = tries {
             tries.force_close();
         }
         // A field that was asked for stays open on its agent's page.
@@ -276,6 +278,11 @@ impl Watch {
             .borrow_mut()
             .insert(key.to_string(), field.clone());
         field
+    }
+
+    /// Puts the offers of a switch under the limit line.
+    pub fn attach_offers(&self, offers: &gtk::Box) {
+        self.root.insert_child_after(offers, Some(&self.limit));
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {

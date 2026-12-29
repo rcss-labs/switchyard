@@ -205,6 +205,7 @@ impl Engine {
         if matches!(event.event.as_str(), "SubagentStart" | "SubagentStop") {
             let name = event.payload["agent_type"].as_str().unwrap_or("subagent");
             let end = event.event == "SubagentStop";
+            self.note_turn_for_switch(&session, event);
             self.timeline.subagent(&session.id, name, end, self.now());
             // An execution that ended drops its requests without saying so.
             if end && child {
@@ -237,6 +238,9 @@ impl Engine {
                 .unwrap()
                 .insert(session.id.clone(), event.event.clone());
             self.note_hook_event(&session.id, &event.event);
+            if agent_of(&event.payload).is_none() {
+                self.note_turn_for_switch(&session, event);
+            }
         }
         // The id of a conversation that the agent names itself is learned from its hooks.
         let learned = match session.agent {
@@ -453,6 +457,7 @@ impl Engine {
         self.end_questions(session_id);
         self.forget_circles(session_id);
         self.limits_relaunched(session_id);
+        self.forget_subagents(session_id);
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.insert(session_id.to_string(), Instant::now());
         watch.spoke.remove(session_id);
@@ -509,8 +514,8 @@ impl Engine {
     }
 }
 
-/// The conversation that the owner began inside the agent (`/clear`, `/new`), when this event
-/// says so. A subagent's start says nothing about it.
+/// The conversation that the owner began inside the agent (`/clear`, `/new`, Codex's `/fork`),
+/// when this event says so. A subagent's start says nothing about it.
 fn begun_by_owner<'a>(session: &Session, event: &'a HookEvent) -> Option<&'a str> {
     if event.event != "SessionStart" || agent_of(&event.payload).is_some() {
         return None;
@@ -524,7 +529,7 @@ fn begun_by_owner<'a>(session: &Session, event: &'a HookEvent) -> Option<&'a str
     let back = source == Some("resume") && earlier;
     let begins = match session.agent {
         AgentKind::Claude => back || source == Some("clear"),
-        AgentKind::Codex => back || matches!(source, Some("clear" | "startup")),
+        AgentKind::Codex => back || matches!(source, Some("clear" | "startup" | "fork")),
         // `yard run` names no source, and tells a start only of the agent's own sessions. An
         // older one tells its first session again after Core was away.
         AgentKind::Opencode => !earlier,

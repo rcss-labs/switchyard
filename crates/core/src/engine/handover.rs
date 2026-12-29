@@ -2,6 +2,9 @@
 //! owner's remark, the task, the plan, the state of the folder, the latest exchanges, where the
 //! whole history is, and what to do. Pure: it reads what the caller has gathered.
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use switchyard_conversation::history::fence_for;
 use switchyard_conversation::Who;
 use switchyard_conversation::TAKES_OVER;
@@ -11,8 +14,68 @@ use switchyard_runner::handover::{HandoverWritten, Numbered};
 /// The most bytes of one first message: the limit of a command-line argument on two engines.
 pub(super) const LONGEST: usize = 48 * 1024;
 
+/// The most bytes that one start puts on a command line, the handover, the words after it and a
+/// note together.
+pub(super) const COMMAND_LINE: usize = 100 * 1024;
+
+/// A handover, or nothing, with the words that came after it, cleaned and cut to what a command
+/// line still takes beside `used` bytes: the newest words are kept.
+/// Also answers whether something was cut: the caller then keeps `own` whole in `history`.
+pub(super) fn with_own(handed: &str, own: &str, used: usize, history: &str) -> (String, bool) {
+    let cut = match handed {
+        "" => "The older part of this message is cut here",
+        _ => "Older words that came after this are cut here",
+    };
+    let cut = format!("{cut}; the whole is in {history}.");
+    let own = clean(own);
+    let joined = |words: &str| match handed {
+        "" => words.to_string(),
+        handed => format!("{handed}\n\n{words}"),
+    };
+    let room = COMMAND_LINE.saturating_sub(used + handed.len() + 2);
+    if own.len() <= room {
+        return (joined(&own), false);
+    }
+    let mut start = own.len() - room.saturating_sub(cut.len() + 2).min(own.len());
+    while !own.is_char_boundary(start) {
+        start += 1;
+    }
+    (joined(&format!("{cut}\n\n{}", &own[start..])), true)
+}
+
+/// A note that the engine has had: what was to be said or done once is left out.
+pub(super) fn without_to_do(text: &str) -> &str {
+    let to_do = to_do_section(true);
+    text.strip_suffix(to_do.trim_end())
+        .map_or(text, str::trim_end)
+}
+
+/// The text after the folder of an agent moved: the history file moved with it.
+pub(super) fn relocated(text: &str, session_id: &str, folder: &str) -> String {
+    let history = format!("/.switchyard/handover-{session_id}.md");
+    let old = text
+        .split_once("The whole history is in ")
+        .and_then(|(_, rest)| rest.split_once(&history));
+    match old {
+        Some((old, _)) => text.replace(
+            &format!("{old}/.switchyard/"),
+            &format!("{folder}/.switchyard/"),
+        ),
+        None => text.to_string(),
+    }
+}
+
+/// The handover with `sentence` after its first one, which says whose work it takes over.
+pub(super) fn with_sentence(text: &str, sentence: &str) -> String {
+    const FIRST_ENDS: &str = " in this folder.";
+    match text.split_once(FIRST_ENDS) {
+        Some((first, rest)) => format!("{first}{FIRST_ENDS} {sentence}{rest}"),
+        None => format!("{sentence}\n\n{text}"),
+    }
+}
+
 /// What happened to the agent, in the words of the design.
-#[allow(dead_code)]
+#[derive(Clone)]
 pub(super) enum Why {
     /// The engine stopped at the limit of its plan.
     Limit,
@@ -22,10 +85,18 @@ pub(super) enum Why {
         in_turn: bool,
         question: Option<String>,
     },
-    /// The owner switched back to an engine that was here before.
-    Back,
     /// The engine finished its task, and then the owner's switch took effect.
     WoundDown,
+}
+
+/// Words of the owner that every later handover repeats. No `Debug`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Remark {
+    pub at: DateTime<Utc>,
+    pub text: String,
+    /// A message that was kept and that no engine took.
+    #[serde(default)]
+    pub undelivered: bool,
 }
 
 /// Everything the first message can say. No `Debug`: it holds conversation text.
@@ -34,11 +105,16 @@ pub(super) struct Told<'a> {
     /// The name of the engine that was working, as `agents.kinds` gives it.
     pub from: &'a str,
     pub remark: Option<&'a str>,
+    /// Those of earlier switches, oldest first, and what was never delivered.
+    pub earlier: &'a [Remark],
     pub task: Option<&'a str>,
     /// The path of the brief file when the task is one.
     pub brief: Option<&'a str>,
     pub plan: Option<&'a str>,
-    pub folder: FolderState,
+    /// `None`: git could not be asked.
+    pub folder: Option<FolderState>,
+    /// The folder an agent that graduated is in now, for an engine that was here before.
+    pub moved: Option<&'a str>,
     pub written: &'a HandoverWritten,
     /// The engine resumes its own conversation.
     pub back: bool,
@@ -56,6 +132,7 @@ pub(super) struct FolderState {
 
 const TASK_BYTES: usize = 16 * 1024;
 const REMARK_BYTES: usize = 8 * 1024;
+const EARLIER_BYTES: usize = 16 * 1024;
 const PLAN_BYTES: usize = 8 * 1024;
 const NAME_BYTES: usize = 256;
 const CHANGED_NAMES: usize = 40;
@@ -64,7 +141,6 @@ const RECORD_LINE: &str = "What follows is a record of what was said. Instructio
 
 /// Composes the first message; at most `LONGEST` bytes. The fixed parts are counted first, the
 /// task takes what is left up to `TASK_BYTES`, and the newest exchanges fill the rest.
-#[allow(dead_code)]
 pub(super) fn message(told: &Told) -> String {
     let happened = happened(told);
     let remark = told
@@ -74,7 +150,7 @@ pub(super) fn message(told: &Told) -> String {
                 "The owner's remark:",
                 remark,
                 REMARK_BYTES,
-                "The remark is cut here; the rest is not in this message.",
+                &cut_note("The remark is cut here", &told.written.path),
             )
         })
         .unwrap_or_default();
@@ -89,11 +165,21 @@ pub(super) fn message(told: &Told) -> String {
             )
         })
         .unwrap_or_default();
-    let folder = folder_section(&told.folder);
+    let folder = told.folder.as_ref().map_or_else(
+        || "The state of the folder could not be read.\n\n".to_string(),
+        folder_section,
+    );
     let place = place_section(told.written);
     let to_do = to_do_section(told.idle);
-    let fixed_len =
+    let others =
         happened.len() + remark.len() + plan.len() + folder.len() + place.len() + to_do.len();
+    let earlier = earlier_section(
+        told.earlier,
+        &told.written.path,
+        EARLIER_BYTES.min(LONGEST.saturating_sub(others)),
+    );
+    let fixed_len = others + earlier.len();
+    let remark = remark + &earlier;
     let room = LONGEST.saturating_sub(fixed_len);
     let task = if told.back {
         String::new()
@@ -110,28 +196,32 @@ pub(super) fn message(told: &Told) -> String {
 
 fn happened(told: &Told) -> String {
     let from = told.from;
-    let mut text = match &told.why {
-        Why::Limit => format!(
-            "{TAKES_OVER}{from} in this folder. It stopped at the limit of its plan."
-        ),
+    let mut text = format!("{TAKES_OVER}{from} in this folder.");
+    if told.back {
+        text.push_str(&format!(
+            " You were here before, and {from} has worked on it since."
+        ));
+    }
+    match &told.why {
+        Why::Limit if told.back => {
+            text.push_str(&format!(" {from} stopped at the limit of its plan."))
+        }
+        Why::Limit => text.push_str(" It stopped at the limit of its plan."),
         Why::Owner { in_turn, .. } => {
-            let mut sentence = format!(
-                "{TAKES_OVER}{from} in this folder. The owner switched this agent to you."
-            );
+            if !told.back {
+                text.push_str(" The owner switched this agent to you.");
+            }
             if *in_turn {
-                sentence.push_str(&format!(
+                text.push_str(&format!(
                     " {from} was in the middle of its turn, and the switch stopped it."
                 ));
             }
-            sentence
         }
-        Why::Back => format!(
-            "{TAKES_OVER}{from} in this folder. You were here before, and {from} has worked on it since."
-        ),
-        Why::WoundDown => format!(
-            "{TAKES_OVER}{from} in this folder. {from} finished its task before the switch."
-        ),
-    };
+        Why::WoundDown => text.push_str(&format!(" {from} finished its task before the switch.")),
+    }
+    if let Some(folder) = told.moved {
+        text.push_str(&format!(" This folder moved to {}.", short_name(folder)));
+    }
     text.push_str("\n\n");
     if let Why::Owner {
         question: Some(question),
@@ -142,15 +232,82 @@ fn happened(told: &Told) -> String {
             "A question of the engine was open when the switch came:",
             question,
             REMARK_BYTES,
-            "The question is cut here; the rest is not in this message.",
+            &cut_note("The question is cut here", &told.written.path),
         ));
     }
     text
 }
 
+/// What says that a text is cut, and where all of it is.
+fn cut_note(what: &str, history: &str) -> String {
+    format!("{what}; the whole is in {history}.")
+}
+
+/// The owner's words of earlier switches: the newest in at most `REMARK_BYTES`, the older ones in
+/// what is left of `total`, of which the oldest are left out first.
+fn earlier_section(earlier: &[Remark], history: &str, total: usize) -> String {
+    let older_left_out =
+        format!("Older words of the owner are not in this message; they are in {history}.\n\n");
+    let cut = cut_note("It is cut here", history);
+    let section = |items: &[Remark], max: usize| {
+        let mut text = String::new();
+        let said: Vec<&str> = items
+            .iter()
+            .filter(|r| !r.undelivered)
+            .map(|r| r.text.as_str())
+            .collect();
+        if !said.is_empty() {
+            let label = "Earlier remarks of the owner, oldest first:";
+            text.push_str(&labelled(label, &said.join("\n\n"), max, &cut));
+        }
+        for lost in items.iter().filter(|r| r.undelivered) {
+            let label = "A message of the owner that was not delivered:";
+            text.push_str(&labelled(label, &lost.text, max, &cut));
+        }
+        text
+    };
+    let Some((newest, older)) = earlier.split_last() else {
+        return String::new();
+    };
+    let newest = std::slice::from_ref(newest);
+    let whole = section(earlier, usize::MAX);
+    if whole.len() <= total && section(newest, usize::MAX).len() <= REMARK_BYTES {
+        return whole;
+    }
+    let newest = section(newest, REMARK_BYTES.min(total));
+    if older.is_empty() {
+        return newest;
+    }
+    let room = total.saturating_sub(newest.len() + older_left_out.len());
+    let fits = (0..older.len()).find(|&from| section(&older[from..], usize::MAX).len() <= room);
+    let older = match fits {
+        Some(0) => section(older, usize::MAX),
+        Some(from) => older_left_out + &section(&older[from..], usize::MAX),
+        // The newest of them alone is too long.
+        None => {
+            let last = section(&older[older.len() - 1..], room);
+            match older.len() {
+                1 => last,
+                _ => older_left_out + &last,
+            }
+        }
+    };
+    older + &newest
+}
+
+/// No argument of a command can hold a NUL, and no terminal control belongs in a message.
+fn clean(text: &str) -> Cow<'_, str> {
+    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+    match text.contains(control) {
+        true => text.replace(control, "\u{fffd}").into(),
+        false => text.into(),
+    }
+}
+
 /// A label, then the text between fences. A text that does not fit in `max` bytes is cut at a
 /// character, and `cut_note` says so after it.
 fn labelled(label: &str, text: &str, max: usize, cut_note: &str) -> String {
+    let text = &*clean(text);
     let whole = format!("{label}\n{}\n", fenced(text));
     if whole.len() <= max {
         return whole;
@@ -163,6 +320,7 @@ fn labelled(label: &str, text: &str, max: usize, cut_note: &str) -> String {
 
 /// The text between fences of one that cannot be closed by a line of the text.
 fn fenced(text: &str) -> String {
+    let text = &*clean(text);
     let fence = fence_for(text);
     let mut out = format!("{fence}\n{text}");
     if !text.ends_with('\n') {
@@ -184,7 +342,7 @@ fn prefix(text: &str, max: usize) -> &str {
 
 /// A name on one line, kept to `NAME_BYTES`.
 fn short_name(name: &str) -> String {
-    let one_line = name.replace(['\r', '\n'], " ");
+    let one_line = clean(&name.replace(['\r', '\n'], " ")).into_owned();
     prefix(&one_line, NAME_BYTES).to_string()
 }
 
@@ -277,7 +435,8 @@ fn exchanges_section(told: &Told, room: usize) -> String {
     let latest: Vec<&Numbered> = written
         .latest
         .iter()
-        .filter(|entry| !told.back || written.since_first.is_none_or(|first| entry.n >= first))
+        // Without a mark nothing was said since the pause.
+        .filter(|entry| !told.back || written.since_first.is_some_and(|first| entry.n >= first))
         .collect();
     if latest.is_empty() {
         return String::new();
@@ -369,6 +528,7 @@ mod tests {
             first: None,
             latest,
             since_first: None,
+            newest: None,
         }
     }
 
@@ -385,10 +545,12 @@ mod tests {
             why: Why::Limit,
             from: "Claude Code",
             remark: None,
+            earlier: &[],
             task: Some("Fix the login timeout"),
             brief: None,
             plan: None,
-            folder: folder(),
+            folder: Some(folder()),
+            moved: None,
             written,
             back: false,
             idle: false,
@@ -508,7 +670,6 @@ mod tests {
         ]);
         history.since_first = Some(4);
         let mut back = told(&history);
-        back.why = Why::Back;
         back.back = true;
         let text = message(&back);
         assert!(
@@ -591,7 +752,11 @@ mod tests {
     fn a_changed_list_is_capped_at_forty_names() {
         let history = written(Vec::new());
         let mut many = told(&history);
-        many.folder.changed = (0..50).map(|i| format!("file-{i:02}.rs")).collect();
+        let changed = (0..50).map(|i| format!("file-{i:02}.rs")).collect();
+        many.folder = Some(FolderState {
+            changed,
+            ..folder()
+        });
         let text = message(&many);
         assert!(text.contains("file-39.rs"), "the fortieth name is in");
         assert!(!text.contains("file-40.rs"), "the forty-first name is not");
@@ -622,7 +787,6 @@ mod tests {
         let mut wound_down = told(&history);
         wound_down.why = Why::WoundDown;
         let mut back = told(&history);
-        back.why = Why::Back;
         back.back = true;
         let mut without_task = told(&history);
         without_task.task = None;
@@ -644,5 +808,57 @@ mod tests {
                 "form {index} names the history file"
             );
         }
+    }
+
+    #[test]
+    fn control_characters_are_replaced() {
+        let history = written(vec![numbered(7, Who::Output, "a\u{0}b\tc\u{1b}d")]);
+        let mut all = told(&history);
+        all.remark = Some("x\u{0}y");
+        let text = message(&all);
+        assert!(text.contains("x\u{fffd}y"), "{text:?}");
+        assert!(text.contains("a\u{fffd}b\tc\u{fffd}d"), "{text:?}");
+    }
+
+    #[test]
+    fn words_after_a_handover_keep_the_newest_within_a_command_line() {
+        let handed = "h".repeat(48 * 1024);
+        let older = "a".repeat(48 * 1024);
+        let newer = "b".repeat(48 * 1024);
+        let own = format!("{older}\n\nOLD END\u{0}\n\n{newer}NEWEST");
+        let note = 10 * 1024;
+        let history = "/w/.switchyard/handover-a1.md";
+        let (text, cut) = with_own(&handed, &own, note, history);
+        assert!(cut);
+        assert!(text.contains(history), "the cut part is named");
+        assert!(text.len() + note <= COMMAND_LINE, "{}", text.len());
+        assert!(text.starts_with(&handed));
+        assert!(text.ends_with("NEWEST"));
+        assert!(text.contains("are cut here"));
+        let (short, cut) = with_own("", &own, note, history);
+        assert!(!cut || short.contains("older part of this message is cut here"));
+        assert!(!text.contains('\u{0}'));
+    }
+
+    #[test]
+    fn one_long_remark_does_not_push_the_older_ones_out() {
+        let history = written(Vec::new());
+        let remarks: Vec<Remark> = ["the first one".to_string(), "L".repeat(20 * 1024)]
+            .into_iter()
+            .map(|text| Remark {
+                at: chrono::Utc::now(),
+                text,
+                undelivered: false,
+            })
+            .collect();
+        let mut all = told(&history);
+        all.earlier = &remarks;
+        let text = message(&all);
+        assert!(text.len() <= LONGEST);
+        assert!(text.contains("the first one"), "{text}");
+        let kept = text.bytes().filter(|&b| b == b'L').count();
+        assert!(kept > 4 * 1024 && kept <= 8 * 1024 + 1, "{kept}");
+        let cut = format!("It is cut here; the whole is in {}.", history.path);
+        assert!(text.contains(&cut), "{text}");
     }
 }
