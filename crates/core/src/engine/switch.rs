@@ -8,9 +8,10 @@ use super::on_limit::OWNER_CHOOSES_ENGINE;
 use super::opencode::new_conversation_id;
 use super::runs::{is_live, Carried, Pending, CONTINUE_PROMPT};
 use super::sessions::{compose_prompt, current_conversation, Busy};
+use super::wind_down::{is_finishing, Typed, Waiting};
 use super::*;
 use chrono::TimeDelta;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use switchyard_proto::{
     kinds, AgentKind, CliCheck, EngineTab, Interruption, InterruptionCause, NoticeKind, Session,
@@ -65,6 +66,14 @@ pub(super) struct Switches {
     going: Mutex<HashMap<String, Going>>,
     /// What happened and the owner's remark, for a switch that asks about gaps.
     asked: Mutex<HashMap<String, (Why, Option<String>)>>,
+    /// The `terminal_type` of a waiting switch that no app has answered yet, by `type_id`.
+    pub(super) typing: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Typed>>>,
+    /// The waiting switches that are being looked at.
+    pub(super) looking: Mutex<HashSet<String>>,
+    /// The subagents of Claude that have started and not ended, as far as Core was told.
+    pub(super) subagents: Mutex<HashMap<String, u32>>,
+    /// When the last turn of an agent ended.
+    pub(super) turn_ended: Mutex<HashMap<String, chrono::DateTime<chrono::Utc>>>,
 }
 
 /// What was read for a switch.
@@ -136,7 +145,7 @@ fn refused(why: &str, message: impl Into<String>) -> RpcError {
     error
 }
 
-fn name_of(agent: AgentKind) -> &'static str {
+pub(super) fn name_of(agent: AgentKind) -> &'static str {
     kinds::of(agent).name
 }
 
@@ -252,7 +261,8 @@ impl Engine {
         if let Some(reason) = option_of(&session, call.agent, &checked).reason {
             return Err(refused("unavailable", reason));
         }
-        if !call.accept_gaps {
+        let accepted_while_waiting = is_finishing(&session) && self.waiting(&call.id).accept_gaps;
+        if !call.accept_gaps && !accepted_while_waiting {
             let accepted = self.carried(&call.id).accepted;
             let gap = self.part_may_be_missing(&session).await;
             if let Some(gap) = gap.filter(|gap| !accepted.contains(gap)) {
@@ -260,6 +270,17 @@ impl Engine {
                 error.data = Some(serde_json::json!({ "why": "gaps", "gaps": [gap] }));
                 return Err(error);
             }
+        }
+        let session = self.session(&call.id)?;
+        let works = self.in_mid_turn(&session) || self.subagents_running(&session);
+        if call.when == Some(SwitchWhen::Finished) && !asking && works {
+            self.can_switch(&session)?;
+            self.finish_then_switch(&call.id, call.agent, false)?;
+            self.change_waiting(&call.id, |waiting| {
+                waiting.remark = call.remark.or(waiting.remark.take());
+                waiting.accept_gaps |= call.accept_gaps;
+            });
+            return to_value(&self.shown(self.session(&call.id)?));
         }
         self.begin_switch(call).await
     }
@@ -271,6 +292,16 @@ impl Engine {
         self.session(id)?;
         // Both: a switch that has just begun to wait still holds the session for a moment.
         self.end_switch(id);
+        // "Stay with …": an engine that was moved to by itself now stays as if chosen by hand.
+        let _ = self.update_session(id, |s| {
+            let stays = is_finishing(s);
+            let working = s.agent;
+            if let Some(tab) = s.engines.iter_mut().find(|t| t.agent == working) {
+                tab.by_itself &= !stays;
+            }
+            stays
+        });
+        self.drop_finishing(id);
         self.drop_waiting_switch(id);
         to_value(&self.shown(self.session(id)?))
     }
@@ -284,11 +315,12 @@ impl Engine {
 
     /// A switch that only waits, for the end of a turn or for the owner's word, is over.
     pub(super) fn drop_waiting_switch(&self, id: &str) {
+        self.drop_finishing(id);
         let _ = self.update_session(id, |s| {
             let waits = s
                 .switching
                 .as_ref()
-                .is_some_and(|w| matches!(w.phase, SwitchPhase::Asks | SwitchPhase::Finishing));
+                .is_some_and(|w| w.phase == SwitchPhase::Asks);
             if waits {
                 s.switching = None;
             }
@@ -330,7 +362,7 @@ impl Engine {
     }
 
     /// In the middle of a turn. A question at the end of a turn does not count.
-    fn in_mid_turn(&self, session: &Session) -> bool {
+    pub(super) fn in_mid_turn(&self, session: &Session) -> bool {
         match session.state {
             SessionState::Running => true,
             SessionState::WaitingOnMe => {
@@ -377,10 +409,15 @@ impl Engine {
         let (say, said) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let waiting = engine.session(&call.id).ok().and_then(|s| s.switching);
-            if waiting.is_some_and(|w| w.phase == SwitchPhase::Asks) {
+            let phase = waiting.map(|w| w.phase);
+            if phase == Some(SwitchPhase::Asks) {
                 drop(engine.wait_until_free(&call.id).await);
             }
-            let claimed = engine.claim_switch(&call.id, call.agent, call.when, false);
+            // "Switch now" for a switch that waits: read before the claim drops it.
+            let finishing = phase == Some(SwitchPhase::Finishing);
+            let waiting = finishing.then(|| engine.waiting(&call.id));
+            let waiting = waiting.unwrap_or_default();
+            let claimed = engine.claim_switch(&call.id, call.agent, call.when, false, false);
             let (_claim, in_turn, was_asking) = match claimed {
                 Ok(claimed) => claimed,
                 Err(e) => {
@@ -394,7 +431,13 @@ impl Engine {
             let asked = asked.filter(|_| was_asking);
             let (why, remark) = match (asked, &session) {
                 (Some((why, remark)), _) => (why, call.remark.clone().or(remark)),
-                (None, Ok(session)) => (engine.why_of(session, in_turn), call.remark.clone()),
+                (None, Ok(session)) => {
+                    let why = match engine.why_of(session, in_turn) {
+                        Why::Owner { in_turn: false, .. } if waiting.was_working => Why::WoundDown,
+                        why => why,
+                    };
+                    (why, call.remark.clone().or(waiting.remark))
+                }
                 (None, Err(_)) => return,
             };
             let _ = say.send(session.map(|session| engine.shown(session)));
@@ -403,7 +446,7 @@ impl Engine {
                 why,
                 remark,
                 by_itself: false,
-                accept_gaps: call.accept_gaps,
+                accept_gaps: call.accept_gaps || waiting.accept_gaps,
             };
             let _ = engine.switch_held(&call.id, order).await;
         });
@@ -424,7 +467,7 @@ impl Engine {
     ) -> Result<(), SwitchFailure> {
         let kept = |e: RpcError| SwitchFailure::Kept(e.message);
         let (_claim, ..) = self
-            .claim_switch(id, to, Some(SwitchWhen::Now), by_itself)
+            .claim_switch(id, to, Some(SwitchWhen::Now), by_itself, false)
             .map_err(kept)?;
         let host = self.session(id).map_err(kept)?.host;
         let checked = self.engine_checks(&host, vec![to]).await;
@@ -443,6 +486,39 @@ impl Engine {
         self.switch_held(id, order).await
     }
 
+    /// The switch of one that waited for the end of the turn. When the session is not free, or
+    /// a turn began meanwhile, it goes on waiting.
+    pub(super) async fn switch_waited(
+        &self,
+        id: &str,
+        to: AgentKind,
+        why: Why,
+        waiting: Waiting,
+        by_itself: bool,
+    ) {
+        let claimed = self.claim_switch(id, to, Some(SwitchWhen::Finished), by_itself, true);
+        let Ok((_claim, ..)) = claimed else {
+            return;
+        };
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        let checked = self.engine_checks(&session.host, vec![to]).await;
+        if let Some(reason) = option_of(&session, to, &checked).reason {
+            self.not_switching(id);
+            self.say_not_switched(&session, &reason);
+            return;
+        }
+        let order = Order {
+            to,
+            why,
+            remark: waiting.remark,
+            by_itself,
+            accept_gaps: waiting.accept_gaps,
+        };
+        let _ = self.switch_held(id, order).await;
+    }
+
     /// Takes the session for a switch and looks again at what may have changed since the checks.
     /// Also says whether a turn is open, and whether a switch was asking about gaps.
     fn claim_switch(
@@ -451,6 +527,7 @@ impl Engine {
         to: AgentKind,
         when: Option<SwitchWhen>,
         by_itself: bool,
+        waited: bool,
     ) -> Result<(Claim<'_>, bool, bool), RpcError> {
         let held = self.mark_busy(id).map_err(|_| busy())?;
         let session = self.session(id)?;
@@ -462,11 +539,7 @@ impl Engine {
         let in_turn = self.in_mid_turn(&session);
         if in_turn && when != Some(SwitchWhen::Now) {
             let name = name_of(session.agent);
-            let message = match when {
-                None => format!("{name} is working."),
-                Some(_) => format!("Waiting for {name} to finish is not built yet."),
-            };
-            return Err(refused("working", message));
+            return Err(refused("working", format!("{name} is working.")));
         }
         let was_asking = session
             .switching
@@ -477,7 +550,14 @@ impl Engine {
             .lock()
             .unwrap()
             .insert(id.to_string(), Going::default());
+        // A cancel may have ended the switch that waited, or changed where it goes.
+        let mut gone = false;
         self.update_session(id, |s| {
+            let still = s.switching.as_ref().is_some_and(|w| w.to == to);
+            gone = waited && !(still && is_finishing(s));
+            if gone {
+                return false;
+            }
             s.switching = Some(Switching {
                 to,
                 phase: SwitchPhase::Stopping,
@@ -486,6 +566,11 @@ impl Engine {
             });
             true
         })?;
+        if gone {
+            self.switches.going.lock().unwrap().remove(id);
+            return Err(busy());
+        }
+        self.keep_waiting(id, None);
         let claim = Claim {
             engine: self,
             id: id.to_string(),
@@ -608,7 +693,9 @@ impl Engine {
         };
         let remarks = self.remarks_so_far(id, &carried, waiting.is_some(), now);
 
-        let idle = order.by_itself && !was_working && prepared.back;
+        // One that wound down for this is told to go on with what is left.
+        let wound_down = matches!(order.why, Why::WoundDown);
+        let idle = order.by_itself && !was_working && !wound_down && prepared.back;
         let told = Telling {
             why: order.why,
             from: session.agent,
@@ -786,7 +873,11 @@ impl Engine {
         let Some(switching) = &session.switching else {
             return session;
         };
-        if switching.phase != SwitchPhase::Finishing && is_live(session.state) {
+        // It goes on waiting; what it was told is in the run record.
+        if switching.phase == SwitchPhase::Finishing && is_live(session.state) {
+            return session;
+        }
+        if is_live(session.state) {
             self.leave_stopped(&session.id, session.agent != switching.to);
         }
         self.not_switching(&session.id);
@@ -897,7 +988,8 @@ impl Engine {
         // No lock is held while this waits; a link to a host gives it a minute.
         let written =
             ws.write_handover(&session.id, &session.path, &session.name, engines, opencode);
-        let (written, folder) = tokio::join!(written, self.folder_state(&ws, &session.path));
+        let folder = self.folder_state(&ws, &session.path, session.base_branch.as_deref());
+        let (written, folder) = tokio::join!(written, folder);
         let mut written =
             written.map_err(|e| format!("The history could not be written: {}", e.0))?;
         // Nothing says what it was told: it is given the newest of everything.
@@ -939,15 +1031,28 @@ impl Engine {
         Ok(self.first_message(session, told, &prepared))
     }
 
-    async fn folder_state(&self, ws: &Workspace, path: &str) -> Option<FolderState> {
+    async fn folder_state(
+        &self,
+        ws: &Workspace,
+        path: &str,
+        base: Option<&str>,
+    ) -> Option<FolderState> {
         let facts = tokio::time::timeout(HOST_TIMEOUT, ws.branch_facts(path, true));
         let facts = facts.await.ok()?.ok()??;
         // Against `HEAD`: what is changed and not committed.
         let diff = tokio::time::timeout(HOST_TIMEOUT, ws.diff(path, "HEAD"));
         let diff = diff.await.ok()?.ok()?;
+        // `ahead` is against the repository's default branch, which may not be the agent's base.
+        let since_base = match base {
+            Some(base) => {
+                let counted = tokio::time::timeout(HOST_TIMEOUT, ws.commits_since(path, base));
+                counted.await.ok().and_then(Result::ok).flatten()
+            }
+            None => None,
+        };
         Some(FolderState {
             branch: facts.branch,
-            commits: facts.ahead.unwrap_or(0),
+            commits: since_base.or(facts.ahead).unwrap_or(0),
             changed: files_of(&diff.patch),
         })
     }

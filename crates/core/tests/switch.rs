@@ -1248,3 +1248,506 @@ async fn finish_ends_a_switch_that_asks() {
     assert_eq!(session["state"], "done", "{session}");
     assert!(session.get("switching").is_none(), "{session}");
 }
+
+// ---- the clean cutoff ----
+
+/// Moves Core's clock.
+fn later(rig: &Rig, seconds: i64) {
+    rig.cfg
+        .clock_ahead
+        .fetch_add(seconds, std::sync::atomic::Ordering::SeqCst);
+}
+
+async fn app_client(rig: &Rig) -> common::Client {
+    let mut app = common::Client::connect(&rig.cfg.socket_path).await;
+    app.call(1, "events.subscribe", Value::Null).await;
+    app.call(2, "terminals.register", json!({"client_id": "app"}))
+        .await;
+    app
+}
+
+async fn next_typed(app: &mut common::Client) -> Value {
+    loop {
+        let line = app.recv_forever().await.expect("Core");
+        if line["params"]["type"] == "terminal_type" {
+            return line["params"]["data"].clone();
+        }
+    }
+}
+
+/// The next `terminal_type` of this `reason`.
+async fn typed(app: &mut common::Client, reason: &str) -> Value {
+    let wait = Duration::from_secs(20);
+    let told = tokio::time::timeout(wait, next_typed(app))
+        .await
+        .unwrap_or_else(|_| panic!("no {reason}"));
+    assert_eq!(told["reason"], reason, "{told}");
+    told
+}
+
+async fn nothing_typed(app: &mut common::Client) {
+    let wait = Duration::from_millis(700);
+    let typed = tokio::time::timeout(wait, next_typed(app)).await;
+    assert!(typed.is_err(), "{typed:?}");
+}
+
+async fn answer(rig: &mut Rig, told: &Value, reason: Option<&str>) {
+    let params = json!({"type_id": told["type_id"], "typed": reason.is_none(), "reason": reason});
+    rig.ok("terminals.typed", params).await;
+}
+
+/// A Claude agent in the middle of a turn, in a terminal of the app.
+async fn hosted_in_turn(rig: &mut Rig) -> (String, common::Client, Yard) {
+    let app = app_client(rig).await;
+    let extra = json!({"agent": "claude", "first_prompt": TASK});
+    let id = id_of(&rig.scratch(extra).await);
+    let yard = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    talk(rig, &id, &yard.launch(), "hello", "2026-01-02T10:00:00Z").await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    (id, app, yard)
+}
+
+/// The same in a terminal that no app has.
+async fn own_terminal_in_turn(rig: &mut Rig) -> (String, Yard) {
+    let (id, yard) = working_agent(rig, "claude", "hello").await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    (id, yard)
+}
+
+async fn switch_when_finished(rig: &mut Rig, id: &str) -> Value {
+    let session = switch(rig, id, "codex", json!({"when": "finished"})).await;
+    assert_eq!(session["switching"]["phase"], "finishing", "{session}");
+    assert_eq!(session["switching"]["to"], "codex", "{session}");
+    session
+}
+
+async fn still_waiting(rig: &mut Rig, id: &str, yard: &Yard) {
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let session = rig.session(id).await;
+    assert_eq!(session["switching"]["phase"], "finishing", "{session}");
+    assert_eq!(session["agent"], "claude", "{session}");
+    assert_eq!(yard.starts(), 1, "nothing was stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_working_engine_is_told_once_and_then_waited_for() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+
+    let told = typed(&mut app, "wind_down").await;
+    let words = "Finish the task you are on and start no new one. Wait for commands you left \
+                 running in the background, or say that they still run. Then stop, and say what \
+                 is done, what is left and what to know for going on. Codex takes over from you.";
+    assert_eq!(told["steps"], json!([{"paste": words}, {"key": "enter"}]));
+    assert_eq!(told["client_id"], "app");
+    assert!(told["submitted_at"].is_string(), "{told}");
+    answer(&mut rig, &told, None).await;
+
+    later(&rig, 3600);
+    nothing_typed(&mut app).await;
+    still_waiting(&mut rig, &id, &yard).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switch_comes_with_the_end_of_the_turn_and_its_last_words_are_handed_over() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+
+    let conversation = rig.session(&id).await["conversation_id"].clone();
+    let file = format!("fake/{}.jsonl", conversation.as_str().unwrap());
+    let closing = json!({"type": "assistant", "message": {"role": "assistant",
+        "content": [{"type": "text", "text": "Done A; left B."}]}});
+    let mut log = std::fs::File::options()
+        .append(true)
+        .open(rig.conversation_files().join(file))
+        .unwrap();
+    std::io::Write::write_all(&mut log, line(&now(), closing).as_bytes()).unwrap();
+    rig.event(&id, "Stop", json!({})).await;
+
+    let check = typed(&mut app, "check_empty").await;
+    assert_eq!(check["steps"], json!([]));
+    assert_eq!(yard.starts(), 1, "not before the app answered");
+    answer(&mut rig, &check, None).await;
+
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    let given = received(&session, &launch).await;
+    assert!(
+        given.contains("finished its task before the switch"),
+        "{given}"
+    );
+    assert!(given.contains("Done A; left B."), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_subagent_of_claude_is_waited_for() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    let sub = json!({"agent_id": "a1", "agent_type": "explore"});
+    rig.event(&id, "SubagentStart", sub.clone()).await;
+    rig.event(&id, "Stop", json!({})).await;
+
+    // Also one that was asked for after the turn.
+    switch_when_finished(&mut rig, &id).await;
+    still_waiting(&mut rig, &id, &yard).await;
+
+    rig.event(&id, "SubagentStop", sub).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_subagent_end_holds_for_ten_minutes_at_most() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.event(&id, "SubagentStart", json!({"agent_id": "a1"}))
+        .await;
+    rig.event(&id, "Stop", json!({})).await;
+
+    later(&rig, 9 * 60);
+    still_waiting(&mut rig, &id, &yard).await;
+    later(&rig, 61);
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_question_is_waited_for() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    let asked = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    rig.event(&id, "PermissionRequest", asked.clone()).await;
+    switch_when_finished(&mut rig, &id).await;
+
+    // What is typed now would answer the question.
+    nothing_typed(&mut app).await;
+    later(&rig, 3600);
+    still_waiting(&mut rig, &id, &yard).await;
+
+    rig.event(&id, "PostToolUse", asked).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dialog_known_only_from_a_notice_is_an_open_question() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let id = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    let yard = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    talk(&mut rig, &id, &yard.launch(), "hello", &now()).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let notice = json!({"notification_type": "permission_prompt"});
+    rig.event(&id, "Notification", notice).await;
+    let asking = rig.session(&id).await;
+    assert_eq!(asking["waiting_reason"], "terminal", "{asking}");
+    assert!(asking.get("question").is_none(), "{asking}");
+    switch(&mut rig, &id, "claude", json!({"when": "finished"})).await;
+    nothing_typed(&mut app).await;
+
+    // Also its own limit, which Codex tells in its log, does not close the dialog.
+    later(&rig, 6 * 60);
+    let at = chrono::Utc::now() + chrono::TimeDelta::seconds(6 * 60);
+    let end = json!({"type": "event_msg", "payload": {"type": "task_complete",
+        "error": {"codex_error_info": "usage_limit_exceeded"}}});
+    let conversation = asking["conversation_id"].as_str().unwrap();
+    let log = rig.cfg.home.join(format!(
+        ".codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-{conversation}.jsonl"
+    ));
+    let mut log = std::fs::File::options().append(true).open(log).unwrap();
+    let end = line(&at.to_rfc3339(), end);
+    std::io::Write::write_all(&mut log, end.as_bytes()).unwrap();
+    rig.wait_for(&id, "stopped for the limit", |s| {
+        s.get("limit_stop").is_some()
+    })
+    .await;
+    nothing_typed(&mut app).await;
+    assert_eq!(rig.session(&id).await["switching"]["phase"], "finishing");
+    assert_eq!(yard.starts(), 1, "nothing was stopped");
+
+    rig.event(&id, "Stop", json!({})).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, None).await;
+    switched(&mut rig, &id, "claude").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_now_and_stay_end_the_waiting() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    let extra = json!({"when": "finished", "remark": "mind the tests"});
+    switch(&mut rig, &id, "codex", extra).await;
+    let session = switch(&mut rig, &id, "opencode", json!({"when": "finished"})).await;
+    assert_eq!(session["switching"]["to"], "opencode", "{session}");
+    switch(&mut rig, &id, "codex", json!({"when": "finished"})).await;
+
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    let given = received(&session, &launch).await;
+    assert!(given.contains("mind the tests"), "{given}");
+    assert!(given.contains("in the middle of its turn"), "{given}");
+
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let before = rig.session(&id).await;
+    let after = rig.ok("sessions.switch_cancel", json!({"id": id})).await;
+    assert!(after.get("switching").is_none(), "{after}");
+    assert_eq!(after["state"], before["state"], "{after}");
+    rig.event(&id, "Stop", json!({})).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(rig.session(&id).await["agent"], "claude");
+    assert_eq!(yard.starts(), 1, "it goes on undisturbed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_meanwhile_switches_at_once() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.event(&id, "SubagentStart", json!({"agent_id": "a1"}))
+        .await;
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    let given = received(&session, &launch).await;
+    assert!(
+        given.contains("stopped at the limit of its plan"),
+        "{given}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unsent_text_holds_the_telling_back() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, Some("owner_input")).await;
+    nothing_typed(&mut app).await;
+
+    later(&rig, 31);
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, Some("owner_input")).await;
+
+    // The switch waits for the text too.
+    rig.event(&id, "Stop", json!({})).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+    nothing_typed(&mut app).await;
+    still_waiting(&mut rig, &id, &yard).await;
+
+    later(&rig, 31);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, None).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_does_not_answer_is_not_asked_to_tell_again() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    later(&rig, 31);
+    nothing_typed(&mut app).await;
+    let late = json!({"type_id": told["type_id"], "typed": true});
+    let answered = rig.client.call(1, "terminals.typed", late).await;
+    assert!(answered.get("error").is_some(), "{answered}");
+
+    // No answer to the question about the prompt line counts as text.
+    rig.event(&id, "Stop", json!({})).await;
+    typed(&mut app, "check_empty").await;
+    later(&rig, 31);
+    nothing_typed(&mut app).await;
+    still_waiting(&mut rig, &id, &yard).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_in_the_owners_own_terminal_is_not_told_but_waited_for() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    nothing_typed(&mut app).await;
+    still_waiting(&mut rig, &id, &yard).await;
+
+    rig.event(&id, "Stop", json!({})).await;
+    switched(&mut rig, &id, "codex").await;
+    nothing_typed(&mut app).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_and_quit_work_while_it_waits() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["state"], "done", "{session}");
+    assert!(session.get("switching").is_none(), "{session}");
+    assert_eq!(yard.starts(), 1);
+
+    let (id, app, yard) = hosted_in_turn(&mut rig).await;
+    drop(app);
+    let app = rig.app("quitting", None).await;
+    switch_when_finished(&mut rig, &id).await;
+    app.quit();
+    yard.ended().await;
+    let session = rig
+        .wait_for(&id, "no switch", |s| s.get("switching").is_none())
+        .await;
+    assert_eq!(session["agent"], "claude", "{session}");
+    assert_eq!(session["waiting_reason"], "interrupted", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_during_a_waiting_switch_ends_it() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.ok("sessions.discard", json!({"id": id})).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["state"], "done", "{session}");
+    assert!(session.get("switching").is_none(), "{session}");
+    let removed = rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert_eq!(removed["removed"], json!([id]), "{removed}");
+    assert_eq!(yard.starts(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_to_check_empty_counts_nothing_and_raises_no_notice() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+    let said = common::direct::notices(&mut listener, "limit_waits", 0).await;
+    assert!(said.is_empty(), "{said:?}");
+    let session = rig.session(&id).await;
+    assert_eq!(session["limit_stop"]["continued"].as_u64().unwrap_or(0), 0);
+    still_waiting(&mut rig, &id, &yard).await;
+
+    later(&rig, 31);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, None).await;
+    switched(&mut rig, &id, "codex").await;
+    let said = common::direct::notices(&mut listener, "limit_continued", 0).await;
+    assert!(said.is_empty(), "{said:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_stay_it_does_not_go_back_at_the_next_tick() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "codex", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine
+        .switch_back_for_test(&id, AgentKind::Claude)
+        .await
+        .unwrap();
+    let launch = yard.start_number(3).await;
+    let session = switched(&mut rig, &id, "claude").await;
+    assert_eq!(session["engines"][0]["by_itself"], true, "{session}");
+    event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+
+    engine
+        .finish_then_switch_for_test(&id, AgentKind::Codex)
+        .unwrap();
+    let after = rig.ok("sessions.switch_cancel", json!({"id": id})).await;
+    assert!(after.get("switching").is_none(), "{after}");
+    assert!(after["engines"][0].get("by_itself").is_none(), "{after}");
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(rig.session(&id).await["agent"], "claude");
+    assert_eq!(yard.starts(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_of_core_it_goes_on_waiting_and_does_not_tell_again() {
+    let mut rig = engines_rig().await;
+    // The stand-in for `yard run` does not come back to be adopted.
+    rig.cfg.adopt_window = Duration::from_secs(600);
+    rig.stop_core().await;
+    rig.start_core().await;
+    let (id, mut app, _yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+    rig.event(&id, "SubagentStart", json!({"agent_id": "a1"}))
+        .await;
+
+    rig.stop_core().await;
+    rig.start_core().await;
+    let mut app = app_client(&rig).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["switching"]["phase"], "finishing", "{session}");
+    nothing_typed(&mut app).await;
+
+    // The count of the subagents is not sure any more.
+    rig.event(&id, "Stop", json!({})).await;
+    // What the app needs to look at the prompt line is still known.
+    let check = typed(&mut app, "check_empty").await;
+    assert!(check["submitted_at"].is_string(), "{check}");
+    answer(&mut rig, &check, None).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_are_counted_from_the_base_branch_of_the_agent() {
+    let mut rig = engines_rig().await;
+    let work = rig.root.join("home/repo");
+    std::fs::create_dir_all(&work).unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    };
+    let commit = |name: &str| git(&["commit", "-q", "--allow-empty", "-m", name]);
+    git(&["init", "-q", "-b", "main"]);
+    commit("one");
+    git(&["switch", "-q", "-c", "dev"]);
+    commit("two");
+    commit("three");
+    git(&["switch", "-q", "-c", "feature"]);
+    commit("four");
+    let session = rig
+        .create(json!({"kind": "folder", "path": work}), json!({}))
+        .await;
+    let id = id_of(&session);
+    restart_with(&mut rig, &id, |s| s.base_branch = Some("dev".into())).await;
+    let yard = rig.yard(&id).await;
+    talk(&mut rig, &id, &yard.launch(), "hi", "2026-01-02T10:00:00Z").await;
+
+    switch(&mut rig, &id, "codex", json!({})).await;
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    let given = received(&session, &launch).await;
+    assert!(given.contains("with 1 commits since the base."), "{given}");
+}

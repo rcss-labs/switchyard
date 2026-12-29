@@ -280,6 +280,11 @@ pub enum Op {
         zone: String,
         days: DayTable,
     },
+    /// The commits of the folder's `HEAD` that `base` has not.
+    CommitsSince {
+        repo: String,
+        base: String,
+    },
     /// The tags of a repository: those that hold `commit`, and which of `names` there are.
     TagsWith {
         repo: String,
@@ -1031,6 +1036,9 @@ impl LocalBackend {
                     |ask| usage::read(&claude_home, &codex_home, &self.data_dir, ask, &zone, &days);
                 json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
             }
+            Op::CommitsSince { repo, base } => {
+                json!(self.git().commits_since(Path::new(&repo), &base)?)
+            }
             Op::TagsWith {
                 repo,
                 commit,
@@ -1561,6 +1569,13 @@ impl Workspace {
             days,
         })
         .await
+    }
+    pub async fn commits_since(&self, path: &str, base: &str) -> OpResult<Option<u32>> {
+        let op = Op::CommitsSince {
+            repo: path.into(),
+            base: base.into(),
+        };
+        self.typed(op).await
     }
     pub async fn tags_with(
         &self,

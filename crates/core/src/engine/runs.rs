@@ -10,6 +10,7 @@
 use super::handover::Remark;
 use super::procs::{self, ProcId};
 use super::sessions::{LaunchOptions, ResumeFailure};
+use super::wind_down::Waiting;
 use super::*;
 use crate::dispatch::Conn;
 use serde::Deserialize;
@@ -166,6 +167,9 @@ pub(super) struct Carried {
     /// What a switch keeps until the record names the new engine.
     #[serde(default)]
     pub pending: Option<Pending>,
+    /// A switch that waits for the end of a turn.
+    #[serde(default)]
+    pub waiting: Option<Waiting>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -756,6 +760,25 @@ impl Engine {
         };
         self.save_record(id, &record);
         result
+    }
+
+    pub(super) fn keep_waiting(&self, id: &str, waiting: Option<Waiting>) {
+        if waiting.is_none() && self.carried(id).waiting.is_none() {
+            return;
+        }
+        self.change_record(id, |slot| slot.carried.waiting = waiting);
+    }
+
+    /// Changes the switch that waits, when one does.
+    pub(super) fn change_waiting(&self, id: &str, change: impl FnOnce(&mut Waiting)) {
+        if self.carried(id).waiting.is_none() {
+            return;
+        }
+        self.change_record(id, |slot| {
+            if let Some(waiting) = &mut slot.carried.waiting {
+                change(waiting);
+            }
+        });
     }
 
     pub(super) fn carried(&self, id: &str) -> Carried {
@@ -1373,6 +1396,10 @@ impl Engine {
     fn run_over(&self, id: &str, run_id: &str, run: Option<Run>, exit: RunExit) {
         self.end_questions(id);
         self.forget_blind(id);
+        // Finish, Stop, Quit and an engine that ends by itself all end a switch that waits.
+        if run.as_ref().and_then(|r| r.stop) != Some(StopCause::Switch) {
+            self.drop_finishing(id);
+        }
         let mut in_doubt = false;
         // A switch that this Core knows nothing of.
         let forgotten = {

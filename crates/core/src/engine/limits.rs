@@ -4,6 +4,7 @@
 
 use super::kinds::{can, limit_kinds};
 use super::questions::agent_of;
+use super::wind_down::Typed;
 use super::*;
 use chrono::{Local, TimeDelta};
 use serde::Deserialize;
@@ -422,6 +423,12 @@ impl Engine {
 
     /// What one hook event of an agent says about limits.
     pub(super) fn watch_limits(&self, session: &Session, event: &HookEvent) {
+        // Of every engine: a switch asks the app about the prompt line since this.
+        if event.event == "UserPromptSubmit" && agent_of(&event.payload).is_none() {
+            let now = self.now();
+            let mut passing = self.limits.passing.lock().unwrap();
+            passing.submitted.insert(session.id.clone(), now);
+        }
         if !can(session.agent).limits || agent_of(&event.payload).is_some() {
             return;
         }
@@ -450,12 +457,7 @@ impl Engine {
                 }
             }
             "UserPromptSubmit" => {
-                let now = self.now();
-                let resumed = {
-                    let mut passing = self.limits.passing.lock().unwrap();
-                    passing.submitted.insert(id.to_string(), now);
-                    passing.resuming.remove(id)
-                };
+                let resumed = self.limits.passing.lock().unwrap().resuming.remove(id);
                 let owners = !resumed && event.payload["prompt"] != CONTINUE;
                 let known = {
                     let state = self.limits.state.lock().unwrap();
@@ -473,6 +475,17 @@ impl Engine {
             }
             _ => {}
         }
+    }
+
+    /// When the agent last took a message, as far as this Core has heard.
+    pub(super) fn last_submitted(&self, id: &str) -> Option<DateTime<Utc>> {
+        self.limits
+            .passing
+            .lock()
+            .unwrap()
+            .submitted
+            .get(id)
+            .copied()
     }
 
     /// Something of the owner waits at the agent's prompt, unsent: a line that Switchyard types
@@ -1041,6 +1054,12 @@ impl Engine {
 
     /// `terminals.typed`.
     pub(super) fn terminals_typed(&self, answer: TerminalTyped) -> ApiResult {
+        // A waiting switch asked: nothing is counted or said for a limit.
+        let waits = self.switches.typing.lock().unwrap().remove(&answer.type_id);
+        if let Some(waits) = waits {
+            let _ = waits.send(Typed::of(&answer));
+            return empty();
+        }
         let now = self.now();
         let asked = {
             let mut passing = self.limits.passing.lock().unwrap();
@@ -1137,6 +1156,7 @@ pub(super) async fn limits_loop(engine: Arc<Engine>) {
         }
         engine.read_codex_limits().await;
         engine.continue_after_limit().await;
+        engine.watch_waiting_switches();
         engine.publish_limits();
     }
 }

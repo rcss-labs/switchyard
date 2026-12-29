@@ -16,7 +16,6 @@ pub(super) const LONGEST: usize = 48 * 1024;
 
 /// What happened to the agent, in the words of the design.
 #[derive(Clone)]
-#[allow(dead_code)] // `WoundDown` comes with the clean cutoff.
 pub(super) enum Why {
     /// The engine stopped at the limit of its plan.
     Limit,

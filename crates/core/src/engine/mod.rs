@@ -70,6 +70,7 @@ mod tunnels;
 pub mod updates;
 mod usage;
 mod usage_history;
+mod wind_down;
 mod yumdrake;
 
 use crate::api::{Api, Scope};

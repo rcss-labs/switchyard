@@ -384,6 +384,19 @@ impl Git {
         Ok(true)
     }
 
+    /// How many commits `HEAD` has that `base` has not; `None` when one of them is not there.
+    pub fn commits_since(&self, path: &Path, base: &str) -> Result<Option<u32>> {
+        let (Some(base), Some(head)) = (self.commit_of(path, base), self.commit_of(path, "HEAD"))
+        else {
+            return Ok(None);
+        };
+        let range = format!("{base}..{head}");
+        Ok(self
+            .run(path, &["rev-list", "--count", &range])?
+            .parse()
+            .ok())
+    }
+
     /// Patch of the working tree against the merge base with `base_branch`, including untracked
     /// files. Large files are listed rather than diffed, and the total is capped.
     pub fn diff_vs_base(&self, path: &Path, base_branch: &str) -> Result<Diff> {
