@@ -61,8 +61,6 @@ struct Order {
 /// comes too late.
 #[derive(Default)]
 struct Going {
-    /// It waited for the end of a turn.
-    waited: bool,
     cancelled: bool,
     committed: bool,
     released: Released,
@@ -285,19 +283,22 @@ impl Engine {
         &self,
         host: &str,
         agents: Vec<AgentKind>,
-    ) -> Vec<Candidate> {
+    ) -> Vec<(Candidate, bool)> {
         let checked = self.engine_checks(host, agents.clone()).await;
-        let checked = checked.unwrap_or_default();
         agents
             .into_iter()
             .map(|agent| {
-                let check = checked.iter().find(|check| check.agent == agent);
-                Candidate {
+                let clis = checked.as_ref().ok();
+                let check = clis.and_then(|clis| clis.iter().find(|check| check.agent == agent));
+                let candidate = Candidate {
                     agent,
                     can_start: check.is_some_and(|check| cannot_start(check).is_none()),
                     signed_out: check.is_some_and(|check| check.logged_in == Some(false)),
-                    spent_until: self.spent_until(agent, host),
-                }
+                    spent_until: self.spent(agent, host).map(|(until, _)| until),
+                };
+                // It cannot start for a reason that may pass.
+                let unsure = !candidate.can_start && !lasts(host, agent, &checked);
+                (candidate, unsure)
             })
             .collect()
     }
@@ -375,7 +376,7 @@ impl Engine {
         self.session(id)?;
         let taken = {
             let going = self.switches.going.lock().unwrap();
-            going.get(id).is_some_and(|g| g.waited && !g.committed)
+            going.get(id).is_some_and(|g| !g.committed)
         };
         // Both: a switch that has just begun to wait still holds the session for a moment.
         self.end_switch(id);
@@ -608,6 +609,8 @@ impl Engine {
     /// The switch that waits for `to` cannot happen. The owner's words are for the next try.
     fn end_waiting_switch(&self, session: &Session, to: AgentKind, why: &str) {
         let remark = self.waiting(&session.id).remark;
+        let by_itself = session.switching.as_ref().is_some_and(|w| w.by_itself);
+        self.switch_failed(&session.id, to, by_itself, why);
         if self.drop_finishing_to(&session.id, Some(to)) {
             self.keep_asked_remark(&session.id, remark);
             self.say_not_switched(session, why);
@@ -621,6 +624,7 @@ impl Engine {
         id: &str,
         to: AgentKind,
         why: Why,
+        worked: bool,
     ) -> Option<Result<(), SwitchFailure>> {
         let claimed = self.claim_switch(id, to, Some(SwitchWhen::Now), true, false);
         let (_claim, ..) = claimed.ok()?;
@@ -630,7 +634,7 @@ impl Engine {
             remark: None,
             by_itself: true,
             accept_gaps: false,
-            worked: false,
+            worked,
         };
         Some(self.switch_held(id, order).await)
     }
@@ -714,7 +718,6 @@ impl Engine {
         self.switches.going.lock().unwrap().insert(
             id.to_string(),
             Going {
-                waited,
                 released: released.clone(),
                 ..Going::default()
             },
@@ -806,7 +809,9 @@ impl Engine {
         let was_working = self.in_mid_turn(&session);
         // Its end is heard while it is stopped, and says nothing about a missing part.
         let heard = session.last_event_at;
-        let limit_resets_at = self.spent_until(session.agent, &session.host);
+        // A guess is not kept as the time of a reset.
+        let spent = self.spent(session.agent, &session.host);
+        let limit_resets_at = spent.filter(|(_, known)| *known).map(|(until, _)| until);
         let at_limit = matches!(order.why, Why::Limit);
 
         // Cancelled during the checks: nothing is stopped yet.
@@ -829,8 +834,10 @@ impl Engine {
             if self.run_may_remain(id) == Some(true) {
                 self.not_switching(id);
                 self.say_not_switched(&session, &e.message);
+                self.switch_failed(id, to, order.by_itself, &e.message);
                 return Err(SwitchFailure::Kept(e.message));
             }
+            self.switch_failed(id, to, order.by_itself, &e.message);
             return Err(self.give_up(id, was_working, e.message));
         }
         if self.switch_is_cancelled(id) {
@@ -860,7 +867,10 @@ impl Engine {
         );
         let prepared = match self.prepare_handover(&session, to, asides).await {
             Ok(prepared) => prepared,
-            Err(why) => return Err(self.give_up(id, was_working, why)),
+            Err(why) => {
+                self.switch_failed(id, to, order.by_itself, &why);
+                return Err(self.give_up(id, was_working, why));
+            }
         };
         if self.switch_is_cancelled(id) {
             return Err(self.cancelled(id, was_working));
@@ -870,6 +880,7 @@ impl Engine {
         let keys: Vec<String> = gaps.iter().map(|gap| gap_key(&session, gap)).collect();
         let new_gap = keys.iter().any(|key| !carried.accepted.contains(key));
         if new_gap && !order.accept_gaps {
+            self.switch_failed(id, to, order.by_itself, &gaps.join(" "));
             let asks = (!order.by_itself).then(|| Switching {
                 to,
                 phase: SwitchPhase::Asks,
@@ -921,6 +932,7 @@ impl Engine {
         // One that wound down for this is told to go on with what is left.
         // At a limit the work must go on.
         let idle = order.by_itself && !was_working && !order.worked && !at_limit && prepared.back;
+        let why = order.why.clone();
         let told = Telling {
             why: order.why,
             from: session.agent,
@@ -968,7 +980,7 @@ impl Engine {
             told_until,
         };
         if order.by_itself {
-            self.begins_by_itself(&session, to, idle);
+            self.begins_by_itself(&session, to, why, order.worked, idle);
         }
         self.update_session(id, |s| {
             change_engine(s, to, &prepared, order.by_itself, left);
@@ -1055,6 +1067,13 @@ impl Engine {
             }
             over
         });
+    }
+
+    /// A switch by itself that will not work at the next try either.
+    fn switch_failed(&self, id: &str, to: AgentKind, by_itself: bool, why: &str) {
+        if by_itself {
+            self.limits.at_limit.failed_to(id, to, why);
+        }
     }
 
     fn say_not_switched(&self, session: &Session, why: &str) {

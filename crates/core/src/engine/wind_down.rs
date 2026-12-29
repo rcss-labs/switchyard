@@ -272,9 +272,13 @@ impl Engine {
     }
 
     async fn look_at_waiting(&self, id: &str) {
-        let Some((session, to, _)) = self.waiting_switch(id) else {
+        let Some((session, to, by_itself)) = self.waiting_switch(id) else {
             return;
         };
+        if by_itself && !self.still_goes_back(id, to) {
+            self.drop_finishing_to(id, Some(to));
+            return;
+        }
         if !self.has_finished(&session) {
             let turn = self.in_mid_turn(&session);
             let waiting = self.waiting(id);
@@ -298,6 +302,15 @@ impl Engine {
         if not_yet.is_some_and(|at| self.now() < at) || line == PromptLine::Unknown {
             return;
         }
+        // Those that move by themselves move one after the other. A look that ends without a
+        // switch gives its turn back.
+        let turn = match by_itself {
+            true => match self.limits.at_limit.take_turn(self.now()) {
+                None => return,
+                turn => turn,
+            },
+            false => None,
+        };
         // Everything slow comes before the session is taken, and a message that arrives
         // meanwhile ends this look.
         let submitted = self.last_submitted(id);
@@ -314,7 +327,16 @@ impl Engine {
         if line == PromptLine::App && slow && !self.prompt_is_empty(id).await {
             return;
         }
+        // The setting or the limits may have changed while the app and the engine were asked.
+        if by_itself && !self.still_goes_back(id, to) {
+            self.drop_finishing_to(id, Some(to));
+            return;
+        }
         self.switch_after_waiting(id, to, submitted).await;
+        // Back to waiting, it has not moved.
+        if let Some(turn) = turn.filter(|_| self.waiting_switch(id).is_none()) {
+            turn.used();
+        }
     }
 
     async fn prompt_is_empty(&self, id: &str) -> bool {
