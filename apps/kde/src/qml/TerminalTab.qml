@@ -32,7 +32,8 @@ Item {
         id: slot
         anchors.fill: parent
         // The last screen is shown below the note, and the note about files above both.
-        anchors.topMargin: (endedBar.visible ? endedBar.height : 0) + (filesBar.visible ? filesBar.height : 0)
+        // By what shows them, not by `visible`: a hidden tab keeps its size.
+        anchors.topMargin: (terminals.exited ? endedBar.height : 0) + (filesBar.busy || filesBar.problem !== "" ? filesBar.height : 0)
         active: Brand.overlayCount === 0
         coveredWidth: tab.covered
         coveredHeight: Math.max(0, tab.coveredTop - anchors.topMargin)
@@ -46,7 +47,7 @@ Item {
         readonly property string problem: app.attachments.revision >= 0 ? app.attachments.problem(tab.agent.id || "") : ""
         visible: busy || problem !== ""
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: visible ? Math.max(Look.size(48), filesText.implicitHeight + Look.l) : 0
+        height: busy || problem !== "" ? Math.max(Look.size(48), filesText.implicitHeight + Look.l) : 0
         color: Qt.tint(Look.page, Look.toneWash("attention"))
         RowLayout {
             anchors.fill: parent

@@ -39,23 +39,30 @@ ColumnLayout {
         })
     }
 
+    Words {
+        objectName: "limitHeading"
+        Layout.fillWidth: true
+        Layout.topMargin: Look.s
+        font.weight: Font.DemiBold
+        font.pixelSize: Look.size(15)
+        text: "At a limit"
+    }
     RowLayout {
         Layout.fillWidth: true
         spacing: Look.m
         Words {
             objectName: "limitSource"
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
             quiet: true
             text: wrap.fromSettings ? "From Settings" : "Set for this agent"
         }
         ActionButton {
             objectName: "limitUseDefault"
             visible: !wrap.fromSettings
-            kind: "ghost"
+            kind: "link"
             text: "Use the default"
             onClicked: wrap.send(null)
         }
+        Item { Layout.fillWidth: true }
     }
     OnLimitChoice {
         id: limitChoice

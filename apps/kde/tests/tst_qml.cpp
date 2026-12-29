@@ -866,6 +866,80 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void anAgentThatStartsToWorkAfterTheGapsIsAskedWhenAgain()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.switchGaps = {"Claude Code 1a2b: the file is gone"};
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Claude);
+        QTRY_VERIFY(!s.controller.selectedAgent().value("atWork").toBool());
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+        click(s, "engineAdd_codex");
+        QTRY_VERIFY(shown(s, "engineRemark"));
+        click(s, "engineButtonsAccept");
+        QTRY_VERIFY(shown(s, "engineGaps"));
+        Session session = s.daemon.sessions.value("s3");
+        session.state = SessionState::Running;
+        session.waitingReason.reset();
+        s.daemon.pushSession(session);
+        click(s, "engineButtonsAccept");
+        QTRY_VERIFY(shown(s, "engineButtonsNow"));
+        QCOMPARE(wordsOf(s, "engineButtonsAccept"), QString("When it has finished"));
+        QCOMPARE(wordsOf(s, "engineButtonsCancel"), QString("Cancel"));
+        QVERIFY(!shown(s, "engineGaps"));
+        click(s, "engineButtonsNow");
+        QTRY_COMPARE(s.daemon.switches.size(), 3);
+        QCOMPARE(s.daemon.switches.last().value("when").toString(), QString("now"));
+        QVERIFY(s.daemon.switches.last().value("accept_gaps").toBool()); // what was accepted stays accepted
+        QTRY_VERIFY(!shown(s, "engineRemark"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anotherCallThatFailsDoesNotEndTheQuestionForEngines()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        s.server.setHandler("sessions.switch_options", [](const QJsonObject &) { return FakeReply::defer(); });
+        QTRY_VERIFY(shown(s, "engineAdd"));
+        click(s, "engineAdd");
+        QTRY_COMPARE(s.server.countOf("sessions.switch_options"), 1);
+        QSignalSpy failed(s.controller.engineSwitch(), &EngineSwitchController::failed);
+        s.controller.engineSwitch()->cancel("nobody");
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(s.server.release("sessions.switch_options", FakeReply::ok(s.daemon.switchOptions)));
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+    }
+
+    void thePlusSaysThatThereIsNoOtherEngine()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.switchOptions = {QJsonObject{{"agent", "claude"}, {"available", true}, {"has_tab", true}}};
+        openTerminalRunning(s, "exec sleep 100000");
+        QTRY_VERIFY(shown(s, "engineAdd"));
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineNone"));
+        QCOMPARE(wordsOf(s, "engineNone"), QString("No other engine is available."));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aPausedConversationWithoutMessagesSaysSo()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.conversationPages.insert("claude", QJsonObject{{"messages", QJsonArray()}});
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "pausedEmpty"));
+        QCOMPARE(wordsOf(s, "pausedEmpty"), QString("No messages to show."));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void outputIsFoldedAndOpens()
     {
         Harness s;
@@ -1026,6 +1100,33 @@ private slots:
         QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
         QVERIFY(field->hasActiveFocus());
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aSwitchThatReplacesTheTerminalLeavesTheKeyboardInTheFieldBeingTypedIn()
+    {
+        Harness s;
+        seedEngines(s);
+        QTemporaryDir dir;
+        const QString stop = dir.filePath("stop");
+        openTerminalRunning(s, "while [ ! -e '" + stop + "' ]; do sleep 0.1; done");
+        click(s, "agentSearchField");
+        auto *field = s.itemNamed("agentSearchField");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QFile file(stop);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        QTRY_VERIFY(shown(s, "endedBar"));
+
+        s.daemon.attachArgv = {"sh", "-c", "exec sleep 100000"};
+        Session session = s.daemon.sessions.value("s3");
+        session.agent = AgentKind::Codex;
+        s.daemon.pushSession(session);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(!shown(s, "endedBar"));
+        QTRY_VERIFY(s.window->terminalHost()->hasTerminal("s3") && s.window->terminalHost()->isVisible());
+        s.settle(600);
+        QCOMPARE(QApplication::focusWidget(), s.window->quickWidget());
+        QVERIFY(field->hasActiveFocus());
     }
 
     void anOlderCoreShowsNoEngineBar()
@@ -10091,6 +10192,9 @@ private slots:
         openTerminalRunning(s, "exec sleep 100000");
         waitingSwitch(s, AgentKind::Claude, SwitchPhase::Finishing);
         QTRY_VERIFY(shown(s, "switchBar"));
+        // Staying is the highlighted one: switching now interrupts the work.
+        QCOMPARE(s.itemNamed("switchStay")->property("kind").toString(), QString("primary"));
+        QCOMPARE(s.itemNamed("switchNow")->property("kind").toString(), QString("normal"));
         QCOMPARE(wordsOf(s, "switchBarWords"), QString("Claude Code is finishing its task, then Codex goes on."));
         QCOMPARE(wordsOf(s, "switchNow"), QString("Switch now"));
         QCOMPARE(wordsOf(s, "switchStay"), QString("Stay with Claude Code"));
@@ -10228,11 +10332,18 @@ private slots:
         QCOMPARE(wordsOf(s, "limitSource"), QString("From Settings"));
         QVERIFY(!shown(s, "limitUseDefault"));
         QVERIFY(!s.itemNamed("infoLimitOnBox")->property("checked").toBool()); // as Settings has it: off
+        QCOMPARE(wordsOf(s, "limitHeading"), QString("At a limit"));
+        QCOMPARE(wordsOf(s, "infoLimitNumber_claude"), QString("1."));
+        QCOMPARE(wordsOf(s, "infoLimitNumber_codex"), QString("2."));
+        QCOMPARE(wordsOf(s, "infoLimitNumber_opencode"), QString("3."));
         clickScrolled(s, "infoLimitOnBox");
         QTRY_COMPARE(wordsOf(s, "limitSource"), QString("Set for this agent"));
         QVERIFY(shown(s, "limitUseDefault"));
+        QCOMPARE(s.itemNamed("limitUseDefault")->property("kind").toString(), QString("link"));
         QVERIFY(s.itemNamed("infoLimitOnBox")->property("checked").toBool());
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+        s.scrollTo("limitHeading");
+        s.settle(300);
         s.shot("k4-info-" + schemeName());
     }
 
@@ -10287,6 +10398,9 @@ private slots:
         QTRY_VERIFY(shown(s, "limitsChoice"));
         // The stored priority arrives after the pane opens: wait for it, or the switch would be sent with nothing used.
         QTRY_VERIFY(s.itemNamed("settingsLimitUse_claude")->property("checked").toBool());
+        QCOMPARE(wordsOf(s, "settingsLimitNumber_claude"), QString("1."));
+        // The same inner margin as the other cards of the page.
+        QCOMPARE(sceneRect(s.itemNamed("limitsChoice")).x(), sceneRect(s.itemNamed("scratchFolders")).x());
         clickScrolled(s, "settingsLimitOnBox");
         QTRY_VERIFY(shown(s, "settingsLimitGivenAway"));
         click(s, "generalSave");

@@ -212,6 +212,7 @@ SettingsPane {
         OnLimitChoice {
             id: onLimitChoice
             objectName: "limitsChoice"
+            Layout.margins: Look.l
             namePrefix: "settings"
             visible: app.engineSwitch.supported
             priorityTitle: "Default priority"

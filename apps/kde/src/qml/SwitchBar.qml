@@ -56,7 +56,7 @@ Rectangle {
         ActionButton {
             objectName: "switchNow"
             visible: bar.phase === "finishing"
-            kind: "primary"
+            kind: "normal"
             text: "Switch now"
             // Core takes a new switch only when none waits: the waiting one is ended first, then the switch is made now.
             onClicked: {
@@ -71,7 +71,7 @@ Rectangle {
         ActionButton {
             objectName: "switchStay"
             visible: bar.phase === "finishing"
-            kind: "ghost"
+            kind: "primary"
             text: "Stay with " + bar.workingName
             onClicked: { bar.errorMessage = ""; app.engineSwitch.cancel(bar.agent.id) }
         }

@@ -53,6 +53,14 @@ Rectangle {
             quiet: true
             text: "Loading..."
         }
+        Words {
+            objectName: "pausedEmpty"
+            visible: list.count === 0 && !app.engineSwitch.loading && app.engineSwitch.readProblem === ""
+            Layout.alignment: Qt.AlignHCenter
+            Layout.margins: Look.l
+            quiet: true
+            text: "No messages to show."
+        }
         ConversationList {
             id: list
             objectName: "pausedList"

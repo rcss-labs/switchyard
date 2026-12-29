@@ -79,6 +79,7 @@ private:
     const void *m_slotOwner = nullptr;
     QRect m_rect;
     bool m_holding = false, m_overPaused = false;
+    QString m_replaced; ///< the agent whose new terminal is shown without the keyboard
     bool m_visible = false;
     int m_covered = 0, m_coveredTop = 0;
     QSet<QString> m_attaching;

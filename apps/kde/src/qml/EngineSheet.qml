@@ -14,6 +14,8 @@ SyDialog {
     property bool privacy: false
     property bool busy: false
     property var gaps: []
+    /// The gaps were accepted by a press; they stay accepted when the sheet has to ask `when` again.
+    property bool gapsAccepted: false
     /// What was chosen for an agent at work, kept for "Continue anyway".
     property string when: ""
     readonly property bool gapsShown: gaps.length > 0
@@ -24,7 +26,7 @@ SyDialog {
     // While the switch is on its way the sheet stays, so that what Core answers is seen.
     closable: !busy
     /// The switch was taken.
-    signal done()
+    signal done(string agent)
 
     /// `agent` as app.agent() gives it.
     function ask(agent, engine, name) {
@@ -37,6 +39,7 @@ SyDialog {
         privacy = !app.engineNoticeSeen(engine)
         busy = false
         gaps = []
+        gapsAccepted = false
         when = ""
         buttons.error = ""
         remark.text = ""
@@ -47,17 +50,19 @@ SyDialog {
         busy = app.engineSwitch.supported
         buttons.error = ""
         if (privacy) app.setEngineNoticeSeen(engine)
-        app.engineSwitch.switchTo(agentId, engine, remark.text, chosen, gapsShown, ticket)
+        app.engineSwitch.switchTo(agentId, engine, remark.text, chosen, gapsShown || gapsAccepted, ticket)
     }
 
     Connections {
         target: app.engineSwitch
-        enabled: sheet.opened
-        function onSwitched(id, ticket) { if (ticket === sheet.ticket) { sheet.close(); sheet.done() } }
+        function onSwitched(id, ticket) { if (ticket === sheet.ticket) { sheet.close(); sheet.done(id) } }
         function onRefused(id, why, gaps, message, ticket) {
             if (ticket !== sheet.ticket) return
             sheet.busy = false
-            if (why === "working") sheet.working = true
+            if (why === "working") {
+                sheet.working = true
+                if (sheet.gapsShown) { sheet.gapsAccepted = true; sheet.gaps = [] }
+            }
             else if (why === "gaps") sheet.gaps = gaps
             else buttons.error = app.plainText(message)
         }

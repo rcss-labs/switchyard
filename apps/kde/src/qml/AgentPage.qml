@@ -293,7 +293,7 @@ Rectangle {
             AgentPanelStrip { Layout.fillHeight: true; panels: page.panels }
         }
     }
-    EngineSheet { id: engineSheet; onDone: page.lookingAt = "" }
+    EngineSheet { id: engineSheet; onDone: (id) => { if (id === page.agentId) page.lookingAt = "" } }
     DiscardDialog { id: failedDiscard }
     Binding { target: failedDiscard; property: "agent"; value: page.agent; when: !failedDiscard.visible; restoreMode: Binding.RestoreNone }
 }

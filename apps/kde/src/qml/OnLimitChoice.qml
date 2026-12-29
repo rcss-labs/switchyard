@@ -98,6 +98,11 @@ ColumnLayout {
             required property int index
             Layout.fillWidth: true
             spacing: Look.s
+            Words {
+                objectName: choice.namePrefix + "LimitNumber_" + line.modelData.agent
+                text: (line.index + 1) + "."
+                quiet: true
+            }
             Tick {
                 objectName: choice.namePrefix + "LimitUse_" + line.modelData.agent
                 Layout.fillWidth: true

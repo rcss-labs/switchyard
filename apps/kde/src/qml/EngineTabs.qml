@@ -30,9 +30,9 @@ Rectangle {
             if (id !== bar.agentId || !bar.asked) return
             bar.asked = false
             menu.options = options.filter(option => !bar.tabs.some(tab => tab.agent === option.agent))
-            if (menu.options.length > 0) menu.popup(add, 0, add.height + Look.xs)
+            menu.popup(add, 0, add.height + Look.xs)
         }
-        function onFailed() { bar.asked = false }
+        function onFailed(id, call) { if (id === bar.agentId && call === "sessions.switch_options") bar.asked = false }
     }
 
     RowLayout {
@@ -96,6 +96,13 @@ Rectangle {
         objectName: "engineMenu"
         property var options: []
         width: Look.size(340)
+        QQC2.MenuItem {
+            objectName: "engineNone"
+            visible: menu.options.length === 0
+            height: visible ? implicitHeight : 0
+            enabled: false
+            text: "No other engine is available."
+        }
         Repeater {
             model: menu.options
             delegate: QQC2.MenuItem {

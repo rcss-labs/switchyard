@@ -89,6 +89,11 @@ void TerminalBridge::terminalWanted(const QString &id)
     if (m_host->hasTerminal(id)) {
         // A terminal whose program ended is replaced; one that still runs is the answer already.
         if (m_host->isProcessAlive(id) && !m_exited.contains(id)) return;
+        // Replaced under the owner's words, as by a switch from elsewhere: the new one must not take the keyboard.
+        if (id == current() && typingInScene()) {
+            m_holding = true;
+            m_replaced = id;
+        }
         m_exited.remove(id);
         m_host->dropTerminal(id);
     }
@@ -166,7 +171,8 @@ void TerminalBridge::sync()
     if (!visible && m_scene && m_host->isAncestorOf(QApplication::focusWidget())) m_scene->setFocus(Qt::OtherFocusReason);
     m_host->setVisible(visible);
     // Under a panel or the dropdown the keys are theirs, also when the terminal is another agent's by now.
-    if (another || appears) m_host->showTerminal(id, m_controller->panel().isEmpty() && !m_controller->question()->open());
+    if (another || appears)
+        m_host->showTerminal(id, id != std::exchange(m_replaced, QString()) && m_controller->panel().isEmpty() && !m_controller->question()->open());
     // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.
     const QString status = id + QLatin1Char('|') + mode() + QLatin1Char(ready() ? '1' : '0') + QLatin1Char(exited() ? '1' : '0') + QLatin1Char(starting() ? '1' : '0') + error();
     if (status != m_lastStatus) {
