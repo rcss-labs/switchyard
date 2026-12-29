@@ -1103,6 +1103,8 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["switchPhase"] = s.switching ? toWire(s.switching->phase) : QString();
     m["switchTo"] = s.switching ? toWire(s.switching->to) : QString();
     m["switchGaps"] = s.switching ? s.switching->gaps : QStringList();
+    // The switch at a limit of this agent; absent while it follows Settings.
+    if (s.onLimit) m["ownLimit"] = s.onLimit->toJson().toVariantMap();
     // Work or an open dialog: a switch then asks when (docs/api.md "Switching the engine").
     m["atWork"] = s.state == SessionState::Running || s.question || s.waitingReason == WaitingReason::Terminal;
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;

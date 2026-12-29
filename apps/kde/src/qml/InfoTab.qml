@@ -153,6 +153,13 @@ QQC2.ScrollView {
                 Value { text: "$" + (tab.agent.usage ? tab.agent.usage.costUsd.toFixed(2) : "0.00") + (tab.agent.agent === "opencode" ? ". As OpenCode counts it." : "") }
             }
 
+            // The switch at a limit of this agent (docs/api.md "Switching the engine").
+            AgentLimitChoice {
+                objectName: "infoLimit"
+                visible: app.engineSwitch.supported && !!tab.agent.id
+                agent: tab.agent
+            }
+
             Heading { text: "Skills and plugins this agent sees" }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true

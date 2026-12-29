@@ -10202,6 +10202,139 @@ private slots:
         QTRY_VERIFY(shown(s, "limitOffer_codex"));
     }
 
+    // ---- switch engine K4: the choice at a limit in Info and in Settings ----
+
+    /// The settings that the last `settings.save` stored.
+    static QJsonObject lastSavedSettings(Harness &s)
+    {
+        QJsonObject saved;
+        for (const auto &request : s.server.requests())
+            if (request.first == "settings.save") saved = request.second.value("settings").toObject();
+        return saved;
+    }
+    /// Scrolls the page to the item first: the rows of the choice may lie below the part of the page that is shown.
+    static void clickScrolled(Harness &s, const QString &name)
+    {
+        s.scrollTo(name);
+        click(s, name);
+    }
+
+    void infoSaysFromSettingsUntilItIsChanged()
+    {
+        Harness s;
+        seedEngines(s);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "limitSource"));
+        QCOMPARE(wordsOf(s, "limitSource"), QString("From Settings"));
+        QVERIFY(!shown(s, "limitUseDefault"));
+        QVERIFY(!s.itemNamed("infoLimitOnBox")->property("checked").toBool()); // as Settings has it: off
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_COMPARE(wordsOf(s, "limitSource"), QString("Set for this agent"));
+        QVERIFY(shown(s, "limitUseDefault"));
+        QVERIFY(s.itemNamed("infoLimitOnBox")->property("checked").toBool());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+        s.shot("k4-info-" + schemeName());
+    }
+
+    void aChangeInInfoIsForThisAgentOnly()
+    {
+        Harness s;
+        seedEngines(s);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_COMPARE(s.server.countOf("sessions.on_limit"), 1);
+        QCOMPARE(s.server.requests().last().second.value("id").toString(), QString("s3"));
+        QCOMPARE(s.server.countOf("settings.save"), 0);
+    }
+
+    void useTheDefaultGoesBack()
+    {
+        Harness s;
+        seedEngines(s);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_VERIFY(shown(s, "limitUseDefault"));
+        clickScrolled(s, "limitUseDefault");
+        QTRY_COMPARE(s.server.countOf("sessions.on_limit"), 2);
+        QVERIFY(!s.server.requests().last().second.contains("on_limit")); // without a value: back to the setting
+        QTRY_COMPARE(wordsOf(s, "limitSource"), QString("From Settings"));
+        QVERIFY(!shown(s, "limitUseDefault"));
+    }
+
+    void turningItOnSaysWhatIsGivenAway()
+    {
+        Harness s;
+        seedEngines(s);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        QVERIFY(!shown(s, "infoLimitGivenAway"));
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_VERIFY(shown(s, "infoLimitGivenAway"));
+        QVERIFY(wordsOf(s, "infoLimitGivenAway").startsWith("At a limit the conversation is given to these engines and their providers without a question."));
+        // Said once: another change of the order takes it away.
+        clickScrolled(s, "infoLimitUp_codex");
+        QTRY_VERIFY(!shown(s, "infoLimitGivenAway"));
+    }
+
+    void settingsSaveOnlyThisKey()
+    {
+        Harness s;
+        seedEngines(s);
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "limitsChoice"));
+        // The stored priority arrives after the pane opens: wait for it, or the switch would be sent with nothing used.
+        QTRY_VERIFY(s.itemNamed("settingsLimitUse_claude")->property("checked").toBool());
+        clickScrolled(s, "settingsLimitOnBox");
+        QTRY_VERIFY(shown(s, "settingsLimitGivenAway"));
+        click(s, "generalSave");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        const QJsonObject saved = lastSavedSettings(s);
+        // The save carries more keys than this switch (the fake's settings are not the pane's exact shape). What is
+        // checked: the switch and its stored priority are sent, and the program paths, which were not touched, are not.
+        const QJsonObject limit = saved.value("on_limit").toObject();
+        QVERIFY(limit.value("on").toBool());
+        for (const auto &entry : limit.value("order").toArray()) QVERIFY(entry.toObject().value("use").toBool());
+        QVERIFY(!saved.contains("claude_path"));
+        QVERIFY(!saved.contains("codex_path"));
+        s.shot("k4-settings-" + schemeName());
+    }
+
+    void openCodeNotLastSaysThatItTellsNoLimits()
+    {
+        Harness s;
+        seedEngines(s);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitUp_opencode"));
+        QVERIFY(!shown(s, "infoLimitOpenCodeNote")); // last of the order
+        clickScrolled(s, "infoLimitUp_opencode");
+        QTRY_VERIFY(shown(s, "infoLimitOpenCodeNote"));
+        QCOMPARE(wordsOf(s, "infoLimitOpenCodeNote"), QString("OpenCode tells no limits: nothing goes on by itself from it at its own limit."));
+    }
+
+    void twoQuickChangesBuildOnThePendingValue()
+    {
+        Harness s;
+        seedEngines(s);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        s.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::defer(); });
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_COMPARE(s.server.countOf("sessions.on_limit"), 1);
+        clickScrolled(s, "infoLimitUp_codex"); // before the first answer: the rows show it at once, and nothing is sent yet
+        QVERIFY(sceneRect(s.itemNamed("infoLimitUse_codex")).y() < sceneRect(s.itemNamed("infoLimitUse_claude")).y());
+        QTest::qWait(200);
+        QCOMPARE(s.server.countOf("sessions.on_limit"), 1);
+        QVERIFY(s.server.release("sessions.on_limit", FakeReply::ok(s.daemon.sessions.value("s3").toJson())));
+        QTRY_COMPARE(s.server.countOf("sessions.on_limit"), 2);
+        const QJsonObject newest = s.server.requests().last().second.value("on_limit").toObject();
+        QVERIFY(newest.value("on").toBool());
+        QCOMPARE(newest.value("order").toArray().first().toObject().value("agent").toString(), QString("codex"));
+        QVERIFY(s.server.release("sessions.on_limit", FakeReply::ok(s.daemon.sessions.value("s3").toJson())));
+    }
+
     // ---- 0.1.13: limits ----
 
     void theLimitsStandInTheSidebarAndOnUsageAndTheirSwitchesAreSaved()
