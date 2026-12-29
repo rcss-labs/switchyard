@@ -707,13 +707,12 @@ impl Engine {
     fn stopped_for_limit(&self, session: &Session, at: DateTime<Utc>) {
         let hosts = self.limit_hosts();
         let now = self.now();
-        let submitted_at = {
+        let submitted_at = self.last_submitted(&session.id);
+        {
             let mut passing = self.limits.passing.lock().unwrap();
             passing.sure.insert(session.id.clone());
             passing.passed.remove(&session.id);
-            passing.submitted.get(&session.id).copied()
-        };
-        self.limits.at_limit.stopped(&session.id, at);
+        }
         let stop = self.limits.change(|state| {
             let continued = state.continued.get(&session.id).copied().unwrap_or(0);
             let stop = Stop {
@@ -747,6 +746,8 @@ impl Engine {
             }
             stop
         });
+        // After the guess is kept: the round must find the engine at its limit.
+        self.limits.at_limit.stopped(&session.id, at);
         let _ = self.update_session(&session.id, |_| true);
         if session.agent == AgentKind::Claude {
             let mut passing = self.limits.passing.lock().unwrap();
@@ -777,10 +778,6 @@ impl Engine {
         state.spent.iter().find(of_it).map(|s| (s.until, s.known))
     }
 
-    pub(super) fn spent_until(&self, agent: AgentKind, host: &str) -> Option<DateTime<Utc>> {
-        self.spent(agent, host).map(|(until, _)| until)
-    }
-
     /// The agents that a limit stopped, the longest stopped first.
     pub(super) fn limit_stops_by_age(&self) -> Vec<(String, DateTime<Utc>)> {
         let state = self.limits.state.lock().unwrap();
@@ -805,6 +802,17 @@ impl Engine {
     /// Core has heard all of the agent since its stop: not after its computer was away.
     pub(super) fn heard_since_stop(&self, id: &str) -> bool {
         self.limits.passing.lock().unwrap().sure.contains(id)
+    }
+
+    /// As after a time in which the agent's computer was away.
+    #[doc(hidden)]
+    pub fn lose_sight_for_test(&self, id: &str) {
+        self.limits.passing.lock().unwrap().sure.remove(id);
+    }
+
+    pub(super) fn hear_again(&self, id: &str) {
+        let mut passing = self.limits.passing.lock().unwrap();
+        passing.sure.insert(id.to_string());
     }
 
     pub(super) fn kept_stop(&self, id: &str) -> Option<KeptStop> {
@@ -1364,7 +1372,11 @@ impl Engine {
     }
 
     /// Whether the agent's own log was written since the limit stopped it; None: cannot look.
-    async fn went_on(&self, session: &Session, stopped_at: DateTime<Utc>) -> Option<bool> {
+    pub(super) async fn went_on(
+        &self,
+        session: &Session,
+        stopped_at: DateTime<Utc>,
+    ) -> Option<bool> {
         let workspace = self.workspace(&session.host).ok()?;
         let mut conversations = vec![session.id.clone()];
         conversations.extend(session.conversation_id.clone());

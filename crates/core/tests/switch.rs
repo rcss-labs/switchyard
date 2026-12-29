@@ -122,7 +122,7 @@ fn engine_program(root: &Path, name: &str) -> String {
     let script = format!(
         r#"#!/bin/sh
 case "$1" in
---version) [ -f "{slow}" ] && {{ touch "{slow}-running"; sleep 2; }}; [ -f "{broken}" ] && exit 1
+--version) echo >> "{checks}"; [ -f "{slow}" ] && {{ touch "{slow}-running"; sleep 2; }}; [ -f "{broken}" ] && exit 1
   [ -f "{old}" ] && {{ echo "opencode v0.0.1"; exit 0; }}; echo "{version}"; exit 0 ;;
 auth)
   [ "{name}" = opencode ] && {{ echo '[]'; exit 0; }}
@@ -138,6 +138,7 @@ exec "{cli}" "$@"
         cli = cli.display(),
         fails = root.join(format!("{name}-fails")).display(),
         slow = root.join(format!("{name}-slow")).display(),
+        checks = root.join(format!("{name}-checks")).display(),
         broken = root.join(format!("{name}-broken")).display(),
         old = root.join(format!("{name}-old")).display(),
     );
@@ -1682,6 +1683,8 @@ async fn after_stay_it_does_not_go_back_at_the_next_tick() {
     assert_eq!(session["engines"][0]["by_itself"], true, "{session}");
     event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
 
+    // A switch by itself only waits while the setting wants it.
+    on_limit(&mut rig, &["codex", "claude"]).await;
     engine
         .finish_then_switch_for_test(&id, AgentKind::Codex)
         .unwrap();
@@ -2427,6 +2430,8 @@ async fn stay_after_the_waiting_switch_has_begun_keeps_the_engine_as_chosen_by_h
     let launch = yard.start_number(3).await;
     switched(&mut rig, &id, "claude").await;
     event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+    // A switch by itself only waits while the setting wants it.
+    on_limit(&mut rig, &["codex", "claude"]).await;
     engine
         .finish_then_switch_for_test(&id, AgentKind::Codex)
         .unwrap();
@@ -2589,6 +2594,8 @@ async fn an_agent_that_worked_while_its_switch_waited_is_told_to_go_on() {
     event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
     later(&rig, 6);
     let engine = rig.core.as_ref().unwrap().engine.clone();
+    // A switch by itself only waits while the setting wants it.
+    on_limit(&mut rig, &["claude", "codex"]).await;
     engine
         .finish_then_switch_for_test(&id, AgentKind::Claude)
         .unwrap();
@@ -2784,18 +2791,28 @@ async fn claude_stops_and_codex_goes_on_with_the_notice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_paused_tab_keeps_its_reset() {
+async fn a_paused_tab_keeps_a_told_reset_and_no_guess() {
     let mut rig = engines_rig().await;
     let (id, _yard) = working_agent(&mut rig, "claude", "hello").await;
-    // No status line: the reset is only a guess, and the tab shows it all the same.
     rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
         .await;
     switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
     let session = switched(&mut rig, &id, "codex").await;
+    // Only the guess of five hours: no time is kept.
     assert!(
-        tab(&session, "claude")["limit_resets_at"].is_string(),
+        tab(&session, "claude").get("limit_resets_at").is_none(),
         "{session}"
     );
+
+    let (id, _yard) = working_agent(&mut rig, "claude", "hello").await;
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let resets = full_for(&mut rig, &id, 60).await;
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    let paused = tab(&session, "claude")["limit_resets_at"].as_str().unwrap();
+    let paused: chrono::DateTime<chrono::Utc> = paused.parse().unwrap();
+    assert_eq!(paused.timestamp(), resets);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3183,4 +3200,465 @@ async fn from_opencode_it_goes_back() {
     prompt_is_empty(&mut rig, &mut app).await;
     yard.start_number(3).await;
     switched(&mut rig, &id, "claude").await;
+}
+
+// ---- going on by itself: what may have changed meanwhile ----
+
+/// This agent goes on with `engines`, whatever Settings say.
+async fn own_order(rig: &mut Rig, id: &str, engines: &[&str]) {
+    let order: Vec<Value> = engines
+        .iter()
+        .map(|agent| json!({"agent": agent, "use": true}))
+        .collect();
+    let own = json!({"on": true, "order": order});
+    rig.ok("sessions.on_limit", json!({"id": id, "on_limit": own}))
+        .await;
+}
+
+/// Codex is at its limit on this computer: the guess of five hours.
+async fn codex_is_spent(rig: &mut Rig) {
+    let other = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    set_own(rig, &other, false).await;
+    rig.event(&other, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+}
+
+async fn appears(path: PathBuf) {
+    common::direct::until("the file is there", || path.exists()).await;
+}
+
+async fn no_switch(rig: &mut Rig, id: &str) -> Value {
+    rig.wait_for(id, "no switch", |s| s.get("switching").is_none())
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_by_hand_during_the_check_is_not_undone() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let (id, yard, codex) = moved_on(&mut rig, &mut app, &ALL, 60).await;
+    event_of(&mut rig, &id, &codex, "Stop", json!({})).await;
+    std::fs::write(rig.root.join("claude-slow"), "").unwrap();
+    let _ = std::fs::remove_file(rig.root.join("claude-slow-running"));
+    later(&rig, 62 * 60);
+    appears(rig.root.join("claude-slow-running")).await;
+
+    switch(&mut rig, &id, "opencode", json!({"when": "now"})).await;
+    switched(&mut rig, &id, "opencode").await;
+    nothing_typed(&mut app).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["agent"], "opencode", "{session}");
+    assert!(session.get("switching").is_none(), "{session}");
+    assert_eq!(yard.starts(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_way_back_that_failed_is_not_tried_again_after_continue() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let mut listener = listener(&rig).await;
+    let (id, yard, codex) = moved_on(&mut rig, &mut app, &["claude", "codex"], 60).await;
+    talk(&mut rig, &id, &codex, "with codex", &now()).await;
+    let session = rig.session(&id).await;
+    let conversation = session["conversation_id"].as_str().unwrap();
+    let log = rig.cfg.home.join(format!(
+        ".codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-{conversation}.jsonl"
+    ));
+    std::fs::write(log, "not json\n").unwrap();
+
+    later(&rig, 62 * 60);
+    prompt_is_empty(&mut rig, &mut app).await;
+    assert_eq!(said(&mut listener, "agent_failed", 1).await.len(), 1);
+    assert_eq!(yard.starts(), 2);
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let again = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    event_of(&mut rig, &id, &again.launch(), "Stop", json!({})).await;
+
+    later(&rig, 60);
+    nothing_typed(&mut app).await;
+    assert_eq!(rig.session(&id).await["agent"], "codex");
+    assert_eq!(again.starts(), 1);
+}
+
+/// Codex, moved to at a limit that is over now, was told to finish.
+async fn finishing_to_go_back(rig: &mut Rig, app: &mut common::Client) -> (String, Yard, Launch) {
+    let (id, yard, codex) = moved_on(rig, app, &["claude", "codex"], 60).await;
+    later(rig, 62 * 60);
+    let told = typed(app, "wind_down").await;
+    answer(rig, &told, None).await;
+    (id, yard, codex)
+}
+
+async fn stays_with_codex(
+    rig: &mut Rig,
+    app: &mut common::Client,
+    (id, yard, codex): (String, Yard, Launch),
+) {
+    no_switch(rig, &id).await;
+    event_of(rig, &id, &codex, "Stop", json!({})).await;
+    later(rig, 60);
+    nothing_typed(app).await;
+    assert_eq!(rig.session(&id).await["agent"], "codex");
+    assert_eq!(yard.starts(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_off_while_it_finishes_the_wait_is_dropped() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let agent = finishing_to_go_back(&mut rig, &mut app).await;
+    set_on_limit(&mut rig, false, &ALL).await;
+    stays_with_codex(&mut rig, &mut app, agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_that_is_full_again_is_not_gone_back_to() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let agent = finishing_to_go_back(&mut rig, &mut app).await;
+    let other = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    set_own(&mut rig, &other, false).await;
+    rig.event(&other, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    stays_with_codex(&mut rig, &mut app, agent).await;
+}
+
+/// The next `check_empty` within `wait`, with every telling answered on the way.
+async fn next_check(rig: &mut Rig, app: &mut common::Client, wait: Duration) -> Option<Value> {
+    loop {
+        let told = tokio::time::timeout(wait, next_typed(app)).await.ok()?;
+        if told["reason"] == "check_empty" {
+            return Some(told);
+        }
+        answer(rig, &told, None).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ten_finishing_agents_stopped_together_move_twenty_seconds_apart() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    on_limit(&mut rig, &["claude", "codex"]).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let mut agents = Vec::new();
+    for _ in 0..10 {
+        let (id, yard) = hosted(&mut rig, "claude").await;
+        engine
+            .finish_then_switch_for_test(&id, AgentKind::Codex)
+            .unwrap();
+        agents.push((id, yard));
+    }
+    for (id, yard) in &agents {
+        claude_limit(&mut rig, id, &yard.launch(), 300).await;
+    }
+    for moved in 1..=10 {
+        let check = next_check(&mut rig, &mut app, Duration::from_secs(20))
+            .await
+            .expect("check_empty");
+        answer(&mut rig, &check, None).await;
+        let more = next_check(&mut rig, &mut app, Duration::from_millis(700)).await;
+        assert!(more.is_none(), "{more:?}");
+        common::direct::until("one more has moved", || {
+            agents.iter().filter(|(_, yard)| yard.starts() == 2).count() == moved
+        })
+        .await;
+        later(&rig, 20);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_during_the_check_after_a_failed_start_ends_the_tries() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    on_limit(&mut rig, &ALL).await;
+    let (id, yard) = hosted(&mut rig, "claude").await;
+    std::fs::write(rig.root.join("codex-fails"), "").unwrap();
+    std::fs::write(rig.root.join("opencode-slow"), "").unwrap();
+    claude_limit(&mut rig, &id, &yard.launch(), 60).await;
+    prompt_is_empty(&mut rig, &mut app).await;
+    rig.wait_for(&id, "taken back", |s| {
+        s["agent"] == "claude"
+            && s.get("switching").is_none()
+            && s.get("engines").is_none()
+            && s["waiting_reason"] == "interrupted"
+    })
+    .await;
+
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let again = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["agent"], "claude", "{session}");
+    assert!(session.get("engines").is_none(), "{session}");
+    assert_eq!(again.starts(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stay_while_the_old_engine_stops_keeps_it() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let (id, yard, codex) = moved_on(&mut rig, &mut app, &ALL, 60).await;
+    let session = rig.session(&id).await;
+    std::fs::write(folder(&session).join(".switchyard/slow-end"), "sleep 2\n").unwrap();
+    // Codex's own limit: a switch by itself that waited for nothing.
+    later(&rig, 20);
+    limit(&mut rig, &id, &codex).await;
+    prompt_is_empty(&mut rig, &mut app).await;
+    rig.wait_for(&id, "stopping", |s| s["switching"]["phase"] == "stopping")
+        .await;
+
+    rig.ok("sessions.switch_cancel", json!({"id": id})).await;
+    let session = no_switch(&mut rig, &id).await;
+    assert_eq!(session["agent"], "codex", "{session}");
+    assert!(
+        tab(&session, "codex").get("by_itself").is_none(),
+        "{session}"
+    );
+    assert_eq!(yard.starts(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_its_computer_was_away_the_log_says_whether_it_went_on() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let mut listener = listener(&rig).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let mut agents = Vec::new();
+    for _ in 0..3 {
+        let (id, yard) = hosted(&mut rig, "claude").await;
+        claude_limit(&mut rig, &id, &yard.launch(), 60).await;
+        engine.lose_sight_for_test(&id);
+        let conversation = rig.session(&id).await["conversation_id"].clone();
+        let file = format!("fake/{}.jsonl", conversation.as_str().unwrap());
+        agents.push((id, yard, rig.conversation_files().join(file)));
+    }
+
+    // Its log was written since the stop: it went on by itself.
+    let (went_on, _, log) = &agents[0];
+    std::fs::File::options()
+        .write(true)
+        .open(log)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(300))
+        .unwrap();
+    own_order(&mut rig, went_on, &["codex"]).await;
+    rig.wait_for(went_on, "no limit stop", |s| s.get("limit_stop").is_none())
+        .await;
+    nothing_typed(&mut app).await;
+
+    // No log: nobody can say.
+    let (unknown, _, log) = &agents[1];
+    std::fs::remove_file(log).unwrap();
+    own_order(&mut rig, unknown, &["codex"]).await;
+    let notices = said(&mut listener, "limit_waits", 1).await;
+    assert!(
+        notices[0].starts_with("t stays with Claude Code: "),
+        "{notices:?}"
+    );
+    nothing_typed(&mut app).await;
+
+    // Nothing written since: it still waits, and moves.
+    let (silent, yard, _) = &agents[2];
+    own_order(&mut rig, silent, &["codex"]).await;
+    prompt_is_empty(&mut rig, &mut app).await;
+    yard.start_number(2).await;
+    switched(&mut rig, silent, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_of_core_during_a_turn_then_the_limit_moves_it() {
+    let mut rig = engines_rig().await;
+    rig.cfg.adopt_window = Duration::from_secs(600);
+    rig.stop_core().await;
+    rig.start_core().await;
+    let app = app_client(&rig).await;
+    on_limit(&mut rig, &ALL).await;
+    let (id, yard) = hosted(&mut rig, "claude").await;
+    drop(app);
+    rig.stop_core().await;
+    rig.start_core().await;
+    let mut app = app_client(&rig).await;
+
+    claude_limit(&mut rig, &id, &yard.launch(), 60).await;
+    let check = typed(&mut app, "check_empty").await;
+    assert!(check["submitted_at"].is_string(), "{check}");
+    answer(&mut rig, &check, None).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_dialog_holds_the_move() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let asked = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+
+    let (id, yard) = hosted(&mut rig, "claude").await;
+    let launch = yard.launch();
+    claude_limit(&mut rig, &id, &launch, 60).await;
+    event_of(&mut rig, &id, &launch, "PermissionRequest", asked.clone()).await;
+    own_order(&mut rig, &id, &["codex"]).await;
+    nothing_typed(&mut app).await;
+    assert_eq!(yard.starts(), 1);
+
+    // One that opens while the app is asked.
+    let (other, second) = hosted(&mut rig, "claude").await;
+    let launch = second.launch();
+    claude_limit(&mut rig, &other, &launch, 60).await;
+    own_order(&mut rig, &other, &["codex"]).await;
+    let check = typed(&mut app, "check_empty").await;
+    event_of(&mut rig, &other, &launch, "PermissionRequest", asked).await;
+    answer(&mut rig, &check, None).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let session = rig.session(&other).await;
+    assert_eq!(session["agent"], "claude", "{session}");
+    assert_eq!(second.starts(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ten_stopped_agents_do_not_check_the_programs_ten_times() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let mut agents = Vec::new();
+    for _ in 0..10 {
+        agents.push(hosted(&mut rig, "claude").await);
+    }
+    for (id, yard) in &agents {
+        claude_limit(&mut rig, id, &yard.launch(), 300).await;
+    }
+    let checks = rig.root.join("codex-checks");
+    let count = || std::fs::read_to_string(&checks).map_or(0, |text| text.lines().count());
+    let before = count();
+    on_limit(&mut rig, &["claude", "codex"]).await;
+    prompt_is_empty(&mut rig, &mut app).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(count() - before <= 3, "{} checks", count() - before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_owners_own_terminal_nothing_moves_at_a_limit() {
+    let mut rig = engines_rig().await;
+    let mut listener = listener(&rig).await;
+    on_limit(&mut rig, &ALL).await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    claude_limit(&mut rig, &id, &yard.launch(), 60).await;
+    assert_eq!(
+        said(&mut listener, "limit_waits", 1).await,
+        ["t stays with Claude Code: the app has no terminal for it."]
+    );
+    assert_eq!(yard.starts(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_owners_own_terminal_the_way_back_waits_for_the_turn() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "codex", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine
+        .switch_back_for_test(&id, AgentKind::Claude)
+        .await
+        .unwrap();
+    let launch = yard.start_number(3).await;
+    switched(&mut rig, &id, "claude").await;
+    event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+
+    own_order(&mut rig, &id, &["codex", "claude"]).await;
+    rig.wait_for(&id, "finishing", |s| s["switching"]["phase"] == "finishing")
+        .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(yard.starts(), 3, "the turn is waited for");
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    later(&rig, 6);
+    yard.start_number(4).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turned_on_late_after_the_reset_the_working_engine_goes_on() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let (id, yard) = hosted(&mut rig, "claude").await;
+    claude_limit(&mut rig, &id, &yard.launch(), 5).await;
+    later(&rig, 7 * 60);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    // Codex is higher and free, and Claude Code's limit is over.
+    own_order(&mut rig, &id, &["codex", "claude"]).await;
+    nothing_typed(&mut app).await;
+    later(&rig, 4 * 60);
+    typed(&mut app, "limit_reset").await;
+    assert_eq!(yard.starts(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_way_back_tried_again_says_the_task_was_finished() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    on_limit(&mut rig, &ALL).await;
+    codex_is_spent(&mut rig).await;
+    let (id, yard) = hosted(&mut rig, "claude").await;
+    claude_limit(&mut rig, &id, &yard.launch(), 304).await;
+    prompt_is_empty(&mut rig, &mut app).await;
+    let opencode = yard.start_number(2).await;
+    switched(&mut rig, &id, "opencode").await;
+    event_of(&mut rig, &id, &opencode, "UserPromptSubmit", json!({})).await;
+
+    later(&rig, 306 * 60);
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+    std::fs::write(rig.root.join("claude-fails"), "").unwrap();
+    event_of(&mut rig, &id, &opencode, "Stop", json!({})).await;
+    later(&rig, 6);
+    prompt_is_empty(&mut rig, &mut app).await;
+
+    let session = switched(&mut rig, &id, "codex").await;
+    let again = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    let given = received(&session, &again.launch()).await;
+    assert!(given.contains("finished its task"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_check_is_not_no_engine_left() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let mut listener = listener(&rig).await;
+    on_limit(&mut rig, &["claude", "codex"]).await;
+    let (id, yard) = hosted(&mut rig, "claude").await;
+    std::fs::write(rig.root.join("codex-broken"), "").unwrap();
+    claude_limit(&mut rig, &id, &yard.launch(), 60).await;
+    assert!(said(&mut listener, "limit_waits", 0).await.is_empty());
+
+    std::fs::remove_file(rig.root.join("codex-broken")).unwrap();
+    later(&rig, 31);
+    prompt_is_empty(&mut rig, &mut app).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_way_back_that_says_nothing_gives_the_notice() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let mut listener = listener(&rig).await;
+    let (id, yard, codex) = moved_on(&mut rig, &mut app, &ALL, 60).await;
+    event_of(&mut rig, &id, &codex, "Stop", json!({})).await;
+    later(&rig, 62 * 60);
+    prompt_is_empty(&mut rig, &mut app).await;
+    yard.start_number(3).await;
+    switched(&mut rig, &id, "claude").await;
+
+    later(&rig, 61);
+    assert_eq!(
+        said(&mut listener, "limit_waits", 1).await,
+        ["t: Claude Code asks something in its terminal before it begins."]
+    );
 }
