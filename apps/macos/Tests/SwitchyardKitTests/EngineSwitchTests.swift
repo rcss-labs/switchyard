@@ -318,6 +318,25 @@ import FakeCoreKit
         #expect(store.engineSwitch.sheet?.sessionId == "s1")
     }
 
+    /// Core starts programs to answer: the rows that the pointer only passes are not asked about.
+    @Test func onlyARowThatThePointerRestsOnIsAskedAbout() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let engines = store.engineSwitch
+        engines.rest = .milliseconds(150)
+        engines.pointer(on: "s1", true)
+        engines.pointer(on: "s1", false)
+        engines.pointer(on: "s2", true)
+        // The row that is left tells it after the new one was reached.
+        engines.pointer(on: "s1", false)
+        #expect(await waitUntil { engines.menuOptions["s2"] != nil })
+        #expect(engines.menuOptions["s1"] == nil)
+        server.state.switchOptionsOverride = []
+        engines.pointer(on: "s2", false)
+        engines.pointer(on: "s2", true)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(engines.menuOptions["s2"]?.isEmpty == false, "asked about just now")
+    }
+
     @Test func aSecondChoiceIsBuiltOnTheFirst() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         let engines = store.engineSwitch

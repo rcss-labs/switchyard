@@ -273,6 +273,10 @@ public final class EngineSwitchModel {
     @ObservationIgnored private var saving: Set<String> = []
     /// What the menu of an agent offers, for agents it was asked for.
     public private(set) var menuOptions: [String: [SwitchOption]] = [:]
+    @ObservationIgnored private var menuAsked: [String: Date] = [:]
+    @ObservationIgnored private var resting: (id: String, task: Task<Void, Never>)?
+    /// How long the pointer stays on a row before its engines are asked for.
+    @ObservationIgnored public var rest: Duration = .milliseconds(300)
     /// How long after a failed question for the options it is asked again.
     @ObservationIgnored public var retry: Duration = .seconds(5)
 
@@ -466,9 +470,25 @@ public final class EngineSwitchModel {
         return nil
     }
 
+    /// The pointer came to the row of an agent, or left it. Core starts programs to answer, so rows
+    /// that the pointer only passes are not asked about, nor one that was asked about just now.
+    public func pointer(on id: String, _ inside: Bool) {
+        if !inside {
+            if resting?.id == id { resting?.task.cancel(); resting = nil }
+            return
+        }
+        resting?.task.cancel()
+        if let asked = menuAsked[id], Date.now.timeIntervalSince(asked) < 60 { resting = nil; return }
+        resting = (id, Task { [weak self, rest] in
+            try? await Task.sleep(for: rest)
+            if !Task.isCancelled { await self?.loadMenuOptions(id) }
+        })
+    }
+
     /// Before the menu of an agent opens. Without an answer it keeps what it had.
     public func loadMenuOptions(_ id: String) async {
-        guard let list = try? await options(id) else { return }
+        menuAsked[id] = .now
+        guard let list = try? await options(id) else { menuAsked[id] = nil; return }
         menuOptions[id] = list
     }
 

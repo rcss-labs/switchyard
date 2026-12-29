@@ -465,7 +465,7 @@ private struct AgentRow: View {
         .help(([store.ask(for: session.id)?.summary ?? store.title(for: session)] + store.accountParts(of: session).map(\.text)).joined(separator: "\n"))
         // A menu cannot ask while it opens: the pointer comes to the row first.
         .onHover { inside in
-            if inside, store.engineSwitch.shows(session) { Task { await store.engineSwitch.loadMenuOptions(session.id) } }
+            if store.engineSwitch.shows(session) { store.engineSwitch.pointer(on: session.id, inside) }
         }
         .contextMenu {
             if store.projectsSupported == true {
