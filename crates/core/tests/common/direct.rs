@@ -229,7 +229,10 @@ pub async fn until(what: &str, mut check: impl FnMut() -> bool) {
 
 impl Rig {
     pub async fn stop_core(&mut self) {
-        self.core.take().unwrap().stop().await;
+        let core = self.core.take().unwrap();
+        tokio::time::timeout(Duration::from_secs(60), core.stop())
+            .await
+            .expect("Core did not stop");
     }
 
     pub async fn start_core(&mut self) {

@@ -99,7 +99,8 @@ impl Server {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
-                _ = stop.changed() => break,
+                // Also when it was asked before this task first ran.
+                _ = stop.wait_for(|&asked| asked) => break,
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 accepted = self.listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
@@ -220,7 +221,7 @@ async fn serve_connection(
     let core_is_stopping = tokio::select! {
         _ = reader => false,
         _ = killed.changed() => false,
-        _ = stop.changed() => true,
+        _ = stop.wait_for(|&asked| asked) => true,
     };
     dispatcher.bus().unsubscribe(id);
     conn.gone.store(true, Ordering::SeqCst);
