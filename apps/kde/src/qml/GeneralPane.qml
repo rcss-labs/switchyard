@@ -30,6 +30,7 @@ SettingsPane {
         limit_notices: settings.limit_notices !== false,
         continue_after_limit: settings.continue_after_limit === true,
         suggest_agent_by_limits: settings.suggest_agent_by_limits === true,
+        on_limit: settings.on_limit || onLimitChoice.fresh,
         plan_reports: settings.plan_reports !== false,
         teach_open_agents: settings.teach_open_agents !== false,
         claude_path: settings.claude_path || "",
@@ -51,6 +52,7 @@ SettingsPane {
         limitNotices.checked = draft.limit_notices
         continueAfterLimit.checked = draft.continue_after_limit
         suggestByLimits.checked = draft.suggest_agent_by_limits
+        onLimitChoice.value = draft.on_limit
         planReports.checked = draft.plan_reports
         teachOpenAgents.checked = draft.teach_open_agents
         if (claudeProgram.text !== draft.claude_path) claudeProgram.text = draft.claude_path
@@ -67,7 +69,7 @@ SettingsPane {
         continue_after_limit: continueAfterLimit.checked, suggest_agent_by_limits: suggestByLimits.checked,
         plan_reports: planReports.checked, teach_open_agents: teachOpenAgents.checked, claude_path: claudeProgram.text, codex_path: codexProgram.text,
         opencode_path: openCodeProgram.text
-    }, insight.collect())
+    }, insight.collect(), app.engineSwitch.supported ? { on_limit: onLimitChoice.value } : {})
     clean: (patch) => {
         for (const key of ["claude_path", "codex_path", "opencode_path"]) if (patch[key] !== undefined) patch[key] = path(patch[key])
         return patch
@@ -196,7 +198,7 @@ SettingsPane {
     }
     Card {
         title: "Notifications and limits"
-        visible: app.circles.supported || app.limits.supported
+        visible: app.circles.supported || app.limits.supported || app.engineSwitch.supported
         SwitchRow {
             id: noticeCircles
             switchName: "noticeCirclesBox"
@@ -206,6 +208,16 @@ SettingsPane {
             hint: "Off: the bar is shown all the same. Nothing ever stops an agent."
         }
         SwitchRow { id: limitNotices; switchName: "limitNoticesBox"; visible: app.limits.supported; label: "Notify about the limits of the plans" }
+        // The switch at a limit and its priority, for every agent that follows Settings (docs/api.md "Switching the engine").
+        OnLimitChoice {
+            id: onLimitChoice
+            objectName: "limitsChoice"
+            Layout.margins: Look.l
+            namePrefix: "settings"
+            visible: app.engineSwitch.supported
+            priorityTitle: "Default priority"
+            onChanged: (next) => onLimitChoice.value = next
+        }
         SwitchRow {
             id: continueAfterLimit
             switchName: "continueAfterLimitBox"

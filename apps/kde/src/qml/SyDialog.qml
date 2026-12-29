@@ -16,6 +16,8 @@ T.Dialog {
     readonly property alias flickable: flick
     /// A failure no page shows by itself, heard while this dialog is open: the bar that says it is behind the dimming.
     property string notice: ""
+    /// False while the owner must not leave it: Escape and the close button are off.
+    property bool closable: true
 
     parent: T.Overlay.overlay
     x: parent ? Math.round((parent.width - width) / 2) : 0
@@ -27,7 +29,7 @@ T.Dialog {
     modal: true
     focus: true
     // A click beside the dialog would throw away what was typed; Escape and the close button say it on purpose.
-    closePolicy: T.Popup.CloseOnEscape
+    closePolicy: closable ? T.Popup.CloseOnEscape : T.Popup.NoAutoClose
     // The focus ring of a field at the edge is drawn outside it: the scrolled area is wider than the text by 4.
     leftPadding: Look.xl - Look.xs
     rightPadding: Look.xl - Look.xs
@@ -60,6 +62,7 @@ T.Dialog {
                 kind: "ghost"
                 icon.name: "window-close"
                 tip: "Close"
+                enabled: dialog.closable
                 onClicked: dialog.reject()
             }
         }

@@ -2,7 +2,7 @@
 
 use super::handover::Why;
 use super::limits::{clock, KeptStop, BETWEEN_AGENTS};
-use super::runs::is_live;
+use super::runs::{is_live, PromptLine};
 use super::switch::{name_of, SwitchFailure};
 use super::wind_down::Typed;
 use super::*;
@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use switchyard_proto::{
-    AgentKind, EngineChoice, InterruptionCause, NoticeKind, OnLimit, Session, TYPE_CHECK_EMPTY,
+    AgentKind, EngineChoice, InterruptionCause, NoticeKind, OnLimit, Session, WaitingReason,
+    TYPE_CHECK_EMPTY,
 };
 
 /// An engine that has said nothing this long after it was started by itself asks something in its
@@ -19,6 +20,8 @@ use switchyard_proto::{
 const BEGINS_WITHIN: TimeDelta = TimeDelta::seconds(60);
 /// What cannot start is not asked for again at every tick.
 const LOOK_AGAIN: TimeDelta = TimeDelta::seconds(30);
+/// A prompt line that cannot be checked holds a switch this long before it is said.
+const TOLD_AFTER: TimeDelta = TimeDelta::minutes(2);
 
 /// The refusal of a process of an agent that tries to set the engine of an agent.
 pub(super) const OWNER_CHOOSES_ENGINE: &str =
@@ -150,7 +153,11 @@ struct Trying {
     before: Session,
     stop: Option<KeptStop>,
     since: DateTime<Utc>,
-    /// Nothing was sent to it, so it may well say nothing.
+    /// What the engine is told of why it is here, for the next one too.
+    why: Why,
+    /// The one before worked when its switch was asked for.
+    worked: bool,
+    /// Nothing was sent to it.
     quiet: bool,
 }
 
@@ -170,6 +177,9 @@ struct Kept {
     /// The engines that did not start for an agent since its last limit stop, with why.
     failed: HashMap<String, Vec<(AgentKind, String)>>,
     look_after: HashMap<String, DateTime<Utc>>,
+    /// Since when the prompt line of a stopped agent could not be checked, and whether that
+    /// was said.
+    unchecked: HashMap<String, (DateTime<Utc>, bool)>,
     moved_at: Option<DateTime<Utc>>,
 }
 
@@ -189,6 +199,7 @@ impl AtLimit {
         let mut kept = self.kept.lock().unwrap();
         kept.failed.remove(id);
         kept.look_after.remove(id);
+        kept.unchecked.remove(id);
         match at >= self.born {
             true => kept.stops.insert(id.to_string(), (at, Phase::Fresh)),
             false => kept.stops.remove(id),
@@ -206,16 +217,26 @@ impl AtLimit {
         kept.trying.remove(id);
         kept.failed.remove(id);
         kept.look_after.remove(id);
+        kept.unchecked.remove(id);
     }
 
     fn phase(&self, id: &str) -> Option<(DateTime<Utc>, Phase)> {
         self.kept.lock().unwrap().stops.get(id).copied()
     }
 
-    fn set_phase(&self, id: &str, phase: Phase) {
-        if let Some(stop) = self.kept.lock().unwrap().stops.get_mut(id) {
+    /// Only of the stop of `at`: a newer one has had nothing done about it.
+    fn set_phase(&self, id: &str, at: DateTime<Utc>, phase: Phase) {
+        let mut kept = self.kept.lock().unwrap();
+        if let Some(stop) = kept.stops.get_mut(id).filter(|stop| stop.0 == at) {
             stop.1 = phase;
         }
+    }
+
+    /// The engine is not tried again for this agent until its next limit stop.
+    pub(super) fn failed_to(&self, id: &str, to: AgentKind, why: &str) {
+        let mut kept = self.kept.lock().unwrap();
+        let failed = kept.failed.entry(id.to_string()).or_default();
+        failed.push((to, why.to_string()));
     }
 
     fn failed(&self, id: &str) -> Vec<(AgentKind, String)> {
@@ -238,8 +259,57 @@ impl AtLimit {
         kept.moved_at.is_none_or(|at| now - at >= BETWEEN_AGENTS)
     }
 
-    fn moves(&self, now: DateTime<Utc>) {
-        self.kept.lock().unwrap().moved_at = Some(now);
+    /// Takes the turn to move, when it is free.
+    pub(super) fn take_turn(&self, now: DateTime<Utc>) -> Option<Turn<'_>> {
+        let mut kept = self.kept.lock().unwrap();
+        let before = kept.moved_at;
+        let free = before.is_none_or(|at| now - at >= BETWEEN_AGENTS);
+        free.then(|| {
+            kept.moved_at = Some(now);
+            Turn {
+                at_limit: self,
+                taken: now,
+                before,
+                used: false,
+            }
+        })
+    }
+
+    /// Whether it is time to say that the prompt line cannot be checked: once, after a while.
+    fn unchecked_for_long(&self, id: &str, now: DateTime<Utc>) -> bool {
+        let mut kept = self.kept.lock().unwrap();
+        let (since, said) = kept.unchecked.entry(id.to_string()).or_insert((now, false));
+        let say = !*said && now - *since >= TOLD_AFTER;
+        *said |= say;
+        say
+    }
+
+    fn checked_again(&self, id: &str) {
+        self.kept.lock().unwrap().unchecked.remove(id);
+    }
+}
+
+/// The turn to move. Given back when it is dropped without a move.
+pub(super) struct Turn<'a> {
+    at_limit: &'a AtLimit,
+    taken: DateTime<Utc>,
+    before: Option<DateTime<Utc>>,
+    used: bool,
+}
+
+impl Turn<'_> {
+    pub(super) fn used(mut self) {
+        self.used = true;
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut kept = self.at_limit.kept.lock().unwrap();
+        // Another may have taken it since, when the app was long to answer.
+        if !self.used && kept.moved_at == Some(self.taken) {
+            kept.moved_at = self.before;
+        }
     }
 }
 
@@ -253,6 +323,10 @@ pub(super) enum Typing {
     /// The agent is to move to another engine, or waits for one.
     Hold,
 }
+
+/// The programs that a round has looked at, so that each computer is asked once: whether an
+/// engine can start, is signed out, and may start at a later look.
+type Checked = HashMap<(String, AgentKind), (bool, bool, bool)>;
 
 /// Clears the flag of the round however it ends.
 struct Round(Arc<Engine>);
@@ -301,9 +375,10 @@ impl Engine {
 
     /// At most one agent moves in a round.
     async fn on_limit_round(&self) {
+        let mut checked = Checked::new();
         self.look_at_trying().await;
         for (id, at) in self.limit_stops_by_age() {
-            if self.act_at_limit(&id, at).await {
+            if self.act_at_limit(&id, at, &mut checked).await {
                 return;
             }
         }
@@ -311,27 +386,61 @@ impl Engine {
             return;
         };
         for session in sessions {
-            if self.go_back(&session).await {
+            if self.go_back(&session, &mut checked).await {
                 return;
             }
         }
     }
 
-    /// The ticked engines of `order` that may be free, as they are on the computer now.
+    /// These engines as they are on the computer, and whether one that cannot start may at a
+    /// later look.
+    async fn looked_at(
+        &self,
+        host: &str,
+        agents: Vec<AgentKind>,
+        checked: &mut Checked,
+    ) -> (Vec<Candidate>, bool) {
+        let new: Vec<AgentKind> = agents
+            .iter()
+            .copied()
+            .filter(|&agent| !checked.contains_key(&(host.to_string(), agent)))
+            .collect();
+        if !new.is_empty() {
+            for (c, unsure) in self.engine_candidates(host, new).await {
+                let found = (c.can_start, c.signed_out, unsure);
+                checked.insert((host.to_string(), c.agent), found);
+            }
+        }
+        let mut unsure = false;
+        let candidates = agents
+            .into_iter()
+            .filter_map(|agent| {
+                let found = checked.get(&(host.to_string(), agent))?;
+                unsure |= found.2;
+                Some(Candidate {
+                    agent,
+                    can_start: found.0,
+                    signed_out: found.1,
+                    spent_until: self.spent(agent, host).map(|(until, _)| until),
+                })
+            })
+            .collect();
+        (candidates, unsure)
+    }
+
+    /// The ticked engines of `order` that may be free.
     async fn free_candidates(
         &self,
         session: &Session,
         order: &OnLimit,
         skip: &[(AgentKind, String)],
-    ) -> Vec<Candidate> {
+        checked: &mut Checked,
+    ) -> (Vec<Candidate>, bool) {
         let agents: Vec<AgentKind> = ticked(order)
             .filter(|agent| !skip.iter().any(|(failed, _)| failed == agent))
             .filter(|&agent| self.spent(agent, &session.host).is_none())
             .collect();
-        if agents.is_empty() {
-            return Vec::new();
-        }
-        self.engine_candidates(&session.host, agents).await
+        self.looked_at(&session.host, agents, checked).await
     }
 
     fn say(&self, session: &Session, title: &str, body: &str) {
@@ -339,7 +448,11 @@ impl Engine {
     }
 
     fn stays(&self, session: &Session, why: &str) {
-        self.limits.at_limit.set_phase(&session.id, Phase::Handled);
+        if let Some((at, _)) = self.limits.at_limit.phase(&session.id) {
+            self.limits
+                .at_limit
+                .set_phase(&session.id, at, Phase::Handled);
+        }
         let body = format!(
             "{} stays with {}: {why}.",
             session.name,
@@ -363,19 +476,26 @@ impl Engine {
             && is_live(session.state)
             && session.switching.is_none()
             && session.limit_stop.is_some()
-            && self.host_connected(&session.host)
-            && self.heard_since_stop(id);
+            && self.host_connected(&session.host);
         holds.then_some(session)
     }
 
+    /// A dialog or a question is open: it waits for the owner's answer.
+    fn dialog_holds(&self, session: &Session) -> bool {
+        let terminal = session.state == SessionState::WaitingOnMe
+            && session.waiting_reason == Some(WaitingReason::Terminal);
+        terminal
+            || self.questions.is_open(&session.id)
+            || self.questions.dialog_is_open(&session.id)
+    }
+
     /// Whether the agent moved, or was being moved.
-    async fn act_at_limit(&self, id: &str, at: DateTime<Utc>) -> bool {
+    async fn act_at_limit(&self, id: &str, at: DateTime<Utc>, checked: &mut Checked) -> bool {
         let at_limit = &self.limits.at_limit;
-        let now = self.now();
         let Some((_, phase)) = at_limit.phase(id).filter(|stop| stop.0 == at) else {
             return false;
         };
-        if phase == Phase::Handled || !at_limit.may_look(id, now) {
+        if phase == Phase::Handled || !at_limit.may_look(id, self.now()) {
             return false;
         }
         let Some(session) = self.still_stopped(id, at) else {
@@ -385,13 +505,41 @@ impl Engine {
         if !order.on || ticked(&order).next().is_none() {
             return false;
         }
+        let working = session.agent;
+        let over = self.spent(working, &session.host).is_none();
+        if phase == Phase::Continue {
+            if !over {
+                at_limit.set_phase(id, at, Phase::Waits);
+            }
+            return false;
+        }
+        // Turned on late: the engine it has can go on, so it does not move.
+        if phase == Phase::Fresh && over {
+            at_limit.set_phase(id, at, Phase::Continue);
+            self.reset_is_past(id);
+            return false;
+        }
+        if self.dialog_holds(&session) || !at_limit.may_move(self.now()) {
+            return false;
+        }
+        // Its computer was away: its log says whether it went on meanwhile.
+        if !self.heard_since_stop(id) {
+            match self.went_on(&session, at).await {
+                Some(true) => self.end_limit_stop(id),
+                Some(false) => self.hear_again(id),
+                None => self.stays(
+                    &session,
+                    "it cannot be told whether it went on while its computer was away",
+                ),
+            }
+            return false;
+        }
         // Claude's limit event names no time, and its status line ends with it.
-        let unknown = !matches!(self.spent(session.agent, &session.host), Some((_, true)));
+        let unknown = !matches!(self.spent(working, &session.host), Some((_, true)));
         if phase == Phase::Fresh && unknown {
             self.learn_reset(&session).await;
         }
-        let working = session.agent;
-        let mut all = self.free_candidates(&session, &order, &[]).await;
+        let (mut all, unsure) = self.free_candidates(&session, &order, &[], checked).await;
         // The one that stopped counts again only once it waits and its limit is over.
         if phase == Phase::Fresh {
             all.retain(|candidate| candidate.agent != working);
@@ -399,35 +547,60 @@ impl Engine {
         let first = ticked(&order).find(|&agent| is_free(agent, &all, self.now()));
         let Some(to) = first else {
             at_limit.look_later(id, self.now());
-            if phase == Phase::Fresh {
-                at_limit.set_phase(id, Phase::Waits);
-                self.say_none_left(&session, &order).await;
+            // A check that failed does not say that no engine is left.
+            if phase == Phase::Fresh && !unsure {
+                at_limit.set_phase(id, at, Phase::Waits);
+                self.say_none_left(&session, &order, checked).await;
             }
             return false;
         };
         if to == working {
-            at_limit.set_phase(id, Phase::Continue);
+            at_limit.set_phase(id, at, Phase::Continue);
             self.reset_is_past(id);
-            return false;
-        }
-        if !at_limit.may_move(self.now()) {
             return false;
         }
         if self.owner_wrote_at_limit(id) {
             self.stays(&session, "there may be unsent text at its prompt");
             return false;
         }
-        if self.terminal_of(id).is_none() {
-            self.stays(&session, "the app has no terminal for it");
+        match self.prompt_line(id) {
+            PromptLine::App => at_limit.checked_again(id),
+            // An app's terminal that is not there now, or a run that is not adopted yet.
+            PromptLine::Unknown => {
+                at_limit.look_later(id, self.now());
+                if at_limit.unchecked_for_long(id, self.now()) {
+                    let body = format!(
+                        "{} waits to switch to {}: its prompt line cannot be checked.",
+                        session.name,
+                        name_of(to)
+                    );
+                    self.say(&session, "waits to switch", &body);
+                }
+                return false;
+            }
+            PromptLine::NoApps => {
+                self.stays(&session, "the app has no terminal for it");
+                return false;
+            }
+        }
+        let Some(session) = self.still_stopped(id, at) else {
+            return false;
+        };
+        if self.dialog_holds(&session) {
             return false;
         }
-        at_limit.moves(self.now());
+        let Some(turn) = at_limit.take_turn(self.now()) else {
+            return false;
+        };
         let submitted = self.last_submitted(id);
         let answer = self.ask_app(id, TYPE_CHECK_EMPTY, Vec::new()).await;
         // What happened while the app was asked.
         let Some(session) = self.still_stopped(id, at) else {
             return true;
         };
+        if self.dialog_holds(&session) {
+            return true;
+        }
         match answer {
             Typed::Yes if self.last_submitted(id) == submitted => {}
             Typed::Yes => return true,
@@ -440,27 +613,32 @@ impl Engine {
                 return true;
             }
         }
-        if !self.on_limit_of(&session).on {
+        // The owner's choice and the limits, as they are after the app answered.
+        if !self.may_take_over(&session, to) {
             return true;
         }
-        match self.switch_at_limit(id, to, Why::Limit).await {
+        let switched = self.switch_at_limit(id, to, Why::Limit, false).await;
+        if matches!(switched, Some(Ok(()) | Err(SwitchFailure::Unavailable(_)))) {
+            turn.used();
+        }
+        match switched {
             // The session was not free: a later round tries.
             None => {}
             Some(Err(SwitchFailure::Unavailable(why))) => {
-                at_limit.set_phase(id, Phase::Handled);
+                at_limit.set_phase(id, at, Phase::Handled);
                 // Before anything was stopped there is nothing to watch.
                 if !at_limit.kept.lock().unwrap().trying.contains_key(id) {
                     self.stays(&session, &why);
                 }
             }
-            Some(_) => at_limit.set_phase(id, Phase::Handled),
+            Some(_) => at_limit.set_phase(id, at, Phase::Handled),
         }
         true
     }
 
-    async fn say_none_left(&self, session: &Session, order: &OnLimit) {
+    async fn say_none_left(&self, session: &Session, order: &OnLimit, checked: &mut Checked) {
         let agents: Vec<AgentKind> = ticked(order).collect();
-        let mut all = self.engine_candidates(&session.host, agents).await;
+        let (mut all, _) = self.looked_at(&session.host, agents, checked).await;
         // A guess is not named as the time of a reset.
         for candidate in &mut all {
             let spent = self.spent(candidate.agent, &session.host);
@@ -474,32 +652,72 @@ impl Engine {
         self.say(session, "no engine is left", &body);
     }
 
-    /// Goes back to an engine higher in the order whose limit is over. Only an agent that was
-    /// moved by itself, and only where the app can be asked about its prompt.
-    async fn go_back(&self, session: &Session) -> bool {
-        let at_limit = &self.limits.at_limit;
-        let id = session.id.as_str();
-        let now = self.now();
+    /// Whether `to` is ticked for this agent, and not at its limit.
+    fn may_take_over(&self, session: &Session, to: AgentKind) -> bool {
+        let order = self.on_limit_of(session);
+        order.on
+            && ticked(&order).any(|agent| agent == to)
+            && self.spent(to, &session.host).is_none()
+    }
+
+    /// Whether a waiting switch by itself to `to` is still wanted and worth it, by the session as
+    /// it is now. Without a limit stop it goes back, so `to` must still be higher in the order.
+    pub(super) fn still_goes_back(&self, id: &str, to: AgentKind) -> bool {
+        let Ok(session) = self.session(id).map(|session| self.shown(session)) else {
+            return false;
+        };
+        let order = self.on_limit_of(&session);
+        let mut higher = ticked(&order).take_while(|&agent| agent != session.agent);
+        self.may_take_over(&session, to)
+            && (session.limit_stop.is_some() || higher.any(|agent| agent == to))
+    }
+
+    /// The session and its order, when the agent may go back now: it was moved by itself, waits
+    /// for nothing else and runs in a terminal.
+    fn may_go_back(&self, id: &str) -> Option<(Session, OnLimit)> {
+        let session = self.shown(self.session(id).ok()?);
         let by_itself = session
             .engines
             .iter()
             .any(|tab| tab.agent == session.agent && tab.by_itself);
-        if !by_itself || !is_live(session.state) || !at_limit.may_move(now) {
+        let order = self.on_limit_of(&session);
+        let in_a_terminal = match self.prompt_line(id) {
+            PromptLine::App => true,
+            // The owner's own terminal: there the end of the turn is waited for.
+            PromptLine::NoApps => self.run_may_remain(id) == Some(true),
+            PromptLine::Unknown => false,
+        };
+        let may = by_itself
+            && order.on
+            && is_live(session.state)
+            && session.switching.is_none()
+            && session.limit_stop.is_none()
+            && session.interruption.is_none()
+            && self.host_connected(&session.host)
+            && in_a_terminal
+            && !self
+                .limits
+                .at_limit
+                .kept
+                .lock()
+                .unwrap()
+                .trying
+                .contains_key(id);
+        may.then_some((session, order))
+    }
+
+    /// Goes back to an engine higher in the order whose limit is over.
+    async fn go_back(&self, session: &Session, checked: &mut Checked) -> bool {
+        let at_limit = &self.limits.at_limit;
+        let id = session.id.as_str();
+        // Most agents were never moved: nothing more is looked at for them.
+        let moved = session.engines.iter().any(|tab| tab.by_itself);
+        if !moved || !at_limit.may_move(self.now()) || !at_limit.may_look(id, self.now()) {
             return false;
         }
-        let order = self.on_limit_of(session);
-        let shown = self.shown(session.clone());
-        let free =
-            shown.switching.is_none() && shown.limit_stop.is_none() && shown.interruption.is_none();
-        if !order.on
-            || !free
-            || !at_limit.may_look(id, now)
-            || !self.host_connected(&session.host)
-            || self.terminal_of(id).is_none()
-            || at_limit.kept.lock().unwrap().trying.contains_key(id)
-        {
+        let Some((session, order)) = self.may_go_back(id) else {
             return false;
-        }
+        };
         let higher = ticked(&order).take_while(|&agent| agent != session.agent);
         let failed = at_limit.failed(id);
         let any = higher
@@ -508,25 +726,40 @@ impl Engine {
         if !any {
             return false;
         }
-        let all = self.free_candidates(session, &order, &failed).await;
-        let Some(to) = preferred(&order, session.agent, &all, self.now()) else {
+        let (all, _) = self
+            .free_candidates(&session, &order, &failed, checked)
+            .await;
+        // The engines were asked: the owner may have done anything meanwhile. No await follows.
+        let Some((now, order)) = self.may_go_back(id) else {
+            return false;
+        };
+        let to = preferred(&order, now.agent, &all, self.now());
+        let Some(to) = to.filter(|_| now.agent == session.agent) else {
             at_limit.look_later(id, self.now());
             return false;
         };
-        if self.finish_then_switch(id, to, true).is_err() {
+        if self.mark_busy(id).map(drop).is_err() {
             return false;
         }
-        at_limit.moves(self.now());
-        true
+        self.finish_then_switch(id, to, true).is_ok()
     }
 
     /// Called by a switch by itself, before the record names the new engine.
-    pub(super) fn begins_by_itself(&self, before: &Session, to: AgentKind, quiet: bool) {
+    pub(super) fn begins_by_itself(
+        &self,
+        before: &Session,
+        to: AgentKind,
+        why: Why,
+        worked: bool,
+        quiet: bool,
+    ) {
         let trying = Trying {
             to,
             stop: self.kept_stop(&before.id),
             before: before.clone(),
             since: self.now(),
+            why,
+            worked,
             quiet,
         };
         let mut kept = self.limits.at_limit.kept.lock().unwrap();
@@ -569,7 +802,8 @@ impl Engine {
                 self.limits.at_limit.heard(&id);
             } else if self.now() - trying.since >= BEGINS_WITHIN {
                 self.limits.at_limit.heard(&id);
-                if !trying.quiet {
+                // Codex sends no hook before its first message, so it may ask nothing.
+                if !(trying.quiet && trying.to == AgentKind::Codex) {
                     let body = format!(
                         "{}: {} asks something in its terminal before it begins.",
                         session.name,
@@ -590,12 +824,8 @@ impl Engine {
         };
         let reason = session.failure_reason.clone().unwrap_or_default();
         let at_limit = &self.limits.at_limit;
-        {
-            let mut kept = at_limit.kept.lock().unwrap();
-            kept.trying.remove(id);
-            let failed = kept.failed.entry(id.to_string()).or_default();
-            failed.push((trying.to, reason));
-        }
+        at_limit.heard(id);
+        at_limit.failed_to(id, trying.to, &reason);
         let before = trying.before;
         let _ = self.update_session(id, |s| {
             s.agent = before.agent;
@@ -614,28 +844,40 @@ impl Engine {
         self.stopped_without_offer(id, false, None);
         drop(held);
 
+        let taken_back = |session: &Session| session.interruption.as_ref().map(|i| i.at);
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        let at = taken_back(&session);
+        let order = self.on_limit_of(&session);
+        let failed = at_limit.failed(id);
+        let (all, _) = self
+            .free_candidates(&session, &order, &failed, &mut Checked::new())
+            .await;
+        // Continue, the owner's own switch or turning it off meanwhile ends the tries.
         let Ok(session) = self.session(id) else {
             return;
         };
         let order = self.on_limit_of(&session);
-        let failed = at_limit.failed(id);
-        let all = self.free_candidates(&session, &order, &failed).await;
+        let untouched = session.agent == before.agent
+            && session.switching.is_none()
+            && session.waiting_reason == Some(WaitingReason::Interrupted)
+            && taken_back(&session) == at
+            && self.run_may_remain(id) != Some(true)
+            && self.mark_busy(id).map(drop).is_ok();
+        if !untouched || !order.on {
+            return;
+        }
         let now = self.now();
         let to = match at_stop {
             true => next(&order, session.agent, &all, now),
             false => preferred(&order, session.agent, &all, now),
         };
         if let Some(to) = to {
-            let why = match at_stop {
-                true => Why::Limit,
-                false => Why::Owner {
-                    in_turn: false,
-                    question: None,
-                },
-            };
             // Nothing runs, so there is no prompt line to ask about.
-            if let Some(Err(SwitchFailure::Unavailable(why))) =
-                self.switch_at_limit(id, to, why).await
+            if let Some(Err(SwitchFailure::Unavailable(why))) = self
+                .switch_at_limit(id, to, trying.why, trying.worked)
+                .await
             {
                 self.stays(&session, &why);
             }
@@ -933,5 +1175,16 @@ mod tests {
         let own = order(false, &[(AgentKind::Opencode, true)]);
         assert_eq!(order_for(None, &settings), settings);
         assert_eq!(order_for(Some(&own), &settings), own);
+    }
+
+    #[test]
+    fn what_was_done_about_an_older_stop_does_not_count_for_a_new_one() {
+        let at_limit = AtLimit::default();
+        let first = Utc::now();
+        let second = first + chrono::Duration::seconds(1);
+        at_limit.stopped("a", first);
+        at_limit.stopped("a", second);
+        at_limit.set_phase("a", first, Phase::Handled);
+        assert!(at_limit.phase("a") == Some((second, Phase::Fresh)));
     }
 }

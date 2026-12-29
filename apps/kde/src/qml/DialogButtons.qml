@@ -11,6 +11,7 @@ T.Control {
     property string acceptName: objectName + "Accept"
     property string cancelName: objectName + "Cancel"
     property bool acceptEnabled: true
+    property bool cancelEnabled: true
     property bool destructive: false
     /// False where Return must not do it although it is not drawn as destructive.
     property bool enterSubmits: true
@@ -52,7 +53,7 @@ T.Control {
             spacing: Look.s
             RowLayout { id: before; Layout.fillWidth: false; spacing: Look.s }
             Item { Layout.fillWidth: true }
-            ActionButton { id: cancel; readonly property bool noEnter: row.destructive; objectName: row.cancelName; text: row.cancelText; visible: text !== ""; onClicked: row.rejected() }
+            ActionButton { id: cancel; readonly property bool noEnter: row.destructive; objectName: row.cancelName; text: row.cancelText; visible: text !== ""; enabled: row.cancelEnabled; onClicked: row.rejected() }
             RowLayout { id: between; Layout.fillWidth: false; visible: children.length > 0; spacing: Look.s }
             ActionButton {
                 id: accept

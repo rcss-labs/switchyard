@@ -98,6 +98,7 @@ AppController::AppController(QObject *parent)
                {[this](const QString &id) { return m_agents.find(id); }, [this] { return m_settings.received; },
                 [this](const QJsonObject &settings) { applySettings(settings); }, [this] { return m_clientId; }},
                &m_questions),
+      m_engineSwitch([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_plan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
              [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_timeline([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
@@ -124,6 +125,9 @@ AppController::AppController(QObject *parent)
     });
     connect(&m_collisions, &CollisionsController::gone, this, [this](const QString &id) { m_tell.tidy("collision:" + id + ':'); });
     connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
+    connect(&m_engineSwitch, &EngineSwitchController::answered, this, [this](const QJsonObject &session) {
+        applyResult(QLatin1String(method::SessionsGet), {}, session, false);
+    });
     connect(this, &AppController::settingsChanged, &m_limits, &LimitsController::settingsChanged);
     connect(&m_circles, &CirclesController::failed, this, &AppController::errorMessage);
     connect(&m_collisions, &CollisionsController::failed, this, &AppController::errorMessage);
@@ -221,6 +225,7 @@ AppController::AppController(QObject *parent)
         m_circles.setSupported(m_client.hasCapability(QStringLiteral("circles")));
         m_collisions.setSupported(m_client.hasCapability(QStringLiteral("collisions")));
         m_limits.setSupported(m_client.hasCapability(QStringLiteral("limits")));
+        m_engineSwitch.setSupported(m_client.hasCapability(QStringLiteral("engine_switch")));
         m_plan.setSupported(m_client.hasCapability(QStringLiteral("plan")));
         m_timeline.setSupported(m_client.hasCapability(QStringLiteral("timeline")));
         m_tunnels.setSupported(m_client.hasCapability(QStringLiteral("tunnels")));
@@ -1051,11 +1056,24 @@ void AppController::openAgent(const QString &id, const QString &panel)
     const QString name = panel == QLatin1String("terminal") ? QString() : panel;
     if (id != m_selected) select(id, name);
     else setPanel(name);
+    if (panel == QLatin1String("terminal")) Q_EMIT terminalAsked(id);
 }
 
 void AppController::togglePanel(const QString &name)
 {
     if (!m_selected.isEmpty()) setPanel(m_panel == name ? QString() : name);
+}
+
+void AppController::askEngine(const QString &id)
+{
+    m_engineAskId = id;
+    Q_EMIT engineAskChanged();
+}
+
+void AppController::engineAskTaken()
+{
+    m_engineAskId.clear();
+    Q_EMIT engineAskChanged();
 }
 
 void AppController::setPanel(const QString &name)
@@ -1083,6 +1101,15 @@ QVariantMap AppController::agentMap(const Session &s) const
     // Why something is off for this agent; empty for one on this computer.
     m["notYetReason"] = isLocalHost(s.host) ? QString() : QStringLiteral("Not available for agents on %1 yet").arg(s.host);
     m["workspaceKind"] = toWire(s.workspaceKind);
+    // The engines of the agent, and the switch under way (docs/api.md "Switching the engine").
+    m["engines"] = m_engineSwitch.tabs(s);
+    m["switchPhase"] = s.switching ? toWire(s.switching->phase) : QString();
+    m["switchTo"] = s.switching ? toWire(s.switching->to) : QString();
+    m["switchGaps"] = s.switching ? s.switching->gaps : QStringList();
+    // The switch at a limit of this agent; absent while it follows Settings.
+    if (s.onLimit) m["ownLimit"] = s.onLimit->toJson().toVariantMap();
+    // Work or an open dialog: a switch then asks when (docs/api.md "Switching the engine").
+    m["atWork"] = s.state == SessionState::Running || s.question || s.waitingReason == WaitingReason::Terminal;
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;
     m["path"] = s.path;
     m["otherAgentsNote"] = sy::otherAgentsLine(s.otherAgents);
@@ -1523,6 +1550,17 @@ void AppController::dismissOpenCodeNotice()
     m_openCodeNoticeDone = true;
     if (m_view) m_view->setOpenCodeNoticeSeen();
     Q_EMIT openCodeNoticeChanged();
+}
+
+bool AppController::engineNoticeSeen(const QString &engine) const
+{
+    return m_engineNoticesSeen.contains(engine) || (m_view && m_view->engineNoticeSeen(engine));
+}
+
+void AppController::setEngineNoticeSeen(const QString &engine)
+{
+    m_engineNoticesSeen.insert(engine);
+    if (m_view) m_view->setEngineNoticeSeen(engine);
 }
 
 void AppController::refreshPrograms()

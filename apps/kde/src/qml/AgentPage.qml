@@ -20,7 +20,37 @@ Rectangle {
     onHasPullChanged: if (!hasPull && app.panel === "pull") app.closePanel()
     /// What was refused is said on the page of the agent it was about.
     readonly property string agentId: agent.id || ""
-    onAgentIdChanged: retryError.text = ""
+    onAgentIdChanged: { retryError.text = ""; lookingAt = ""; takeEngineAsk() }
+    // The engines of the agent (docs/api.md "Switching the engine"). `lookingAt` is the tab that was chosen: empty for the
+    // working one, which also comes to the front with every switch.
+    property string lookingAt: ""
+    readonly property var engineTabs: app.engineSwitch.supported ? agent.engines || [] : []
+    readonly property var pausedTab: engineTabs.find(tab => tab.agent === lookingAt && !tab.working) || null
+    readonly property string workingEngine: agent.agent || ""
+    onWorkingEngineChanged: lookingAt = ""
+    onPausedTabChanged: if (pausedTab) terminals.pausedTabShown()
+    readonly property bool switchOffered: ["preparing", "review", "done"].indexOf(agent.state) < 0
+    /// The sheet for going on with `engine`; every way to switch by hand comes here.
+    function continueWith(engine, name) { engineSheet.ask(agent, engine, name) }
+    Connections {
+        target: app
+        function onTerminalAsked(id) { if (id === page.agentId) page.lookingAt = "" }
+    }
+    // A sidebar row asked for the engines of this agent before its page was shown: the header's menu opens them.
+    function takeEngineAsk() {
+        if (agentId === "" || app.engineAskId !== agentId) return
+        app.engineAskTaken()
+        header.askEngines()
+    }
+    Connections { target: app; function onEngineAskChanged() { page.takeEngineAsk() } }
+    Component.onCompleted: takeEngineAsk()
+    Connections {
+        target: app.engineSwitch
+        // The sheet and the paused tab say their own failures.
+        function onFailed(id, call, message) {
+            if (id === page.agentId && call !== "sessions.switch_engine" && call !== "sessions.conversation") retryError.text = app.plainText(message)
+        }
+    }
     function retry() {
         const id = agentId
         retryError.text = ""
@@ -66,6 +96,7 @@ Rectangle {
             agent: page.agent
             onLinkRequested: page.linkRequested()
             onRetryRequested: page.retry()
+            onContinueAsked: (engine, name) => page.continueWith(engine, name)
         }
         AccountLine {
             objectName: "agentAccount"
@@ -205,6 +236,26 @@ Rectangle {
             Layout.fillWidth: true
             agent: page.agent
             limit: Math.floor(page.height * 0.45)
+            offered: page.switchOffered
+            onContinueAsked: (engine, name) => page.continueWith(engine, name)
+        }
+        SwitchBar {
+            Layout.fillWidth: true
+            agent: page.agent
+        }
+
+        EngineTabs {
+            visible: app.engineSwitch.supported && !!page.agent.id
+            Layout.fillWidth: true
+            agentId: page.agentId
+            tabs: page.engineTabs
+            shownAgent: page.pausedTab ? page.lookingAt : page.workingEngine
+            offered: page.switchOffered
+            onPicked: (engine) => {
+                page.lookingAt = engine === page.workingEngine ? "" : engine
+                if (page.lookingAt === "") Qt.callLater(terminals.focusTerminal)
+            }
+            onAddAsked: (engine, name) => page.continueWith(engine, name)
         }
 
         RowLayout {
@@ -214,7 +265,17 @@ Rectangle {
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                TerminalTab { anchors.fill: parent; agent: page.agent; covered: panel.covered; coveredTop: dropdown.covered }
+                // Hidden, not resized, while another engine's tab is read: the terminal goes on as it was.
+                TerminalTab { anchors.fill: parent; visible: !page.pausedTab; agent: page.agent; covered: panel.covered; coveredTop: dropdown.covered }
+                PausedEngine {
+                    anchors.fill: parent
+                    visible: !!page.pausedTab
+                    agentId: page.agentId
+                    tab: page.pausedTab || ({})
+                    offered: page.switchOffered
+                    covered: panel.covered
+                    onContinueAsked: (engine, name) => page.continueWith(engine, name)
+                }
                 AgentPanel {
                     id: panel
                     anchors.fill: parent
@@ -223,6 +284,7 @@ Rectangle {
                 }
                 QuestionDropdown {
                     id: dropdown
+                    onTerminalAsked: page.lookingAt = ""
                     anchors { left: parent.left; right: parent.right; top: parent.top }
                     /// Six tenths of the terminal area at most; what is longer scrolls.
                     maximumHeight: Math.floor(parent.height * 0.6)
@@ -231,6 +293,7 @@ Rectangle {
             AgentPanelStrip { Layout.fillHeight: true; panels: page.panels }
         }
     }
+    EngineSheet { id: engineSheet; onDone: (id) => { if (id === page.agentId) page.lookingAt = "" } }
     DiscardDialog { id: failedDiscard }
     Binding { target: failedDiscard; property: "agent"; value: page.agent; when: !failedDiscard.visible; restoreMode: Binding.RestoreNone }
 }

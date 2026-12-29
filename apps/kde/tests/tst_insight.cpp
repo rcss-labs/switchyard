@@ -203,6 +203,30 @@ private slots:
         QCOMPARE(buildUsageReport(sampleHistory(), UsageMetric::Cost).cost, 17.0);
     }
 
+    void usageOfASwitchedAgentIsShownUnderEachEngine()
+    {
+        UsageHistory history;
+        history.from = history.to = QDate(2026, 12, 28);
+        history.sessions = {listed("a", "Move Mongo", AgentKind::Codex)}; // codex works now
+        UsageEntry first = entry("2026-12-28", "a", "claude-opus-5-5", 100, 10, 0, 0, 3.0);
+        first.agent = AgentKind::Claude;
+        history.entries = {first, entry("2026-12-28", "a", "gpt-5-codex", 200, 20, 0, 0, 1.0)}; // the second names none
+        const auto groups = groupUsage(history, UsageDimension::Agent, UsageMetric::Cost);
+        QCOMPARE(groups.size(), 2);
+        QCOMPARE(groups.at(0).value, 3.0);
+        QVERIFY(groups.at(0).agent && *groups.at(0).agent == AgentKind::Claude);
+        QCOMPARE(groups.at(1).value, 1.0);
+        QVERIFY(groups.at(1).agent && *groups.at(1).agent == AgentKind::Codex);
+        const UsageReport report = buildUsageReport(history, UsageMetric::Cost);
+        QCOMPARE(report.days.size(), 1);
+        QCOMPARE(report.days.first().claudeSum.value, 3.0);
+        QCOMPARE(report.days.first().codexSum.value, 1.0);
+        QCOMPARE(report.rows.first().cost.value_or(0), 4.0); // the total of the agent is as before
+        const ModelReport models = buildModelReport(history, {});
+        const ModelUsage *opus = models.model(modelLabel("claude-opus-5-5"));
+        QVERIFY(opus && opus->tool && *opus->tool == AgentKind::Claude);
+    }
+
     void everyDayOfThePeriodIsListedEvenWithoutUsage()
     {
         auto h = sampleHistory();
