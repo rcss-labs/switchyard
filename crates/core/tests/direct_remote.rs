@@ -63,7 +63,12 @@ async fn running(rig: &mut Rig, host: &RemoteHost) -> Running {
 
 /// Both sides of `yard run` for an agent that waits for a terminal.
 async fn started(rig: &Rig, host: &RemoteHost, id: &str) -> Running {
-    let mut here = Client::connect(&rig.cfg.socket_path).await;
+    let here = Client::connect(&rig.cfg.socket_path).await;
+    started_in(host, id, here).await
+}
+
+/// As [`started`], in the terminal that holds the connection `here`.
+async fn started_in(host: &RemoteHost, id: &str, mut here: Client) -> Running {
     let ssh = ok(&mut here, "runs.claim", json!({"session_id": id})).await;
     assert_eq!(ssh["kind"], "ssh", "{ssh}");
     let argv: Vec<&str> = ssh["argv"]
@@ -1846,4 +1851,353 @@ async fn a_switch_whose_stop_the_host_does_not_confirm_leaves_the_agent_stopped(
     assert_eq!(session["agent"], "claude", "{session}");
     assert_eq!(session["state"], "waiting_on_me", "{session}");
     assert_eq!(session["waiting_reason"], "interrupted", "{session}");
+}
+
+// ---- switching the engine of an agent on a host ----
+
+const FAKE_CODEX: &str = r#"[ "$1" = --version ] && echo 'codex-cli 0.163.0'; exit 0"#;
+
+/// Stands between Core and the Runner, and makes the host go away at a chosen moment.
+#[derive(Clone)]
+struct Way {
+    run_dir: std::path::PathBuf,
+    cut: tokio::sync::watch::Sender<bool>,
+    at: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
+}
+
+impl Way {
+    /// Before the host is added: a link that is open already goes past it.
+    fn to(host: &RemoteHost) -> Way {
+        let run_dir = host.run_dir.clone();
+        std::fs::rename(run_dir.join("control.sock"), run_dir.join("real.sock")).unwrap();
+        let way = Way {
+            run_dir,
+            cut: tokio::sync::watch::channel(false).0,
+            at: Default::default(),
+        };
+        way.open();
+        way
+    }
+
+    fn open(&self) {
+        let socket = self.run_dir.join("control.sock");
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        self.cut.send_replace(false);
+        let way = self.clone();
+        tokio::spawn(async move {
+            let mut cut = way.cut.subscribe();
+            loop {
+                let accepted = tokio::select! {
+                    accepted = listener.accept() => accepted,
+                    _ = cut.wait_for(|cut| *cut) => return,
+                };
+                let Ok((core, _)) = accepted else { return };
+                tokio::spawn(way.clone().pass(core));
+            }
+        });
+    }
+
+    async fn pass(self, core: tokio::net::UnixStream) {
+        let real = self.run_dir.join("real.sock");
+        let runner = tokio::net::UnixStream::connect(&real).await.unwrap();
+        let (from_core, mut to_core) = core.into_split();
+        let (mut from_runner, mut to_runner) = runner.into_split();
+        let requests = async {
+            let mut lines = BufReader::new(from_core).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let op = request["params"]["op"].as_str();
+                if op.is_some() && op == *self.at.lock().unwrap() {
+                    self.cut();
+                    return;
+                }
+                let line = format!("{line}\n");
+                if to_runner.write_all(line.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        };
+        let mut cut = self.cut.subscribe();
+        tokio::select! {
+            _ = requests => {}
+            _ = tokio::io::copy(&mut from_runner, &mut to_core) => {}
+            _ = cut.wait_for(|cut| *cut) => {}
+        }
+    }
+
+    fn cut(&self) {
+        self.cut.send_replace(true);
+    }
+
+    /// The host goes away when Core asks it for `op`, which it never gets.
+    fn cut_at(&self, op: &'static str) {
+        *self.at.lock().unwrap() = Some(op);
+    }
+
+    async fn back(&self, rig: &mut Rig) {
+        *self.at.lock().unwrap() = None;
+        self.open();
+        rig.wait_host("box", "connected").await;
+    }
+}
+
+/// A host with Claude Code and Codex on it, and the way to it.
+async fn two_engines_there() -> (Rig, RemoteHost, Way) {
+    let mut there = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        let host = RemoteHost::start(&root, "/usr/bin/false");
+        host.install("claude", r#"echo "2.1.0 (Claude Code)""#);
+        host.install("codex", FAKE_CODEX);
+        let way = Way::to(&host);
+        there = Some((host, way));
+        with_secret(c);
+    })
+    .await;
+    rig.add_host("box").await;
+    let (host, way) = there.unwrap();
+    (rig, host, way)
+}
+
+/// What the owner said in the conversation of a Claude agent on the host.
+async fn said(rig: &mut Rig, host: &RemoteHost, id: &str, text: &str) {
+    let session = rig.session(id).await;
+    let conversation = session["conversation_id"].as_str().unwrap_or(id);
+    let projects = host.home.join(".claude/projects/fake");
+    std::fs::create_dir_all(&projects).unwrap();
+    let line = json!({"type": "user", "timestamp": chrono::Utc::now().to_rfc3339(),
+                      "message": {"role": "user", "content": text}});
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(projects.join(format!("{conversation}.jsonl")))
+        .unwrap();
+    std::io::Write::write_all(&mut log, format!("{line}\n").as_bytes()).unwrap();
+}
+
+/// An agent on the host that has ended a turn.
+async fn idle_there(rig: &mut Rig, host: &RemoteHost) -> Running {
+    let run = running(rig, host).await;
+    rig.make_it(&run.id, "idle").await;
+    said(rig, host, &run.id, "mind the tests").await;
+    run
+}
+
+async fn switch_to_codex(rig: &mut Rig, run: &mut Running) {
+    let params = json!({"id": run.id, "agent": "codex", "when": "now"});
+    rig.ok("sessions.switch_engine", params).await;
+    let told = run.here.recv_forever().await.unwrap();
+    assert_eq!(told["method"], "restart", "{told}");
+}
+
+/// Both sides of `yard run` say that the old engine ended.
+async fn old_one_ended(run: &mut Running) {
+    let report = over(run, "restart");
+    run.here.send(3, "runs.exited", report).await;
+    let word = over(run, "terminal_closed");
+    ok(&mut run.there, "runs.exited", word).await;
+}
+
+/// The new engine's run, in the terminal that the old one had.
+async fn next_run(rig: &Rig, host: &RemoteHost, old: &mut Running) -> Running {
+    let spare = Client::connect(&rig.cfg.socket_path).await;
+    let here = std::mem::replace(&mut old.here, spare);
+    started_in(host, &old.id, here).await
+}
+
+async fn settled(rig: &mut Rig, id: &str) -> Value {
+    rig.wait_for(id, "settled", |s| s.get("switching").is_none())
+        .await
+}
+
+fn history_of(session: &Value) -> std::path::PathBuf {
+    let path = std::path::Path::new(session["path"].as_str().unwrap());
+    let id = session["id"].as_str().unwrap();
+    path.join(format!(".switchyard/handover-{id}.md"))
+}
+
+fn files_under(folder: &std::path::Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        match entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            true => names.extend(files_under(&entry.path())),
+            false => names.push(entry.file_name().to_string_lossy().into_owned()),
+        }
+    }
+    names
+}
+
+fn assert_stopped_with_claude(session: &Value) {
+    assert_eq!(session["agent"], "claude", "{session}");
+    assert!(session.get("engines").is_none(), "{session}");
+    assert_eq!(session["state"], "waiting_on_me", "{session}");
+    assert_eq!(session["waiting_reason"], "interrupted", "{session}");
+}
+
+/// The next start of an agent whose switch was given up resumes the old engine.
+async fn continues_with_claude(rig: &mut Rig, host: &RemoteHost, old: Running) {
+    let id = &old.id.clone();
+    // Its terminal is kept for the next launch for as long as it is there.
+    drop(old);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    rig.ok("sessions.continue", json!({"id": id})).await;
+    let run = started(rig, host, id).await;
+    let argv = run.launch["argv"].as_array().unwrap();
+    assert!(argv.contains(&json!("--resume")), "{argv:?}");
+}
+
+#[tokio::test]
+async fn an_agent_on_a_host_switches_and_its_history_stays_there() {
+    let (mut rig, host, _way) = two_engines_there().await;
+    let repo = repo_there(&host, "app");
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/x"});
+    let s = rig
+        .create(workspace, json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let mut run = started(&rig, &host, &id_of(&s)).await;
+    rig.make_it(&run.id, "idle").await;
+    said(&mut rig, &host, &run.id, "mind the tests").await;
+
+    switch_to_codex(&mut rig, &mut run).await;
+    old_one_ended(&mut run).await;
+    let session = settled(&mut rig, &run.id).await;
+    assert_eq!(session["agent"], "codex", "{session}");
+
+    let history = history_of(&session);
+    assert!(history.starts_with(std::fs::canonicalize(&host.home).unwrap()));
+    let text = std::fs::read_to_string(&history).unwrap();
+    assert!(text.contains("mind the tests"), "{text}");
+    let mode = std::fs::metadata(&history).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(history.parent().unwrap().parent().unwrap())
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+    let here = files_under(&rig.cfg.data_dir);
+    assert!(
+        !here.iter().any(|name| name.starts_with("handover-")),
+        "{here:?}"
+    );
+
+    let new = next_run(&rig, &host, &mut run).await;
+    let given = new.launch["argv"].to_string();
+    assert!(
+        given.contains("You continue the work of Claude Code"),
+        "{given}"
+    );
+    assert!(given.contains(history.to_str().unwrap()), "{given}");
+}
+
+/// Core was restarted after a stop that the host did not confirm, so only the Runner knows that
+/// the old engine still runs.
+#[tokio::test]
+async fn the_hosts_cli_is_gone_before_its_conversation_is_read() {
+    let (mut rig, host, _way) = two_engines_there().await;
+    let mut run = idle_there(&mut rig, &host).await;
+    switch_to_codex(&mut rig, &mut run).await;
+    let report = over(&run, "restart");
+    run.here.call(3, "runs.exited", report).await;
+    assert_stopped_with_claude(&settled(&mut rig, &run.id).await);
+    rig.stop_core().await;
+    rig.start_core().await;
+    rig.wait_host("box", "connected").await;
+
+    let params = json!({"id": run.id, "agent": "codex", "when": "now"});
+    rig.ok("sessions.switch_engine", params).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let session = rig.session(&run.id).await;
+    assert_eq!(session["agent"], "claude", "read while it runs: {session}");
+    said(&mut rig, &host, &run.id, "written as it ended").await;
+    let word = over(&run, "terminal_closed");
+    ok(&mut run.there, "runs.exited", word).await;
+
+    let session = settled(&mut rig, &run.id).await;
+    assert_eq!(session["agent"], "codex", "{session}");
+    let text = std::fs::read_to_string(history_of(&session)).unwrap();
+    assert!(text.contains("written as it ended"), "{text}");
+}
+
+#[tokio::test]
+async fn a_host_that_goes_away_while_the_old_engine_is_stopped_leaves_it() {
+    let (mut rig, host, way) = two_engines_there().await;
+    let mut run = idle_there(&mut rig, &host).await;
+    switch_to_codex(&mut rig, &mut run).await;
+    way.cut();
+    rig.wait_host_down("box").await;
+    let report = over(&run, "restart");
+    run.here.call(3, "runs.exited", report).await;
+
+    assert_stopped_with_claude(&settled(&mut rig, &run.id).await);
+    way.back(&mut rig).await;
+    let word = over(&run, "terminal_closed");
+    ok(&mut run.there, "runs.exited", word).await;
+    continues_with_claude(&mut rig, &host, run).await;
+}
+
+#[tokio::test]
+async fn a_host_that_goes_away_during_the_reading_leaves_the_old_engine() {
+    let (mut rig, host, way) = two_engines_there().await;
+    let mut run = idle_there(&mut rig, &host).await;
+    way.cut_at("write_handover");
+    switch_to_codex(&mut rig, &mut run).await;
+    old_one_ended(&mut run).await;
+
+    assert_stopped_with_claude(&settled(&mut rig, &run.id).await);
+    way.back(&mut rig).await;
+    continues_with_claude(&mut rig, &host, run).await;
+}
+
+#[tokio::test]
+async fn a_host_that_goes_away_at_the_start_keeps_the_handover_for_the_next_one() {
+    let (mut rig, host, way) = two_engines_there().await;
+    let mut run = idle_there(&mut rig, &host).await;
+    // The first thing asked of the host once the record names the new engine.
+    way.cut_at("is_dir");
+    switch_to_codex(&mut rig, &mut run).await;
+    old_one_ended(&mut run).await;
+
+    let session = settled(&mut rig, &run.id).await;
+    assert_eq!(session["agent"], "codex", "{session}");
+    assert_eq!(session["state"], "failed", "{session}");
+    way.back(&mut rig).await;
+    rig.ok("sessions.retry", json!({"id": run.id})).await;
+    let new = next_run(&rig, &host, &mut run).await;
+    let given = new.launch["argv"].to_string();
+    assert!(given.contains("--agent codex"), "{given}");
+    assert!(
+        given.contains("You continue the work of Claude Code"),
+        "{given}"
+    );
+}
+
+#[tokio::test]
+async fn an_opencode_that_the_runner_is_too_old_for_is_not_offered() {
+    let (mut rig, mut host) = remote().await;
+    let mut run = running(&mut rig, &host).await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    // From before OpenCode: it speaks the same protocol, so it stays connected.
+    host.version = Some("0.1.27".into());
+    host.start_runner();
+    rig.wait_host("box", "connected").await;
+    let update = "Update Switchyard on this computer to switch the engine.";
+
+    let options = rig
+        .ok("sessions.switch_options", json!({"id": run.id}))
+        .await;
+    for option in options.as_array().unwrap() {
+        assert_eq!(option["available"], false, "{options}");
+        assert_eq!(option["reason"], update, "{options}");
+    }
+    let params = json!({"id": run.id, "agent": "opencode", "when": "now"});
+    let (code, message) = rig.err("sessions.switch_engine", params).await;
+    assert_eq!((code, message.as_str()), (error_code::CONFLICT, update));
+    let stopped = tokio::time::timeout(Duration::from_millis(500), run.here.recv_forever()).await;
+    assert!(stopped.is_err(), "nothing is stopped: {stopped:?}");
 }
