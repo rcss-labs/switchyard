@@ -672,6 +672,8 @@ impl CodexTotals {
 struct CodexFork {
     parent: String,
     end_ordinal: Option<u64>,
+    /// It has no history base: what came before is copied into it.
+    copied: bool,
 }
 
 fn session_meta(log: &str) -> Option<Value> {
@@ -680,27 +682,75 @@ fn session_meta(log: &str) -> Option<Value> {
 }
 
 fn codex_fork(log: &str) -> Option<CodexFork> {
-    let base = &session_meta(log)?["history_base"];
+    let meta = session_meta(log)?;
+    let base = &meta["history_base"];
+    let copied = base.is_null();
+    let parent = if copied {
+        &meta["forked_from_id"]
+    } else {
+        &base["thread_id"]
+    };
     Some(CodexFork {
-        parent: base["thread_id"].as_str()?.to_string(),
+        parent: parent.as_str()?.to_string(),
         end_ordinal: base["end_ordinal_exclusive"].as_u64(),
+        copied,
     })
 }
 
-/// The parent's total at the fork point, when its log is among these and says it.
-fn total_at_fork<T: AsRef<str>>(conversations: &[T], fork: &CodexFork) -> Option<CodexTotals> {
+fn log_of<'a, T: AsRef<str>>(conversations: &'a [T], id: &str) -> Option<&'a str> {
+    conversations
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|log| session_meta(log).is_some_and(|meta| meta["id"] == id))
+}
+
+/// The lines of a log but its `session_meta` ones.
+fn turn_lines(log: &str) -> impl Iterator<Item = Value> + '_ {
+    log.lines()
+        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(|line| line["type"] != "session_meta")
+}
+
+/// Whether a line of a copy is this line of the parent. Codex writes a copy anew: times, ordinals,
+/// the thread's id and fields it has gained since are not compared.
+fn alike(copy: &Value, original: &Value) -> bool {
+    let (a, b) = (&copy["payload"], &original["payload"]);
+    copy["type"] == original["type"]
+        && [
+            "type",
+            "turn_id",
+            "message",
+            "call_id",
+            "arguments",
+            "input",
+            "output",
+            "content",
+        ]
+        .iter()
+        .all(|key| a[*key] == b[*key])
+        && a["item"]["content"] == b["item"]["content"]
+        && a["info"]["total_token_usage"] == b["info"]["total_token_usage"]
+}
+
+/// How many lines two logs begin with alike.
+fn common_lines(fork: &str, parent: &str) -> usize {
+    turn_lines(fork)
+        .zip(turn_lines(parent))
+        .take_while(|(a, b)| alike(a, b))
+        .count()
+}
+
+/// The parent's total at the fork point, when its log says it.
+fn total_at_fork(parent: &str, fork: &CodexFork) -> Option<CodexTotals> {
     let end = fork.end_ordinal?;
-    let parent = conversations.iter().find(|log| {
-        session_meta(log.as_ref()).is_some_and(|meta| meta["id"] == fork.parent.as_str())
-    })?;
-    let figures = parent.as_ref().lines().rev().filter_map(|raw| {
+    let mut figures = parent.lines().rev().filter_map(|raw| {
         let line: Value = serde_json::from_str(raw).ok()?;
         let before = line["ordinal"].as_u64()? < end;
         let info = &line["payload"]["info"]["total_token_usage"];
         (before && line["payload"]["type"] == "token_count" && info.is_object())
             .then(|| CodexTotals::from(info))
     });
-    figures.into_iter().next()
+    figures.next()
 }
 
 /// Reads a Codex session log. Counters are cumulative, so each event is
@@ -739,15 +789,25 @@ fn codex_by<T: AsRef<str>>(
     for text in conversations {
         let mut model: Option<String> = None;
         let fork = codex_fork(text.as_ref());
+        let parent = fork
+            .as_ref()
+            .and_then(|fork| log_of(conversations, &fork.parent));
+        // Of a fork that holds a copy of its parent: how many lines are the parent's.
+        let copied = match (&fork, parent) {
+            (Some(fork), Some(parent)) if fork.copied => common_lines(text.as_ref(), parent),
+            _ => 0,
+        };
         let mut previous = fork
             .as_ref()
-            .and_then(|fork| total_at_fork(conversations, fork));
-        for raw in text.as_ref().lines() {
-            let Ok(line) = serde_json::from_str::<Value>(raw) else {
-                continue;
-            };
+            .zip(parent)
+            .and_then(|(fork, parent)| total_at_fork(parent, fork));
+        // Whether a turn of the log's own has begun.
+        let mut begun = false;
+        for (place, line) in turn_lines(text.as_ref()).enumerate() {
+            begun = begun || line["payload"]["type"] == "task_started";
             match line["type"].as_str() {
                 Some("turn_context") => {
+                    begun = true;
                     if let Some(name) = line["payload"]["model"].as_str() {
                         model = Some(name.to_string());
                     }
@@ -758,6 +818,12 @@ fn codex_by<T: AsRef<str>>(
                         continue;
                     }
                     let totals = CodexTotals::from(info);
+                    // The parent's: copied, or said again before the fork's first turn.
+                    let repeats = !begun && fork.as_ref().is_some_and(|fork| !fork.copied);
+                    if place < copied || repeats {
+                        previous = Some(totals);
+                        continue;
+                    }
                     // A fork's totals carry on from its parent's: without the parent's
                     // figure, only the fork's own first turn is new.
                     let before = previous.take().unwrap_or_else(|| match fork {
@@ -1392,7 +1458,8 @@ mod tests {
             payload["history_base"] = json!({"thread_id": parent, "end_ordinal_exclusive": end});
         }
         let meta = json!({"type": "session_meta", "payload": payload}).to_string();
-        [vec![meta], counts.to_vec()].concat().join("\n")
+        let turn = json!({"type": "turn_context", "payload": {}}).to_string();
+        [vec![meta, turn], counts.to_vec()].concat().join("\n")
     }
 
     fn input_of(logs: &[String]) -> u64 {
@@ -1426,5 +1493,36 @@ mod tests {
         assert_eq!(input_of(&[fork]), 5);
         let odd = codex_log("f", Some(("p", 3)), &[codex_count(4, 2, 7)]);
         assert_eq!(input_of(&[odd]), 2);
+    }
+
+    #[test]
+    fn a_first_figure_before_any_turn_of_a_fork_only_repeats_the_parents() {
+        let fork = codex_log("f", Some(("p", 3)), &[]);
+        let meta = fork.lines().next().unwrap();
+        let turn = fork.lines().nth(1).unwrap();
+        let log = [meta, &codex_count(3, 4, 2), turn, &codex_count(5, 6, 2)].join("\n");
+        assert_eq!(input_of(&[log]), 2);
+    }
+
+    /// A log that names its fork but holds a copy of the parent: its lines up to the fork.
+    #[test]
+    fn a_copied_beginning_is_counted_once() {
+        let turn = |id: &str, total: u64| {
+            let started = json!({"type": "event_msg",
+                "payload": {"type": "task_started", "turn_id": id}})
+            .to_string();
+            [started, codex_count(1, total, 2)].join("\n")
+        };
+        let parent_meta = json!({"type": "session_meta", "payload": {"id": "p"}}).to_string();
+        let fork_meta =
+            json!({"type": "session_meta", "payload": {"id": "f", "forked_from_id": "p"}})
+                .to_string();
+        let copied = [turn("a", 2), turn("b", 4)].join("\n");
+        let parent = [parent_meta.clone(), copied.clone(), turn("c", 6)].join("\n");
+        // The fork's own turn has the same figures as the parent's next one.
+        let fork = [fork_meta, parent_meta, copied, turn("d", 6)].join("\n");
+        assert_eq!(input_of(&[parent.clone(), fork.clone()]), 8);
+        assert_eq!(input_of(&[fork.clone(), parent]), 8);
+        assert_eq!(input_of(&[fork]), 6);
     }
 }
