@@ -15,6 +15,8 @@ pub struct Line {
     /// A name the tool or the owner gave the conversation.
     pub title: Option<String>,
     pub at: Option<DateTime<Utc>>,
+    /// The log goes on from another conversation's: its first message is no new task.
+    pub forked: bool,
     pub messages: Vec<(MessageKind, String)>,
 }
 
@@ -182,6 +184,7 @@ fn codex(value: &Value) -> Option<Line> {
         ("session_meta", _) => {
             out.conversation = text(&payload["id"]);
             out.folder = text(&payload["cwd"]);
+            out.forked = payload["history_base"].is_object();
         }
         // Its `response_item` twin also carries what Codex itself put before the model.
         ("event_msg", Some("user_message")) => {

@@ -509,3 +509,62 @@ fn what_the_owner_said_is_given_for_the_folders_asked_about() {
     let folders = ["/work/shop".to_string()];
     assert_eq!(home.index.owner_messages(&folders, later).unwrap().len(), 1);
 }
+
+fn codex_item(kind: &str, text: &str, at: &str) -> Value {
+    json!({"type": "event_msg", "timestamp": at, "payload": {"type": "item_completed",
+           "item": {"type": kind, "content": [{"type": "text", "text": text}]}}})
+}
+
+fn codex_log(home: &Home, id: &str, lines: &[Value]) {
+    let dir = home.dir.path().join("codex/sessions/2026/12/02");
+    std::fs::create_dir_all(&dir).unwrap();
+    append(&dir.join(format!("rollout-2026-12-02-{id}.jsonl")), lines);
+}
+
+#[test]
+fn an_index_of_an_older_reader_is_built_anew() {
+    let home = Home::new();
+    let said = codex_item("UserMessage", "walrus", "2026-12-02T10:00:00Z");
+    codex_log(
+        &home,
+        B,
+        &[
+            json!({"type": "session_meta", "payload": {"id": B, "cwd": "/work/shop"}}),
+            said,
+        ],
+    );
+    home.update();
+    // As a reader before this one left it: the file is read, the words are not there.
+    let path = home.dir.path().join("search.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DELETE FROM words; DELETE FROM messages; PRAGMA user_version = 0;")
+        .unwrap();
+    drop(db);
+    let index = Index::open(&path).unwrap();
+    index.update(&home.roots(), &mut |_| true).unwrap();
+    let query = SearchQuery {
+        words: "walrus".into(),
+        ..SearchQuery::default()
+    };
+    assert_eq!(index.search(&query).unwrap().hits.len(), 1);
+}
+
+#[test]
+fn the_first_words_of_the_owner_in_a_fork_are_no_task() {
+    let home = Home::new();
+    codex_log(
+        &home,
+        B,
+        &[
+            json!({"type": "session_meta", "payload": {"id": B, "cwd": "/work/shop",
+                   "history_base": {"thread_id": A, "end_ordinal_exclusive": 9}}}),
+            codex_item("UserMessage", "not that way", "2026-12-02T10:00:00Z"),
+        ],
+    );
+    home.update();
+    let since = "2026-12-01T00:00:00Z".parse().unwrap();
+    let folders = ["/work/shop".to_string()];
+    let said = home.index.owner_messages(&folders, since).unwrap();
+    let texts: Vec<&str> = said.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["not that way"]);
+}

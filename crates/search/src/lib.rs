@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     conversation TEXT NOT NULL, folder TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL DEFAULT '', first TEXT NOT NULL DEFAULT '',
     at INTEGER NOT NULL DEFAULT 0, messages INTEGER NOT NULL DEFAULT 0,
-    gone INTEGER NOT NULL DEFAULT 0);
+    gone INTEGER NOT NULL DEFAULT 0, forked INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS files (
     path TEXT PRIMARY KEY, conv INTEGER, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
     offset INTEGER NOT NULL, head BLOB NOT NULL);
@@ -56,6 +56,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
     text, content='', contentless_delete=1, detail=none,
     tokenize='unicode61 remove_diacritics 2');
 ";
+
+/// Which reading of the conversation files the index holds: raised when more, or other, is read
+/// of them, so that an index of before is built anew.
+const READER: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
@@ -146,8 +150,27 @@ fn connect(path: &Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+    drop_older_reading(&conn)?;
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
+}
+
+fn drop_older_reading(conn: &Connection) -> rusqlite::Result<()> {
+    let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    if version(conn)? == READER {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Another may have done it while this one waited.
+    if version(&tx)? != READER {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS words; DROP TABLE IF EXISTS messages;
+             DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS conversations;",
+        )?;
+        tx.execute_batch(SCHEMA)?;
+        tx.pragma_update(None, "user_version", READER)?;
+    }
+    tx.commit()
 }
 
 fn agent_name(agent: AgentKind) -> &'static str {
@@ -405,6 +428,10 @@ fn add(tx: &Transaction, conv: &mut Conversation, line: parse::Line) -> rusqlite
         tx.prepare_cached("UPDATE conversations SET title = ?2 WHERE id = ?1")?
             .execute(params![conv.id, cut(&text::clean(title), 200).0])?;
     }
+    if line.forked {
+        tx.prepare_cached("UPDATE conversations SET forked = 1 WHERE id = ?1")?
+            .execute([conv.id])?;
+    }
     let at = line.at.map(|at| at.timestamp_millis());
     for (kind, text) in line.messages {
         let text = text::clean(&text);
@@ -449,7 +476,8 @@ fn forget(tx: &Transaction, conv: i64) -> rusqlite::Result<()> {
         [from, to],
     )?;
     tx.execute(
-        "UPDATE conversations SET messages = 0, at = 0, title = '', first = '' WHERE id = ?1",
+        "UPDATE conversations SET messages = 0, at = 0, title = '', first = '', forked = 0
+         WHERE id = ?1",
         [conv],
     )?;
     tx.execute(
@@ -808,7 +836,8 @@ impl Index {
     }
 
     /// What the owner wrote since `since` in conversations of these folders or below them, the
-    /// newest first. The first message of a conversation is its task and is not given.
+    /// newest first. The first message of a conversation is its task and is not given, unless the
+    /// conversation is a fork.
     pub fn owner_messages(
         &self,
         folders: &[String],
@@ -818,9 +847,9 @@ impl Index {
         let mut all = db.prepare(
             "SELECT c.agent, c.key, c.folder, m.at, m.text FROM messages m
              JOIN conversations c ON c.id = m.id >> ?1
-             WHERE m.id & 3 = 0 AND m.at >= ?2 AND m.id > (
+             WHERE m.id & 3 = 0 AND m.at >= ?2 AND (c.forked = 1 OR m.id > (
                  SELECT MIN(id) FROM messages
-                 WHERE id & 3 = 0 AND id BETWEEN c.id << ?1 AND ((c.id + 1) << ?1) - 1)
+                 WHERE id & 3 = 0 AND id BETWEEN c.id << ?1 AND ((c.id + 1) << ?1) - 1))
              ORDER BY m.at DESC, m.id DESC",
         )?;
         let inside = |folder: &str| {
