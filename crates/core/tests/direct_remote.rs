@@ -1816,3 +1816,34 @@ async fn a_remote_run_adopted_during_a_switch_is_left_to_its_terminal() {
     let (stopped, ()) = tokio::join!(switch.stop(), ends);
     stopped.unwrap();
 }
+
+#[tokio::test]
+async fn a_switch_whose_stop_the_host_does_not_confirm_leaves_the_agent_stopped() {
+    let (mut rig, host) = remote().await;
+    let mut run = running(&mut rig, &host).await;
+    let cli = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli.sh");
+    let program = host.home.join("codex-for-the-switch");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli 0.163.0'; exit 0; }}\n\
+         [ \"$1\" = login ] && exit 0\nexec '{}' \"$@\"\n",
+        cli.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let r = set_program(&mut rig, json!({"codex_path": program})).await;
+    assert!(r.get("error").is_none(), "{r}");
+
+    let params = json!({"id": run.id, "agent": "codex", "when": "now"});
+    rig.ok("sessions.switch_engine", params).await;
+    let told = run.here.recv_forever().await.unwrap();
+    assert_eq!(told["method"], "restart", "{told}");
+    let report = over(&run, "restart");
+    run.here.call(3, "runs.exited", report).await;
+
+    let session = rig
+        .wait_for(&run.id, "given up", |s| s.get("switching").is_none())
+        .await;
+    assert_eq!(session["agent"], "claude", "{session}");
+    assert_eq!(session["state"], "waiting_on_me", "{session}");
+    assert_eq!(session["waiting_reason"], "interrupted", "{session}");
+}
