@@ -37,7 +37,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
 | `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
 | `sessions.tell` | `{id, text}` | `{type: Step[]}` (see "Circles, collisions and limits", also the next six) |
-| `sessions.switch_options` | `{id}` | `SwitchOption[]`, one for each engine (see "Switching the engine") |
+| `sessions.switch_options` | `{id}` | `SwitchOption[]`, one for each engine but the working one (see "Switching the engine") |
 | `sessions.switch_engine` | `{id, agent, remark?, when?, accept_gaps?}` | `Session` (see "Switching the engine") |
 | `sessions.switch_cancel` | `{id}` | `Session` (see "Switching the engine") |
 | `sessions.conversation` | `{id, agent, from?, count?}` | `ConversationView`, `key` `"ENGINE:CONVERSATION_ID"` (see "Switching the engine") |
@@ -55,7 +55,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `teach.look` | `{project}` | `TeachView`, state `looking` |
 | `teach.add` | `{project, id, line?}` | `TeachView` |
 | `teach.refuse` | `{project, id, undo?}` | `TeachView` |
-| `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
+| `hook.event` | `{session_id, event, payload?, run_id?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
 | `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions"); `{reply}` in place of `output` for a kind answered by API (see "OpenCode"); -32014 for a process that is not of that session's run (see "Who may answer") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
 | `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |

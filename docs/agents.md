@@ -60,7 +60,7 @@ Claude Code reached its limit. New at 18:40.
 [Continue with Codex]  [Continue with OpenCode]
 ```
 
-An engine whose own limit is known to be reached is offered last, and its button says so. To wait, do nothing.
+An engine whose own limit is known to be reached is offered last, with "New at" and the time beside its button, or "At its limit" when the time is not known. To wait, do nothing.
 
 **While it works or asks you something.** Switchyard asks first:
 
@@ -72,7 +72,7 @@ An engine whose own limit is known to be reached is offered last, and its button
 
 An open question is closed without an answer, and the handover says so.
 
-**The sheet.** Every switch opens a small sheet. It has an optional field, "Anything to add for Codex?", and the button "Continue with Codex". Whatever you write there goes into the first message of the new engine. The sheet also says:
+**The sheet.** Every switch opens a small sheet. It has an optional field, "Anything to add for Codex?", and the button "Continue with Codex". Whatever you write there goes into the first message of the new engine. Once for each engine, the sheet also says:
 
 > The conversation of this agent is given to Codex and its provider.
 
