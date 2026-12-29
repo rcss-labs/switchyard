@@ -13,6 +13,8 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     case refusedCommand(message: String, command: String)
     /// -32602 about one of the attached files: which one, and why.
     case fileRefused(path: String, reason: String)
+    /// -32005 of `sessions.switch_engine`: what `data.why` says.
+    case switchRefused(SwitchRefusal, message: String)
 
     /// `connectors.connect` and `connectors.test_query`: refused, and the service cannot be reached.
     public static let refusedCode = -32011
@@ -46,6 +48,7 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
         case .refused(_, let message): return message
         case .refusedCommand(let message, _): return message
         case .fileRefused(let path, let reason): return "\((path as NSString).lastPathComponent): \(reason)"
+        case .switchRefused(_, let message): return message
         }
     }
 }
@@ -223,7 +226,7 @@ public actor CoreClient {
         let params: JSONValue?
     }
     private struct ErrorBody: Decodable {
-        struct Details: Decodable { let field: String?; let path: String?; let reason: String?; let command: String? }
+        struct Details: Decodable { let field: String?; let path: String?; let reason: String?; let command: String?; let why: String?; let gaps: [String]? }
         let code: Int
         let message: String
         let data: Details?
@@ -268,6 +271,9 @@ public actor CoreClient {
             let envelope = try CoreJSON.decoder.decode(ResponseEnvelope<R>.self, from: data)
             if let e = envelope.error {
                 if e.code == -32602, let path = e.data?.path, let reason = e.data?.reason { throw CoreError.fileRefused(path: path, reason: reason) }
+                if method == "sessions.switch_engine", e.code == CoreError.conflictCode, let why = e.data?.why {
+                    throw CoreError.switchRefused(SwitchRefusal(why: why, gaps: e.data?.gaps ?? []), message: e.message)
+                }
                 if e.code == CoreError.refusedCode {
                     if let command = e.data?.command { throw CoreError.refusedCommand(message: e.message, command: command) }
                     throw CoreError.refused(field: e.data?.field ?? "", message: e.message)

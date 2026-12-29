@@ -12,8 +12,8 @@ const NOTIFICATION: &str = "<task-notification>";
 
 #[derive(Default)]
 pub(super) struct Logs {
-    main_file: Option<PathBuf>,
-    main: Agent,
+    /// The log of each conversation that is there, by its id.
+    mains: Vec<(String, PathBuf, Agent)>,
     subagents: HashMap<String, Subagent>,
     commands: HashMap<String, Command>,
     /// How a command or subagent ended, by its id; the latest word counts.
@@ -102,19 +102,33 @@ struct Message {
 
 impl Logs {
     pub(super) fn read(&mut self, claude_home: &Path, ask: &WorkersAsk) -> Result<(), Failed> {
-        if self.main_file.is_none() {
-            self.main_file = crate::usage::find_transcript(&claude_home.join("projects"), &ask.id);
+        // An older record names no conversation: its one has the session's id.
+        let ids = std::iter::once(&ask.id).filter(|id| !ask.conversations.contains(id));
+        for id in ids.chain(&ask.conversations) {
+            if self.mains.iter().any(|(known, ..)| known == id) {
+                continue;
+            }
+            let projects = claude_home.join("projects");
+            if let Some(file) = crate::usage::find_transcript(&projects, id) {
+                self.mains.push((id.clone(), file, Agent::default()));
+            }
         }
-        let Some(main_file) = self.main_file.clone() else {
-            return Ok(());
-        };
-        if std::fs::File::open(&main_file).is_err() {
+        let mut mains = std::mem::take(&mut self.mains);
+        // A log of before that is gone takes nothing else with it.
+        let current = ask.conversations.last().unwrap_or(&ask.id);
+        mains.retain(|(id, file, _)| id == current || file.exists());
+        let read = mains
+            .iter_mut()
+            .try_for_each(|(_, file, agent)| self.read_conversation(file, agent));
+        self.mains = mains;
+        read
+    }
+
+    fn read_conversation(&mut self, main_file: &Path, agent: &mut Agent) -> Result<(), Failed> {
+        if std::fs::File::open(main_file).is_err() {
             return Err(Failed::Unknown);
         }
-        let mut agent = std::mem::take(&mut self.main);
-        let read = self.read_log(&main_file, MAIN, &mut agent);
-        self.main = agent;
-        read?;
+        self.read_log(main_file, MAIN, agent)?;
         if self.lines > 0 && !self.understood {
             return Err(Failed::Unknown);
         }
@@ -350,8 +364,18 @@ impl Logs {
         }
     }
 
+    /// The log of the current conversation, else the newest one that is there.
+    fn main_of(&self, ask: &WorkersAsk) -> Option<&Agent> {
+        let current = ask.conversations.last().unwrap_or(&ask.id);
+        let found = self.mains.iter().find(|(id, ..)| id == current);
+        found.or(self.mains.last()).map(|(.., main)| main)
+    }
+
     pub(super) fn workers(&self, ask: &WorkersAsk) -> Vec<Worker> {
-        let mut workers = vec![self.main.says.main(ask)];
+        let mut workers = vec![match self.main_of(ask) {
+            Some(main) => main.says.main(ask),
+            None => Activity::default().main(ask),
+        }];
         for (id, sub) in &self.subagents {
             let (state, ended_at) = self.subagent_state(ask, id, sub);
             let says = &sub.log.says;
@@ -392,9 +416,10 @@ impl Logs {
         workers
     }
 
-    pub(super) fn detail(&self, worker: &str) -> WorkerDetail {
+    pub(super) fn detail(&self, ask: &WorkersAsk, worker: &str) -> WorkerDetail {
         if worker == MAIN {
-            return self.main.says.detail();
+            let main = self.main_of(ask);
+            return main.map(|main| main.says.detail()).unwrap_or_default();
         }
         if let Some(sub) = self.subagents.get(worker) {
             return sub.log.says.detail();

@@ -649,6 +649,9 @@ async fn scratch_sessions_can_be_discarded_and_graduated() {
     );
     assert!(dest.join("My Idea/code.txt").exists());
     assert!(!Path::new(b["path"].as_str().unwrap()).exists());
+    assert_eq!(graduated["conversation_id"], b["id"], "{graduated}");
+    let kept = rig.session(b["id"].as_str().unwrap()).await;
+    assert_eq!(kept["conversation_id"], b["id"], "{kept}");
     assert_eq!(
         rig.err(82, "sessions.discard", json!({"id": b["id"]}))
             .await,
@@ -883,6 +886,7 @@ async fn ingest_replaces_all_of_a_sessions_rows_from_the_whole_transcript() {
     store
         .set_usage_total(
             &id,
+            switchyard_proto::AgentKind::Claude,
             (now - chrono::Duration::days(41)).date_naive(),
             &switchyard_proto::TokenUsage {
                 input_tokens: 4,
@@ -923,7 +927,9 @@ async fn a_missing_or_shortened_log_leaves_the_recorded_rows_alone() {
         input_tokens: 500,
         ..Default::default()
     };
-    store.set_usage_total(&id, day, &recorded).unwrap();
+    store
+        .set_usage_total(&id, switchyard_proto::AgentKind::Claude, day, &recorded)
+        .unwrap();
     // No transcript at all.
     engine.ingest_usage();
     assert_eq!(rows(&store, &id), [(day.to_string(), 500)]);
@@ -967,7 +973,9 @@ async fn a_log_that_did_not_change_is_not_read_again_until_the_zone_changes() {
         ..Default::default()
     };
     let days = std::collections::BTreeMap::from([(now.date_naive(), (marker, Default::default()))]);
-    store.replace_session_usage(&id, &days).unwrap();
+    store
+        .replace_session_usage(&id, switchyard_proto::AgentKind::Claude, &days)
+        .unwrap();
     engine.ingest_usage();
     assert_eq!(
         rows(&store, &id),
@@ -989,6 +997,7 @@ async fn a_log_that_did_not_change_is_not_read_again_until_the_zone_changes() {
     store
         .replace_session_usage(
             &id,
+            switchyard_proto::AgentKind::Claude,
             &std::collections::BTreeMap::from([(
                 now.date_naive(),
                 (
@@ -1043,6 +1052,71 @@ async fn codex_rollouts_are_cut_in_the_local_zone_too() {
         rows(&store, &id).iter().map(|r| r.1).collect::<Vec<_>>(),
         [100, 30]
     );
+}
+
+#[tokio::test]
+async fn core_reads_every_engine_of_a_switched_agent() {
+    use switchyard_proto::{AgentKind, EngineTab};
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({})).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.set_usage_zone(Arc::new(OffsetZone::fixed(0)));
+    let store = Arc::new(Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap());
+    // It works with Codex now; Claude Code is paused.
+    let mut switched = store.get_session(&id).unwrap().unwrap();
+    switched.agent = AgentKind::Codex;
+    switched.conversation_id = Some("c1".into());
+    switched.earlier_conversations = Vec::new();
+    switched.engines = vec![EngineTab {
+        agent: AgentKind::Claude,
+        conversation_id: None,
+        earlier_conversations: Vec::new(),
+        agent_started: true,
+        paused_at: None,
+        limit_resets_at: None,
+        by_itself: false,
+    }];
+    store.upsert_session(&switched).unwrap();
+
+    let now = chrono::Utc::now();
+    let claude_log = |input| [claude_line("claude-opus-5-5", now, "m1", input)];
+    write_transcript(&rig, &id, &claude_log(900));
+    let dir = rig.cfg.home.join(".codex/sessions/2026/12/22");
+    std::fs::create_dir_all(&dir).unwrap();
+    let codex_log = |input: u64| {
+        let count = json!({"type": "event_msg", "timestamp": now.to_rfc3339(), "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": input, "cached_input_tokens": 0, "output_tokens": 1},
+            "last_token_usage": {"input_tokens": input}}}});
+        let context = json!({"type": "turn_context", "payload": {"model": "gpt-5"}});
+        std::fs::write(
+            dir.join("rollout-a-c1.jsonl"),
+            format!("{context}\n{count}\n"),
+        )
+        .unwrap();
+    };
+    codex_log(100);
+    let parts = |store: &Store| {
+        [AgentKind::Codex, AgentKind::Claude].map(|agent| {
+            store
+                .usage_for_session_engine(&id, agent)
+                .unwrap()
+                .input_tokens
+        })
+    };
+    engine.ingest_usage();
+    assert_eq!(parts(&store), [100, 900]);
+    assert_eq!(rig.session(&id).await["usage"]["input_tokens"], 1000);
+    // Only one engine's log grows: the other keeps its numbers, and nothing is counted twice.
+    codex_log(150);
+    engine.ingest_usage();
+    engine.ingest_usage();
+    assert_eq!(parts(&store), [150, 900]);
+    assert_eq!(rig.session(&id).await["usage"]["input_tokens"], 1050);
+    // A shortened log is measured against its own engine, not against the sum.
+    write_transcript(&rig, &id, &claude_log(5));
+    engine.ingest_usage();
+    assert_eq!(parts(&store), [150, 900]);
 }
 
 #[tokio::test]

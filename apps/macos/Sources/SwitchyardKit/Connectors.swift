@@ -620,6 +620,14 @@ extension CoreSettings {
         if telemetry != old.telemetry, let value = try? JSONValue(encoding: (telemetry ?? TelemetrySettings()).rebased(from: old.telemetry ?? TelemetrySettings(), onto: new.telemetry ?? TelemetrySettings())) {
             merged["telemetry"] = value
         }
+        // Switching at a limit: the switch and the order are edited apart, so each is kept only where this draft changed it.
+        if onLimit != old.onLimit {
+            let base = new.onLimit ?? OnLimit.shipped
+            var edited = base
+            if onLimit?.on != old.onLimit?.on { edited.on = onLimit?.on ?? base.on }
+            if onLimit?.order != old.onLimit?.order { edited.order = onLimit?.order ?? base.order }
+            if let value = try? JSONValue(encoding: edited) { merged["on_limit"] = value }
+        }
         guard let data = try? CoreJSON.encoder.encode(JSONValue.object(merged)),
               let result = try? CoreJSON.decoder.decode(CoreSettings.self, from: data) else { return self }
         return result

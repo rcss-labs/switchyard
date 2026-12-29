@@ -47,9 +47,11 @@ public struct UsageEntry: Codable, Sendable, Equatable {
     /// nil for days recorded before Core kept the model.
     public var model: String?
     public var usage: TokenUsage
-    enum CodingKeys: String, CodingKey { case day, sessionId = "session_id", model, usage }
-    public init(day: CalendarDay, sessionId: String, model: String?, usage: TokenUsage) {
-        self.day = day; self.sessionId = sessionId; self.model = model; self.usage = usage
+    /// The engine that made this usage. nil for entries of a Core before switching; the session's agent is taken then.
+    public var agent: AgentKind?
+    enum CodingKeys: String, CodingKey { case day, sessionId = "session_id", model, usage, agent }
+    public init(day: CalendarDay, sessionId: String, model: String?, usage: TokenUsage, agent: AgentKind? = nil) {
+        self.day = day; self.sessionId = sessionId; self.model = model; self.usage = usage; self.agent = agent
     }
 }
 

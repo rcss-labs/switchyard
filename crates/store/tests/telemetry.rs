@@ -18,7 +18,7 @@ fn row(session: &str, model: &str, input: u64, cost: f64) -> UsageOfModel {
     UsageOfModel {
         session_id: session.into(),
         model: model.into(),
-        agent: None,
+        agent: Some(AgentKind::Claude),
         usage: usage(input, cost),
     }
 }
@@ -37,18 +37,38 @@ fn usage_is_summed_over_days_by_agent_and_model() {
     store
         .set_usage_day(
             "s1",
+            switchyard_proto::AgentKind::Claude,
             day(1),
             &total,
             &models(&[("opus", usage(1, 0.5)), ("haiku", usage(2, 0.25))]),
         )
         .unwrap();
     store
-        .set_usage_day("s1", day(2), &total, &models(&[("opus", usage(10, 1.0))]))
+        .set_usage_day(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &total,
+            &models(&[("opus", usage(10, 1.0))]),
+        )
         .unwrap();
     // A day recorded without models counts for the unknown model.
-    store.set_usage_total("s1", day(3), &usage(5, 2.0)).unwrap();
     store
-        .set_usage_day("s2", day(1), &total, &models(&[("opus", usage(7, 0.5))]))
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(3),
+            &usage(5, 2.0),
+        )
+        .unwrap();
+    store
+        .set_usage_day(
+            "s2",
+            switchyard_proto::AgentKind::Claude,
+            day(1),
+            &total,
+            &models(&[("opus", usage(7, 0.5))]),
+        )
         .unwrap();
 
     assert_eq!(
@@ -70,8 +90,22 @@ fn a_removed_agent_still_has_its_tool() {
     store
         .upsert_session(&session("s1", SessionState::Running))
         .unwrap();
-    store.set_usage_total("s1", day, &usage(1, 0.5)).unwrap();
-    store.set_usage_total("s2", day, &usage(1, 0.5)).unwrap();
+    store
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Codex,
+            day,
+            &usage(1, 0.5),
+        )
+        .unwrap();
+    store
+        .set_usage_total(
+            "s2",
+            switchyard_proto::AgentKind::Claude,
+            day,
+            &usage(1, 0.5),
+        )
+        .unwrap();
     store.delete_session("s1").unwrap();
 
     let agents: Vec<_> = store
@@ -82,7 +116,10 @@ fn a_removed_agent_still_has_its_tool() {
         .collect();
     assert_eq!(
         agents,
-        [("s1".into(), Some(AgentKind::Codex)), ("s2".into(), None)]
+        [
+            ("s1".into(), Some(AgentKind::Codex)),
+            ("s2".into(), Some(AgentKind::Claude))
+        ]
     );
 }
 
@@ -92,7 +129,14 @@ fn a_cost_the_database_cannot_sum_is_no_number() {
     let store = Store::open(dir.path().join("yard.db")).unwrap();
     for (day, cost) in [(1, f64::INFINITY), (2, f64::NEG_INFINITY)] {
         let day = NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
-        store.set_usage_total("s1", day, &usage(1, cost)).unwrap();
+        store
+            .set_usage_total(
+                "s1",
+                switchyard_proto::AgentKind::Claude,
+                day,
+                &usage(1, cost),
+            )
+            .unwrap();
     }
     let rows = store.usage_by_agent_and_model().unwrap();
     assert!(rows[0].usage.estimated_cost_usd.is_nan());

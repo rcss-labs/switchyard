@@ -8,9 +8,14 @@ struct AgentView: View {
     @Environment(AppModel.self) private var model
     let session: Session
     @State private var rest = KeyboardRest()
+    @State private var hosted = HostedTerminal()
+    /// The paused engine whose conversation is looked at.
+    private var paused: AgentKind? { store.engineSwitch.looked(session) }
 
     var body: some View {
-        VStack(spacing: 0) {
+        // Before the terminal area below is updated.
+        hosted.show(session.id)
+        return VStack(spacing: 0) {
             HeaderRow(session: session)
             if let line = OtherAgentsNote.sessionLine(session.otherAgents) {
                 // Nothing is blocked: a quiet line, for as long as the agent is here.
@@ -31,12 +36,8 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).frame(height: AccountLine.height).clipped()
                     .padding(.horizontal, 12).padding(.bottom, 4)
             }
-            if let stop = session.limitStop {
-                TimelineView(.everyMinute) { time in
-                    Label(stop.line(now: time.date), systemImage: "gauge.with.needle").font(.callout).foregroundStyle(ItemTone.attention.ink)
-                }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
-            }
+            if let stop = session.limitStop { LimitLine(session: session, stop: stop) }
+            if let switching = session.switching { SwitchingBar(session: session, switching: switching) }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
             CopyRemovedBar(session: session).id(session.id).layoutPriority(1)
@@ -48,14 +49,22 @@ struct AgentView: View {
                     let palette = AskPalette.of(session)
                     if store.questionOpen { palette.fill.overlay(alignment: .leading) { Rectangle().fill(palette.accent).frame(width: 3) } }
                 }
-            HStack(spacing: 0) {
-                DirectTerminalPane(session: session, panel: store.panel)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background { PanelEvents(store: store, rest: rest) }
-                    .overlay { AgentPanelOverlay(session: session) }
-                    .overlay { QuestionOverlay(session: session) }
-                AgentPanelStrip(session: session)
+            VStack(spacing: 0) {
+                if store.engineSwitch.shows(session) { EngineTabBar(session: session) }
+                HStack(spacing: 0) {
+                    DirectTerminalPane(session: session, panel: store.panel, covered: paused != nil, hosted: hosted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityHidden(paused != nil)
+                        .background { PanelEvents(store: store, rest: rest) }
+                        // Over the terminal, which stays as it is underneath.
+                        .overlay { if let paused { PausedEngineView(session: session, agent: paused).id("\(session.id) \(paused.rawValue)") } }
+                        .overlay { AgentPanelOverlay(session: session) }
+                    AgentPanelStrip(session: session)
+                }
             }
+            // The dropdown hangs from the bar above over the tab bar and the terminal, and stays as wide as the terminal
+            // was before: the strip at the right is not covered.
+            .overlay { QuestionOverlay(session: session).padding(.trailing, AgentPanelStrip.width) }
         }
         // Whether the strip has a bundle icon.
         .task(id: "\(session.id) \(store.connection == .connected) \(store.bundles.supported)") { await store.bundles.load(session.id) }
@@ -63,15 +72,27 @@ struct AgentView: View {
         .navigationTitle(store.sourceItem(session.sourceItemId)?.source == .slack ? store.title(for: session) : session.name)
         // However the panel was closed, typing goes to the agent again.
         .onChange(of: store.panel) { _, panel in
-            guard panel == nil, !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
+            guard panel == nil, !store.questionOpen, paused == nil, let terminal = model.terminals.existing(session.id)?.view else { return }
             terminal.window?.makeFirstResponder(terminal)
+        }
+        // Typing must not reach a terminal that is not seen.
+        .onChange(of: paused) { _, looked in
+            let chosen = store.engineSwitch.takeReturn(session.id)
+            guard !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
+            if looked != nil {
+                if let resting = rest.view { terminal.window?.makeFirstResponder(resting) }
+                return
+            }
+            // A switch from elsewhere leaves a field the owner types in alone. Selected text is no such field.
+            let typing = (terminal.window?.firstResponder as? NSText)?.isEditable == true
+            if chosen || (store.panel == nil && !typing) { terminal.window?.makeFirstResponder(terminal) }
         }
         // The same when the owner closed the dropdown, unless the keyboard was taken elsewhere. Closed by itself,
         // the keyboard goes where typing does nothing.
         .onChange(of: store.questionOpen) { _, open in
             guard !open, store.panel == nil, store.questions.keyboardInDropdown, let terminal = model.terminals.existing(session.id)?.view else { return }
             store.questions.keyboardInDropdown = false
-            let target = store.questions.closedByItself == session.id ? rest.view ?? terminal : terminal
+            let target = store.questions.closedByItself == session.id || paused != nil ? rest.view ?? terminal : terminal
             DispatchQueue.main.async { terminal.window?.makeFirstResponder(target) }
         }
     }

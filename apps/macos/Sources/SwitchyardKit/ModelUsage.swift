@@ -103,7 +103,7 @@ public struct ModelReport: Equatable, Sendable {
             let agents = Dictionary(grouping: entries, by: \.sessionId).map { id, e in
                 ModelUsage.AgentShare(id: id, name: names[id]?.name ?? UsageSession.deletedName, cost: cost(e), tokens: e.reduce(0) { $0 + tokens($1) })
             }.sorted { ($0.cost ?? 0, $1.id) > ($1.cost ?? 0, $0.id) }
-            let tools = Set(entries.compactMap { names[$0.sessionId]?.agent })
+            let tools = Set(entries.compactMap { $0.agent ?? names[$0.sessionId]?.agent })
             let known = entries.filter(costKnown)
             return ModelUsage(name: name, tool: tools.count == 1 ? tools.first : nil, usedByBothTools: tools.count > 1,
                               cost: cost(entries), costIsLowerBound: !known.isEmpty && known.count < entries.count,
