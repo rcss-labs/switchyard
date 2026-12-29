@@ -1980,6 +1980,7 @@ dependencies = [
  "serde",
  "serde_json",
  "switchyard-proto",
+ "tempfile",
 ]
 
 [[package]]

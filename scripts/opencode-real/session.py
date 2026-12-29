@@ -45,6 +45,13 @@ MARK_A, MARK_B, MARK_C, MARK_D, MARK_E, MARK_F = (
     "marker-A1", "marker-B2", "marker-C3", "marker-D4", "marker-E5", "marker-F7")
 PLAIN_ANSWER = "Hello from the stand-in provider."
 SHELL_ANSWER = "Finished the case shell."
+# The switch to Codex and back: a folder of its own, the fake Codex and what it records.
+SWITCH_FOLDER = f"{HOME}/work/switch"
+SWITCH_FIRST = "CASE:plain marker-S1 the first words of the switch"
+MARK_S1 = "marker-S1"
+FAKE_CODEX = f"{HOME}/fakebin/codex"
+CODEX_STARTS = f"{HOME}/fake-codex/starts.jsonl"
+CODEX_ANSWER = "Codex stand-in answer."
 
 failures = []
 
@@ -269,6 +276,14 @@ def serve_password():
     return None
 
 
+def cmdline_of(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as cmd:
+            return cmd.read()
+    except OSError:
+        return b""
+
+
 def files_under(*roots):
     for root in roots:
         for dirpath, _, names in os.walk(root):
@@ -304,7 +319,8 @@ def start_provider():
 def start_core():
     env = {"HOME": HOME, "PATH": PATH, "USER": "tester",
            "SWITCHYARD_SOCKET": SOCK, "SWITCHYARD_DATA_DIR": DATA,
-           "SWITCHYARD_OPENCODE": OPENCODE, "SWITCHYARD_SECRET_STORE": "none"}
+           "SWITCHYARD_OPENCODE": OPENCODE, "SWITCHYARD_CODEX": FAKE_CODEX,
+           "SWITCHYARD_SECRET_STORE": "none"}
     log = open(f"{LOGS}/core.log", "ab")
     process = subprocess.Popen([CORE], env=env, stdout=log, stderr=log, start_new_session=True)
     wait("Core to answer with OpenCode", 40, lambda: "agent_opencode" in
@@ -463,6 +479,100 @@ def check_10(sid):
     ok("10 stopped from Core", f"ended in {time.time() - started:.1f} s; no opencode process left")
 
 
+# ------------------------------------------------------------------ a switch to Codex and back
+
+
+def codex_starts():
+    try:
+        with open(CODEX_STARTS) as log:
+            return [json.loads(line) for line in log if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def switch_to(sid, agent):
+    """Asks for the switch and follows `switching` until the agent is the new engine and it is over."""
+    rpc("sessions.switch_engine", {"id": sid, "agent": agent})
+    phases, end = [], time.time() + 120
+    while time.time() < end:
+        session = get(sid)
+        phase = (session.get("switching") or {}).get("phase")
+        if phase and (not phases or phases[-1] != phase):
+            phases.append(phase)
+        if session.get("agent") == agent and not session.get("switching"):
+            return session, phases
+        time.sleep(0.2)
+    raise Timeout(f"the switch to {agent} is not over within 120 s; phases seen {phases}; "
+                  f"Core says {get(sid).get('switching')}")
+
+
+def tab_conversation(session, agent):
+    for tab in session.get("engines") or []:
+        if tab.get("agent") == agent:
+            return tab.get("conversation_id")
+    return None
+
+
+def check_switch():
+    os.makedirs(SWITCH_FOLDER, exist_ok=True)
+    sid = rpc("sessions.create", {"workspace": {"kind": "folder", "path": SWITCH_FOLDER},
+                                  "agent": "opencode", "first_prompt": SWITCH_FIRST})["id"]
+    open_screen(sid)
+    try:
+        screen_ready()
+        states_until(sid, 150, lambda s: s["state"] == "waiting_on_me"
+                     and s.get("last_message") == PLAIN_ANSWER)
+        opencode_conversation = get(sid)["conversation_id"]
+        ok("13 OpenCode's turn is finished", "its answer is the last text")
+
+        session, phases = switch_to(sid, "codex")
+        expect("13 the switch to Codex is over",
+               session.get("agent") == "codex"
+               and tab_conversation(session, "opencode") == opencode_conversation,
+               f"agent {session.get('agent')}, engines {session.get('engines')}")
+        ok("13 phases of the switch", " > ".join(phases) or "none seen")
+
+        start = wait("Codex to start with the words of the OpenCode turn", 60, lambda: next(
+            (s for s in codex_starts() if s["prompt"].startswith(
+                "You continue the work of OpenCode in this folder.")), None))
+        expect("13 Codex got the words of the OpenCode turn",
+               MARK_S1 in start["prompt"] and PLAIN_ANSWER in start["prompt"],
+               "the first message of Codex lacks the owner's words or the answer")
+
+        history = f"{SWITCH_FOLDER}/.switchyard/handover-{sid}.md"
+        history_text = open(history, encoding="utf-8").read() if os.path.exists(history) else ""
+        expect("13 the history file holds the OpenCode turn",
+               MARK_S1 in history_text and PLAIN_ANSWER in history_text
+               and os.stat(history).st_mode & 0o777 == 0o600,
+               f"no history file with the turn, or not mode 0600: {history}")
+
+        wait("Codex to answer", 90, lambda: get(sid).get("last_message") == CODEX_ANSWER)
+        requests_before = len(tooled())
+        session, phases = switch_to(sid, "opencode")
+        expect("13 the switch back to OpenCode is over",
+               session.get("agent") == "opencode"
+               and session.get("conversation_id") == opencode_conversation,
+               f"agent {session.get('agent')}, conversation {session.get('conversation_id')}")
+        ok("13 phases of the switch back", " > ".join(phases) or "none seen")
+
+        wait("OpenCode to answer the message from Codex", 90, lambda: len(tooled()) > requests_before
+             and get(sid)["state"] == "waiting_on_me" and get(sid).get("last_message") == PLAIN_ANSWER)
+        messages = tooled()[-1]["body"]["messages"]
+        users = [m for m in messages if m.get("role") == "user"]
+        history_text = open(history, encoding="utf-8").read()
+        expect("13 OpenCode's conversation has both",
+               bool(users) and SWITCH_FIRST in text_of(users[0])
+               and any(CODEX_ANSWER in text_of(m) for m in users[1:])
+               and any(PLAIN_ANSWER in text_of(m) for m in messages if m.get("role") == "assistant")
+               and CODEX_ANSWER in history_text,
+               "the provider's last request lacks the first turn, the Codex answer or the history")
+    finally:
+        rpc("sessions.finish", {"id": sid})
+        close_screen()
+        wait("no opencode or fake codex process left", 30, lambda: not named("opencode")
+             and not any(b"fakebin/codex" in cmdline_of(pid) for pid in pids()))
+
+
 # ------------------------------------------------------------------ a folder's own configuration
 
 
@@ -579,10 +689,21 @@ def no_markers(label, when):
     expect(f"{label}: nothing of the folder ran {when}", not markers(), f"ran: {markers()}")
 
 
+def wait_until_prepared(sid, secs):
+    """A new agent in a repository is `preparing` for a while; yard finds nothing to start until then."""
+    end = time.time() + secs
+    while time.time() < end:
+        if get(sid)["state"] != "preparing":
+            return
+        time.sleep(0.2)
+    raise Timeout(f"the agent is still being prepared after {secs} s")
+
+
 def check_folder(folder, label):
     clear_markers()
     sid = rpc("sessions.create", {"workspace": {"kind": "folder", "path": folder},
                                   "agent": "opencode"})["id"]
+    wait_until_prepared(sid, 30)
     open_screen(sid)
     try:
         screen_ready()
@@ -631,6 +752,7 @@ def main():
         check("8 usage of the day", lambda: check_8(sid))
         check("10 stopped from Core", lambda: check_10(sid))
         close_screen()
+        check("13 OpenCode switches to Codex and back", check_switch)
         check("setup: a repository and its worktree", make_repository)
         for number, folder, label in ((11, REPO, "repository"), (12, TREE, "worktree")):
             check(f"{number} {label}, control", lambda: control(folder, label))

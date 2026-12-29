@@ -1549,6 +1549,22 @@ async fn a_new_conversation_of_codex_and_opencode_is_followed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_fork_of_codex_is_the_conversation_the_agent_is_in() {
+    let mut rig = rig().await;
+    let (id, _yard, _) = launched(&mut rig, json!({"agent": "codex"})).await;
+    begins(&mut rig, &id, "startup", "conv-1").await;
+    // A subagent's start says nothing about the agent's conversation.
+    let payload = json!({"source": "fork", "session_id": "conv-sub", "agent_id": "sub-1"});
+    rig.event(&id, "SessionStart", payload).await;
+    assert_eq!(conversations(&mut rig, &id).await.0, json!("conv-1"));
+    begins(&mut rig, &id, "fork", "conv-2").await;
+    assert_eq!(
+        conversations(&mut rig, &id).await,
+        (json!("conv-2"), json!(["conv-1"]))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn starting_over_gives_claude_a_new_conversation() {
     let mut rig = rig().await;
     let (id, _yard, _) = launched(&mut rig, json!({"first_prompt": "the task"})).await;

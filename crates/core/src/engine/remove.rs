@@ -152,6 +152,13 @@ impl Engine {
         self.collisions.forget(id);
         self.servers_forget(id).await;
 
+        // A folder that is kept may be shared: only this agent's history goes.
+        if let (Some(ws), false) = (ws, session.path.is_empty()) {
+            let history = format!("{}/.switchyard/handover-{id}.md", session.path);
+            if let Err(e) = ws.remove_file(&history).await {
+                tracing::warn!(session = %id, "the history file stays: {}", e.0);
+            }
+        }
         if let (Some(ws), switchyard_proto::WorkspaceKind::Folder) = (ws, session.workspace_kind) {
             self.take_back_attachments(session, ws).await;
             self.take_back_bundles(session, ws).await;

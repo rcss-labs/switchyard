@@ -14,9 +14,12 @@ fi
 dir="$PWD/.switchyard"
 mkdir -p "$dir"
 env | sort > "$dir/env.log"
-printf '%s\n' "$@" > "$dir/argv.log"
+rm -f "$dir/ready"
 # What an earlier run left behind (the test noted its pid) must be gone by now.
 [ -s "$dir/left" ] && kill -0 "$(cat "$dir/left")" 2>/dev/null && touch "$dir/not-alone"
+printf '%s\n' "$@" > "$dir/argv.log"
+# A test that wants a CLI which takes its time to end puts into `slow-end` what it does last.
+trap '[ -f "$dir/slow-end" ] && sleep 1 && sh "$dir/slow-end"; exit 0' TERM
 echo "$$" >> "$dir/pids.log"
 printf '%s\n--\n' "$*" >> "$dir/starts.log"
 conv=""
@@ -30,11 +33,12 @@ if [ -n "$conv" ] && [ ! -f "$dir/no-conversation" ]; then
   *"hook event --agent codex"*)
     sessions="${CODEX_HOME:-$HOME/.codex}/sessions/2026/01/02"
     mkdir -p "$sessions"
-    echo '{}' > "$sessions/rollout-2026-01-02T03-04-05-$conv.jsonl" ;;
+    log="$sessions/rollout-2026-01-02T03-04-05-$conv.jsonl"
+    [ -f "$log" ] || echo '{}' > "$log" ;;
   *)
     projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/fake"
     mkdir -p "$projects"
-    echo '{}' > "$projects/$conv.jsonl" ;;
+    [ -f "$projects/$conv.jsonl" ] || echo '{}' > "$projects/$conv.jsonl" ;;
   esac
 fi
 touch "$dir/ready"

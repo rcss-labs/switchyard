@@ -325,4 +325,50 @@ mod tests {
         let (_, (total, _)) = found.days.iter().next().unwrap();
         assert_eq!(total.input_tokens, 200);
     }
+
+    /// Real forks of Codex 0.163.0, shortened: with a history base, and with a copy of the parent.
+    #[test]
+    fn a_fork_and_its_parent_count_each_turn_once() {
+        macro_rules! fixture {
+            ($path:literal) => {
+                (
+                    $path,
+                    include_str!(concat!("../../conversation/tests/fixtures/", $path)),
+                )
+            };
+        }
+        let forks = [
+            [
+                fixture!("codex-fork/rollout-2026-12-29T03-24-39-01a2bf66-424b-7490-8b4d-c630d89575f8.jsonl"),
+                fixture!("codex-fork/rollout-2026-12-29T03-26-24-01a2bf67-da56-7380-bef8-964ea34fcaad.jsonl"),
+            ],
+            [
+                fixture!("codex-legacy-fork/rollout-2026-12-29T04-00-17-01a2bf86-e04b-7dd1-a361-be63bff3ce45.jsonl"),
+                fixture!("codex-legacy-fork/rollout-2026-12-29T04-00-33-01a2bf87-1edb-78a2-aa11-da6b20121d83.jsonl"),
+            ],
+        ];
+        for logs in forks {
+            let dir = tempfile::tempdir().unwrap();
+            let day = dir.path().join("codex/sessions/2026/12/29");
+            std::fs::create_dir_all(&day).unwrap();
+            let mut conversations = Vec::new();
+            for (path, text) in logs {
+                let name = path.split('/').next_back().unwrap();
+                std::fs::write(day.join(name), text).unwrap();
+                let id = name.trim_end_matches(".jsonl");
+                conversations.push(id[id.len() - 36..].to_string());
+            }
+            let ask = UsageAsk {
+                id: "s-1".into(),
+                agent: AgentKind::Codex,
+                conversations,
+                seen: None,
+            };
+            let zone = OffsetZone::fixed(0);
+            let codex = dir.path().join("codex");
+            let found = read(dir.path(), &codex, dir.path(), &ask, "here", &zone).unwrap();
+            let (_, (total, _)) = found.days.iter().next().unwrap();
+            assert_eq!(total.input_tokens, 3, "{}", logs[0].0);
+        }
+    }
 }

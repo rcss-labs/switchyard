@@ -68,7 +68,7 @@ impl Host {
     async fn try_write(&self, id: &str, engines: Vec<EngineAsk>) -> OpResult<HandoverWritten> {
         let folder = self.folder().display().to_string();
         Workspace(Arc::new(self.backend()))
-            .write_handover(id, &folder, "Fix the login", engines, None)
+            .write_handover(id, &folder, "Fix the login", engines, Vec::new(), None)
             .await
     }
 
@@ -424,7 +424,14 @@ async fn in_an_existing_repository_the_file_is_not_shown_by_git_status() {
     std::fs::create_dir(&below).unwrap();
     for folder in [&repo, &below] {
         Workspace(Arc::new(host.backend()))
-            .write_handover("s-1", &folder.display().to_string(), "t", Vec::new(), None)
+            .write_handover(
+                "s-1",
+                &folder.display().to_string(),
+                "t",
+                Vec::new(),
+                Vec::new(),
+                None,
+            )
             .await
             .unwrap();
     }
@@ -491,6 +498,7 @@ async fn an_opencode_reading_that_does_not_end_is_stopped_with_its_group() {
             &folder,
             "t",
             vec![ask(AgentKind::Opencode, &["ses_1"])],
+            Vec::new(),
             None,
         )
         .await
@@ -778,7 +786,7 @@ async fn what_was_read_is_written_when_the_time_is_over() {
         ask(AgentKind::Claude, &["c-1"]),
     ];
     let written = Workspace(Arc::new(backend))
-        .write_handover("s-1", &folder, "t", engines, None)
+        .write_handover("s-1", &folder, "t", engines, Vec::new(), None)
         .await
         .unwrap();
 
@@ -848,7 +856,7 @@ async fn a_server_in_a_group_of_its_own_is_ended_too() {
     let folder = host.folder().display().to_string();
     let engines = vec![ask(AgentKind::Opencode, &["ses_1"])];
     Workspace(Arc::new(backend))
-        .write_handover("s-1", &folder, "t", engines, None)
+        .write_handover("s-1", &folder, "t", engines, Vec::new(), None)
         .await
         .unwrap();
     let server: i32 = std::fs::read_to_string(&mark)
@@ -859,4 +867,82 @@ async fn a_server_in_a_group_of_its_own_is_ended_too() {
     std::thread::sleep(Duration::from_millis(200));
     // SAFETY: signal 0 only asks whether the process is there.
     assert_ne!(unsafe { libc::kill(server, 0) }, 0);
+}
+
+#[tokio::test]
+async fn asides_are_written_whole_and_added_to_a_history_that_is_there() {
+    let host = Host::new();
+    let folder = host.folder().display().to_string();
+    let workspace = Workspace(Arc::new(host.backend()));
+    let aside = |text: &str| Aside {
+        label: "A remark of the owner".into(),
+        text: text.into(),
+    };
+    let long = "r ".repeat(20 * 1024);
+    let written = workspace
+        .write_handover("s-1", &folder, "t", Vec::new(), vec![aside(&long)], None)
+        .await
+        .unwrap();
+
+    workspace
+        .keep_asides("s-1", &folder, vec![aside("said later")])
+        .await
+        .unwrap();
+
+    let history = std::fs::read_to_string(&written.path).unwrap();
+    assert!(history.contains(&long));
+    assert!(history.contains("said later"));
+    assert_eq!(written.count, 0);
+}
+
+/// A Codex `/fork` of `parent`, as its log begins.
+fn codex_fork(host: &Host, parent: &str, id: &str, said: &str) {
+    let path = format!(".codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-{parent}.jsonl");
+    let length = std::fs::metadata(host.dir.path().join(path)).map_or(0, |m| m.len());
+    let meta = serde_json::json!({"type": "session_meta", "payload": {"id": id,
+        "history_base": {"thread_id": parent, "end_byte_offset": length}}});
+    host.codex(id, &[meta.to_string(), codex_said("user_message", 5, said)]);
+}
+
+#[tokio::test]
+async fn a_codex_fork_is_read_with_what_came_before_it_once() {
+    let host = Host::new();
+    let parent = codex_said("user_message", 1, "the task");
+    host.codex("x-1", std::slice::from_ref(&parent));
+    codex_fork(&host, "x-1", "x-2", "in the fork");
+    host.codex(
+        "x-1",
+        &[parent, codex_said("user_message", 9, "the parent goes on")],
+    );
+
+    let page = host.page(ask(AgentKind::Codex, &["x-2"]), None, 10).await;
+    let said: Vec<&str> = page.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(said, ["the task", "in the fork"]);
+    assert!(page.gaps.is_empty(), "{:?}", page.gaps);
+
+    let written = host
+        .write("s-1", vec![ask(AgentKind::Codex, &["x-1", "x-2"])])
+        .await;
+    assert_eq!(
+        texts(&written.latest),
+        [
+            (1, "the task"),
+            (2, "the parent goes on"),
+            (3, "in the fork")
+        ]
+    );
+    assert!(written.gaps.is_empty(), "{:?}", written.gaps);
+}
+
+#[tokio::test]
+async fn a_fork_whose_parent_is_gone_names_the_gap() {
+    let host = Host::new();
+    codex_fork(&host, "x-1", "x-2", "in the fork");
+
+    let page = host.page(ask(AgentKind::Codex, &["x-2"]), None, 10).await;
+    assert_eq!(page.total, 1);
+    assert_eq!(
+        page.gaps,
+        ["What came before a /fork in the conversation of Codex could not be found."]
+    );
 }

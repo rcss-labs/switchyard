@@ -229,7 +229,10 @@ pub async fn until(what: &str, mut check: impl FnMut() -> bool) {
 
 impl Rig {
     pub async fn stop_core(&mut self) {
-        self.core.take().unwrap().stop().await;
+        let core = self.core.take().unwrap();
+        tokio::time::timeout(Duration::from_secs(60), core.stop())
+            .await
+            .expect("Core did not stop");
     }
 
     pub async fn start_core(&mut self) {
@@ -355,6 +358,19 @@ impl Cli {
 
     pub fn is_running(&mut self) -> bool {
         self.0.try_wait().unwrap().is_none()
+    }
+
+    /// Ends it as `yard run` does: asked first, so that it can write what it still has to.
+    pub fn stop(&mut self) {
+        // SAFETY: signals the process group this test made and still holds.
+        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGTERM) };
+        for _ in 0..300 {
+            if !self.is_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.end();
     }
 
     pub fn end(&mut self) {
@@ -573,7 +589,7 @@ async fn serve(
                 }
             }
         };
-        cli.end();
+        cli.stop();
         causes.lock().unwrap().push(cause.into());
         let mut report = json!({"session_id": session, "run_id": launch.run_id, "cause": cause});
         if let Some(code) = code {

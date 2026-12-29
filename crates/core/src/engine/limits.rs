@@ -3,7 +3,9 @@
 //! an app types one line into an agent that a limit had stopped.
 
 use super::kinds::{can, limit_kinds};
+use super::on_limit::{AtLimit, Typing};
 use super::questions::agent_of;
+use super::wind_down::{is_wind_down, Typed};
 use super::*;
 use chrono::{Local, TimeDelta};
 use serde::Deserialize;
@@ -24,7 +26,7 @@ const MOST_IN_A_ROW: u32 = 3;
 const CONTINUE_AFTER: TimeDelta = TimeDelta::minutes(1);
 /// Claude Code goes on by itself; it gets this long first.
 const CLAUDE_FIRST: TimeDelta = TimeDelta::minutes(3);
-const BETWEEN_AGENTS: TimeDelta = TimeDelta::seconds(20);
+pub(super) const BETWEEN_AGENTS: TimeDelta = TimeDelta::seconds(20);
 /// The app answers a `terminal_type` within this, or it did not type.
 const ANSWER_WITHIN: TimeDelta = TimeDelta::seconds(30);
 /// A log written this long after a limit stopped the agent says that it went on.
@@ -188,8 +190,11 @@ fn shown_window(minutes: u32, figure: &Figure, now: DateTime<Utc>) -> LimitWindo
     window
 }
 
+/// The limit stop of an agent as it is kept, for a switch that may have to be taken back.
+pub(super) type KeptStop = Stop;
+
 #[derive(Clone, serde::Serialize, Deserialize)]
-struct Stop {
+pub(super) struct Stop {
     stop: LimitStop,
     at: DateTime<Utc>,
     /// An app was asked to type, or the owner was told: nothing more is tried.
@@ -313,6 +318,7 @@ pub(super) struct LimitsWatch {
     file: PathBuf,
     state: Mutex<State>,
     passing: Mutex<Passing>,
+    pub(super) at_limit: AtLimit,
 }
 
 impl LimitsWatch {
@@ -323,11 +329,13 @@ impl LimitsWatch {
             file,
             state: Mutex::new(state),
             passing: Mutex::default(),
+            at_limit: AtLimit::default(),
         }
     }
 
     /// An agent that was removed.
     pub(super) fn forget(&self, id: &str) {
+        self.at_limit.forget(id);
         {
             let mut passing = self.passing.lock().unwrap();
             passing.submitted.remove(id);
@@ -484,7 +492,7 @@ fn delay(stop: &Stop) -> TimeDelta {
     }
 }
 
-fn clock(at: DateTime<Utc>) -> String {
+pub(super) fn clock(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%H:%M").to_string()
 }
 
@@ -586,6 +594,18 @@ impl Engine {
 
     /// What one hook event of an agent says about limits.
     pub(super) fn watch_limits(&self, session: &Session, event: &HookEvent) {
+        // An engine that was started by itself has begun.
+        if agent_of(&event.payload).is_none() {
+            self.limits.at_limit.heard(&session.id);
+        }
+        // Of every engine: a switch asks the app about the prompt line since this.
+        if event.event == "UserPromptSubmit" && agent_of(&event.payload).is_none() {
+            let now = self.now();
+            let mut passing = self.limits.passing.lock().unwrap();
+            passing.submitted.insert(session.id.clone(), now);
+            drop(passing);
+            self.keep_submitted(&session.id, now);
+        }
         if !can(session.agent).limits || agent_of(&event.payload).is_some() {
             return;
         }
@@ -614,13 +634,10 @@ impl Engine {
                 }
             }
             "UserPromptSubmit" => {
-                let now = self.now();
-                let resumed = {
-                    let mut passing = self.limits.passing.lock().unwrap();
-                    passing.submitted.insert(id.to_string(), now);
-                    passing.resuming.remove(id)
-                };
-                let owners = !resumed && event.payload["prompt"] != CONTINUE;
+                let resumed = self.limits.passing.lock().unwrap().resuming.remove(id);
+                let prompt = &event.payload["prompt"];
+                let ours = *prompt == CONTINUE || prompt.as_str().is_some_and(is_wind_down);
+                let owners = !resumed && !ours;
                 let known = {
                     let state = self.limits.state.lock().unwrap();
                     state.stops.contains_key(id) || state.continued.contains_key(id)
@@ -637,6 +654,19 @@ impl Engine {
             }
             _ => {}
         }
+    }
+
+    /// When the agent last took a message, as far as this Core has heard.
+    pub(super) fn last_submitted(&self, id: &str) -> Option<DateTime<Utc>> {
+        let heard = self
+            .limits
+            .passing
+            .lock()
+            .unwrap()
+            .submitted
+            .get(id)
+            .copied();
+        heard.or_else(|| self.kept_submitted(id))
     }
 
     /// Something of the owner waits at the agent's prompt, unsent: a line that Switchyard types
@@ -664,7 +694,7 @@ impl Engine {
         });
     }
 
-    fn end_limit_stop(&self, id: &str) {
+    pub(super) fn end_limit_stop(&self, id: &str) {
         if !self.limits.state.lock().unwrap().stops.contains_key(id) {
             return;
         }
@@ -683,6 +713,7 @@ impl Engine {
             passing.passed.remove(&session.id);
             passing.submitted.get(&session.id).copied()
         };
+        self.limits.at_limit.stopped(&session.id, at);
         let stop = self.limits.change(|state| {
             let continued = state.continued.get(&session.id).copied().unwrap_or(0);
             let stop = Stop {
@@ -746,10 +777,55 @@ impl Engine {
         state.spent.iter().find(of_it).map(|s| (s.until, s.known))
     }
 
-    // For the paused tab of the engine that a switch leaves, which is not written yet.
-    #[allow(dead_code)]
     pub(super) fn spent_until(&self, agent: AgentKind, host: &str) -> Option<DateTime<Utc>> {
         self.spent(agent, host).map(|(until, _)| until)
+    }
+
+    /// The agents that a limit stopped, the longest stopped first.
+    pub(super) fn limit_stops_by_age(&self) -> Vec<(String, DateTime<Utc>)> {
+        let state = self.limits.state.lock().unwrap();
+        let mut all: Vec<(String, DateTime<Utc>)> = state
+            .stops
+            .iter()
+            .map(|(id, stop)| (id.clone(), stop.at))
+            .collect();
+        all.sort_by_key(|(id, at)| (*at, id.clone()));
+        all
+    }
+
+    /// Something of the owner is at the prompt, or the program was started again since.
+    pub(super) fn owner_wrote_at_limit(&self, id: &str) -> bool {
+        let state = self.limits.state.lock().unwrap();
+        state
+            .stops
+            .get(id)
+            .is_some_and(|stop| stop.owner_wrote || stop.relaunched)
+    }
+
+    /// Core has heard all of the agent since its stop: not after its computer was away.
+    pub(super) fn heard_since_stop(&self, id: &str) -> bool {
+        self.limits.passing.lock().unwrap().sure.contains(id)
+    }
+
+    pub(super) fn kept_stop(&self, id: &str) -> Option<KeptStop> {
+        self.limits.state.lock().unwrap().stops.get(id).cloned()
+    }
+
+    pub(super) fn restore_stop(&self, id: &str, stop: KeptStop) {
+        self.limits.change(|state| {
+            state.stops.insert(id.to_string(), stop);
+        });
+        let _ = self.update_session(id, |_| true);
+    }
+
+    /// The limit of a waiting agent is over, though its stop may name no reset.
+    pub(super) fn reset_is_past(&self, id: &str) {
+        let now = self.now();
+        let mut passing = self.limits.passing.lock().unwrap();
+        if !passing.passed.contains_key(id) {
+            passing.passed.insert(id.to_string(), now);
+            passing.changed = true;
+        }
     }
 
     /// Claude Code's limit event names no time: it is read from the end of its log, which may be
@@ -1156,9 +1232,6 @@ impl Engine {
         let now = self.now();
         self.note_passed_and_unheard(now);
         self.drop_unanswered(now);
-        if !self.settings().continue_after_limit {
-            return;
-        }
         let mut due: Vec<(DateTime<Utc>, String)> = {
             let state = self.limits.state.lock().unwrap();
             let passing = self.limits.passing.lock().unwrap();
@@ -1173,6 +1246,12 @@ impl Engine {
                 .collect()
         };
         due.sort();
+        let all_of_them = self.settings().continue_after_limit;
+        due.retain(|(_, id)| match self.typing_after_limit(id) {
+            Typing::AsBefore => all_of_them,
+            Typing::Continue => true,
+            Typing::Hold => false,
+        });
         // Nothing is typed into a program that was started again, whatever it does now.
         let again: Vec<String> = {
             let state = self.limits.state.lock().unwrap();
@@ -1340,6 +1419,12 @@ impl Engine {
 
     /// `terminals.typed`.
     pub(super) fn terminals_typed(&self, answer: TerminalTyped) -> ApiResult {
+        // A waiting switch asked: nothing is counted or said for a limit.
+        let waits = self.switches.typing.lock().unwrap().remove(&answer.type_id);
+        if let Some(waits) = waits {
+            let _ = waits.send(Typed::of(&answer));
+            return empty();
+        }
         let now = self.now();
         let asked = {
             let mut passing = self.limits.passing.lock().unwrap();
@@ -1436,7 +1521,9 @@ pub(super) async fn limits_loop(engine: Arc<Engine>) {
         }
         engine.read_codex_limits().await;
         engine.ask_logs_for_guesses();
+        engine.on_limit_step();
         engine.continue_after_limit().await;
+        engine.watch_waiting_switches();
         engine.publish_limits();
     }
 }
