@@ -587,6 +587,7 @@ mod tests {
         UsageEntry {
             day: today(),
             session_id: "s1".into(),
+            agent: None,
             model: model.map(str::to_string),
             usage: TokenUsage {
                 input_tokens: 100,
@@ -725,6 +726,7 @@ mod tests {
         UsageEntry {
             day: day.parse().unwrap(),
             session_id: id.into(),
+            agent: None,
             model: Some(model.into()),
             usage: TokenUsage {
                 input_tokens: input,

@@ -671,3 +671,33 @@ async fn a_full_at_that_has_passed_is_taken_back() {
     assert_eq!(window["outlook"], "unknown", "{window}");
     next_of(&mut events, changed(false)).await;
 }
+
+/// A paused Codex engine is still an agent of its host: its logs are read while Claude works.
+#[tokio::test(flavor = "multi_thread")]
+async fn limits_of_codex_are_read_while_it_is_paused() {
+    let mut rig = rig().await;
+    let id = claude(&mut rig).await;
+    let store = rig.store();
+    let mut session = store
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    let paused = json!({"agent": "codex", "conversation_id": "c-paused"});
+    session
+        .engines
+        .push(serde_json::from_value(paused).unwrap());
+    store.upsert_session(&session).unwrap();
+    // The reads of an idle computer are minutes apart: a read of a paused Codex engine is not.
+    let resets = (now(&rig) + TimeDelta::hours(2)).timestamp();
+    let window = json!({"used_percent": 42.0, "window_minutes": 300, "resets_at": resets});
+    codex_log(
+        &rig,
+        "c-paused",
+        &[token_count(now(&rig), window, Value::Null)],
+    );
+    later(&rig, MINUTE);
+    let found = codex_windows(&mut rig, 1).await;
+    assert_eq!(found[0]["used_percent"], 42.0);
+}

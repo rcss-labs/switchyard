@@ -771,12 +771,10 @@ impl Engine {
             .unwrap_or_default()
             .into_iter()
             .filter(|s| {
-                // Claude's figures come with its status line.
-                let in_logs = match s.agent {
-                    AgentKind::Codex => true,
-                    AgentKind::Claude | AgentKind::Opencode => false,
-                };
-                in_logs && !is_over(s.state)
+                // A paused Codex engine is an agent of its host too, so its logs are read.
+                let has_codex = s.agent == AgentKind::Codex
+                    || s.engines.iter().any(|tab| tab.agent == AgentKind::Codex);
+                has_codex && !is_over(s.state)
             })
             .collect();
         {
@@ -794,7 +792,11 @@ impl Engine {
         hosts.entry(LOCAL_HOST).or_default();
         for session in &sessions {
             let agents = hosts.entry(&session.host).or_default();
-            if let Some(conversation) = &session.conversation_id {
+            // Only the working engine's conversation is asked: a stop found in a paused one's log
+            // would be taken for the session's.
+            if let (AgentKind::Codex, Some(conversation)) =
+                (session.agent, &session.conversation_id)
+            {
                 agents.push((session.id.clone(), conversation.clone()));
             }
         }

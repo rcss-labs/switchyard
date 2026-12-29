@@ -61,6 +61,22 @@ impl Engine {
         }
     }
 
+    /// The OpenCode program that a read on `host` starts: the owner's choice there, else `None`,
+    /// so that the Runner finds its own. A choice that stopped working is not used either.
+    pub(super) async fn opencode_for(&self, host: &str, ws: &Workspace) -> Option<String> {
+        if host == switchyard_proto::LOCAL_HOST {
+            let engine = self.arc();
+            return tokio::task::spawn_blocking(move || engine.program(AgentKind::Opencode).path)
+                .await
+                .ok()
+                .flatten();
+        }
+        self.chosen_program_on(host, ws, AgentKind::Opencode)
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// `hosts.check` of another computer, with the programs that agents start with there.
     pub(crate) async fn check_clis_on(
         &self,

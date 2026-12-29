@@ -115,6 +115,30 @@ def basic():
     return "Basic " + base64.b64encode(pair.encode()).decode()
 
 
+def page(messages, query):
+    """One page of a message list as 2.6.7 gives it: `order` is sent with the first page only, the
+    cursor carries it on. The last page still has a cursor; the one after it is empty. With
+    FAKE_OPENCODE_REPEAT_CURSOR the next cursor is always the one that was asked for."""
+    cursor = query.get("cursor", [None])[0]
+    if cursor is None:
+        order, start = query.get("order", ["asc"])[0], 0
+    else:
+        order, _, offset = cursor.partition(":")
+        start = int(offset)
+    limit = int(query.get("limit", ["50"])[0])
+    listed = list(reversed(messages)) if order == "desc" else list(messages)
+    following = "%s:%d" % (order, start + limit)
+    if switch("REPEAT_CURSOR"):
+        following = cursor or "%s:0" % order
+    return {
+        "data": listed[start : start + limit],
+        "cursor": {
+            "previous": "%s:%d" % (order, max(0, start - limit)) if start > 0 else None,
+            "next": following,
+        },
+    }
+
+
 def now():
     return int(time.time() * 1000)
 
@@ -453,8 +477,9 @@ class Handler(BaseHTTPRequestHandler):
         if rest in (["message"], ["inbox"]) and method == "GET":
             if state.lists_refused:
                 return 500, error("UnknownError", "the database is busy")
-            held = state.messages if rest == ["message"] else state.inbox
-            return 200, {"data": held.get(sid, [])}
+            if rest == ["message"]:
+                return 200, page(state.messages.get(sid, []), query)
+            return 200, {"data": state.inbox.get(sid, [])}
         if rest == ["prompt"] and method == "POST":
             if not isinstance(body.get("text"), str):
                 return 400, error("InvalidRequestError", 'Missing key\n  at ["text"]')

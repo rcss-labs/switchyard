@@ -56,6 +56,40 @@ const MIGRATIONS: &[&str] = &[
         created_at TEXT, ended_at TEXT, pull_request INTEGER NOT NULL DEFAULT 0);
      CREATE TABLE core_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL);
      CREATE TABLE recording_gaps (start TEXT NOT NULL, end TEXT NOT NULL);",
+    // 4: usage for each engine of an agent. Rows from before get the engine the agent has now: of
+    // its session, which version 2 had without a history row, else of its history. '' is an agent
+    // that is gone and of which the engine was never recorded.
+    "CREATE TABLE usage_by_engine (
+        session_id TEXT NOT NULL, day TEXT NOT NULL, agent TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+        estimated_cost_usd REAL NOT NULL, unpriced_models TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (session_id, day, agent));
+     INSERT INTO usage_by_engine
+        SELECT session_id, day,
+            COALESCE((SELECT agent FROM sessions WHERE id = u.session_id),
+                     (SELECT h.agent FROM session_history AS h WHERE h.session_id = u.session_id), ''),
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+            estimated_cost_usd, unpriced_models
+        FROM usage AS u;
+     DROP TABLE usage;
+     ALTER TABLE usage_by_engine RENAME TO usage;
+     CREATE TABLE usage_models_by_engine (
+        session_id TEXT NOT NULL, day TEXT NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+        estimated_cost_usd REAL NOT NULL, unpriced_models TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (session_id, day, agent, model));
+     INSERT INTO usage_models_by_engine
+        SELECT session_id, day,
+            COALESCE((SELECT agent FROM sessions WHERE id = u.session_id),
+                     (SELECT h.agent FROM session_history AS h WHERE h.session_id = u.session_id), ''),
+            model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+            estimated_cost_usd, unpriced_models
+        FROM usage_models AS u;
+     DROP TABLE usage_models;
+     ALTER TABLE usage_models_by_engine RENAME TO usage_models;
+     CREATE INDEX usage_models_day ON usage_models (day);",
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {

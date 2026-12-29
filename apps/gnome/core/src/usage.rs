@@ -1110,6 +1110,7 @@ mod tests {
         UsageEntry {
             day: day("2026-12-22"),
             session_id: session.into(),
+            agent: None,
             model: Some("m".into()),
             usage: TokenUsage {
                 input_tokens: input,

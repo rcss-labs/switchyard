@@ -129,3 +129,36 @@ async fn a_hook_on_another_computer_is_answered_from_here() {
     say_yes(&mut rig, &id, &q).await;
     allows(&ended(child).await);
 }
+
+/// A `yard hook event` of a Stop, as a hook of a CLI that runs in the run `run_id`.
+fn stop_of_run(socket: &Path, session: &str, run_id: &str) -> Child {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+        .args(["hook", "event", "--agent", "claude", "--session", session])
+        .env("SWITCHYARD_SOCKET", socket)
+        .env("SWITCHYARD_RUN_ID", run_id)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(br#"{"hook_event_name":"Stop"}"#).unwrap();
+    child
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hook_sends_the_run_of_its_environment() {
+    let mut rig = rig().await;
+    let id = id_of(
+        &rig.scratch(json!({"agent": "claude", "first_prompt": "x"}))
+            .await,
+    );
+    let run = rig.yard(&id).await.launch().run_id;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+
+    says_nothing(&ended(stop_of_run(&rig.cfg.socket_path, &id, "a-run-that-is-over")).await);
+    assert_eq!(rig.session(&id).await["state"], "running");
+
+    says_nothing(&ended(stop_of_run(&rig.cfg.socket_path, &id, &run)).await);
+    assert_ne!(rig.session(&id).await["state"], "running");
+}

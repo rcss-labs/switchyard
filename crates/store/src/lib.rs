@@ -784,22 +784,23 @@ impl Store {
 
     // ---- Usage ----
 
-    /// Records the latest cumulative usage of `session_id` for `day`, REPLACING any
-    /// earlier figure for that pair. This is deliberately not additive: intake
+    /// Records the latest cumulative usage of an engine of `session_id` for `day`, REPLACING any
+    /// earlier figure for them. This is deliberately not additive: intake
     /// re-parses transcripts and reports running totals, so ingesting the same
     /// transcript twice leaves the numbers unchanged. Pass totals, never deltas.
     pub fn set_usage_total(
         &self,
         session_id: &str,
+        agent: AgentKind,
         day: NaiveDate,
         usage: &TokenUsage,
     ) -> Result<()> {
         self.conn().execute(
             "INSERT INTO usage (session_id, day, input_tokens, output_tokens,
                                 cache_read_tokens, cache_write_tokens, estimated_cost_usd,
-                                unpriced_models)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(session_id, day) DO UPDATE SET
+                                unpriced_models, agent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(session_id, day, agent) DO UPDATE SET
                input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
                cache_read_tokens = excluded.cache_read_tokens,
                cache_write_tokens = excluded.cache_write_tokens,
@@ -813,35 +814,46 @@ impl Store {
                 to_i64(usage.cache_read_tokens),
                 to_i64(usage.cache_write_tokens),
                 usage.estimated_cost_usd,
-                serde_json::to_string(&usage.unpriced_models)?
+                serde_json::to_string(&usage.unpriced_models)?,
+                enum_text(&agent)
             ],
         )?;
         Ok(())
     }
 
-    /// Replaces ALL usage rows of a session (totals and models, every day) in one transaction.
-    /// A day that is not in `days` is removed, so a session never has days cut in two ways.
-    pub fn replace_session_usage(&self, session_id: &str, days: &UsageDays) -> Result<()> {
+    /// Replaces ALL usage rows of one engine of a session (totals and models, every day) in one
+    /// transaction. A day that is not in `days` is removed, so an engine never has days cut in two
+    /// ways.
+    pub fn replace_session_usage(
+        &self,
+        session_id: &str,
+        agent: AgentKind,
+        days: &UsageDays,
+    ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM usage WHERE session_id = ?1", [session_id])?;
         tx.execute(
-            "DELETE FROM usage_models WHERE session_id = ?1",
-            [session_id],
+            "DELETE FROM usage WHERE session_id = ?1 AND agent = ?2",
+            params![session_id, enum_text(&agent)],
+        )?;
+        tx.execute(
+            "DELETE FROM usage_models WHERE session_id = ?1 AND agent = ?2",
+            params![session_id, enum_text(&agent)],
         )?;
         for (day, (total, models)) in days {
-            write_usage_day(&tx, session_id, *day, total, models)?;
+            write_usage_day(&tx, session_id, agent, *day, total, models)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Records the latest cumulative usage of a session for a day, in total and by model, in one
-    /// step. The model rows of that (session, day) are replaced: a model that is no longer in
+    /// Records the latest cumulative usage of an engine of a session for a day, in total and by
+    /// model, in one step. The model rows of that (session, day, engine) are replaced: a model that is no longer in
     /// `models` disappears, and a day recorded without models now has only model rows.
     pub fn set_usage_day(
         &self,
         session_id: &str,
+        agent: AgentKind,
         day: NaiveDate,
         total: &TokenUsage,
         models: &std::collections::BTreeMap<String, TokenUsage>,
@@ -849,79 +861,77 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "DELETE FROM usage_models WHERE session_id = ?1 AND day = ?2",
-            params![session_id, day.to_string()],
+            "DELETE FROM usage_models WHERE session_id = ?1 AND day = ?2 AND agent = ?3",
+            params![session_id, day.to_string(), enum_text(&agent)],
         )?;
-        write_usage_day(&tx, session_id, day, total, models)?;
+        write_usage_day(&tx, session_id, agent, day, total, models)?;
         tx.commit()?;
         Ok(())
     }
 
-    /// What is recorded for one session and day, or None.
+    /// What is recorded for one session and day, all engines together, or None.
     pub fn usage_for_session_day(
         &self,
         session_id: &str,
         day: NaiveDate,
     ) -> Result<Option<TokenUsage>> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                        estimated_cost_usd, unpriced_models
-                 FROM usage WHERE session_id = ?1 AND day = ?2",
-                params![session_id, day.to_string()],
-                |r| {
-                    Ok(TokenUsage {
-                        input_tokens: r.get::<_, i64>(0)? as u64,
-                        output_tokens: r.get::<_, i64>(1)? as u64,
-                        cache_read_tokens: r.get::<_, i64>(2)? as u64,
-                        cache_write_tokens: r.get::<_, i64>(3)? as u64,
-                        estimated_cost_usd: r.get(4)?,
-                        unpriced_models: parse_models(&r.get::<_, String>(5)?),
-                    })
-                },
-            )
-            .optional()?)
+        let day = day.to_string();
+        let recorded: bool = self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM usage WHERE session_id = ?1 AND day = ?2)",
+            [session_id, &day],
+            |r| r.get(0),
+        )?;
+        if !recorded {
+            return Ok(None);
+        }
+        self.sum_usage("WHERE session_id = ?1 AND day = ?2", &[session_id, &day])
+            .map(Some)
     }
 
     /// Sum over all sessions for one day (zeros when there is none).
     pub fn usage_for_day(&self, day: NaiveDate) -> Result<TokenUsage> {
-        self.sum_usage("WHERE day = ?1", &day.to_string())
+        self.sum_usage("WHERE day = ?1", &[&day.to_string()])
     }
 
     /// Sum over all days for one session (zeros when there is none).
     pub fn usage_for_session(&self, session_id: &str) -> Result<TokenUsage> {
-        self.sum_usage("WHERE session_id = ?1", session_id)
+        self.sum_usage("WHERE session_id = ?1", &[session_id])
     }
 
-    /// Per-session totals for one day. Sessions without usage that day are absent.
+    /// Sum over all days for one engine of a session.
+    pub fn usage_for_session_engine(
+        &self,
+        session_id: &str,
+        agent: AgentKind,
+    ) -> Result<TokenUsage> {
+        self.sum_usage(
+            "WHERE session_id = ?1 AND agent = ?2",
+            &[session_id, &enum_text(&agent)],
+        )
+    }
+
+    /// Per-session totals for one day, all engines together. Sessions without usage that day are
+    /// absent.
     pub fn usage_by_session_for_day(
         &self,
         day: NaiveDate,
     ) -> Result<std::collections::BTreeMap<String, TokenUsage>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT session_id, input_tokens, output_tokens, cache_read_tokens,
-                    cache_write_tokens, estimated_cost_usd, unpriced_models
-             FROM usage WHERE day = ?1",
-        )?;
-        let rows = stmt.query_map([day.to_string()], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                TokenUsage {
-                    input_tokens: r.get::<_, i64>(1)? as u64,
-                    output_tokens: r.get::<_, i64>(2)? as u64,
-                    cache_read_tokens: r.get::<_, i64>(3)? as u64,
-                    cache_write_tokens: r.get::<_, i64>(4)? as u64,
-                    estimated_cost_usd: r.get(5)?,
-                    unpriced_models: parse_models(&r.get::<_, String>(6)?),
-                },
-            ))
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let day = day.to_string();
+        let ids: Vec<String> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare("SELECT DISTINCT session_id FROM usage WHERE day = ?1")?;
+            let rows = stmt.query_map([&day], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        ids.into_iter()
+            .map(|id| {
+                let total = self.sum_usage("WHERE session_id = ?1 AND day = ?2", &[&id, &day])?;
+                Ok((id, total))
+            })
+            .collect()
     }
 
-    fn sum_usage(&self, filter: &str, arg: &str) -> Result<TokenUsage> {
+    fn sum_usage(&self, filter: &str, args: &[&str]) -> Result<TokenUsage> {
         let conn = self.conn();
         let mut total = conn.query_row(
             &format!(
@@ -929,7 +939,7 @@ impl Store {
                         COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
                         COALESCE(SUM(estimated_cost_usd),0.0) FROM usage {filter}"
             ),
-            [arg],
+            rusqlite::params_from_iter(args),
             |r| {
                 Ok(TokenUsage {
                     input_tokens: r.get::<_, i64>(0)? as u64,
@@ -942,7 +952,7 @@ impl Store {
             },
         )?;
         let mut stmt = conn.prepare(&format!("SELECT unpriced_models FROM usage {filter}"))?;
-        let lists = stmt.query_map([arg], |r| r.get::<_, String>(0))?;
+        let lists = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0))?;
         let mut models = std::collections::BTreeSet::new();
         for list in lists {
             models.extend(parse_models(&list?));
@@ -961,6 +971,7 @@ pub type UsageDays = std::collections::BTreeMap<
 fn write_usage_day(
     tx: &Transaction<'_>,
     session_id: &str,
+    agent: AgentKind,
     day: NaiveDate,
     total: &TokenUsage,
     models: &std::collections::BTreeMap<String, TokenUsage>,
@@ -968,8 +979,8 @@ fn write_usage_day(
     for (model, usage) in models {
         tx.execute(
             "INSERT INTO usage_models (session_id, day, model, input_tokens, output_tokens,
-                cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                cache_read_tokens, cache_write_tokens, estimated_cost_usd, unpriced_models, agent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 session_id,
                 day.to_string(),
@@ -979,16 +990,17 @@ fn write_usage_day(
                 to_i64(usage.cache_read_tokens),
                 to_i64(usage.cache_write_tokens),
                 usage.estimated_cost_usd,
-                serde_json::to_string(&usage.unpriced_models)?
+                serde_json::to_string(&usage.unpriced_models)?,
+                enum_text(&agent)
             ],
         )?;
     }
     tx.execute(
         "INSERT INTO usage (session_id, day, input_tokens, output_tokens,
                             cache_read_tokens, cache_write_tokens, estimated_cost_usd,
-                            unpriced_models)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT(session_id, day) DO UPDATE SET
+                            unpriced_models, agent)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(session_id, day, agent) DO UPDATE SET
            input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
            cache_read_tokens = excluded.cache_read_tokens,
            cache_write_tokens = excluded.cache_write_tokens,
@@ -1002,7 +1014,8 @@ fn write_usage_day(
             to_i64(total.cache_read_tokens),
             to_i64(total.cache_write_tokens),
             total.estimated_cost_usd,
-            serde_json::to_string(&total.unpriced_models)?
+            serde_json::to_string(&total.unpriced_models)?,
+            enum_text(&agent)
         ],
     )?;
     Ok(())

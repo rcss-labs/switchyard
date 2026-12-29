@@ -441,19 +441,51 @@ fn source_item_session_link_survives_upsert() {
 #[test]
 fn usage_totals_replace_instead_of_double_counting() {
     let store = Store::open_in_memory().unwrap();
-    store.set_usage_total("s1", day(1), &usage(10)).unwrap();
-    store.set_usage_total("s1", day(1), &usage(10)).unwrap();
+    store
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(1),
+            &usage(10),
+        )
+        .unwrap();
+    store
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(1),
+            &usage(10),
+        )
+        .unwrap();
     assert_eq!(store.usage_for_day(day(1)).unwrap().input_tokens, 10);
-    store.set_usage_total("s1", day(1), &usage(25)).unwrap();
+    store
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(1),
+            &usage(25),
+        )
+        .unwrap();
     assert_eq!(store.usage_for_day(day(1)).unwrap().input_tokens, 25);
 }
 
 #[test]
 fn usage_for_day_sums_sessions_and_is_per_day() {
     let store = Store::open_in_memory().unwrap();
-    store.set_usage_total("s1", day(1), &usage(10)).unwrap();
-    store.set_usage_total("s2", day(1), &usage(5)).unwrap();
-    store.set_usage_total("s1", day(2), &usage(7)).unwrap();
+    store
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(1),
+            &usage(10),
+        )
+        .unwrap();
+    store
+        .set_usage_total("s2", switchyard_proto::AgentKind::Claude, day(1), &usage(5))
+        .unwrap();
+    store
+        .set_usage_total("s1", switchyard_proto::AgentKind::Claude, day(2), &usage(7))
+        .unwrap();
     let total = store.usage_for_day(day(1)).unwrap();
     assert_eq!(total.input_tokens, 15);
     assert_eq!(total.output_tokens, 4);
@@ -517,9 +549,20 @@ fn usage_by_session_for_a_day_keeps_unpriced_models() {
     a.unpriced_models = vec!["mystery-1".into()];
     let mut b = usage(5);
     b.unpriced_models = vec!["mystery-1".into(), "other".into()];
-    store.set_usage_total("s1", day(1), &a).unwrap();
-    store.set_usage_total("s2", day(1), &b).unwrap();
-    store.set_usage_total("s1", day(2), &usage(99)).unwrap();
+    store
+        .set_usage_total("s1", switchyard_proto::AgentKind::Claude, day(1), &a)
+        .unwrap();
+    store
+        .set_usage_total("s2", switchyard_proto::AgentKind::Claude, day(1), &b)
+        .unwrap();
+    store
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &usage(99),
+        )
+        .unwrap();
 
     let by_session = store.usage_by_session_for_day(day(1)).unwrap();
     assert_eq!(by_session.len(), 2);
@@ -725,7 +768,13 @@ fn the_agent_of_a_session_deleted_before_the_upgrade_is_told_from_its_models() {
         let store = Store::open(&path).unwrap();
         let models = by_model(&[("gpt-5.1", 10)]);
         store
-            .set_usage_day("gone", day(2), &model_usage(10), &models)
+            .set_usage_day(
+                "gone",
+                switchyard_proto::AgentKind::Claude,
+                day(2),
+                &model_usage(10),
+                &models,
+            )
             .unwrap();
     }
     let store = Store::open(&path).unwrap();
@@ -741,7 +790,14 @@ fn replacing_a_day_with_models_leaves_only_model_entries_and_drops_vanished_mode
         .upsert_session(&session("s1", SessionState::Running))
         .unwrap();
     // Recorded before models were kept.
-    store.set_usage_total("s1", day(2), &usage(30)).unwrap();
+    store
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &usage(30),
+        )
+        .unwrap();
     assert_eq!(
         entry_summary(&store, 1, 3, at(3, 0, 0)),
         [("s1".into(), 2, None, 30)]
@@ -760,7 +816,13 @@ fn replacing_a_day_with_models_leaves_only_model_entries_and_drops_vanished_mode
     };
     let first = by_model(&[("a", 10), ("b", 20)]);
     store
-        .set_usage_day("s1", day(2), &total(&first), &first)
+        .set_usage_day(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &total(&first),
+            &first,
+        )
         .unwrap();
     assert_eq!(
         entry_summary(&store, 1, 3, at(3, 0, 0)),
@@ -771,11 +833,23 @@ fn replacing_a_day_with_models_leaves_only_model_entries_and_drops_vanished_mode
     );
     // The same figures again change nothing; a model that is gone is removed.
     store
-        .set_usage_day("s1", day(2), &total(&first), &first)
+        .set_usage_day(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &total(&first),
+            &first,
+        )
         .unwrap();
     let second = by_model(&[("a", 15)]);
     store
-        .set_usage_day("s1", day(2), &total(&second), &second)
+        .set_usage_day(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &total(&second),
+            &second,
+        )
         .unwrap();
     assert_eq!(
         entry_summary(&store, 1, 3, at(3, 0, 0)),
@@ -784,7 +858,9 @@ fn replacing_a_day_with_models_leaves_only_model_entries_and_drops_vanished_mode
     // Totals used by usage.summary follow the same replacement, and equal the sum over models.
     assert_eq!(store.usage_for_day(day(2)).unwrap().input_tokens, 15);
     // Another day of the same session is replaced on its own.
-    store.set_usage_total("s1", day(1), &usage(7)).unwrap();
+    store
+        .set_usage_total("s1", switchyard_proto::AgentKind::Claude, day(1), &usage(7))
+        .unwrap();
     assert_eq!(entry_summary(&store, 1, 3, at(3, 0, 0)).len(), 2);
 }
 
@@ -796,11 +872,21 @@ fn history_covers_only_the_days_asked_for_and_skips_empty_days() {
         .unwrap();
     for d in 1..=5 {
         store
-            .set_usage_total("s1", day(d), &usage(d as u64))
+            .set_usage_total(
+                "s1",
+                switchyard_proto::AgentKind::Claude,
+                day(d),
+                &usage(d as u64),
+            )
             .unwrap();
     }
     store
-        .set_usage_total("s1", day(6), &TokenUsage::default())
+        .set_usage_total(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(6),
+            &TokenUsage::default(),
+        )
         .unwrap();
     let got = entry_summary(&store, 2, 4, at(6, 0, 0));
     assert_eq!(got.iter().map(|e| e.1).collect::<Vec<_>>(), [2, 3, 4]);
@@ -882,7 +968,9 @@ fn a_discarded_session_keeps_usage_and_only_name_agent_and_repository() {
     s.branch = Some("secret-branch-name".into());
     s.ended_at = Some(at(2, 9, 0));
     store.upsert_session_at(&s, at(2, 9, 0)).unwrap();
-    store.set_usage_total("s1", day(2), &usage(5)).unwrap();
+    store
+        .set_usage_total("s1", switchyard_proto::AgentKind::Claude, day(2), &usage(5))
+        .unwrap();
     store.delete_session("s1").unwrap();
 
     let history = history(&store, day(2), day(2), at(2, 12, 0));
@@ -947,7 +1035,13 @@ fn the_history_json_has_the_shape_of_the_contract() {
         .unwrap();
     let m = by_model(&[("claude-opus-5-5", 1)]);
     store
-        .set_usage_day("s1", day(2), &model_usage(1), &m)
+        .set_usage_day(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &model_usage(1),
+            &m,
+        )
         .unwrap();
     let h = history(&store, day(1), day(2), at(2, 9, 0));
     let v = serde_json::to_value(&h).unwrap();
@@ -986,18 +1080,35 @@ fn replacing_a_sessions_usage_swaps_every_day_and_model_and_leaves_other_session
     store
         .upsert_session(&session("s1", SessionState::Done))
         .unwrap();
-    store.set_usage_total("s1", day(1), &usage(5)).unwrap();
+    store
+        .set_usage_total("s1", switchyard_proto::AgentKind::Claude, day(1), &usage(5))
+        .unwrap();
     let old = by_model(&[("a", 10), ("b", 20)]);
     store
-        .set_usage_day("s1", day(2), &model_usage(30), &old)
+        .set_usage_day(
+            "s1",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &model_usage(30),
+            &old,
+        )
         .unwrap();
-    store.set_usage_total("s2", day(2), &usage(77)).unwrap();
+    store
+        .set_usage_total(
+            "s2",
+            switchyard_proto::AgentKind::Claude,
+            day(2),
+            &usage(77),
+        )
+        .unwrap();
 
     let new = BTreeMap::from([
         (day(2), (model_usage(12), by_model(&[("a", 12)]))),
         (day(3), (model_usage(8), by_model(&[("c", 8)]))),
     ]);
-    store.replace_session_usage("s1", &new).unwrap();
+    store
+        .replace_session_usage("s1", switchyard_proto::AgentKind::Claude, &new)
+        .unwrap();
 
     // Day 1 is gone, day 2 has only model a, day 3 is new; the other session is as it was.
     assert_eq!(
@@ -1010,7 +1121,9 @@ fn replacing_a_sessions_usage_swaps_every_day_and_model_and_leaves_other_session
     );
     assert_eq!(store.usage_for_session("s1").unwrap().input_tokens, 20);
     // Replacing with nothing clears the session.
-    store.replace_session_usage("s1", &BTreeMap::new()).unwrap();
+    store
+        .replace_session_usage("s1", switchyard_proto::AgentKind::Claude, &BTreeMap::new())
+        .unwrap();
     assert_eq!(
         store.usage_for_session("s1").unwrap(),
         TokenUsage::default()
@@ -1572,4 +1685,255 @@ fn an_older_file_gets_the_tables() {
         .unwrap();
     assert_eq!(store.cost_asked_at("work").unwrap(), Some(at));
     assert_eq!(store.anomalies().unwrap().len(), 1);
+}
+
+/// What version 3 of the schema added to `V1`, which has the column of version 2 already.
+const V3: &str = "CREATE TABLE usage_models (
+        session_id TEXT NOT NULL, day TEXT NOT NULL, model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+        estimated_cost_usd REAL NOT NULL, unpriced_models TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (session_id, day, model));
+     CREATE INDEX usage_models_day ON usage_models (day);
+     CREATE TABLE session_states (
+        session_id TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
+     CREATE INDEX session_states_session ON session_states (session_id, at);
+     CREATE TABLE session_history (
+        session_id TEXT PRIMARY KEY, name TEXT, agent TEXT, repo TEXT,
+        created_at TEXT, ended_at TEXT, pull_request INTEGER NOT NULL DEFAULT 0);
+     CREATE TABLE core_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL);
+     CREATE TABLE recording_gaps (start TEXT NOT NULL, end TEXT NOT NULL);";
+
+#[test]
+fn an_old_database_keeps_its_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yard.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(V1).unwrap();
+        conn.execute_batch(V3).unwrap();
+        // "live" has both records, "unrecorded" only its session (as when version 2 is upgraded in
+        // one go), "removed" only its history, "gone" neither.
+        for id in ["live", "unrecorded"] {
+            let mut s = session(id, SessionState::Running);
+            s.agent = AgentKind::Codex;
+            conn.execute(
+                "INSERT INTO sessions (id, state, agent, source_item_id, created_at, data)
+                 VALUES (?1, 'running', 'codex', NULL, '2026-01-02T03:04:05.000000Z', ?2)",
+                [id, &serde_json::to_string(&s).unwrap()],
+            )
+            .unwrap();
+        }
+        for (id, agent) in [("live", "codex"), ("removed", "claude")] {
+            conn.execute(
+                "INSERT INTO session_history (session_id, name, agent) VALUES (?1, 's', ?2)",
+                [id, agent],
+            )
+            .unwrap();
+        }
+        for id in ["live", "unrecorded", "removed", "gone"] {
+            for (d, input) in [("2026-01-02", 10), ("2026-01-03", 100)] {
+                conn.execute(
+                    "INSERT INTO usage VALUES (?1, ?2, ?3, 2, 3, 4, 0.5, '[\"new-model\"]')",
+                    rusqlite::params![id, d, input],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO usage_models VALUES (?1, '2026-01-02', 'm', 10, 2, 3, 4, 0.5, '[]')",
+                [id],
+            )
+            .unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    for id in ["live", "unrecorded", "removed", "gone"] {
+        assert_eq!(
+            store.usage_for_session(id).unwrap(),
+            TokenUsage {
+                input_tokens: 110,
+                output_tokens: 4,
+                cache_read_tokens: 6,
+                cache_write_tokens: 8,
+                estimated_cost_usd: 1.0,
+                unpriced_models: vec!["new-model".into()],
+            },
+            "{id}"
+        );
+    }
+    assert_eq!(store.usage_for_day(day(2)).unwrap().input_tokens, 40);
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let agents = |table: &str| -> Vec<(String, String, i64)> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT session_id, agent, SUM(input_tokens) FROM {table}
+                 GROUP BY session_id, agent ORDER BY session_id"
+            ))
+            .unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    let expected = |input: i64| {
+        [
+            ("gone", ""),
+            ("live", "codex"),
+            ("removed", "claude"),
+            ("unrecorded", "codex"),
+        ]
+        .map(|(id, agent)| (id.to_string(), agent.to_string(), input))
+    };
+    assert_eq!(agents("usage"), expected(110));
+    assert_eq!(agents("usage_models"), expected(10));
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    let history = history(&store, day(1), day(4), at(4, 12, 0));
+    let named: std::collections::BTreeSet<(&str, Option<AgentKind>)> = history
+        .entries
+        .iter()
+        .map(|e| (e.session_id.as_str(), e.agent))
+        .collect();
+    let (claude, codex) = (Some(AgentKind::Claude), Some(AgentKind::Codex));
+    assert_eq!(
+        named.into_iter().collect::<Vec<_>>(),
+        [
+            ("gone", None),
+            ("live", codex),
+            ("removed", claude),
+            ("unrecorded", codex)
+        ]
+    );
+}
+
+fn input_of(store: &Store, id: &str, agent: AgentKind) -> u64 {
+    store
+        .usage_for_session_engine(id, agent)
+        .unwrap()
+        .input_tokens
+}
+
+#[test]
+fn a_new_reading_of_one_engine_leaves_the_other() {
+    use AgentKind::{Claude, Codex};
+    let store = Store::open_in_memory().unwrap();
+    let reading = |d: u32, model: &str, input: u64| {
+        BTreeMap::from([(day(d), (model_usage(input), by_model(&[(model, input)])))])
+    };
+    // the same model name in both engines: their rows still stay apart
+    store
+        .replace_session_usage("s1", Claude, &reading(2, "m", 10))
+        .unwrap();
+    store
+        .replace_session_usage("s1", Codex, &reading(2, "m", 200))
+        .unwrap();
+    assert_eq!(
+        (
+            input_of(&store, "s1", Claude),
+            input_of(&store, "s1", Codex)
+        ),
+        (10, 200)
+    );
+    let sums = || {
+        let of_session = store.usage_for_session("s1").unwrap().input_tokens;
+        let of_day = store.usage_for_day(day(2)).unwrap().input_tokens;
+        let by_session = store.usage_by_session_for_day(day(2)).unwrap();
+        let of_session_day = store.usage_for_session_day("s1", day(2)).unwrap();
+        [
+            of_session,
+            of_day,
+            by_session["s1"].input_tokens,
+            of_session_day.map_or(0, |u| u.input_tokens),
+        ]
+    };
+    assert_eq!(sums(), [210; 4]);
+
+    // another day in the new reading: only the engine's own days go
+    store
+        .replace_session_usage("s1", Claude, &reading(3, "m", 30))
+        .unwrap();
+    assert_eq!(
+        (
+            input_of(&store, "s1", Claude),
+            input_of(&store, "s1", Codex)
+        ),
+        (30, 200)
+    );
+    store
+        .set_usage_day(
+            "s1",
+            Claude,
+            day(2),
+            &model_usage(5),
+            &by_model(&[("m", 5)]),
+        )
+        .unwrap();
+    store
+        .set_usage_total("s1", Claude, day(2), &model_usage(6))
+        .unwrap();
+    assert_eq!(
+        (
+            input_of(&store, "s1", Claude),
+            input_of(&store, "s1", Codex)
+        ),
+        (36, 200)
+    );
+    let rows: Vec<(String, u64)> = store
+        .usage_by_agent_and_model()
+        .unwrap()
+        .into_iter()
+        .map(|row| (format!("{:?}", row.agent), row.usage.input_tokens))
+        .collect();
+    assert_eq!(
+        rows,
+        [("Some(Claude)".into(), 35), ("Some(Codex)".into(), 200)]
+    );
+
+    // what an agent reports itself adds to its own engine
+    let totals = UsageTotals {
+        conversation_id: "ses_1".into(),
+        model: "m".into(),
+        input_tokens: 7,
+        ..Default::default()
+    };
+    store
+        .count_usage("s1", AgentKind::Opencode, day(2), &totals)
+        .unwrap();
+    assert_eq!(input_of(&store, "s1", AgentKind::Opencode), 7);
+    assert_eq!(input_of(&store, "s1", Codex), 200);
+}
+
+#[test]
+fn the_history_names_each_engine_of_an_agent() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .upsert_session(&session("s1", SessionState::Running))
+        .unwrap();
+    store
+        .set_usage_day(
+            "s1",
+            AgentKind::Claude,
+            day(2),
+            &model_usage(10),
+            &by_model(&[("opus", 10)]),
+        )
+        .unwrap();
+    // the same day, without models
+    store
+        .set_usage_total("s1", AgentKind::Codex, day(2), &model_usage(200))
+        .unwrap();
+    let history = history(&store, day(1), day(3), at(3, 0, 0));
+    let parts: Vec<(Option<AgentKind>, Option<&str>, u64)> = history
+        .entries
+        .iter()
+        .map(|e| (e.agent, e.model.as_deref(), e.usage.input_tokens))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (Some(AgentKind::Claude), Some("opus"), 10),
+            (Some(AgentKind::Codex), None, 200),
+        ]
+    );
 }

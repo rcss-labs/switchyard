@@ -5,6 +5,7 @@ pub mod askpass;
 pub mod client;
 pub mod commands;
 pub mod connect;
+pub mod conversation;
 pub mod hook;
 pub mod install;
 pub mod opencode;

@@ -15,6 +15,7 @@ pub mod codex_config;
 pub mod link;
 pub mod logs;
 pub use switchyard_proto::linkkey;
+pub mod handover;
 pub mod limits;
 pub mod ops;
 pub mod peer;

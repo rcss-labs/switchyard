@@ -11,7 +11,6 @@
 //! a message (`detail=none`). Its id holds the conversation, the message and its kind, so that a
 //! search reads nothing else.
 
-mod parse;
 mod text;
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -21,13 +20,15 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
+use switchyard_conversation::{parse, LINE_BYTES};
 use switchyard_proto::{
     kinds, AgentKind, ConversationMessage, ConversationView, MessageKind, SearchConversation,
     SearchHit, SearchQuery, SearchResults, SearchStatus, LOCAL_HOST,
 };
 
-/// A longer line is passed over: it is a picture, or the output of a tool.
-const LINE_BYTES: usize = 8 * 1024 * 1024;
+/// What the index keeps of one message; the rest is cut.
+const TEXT_BYTES: usize = 64 * 1024;
+const OUTPUT_BYTES: usize = 16 * 1024;
 /// How much is read between two commits.
 const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 const END_BYTES: u64 = 256;
@@ -411,8 +412,8 @@ fn add(tx: &Transaction, conv: &mut Conversation, line: parse::Line) -> rusqlite
             continue;
         }
         let longest = match kind {
-            MessageKind::Owner | MessageKind::Agent => parse::TEXT_BYTES,
-            MessageKind::Command | MessageKind::Output => parse::OUTPUT_BYTES,
+            MessageKind::Owner | MessageKind::Agent => TEXT_BYTES,
+            MessageKind::Command | MessageKind::Output => OUTPUT_BYTES,
         };
         let (kept, was_cut) = cut(&text, longest);
         let id = (conv.id << MESSAGE_BITS) | (conv.messages << 2) | kind_code(kind);

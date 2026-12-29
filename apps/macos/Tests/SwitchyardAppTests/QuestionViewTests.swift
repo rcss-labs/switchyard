@@ -426,12 +426,15 @@ import FakeCoreKit
             try await shown.open(permission)
             try await shown.key("\u{19}", code: 48, .shift)
             try await shown.key(" ", code: 49)
+            // Closing alone would also be what a press outside the dropdown does.
+            #expect(await waitUntil { shown.server.state.answers.last?.answer == ["no": [:]] }, "\(shown.server.state.answers)")
             #expect(await waitUntil { !shown.store.questionOpen })
             try await shown.settle()
             #expect(shown.window.firstResponder === shown.terminal, "\(String(describing: shown.window.firstResponder))")
         }
     }
 
+    /// With the system's "Keyboard navigation", as on the CI machine, Tab also stops at every other button of the window.
     @Test func tabReachesTheButtonsAndSpacePressesThem() async throws {
         try await withTerminal { shown in
             try await shown.open(permission)
@@ -455,6 +458,9 @@ import FakeCoreKit
             var draft = AnswerDraft(); draft.text = "for the second"
             shown.store.questions.setDraft(draft, "s1", "p2")
             try await Task.sleep(for: .milliseconds(100))
+            // The new card's field takes the keyboard after 80 to 150 ms on the CI machine, well within the half
+            // second in which the card takes nothing.
+            #expect(await waitUntil { shown.window.firstResponder is NSTextView })
             func commandReturn(repeated: Bool) throws {
                 func event() throws -> NSEvent {
                     try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,

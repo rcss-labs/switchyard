@@ -3,6 +3,7 @@
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
+use crate::handover::{self, ConversationPage, EngineAsk, HandoverWritten};
 use crate::limits::LimitsRead;
 use crate::programs::ProgramFinder;
 use crate::server::Executor;
@@ -84,6 +85,29 @@ pub enum CodexConversation {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Home,
+    /// Reads the conversations of an agent's engines and writes its history file (`handover.rs`).
+    WriteHandover {
+        session_id: String,
+        folder: String,
+        title: String,
+        engines: Vec<EngineAsk>,
+        /// The owner's path of OpenCode on this computer; without it, `opencode` of their `PATH`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opencode: Option<String>,
+    },
+    /// A page of one engine's conversations.
+    ConversationPage {
+        session_id: String,
+        /// The agent's folder, where OpenCode is started.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        engine: EngineAsk,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u32>,
+        count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opencode: Option<String>,
+    },
     /// Runs `yard connect NAME --check` for that session and answers its exit code.
     ServerCheck {
         session_id: String,
@@ -368,6 +392,10 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// When a Claude conversation's limit resets, if its last turn was stopped by a limit.
+    ClaudeReset {
+        conversation: String,
+    },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
     HasTranscript {
         id: String,
@@ -534,7 +562,10 @@ const CHECK_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Whether the child ended within `limit`. It is not reaped, so that its number, which is its
 /// group's too, stays its own until `wait`.
-fn exited_within(child: &std::process::Child, limit: std::time::Duration) -> std::io::Result<bool> {
+pub(crate) fn exited_within(
+    child: &std::process::Child,
+    limit: std::time::Duration,
+) -> std::io::Result<bool> {
     let started = std::time::Instant::now();
     loop {
         // SAFETY: all zeroes is a siginfo_t, and `waitid` writes only into it.
@@ -565,6 +596,8 @@ pub struct LocalBackend {
     agent_socket: PathBuf,
     yard: PathBuf,
     check_limit: std::time::Duration,
+    opencode_limit: std::time::Duration,
+    handover_limit: std::time::Duration,
     programs: Arc<ProgramFinder>,
     data_dir: PathBuf,
     workers: Arc<WorkerCache>,
@@ -588,6 +621,8 @@ impl LocalBackend {
             agent_socket: PathBuf::new(),
             yard: PathBuf::from("yard"),
             check_limit: std::time::Duration::from_secs(52),
+            opencode_limit: std::time::Duration::from_secs(20),
+            handover_limit: std::time::Duration::from_secs(35),
         }
     }
 
@@ -623,6 +658,30 @@ impl LocalBackend {
     pub fn with_check_limit(mut self, limit: std::time::Duration) -> Self {
         self.check_limit = limit;
         self
+    }
+
+    /// How long the reading of an OpenCode conversation gets.
+    pub fn with_opencode_limit(mut self, limit: std::time::Duration) -> Self {
+        self.opencode_limit = limit;
+        self
+    }
+
+    /// How long the whole writing of a history file gets: the waiting terminal gives up at 45 s.
+    pub fn with_handover_limit(mut self, limit: std::time::Duration) -> Self {
+        self.handover_limit = limit;
+        self
+    }
+
+    fn handover_sources(&self, opencode: Option<String>) -> handover::Sources<'_> {
+        handover::Sources {
+            home: &self.home,
+            data_dir: &self.data_dir,
+            yard: &self.yard,
+            programs: &self.programs,
+            opencode,
+            opencode_limit: self.opencode_limit,
+            limit: self.handover_limit,
+        }
     }
 
     /// Git with the environment of the owner's terminal.
@@ -722,6 +781,33 @@ impl LocalBackend {
             | Op::LogClose { .. }) => {
                 crate::logs::run(&self.logs, &self.data_dir.join("log-cache"), op)?
             }
+            Op::WriteHandover {
+                session_id,
+                folder,
+                title,
+                engines,
+                opencode,
+            } => json!(self.handover_sources(opencode).write(
+                &self.git(),
+                &session_id,
+                &folder,
+                &title,
+                &engines
+            )?),
+            Op::ConversationPage {
+                session_id,
+                folder,
+                engine,
+                from,
+                count,
+                opencode,
+            } => json!(self.handover_sources(opencode).page(
+                &session_id,
+                folder.as_deref(),
+                &engine,
+                from,
+                count
+            )?),
             Op::ServerCheck { session_id, name } => json!(self.server_check(&session_id, &name)?),
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
@@ -974,6 +1060,10 @@ impl LocalBackend {
                     _ => json!({}),
                 }
             }
+            Op::ClaudeReset { conversation } => json!(crate::limits::claude_reset(
+                &self.programs.claude_home(&self.home),
+                &conversation
+            )),
             Op::HasTranscript { id } => {
                 let projects = self.programs.claude_home(&self.home).join("projects");
                 let name = format!("{id}.jsonl");
@@ -1091,7 +1181,7 @@ fn write_state_file(path: &str, content: &str, mode: u32) -> OpResult<()> {
     Ok(())
 }
 
-fn uuid_like() -> String {
+pub(crate) fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1150,6 +1240,42 @@ impl Workspace {
         self.typed(Op::ServerCheck {
             session_id: session_id.into(),
             name: name.into(),
+        })
+        .await
+    }
+    pub async fn write_handover(
+        &self,
+        session_id: &str,
+        folder: &str,
+        title: &str,
+        engines: Vec<EngineAsk>,
+        opencode: Option<String>,
+    ) -> OpResult<HandoverWritten> {
+        self.typed(Op::WriteHandover {
+            session_id: session_id.into(),
+            folder: folder.into(),
+            title: title.into(),
+            engines,
+            opencode,
+        })
+        .await
+    }
+    pub async fn conversation_page(
+        &self,
+        session_id: &str,
+        folder: Option<&str>,
+        engine: EngineAsk,
+        from: Option<u32>,
+        count: u32,
+        opencode: Option<String>,
+    ) -> OpResult<ConversationPage> {
+        self.typed(Op::ConversationPage {
+            session_id: session_id.into(),
+            folder: folder.map(str::to_string),
+            engine,
+            from,
+            count,
+            opencode,
         })
         .await
     }
