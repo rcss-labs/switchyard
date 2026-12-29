@@ -79,8 +79,7 @@ struct ContinueWithEngines: View {
         ForEach(EngineSwitchModel.plus(session, options: options), id: \.agent) { option in
             Button { store.engineSwitch.ask(session.id, option.agent) } label: {
                 Text("Continue with \(store.engineSwitch.name(option.agent))")
-                // Why it cannot be chosen, or what to know when it is.
-                if let note = option.available ? option.warning : option.reason { Text(verbatim: note) }
+                if let note = EngineSwitchModel.note(option, now: Date()) { Text(verbatim: note) }
             }
             .disabled(!option.available || session.switching != nil)
         }
@@ -106,8 +105,8 @@ struct LimitLine: View {
                         ForEach(offers, id: \.agent) { option in
                             Button("Continue with \(engines.name(option.agent))") { engines.ask(session.id, option.agent) }
                                 .buttonStyle(SignalButtonStyle(compact: true)).fixedSize()
-                            if option.limitReached, let reset = option.resetsAt, reset > time.date {
-                                Text(verbatim: "New at \(LimitClock.text(reset, now: time.date))").font(.callout).foregroundStyle(ItemTone.attention.ink)
+                            if let words = EngineSwitchModel.limitWords(option, now: time.date) {
+                                Text(verbatim: words).font(.callout).foregroundStyle(ItemTone.attention.ink)
                             }
                         }
                     }
@@ -141,7 +140,7 @@ struct SwitchingBar: View {
                     Text(verbatim: "\(working) is finishing its task, then \(new) goes on.").fontWeight(.semibold)
                         .accessibilityElement(children: .ignore).accessibilityLabel("\(working) is finishing its task, then \(new) goes on.")
                     Spacer(minLength: 8)
-                    Button("Switch now") { Task { _ = await store.run { try await engines.switchTo(session.id, agent: switching.to, when: .now) } } }
+                    Button("Switch now") { Task { _ = await store.run { try await engines.switchNow(session.id, to: switching.to) } } }
                     Button("Stay with \(working)") { Task { _ = await store.run { try await engines.cancel(session.id) } } }
                         .buttonStyle(SignalButtonStyle(compact: true))
                 }

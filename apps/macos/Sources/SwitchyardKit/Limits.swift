@@ -267,6 +267,8 @@ extension AppStore {
             return nil
         }
         if let why = objection() { return why }
+        // Only a switch that still waits for the turn wants the words.
+        if request.reason == "wind_down", session(id)?.switching?.phase != .finishing { return .failed }
         // check_empty has no steps: it types nothing, and the empty line is its answer.
         for step in request.reason == "check_empty" ? [] : request.steps {
             if case .key(.enter) = step, pasted { try? await Task.sleep(for: questions.enterDelay) }

@@ -290,16 +290,48 @@ public final class EngineSwitchModel {
     public static func plus(_ session: Session, options: [SwitchOption]) -> [SwitchOption] {
         guard offered(session) else { return [] }
         let taken = Set(tabs(session).map(\.agent))
-        return AgentKind.switchEngines.filter { !taken.contains($0) }
+        let engines = AgentKind.switchEngines.filter { !taken.contains($0) }
             .map { agent in options.first { $0.agent == agent } ?? SwitchOption(agent: agent) }
+        return limitedLast(engines, now: Date())
     }
 
-    /// The buttons of the limit line: the other engines that can start. One at its own limit comes last until its
-    /// reset has passed; nothing is offered until Core has answered.
-    public static func limitOffers(_ session: Session, options: [SwitchOption], now: Date = Date()) -> [SwitchOption] {
-        let others = options.filter { $0.agent != session.agent && $0.available }
+    /// One at its own limit comes last until its reset has passed.
+    private static func limitedLast(_ options: [SwitchOption], now: Date) -> [SwitchOption] {
         func limited(_ option: SwitchOption) -> Bool { option.limitReached && (option.resetsAt.map { $0 > now } ?? true) }
-        return others.filter { !limited($0) } + others.filter(limited)
+        return options.filter { !limited($0) } + options.filter(limited)
+    }
+
+    /// The buttons of the limit line: the other engines that can start; nothing is offered until Core has answered.
+    public static func limitOffers(_ session: Session, options: [SwitchOption], now: Date = Date()) -> [SwitchOption] {
+        return limitedLast(options.filter { $0.agent != session.agent && $0.available }, now: now)
+    }
+
+    /// What to say of an engine at its limit; Core does not always know when it is free again.
+    public static func limitWords(_ option: SwitchOption, now: Date) -> String? {
+        guard option.limitReached else { return nil }
+        guard let reset = option.resetsAt, reset > now else { return "At its limit" }
+        return "New at \(LimitClock.text(reset, now: now))"
+    }
+
+    /// The line under an engine in the menu: why it cannot be chosen, or what to know when it is.
+    public static func note(_ option: SwitchOption, now: Date) -> String? {
+        guard option.available else { return option.reason }
+        let words = [limitWords(option, now: now), option.warning].compactMap { $0 }
+        return words.isEmpty ? nil : words.joined(separator: ". ")
+    }
+
+    /// "Switch now" for a switch that waits. What cannot be read is asked about in the sheet, as for a new switch.
+    public func switchNow(_ id: String, to agent: AgentKind) async throws {
+        do {
+            _ = try await switchTo(id, agent: agent, when: .now)
+        } catch {
+            guard case .gaps(let gaps) = (error as? CoreError)?.switchRefusal else { throw error }
+            var asked = SwitchSheet(sessionId: id, agent: agent, working: true, saysWhereItGoes: !told.contains(agent.rawValue))
+            asked.when = .now
+            asked.gaps = gaps
+            asked.gapsAt = clock()
+            sheet = asked
+        }
     }
 
     /// Looking at a tab starts and stops nothing. The working engine's tab is the terminal itself.

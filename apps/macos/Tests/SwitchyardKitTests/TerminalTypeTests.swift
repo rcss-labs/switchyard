@@ -21,6 +21,14 @@ import FakeCoreKit
     }
 
     /// `submittedAt`: the agent took a message a little while ago, unless the test says when.
+    /// A wind-down is asked for while a switch waits for the running turn.
+    private func finishing(_ server: FakeCoreServer, _ store: AppStore) async throws {
+        var waiting = try #require(store.session("s1"))
+        waiting.switching = Switching(to: .codex, phase: .finishing)
+        server.broadcast(.sessionChanged(waiting))
+        #expect(await waitUntil { store.session("s1")?.switching != nil })
+    }
+
     private func request(_ id: String, client: String, reason: String = "limit_reset", submittedAt: Date? = Date(timeIntervalSinceNow: -30)) -> Event {
         .terminalType(TerminalTypeRequest(id, session: "s1", client: client, steps: steps, reason: reason, submittedAt: submittedAt))
     }
@@ -96,6 +104,7 @@ import FakeCoreKit
             if let phase { changed.switching = Switching(to: .codex, phase: phase) } else { changed.agent = .codex }
             server.broadcast(.sessionChanged(changed))
         }
+        try await finishing(server, store)
         server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
         #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
         #expect(terminal.typed == [steps[0]])
@@ -166,14 +175,31 @@ import FakeCoreKit
     /// The clean cutoff: the steps are typed after a turn, with no limit stop to say so.
     @Test func windDownIsTypedWithoutALimit() async throws {
         let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        try await finishing(server, store)
         server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
         #expect(await waitUntil { server.state.typedAnswers == ["t1 typed"] })
         #expect(terminal.typed == steps)
     }
 
+    /// Without a switch that waits for the turn, nobody wants the words any more.
+    @Test(arguments: [nil, SwitchPhase.stopping, .reading, .asks, .starting])
+    func windDownIsNotTypedUnlessTheSwitchStillWaits(_ phase: SwitchPhase?) async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        if let phase {
+            var changed = try #require(store.session("s1"))
+            changed.switching = Switching(to: .codex, phase: phase)
+            server.broadcast(.sessionChanged(changed))
+            #expect(await waitUntil { store.session("s1")?.switching != nil })
+        }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
     @Test func windDownIsNotTypedOverTheOwnersText() async throws {
         let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
         terminal.lineClear = false
+        try await finishing(server, store)
         server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
         #expect(await waitUntil { server.state.typedAnswers == ["t1 owner_input"] })
         #expect(terminal.typed.isEmpty)

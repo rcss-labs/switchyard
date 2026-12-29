@@ -233,6 +233,8 @@ import FakeCoreKit
         #expect(LimitChoice.openCodeNote(last) == nil)
         let unticked = OnLimit(on: true, order: [EngineChoice(agent: .openCode, used: false), EngineChoice(agent: .claude, used: true)])
         #expect(LimitChoice.openCodeNote(unticked) == nil)
+        let followedByNone = OnLimit(on: true, order: [EngineChoice(agent: .openCode, used: true), EngineChoice(agent: .claude, used: false)])
+        #expect(LimitChoice.openCodeNote(followedByNone) == nil)
     }
 
     /// Settings with only the limit switch changed sends that key and no other.
@@ -386,6 +388,53 @@ import FakeCoreKit
         for state in [SessionState.preparing, .review, .done] {
             #expect(EngineSwitchModel.plus(session(state: state), options: options).isEmpty, "\(state)")
         }
+    }
+
+    @Test func anEngineAtItsLimitSaysSoAndComesLastInTheMenu() {
+        let now = Date()
+        let later = now.addingTimeInterval(600)
+        let unknown = SwitchOption(agent: .openCode, limitReached: true)
+        #expect(EngineSwitchModel.limitWords(unknown, now: now) == "At its limit")
+        let passed = SwitchOption(agent: .openCode, limitReached: true, resetsAt: now.addingTimeInterval(-60))
+        #expect(EngineSwitchModel.limitWords(passed, now: now) == "At its limit")
+        let ahead = SwitchOption(agent: .openCode, limitReached: true, resetsAt: later)
+        #expect(EngineSwitchModel.limitWords(ahead, now: now) == "New at \(LimitClock.text(later, now: now))")
+        #expect(EngineSwitchModel.limitWords(SwitchOption(agent: .openCode, resetsAt: later), now: now) == nil)
+
+        #expect(EngineSwitchModel.note(unknown, now: now) == "At its limit")
+        let signedOut = SwitchOption(agent: .openCode, warning: "Signed out", limitReached: true)
+        #expect(EngineSwitchModel.note(signedOut, now: now) == "At its limit. Signed out")
+        let missing = SwitchOption(agent: .openCode, available: false, reason: "OpenCode is not installed", limitReached: true)
+        #expect(EngineSwitchModel.note(missing, now: now) == "OpenCode is not installed")
+
+        let options = [SwitchOption(agent: .claude, limitReached: true), SwitchOption(agent: .openCode)]
+        var alone = session()
+        alone.engines = []
+        #expect(EngineSwitchModel.plus(alone, options: options).map(\.agent) == [.openCode, .claude])
+    }
+
+    @Test func switchNowRefusedForGapsAsksInTheSheet() async throws {
+        let (server, store) = try await loaded(state: .running); defer { server.stop(); store.stop() }
+        server.state.setSwitchGaps(["A picture of Codex"], on: "s1")
+        let tabs = store.engineSwitch
+        var time = 100.0
+        tabs.clock = { time }
+        try await tabs.switchNow("s1", to: .claude)
+        #expect(tabs.sheet?.sessionId == "s1" && tabs.sheet?.agent == .claude)
+        #expect(tabs.sheet?.gaps == ["A picture of Codex"])
+        // The press that asked for it must not accept them.
+        await tabs.continueAnyway(tabs.sheet!.token)
+        #expect(server.state.switchRequests.count == 1)
+        time = 101
+        await tabs.continueAnyway(tabs.sheet!.token)
+        #expect(tabs.sheet == nil)
+        let sent = try #require(server.state.switchRequests.last)
+        #expect(sent["accept_gaps"]?.boolValue == true)
+        #expect(sent["when"]?.stringValue == "now")
+
+        server.state.switchEnabled = false
+        await #expect(throws: (any Error).self) { try await tabs.switchNow("s1", to: .codex) }
+        #expect(tabs.sheet == nil)
     }
 
     @Test func anOlderCoreHasNoBar() async throws {
