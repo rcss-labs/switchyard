@@ -411,6 +411,13 @@ pub(crate) fn the_wind_down_and_the_empty_check() {
         typed(&page, request("c1", limits::TypeReason::CheckEmpty, stray)),
         typed_ok("c1")
     );
+    // The program in the terminal started after the last message: what it shows is not known.
+    let mut late = request("c2", limits::TypeReason::CheckEmpty, vec![]);
+    late.submitted_at = Some(Utc::now() - Duration::hours(1));
+    assert_eq!(
+        typed(&page, late),
+        serde_json::json!({"type_id": "c2", "typed": false, "reason": "failed"})
+    );
     let line = || {
         vec![
             Step::Paste("Switching now.".into()),

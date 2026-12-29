@@ -35,6 +35,8 @@ pub struct SwitchOffers {
     options_for: RefCell<String>,
     /// How often in a row the options could not be asked for.
     failures: Cell<u32>,
+    /// The timer after which the options are asked for again.
+    retry: RefCell<Option<glib::SourceId>>,
     /// What the line and the bar show: news that changes neither draws nothing again.
     line_sig: Cell<u64>,
     bar_sig: Cell<u64>,
@@ -80,6 +82,7 @@ impl SwitchOffers {
             asked_for: Cell::new(0),
             options_for: RefCell::default(),
             failures: Cell::new(0),
+            retry: RefCell::default(),
             line_sig: Cell::new(0),
             bar_sig: Cell::new(0),
             shown: RefCell::default(),
@@ -126,11 +129,13 @@ impl SwitchOffers {
         let had = focused_name(&self.root);
         draw();
         let Some(name) = had else { return };
-        if focused_name(&self.root).is_some_and(|now| now == name) && self.root.is_visible() {
+        // Mapped: a button of a hidden part keeps the focus until GTK moves it, maybe to the terminal.
+        let focus = self.root.root().and_then(|root| root.focus());
+        if focus.is_some_and(|w| w.widget_name() == name && w.is_mapped()) {
             return;
         }
-        let again = find_named(self.root.upcast_ref(), &name)
-            .filter(|w| w.is_sensitive() && w.is_visible() && self.root.is_visible());
+        let again =
+            find_named(self.root.upcast_ref(), &name).filter(|w| w.is_sensitive() && w.is_mapped());
         if !again.is_some_and(|w| w.grab_focus()) {
             self.engines.focus_bar();
         }
@@ -143,6 +148,9 @@ impl SwitchOffers {
     /// Asks Core for the options; the answer counts only while the session has not changed since.
     fn load(self: &Rc<Self>, id: String, sig: u64) {
         self.asked_for.set(sig);
+        if let Some(timer) = self.retry.take() {
+            timer.remove();
+        }
         let weak = Rc::downgrade(self);
         let ctx = self.ctx.clone();
         on_answer(
@@ -175,14 +183,23 @@ impl SwitchOffers {
         self.failures.set(self.failures.get() + 1);
         let weak = Rc::downgrade(self);
         let pause = switch_offers::retry_pause(self.failures.get());
-        glib::timeout_add_local_once(pause, move || {
+        let timer = glib::timeout_add_local_once(pause, move || {
             let Some(this) = weak.upgrade() else { return };
+            // Fired, so it must not be removed any more.
+            this.retry.take();
+            if this.asked_for.get() != sig {
+                return;
+            }
             let shown = this.shown.borrow().clone();
-            let shown = shown.filter(|s| this.line_shown(s));
-            if let Some(session) = shown.filter(|_| this.asked_for.get() == sig) {
-                this.load(session.id, sig);
+            match shown.filter(|s| this.line_shown(s)) {
+                Some(session) => this.load(session.id, sig),
+                // Hidden: the next time the line is shown it asks anew.
+                None => this.asked_for.set(0),
             }
         });
+        if let Some(earlier) = self.retry.replace(Some(timer)) {
+            earlier.remove();
+        }
     }
 
     fn draw_line(self: &Rc<Self>, session: &Session) {
@@ -209,7 +226,6 @@ impl SwitchOffers {
         let button = gtk::Button::with_label(&words);
         button.set_widget_name(&format!("sy-limit-switch-{}", kind.word()));
         button.set_valign(gtk::Align::Center);
-        button.set_sensitive(!offer.at_limit);
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {

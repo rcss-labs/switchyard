@@ -12,7 +12,7 @@ use switchyard_proto::{AgentKind, Session, SessionState, SwitchOption, SwitchPha
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitOffer {
     pub agent: AgentKind,
-    /// Its own limit is reached: it cannot be chosen now.
+    /// Its own limit is reached: it is offered last, and the owner may still choose it.
     pub at_limit: bool,
     pub new_at: Option<String>,
 }

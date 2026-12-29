@@ -269,6 +269,7 @@ fn switch_engine(session: &mut Session, to: AgentKind, now: DateTime<Utc>) {
         agent_started: std::mem::take(&mut session.agent_started),
         paused_at: Some(now),
         limit_resets_at: None,
+        told_until: None,
         by_itself: false,
     };
     let mut tabs: Vec<EngineTab> = if session.engines.is_empty() {
@@ -296,6 +297,7 @@ fn switch_engine(session: &mut Session, to: AgentKind, now: DateTime<Utc>) {
         agent_started: false,
         paused_at: None,
         limit_resets_at: None,
+        told_until: None,
         by_itself,
     };
     let taken = match tabs.iter().position(|tab| tab.agent == to) {

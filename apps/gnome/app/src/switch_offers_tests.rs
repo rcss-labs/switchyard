@@ -73,8 +73,8 @@ fn the_limit_line_offers_the_other_engines() {
     assert!(there(&root, "sy-limit-switch-opencode"));
     assert!(says(&root, "New at "));
     assert!(!there(&root, "sy-limit-switch-claude"));
-    // An engine at its own limit cannot be chosen now.
-    assert!(!named(&root, "sy-limit-switch-opencode").is_sensitive());
+    // An engine at its own limit is offered last, and the owner may choose it all the same.
+    assert!(named(&root, "sy-limit-switch-opencode").is_sensitive());
     assert!(named(&root, "sy-limit-switch-codex").is_sensitive());
     page.close();
 }
@@ -113,6 +113,17 @@ fn the_keyboard_stays_on_its_button() {
         });
         assert!(page.focus_is_in(&button), "{name} keeps the keyboard");
     }
+    // The bar goes while the limit line stays.
+    assert!(named(&page.root(), "sy-waiting-stay").grab_focus());
+    page.click("sy-waiting-stay");
+    until(&page, "the bar to go", || {
+        !there(&page.root(), "sy-waiting-stay")
+    });
+    assert!(there(&page.root(), "sy-limit-switch-codex"));
+    assert!(!page.focus_is_in(&terminal));
+    // It goes to the engine tabs.
+    assert!(page.focus_is_in(&named(&page.root(), "sy-engine-bar")));
+    assert!(named(&page.root(), "sy-limit-switch-codex").grab_focus());
     let session = {
         let mut data = page._core.data();
         data.sessions[0].limit_stop = None;
@@ -152,6 +163,26 @@ fn options_that_fail_are_not_asked_at_every_refresh() {
     wait(2000);
     assert_eq!(asked(), 1, "not at every refresh");
     pump_until("the second question", || asked() == 2);
+    pump_until_idle();
+    // A hidden line asks nothing. Shown again as it was, it is asked for again.
+    let stop = page._core.data().sessions[0].limit_stop.clone();
+    let stopped = |stop: Option<LimitStop>| {
+        let session = {
+            let mut data = page._core.data();
+            data.sessions[0].limit_stop = stop;
+            data.sessions[0].clone()
+        };
+        page._core.push_event(&Event::SessionChanged(session));
+    };
+    stopped(None);
+    until(&page, "the line to be hidden", || {
+        !there(&page.root(), "sy-limit-offers")
+    });
+    // Longer than the pause after two failures.
+    wait(11_000);
+    assert_eq!(asked(), 2, "not while the line is hidden");
+    stopped(stop);
+    until(&page, "the third question", || asked() == 3);
     page.close();
 }
 
