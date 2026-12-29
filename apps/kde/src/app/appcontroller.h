@@ -327,6 +327,11 @@ public:
     // QML entry points. Callbacks are `function(ok, result, errorMessage)`.
     Q_INVOKABLE void call(const QString &method, const QVariantMap &params, const QJSValue &callback = {});
     Q_INVOKABLE void selectAgent(const QString &id);
+    /// The agent whose page is to open the engine menu ("Continue with another engine" of its sidebar row); taken once read.
+    Q_PROPERTY(QString engineAskId READ engineAskId NOTIFY engineAskChanged)
+    QString engineAskId() const { return m_engineAskId; }
+    Q_INVOKABLE void askEngine(const QString &id);
+    Q_INVOKABLE void engineAskTaken();
     // The jump field (Ctrl+Shift+K). `pages` are the settings pages, {id, label}.
     Q_INVOKABLE QVariantList jump(const QString &query, const QVariantList &pages) const;
     /// `entry` is the id of the jump field's "Answer Yes": the agent and the question it showed.
@@ -461,6 +466,7 @@ Q_SIGNALS:
     /// The agent was asked for at its terminal (`openAgent`).
     void terminalAsked(const QString &id);
     void panelChanged();
+    void engineAskChanged();
     void settingsChanged();
     void configChanged();
     void loadErrorsChanged();
@@ -587,6 +593,7 @@ private:
     bool m_removeSupported = true;
     QSet<QString> m_removing; // being removed: never picked as the next agent to show
     QString m_selected, m_panel;
+    QString m_engineAskId;
     ViewState *m_view = nullptr;
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;

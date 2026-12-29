@@ -152,6 +152,7 @@ qt_add_qml_module(switchyard_ui
         qml/SearchIndexDialog.qml
         qml/SearchPage.qml qml/ConversationList.qml
         qml/EngineTabs.qml qml/EngineSheet.qml qml/PausedEngine.qml
+        qml/LimitOffers.qml qml/SwitchBar.qml qml/EnginePicker.qml
         qml/StartSheet.qml
         qml/TemplateCards.qml
         qml/TemplateDialog.qml

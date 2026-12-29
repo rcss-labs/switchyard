@@ -1061,6 +1061,18 @@ void AppController::togglePanel(const QString &name)
     if (!m_selected.isEmpty()) setPanel(m_panel == name ? QString() : name);
 }
 
+void AppController::askEngine(const QString &id)
+{
+    m_engineAskId = id;
+    Q_EMIT engineAskChanged();
+}
+
+void AppController::engineAskTaken()
+{
+    m_engineAskId.clear();
+    Q_EMIT engineAskChanged();
+}
+
 void AppController::setPanel(const QString &name)
 {
     if (m_panel == name) return;
@@ -1089,6 +1101,8 @@ QVariantMap AppController::agentMap(const Session &s) const
     // The engines of the agent, and the switch under way (docs/api.md "Switching the engine").
     m["engines"] = m_engineSwitch.tabs(s);
     m["switchPhase"] = s.switching ? toWire(s.switching->phase) : QString();
+    m["switchTo"] = s.switching ? toWire(s.switching->to) : QString();
+    m["switchGaps"] = s.switching ? s.switching->gaps : QStringList();
     // Work or an open dialog: a switch then asks when (docs/api.md "Switching the engine").
     m["atWork"] = s.state == SessionState::Running || s.question || s.waitingReason == WaitingReason::Terminal;
     m["isScratch"] = s.workspaceKind == WorkspaceKind::Scratch;

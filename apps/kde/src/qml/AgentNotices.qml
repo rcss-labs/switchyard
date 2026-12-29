@@ -10,10 +10,14 @@ QQC2.ScrollView {
     required property var agent
     /// The most it may take of the page.
     property real limit: 300
+    /// Core would take a switch of this agent: the limit line then offers the other engines.
+    property bool offered: true
+    signal continueAsked(string engine, string name)
     Layout.preferredHeight: Math.min(limit, column.implicitHeight)
     Layout.maximumHeight: Layout.preferredHeight
     contentWidth: availableWidth
     QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+    readonly property string stopLine: app.limits.revision >= 0 && notices.agent.id ? app.limits.stopLine(notices.agent.id, app.limits.now) : ""
 
     /// Words typed for this agent whose bar or card is gone: they stay in sight until sent or discarded.
     readonly property var strays: app.tell.revision >= 0 && agent.id
@@ -39,7 +43,13 @@ QQC2.ScrollView {
             visible: text !== ""
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: app.limits.revision >= 0 && notices.agent.id ? app.limits.stopLine(notices.agent.id, app.limits.now) : ""
+            text: notices.stopLine
+        }
+        LimitOffers {
+            objectName: "limitOffersRow"
+            agent: notices.agent
+            active: notices.stopLine !== "" && notices.offered && app.engineSwitch.supported
+            onContinueAsked: (engine, name) => notices.continueAsked(engine, name)
         }
         CirclesBar {
             id: circles

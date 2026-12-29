@@ -20,7 +20,7 @@ Rectangle {
     onHasPullChanged: if (!hasPull && app.panel === "pull") app.closePanel()
     /// What was refused is said on the page of the agent it was about.
     readonly property string agentId: agent.id || ""
-    onAgentIdChanged: { retryError.text = ""; lookingAt = "" }
+    onAgentIdChanged: { retryError.text = ""; lookingAt = ""; takeEngineAsk() }
     // The engines of the agent (docs/api.md "Switching the engine"). `lookingAt` is the tab that was chosen: empty for the
     // working one, which also comes to the front with every switch.
     property string lookingAt: ""
@@ -36,6 +36,14 @@ Rectangle {
         target: app
         function onTerminalAsked(id) { if (id === page.agentId) page.lookingAt = "" }
     }
+    // A sidebar row asked for the engines of this agent before its page was shown: the header's menu opens them.
+    function takeEngineAsk() {
+        if (agentId === "" || app.engineAskId !== agentId) return
+        app.engineAskTaken()
+        header.askEngines()
+    }
+    Connections { target: app; function onEngineAskChanged() { page.takeEngineAsk() } }
+    Component.onCompleted: takeEngineAsk()
     Connections {
         target: app.engineSwitch
         // The sheet and the paused tab say their own failures.
@@ -88,6 +96,7 @@ Rectangle {
             agent: page.agent
             onLinkRequested: page.linkRequested()
             onRetryRequested: page.retry()
+            onContinueAsked: (engine, name) => page.continueWith(engine, name)
         }
         AccountLine {
             objectName: "agentAccount"
@@ -227,6 +236,12 @@ Rectangle {
             Layout.fillWidth: true
             agent: page.agent
             limit: Math.floor(page.height * 0.45)
+            offered: page.switchOffered
+            onContinueAsked: (engine, name) => page.continueWith(engine, name)
+        }
+        SwitchBar {
+            Layout.fillWidth: true
+            agent: page.agent
         }
 
         EngineTabs {

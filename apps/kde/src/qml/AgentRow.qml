@@ -32,8 +32,12 @@ T.ItemDelegate {
     signal teachRequested(string project)
     signal leftRunningRequested()
     signal removeRequested()
+    /// "Continue with another engine" from the menu of the row: the agent is opened, and its engines are offered there.
+    signal continueRequested()
 
     readonly property bool local: host === "" || host === "local"
+    /// Core switches engines and the agent has not ended: the menu offers the other engines.
+    readonly property bool canContinue: app.engineSwitch.supported && ["preparing", "review", "done"].indexOf(state) < 0
     readonly property string toolName: app.kindByWire[agent] ? app.kindByWire[agent].name : agent
     readonly property string tool: agent === "claude" ? "Claude" : toolName
     readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))
@@ -79,7 +83,7 @@ T.ItemDelegate {
     }
     TapHandler {
         acceptedButtons: Qt.RightButton
-        enabled: app.projectsSupported || app.templates.supported || app.teach.supported || app.canRemove(row.agentId) || (app.circles.revision >= 0 && app.circles.quiet(row.agentId))
+        enabled: app.projectsSupported || app.templates.supported || app.teach.supported || app.canRemove(row.agentId) || (app.circles.revision >= 0 && app.circles.quiet(row.agentId)) || row.canContinue
         onTapped: rowMenu.popup()
     }
     QQC2.Menu {
@@ -93,6 +97,14 @@ T.ItemDelegate {
             onTriggered: app.setPinned(row.agentId, !row.pinned)
         }
         ColourMenu { title: "Project colour"; path: row.repoPath; enabled: app.projectsSupported }
+        QQC2.MenuItem {
+            objectName: "rowContinueEngine"
+            visible: row.canContinue
+            height: visible ? implicitHeight : 0
+            text: "Continue with another engine"
+            icon.name: "media-playback-start"
+            onTriggered: row.continueRequested()
+        }
         QQC2.MenuItem {
             objectName: "rowWatchCircles"
             visible: app.circles.revision >= 0 && app.circles.quiet(row.agentId)
