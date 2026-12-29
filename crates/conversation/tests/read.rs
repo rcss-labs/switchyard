@@ -1,8 +1,8 @@
 //! What `read` gives of invented conversation lines.
 
 use std::io::Cursor;
-use switchyard_conversation::{read, Entry, Who, LINE_BYTES};
-use switchyard_proto::AgentKind;
+use switchyard_conversation::{parse, read, Entry, Who, LINE_BYTES};
+use switchyard_proto::{AgentKind, MessageKind};
 
 fn read_all(agent: AgentKind, bytes: &[u8]) -> Vec<Entry> {
     let mut entries = Vec::new();
@@ -273,4 +273,43 @@ fn a_line_of_only_spaces_gives_nothing() {
     );
     let entries = read_all(AgentKind::Claude, file.as_bytes());
     assert_eq!(shape(&entries), vec![(Who::Owner, "Before")]);
+}
+
+/// Codex 0.163.0 keeps the words only as completed items.
+#[test]
+fn the_words_of_a_paginated_codex_log_are_read() {
+    let file = concat!(
+        r#"{"timestamp":"2026-12-29T01:26:37Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"fix it"}]}}"#,
+        "\n",
+        r#"{"timestamp":"2026-12-29T01:26:37Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"fix it"},{"type":"local_image","path":"/x.png"}]}}}"#,
+        "\n",
+        r#"{"timestamp":"2026-12-29T01:26:38Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"fixed"}]}}}"#,
+        "\n",
+        r#"{"timestamp":"2026-12-29T01:26:39Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution"}}}"#,
+        "\n",
+    );
+    let entries = read_all(AgentKind::Codex, file.as_bytes());
+    assert_eq!(
+        shape(&entries),
+        vec![
+            (Who::Owner, "fix it"),
+            (Who::Missing, "a picture"),
+            (Who::Agent, "fixed"),
+        ]
+    );
+}
+
+/// What search keeps of the same lines.
+#[test]
+fn the_words_of_a_paginated_codex_log_are_searched() {
+    let said = |kind: &str, text: &str| {
+        let line = serde_json::json!({"type": "event_msg", "payload": {"type": "item_completed",
+            "item": {"type": kind, "content": [{"type": "text", "text": text}]}}});
+        parse::line(AgentKind::Codex, line.to_string().as_bytes())
+            .unwrap()
+            .messages
+    };
+    assert!(said("UserMessage", "fix it") == [(MessageKind::Owner, "fix it".to_string())]);
+    assert!(said("AgentMessage", "fixed") == [(MessageKind::Agent, "fixed".to_string())]);
+    assert!(said("Reasoning", "hm").is_empty());
 }

@@ -514,8 +514,8 @@ impl Engine {
     }
 }
 
-/// The conversation that the owner began inside the agent (`/clear`, `/new`), when this event
-/// says so. A subagent's start says nothing about it.
+/// The conversation that the owner began inside the agent (`/clear`, `/new`, Codex's `/fork`),
+/// when this event says so. A subagent's start says nothing about it.
 fn begun_by_owner<'a>(session: &Session, event: &'a HookEvent) -> Option<&'a str> {
     if event.event != "SessionStart" || agent_of(&event.payload).is_some() {
         return None;
@@ -529,7 +529,7 @@ fn begun_by_owner<'a>(session: &Session, event: &'a HookEvent) -> Option<&'a str
     let back = source == Some("resume") && earlier;
     let begins = match session.agent {
         AgentKind::Claude => back || source == Some("clear"),
-        AgentKind::Codex => back || matches!(source, Some("clear" | "startup")),
+        AgentKind::Codex => back || matches!(source, Some("clear" | "startup" | "fork")),
         // `yard run` names no source, and tells a start only of the agent's own sessions. An
         // older one tells its first session again after Core was away.
         AgentKind::Opencode => !earlier,
