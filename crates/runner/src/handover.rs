@@ -335,7 +335,8 @@ impl Sources<'_> {
         let mut entries = Vec::new();
         let mut gaps: Vec<String> = Vec::new();
         let mut asked = HashSet::new();
-        let mut chain = Chain::default();
+        let mut chain = Chain::until(deadline);
+        let mut rollouts = None;
         for id in ask.conversations.iter().filter(|id| asked.insert(*id)) {
             // It names a file or an argument of a program.
             let plain = !id.is_empty()
@@ -346,7 +347,8 @@ impl Sources<'_> {
                 _ if !plain => Err(Failure::NotFound),
                 AgentKind::Opencode => self.read_opencode(id, folder, deadline, &mut entries),
                 AgentKind::Codex => {
-                    self.read_codex(&mut chain, session_id, id, deadline, &mut entries)
+                    let rollouts = rollouts.get_or_insert_with(|| self.rollouts(session_id));
+                    read_codex(&mut chain, rollouts, id, deadline, &mut entries)
                 }
                 AgentKind::Claude => self.read_claude(id, deadline, &mut entries),
             };
@@ -407,46 +409,16 @@ impl Sources<'_> {
         read.map_err(|_| Failure::Unread)
     }
 
-    /// With what a fork began from, as far as `chain` has not read it.
-    fn read_codex(
-        &self,
-        chain: &mut Chain,
-        session_id: &str,
-        id: &str,
-        deadline: Instant,
-        entries: &mut Vec<Entry>,
-    ) -> Result<(), Failure> {
-        // The `CODEX_HOME` of an earlier version first, as `find_codex_conversation` does.
-        let old = session_dir(self.data_dir, session_id).map(|d| d.join(".switchyard"));
-        let mut files_of = |id: &str| {
-            let files = old
-                .as_deref()
-                .map_or_else(Vec::new, |old| usage::rollouts_of(old, id));
-            if files.is_empty() {
-                return usage::rollouts_of(&self.programs.codex_home(self.home), id);
-            }
-            files
-        };
-        let pieces = chain.pieces(id, &mut files_of).ok_or(Failure::NotFound)?;
-        let mut result = match pieces.broken {
-            Some(broken) => Err(Failure::Before(broken)),
-            None => Ok(()),
-        };
-        for piece in pieces.pieces {
-            let read = File::open(piece.path).and_then(|mut inner| {
-                inner.seek(SeekFrom::Start(piece.from))?;
-                let file = Until {
-                    inner: inner.take(piece.to - piece.from),
-                    deadline,
-                };
-                let each = &mut |entry| entries.push(entry);
-                switchyard_conversation::read(AgentKind::Codex, BufReader::new(file), each)
-            });
-            if read.is_err() {
-                result = Err(Failure::Unread);
-            }
+    /// Codex's logs, listed once for a whole reading: those in the `CODEX_HOME` of an earlier
+    /// version, then those in the owner's.
+    fn rollouts(&self, session_id: &str) -> [Vec<PathBuf>; 2] {
+        let mut listed = [Vec::new(), Vec::new()];
+        if let Some(old) = session_dir(self.data_dir, session_id) {
+            usage::collect_rollouts(&old.join(".switchyard/sessions"), 0, &mut listed[0]);
         }
-        result
+        let owners = self.programs.codex_home(self.home).join("sessions");
+        usage::collect_rollouts(&owners, 0, &mut listed[1]);
+        listed
     }
 
     /// Runs `yard conversation` and takes its entries as they come. What it writes to stderr is
@@ -534,6 +506,44 @@ impl Sources<'_> {
             _ => Err(Failure::Unread),
         }
     }
+}
+
+/// With what a fork began from, as far as `chain` has not read it.
+fn read_codex(
+    chain: &mut Chain,
+    rollouts: &[Vec<PathBuf>; 2],
+    id: &str,
+    deadline: Instant,
+    entries: &mut Vec<Entry>,
+) -> Result<(), Failure> {
+    // The earlier version's home first, as `find_codex_conversation` does.
+    let mut files_of = |id: &str| {
+        let mut of_home = rollouts.iter().map(|files| {
+            let own = files.iter().filter(|file| usage::is_of(file, id));
+            own.cloned().collect::<Vec<_>>()
+        });
+        of_home.find(|files| !files.is_empty()).unwrap_or_default()
+    };
+    let pieces = chain.pieces(id, &mut files_of).ok_or(Failure::NotFound)?;
+    let mut result = match pieces.broken {
+        Some(broken) => Err(Failure::Before(broken)),
+        None => Ok(()),
+    };
+    for piece in pieces.pieces {
+        let read = File::open(piece.path).and_then(|mut inner| {
+            inner.seek(SeekFrom::Start(piece.from))?;
+            let file = Until {
+                inner: inner.take(piece.to - piece.from),
+                deadline,
+            };
+            let each = &mut |entry| entries.push(entry);
+            switchyard_conversation::read(AgentKind::Codex, BufReader::new(file), each)
+        });
+        if read.is_err() {
+            result = Err(Failure::Unread);
+        }
+    }
+    result
 }
 
 /// Whether the entry is the handover of an earlier switch, which the record has as the owner's.

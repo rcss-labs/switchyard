@@ -17,8 +17,14 @@ struct Logs(tempfile::TempDir);
 
 impl Logs {
     fn new() -> Self {
+        Self::of("codex-fork")
+    }
+
+    fn of(fixtures: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex-fork");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixtures);
         for file in std::fs::read_dir(fixtures).unwrap() {
             let file = file.unwrap();
             std::fs::copy(file.path(), dir.path().join(file.file_name())).unwrap();
@@ -56,7 +62,10 @@ impl Logs {
 
     /// What the owner and the agent said in the conversations, and what could not be read.
     fn read(&self, ids: &[&str]) -> (Vec<String>, Option<Broken>) {
-        let mut chain = Chain::default();
+        self.read_with(Chain::default(), ids)
+    }
+
+    fn read_with(&self, mut chain: Chain, ids: &[&str]) -> (Vec<String>, Option<Broken>) {
         let mut said = Vec::new();
         let mut broken = None;
         for id in ids {
@@ -174,4 +183,107 @@ fn logs_that_are_forks_of_each_other_end() {
     let (said, broken) = logs.read(&[FORK]);
     assert_eq!(said, with(&["in the fork", "fixed answer"]));
     assert_eq!(broken, Some(Broken::Unread));
+}
+
+#[test]
+fn a_byte_offset_at_the_end_of_another_line_gives_way_to_the_ordinal() {
+    let logs = Logs::new();
+    let text = std::fs::read_to_string(logs.file(PARENT)).unwrap();
+    let whole = text.len();
+    let earlier: usize = text.split_inclusive('\n').take(4).map(str::len).sum();
+    logs.meta(
+        FORK,
+        &format!("\"end_byte_offset\":{whole}"),
+        &format!("\"end_byte_offset\":{earlier}"),
+    );
+    let (said, broken) = logs.read(&[FORK]);
+    assert_eq!(said, with(&["in the fork", "fixed answer"]));
+    assert_eq!(broken, None);
+}
+
+#[test]
+fn a_first_line_that_cannot_be_read_is_told() {
+    let logs = Logs::new();
+    logs.meta(FORK, "{", "?");
+    let (said, broken) = logs.read(&[FORK]);
+    assert_eq!(said, ["in the fork", "fixed answer"]);
+    assert_eq!(broken, Some(Broken::Unread));
+}
+
+#[test]
+fn looking_for_the_fork_point_stops_at_the_deadline() {
+    let logs = Logs::new();
+    // An offset that does not fit: the parent has to be gone through.
+    logs.meta(FORK, "\"end_byte_offset\":", "\"end_byte_offset\":9");
+    let (said, broken) = logs.read_with(Chain::until(std::time::Instant::now()), &[FORK]);
+    assert_eq!(said, ["in the fork", "fixed answer"]);
+    assert_eq!(broken, Some(Broken::Unread));
+}
+
+// A fork that holds a copy of what came before it: of a legacy log, and of a migrated one.
+const OLD: &str = "01a2bf86-e04b-7dd1-a361-be63bff3ce45";
+const OLD_FORK: &str = "01a2bf87-1edb-78a2-aa11-da6b20121d83";
+const COPIED: [&str; 4] = [
+    "legacy one",
+    "fixed answer",
+    "legacy goes on",
+    "fixed answer",
+];
+const COPIED_OWN: [&str; 2] = ["in the legacy fork", "fixed answer"];
+const COPYING: [&str; 2] = ["codex-legacy-fork", "codex-migrated-fork"];
+
+fn parent_says(logs: &Logs, text: &str) {
+    let line = serde_json::json!({"type": "event_msg",
+        "payload": {"type": "user_message", "message": text}});
+    let mut file = File::options().append(true).open(logs.file(OLD)).unwrap();
+    writeln!(file, "{line}").unwrap();
+}
+
+#[test]
+fn a_copied_beginning_is_read_once() {
+    for fixtures in COPYING {
+        let logs = Logs::of(fixtures);
+        let whole = [COPIED.as_slice(), &COPIED_OWN].concat();
+        let (said, broken) = logs.read(&[OLD_FORK]);
+        assert_eq!((said, broken), (owned(&whole), None), "{fixtures}");
+
+        parent_says(&logs, "the parent goes on");
+        let later = ["the parent goes on"];
+        let (said, _) = logs.read(&[OLD, OLD_FORK]);
+        let expected = [COPIED.as_slice(), &later, &COPIED_OWN].concat();
+        assert_eq!(said, owned(&expected), "{fixtures}");
+        let (said, _) = logs.read(&[OLD_FORK, OLD]);
+        let expected = [whole.as_slice(), &later].concat();
+        assert_eq!(said, owned(&expected), "{fixtures}");
+    }
+}
+
+#[test]
+fn a_copy_that_holds_its_parent_needs_no_parent_log() {
+    let logs = Logs::of("codex-legacy-fork");
+    std::fs::remove_file(logs.file(OLD)).unwrap();
+    let (said, broken) = logs.read(&[OLD_FORK]);
+    assert_eq!(said, owned(&[COPIED.as_slice(), &COPIED_OWN].concat()));
+    assert_eq!(broken, None);
+
+    // A migrated copy does not say what it copied.
+    let logs = Logs::of("codex-migrated-fork");
+    std::fs::remove_file(logs.file(OLD)).unwrap();
+    let (_, broken) = logs.read(&[OLD_FORK]);
+    assert_eq!(broken, Some(Broken::Missing));
+}
+
+#[test]
+fn a_fork_without_a_base_that_does_not_copy_its_parent_is_told() {
+    let logs = Logs::of("codex-migrated-fork");
+    let parent = logs.file(OLD);
+    let text = std::fs::read_to_string(&parent).unwrap();
+    std::fs::write(parent, text.replace("turn_id\":\"", "turn_id\":\"other-")).unwrap();
+    let (said, broken) = logs.read(&[OLD_FORK]);
+    assert_eq!(said, owned(&[COPIED.as_slice(), &COPIED_OWN].concat()));
+    assert_eq!(broken, Some(Broken::Unread));
+}
+
+fn owned(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|s| s.to_string()).collect()
 }

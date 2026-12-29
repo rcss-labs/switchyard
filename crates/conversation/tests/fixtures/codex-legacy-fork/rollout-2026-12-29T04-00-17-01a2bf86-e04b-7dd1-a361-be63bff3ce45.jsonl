@@ -1,0 +1,11 @@
+{"timestamp":"2026-12-29T02:00:17.430Z","type":"session_meta","payload":{"id":"01a2bf86-e04b-7dd1-a361-be63bff3ce45","timestamp":"2026-12-29T02:00:17.265Z","cli_version":"0.163.0","cwd":"/work"}}
+{"timestamp":"2026-12-29T02:00:17.439Z","type":"event_msg","payload":{"type":"task_started","turn_id":"01a2bf86-e0f7-7852-9993-aa8676f4f06e"}}
+{"timestamp":"2026-12-29T02:00:17.738Z","type":"event_msg","payload":{"type":"user_message","message":"legacy one","images":[],"local_images":[],"text_elements":[]}}
+{"timestamp":"2026-12-29T02:00:17.774Z","type":"event_msg","payload":{"type":"agent_message","message":"fixed answer"}}
+{"timestamp":"2026-12-29T02:00:17.799Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"last_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"model_context_window":258400}}}
+{"timestamp":"2026-12-29T02:00:17.818Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-12-29T02:00:33.152Z","type":"event_msg","payload":{"type":"task_started","turn_id":"01a2bf87-1e7d-7121-a6cd-b481a6be875d"}}
+{"timestamp":"2026-12-29T02:00:33.157Z","type":"event_msg","payload":{"type":"user_message","message":"legacy goes on","images":[],"local_images":[],"local_audio":[],"text_elements":[]}}
+{"timestamp":"2026-12-29T02:00:33.161Z","type":"event_msg","payload":{"type":"agent_message","message":"fixed answer"}}
+{"timestamp":"2026-12-29T02:00:33.161Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":2,"reasoning_output_tokens":0,"total_tokens":4},"last_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"model_context_window":258400}}}
+{"timestamp":"2026-12-29T02:00:33.163Z","type":"event_msg","payload":{"type":"task_complete"}}

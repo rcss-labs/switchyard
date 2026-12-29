@@ -187,8 +187,8 @@ async fn a_conversation_that_is_gone_is_a_gap_and_the_rest_is_written() {
     host.codex(
         "x-1",
         &[
-            "not json".into(),
             codex_said("agent_message", 3, "codex works"),
+            "not json".into(),
             "{".into(),
         ],
     );
