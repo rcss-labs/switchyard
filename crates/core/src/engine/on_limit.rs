@@ -20,6 +20,8 @@ use switchyard_proto::{
 const BEGINS_WITHIN: TimeDelta = TimeDelta::seconds(60);
 /// What cannot start is not asked for again at every tick.
 const LOOK_AGAIN: TimeDelta = TimeDelta::seconds(30);
+/// A prompt line that cannot be checked holds a switch this long before it is said.
+const TOLD_AFTER: TimeDelta = TimeDelta::minutes(2);
 
 /// The refusal of a process of an agent that tries to set the engine of an agent.
 pub(super) const OWNER_CHOOSES_ENGINE: &str =
@@ -153,6 +155,10 @@ struct Trying {
     since: DateTime<Utc>,
     /// What the engine is told of why it is here, for the next one too.
     why: Why,
+    /// The one before worked when its switch was asked for.
+    worked: bool,
+    /// Nothing was sent to it.
+    quiet: bool,
 }
 
 /// What Core does by itself at a limit. Only in memory: a stop from before a restart of Core is
@@ -171,6 +177,9 @@ struct Kept {
     /// The engines that did not start for an agent since its last limit stop, with why.
     failed: HashMap<String, Vec<(AgentKind, String)>>,
     look_after: HashMap<String, DateTime<Utc>>,
+    /// Since when the prompt line of a stopped agent could not be checked, and whether that
+    /// was said.
+    unchecked: HashMap<String, (DateTime<Utc>, bool)>,
     moved_at: Option<DateTime<Utc>>,
 }
 
@@ -190,6 +199,7 @@ impl AtLimit {
         let mut kept = self.kept.lock().unwrap();
         kept.failed.remove(id);
         kept.look_after.remove(id);
+        kept.unchecked.remove(id);
         match at >= self.born {
             true => kept.stops.insert(id.to_string(), (at, Phase::Fresh)),
             false => kept.stops.remove(id),
@@ -207,6 +217,7 @@ impl AtLimit {
         kept.trying.remove(id);
         kept.failed.remove(id);
         kept.look_after.remove(id);
+        kept.unchecked.remove(id);
     }
 
     fn phase(&self, id: &str) -> Option<(DateTime<Utc>, Phase)> {
@@ -249,13 +260,56 @@ impl AtLimit {
     }
 
     /// Takes the turn to move, when it is free.
-    pub(super) fn try_move(&self, now: DateTime<Utc>) -> bool {
+    pub(super) fn take_turn(&self, now: DateTime<Utc>) -> Option<Turn<'_>> {
         let mut kept = self.kept.lock().unwrap();
-        let free = kept.moved_at.is_none_or(|at| now - at >= BETWEEN_AGENTS);
-        if free {
+        let before = kept.moved_at;
+        let free = before.is_none_or(|at| now - at >= BETWEEN_AGENTS);
+        free.then(|| {
             kept.moved_at = Some(now);
+            Turn {
+                at_limit: self,
+                taken: now,
+                before,
+                used: false,
+            }
+        })
+    }
+
+    /// Whether it is time to say that the prompt line cannot be checked: once, after a while.
+    fn unchecked_for_long(&self, id: &str, now: DateTime<Utc>) -> bool {
+        let mut kept = self.kept.lock().unwrap();
+        let (since, said) = kept.unchecked.entry(id.to_string()).or_insert((now, false));
+        let say = !*said && now - *since >= TOLD_AFTER;
+        *said |= say;
+        say
+    }
+
+    fn checked_again(&self, id: &str) {
+        self.kept.lock().unwrap().unchecked.remove(id);
+    }
+}
+
+/// The turn to move. Given back when it is dropped without a move.
+pub(super) struct Turn<'a> {
+    at_limit: &'a AtLimit,
+    taken: DateTime<Utc>,
+    before: Option<DateTime<Utc>>,
+    used: bool,
+}
+
+impl Turn<'_> {
+    pub(super) fn used(mut self) {
+        self.used = true;
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut kept = self.at_limit.kept.lock().unwrap();
+        // Another may have taken it since, when the app was long to answer.
+        if !self.used && kept.moved_at == Some(self.taken) {
+            kept.moved_at = self.before;
         }
-        free
     }
 }
 
@@ -510,9 +564,20 @@ impl Engine {
             return false;
         }
         match self.prompt_line(id) {
-            PromptLine::App => {}
+            PromptLine::App => at_limit.checked_again(id),
             // An app's terminal that is not there now, or a run that is not adopted yet.
-            PromptLine::Unknown => return false,
+            PromptLine::Unknown => {
+                at_limit.look_later(id, self.now());
+                if at_limit.unchecked_for_long(id, self.now()) {
+                    let body = format!(
+                        "{} waits to switch to {}: its prompt line cannot be checked.",
+                        session.name,
+                        name_of(to)
+                    );
+                    self.say(&session, "waits to switch", &body);
+                }
+                return false;
+            }
             PromptLine::NoApps => {
                 self.stays(&session, "the app has no terminal for it");
                 return false;
@@ -521,9 +586,12 @@ impl Engine {
         let Some(session) = self.still_stopped(id, at) else {
             return false;
         };
-        if self.dialog_holds(&session) || !at_limit.try_move(self.now()) {
+        if self.dialog_holds(&session) {
             return false;
         }
+        let Some(turn) = at_limit.take_turn(self.now()) else {
+            return false;
+        };
         let submitted = self.last_submitted(id);
         let answer = self.ask_app(id, TYPE_CHECK_EMPTY, Vec::new()).await;
         // What happened while the app was asked.
@@ -545,10 +613,15 @@ impl Engine {
                 return true;
             }
         }
-        if !self.on_limit_of(&session).on {
+        // The owner's choice and the limits, as they are after the app answered.
+        if !self.may_take_over(&session, to) {
             return true;
         }
-        match self.switch_at_limit(id, to, Why::Limit).await {
+        let switched = self.switch_at_limit(id, to, Why::Limit, false).await;
+        if matches!(switched, Some(Ok(()) | Err(SwitchFailure::Unavailable(_)))) {
+            turn.used();
+        }
+        match switched {
             // The session was not free: a later round tries.
             None => {}
             Some(Err(SwitchFailure::Unavailable(why))) => {
@@ -579,12 +652,24 @@ impl Engine {
         self.say(session, "no engine is left", &body);
     }
 
-    /// Whether a switch by itself back to `to` is still wanted and worth it.
-    pub(super) fn still_goes_back(&self, session: &Session, to: AgentKind) -> bool {
+    /// Whether `to` is ticked for this agent, and not at its limit.
+    fn may_take_over(&self, session: &Session, to: AgentKind) -> bool {
         let order = self.on_limit_of(session);
         order.on
             && ticked(&order).any(|agent| agent == to)
             && self.spent(to, &session.host).is_none()
+    }
+
+    /// Whether a waiting switch by itself to `to` is still wanted and worth it, by the session as
+    /// it is now. Without a limit stop it goes back, so `to` must still be higher in the order.
+    pub(super) fn still_goes_back(&self, id: &str, to: AgentKind) -> bool {
+        let Ok(session) = self.session(id).map(|session| self.shown(session)) else {
+            return false;
+        };
+        let order = self.on_limit_of(&session);
+        let mut higher = ticked(&order).take_while(|&agent| agent != session.agent);
+        self.may_take_over(&session, to)
+            && (session.limit_stop.is_some() || higher.any(|agent| agent == to))
     }
 
     /// The session and its order, when the agent may go back now: it was moved by itself, waits
@@ -660,13 +745,22 @@ impl Engine {
     }
 
     /// Called by a switch by itself, before the record names the new engine.
-    pub(super) fn begins_by_itself(&self, before: &Session, to: AgentKind, why: Why) {
+    pub(super) fn begins_by_itself(
+        &self,
+        before: &Session,
+        to: AgentKind,
+        why: Why,
+        worked: bool,
+        quiet: bool,
+    ) {
         let trying = Trying {
             to,
             stop: self.kept_stop(&before.id),
             before: before.clone(),
             since: self.now(),
             why,
+            worked,
+            quiet,
         };
         let mut kept = self.limits.at_limit.kept.lock().unwrap();
         kept.trying.insert(before.id.clone(), trying);
@@ -708,12 +802,15 @@ impl Engine {
                 self.limits.at_limit.heard(&id);
             } else if self.now() - trying.since >= BEGINS_WITHIN {
                 self.limits.at_limit.heard(&id);
-                let body = format!(
-                    "{}: {} asks something in its terminal before it begins.",
-                    session.name,
-                    name_of(trying.to)
-                );
-                self.say(&session, "a question in the terminal", &body);
+                // Codex sends no hook before its first message, so it may ask nothing.
+                if !(trying.quiet && trying.to == AgentKind::Codex) {
+                    let body = format!(
+                        "{}: {} asks something in its terminal before it begins.",
+                        session.name,
+                        name_of(trying.to)
+                    );
+                    self.say(&session, "a question in the terminal", &body);
+                }
             }
         }
     }
@@ -778,8 +875,9 @@ impl Engine {
         };
         if let Some(to) = to {
             // Nothing runs, so there is no prompt line to ask about.
-            if let Some(Err(SwitchFailure::Unavailable(why))) =
-                self.switch_at_limit(id, to, trying.why).await
+            if let Some(Err(SwitchFailure::Unavailable(why))) = self
+                .switch_at_limit(id, to, trying.why, trying.worked)
+                .await
             {
                 self.stays(&session, &why);
             }

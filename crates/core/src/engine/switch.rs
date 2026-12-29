@@ -624,6 +624,7 @@ impl Engine {
         id: &str,
         to: AgentKind,
         why: Why,
+        worked: bool,
     ) -> Option<Result<(), SwitchFailure>> {
         let claimed = self.claim_switch(id, to, Some(SwitchWhen::Now), true, false);
         let (_claim, ..) = claimed.ok()?;
@@ -633,7 +634,7 @@ impl Engine {
             remark: None,
             by_itself: true,
             accept_gaps: false,
-            worked: false,
+            worked,
         };
         Some(self.switch_held(id, order).await)
     }
@@ -979,7 +980,7 @@ impl Engine {
             told_until,
         };
         if order.by_itself {
-            self.begins_by_itself(&session, to, why);
+            self.begins_by_itself(&session, to, why, order.worked, idle);
         }
         self.update_session(id, |s| {
             change_engine(s, to, &prepared, order.by_itself, left);
