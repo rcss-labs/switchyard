@@ -646,6 +646,17 @@ impl CodexTotals {
         }
     }
 
+    /// The total before the last turn of `info`.
+    fn before_last(&self, info: &Value) -> Self {
+        let last = Self::from(&info["last_token_usage"]);
+        Self {
+            input: self.input.saturating_sub(last.input),
+            cached: self.cached.saturating_sub(last.cached),
+            output: self.output.saturating_sub(last.output),
+            cache_write: self.cache_write.saturating_sub(last.cache_write),
+        }
+    }
+
     fn since(&self, earlier: &Self) -> Turn {
         Turn {
             input: self.input.saturating_sub(earlier.input),
@@ -655,6 +666,41 @@ impl CodexTotals {
             ..Turn::default()
         }
     }
+}
+
+/// What a forked log says of where it left its parent.
+struct CodexFork {
+    parent: String,
+    end_ordinal: Option<u64>,
+}
+
+fn session_meta(log: &str) -> Option<Value> {
+    let mut line: Value = serde_json::from_str(log.lines().next()?).ok()?;
+    (line["type"] == "session_meta").then(|| line["payload"].take())
+}
+
+fn codex_fork(log: &str) -> Option<CodexFork> {
+    let base = &session_meta(log)?["history_base"];
+    Some(CodexFork {
+        parent: base["thread_id"].as_str()?.to_string(),
+        end_ordinal: base["end_ordinal_exclusive"].as_u64(),
+    })
+}
+
+/// The parent's total at the fork point, when its log is among these and says it.
+fn total_at_fork<T: AsRef<str>>(conversations: &[T], fork: &CodexFork) -> Option<CodexTotals> {
+    let end = fork.end_ordinal?;
+    let parent = conversations.iter().find(|log| {
+        session_meta(log.as_ref()).is_some_and(|meta| meta["id"] == fork.parent.as_str())
+    })?;
+    let figures = parent.as_ref().lines().rev().filter_map(|raw| {
+        let line: Value = serde_json::from_str(raw).ok()?;
+        let before = line["ordinal"].as_u64()? < end;
+        let info = &line["payload"]["info"]["total_token_usage"];
+        (before && line["payload"]["type"] == "token_count" && info.is_object())
+            .then(|| CodexTotals::from(info))
+    });
+    figures.into_iter().next()
 }
 
 /// Reads a Codex session log. Counters are cumulative, so each event is
@@ -674,7 +720,8 @@ pub fn parse_codex_days(
     codex_by(&[text], &zone_bucket(zone), prices)
 }
 
-/// The same for several conversations, each given as its whole log: every one counts from zero.
+/// The same for several conversations, each given as its whole log: every one counts from zero,
+/// a fork from where it left its parent.
 pub fn parse_codex_conversations<T: AsRef<str>>(
     conversations: &[T],
     zone: &dyn DayZone,
@@ -691,7 +738,10 @@ fn codex_by<T: AsRef<str>>(
     let mut by_day: BTreeMap<NaiveDate, Vec<Turn>> = BTreeMap::new();
     for text in conversations {
         let mut model: Option<String> = None;
-        let mut previous = CodexTotals::default();
+        let fork = codex_fork(text.as_ref());
+        let mut previous = fork
+            .as_ref()
+            .and_then(|fork| total_at_fork(conversations, fork));
         for raw in text.as_ref().lines() {
             let Ok(line) = serde_json::from_str::<Value>(raw) else {
                 continue;
@@ -708,8 +758,14 @@ fn codex_by<T: AsRef<str>>(
                         continue;
                     }
                     let totals = CodexTotals::from(info);
-                    let mut turn = totals.since(&previous);
-                    previous = totals;
+                    // A fork's totals carry on from its parent's: without the parent's
+                    // figure, only the fork's own first turn is new.
+                    let before = previous.take().unwrap_or_else(|| match fork {
+                        Some(_) => totals.before_last(&line["payload"]["info"]),
+                        None => CodexTotals::default(),
+                    });
+                    let mut turn = totals.since(&before);
+                    previous = Some(totals);
                     let Some(day) = bucket(&line) else {
                         continue;
                     };
@@ -1319,5 +1375,56 @@ mod tests {
             &PriceTable::builtin(),
         );
         assert!(err.is_err());
+    }
+
+    /// A token count of a Codex log: the total so far and the last turn.
+    fn codex_count(ordinal: u64, total: u64, last: u64) -> String {
+        let figures = |n: u64| json!({"input_tokens": n, "output_tokens": n});
+        json!({"type": "event_msg", "ordinal": ordinal, "timestamp": "2026-03-04T10:00:00Z",
+            "payload": {"type": "token_count", "info": {
+                "total_token_usage": figures(total), "last_token_usage": figures(last)}}})
+        .to_string()
+    }
+
+    fn codex_log(id: &str, base: Option<(&str, u64)>, counts: &[String]) -> String {
+        let mut payload = json!({"id": id});
+        if let Some((parent, end)) = base {
+            payload["history_base"] = json!({"thread_id": parent, "end_ordinal_exclusive": end});
+        }
+        let meta = json!({"type": "session_meta", "payload": payload}).to_string();
+        [vec![meta], counts.to_vec()].concat().join("\n")
+    }
+
+    fn input_of(logs: &[String]) -> u64 {
+        let days = parse_codex_conversations(logs, &OffsetZone::fixed(0), &PriceTable::builtin());
+        days.values().map(|day| day.usage.input_tokens).sum()
+    }
+
+    #[test]
+    fn a_fork_does_not_count_the_parents_tokens_again() {
+        let parent = codex_log("p", None, &[codex_count(1, 2, 2), codex_count(2, 4, 2)]);
+        let fork = codex_log("f", Some(("p", 3)), &[codex_count(4, 6, 2)]);
+        assert_eq!(input_of(&[parent.clone(), fork.clone()]), 6);
+        assert_eq!(input_of(&[fork, parent]), 6);
+    }
+
+    #[test]
+    fn a_fork_starts_from_the_parents_total_at_the_fork_point() {
+        // The parent went on after the fork; the fork's first figure holds two turns.
+        let parent = codex_log("p", None, &[codex_count(1, 4, 4), codex_count(5, 30, 26)]);
+        let fork = codex_log("f", Some(("p", 3)), &[codex_count(6, 10, 1)]);
+        assert_eq!(input_of(&[parent, fork]), 30 + 6);
+    }
+
+    #[test]
+    fn a_fork_without_its_parent_counts_from_its_first_turn() {
+        let fork = codex_log(
+            "f",
+            Some(("p", 3)),
+            &[codex_count(4, 6, 2), codex_count(5, 9, 3)],
+        );
+        assert_eq!(input_of(&[fork]), 5);
+        let odd = codex_log("f", Some(("p", 3)), &[codex_count(4, 2, 7)]);
+        assert_eq!(input_of(&[odd]), 2);
     }
 }
