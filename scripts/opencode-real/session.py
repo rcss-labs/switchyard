@@ -689,10 +689,21 @@ def no_markers(label, when):
     expect(f"{label}: nothing of the folder ran {when}", not markers(), f"ran: {markers()}")
 
 
+def wait_until_prepared(sid, secs):
+    """A new agent in a repository is `preparing` for a while; yard finds nothing to start until then."""
+    end = time.time() + secs
+    while time.time() < end:
+        if get(sid)["state"] != "preparing":
+            return
+        time.sleep(0.2)
+    raise Timeout(f"the agent is still being prepared after {secs} s")
+
+
 def check_folder(folder, label):
     clear_markers()
     sid = rpc("sessions.create", {"workspace": {"kind": "folder", "path": folder},
                                   "agent": "opencode"})["id"]
+    wait_until_prepared(sid, 30)
     open_screen(sid)
     try:
         screen_ready()
