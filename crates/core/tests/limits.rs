@@ -701,3 +701,24 @@ async fn limits_of_codex_are_read_while_it_is_paused() {
     let found = codex_windows(&mut rig, 1).await;
     assert_eq!(found[0]["used_percent"], 42.0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_words_of_a_switch_that_waits_do_not_start_the_count_anew() {
+    let mut rig = rig().await;
+    switch_on(&mut rig).await;
+    let (id, mut app, _yard, resets) = stopped(&mut rig).await;
+    reset_passes(&mut rig, &id, resets).await;
+    later(&rig, 4 * MINUTE);
+    let told = typed(&mut app).await;
+    answer(&mut rig, &told, None).await;
+    assert_eq!(continued(&mut rig, &id).await, 1);
+
+    let words = "Finish the task you are on and start no new one. Wait for commands you left \
+                 running in the background, or say that they still run. Then stop, and say what \
+                 is done, what is left and what to know for going on. Codex takes over from you.";
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": words}))
+        .await;
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    assert_eq!(continued(&mut rig, &id).await, 1);
+}

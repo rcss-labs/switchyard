@@ -4,7 +4,7 @@
 
 use super::kinds::{can, limit_kinds};
 use super::questions::agent_of;
-use super::wind_down::Typed;
+use super::wind_down::{is_wind_down, Typed};
 use super::*;
 use chrono::{Local, TimeDelta};
 use serde::Deserialize;
@@ -428,6 +428,8 @@ impl Engine {
             let now = self.now();
             let mut passing = self.limits.passing.lock().unwrap();
             passing.submitted.insert(session.id.clone(), now);
+            drop(passing);
+            self.keep_submitted(&session.id, now);
         }
         if !can(session.agent).limits || agent_of(&event.payload).is_some() {
             return;
@@ -458,7 +460,9 @@ impl Engine {
             }
             "UserPromptSubmit" => {
                 let resumed = self.limits.passing.lock().unwrap().resuming.remove(id);
-                let owners = !resumed && event.payload["prompt"] != CONTINUE;
+                let prompt = &event.payload["prompt"];
+                let ours = *prompt == CONTINUE || prompt.as_str().is_some_and(is_wind_down);
+                let owners = !resumed && !ours;
                 let known = {
                     let state = self.limits.state.lock().unwrap();
                     state.stops.contains_key(id) || state.continued.contains_key(id)
@@ -479,13 +483,15 @@ impl Engine {
 
     /// When the agent last took a message, as far as this Core has heard.
     pub(super) fn last_submitted(&self, id: &str) -> Option<DateTime<Utc>> {
-        self.limits
+        let heard = self
+            .limits
             .passing
             .lock()
             .unwrap()
             .submitted
             .get(id)
-            .copied()
+            .copied();
+        heard.or_else(|| self.kept_submitted(id))
     }
 
     /// Something of the owner waits at the agent's prompt, unsent: a line that Switchyard types

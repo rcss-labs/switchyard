@@ -9,14 +9,16 @@ use super::*;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use switchyard_proto::{
-    AgentKind, HookEvent, Session, Step, SwitchPhase, Switching, TerminalTyped, WaitingReason,
-    NOT_TYPED_OWNER_INPUT, TYPE_CHECK_EMPTY, TYPE_WIND_DOWN,
+    AgentKind, HookEvent, NoticeKind, Session, Step, SwitchPhase, Switching, TerminalTyped,
+    WaitingReason, NOT_TYPED_OWNER_INPUT, TYPE_CHECK_EMPTY, TYPE_WIND_DOWN,
 };
 
 pub(super) const WIND_DOWN: &str =
     "Finish the task you are on and start no new one. Wait for commands you left running in the \
      background, or say that they still run. Then stop, and say what is done, what is left and \
      what to know for going on. {E} takes over from you.";
+/// A switch held this long by a prompt line that cannot be checked is said to the owner.
+const TOLD_AFTER: TimeDelta = TimeDelta::minutes(2);
 const ASK_AGAIN: TimeDelta = TimeDelta::seconds(30);
 /// The app answers a `terminal_type` within this, or it did not type.
 const ANSWER_WITHIN: TimeDelta = TimeDelta::seconds(30);
@@ -36,9 +38,10 @@ pub(super) struct Waiting {
     pub was_working: bool,
     /// The engine was asked to wind down, or never will be: once for each waiting switch.
     told: bool,
-    /// When the agent last took a message: a restart of Core forgets it otherwise, and the app
-    /// cannot say without it whether the prompt line is empty.
-    submitted_at: Option<DateTime<Utc>>,
+    /// Since when, with the turn over, the prompt line could not be checked.
+    unchecked_since: Option<DateTime<Utc>>,
+    /// The owner was told so: once for each waiting switch.
+    said_held: bool,
     tell_after: Option<DateTime<Utc>>,
     check_after: Option<DateTime<Utc>>,
 }
@@ -67,6 +70,12 @@ impl Typed {
     }
 }
 
+/// Whether an agent took the words that Core had typed to wind it down.
+pub(super) fn is_wind_down(prompt: &str) -> bool {
+    let fixed = WIND_DOWN.split("{E}").next().unwrap_or(WIND_DOWN);
+    prompt.starts_with(fixed)
+}
+
 pub(super) fn is_finishing(session: &Session) -> bool {
     let switching = session.switching.as_ref();
     switching.is_some_and(|w| w.phase == SwitchPhase::Finishing)
@@ -86,7 +95,6 @@ impl Engine {
             let was_working = self.in_mid_turn(&session) || self.subagents_running(&session);
             let waiting = Waiting {
                 was_working,
-                submitted_at: self.last_submitted(id),
                 ..Waiting::default()
             };
             self.keep_waiting(id, Some(waiting));
@@ -147,12 +155,32 @@ impl Engine {
         Some((self.shown(session), to, by_itself))
     }
 
+    /// Text of an app's terminal that cannot be ruled out holds the switch: said after a while.
+    fn held_by_the_prompt(&self, session: &Session, to: AgentKind) {
+        let now = self.now();
+        let mut say = false;
+        self.change_waiting(&session.id, |w| {
+            let since = *w.unchecked_since.get_or_insert(now);
+            say = !w.said_held && now - since >= TOLD_AFTER;
+            w.said_held |= say;
+        });
+        if say {
+            let body = format!(
+                "{} waits to switch to {}: there may be unsent text at its prompt.",
+                session.name,
+                name_of(to)
+            );
+            self.notice(NoticeKind::WaitingOnYou, session, "waits to switch", &body);
+        }
+    }
+
     /// Whether the engine has done all it had begun. Its own limit ends that at once, but not a
     /// dialog in its terminal: that waits for the owner's answer.
     pub(super) fn has_finished(&self, session: &Session) -> bool {
         let dialog = session.state == SessionState::WaitingOnMe
             && session.waiting_reason == Some(WaitingReason::Terminal);
         !dialog
+            && !self.questions.is_open(&session.id)
             && (session.limit_stop.is_some()
                 || (!self.in_mid_turn(session)
                     && self.has_settled(&session.id)
@@ -170,6 +198,9 @@ impl Engine {
             return;
         };
         if !self.has_finished(&session) {
+            if self.waiting(id).unchecked_since.is_some() {
+                self.change_waiting(id, |w| w.unchecked_since = None);
+            }
             if self.in_mid_turn(&session) {
                 self.tell_to_wind_down(&session, to).await;
             }
@@ -177,6 +208,10 @@ impl Engine {
         }
         let not_yet = self.waiting(id).check_after;
         let line = self.prompt_line(id);
+        // Counted from the first look, whatever the app is asked and answers after it.
+        if line != PromptLine::NoApps {
+            self.held_by_the_prompt(&session, to);
+        }
         if not_yet.is_some_and(|at| self.now() < at) || line == PromptLine::Unknown {
             return;
         }
@@ -226,10 +261,6 @@ impl Engine {
         let Some((conn, client_id)) = self.terminal_of(id) else {
             return Typed::No;
         };
-        let known = self.last_submitted(id);
-        if known.is_some() {
-            self.change_waiting(id, |w| w.submitted_at = known);
-        }
         let type_id = uuid::Uuid::new_v4().to_string();
         let (answer, mut answered) = tokio::sync::oneshot::channel();
         let typing = &self.switches.typing;
@@ -237,7 +268,7 @@ impl Engine {
         let asked_at = self.now();
         let event = Event::TerminalType {
             type_id: type_id.clone(),
-            submitted_at: known.or(self.waiting(id).submitted_at),
+            submitted_at: self.last_submitted(id),
             session_id: id.to_string(),
             client_id,
             steps,
