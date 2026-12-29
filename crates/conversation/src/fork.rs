@@ -162,12 +162,15 @@ fn origin_of(file: &Path) -> Origin {
     let read = File::open(file).and_then(|f| take_line(&mut BufReader::new(f), &mut line));
     match read {
         Ok(Taken::Line) => {}
-        Ok(Taken::TooLong) => return Origin::Unknown,
         // Nothing to read, or a log that says so when it is read.
         _ => return Origin::Whole,
     }
     let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-        return Origin::Unknown;
+        // Only a fork's is named as one; the line itself is named when it is read.
+        let fork = [&b"\"history_base\""[..], b"\"forked_from_id\""]
+            .iter()
+            .any(|key| line.windows(key.len()).any(|part| part == *key));
+        return if fork { Origin::Unknown } else { Origin::Whole };
     };
     if value["type"] != "session_meta" {
         return Origin::Whole;

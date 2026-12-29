@@ -220,6 +220,15 @@ fn looking_for_the_fork_point_stops_at_the_deadline() {
     assert_eq!(broken, Some(Broken::Unread));
 }
 
+#[test]
+fn a_garbled_first_line_of_a_log_that_is_no_fork_names_no_fork() {
+    let logs = Logs::new();
+    logs.meta(PARENT, "{", "?");
+    let (said, broken) = logs.read(&[PARENT]);
+    assert_eq!(said, with(&[]));
+    assert_eq!(broken, None);
+}
+
 // A fork that holds a copy of what came before it: of a legacy log, and of a migrated one.
 const OLD: &str = "01a2bf86-e04b-7dd1-a361-be63bff3ce45";
 const OLD_FORK: &str = "01a2bf87-1edb-78a2-aa11-da6b20121d83";

@@ -521,32 +521,89 @@ fn codex_log(home: &Home, id: &str, lines: &[Value]) {
     append(&dir.join(format!("rollout-2026-12-02-{id}.jsonl")), lines);
 }
 
-#[test]
-fn an_index_of_an_older_reader_is_built_anew() {
+const C: &str = "cccccccc-0000-0000-0000-000000000003";
+
+/// An index with a gone Claude conversation, a gone Codex one, and a paginated Codex log of which
+/// only the command was read, as a reader before this one left it. Its version is `version`.
+fn older_index(version: i64) -> (Home, rusqlite::Connection) {
     let home = Home::new();
-    let said = codex_item("UserMessage", "walrus", "2026-12-02T10:00:00Z");
+    append(&home.claude(A), &[owner("pelican", "2026-12-02T10:00:00Z")]);
     codex_log(
         &home,
         B,
         &[
             json!({"type": "session_meta", "payload": {"id": B, "cwd": "/work/shop"}}),
-            said,
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "heron"}}),
+        ],
+    );
+    codex_log(
+        &home,
+        C,
+        &[
+            json!({"type": "session_meta", "payload": {"id": C, "cwd": "/work/shop"}}),
+            json!({"type": "response_item", "payload": {"type": "function_call",
+                   "name": "shell", "arguments": "ls"}}),
+            codex_item("UserMessage", "walrus", "2026-12-02T10:00:00Z"),
         ],
     );
     home.update();
-    // As a reader before this one left it: the file is read, the words are not there.
-    let path = home.dir.path().join("search.db");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("DELETE FROM words; DELETE FROM messages; PRAGMA user_version = 0;")
-        .unwrap();
-    drop(db);
-    let index = Index::open(&path).unwrap();
-    index.update(&home.roots(), &mut |_| true).unwrap();
+    std::fs::remove_file(home.claude(A)).unwrap();
+    let day = home.dir.path().join("codex/sessions/2026/12/02");
+    std::fs::remove_file(day.join(format!("rollout-2026-12-02-{B}.jsonl"))).unwrap();
+    home.update();
+    let db = rusqlite::Connection::open(home.dir.path().join("search.db")).unwrap();
+    // The words of `walrus` are the second message of its conversation.
+    let walrus = "SELECT id FROM messages WHERE text = 'walrus'";
+    db.execute_batch(&format!(
+        "DELETE FROM words WHERE rowid IN ({walrus});
+         DELETE FROM messages WHERE text = 'walrus';
+         UPDATE conversations SET messages = 1, first = '' WHERE conversation = '{C}';
+         ALTER TABLE conversations DROP COLUMN forked;
+         PRAGMA user_version = {version};"
+    ))
+    .unwrap();
+    (home, db)
+}
+
+fn found(index: &Index, words: &str) -> usize {
     let query = SearchQuery {
-        words: "walrus".into(),
+        words: words.into(),
+        in_output: true,
         ..SearchQuery::default()
     };
-    assert_eq!(index.search(&query).unwrap().hits.len(), 1);
+    index.search(&query).unwrap().hits.len()
+}
+
+#[test]
+fn an_index_of_an_older_reader_reads_codex_logs_again_and_keeps_the_rest() {
+    let (home, db) = older_index(0);
+    let index = Index::open(&home.dir.path().join("search.db")).unwrap();
+    // Nothing is thrown away before a file is read.
+    for words in ["pelican", "heron", "ls"] {
+        assert_eq!(found(&index, words), 1, "{words}");
+    }
+    index.update(&home.roots(), &mut |_| true).unwrap();
+    for words in ["pelican", "heron", "ls", "walrus"] {
+        assert_eq!(found(&index, words), 1, "{words}");
+    }
+    let messages: i64 = db
+        .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(messages, 4);
+}
+
+#[test]
+fn an_index_of_a_newer_reader_is_left_alone() {
+    let (home, db) = older_index(99);
+    db.execute_batch("ALTER TABLE conversations ADD COLUMN forked INTEGER NOT NULL DEFAULT 0;")
+        .unwrap();
+    let index = Index::open(&home.dir.path().join("search.db")).unwrap();
+    index.update(&home.roots(), &mut |_| true).unwrap();
+    assert_eq!((found(&index, "heron"), found(&index, "walrus")), (1, 0));
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 99);
 }
 
 #[test]

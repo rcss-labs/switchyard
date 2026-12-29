@@ -58,7 +58,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
 ";
 
 /// Which reading of the conversation files the index holds: raised when more, or other, is read
-/// of them, so that an index of before is built anew.
+/// of them, so that the files an index of before holds are read again.
 const READER: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
@@ -150,24 +150,39 @@ fn connect(path: &Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
-    drop_older_reading(&conn)?;
+    upgrade(&conn)?;
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
 }
 
-fn drop_older_reading(conn: &Connection) -> rusqlite::Result<()> {
+/// Brings an index of an older reader up to this one, in place: it may hold the only copy of
+/// conversations whose files are gone. The Codex files that are still there are marked as changed,
+/// so that each conversation is read anew when its file is.
+fn upgrade(conn: &Connection) -> rusqlite::Result<()> {
     let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    if version(conn)? == READER {
+    if version(conn)? >= READER {
         return Ok(());
     }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     // Another may have done it while this one waited.
-    if version(&tx)? != READER {
-        tx.execute_batch(
-            "DROP TABLE IF EXISTS words; DROP TABLE IF EXISTS messages;
-             DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS conversations;",
-        )?;
+    if version(&tx)? < READER {
         tx.execute_batch(SCHEMA)?;
+        let forked: bool = tx.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('conversations') WHERE name = 'forked'",
+            [],
+            |r| r.get(0),
+        )?;
+        if !forked {
+            tx.execute_batch(
+                "ALTER TABLE conversations ADD COLUMN forked INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        // Ends that no file has: what was read of it is forgotten first.
+        tx.execute(
+            "UPDATE files SET size = -1, head = x''
+             WHERE conv IN (SELECT id FROM conversations WHERE agent = ?1)",
+            [agent_name(AgentKind::Codex)],
+        )?;
         tx.pragma_update(None, "user_version", READER)?;
     }
     tx.commit()
