@@ -375,7 +375,8 @@ async fn options_say_which_engine_is_at_its_limit() {
         .await;
     let spent = option(&options, "claude");
     assert_eq!(spent["limit_reached"], true, "{options}");
-    assert!(spent["resets_at"].is_string(), "{options}");
+    // Only a guess: no time is told.
+    assert!(spent.get("resets_at").is_none(), "{options}");
     assert_eq!(spent["available"], true, "{options}");
     let free = option(&options, "opencode");
     assert!(free.get("limit_reached").is_none(), "{options}");

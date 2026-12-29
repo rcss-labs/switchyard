@@ -50,6 +50,10 @@ const WEEK: u32 = 7 * 24 * 60;
 const FULL: f64 = 99.5;
 /// A limit that no reset is known of counts this long from the stop.
 const GUESS: TimeDelta = TimeDelta::hours(5);
+/// A reset further away than this is not believed: the longest window is a week.
+const FURTHEST: TimeDelta = TimeDelta::days(8);
+/// Claude's log is read again this often while its reset is not known.
+const LOG_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Default, Clone, serde::Serialize, Deserialize)]
 struct Figure {
@@ -213,8 +217,20 @@ struct Spent {
     known: bool,
 }
 
+impl Spent {
+    fn believable(&self, now: DateTime<Utc>) -> bool {
+        let furthest = if self.known { FURTHEST } else { GUESS };
+        self.until - now <= furthest
+    }
+
+    /// Over only a while after the reset: nobody goes back too early.
+    fn counts(&self, now: DateTime<Utc>) -> bool {
+        self.until + CONTINUE_AFTER > now && self.believable(now)
+    }
+}
+
 /// A known time takes the place of a guess, however early; else only a later time counts. One
-/// that is over takes no part.
+/// that is past or not believed takes no part.
 fn learn(spent: &mut Vec<Spent>, new: Spent, now: DateTime<Utc>) {
     let of_it = |s: &&mut Spent| s.agent == new.agent && s.host == new.host;
     match spent.iter_mut().find(of_it) {
@@ -225,7 +241,7 @@ fn learn(spent: &mut Vec<Spent>, new: Spent, now: DateTime<Utc>) {
                 (true, false) => false,
                 _ => new.until > old.until,
             };
-            if better || old.until <= now {
+            if better || old.until <= now || !old.believable(now) {
                 *old = new;
             }
         }
@@ -270,6 +286,8 @@ struct Passing {
     continued: Vec<String>,
     /// When each agent last took a message.
     submitted: HashMap<String, DateTime<Utc>>,
+    /// The stopped agents whose log was asked for the reset, while their computer is there.
+    log_asked: std::collections::HashSet<String>,
     /// The stops whose hooks Core has all heard since: not after a restart, nor after the
     /// agent's computer was away.
     sure: std::collections::HashSet<String>,
@@ -302,6 +320,7 @@ impl LimitsWatch {
             let mut passing = self.passing.lock().unwrap();
             passing.submitted.remove(id);
             passing.sure.remove(id);
+            passing.log_asked.remove(id);
             passing.passed.remove(id);
             passing.resuming.remove(id);
             passing.asked.retain(|_, asked| asked.session != id);
@@ -353,6 +372,32 @@ fn tool_of<'a>(tools: &'a mut Vec<Tool>, agent: AgentKind, host: &str) -> &'a mu
     &mut tools[at]
 }
 
+/// When the last of the full windows resets.
+fn full_until<'a>(
+    windows: impl IntoIterator<Item = &'a Figure>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let full = |f: &Figure| f.resets_at.filter(|&at| f.used >= FULL && at > now);
+    windows.into_iter().filter_map(full).max()
+}
+
+/// A guess ends when a figure from after its stop shows a window that began after it, and none
+/// is full.
+fn end_guesses(spent: &mut Vec<Spent>, tools: &[Tool], now: DateTime<Utc>) {
+    spent.retain(|s| {
+        let of_it = |t: &&Tool| t.agent == s.agent && t.host == s.host;
+        let Some(tool) = tools.iter().find(of_it).filter(|_| !s.known) else {
+            return true;
+        };
+        let stopped = s.until - GUESS;
+        let began_since = tool.windows.iter().any(|(&minutes, f)| {
+            let length = TimeDelta::minutes(minutes.into());
+            minutes > 0 && f.as_of > stopped && f.resets_at.is_some_and(|at| at - length > stopped)
+        });
+        !began_since || full_until(tool.windows.values(), now).is_some()
+    });
+}
+
 /// The window that a stopped agent waits for, once the figures say which is full. What is full
 /// or stopped is also noted for its computer.
 fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc>) {
@@ -362,44 +407,44 @@ fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc
         spent,
         ..
     } = state;
-    let full_until = |f: &Figure| f.resets_at.filter(|&at| f.used >= FULL && at > now);
-    for tool in tools.iter() {
-        if let Some(until) = tool.windows.values().filter_map(full_until).max() {
+    end_guesses(spent, tools, now);
+    let mut note = |agent, host: &str, windows: &BTreeMap<u32, Figure>| {
+        if let Some(until) = full_until(windows.values(), now) {
             let new = Spent {
-                agent: tool.agent,
-                host: tool.host.clone(),
+                agent,
+                host: host.into(),
                 until,
                 known: true,
             };
             learn(spent, new, now);
         }
+    };
+    // With bought credits Codex works on at a full window.
+    for tool in tools.iter().filter(|t| t.credits != Some(true)) {
+        note(tool.agent, &tool.host, &tool.windows);
     }
     for (session, stop) in stops {
-        if stop.stop.resets_at.is_some() {
-            continue;
-        }
         let Some(host) = hosts.get(session) else {
             continue;
         };
+        // A stopped agent's own computer says it, credits or not. Another's figures do not.
+        let own = |t: &&Tool| t.agent == stop.stop.agent && t.host == *host;
+        if let Some(tool) = tools.iter().find(own) {
+            note(stop.stop.agent, host, &tool.windows);
+        }
+        if stop.stop.resets_at.is_some() {
+            continue;
+        }
         let full = tools
             .iter()
             .filter(|t| t.agent == stop.stop.agent && (t.host == *host || t.host == LOCAL_HOST))
             .flat_map(|t| &t.windows)
-            .filter(|(_, f)| full_until(f).is_some())
+            .filter(|(_, f)| full_until([*f], now).is_some())
             // Every full window has to reset.
             .max_by_key(|(_, f)| f.resets_at);
         if let Some((minutes, figure)) = full {
             stop.stop.window = Some(window_id(*minutes));
             stop.stop.resets_at = figure.resets_at;
-            if let Some(until) = figure.resets_at {
-                let new = Spent {
-                    agent: stop.stop.agent,
-                    host: host.clone(),
-                    until,
-                    known: true,
-                };
-                learn(spent, new, now);
-            }
         }
     }
 }
@@ -605,8 +650,9 @@ impl Engine {
             state.stops.insert(session.id.clone(), stop);
             resolve(state, &hosts, now);
             let stop = state.stops[&session.id].stop.clone();
-            let guess = at + GUESS;
-            if stop.resets_at.is_none() && guess > now {
+            // A stop that a log dates ahead of Core's clock is one of now.
+            let guess = at.min(now) + GUESS;
+            if guess > now {
                 let new = Spent {
                     agent: session.agent,
                     host: session.host.clone(),
@@ -618,9 +664,11 @@ impl Engine {
             stop
         });
         let _ = self.update_session(&session.id, |_| true);
-        if stop.resets_at.is_none() {
-            let (engine, session) = (self.arc(), session.clone());
-            tokio::spawn(async move { engine.learn_reset(&session).await });
+        if session.agent == AgentKind::Claude {
+            let mut passing = self.limits.passing.lock().unwrap();
+            passing.log_asked.insert(session.id.clone());
+            drop(passing);
+            self.ask_log(session.clone());
         }
         let window = stop.window.map_or(String::new(), |w| format!("{w:?}"));
         // With no reset to tell one limit from the next, the day does.
@@ -636,47 +684,93 @@ impl Engine {
         self.say_limit(NoticeKind::LimitReached, key, "Limit reached", body);
     }
 
-    /// When this engine's limit on this computer is over; None: it is not at one, as far as is
-    /// known.
-    pub(super) fn spent_until(&self, agent: AgentKind, host: &str) -> Option<DateTime<Utc>> {
+    /// When this engine's limit on this computer is over, and whether that was told or is a
+    /// guess; None: it is not at one, as far as is known.
+    pub(super) fn spent(&self, agent: AgentKind, host: &str) -> Option<(DateTime<Utc>, bool)> {
         let now = self.now();
         let state = self.limits.state.lock().unwrap();
-        let of_it = |s: &&Spent| s.agent == agent && s.host == host && s.until > now;
-        state.spent.iter().find(of_it).map(|s| s.until)
+        let of_it = |s: &&Spent| s.agent == agent && s.host == host && s.counts(now);
+        state.spent.iter().find(of_it).map(|s| (s.until, s.known))
     }
 
-    /// Claude Code's limit event names no time: it is read from the end of its log, and else the
-    /// status line of the failed turn is waited for. Codex's log tells both at once.
+    // For the paused tab of the engine that a switch leaves, which is not written yet.
+    #[allow(dead_code)]
+    pub(super) fn spent_until(&self, agent: AgentKind, host: &str) -> Option<DateTime<Utc>> {
+        self.spent(agent, host).map(|(until, _)| until)
+    }
+
+    /// Claude Code's limit event names no time: it is read from the end of its log, which may be
+    /// written a little later, and else the status line of the failed turn is waited for. One
+    /// limit of time holds for all of it. Codex's log tells both at once.
     pub(super) async fn learn_reset(&self, session: &Session) {
         if session.agent != AgentKind::Claude {
             return;
         }
-        if let Some(until) = self.reset_in_log(session).await {
-            let new = Spent {
-                agent: session.agent,
-                host: session.host.clone(),
-                until,
-                known: true,
-            };
-            let now = self.now();
-            self.limits
-                .change(|state| learn(&mut state.spent, new, now));
-            return;
-        }
-        let known = |state: &State| {
-            state.spent.iter().any(|s| {
-                s.agent == session.agent
-                    && s.host == session.host
-                    && s.known
-                    && s.until > self.now()
-            })
-        };
-        let waited = async {
-            while !known(&self.limits.state.lock().unwrap()) {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let asked = async {
+            loop {
+                if let Some(until) = self.reset_in_log(session).await {
+                    let new = Spent {
+                        agent: session.agent,
+                        host: session.host.clone(),
+                        until,
+                        known: true,
+                    };
+                    let now = self.now();
+                    self.limits
+                        .change(|state| learn(&mut state.spent, new, now));
+                    return;
+                }
+                if matches!(self.spent(session.agent, &session.host), Some((_, true))) {
+                    return;
+                }
+                tokio::time::sleep(LOG_AGAIN).await;
             }
         };
-        let _ = tokio::time::timeout(HOST_TIMEOUT, waited).await;
+        let _ = tokio::time::timeout(HOST_TIMEOUT, asked).await;
+    }
+
+    /// `learn_reset` in the background, ended when Core stops.
+    fn ask_log(&self, session: Session) {
+        let engine = self.arc();
+        let mut stop = self.stop.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = engine.learn_reset(&session) => {}
+                _ = stop.wait_for(|stopped| *stopped) => {}
+            }
+        });
+    }
+
+    /// Asks once more for the Claude agents that only a guess is known for: when Core starts, and
+    /// when their computer is back.
+    fn ask_logs_for_guesses(&self) {
+        let stopped: Vec<String> = {
+            let state = self.limits.state.lock().unwrap();
+            let claude = state
+                .stops
+                .iter()
+                .filter(|(_, s)| s.stop.agent == AgentKind::Claude);
+            claude.map(|(id, _)| id.clone()).collect()
+        };
+        for id in stopped {
+            let Ok(session) = self.session(&id) else {
+                continue;
+            };
+            let there = self.host_connected(&session.host);
+            {
+                let mut passing = self.limits.passing.lock().unwrap();
+                if !there {
+                    passing.log_asked.remove(&id);
+                    continue;
+                }
+                if !passing.log_asked.insert(id) {
+                    continue;
+                }
+            }
+            if matches!(self.spent(session.agent, &session.host), Some((_, false))) {
+                self.ask_log(session);
+            }
+        }
     }
 
     /// Only a time that is still to come, and no further than the longest window: the log's form
@@ -685,14 +779,29 @@ impl Engine {
         let workspace = self.workspace(&session.host).ok()?;
         // Claude's first conversation has the agent's own id.
         let conversation = session.conversation_id.as_ref().unwrap_or(&session.id);
-        let asked = workspace.claude_reset(conversation);
-        let at = tokio::time::timeout(HOST_TIMEOUT, asked)
-            .await
-            .ok()?
-            .ok()??;
+        let at = workspace.claude_reset(conversation).await.ok()??;
         let now = self.now();
-        let longest = TimeDelta::minutes(WEEK.into()) + RESET_SLACK;
-        (at > now && at - now <= longest).then_some(at)
+        (at > now && at - now <= FURTHEST).then_some(at)
+    }
+
+    /// Codex tells no hook of its limit, so its log is looked at when it leaves by itself.
+    pub(super) async fn read_codex_log_of(&self, session: &Session) {
+        let Some(conversation) = session.conversation_id.clone() else {
+            return;
+        };
+        let Ok(workspace) = self.workspace(&session.host) else {
+            return;
+        };
+        let asked = workspace.limits(vec![(session.id.clone(), conversation)]);
+        let Ok(Ok(read)) = tokio::time::timeout(HOST_TIMEOUT, asked).await else {
+            return;
+        };
+        if let Some(codex) = read.codex {
+            self.take_codex(&session.host, codex);
+        }
+        for (id, at) in read.stopped {
+            self.codex_stopped(&id, at);
+        }
     }
 
     /// Once for each key.
@@ -1277,6 +1386,7 @@ pub(super) async fn limits_loop(engine: Arc<Engine>) {
             _ = stop.changed() => return,
         }
         engine.read_codex_limits().await;
+        engine.ask_logs_for_guesses();
         engine.continue_after_limit().await;
         engine.publish_limits();
     }

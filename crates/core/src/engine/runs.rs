@@ -1398,15 +1398,41 @@ impl Engine {
                      again in a fresh agent"
                 ),
             );
-        } else if exit.exit_code == Some(0) && self.limits.is_stopped(id) {
-            // A program that left at its limit did not finish, and starting it again would
-            // only meet the limit again.
-            self.leave_stopped(id, true);
-            self.show_left_stopped(id);
         } else if exit.exit_code == Some(0) {
-            self.finish_quietly(id);
+            self.cli_left(id);
         } else {
             self.fail_session(id, &format!("the agent {how}"));
+        }
+    }
+
+    /// The CLI ended well: the agent is finished, unless a limit is why it left.
+    fn cli_left(&self, id: &str) {
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        if self.limits.is_stopped(id) {
+            // Starting it again would only meet the limit again.
+            self.leave_stopped(id, true);
+            self.show_left_stopped(id);
+        } else if session.agent == AgentKind::Codex {
+            // Nothing starts it again while its log is read.
+            self.leave_stopped(id, true);
+            let engine = self.arc();
+            tokio::spawn(async move {
+                engine.read_codex_log_of(&session).await;
+                // A launch that was asked for meanwhile is what counts.
+                if !engine.runs().slot(&session.id).left_stopped {
+                    return;
+                }
+                if engine.limits.is_stopped(&session.id) {
+                    engine.show_left_stopped(&session.id);
+                } else {
+                    engine.finish_quietly(&session.id);
+                    engine.leave_stopped(&session.id, false);
+                }
+            });
+        } else {
+            self.finish_quietly(id);
         }
     }
 

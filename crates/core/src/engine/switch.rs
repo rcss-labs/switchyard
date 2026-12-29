@@ -112,10 +112,11 @@ impl Engine {
         let options: Vec<SwitchOption> = others
             .into_iter()
             .map(|agent| {
-                let resets_at = self.spent_until(agent, &session.host);
+                let spent = self.spent(agent, &session.host);
                 SwitchOption {
-                    limit_reached: resets_at.is_some(),
-                    resets_at,
+                    limit_reached: spent.is_some(),
+                    // A guess is not shown as the time of a reset.
+                    resets_at: spent.filter(|(_, known)| *known).map(|(until, _)| until),
                     ..option_of(&session, agent, &checked)
                 }
             })
