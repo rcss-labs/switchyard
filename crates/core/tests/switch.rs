@@ -3841,3 +3841,60 @@ async fn a_prompt_line_that_cannot_be_checked_at_a_limit_is_said_once() {
     assert!(said(&mut listener, "limit_waits", 0).await.is_empty());
     assert_eq!(yard.starts(), 1);
 }
+
+// ---- a caller that comes during a switch ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_told_to_an_engine_that_is_being_switched() {
+    let mut rig = engines_rig().await;
+    for phase in [
+        SwitchPhase::Stopping,
+        SwitchPhase::Reading,
+        SwitchPhase::Starting,
+    ] {
+        let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+        if phase == SwitchPhase::Reading {
+            yard.close_terminal();
+            yard.ended().await;
+        }
+        let engine = rig.core.as_ref().unwrap().engine.clone();
+        let _claim = engine.claim_for_test(&id, AgentKind::Codex, phase).unwrap();
+        let words = json!({"id": id, "text": "Look at the other branch."});
+        let answer = rig.client.call(1, "sessions.tell", words).await;
+        assert_eq!(answer["error"]["data"]["why"], "busy", "{phase:?} {answer}");
+    }
+}
+
+// ---- events that name no run ----
+
+/// `yard run` of 0.1.32 on a host outlives an update of both sides, and never names its run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_never_names_itself_is_heard_after_a_switch() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "opencode", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "opencode").await;
+
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Stop", json!({})).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["state"], "waiting_on_me", "{session}");
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unnamed_event_of_an_ended_run_is_late_once_its_successor_names_itself() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "opencode", json!({})).await;
+    let launch = yard.start_number(2).await;
+    switched(&mut rig, &id, "opencode").await;
+    event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+
+    rig.event(&id, "Stop", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "waiting_on_me");
+}

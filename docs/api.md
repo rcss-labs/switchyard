@@ -1180,7 +1180,7 @@ Core watches and tells; none of it stops, delays or refuses anything an agent do
 
 ### Words for a working agent
 
-`sessions.tell {id, text}` -> `{type: Step[]}`: a `paste` and an `enter`, typed as for `sessions.answer`. Both tools keep a message typed while they work and take it after the running tool call. -32005 while the agent asks something in its terminal or its program is not running; -32602 for empty text or more than 16 KB.
+`sessions.tell {id, text}` -> `{type: Step[]}`: a `paste` and an `enter`, typed as for `sessions.answer`. Both tools keep a message typed while they work and take it after the running tool call. -32005 while the agent asks something in its terminal or its program is not running, and with `data.why: busy` while `switching.phase` is `stopping`, `reading` or `starting`; -32602 for empty text or more than 16 KB.
 
 ### Circles
 
