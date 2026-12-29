@@ -2,11 +2,11 @@
 //! stopped, and the switch: stop the old engine, read the conversations, change the record,
 //! offer the new one.
 
-use super::handover::{message, FolderState, Told, Why};
+use super::handover::{message, FolderState, Remark, Told, Why};
 use super::kinds::program_kinds;
 use super::on_limit::OWNER_CHOOSES_ENGINE;
 use super::opencode::new_conversation_id;
-use super::runs::{is_live, CONTINUE_PROMPT};
+use super::runs::{is_live, Carried, Pending, CONTINUE_PROMPT};
 use super::sessions::{compose_prompt, current_conversation, Busy};
 use super::*;
 use chrono::TimeDelta;
@@ -27,6 +27,8 @@ const HEARD_AFTER_THE_LOG: TimeDelta = TimeDelta::minutes(2);
 const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 const HOST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const CANCELLED: &str = "The switch was cancelled.";
+/// How what graduating says begins: Core's words, not the owner's.
+const MOVED: &str = "This folder moved to ";
 
 /// Why a switch did not happen.
 #[derive(Debug)]
@@ -68,10 +70,31 @@ pub(super) struct Switches {
 /// What was read for a switch.
 struct Prepared {
     written: HandoverWritten,
+    folder: Option<FolderState>,
     /// The engine resumes its own conversation.
     back: bool,
     /// It was here before, and its conversation is not there any more.
     gone: bool,
+    /// The conversation it was in stays counted as one of its earlier ones.
+    keep_old: bool,
+}
+
+/// A session held for a switch. However its task ends, a panic and a store that cannot be written
+/// included, the record is not left saying that a switch goes on.
+struct Claim<'a> {
+    engine: &'a Engine,
+    id: String,
+    _busy: Busy<'a>,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let going = self.engine.switches.going.lock();
+        going
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+        self.engine.repair_switch(&self.id);
+    }
 }
 
 fn busy() -> RpcError {
@@ -212,7 +235,15 @@ impl Engine {
             let name = name_of(call.agent);
             return Err(invalid(format!("the agent works with {name} already")));
         }
-        self.can_switch(&session)?;
+        // A switch that asks is the one this answers: it may still be letting go of the session.
+        let asking = session
+            .switching
+            .as_ref()
+            .is_some_and(|w| w.phase == SwitchPhase::Asks);
+        match asking {
+            true => self.switch_state(&session)?,
+            false => self.can_switch(&session)?,
+        }
         if call.when.is_none() && self.in_mid_turn(&session) {
             let name = name_of(session.agent);
             return Err(refused("working", format!("{name} is working.")));
@@ -222,7 +253,9 @@ impl Engine {
             return Err(refused("unavailable", reason));
         }
         if !call.accept_gaps {
-            if let Some(gap) = self.part_may_be_missing(&session).await {
+            let accepted = self.carried(&call.id).accepted;
+            let gap = self.part_may_be_missing(&session).await;
+            if let Some(gap) = gap.filter(|gap| !accepted.contains(gap)) {
                 let mut error = conflict(gap.clone());
                 error.data = Some(serde_json::json!({ "why": "gaps", "gaps": [gap] }));
                 return Err(error);
@@ -320,16 +353,21 @@ impl Engine {
         let mut conversations = session.conversations_of(session.agent);
         // Claude's first conversation has the agent's own id.
         conversations.push(session.id.clone());
-        let workspace = self.workspace(&session.host).ok()?;
-        let asked = workspace.log_written(session.agent, conversations);
-        let written = tokio::time::timeout(HOST_TIMEOUT, asked)
-            .await
-            .ok()?
-            .ok()??;
-        (heard > written + HEARD_AFTER_THE_LOG).then(|| {
+        let missing = || {
             let name = name_of(session.agent);
             format!("The newest part of the conversation of {name} may be missing.")
-        })
+        };
+        // Not knowing is no better here than knowing that a part is not there.
+        let Ok(workspace) = self.workspace(&session.host) else {
+            return Some(missing());
+        };
+        let asked = workspace.log_written(session.agent, conversations);
+        match tokio::time::timeout(HOST_TIMEOUT, asked).await {
+            Ok(Ok(written)) => written
+                .is_some_and(|written| heard > written + HEARD_AFTER_THE_LOG)
+                .then(missing),
+            _ => Some(missing()),
+        }
     }
 
     /// Starts the switch and answers the session as soon as it holds it; the rest goes on by
@@ -338,8 +376,12 @@ impl Engine {
         let engine = self.arc();
         let (say, said) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
+            let waiting = engine.session(&call.id).ok().and_then(|s| s.switching);
+            if waiting.is_some_and(|w| w.phase == SwitchPhase::Asks) {
+                drop(engine.wait_until_free(&call.id).await);
+            }
             let claimed = engine.claim_switch(&call.id, call.agent, call.when, false);
-            let (_busy, in_turn, was_asking) = match claimed {
+            let (_claim, in_turn, was_asking) = match claimed {
                 Ok(claimed) => claimed,
                 Err(e) => {
                     let _ = say.send(Err(e));
@@ -352,10 +394,7 @@ impl Engine {
             let asked = asked.filter(|_| was_asking);
             let (why, remark) = match (asked, &session) {
                 (Some((why, remark)), _) => (why, call.remark.clone().or(remark)),
-                (None, Ok(session)) => (
-                    engine.why_of(session, call.agent, in_turn),
-                    call.remark.clone(),
-                ),
+                (None, Ok(session)) => (engine.why_of(session, in_turn), call.remark.clone()),
                 (None, Err(_)) => return,
             };
             let _ = say.send(session.map(|session| engine.shown(session)));
@@ -366,7 +405,7 @@ impl Engine {
                 by_itself: false,
                 accept_gaps: call.accept_gaps,
             };
-            let _ = engine.run_switch(&call.id, order).await;
+            let _ = engine.switch_held(&call.id, order).await;
         });
         let session = said
             .await
@@ -384,7 +423,7 @@ impl Engine {
         by_itself: bool,
     ) -> Result<(), SwitchFailure> {
         let kept = |e: RpcError| SwitchFailure::Kept(e.message);
-        let (_busy, ..) = self
+        let (_claim, ..) = self
             .claim_switch(id, to, Some(SwitchWhen::Now), by_itself)
             .map_err(kept)?;
         let host = self.session(id).map_err(kept)?.host;
@@ -392,7 +431,6 @@ impl Engine {
         let session = self.session(id).map_err(kept)?;
         if let Some(reason) = option_of(&session, to, &checked).reason {
             self.not_switching(id);
-            self.switches.going.lock().unwrap().remove(id);
             return Err(SwitchFailure::Unavailable(reason));
         }
         let order = Order {
@@ -402,7 +440,7 @@ impl Engine {
             by_itself,
             accept_gaps: false,
         };
-        self.run_switch(id, order).await
+        self.switch_held(id, order).await
     }
 
     /// Takes the session for a switch and looks again at what may have changed since the checks.
@@ -413,7 +451,7 @@ impl Engine {
         to: AgentKind,
         when: Option<SwitchWhen>,
         by_itself: bool,
-    ) -> Result<(Busy<'_>, bool, bool), RpcError> {
+    ) -> Result<(Claim<'_>, bool, bool), RpcError> {
         let held = self.mark_busy(id).map_err(|_| busy())?;
         let session = self.session(id)?;
         if session.agent == to {
@@ -448,19 +486,18 @@ impl Engine {
             });
             true
         })?;
-        Ok((held, in_turn, was_asking))
+        let claim = Claim {
+            engine: self,
+            id: id.to_string(),
+            _busy: held,
+        };
+        Ok((claim, in_turn, was_asking))
     }
 
     /// What happened to the agent, as the new engine is told, from before anything is stopped.
-    fn why_of(&self, session: &Session, to: AgentKind, in_turn: bool) -> Why {
-        let was_here = session
-            .engines
-            .iter()
-            .any(|tab| tab.agent == to && tab.agent_started);
+    fn why_of(&self, session: &Session, in_turn: bool) -> Why {
         let shown = self.shown(session.clone());
-        if was_here {
-            Why::Back
-        } else if shown.limit_stop.is_some() {
+        if shown.limit_stop.is_some() {
             Why::Limit
         } else {
             let question = shown.question.map(|q| format!("{}\n{}", q.title, q.text));
@@ -468,11 +505,23 @@ impl Engine {
         }
     }
 
-    /// The caller holds the session.
-    async fn run_switch(&self, id: &str, order: Order) -> Result<(), SwitchFailure> {
-        let outcome = self.switch_held(id, order).await;
-        self.switches.going.lock().unwrap().remove(id);
-        outcome
+    /// Ends a switch that did not end by itself.
+    fn repair_switch(&self, id: &str) {
+        let Ok(session) = self.session(id) else {
+            return;
+        };
+        let Some(switching) = &session.switching else {
+            return;
+        };
+        if matches!(switching.phase, SwitchPhase::Asks | SwitchPhase::Finishing) {
+            return;
+        }
+        if session.agent == switching.to {
+            self.not_switching(id);
+            self.fail_session(id, "The switch of the engine did not finish.");
+        } else {
+            self.stopped_without_offer(id, false, None);
+        }
     }
 
     async fn switch_held(&self, id: &str, order: Order) -> Result<(), SwitchFailure> {
@@ -484,6 +533,11 @@ impl Engine {
         let stop = self.shown(session.clone()).limit_stop;
         let limit_resets_at = stop.and_then(|stop| stop.resets_at);
 
+        // Cancelled during the checks: nothing is stopped yet.
+        if self.switch_is_cancelled(id) {
+            self.not_switching(id);
+            return Err(SwitchFailure::Kept(CANCELLED.into()));
+        }
         if let Err(e) = self.stop_for_switch(id).await {
             // With its run still there nothing happened, and the agent goes on.
             if self.run_may_remain(id) == Some(true) {
@@ -514,7 +568,9 @@ impl Engine {
             return Err(self.cancelled(id, was_working));
         }
         let gaps = prepared.written.gaps.clone();
-        if !gaps.is_empty() && !order.accept_gaps {
+        let carried = self.carried(id);
+        let new_gap = gaps.iter().any(|gap| !carried.accepted.contains(gap));
+        if new_gap && !order.accept_gaps {
             let asks = (!order.by_itself).then(|| Switching {
                 to,
                 phase: SwitchPhase::Asks,
@@ -528,27 +584,41 @@ impl Engine {
             } else {
                 self.say_not_switched(&session, &gaps.join(" "));
             }
+            // Held so that a cancel is either seen here or finds the question it is to end.
+            let going = self.switches.going.lock().unwrap();
+            if going.get(id).is_some_and(|switch| switch.cancelled) {
+                drop(going);
+                return Err(self.cancelled(id, was_working));
+            }
             self.stopped_without_offer(id, was_working, asks);
+            drop(going);
             return Err(SwitchFailure::Gaps(gaps));
         }
 
-        let idle = order.by_itself && !was_working && matches!(order.why, Why::Back);
-        let why = match order.why {
-            Why::Back if !prepared.back => Why::Owner {
-                in_turn: false,
-                question: None,
-            },
-            why => why,
+        let now = self.now();
+        let note_unheard = carried
+            .note
+            .as_ref()
+            .is_some_and(|note| note.agent == session.agent && !note.heard);
+        let waiting = self.kept_handover(id);
+        // An engine that has not had what it was to be told knows no more than it did.
+        let told_until = match waiting.is_some() || note_unheard {
+            true => None,
+            false => Some(prepared.written.newest.unwrap_or(now)),
         };
+        let remarks = self.remarks_so_far(id, &carried, waiting.is_some(), now);
+
+        let idle = order.by_itself && !was_working && prepared.back;
         let told = Telling {
-            why,
+            why: order.why,
             from: session.agent,
             to,
             remark: order.remark.as_deref(),
+            earlier: &remarks,
             back: prepared.back,
             idle,
         };
-        let text = self.first_message(&session, told, &prepared.written).await;
+        let text = self.first_message(&session, told, &prepared);
         {
             let mut going = self.switches.going.lock().unwrap();
             let switch = going.entry(id.to_string()).or_default();
@@ -559,26 +629,39 @@ impl Engine {
             switch.committed = true;
         }
 
-        // A message of the owner that the old engine never had is not given to another.
-        let unsent = self.kept_handover(id).is_none()
-            && self
-                .undelivered_prompt(id)
-                .is_some_and(|p| p != CONTINUE_PROMPT);
-        if session.agent == AgentKind::Opencode && unsent {
-            self.say_message_in_doubt(id);
+        let mut remarks = remarks;
+        if let Some(remark) = order.remark {
+            remarks.push(Remark {
+                at: now,
+                text: remark,
+                undelivered: false,
+            });
         }
+        let mut accepted = carried.accepted;
+        accepted.extend(gaps.into_iter().filter(|_| new_gap));
         // OpenCode takes no instructions for one start.
         let quiet = idle && to != AgentKind::Opencode;
-        match quiet {
-            true => self.keep_note_for(id, to, &text),
-            false => self.keep_prompt_for(id, to, &text),
-        }
-        let now = self.now();
+        self.keep_pending(
+            id,
+            Pending {
+                agent: to,
+                text,
+                quiet,
+                remarks,
+                accepted,
+            },
+        );
+        let left = Left {
+            at: now,
+            limit_resets_at,
+            told_until,
+        };
         self.update_session(id, |s| {
-            change_engine(s, to, &prepared, order.by_itself, now, limit_resets_at);
+            change_engine(s, to, &prepared, order.by_itself, left);
             true
         })
         .map_err(|e| SwitchFailure::Kept(e.message))?;
+        self.take_up_pending(id, to);
         self.end_questions(id);
         self.end_limit_stop(id);
         self.last_events.lock().unwrap().remove(id);
@@ -612,6 +695,33 @@ impl Engine {
             );
         }
         Ok(())
+    }
+
+    /// The owner's words that every handover repeats, with a message that was kept and that the
+    /// engine now left never took.
+    fn remarks_so_far(
+        &self,
+        id: &str,
+        carried: &Carried,
+        handover_waits: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<Remark> {
+        let mut remarks = carried.remarks.clone();
+        let lost = match handover_waits {
+            true => carried.own.clone(),
+            false => {
+                // What an earlier handover said was lost has been told by now.
+                remarks.iter_mut().for_each(|r| r.undelivered = false);
+                self.undelivered_prompt(id)
+                    .filter(|prompt| prompt != CONTINUE_PROMPT && !prompt.starts_with(MOVED))
+            }
+        };
+        remarks.extend(lost.map(|text| Remark {
+            at: now,
+            text,
+            undelivered: true,
+        }));
+        remarks
     }
 
     fn switch_is_cancelled(&self, id: &str) -> bool {
@@ -669,6 +779,10 @@ impl Engine {
     /// A switch that Core was stopped in: after the record changed the new engine gets the kept
     /// message, before it the old one stays interrupted.
     pub(super) fn recover_switch(&self, session: Session) -> Session {
+        // What was pending counts only if the record came to name its engine.
+        if self.carried(&session.id).pending.is_some() {
+            self.take_up_pending(&session.id, session.agent);
+        }
         let Some(switching) = &session.switching else {
             return session;
         };
@@ -749,17 +863,18 @@ impl Engine {
             .engines
             .iter()
             .find(|tab| tab.agent == to && to != session.agent);
-        let (mut back, mut gone) = (false, false);
-        if let Some((tab, conversation)) = tab
-            .filter(|tab| tab.agent_started)
-            .and_then(|tab| Some((tab, tab.conversation_id.as_deref()?)))
+        let (mut back, mut gone, mut keep_old) = (false, false, false);
+        if let Some((tab, conversation)) =
+            tab.and_then(|tab| Some((tab, tab.conversation_id.as_deref()?)))
         {
-            back = self
+            let there = self
                 .has_conversation(&ws, &session.id, to, conversation, tab.agent_started)
                 .await?;
-            gone = !back;
+            back = tab.agent_started && there;
+            gone = tab.agent_started && !there;
+            keep_old = there || gone;
         }
-        let since = tab.filter(|_| back).and_then(|tab| tab.paused_at);
+        let since = tab.filter(|_| back).and_then(|tab| tab.told_until);
         let mut agents: Vec<AgentKind> = session.engines.iter().map(|tab| tab.agent).collect();
         if agents.is_empty() {
             agents.push(session.agent);
@@ -780,14 +895,22 @@ impl Engine {
             false => None,
         };
         // No lock is held while this waits; a link to a host gives it a minute.
-        let written = ws
-            .write_handover(&session.id, &session.path, &session.name, engines, opencode)
-            .await
-            .map_err(|e| format!("The history could not be written: {}", e.0))?;
+        let written =
+            ws.write_handover(&session.id, &session.path, &session.name, engines, opencode);
+        let (written, folder) = tokio::join!(written, self.folder_state(&ws, &session.path));
+        let mut written =
+            written.map_err(|e| format!("The history could not be written: {}", e.0))?;
+        // Nothing says what it was told: it is given the newest of everything.
+        if back && since.is_none() {
+            written.since_first = Some(1);
+        }
+        written.gaps.extend(self.part_may_be_missing(session).await);
         Ok(Prepared {
             written,
+            folder,
             back,
             gone,
+            keep_old,
         })
     }
 
@@ -800,6 +923,7 @@ impl Engine {
             .iter()
             .filter(|tab| tab.agent != session.agent)
             .max_by_key(|tab| tab.paused_at);
+        let remarks = self.carried(&session.id).remarks;
         let told = Telling {
             why: Why::Owner {
                 in_turn: false,
@@ -808,10 +932,11 @@ impl Engine {
             from: paused.map_or(session.agent, |tab| tab.agent),
             to: session.agent,
             remark: None,
+            earlier: &remarks,
             back: false,
             idle: false,
         };
-        Ok(self.first_message(session, told, &prepared.written).await)
+        Ok(self.first_message(session, told, &prepared))
     }
 
     async fn folder_state(&self, ws: &Workspace, path: &str) -> Option<FolderState> {
@@ -841,12 +966,13 @@ impl Engine {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    async fn first_message(
+    fn first_message(
         &self,
         session: &Session,
         telling: Telling<'_>,
-        written: &HandoverWritten,
+        prepared: &Prepared,
     ) -> String {
+        let written = &prepared.written;
         let request = self.load_request(&session.id);
         let source = session
             .source_item_id
@@ -859,10 +985,6 @@ impl Engine {
             .is_some()
             .then(|| format!("{}/.switchyard/brief.md", session.path));
         let plan = self.plan_lines(&session.id);
-        let folder = match self.workspace(&session.host) {
-            Ok(ws) => self.folder_state(&ws, &session.path).await,
-            Err(_) => None,
-        };
         // Its conversations were retired when the folder moved.
         let retired = session.engines.iter().any(|tab| {
             tab.agent == telling.to
@@ -876,7 +998,8 @@ impl Engine {
             task: task.as_deref(),
             brief: brief.as_deref(),
             plan: plan.as_deref(),
-            folder,
+            earlier: telling.earlier,
+            folder: prepared.folder.clone(),
             moved: session.graduated_to.as_deref().filter(|_| retired),
             written,
             back: telling.back,
@@ -884,10 +1007,28 @@ impl Engine {
         })
     }
 
+    /// What a pull request does with its text.
+    #[doc(hidden)]
+    pub async fn continue_with_for_test(&self, id: &str, text: &str) -> Result<(), String> {
+        let continued = self.continue_with(id, text.to_string()).await;
+        continued.map_err(|e| e.message)
+    }
+
     /// What Core does by itself when the limit of an engine is over and the turn has ended.
     #[doc(hidden)]
     pub async fn switch_back_for_test(&self, id: &str, to: AgentKind) -> Result<(), String> {
-        let switched = self.switch_now(id, to, Why::Back, None, true).await;
+        let switched = self
+            .switch_now(
+                id,
+                to,
+                Why::Owner {
+                    in_turn: false,
+                    question: None,
+                },
+                None,
+                true,
+            )
+            .await;
         switched.map_err(|e| format!("{e:?}"))
     }
 }
@@ -898,20 +1039,22 @@ struct Telling<'a> {
     from: AgentKind,
     to: AgentKind,
     remark: Option<&'a str>,
+    earlier: &'a [Remark],
     back: bool,
     idle: bool,
 }
 
+/// What the engine that stops leaves in its tab besides its conversations.
+struct Left {
+    at: chrono::DateTime<chrono::Utc>,
+    limit_resets_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// `None`: what it was told before still holds.
+    told_until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// The one change of the record: the working engine's values go into its tab, those of `to` into
 /// the session. Tabs keep their order.
-fn change_engine(
-    s: &mut Session,
-    to: AgentKind,
-    prepared: &Prepared,
-    by_itself: bool,
-    now: chrono::DateTime<chrono::Utc>,
-    limit_resets_at: Option<chrono::DateTime<chrono::Utc>>,
-) {
+fn change_engine(s: &mut Session, to: AgentKind, prepared: &Prepared, by_itself: bool, left: Left) {
     fn put(tabs: &mut Vec<EngineTab>, tab: EngineTab) {
         match tabs.iter_mut().find(|t| t.agent == tab.agent) {
             Some(there) => *there = tab,
@@ -926,22 +1069,30 @@ fn change_engine(
         paused_at: None,
         limit_resets_at: None,
         by_itself: false,
+        told_until: None,
     };
-    let left = EngineTab {
+    let told_before = s
+        .engines
+        .iter()
+        .find(|t| t.agent == s.agent)
+        .and_then(|t| t.told_until);
+    let tab = EngineTab {
         conversation_id: current_conversation(s).map(str::to_string),
         earlier_conversations: std::mem::take(&mut s.earlier_conversations),
         agent_started: s.agent_started,
-        paused_at: Some(now),
-        limit_resets_at,
+        paused_at: Some(left.at),
+        limit_resets_at: left.limit_resets_at,
+        told_until: left.told_until.or(told_before),
         ..empty(s.agent)
     };
-    put(&mut s.engines, left);
+    put(&mut s.engines, tab);
     let before = s.engines.iter().find(|t| t.agent == to).cloned();
     let before = before.unwrap_or_else(|| empty(to));
     put(
         &mut s.engines,
         EngineTab {
             by_itself,
+            told_until: before.told_until.filter(|_| prepared.back),
             ..empty(to)
         },
     );
@@ -951,8 +1102,8 @@ fn change_engine(
     s.conversation_id = match prepared.back {
         true => before.conversation_id,
         false => {
-            let gone = before.conversation_id.filter(|_| prepared.gone);
-            s.earlier_conversations.extend(gone);
+            let old = before.conversation_id.filter(|_| prepared.keep_old);
+            s.earlier_conversations.extend(old);
             fresh_conversation(to)
         }
     };

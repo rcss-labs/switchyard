@@ -197,6 +197,7 @@ async fn after_a_switch_an_event_without_a_run_is_dropped() {
         paused_at: None,
         limit_resets_at: None,
         by_itself: false,
+        told_until: None,
     }];
     store.upsert_session(&session).unwrap();
     rig.event(&id, "Stop", json!({})).await;

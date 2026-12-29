@@ -113,6 +113,7 @@ async fn every_engine_of_a_switched_agent_on_a_host_is_read() {
         paused_at: None,
         limit_resets_at: None,
         by_itself: false,
+        told_until: None,
     }];
     store.upsert_session(&switched).unwrap();
 

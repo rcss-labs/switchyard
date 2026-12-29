@@ -357,6 +357,19 @@ impl Cli {
         self.0.try_wait().unwrap().is_none()
     }
 
+    /// Ends it as `yard run` does: asked first, so that it can write what it still has to.
+    pub fn stop(&mut self) {
+        // SAFETY: signals the process group this test made and still holds.
+        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGTERM) };
+        for _ in 0..300 {
+            if !self.is_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.end();
+    }
+
     pub fn end(&mut self) {
         // SAFETY: signals the process group this test made and still holds.
         unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
@@ -573,7 +586,7 @@ async fn serve(
                 }
             }
         };
-        cli.end();
+        cli.stop();
         causes.lock().unwrap().push(cause.into());
         let mut report = json!({"session_id": session, "run_id": launch.run_id, "cause": cause});
         if let Some(code) = code {

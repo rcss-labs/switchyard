@@ -1269,7 +1269,7 @@ Capability `engine_switch`. An agent can change its engine (Claude Code, Codex, 
 
 ```
 Session.engines?      EngineTab[]   (left out while there is one engine; else one entry per engine, in order of first use)
-EngineTab             {agent, conversation_id?, earlier_conversations?, agent_started?, paused_at?, limit_resets_at?, by_itself?}
+EngineTab             {agent, conversation_id?, earlier_conversations?, agent_started?, paused_at?, limit_resets_at?, by_itself?, told_until?}
 Session.switching?    {to, phase, gaps?, by_itself?}   phase: finishing | stopping | reading | asks | starting
 Session.on_limit?     OnLimit   (absent while the agent follows Settings)
 Settings.on_limit     OnLimit   {on, order: [{agent, use}]}; a fresh install: off, all three used, in the order claude, codex, opencode
@@ -1277,13 +1277,15 @@ SwitchOption          {agent, available, reason?, warning?, has_tab?, limit_reac
 ```
 
 - Optional fields and empty lists are left out; booleans are left out when false, except `on` (`OnLimit`), `use` (`EngineChoice`) and `available` (`SwitchOption`), which are always written.
-- The working engine's entry in `engines` keeps only `agent` and `by_itself`; its other values are the session's own (`conversation_id`, `earlier_conversations`, `agent_started`). `Session.conversations_of(agent)` and `all_conversations()` read all of them; a client that does not know `engines` sees the working engine only.
+- `told_until` is up to where an engine knows the conversation, by the clock of the agent's computer; a way back tells it what was said after that.
+- The working engine's entry in `engines` keeps only `agent`, `by_itself` and `told_until`; its other values are the session's own (`conversation_id`, `earlier_conversations`, `agent_started`). `Session.conversations_of(agent)` and `all_conversations()` read all of them; a client that does not know `engines` sees the working engine only.
 - `sessions.switch_options {id}` gives every engine but the working one, once, with why it cannot be chosen (`reason`), a `warning` (for an engine that is signed out) and whether it has a tab.
 - `sessions.switch_engine {id, agent, remark?, when?, accept_gaps?}` answers as soon as the checks have passed; the rest goes on in the background and `Session.switching` shows it. `when` is `finished` (after the running turn) or `now`. `accept_gaps` says the owner accepts a conversation that could not be read in full. `remark` is the owner's note for the new engine, at most 16 KB; it is never written to a log. Refusals are -32005 with `data.why`:
   - `working`: the agent works or asks and no `when` was sent,
   - `gaps`: a conversation cannot be read and `accept_gaps` was not sent,
   - `unavailable`: the new engine cannot start there,
   - `busy`: another change of this agent is under way.
+- While `switching.phase` is `asks`, `sessions.switch_engine` with `accept_gaps: true` goes on with that switch: without a `remark` the one of the first call is kept, and so is the reason. Another `agent` in it starts the switch to that engine.
 - `sessions.switch_cancel {id}` ends a switch that waits (for the running turn, or for an answer to `asks`).
 - `sessions.conversation {id, agent, from?, count?}` gives a page of one engine's conversation, in the shape of `ConversationView`; `key` is `ENGINE:CONVERSATION_ID`, for example `codex:c1`.
 - `sessions.on_limit {id, on_limit?}` sets the limit switch of one agent; without `on_limit` the agent goes back to the setting. Stored in `Session.on_limit`. Both answer the `Session`.

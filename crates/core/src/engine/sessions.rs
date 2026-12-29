@@ -3,6 +3,7 @@
 
 use super::kinds::can;
 use super::opencode::{new_conversation_id, UPDATE_FOR_OPENCODE};
+use super::runs::CONTINUE_PROMPT;
 use super::*;
 use std::path::Path;
 use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
@@ -38,6 +39,8 @@ pub(crate) struct LaunchOptions {
     pub images: Vec<String>,
     /// Goes with the instructions of the launch, not as a message.
     pub note: Option<String>,
+    /// The engine has not had a turn since it was first given.
+    pub note_unheard: bool,
 }
 
 /// Where the agent's brief lives: inside the workspace, readable by the agent.
@@ -359,6 +362,7 @@ impl Engine {
             codex_home: None,
             images: Vec::new(),
             note: None,
+            note_unheard: false,
         };
         files.add_to(&mut options);
         bundles.add_to(&mut options);
@@ -543,9 +547,13 @@ impl Engine {
                         .await;
                     if takes {
                         spec.instructions = Some(text);
-                    } else if options.note.is_some() {
+                    } else if options.note_unheard {
                         // The only way left to say it.
-                        spec.first_prompt = Some(text);
+                        let message = spec.first_prompt.take();
+                        spec.first_prompt = Some(match message {
+                            Some(message) => format!("{text}\n\n{message}"),
+                            None => text,
+                        });
                     } else if spec.resume.is_none() {
                         // Else it ends the first message of a new agent.
                         let message = spec.first_prompt.take();
@@ -942,7 +950,7 @@ impl Engine {
             s.ended_at = Some(self.now());
             true
         })?;
-        self.forget_run(id);
+        self.close_run(id);
         empty()
     }
 
@@ -1025,10 +1033,25 @@ impl Engine {
         }
         let moved = self.session(&moved.id)?;
         let prompt = format!("This folder moved to {new_path}. Continue the previous task.");
-        if moved.agent == AgentKind::Opencode {
-            self.keep_prompt(id, &prompt);
-        }
+        // A handover that waits is not to be written over: the move is said before it.
+        let prompt = match self.kept_handover(id) {
+            Some(handed) => {
+                let text = format!("{prompt}\n\n{handed}");
+                self.keep_prompt_for(id, moved.agent, &text);
+                match self.carried(id).own {
+                    Some(own) => format!("{text}\n\n{own}"),
+                    None => text,
+                }
+            }
+            None => {
+                if moved.agent == AgentKind::Opencode {
+                    self.keep_prompt(id, &prompt);
+                }
+                prompt
+            }
+        };
         let prompt = Some(prompt);
+        let note = self.kept_note(id);
         self.launch_agent(
             &moved,
             &ws,
@@ -1037,7 +1060,8 @@ impl Engine {
                 first_prompt: prompt,
                 codex_home: None,
                 images: Vec::new(),
-                ..Default::default()
+                note_unheard: note.as_ref().is_some_and(|note| !note.heard),
+                note: note.map(|note| note.text),
             },
         )
         .await
@@ -1131,7 +1155,7 @@ impl Engine {
             s.ended_at = Some(self.now());
             true
         })?;
-        self.forget_run(id);
+        self.close_run(id);
         Ok(json!({"session": finished, "warnings": warnings}))
     }
 
@@ -1395,13 +1419,25 @@ impl Engine {
         };
         // A note goes with the instructions, not as a message.
         let note = (!start_over).then(|| self.kept_note(id)).flatten();
-        let prompt = prompt.filter(|_| note.is_none());
-        // The message of a switch that the engine has not had: it is what a new start says.
-        let handed = (!start_over && !session.agent_started)
-            .then(|| self.kept_handover(id))
-            .flatten();
+        let prompt = prompt.filter(|p| note.is_none() || p != CONTINUE_PROMPT);
+        // The message of a switch that the engine has not had is what it is told, whoever starts
+        // it; a caller's own words follow it.
+        let handed = (!start_over).then(|| self.kept_handover(id)).flatten();
+        let handed = handed.map(|handed| {
+            let words = prompt
+                .clone()
+                .filter(|p| p != CONTINUE_PROMPT && *p != handed);
+            match self.join_own_words(id, words) {
+                Some(own) => format!("{handed}\n\n{own}"),
+                None => handed,
+            }
+        });
+        let prompt = handed.clone().or(prompt);
         // What graduating had to say to a conversation that has not begun.
-        let moved = (!start_over && !session.agent_started && session.agent == AgentKind::Opencode)
+        let moved = (handed.is_none()
+            && !start_over
+            && !session.agent_started
+            && session.agent == AgentKind::Opencode)
             .then(|| self.undelivered_prompt(id))
             .flatten();
         let as_moved = moved.is_some();
@@ -1431,7 +1467,10 @@ impl Engine {
                 first_prompt: handed,
                 ..Default::default()
             },
-            _ if note.is_some() && !session.agent_started => LaunchOptions::default(),
+            _ if note.is_some() && !session.agent_started => LaunchOptions {
+                first_prompt: prompt,
+                ..Default::default()
+            },
             _ if unbegun => LaunchOptions {
                 resume: None,
                 first_prompt: prompt,
@@ -1472,7 +1511,8 @@ impl Engine {
                 }
             }
         };
-        options.note = note;
+        options.note_unheard = note.as_ref().is_some_and(|note| !note.heard);
+        options.note = note.map(|note| note.text);
         if options.resume.is_none() {
             // Claude takes its id again, and OpenCode's stays for an agent that never worked: see
             // above. A fresh Codex names its own.

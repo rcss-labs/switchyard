@@ -7,6 +7,7 @@
 //! that has not reached the CLI yet) is kept in one small file per session, without the
 //! environment of the launch.
 
+use super::handover::Remark;
 use super::procs::{self, ProcId};
 use super::sessions::{LaunchOptions, ResumeFailure};
 use super::*;
@@ -148,6 +149,49 @@ struct RunRecord {
     own_words: bool,
 }
 
+/// What of a switch of the engine outlives a run. No `Debug`: it holds the owner's words.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Carried {
+    /// A text that goes with the instructions of every launch of its engine.
+    #[serde(default)]
+    pub note: Option<Note>,
+    /// Words that came while the handover was still waiting: they follow it.
+    #[serde(default)]
+    pub own: Option<String>,
+    #[serde(default)]
+    pub remarks: Vec<Remark>,
+    /// Gaps the owner went on with: they are not asked about again.
+    #[serde(default)]
+    pub accepted: Vec<String>,
+    /// What a switch keeps until the record names the new engine.
+    #[serde(default)]
+    pub pending: Option<Pending>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Note {
+    pub agent: AgentKind,
+    pub text: String,
+    /// The engine has had a turn since.
+    pub heard: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Pending {
+    pub agent: AgentKind,
+    pub text: String,
+    /// It goes with the instructions, with no first message.
+    pub quiet: bool,
+    pub remarks: Vec<Remark>,
+    pub accepted: Vec<String>,
+}
+
+impl std::fmt::Debug for Carried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Carried")
+    }
+}
+
 /// One file per session, `<data>/runs/<session>.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Record {
@@ -171,9 +215,9 @@ struct Record {
     /// working one.
     #[serde(default)]
     prompt_for: Option<AgentKind>,
-    /// The message is no first prompt: it goes with the instructions of the launch.
+    /// What the switches of engines left for later ones.
     #[serde(default)]
-    prompt_quiet: bool,
+    carried: Carried,
     /// Nothing starts it again until the owner acts.
     #[serde(default)]
     left_stopped: bool,
@@ -190,7 +234,7 @@ struct Slot {
     until_seeing: bool,
     prompt: Option<String>,
     prompt_for: Option<AgentKind>,
-    prompt_quiet: bool,
+    carried: Carried,
     /// The connection the next offer is made for.
     claimer: Option<Reservation>,
     /// `yard run` waits in its terminal for a lost host: no other terminal is wanted.
@@ -218,7 +262,7 @@ impl Slot {
             .run
             .as_mut()
             .is_some_and(|r| std::mem::take(&mut r.record.message));
-        self.prompt_quiet = false;
+        self.carried.own = None;
         self.prompt_for = None;
         self.prompt.take().is_some() || of_run
     }
@@ -232,7 +276,7 @@ impl Slot {
             until_seeing: self.until_seeing,
             prompt: self.prompt.clone(),
             prompt_for: self.prompt_for,
-            prompt_quiet: self.prompt_quiet,
+            carried: self.carried.clone(),
             left_stopped: self.left_stopped,
         }
     }
@@ -393,9 +437,14 @@ impl Engine {
                 run.heard = true;
             }
             if let Some(open) = turn_after(event) {
-                if slot.turn_open != Some(open) || slot.prompt.is_some() {
+                let note = slot.carried.note.as_ref();
+                let unheard = note.is_some_and(|note| !note.heard);
+                if slot.turn_open != Some(open) || slot.prompt.is_some() || unheard {
                     slot.turn_open = Some(open);
                     slot.forget_message();
+                    if let Some(note) = &mut slot.carried.note {
+                        note.heard = true;
+                    }
                     save = Some(slot.record());
                 }
             }
@@ -632,16 +681,19 @@ impl Engine {
             slot.left_stopped = false;
             // What waited after it did not arrive, and another message takes its place. (That
             // of a run that is still there is judged when the run ends.)
-            replaced = session.agent == AgentKind::Opencode
+            // A waiting handover goes out, maybe with words after it: it stays kept as it is.
+            let handed_on = slot.prompt_for == Some(session.agent)
+                && slot.prompt.as_deref().is_some_and(|kept| {
+                    let first = options.first_prompt.as_deref();
+                    first.is_some_and(|first| first.starts_with(kept))
+                });
+            replaced = !handed_on
+                && session.agent == AgentKind::Opencode
                 && slot.run.is_none()
                 && slot.prompt.as_deref().is_some_and(|kept| {
                     kept != CONTINUE_PROMPT && options.first_prompt.as_deref() != Some(kept)
                 });
-            // A note that goes with the instructions is kept until the agent has had a turn.
-            let note_goes_on = slot.prompt_quiet
-                && slot.prompt_for == Some(session.agent)
-                && options.note.is_some();
-            if !note_goes_on {
+            if !handed_on {
                 // Only the message for a resumed conversation can get lost: the first prompt of a
                 // new one is in the stored request. Those of graduating (`keep_prompt`) and of a
                 // switch are in neither.
@@ -655,7 +707,7 @@ impl Engine {
                 };
                 if slot.prompt != before {
                     slot.prompt_for = None;
-                    slot.prompt_quiet = false;
+                    slot.carried.own = None;
                 }
             }
             slot.run.as_mut().and_then(|run| {
@@ -680,29 +732,104 @@ impl Engine {
     /// A message for a conversation that does not exist yet and is in no stored request: the
     /// next start finds it here, also after a restart of Core.
     pub(crate) fn keep_prompt(&self, id: &str, prompt: &str) {
-        self.keep_message(id, None, prompt, false);
+        self.keep_message(id, None, prompt);
     }
 
     /// The first message of an engine that takes over, kept from before the record names it.
     pub(super) fn keep_prompt_for(&self, id: &str, agent: AgentKind, text: &str) {
-        self.keep_message(id, Some(agent), text, false);
+        self.keep_message(id, Some(agent), text);
     }
 
-    /// The same for a text that goes with the instructions of a launch, with no first message.
-    pub(super) fn keep_note_for(&self, id: &str, agent: AgentKind, text: &str) {
-        self.keep_message(id, Some(agent), text, true);
-    }
-
-    fn keep_message(&self, id: &str, agent: Option<AgentKind>, text: &str, quiet: bool) {
-        let record = {
-            let mut inner = self.runs();
-            let slot = inner.slot(id);
+    fn keep_message(&self, id: &str, agent: Option<AgentKind>, text: &str) {
+        self.change_record(id, |slot| {
             slot.prompt = Some(text.to_string());
             slot.prompt_for = agent;
-            slot.prompt_quiet = quiet;
-            slot.record()
+            slot.carried.own = None;
+        });
+    }
+
+    fn change_record<T>(&self, id: &str, change: impl FnOnce(&mut Slot) -> T) -> T {
+        let (result, record) = {
+            let mut inner = self.runs();
+            let slot = inner.slot(id);
+            (change(slot), slot.record())
         };
         self.save_record(id, &record);
+        result
+    }
+
+    pub(super) fn carried(&self, id: &str) -> Carried {
+        let inner = self.runs();
+        inner
+            .slots
+            .get(id)
+            .map(|slot| slot.carried.clone())
+            .unwrap_or_default()
+    }
+
+    /// Words for an engine whose handover still waits: kept to follow it. Gives all that are kept.
+    pub(super) fn join_own_words(&self, id: &str, words: Option<String>) -> Option<String> {
+        let Some(words) = words else {
+            return self.carried(id).own;
+        };
+        self.change_record(id, |slot| {
+            let own = &mut slot.carried.own;
+            match own {
+                Some(there) if *there == words => {}
+                Some(there) => *there = format!("{there}\n\n{words}"),
+                None => *own = Some(words),
+            }
+            own.clone()
+        })
+    }
+
+    /// Kept for a switch, beside what the engine before still waits for.
+    pub(super) fn keep_pending(&self, id: &str, pending: Pending) {
+        self.change_record(id, |slot| slot.carried.pending = Some(pending));
+    }
+
+    /// The record of the session changed: what was pending is what is kept now.
+    pub(super) fn take_up_pending(&self, id: &str, agent: AgentKind) {
+        self.change_record(id, |slot| {
+            let Some(pending) = slot.carried.pending.take_if(|p| p.agent == agent) else {
+                slot.carried.pending = None;
+                return;
+            };
+            slot.forget_message();
+            // The turns of the engine before say nothing of this one's.
+            slot.turn_open = None;
+            slot.carried.remarks = pending.remarks;
+            slot.carried.accepted = pending.accepted;
+            slot.carried.note = None;
+            if pending.quiet {
+                slot.carried.note = Some(Note {
+                    agent,
+                    text: pending.text,
+                    heard: false,
+                });
+            } else {
+                slot.prompt = Some(pending.text);
+                slot.prompt_for = Some(agent);
+            }
+        });
+    }
+
+    /// The session is over, but may be taken up again: what a switch left stays.
+    pub(crate) fn close_run(&self, id: &str) {
+        let slot = self.runs().slots.remove(id);
+        let _ = std::fs::remove_file(self.record_path(id));
+        let Some(slot) = slot else {
+            return;
+        };
+        if slot.prompt_for.is_none() && slot.carried == Carried::default() {
+            return;
+        }
+        self.change_record(id, |new| {
+            new.generation = slot.generation;
+            new.prompt = slot.prompt.filter(|_| slot.prompt_for.is_some());
+            new.prompt_for = slot.prompt_for;
+            new.carried = slot.carried;
+        });
     }
 
     /// The message of the last launch is not to be given again.
@@ -717,32 +844,30 @@ impl Engine {
         }
     }
 
-    /// What is kept for the session's engine: the text, whether it is of a switch, and whether it
-    /// goes with the instructions.
-    fn kept_message(&self, id: &str) -> Option<(String, bool, bool)> {
+    /// What is kept for the session's engine: the text, and whether it is of a switch.
+    fn kept_message(&self, id: &str) -> Option<(String, bool)> {
         let agent = self.session(id).ok()?.agent;
         let inner = self.runs();
         let slot = inner.slots.get(id)?;
         let text = slot.prompt.clone()?;
         let mine = slot.prompt_for.is_none_or(|of| of == agent);
-        mine.then(|| (text, slot.prompt_for.is_some(), slot.prompt_quiet))
+        mine.then(|| (text, slot.prompt_for.is_some()))
     }
 
     /// A prompt that was offered to the session's conversation and never reached it.
     pub(crate) fn undelivered_prompt(&self, id: &str) -> Option<String> {
-        let (text, _, quiet) = self.kept_message(id)?;
-        (!quiet).then_some(text)
+        self.kept_message(id).map(|(text, _)| text)
     }
 
     /// The first message of the handover that the session's engine has not had yet.
     pub(super) fn kept_handover(&self, id: &str) -> Option<String> {
-        let (text, switched, quiet) = self.kept_message(id)?;
-        (switched && !quiet).then_some(text)
+        let (text, switched) = self.kept_message(id)?;
+        switched.then_some(text)
     }
 
-    pub(super) fn kept_note(&self, id: &str) -> Option<String> {
-        let (text, _, quiet) = self.kept_message(id)?;
-        quiet.then_some(text)
+    pub(super) fn kept_note(&self, id: &str) -> Option<Note> {
+        let agent = self.session(id).ok()?.agent;
+        self.carried(id).note.filter(|note| note.agent == agent)
     }
 
     // ---- the methods ----
@@ -1304,10 +1429,16 @@ impl Engine {
                 match exit.next_message {
                     Some(MessageFate::Taken) => {}
                     Some(MessageFate::NotSent) if !newer => {}
+                    // A handover stays kept, and goes again: nothing is in doubt.
+                    _ if slot.prompt_for.is_some() => {}
                     _ => in_doubt = run.as_ref().is_some_and(|r| !r.record.own_words),
                 }
-                if !newer && exit.next_message != Some(MessageFate::NotSent) {
+                let kept =
+                    slot.prompt_for.is_some() && exit.next_message != Some(MessageFate::Taken);
+                if !newer && !kept && exit.next_message != Some(MessageFate::NotSent) {
                     slot.prompt = None;
+                    slot.prompt_for = None;
+                    slot.carried.own = None;
                 }
             }
             offered
@@ -2116,7 +2247,8 @@ impl Engine {
             if !matches!(cause, StopCause::All(_)) {
                 slot.offer = None;
             }
-            if cause == StopCause::Ended {
+            // A handover waits for the agent to be taken up again.
+            if cause == StopCause::Ended && slot.prompt_for.is_none() {
                 slot.prompt = None;
             }
             slot.run.as_mut().map(|run| {
@@ -2258,7 +2390,7 @@ impl Engine {
         slot.until_seeing = record.until_seeing;
         slot.prompt = record.prompt;
         slot.prompt_for = record.prompt_for;
-        slot.prompt_quiet = record.prompt_quiet;
+        slot.carried = record.carried;
         slot.left_stopped = record.left_stopped;
         slot.run = record.run.map(|record| Run {
             conn: None,

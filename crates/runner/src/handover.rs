@@ -50,6 +50,9 @@ pub struct HandoverWritten {
     /// The number of the first entry after `EngineAsk::since`.
     #[serde(default)]
     pub since_first: Option<u32>,
+    /// The time of the newest entry that was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<DateTime<Utc>>,
 }
 
 /// An entry with its number in the history file. `cut`: the text here is not all of it.
@@ -236,6 +239,7 @@ impl Sources<'_> {
             first: first.map(numbered),
             latest,
             since_first: mark.map(|(place, _)| place as u32 + 1),
+            newest: order.iter().filter_map(|at| entry_at(at).at).max(),
             gaps: read
                 .into_iter()
                 .flat_map(|engine| engine.gaps)

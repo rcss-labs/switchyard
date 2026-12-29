@@ -479,18 +479,22 @@ async fn talk(rig: &mut Rig, id: &str, launch: &Launch, said: &str, time: &str) 
 /// for OpenCode the message that `yard run` sends to its server.
 async fn received(session: &Value, launch: &Launch) -> String {
     let program = launch.argv[0].rsplit('/').next().unwrap();
-    if program == "opencode" {
-        let helper = launch.helper.as_ref().unwrap();
-        let message = helper.first_message.clone().or(helper.next_message.clone());
-        return message.unwrap_or_default();
-    }
-    let log = folder(session).join(".switchyard/argv.log");
+    // OpenCode's message is not among its arguments; those are waited for all the same.
+    let message = launch
+        .helper
+        .as_ref()
+        .and_then(|h| h.first_message.clone().or(h.next_message.clone()));
+    let state = folder(session).join(".switchyard");
     let given: String = launch.argv[1..].iter().map(|a| format!("{a}\n")).collect();
     common::direct::until("the program has its arguments", || {
-        std::fs::read_to_string(&log).is_ok_and(|text| text == given)
+        std::fs::read_to_string(state.join("argv.log")).is_ok_and(|text| text == given)
+            && state.join("ready").exists()
     })
     .await;
-    given
+    match program {
+        "opencode" => message.unwrap_or_default(),
+        _ => given,
+    }
 }
 
 /// An agent of `engine` that was given the task and whose owner then said `said`.
@@ -809,6 +813,11 @@ async fn an_idle_way_back_gives_the_handover_without_a_message() {
     assert!(!launch.argv.contains(&"--".to_string()), "no first message");
     assert_eq!(session["state"], "waiting_on_me", "{session}");
     assert_eq!(session["waiting_reason"], "question", "{session}");
+
+    // Every later start of this engine says it again.
+    let (yard, _) = brought_back(&mut rig, &id, yard, None).await;
+    let argv = yard.launch().argv;
+    assert!(argv.iter().any(|a| a.contains("done with all")), "{argv:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -877,8 +886,10 @@ async fn a_restart_before_the_record_changed_does_not_give_the_handover_to_the_o
     // The message was kept for the new engine; the record did not change yet.
     let run = rig.cfg.data_dir.join(format!("runs/{id}.json"));
     let mut record: Value = serde_json::from_slice(&std::fs::read(&run).unwrap()).unwrap();
-    record["prompt"] = json!("You continue the work of Claude Code. HANDED");
-    record["prompt_for"] = json!("codex");
+    record["carried"] = json!({"pending": {
+        "agent": "codex", "quiet": false, "remarks": [], "accepted": [],
+        "text": "You continue the work of Claude Code. HANDED",
+    }});
     std::fs::write(&run, record.to_string()).unwrap();
     let store = rig.store();
     let mut session = store.get_session(&id).unwrap().unwrap();
@@ -983,4 +994,257 @@ async fn after_graduating_a_paused_engine_starts_anew_with_the_move_and_the_hand
     assert!(given.contains("This folder moved to "), "{given}");
     assert!(given.contains(TASK), "{given}");
     assert!(given.contains("said at first"), "{given}");
+}
+
+// ---- nothing that was said is lost ----
+
+/// Claude Code, then Codex which worked, then back to Claude Code, which has not had a turn yet.
+async fn untaken_way_back(rig: &mut Rig) -> (String, Yard) {
+    let (id, yard) = working_agent(rig, "claude", "the first hour").await;
+    switch(rig, &id, "codex", json!({})).await;
+    let launch = yard.start_number(2).await;
+    switched(rig, &id, "codex").await;
+    talk(rig, &id, &launch, "what codex did", &now()).await;
+    switch(rig, &id, "claude", json!({})).await;
+    yard.start_number(3).await;
+    switched(rig, &id, "claude").await;
+    (id, yard)
+}
+
+/// Closes the terminal, has the owner or a caller bring the agent back, and gives what the engine
+/// got then.
+async fn brought_back(rig: &mut Rig, id: &str, yard: Yard, text: Option<&str>) -> (Yard, String) {
+    yard.close_terminal();
+    yard.ended().await;
+    match text {
+        // An idle agent needs no Continue: its terminal asks for it again.
+        None => {
+            if rig.session(id).await["waiting_reason"] == "interrupted" {
+                rig.ok("sessions.continue", json!({"id": id})).await;
+            }
+        }
+        Some(text) => {
+            let engine = rig.core.as_ref().unwrap().engine.clone();
+            engine.continue_with_for_test(id, text).await.unwrap();
+        }
+    }
+    let yard = rig.yard(id).await;
+    let session = rig.session(id).await;
+    let given = received(&session, &yard.launch()).await;
+    (yard, given)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_on_an_untaken_way_back_gives_the_handover() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = untaken_way_back(&mut rig).await;
+
+    let (yard, given) = brought_back(&mut rig, &id, yard, None).await;
+
+    assert!(yard.launch().argv.contains(&"--resume".to_string()));
+    assert!(given.contains("You were here before"), "{given}");
+    assert!(given.contains("what codex did"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_callers_text_joins_an_untaken_handover() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = untaken_way_back(&mut rig).await;
+
+    let text = Some("look at the review");
+    let (_yard, given) = brought_back(&mut rig, &id, yard, text).await;
+
+    assert!(given.contains("You were here before"), "{given}");
+    assert!(given.contains("look at the review"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untaken_handover_does_not_move_what_the_engine_was_told() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = untaken_way_back(&mut rig).await;
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    yard.start_number(4).await;
+    switched(&mut rig, &id, "codex").await;
+
+    switch(&mut rig, &id, "claude", json!({"when": "now"})).await;
+    let launch = yard.start_number(5).await;
+    let session = switched(&mut rig, &id, "claude").await;
+
+    let given = received(&session, &launch).await;
+    assert!(given.contains("what codex did"), "{given}");
+    assert!(session["engines"][1]["told_until"].is_string(), "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn earlier_remarks_and_undelivered_messages_are_in_every_handover() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "codex", json!({"remark": "keep the API"})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    // Codex never takes this one.
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    yard.ended().await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let text = "and bump the version";
+    engine.continue_with_for_test(&id, text).await.unwrap();
+    let yard = rig.yard(&id).await;
+
+    let extra = json!({"remark": "be brief", "when": "now"});
+    switch(&mut rig, &id, "claude", extra).await;
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "claude").await;
+
+    let given = received(&session, &launch).await;
+    let order = [
+        "be brief",
+        "Earlier remarks of the owner, oldest first:",
+        "keep the API",
+        "A message of the owner that was not delivered:",
+        "and bump the version",
+    ];
+    let places: Vec<usize> = order
+        .iter()
+        .map(|part| {
+            given
+                .find(part)
+                .unwrap_or_else(|| panic!("{part}: {given}"))
+        })
+        .collect();
+    assert!(places.windows(2).all(|p| p[0] < p[1]), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_anyway_from_asks_goes_on_with_the_first_remark() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    let conversation = rig.session(&id).await["conversation_id"].clone();
+    let file = format!("fake/{}.jsonl", conversation.as_str().unwrap());
+    std::fs::write(rig.conversation_files().join(file), "not json\n").unwrap();
+    switch(&mut rig, &id, "codex", json!({"remark": "use staging"})).await;
+    asks(&mut rig, &id).await;
+    assert_eq!(yard.ended().await, "restart");
+
+    switch(&mut rig, &id, "codex", json!({"accept_gaps": true})).await;
+    let session = switched(&mut rig, &id, "codex").await;
+
+    let yard = rig.yard(&id).await;
+    let given = received(&session, &yard.launch()).await;
+    assert!(given.contains("use staging"), "{given}");
+    assert!(given.contains("The owner switched this agent to you"));
+
+    // Accepted gaps are not asked about again.
+    switch(&mut rig, &id, "claude", json!({"when": "now"})).await;
+    let session = rig
+        .wait_for(&id, "back or asked", |s| {
+            s.get("switching").is_none() || s["switching"]["phase"] == "asks"
+        })
+        .await;
+    assert_eq!(session["agent"], "claude", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_one_is_gone_before_the_new_one_starts() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    let session = rig.session(&id).await;
+    let conversation = session["conversation_id"].as_str().unwrap();
+    let log = rig
+        .conversation_files()
+        .join(format!("fake/{conversation}.jsonl"));
+    let last = json!({"type": "user", "timestamp": "2026-01-02T11:00:00Z",
+                      "message": {"role": "user", "content": "written while stopping"}});
+    let slow = format!("echo '{last}' >> '{}'\n", log.display());
+    let state = folder(&session).join(".switchyard");
+    std::fs::write(state.join("slow-end"), slow).unwrap();
+    let old = *yard.pid.lock().unwrap();
+    std::fs::write(state.join("left"), old.to_string()).unwrap();
+
+    switch(&mut rig, &id, "codex", json!({})).await;
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    received(&session, &launch).await;
+
+    assert!(!state.join("not-alone").exists());
+    assert!(history(&session).contains("written while stopping"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_brought_back_after_finish_still_gets_its_handover() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = untaken_way_back(&mut rig).await;
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    yard.ended().await;
+
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine
+        .continue_with_for_test(&id, "once more")
+        .await
+        .unwrap();
+
+    let yard = rig.yard(&id).await;
+    let session = rig.session(&id).await;
+    let given = received(&session, &yard.launch()).await;
+    assert!(given.contains("what codex did"), "{given}");
+    assert!(given.contains("once more"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn graduating_puts_the_move_before_an_untaken_handover() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "said at first").await;
+    switch(&mut rig, &id, "codex", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+
+    let destination = rig.root.join("home/moved");
+    let session = rig
+        .ok(
+            "sessions.graduate",
+            json!({"id": id, "destination": destination}),
+        )
+        .await;
+    yard.ended().await;
+    let yard = rig.yard(&id).await;
+
+    let given = received(&session, &yard.launch()).await;
+    let moved = given.find("This folder moved to ").expect("the move");
+    let handed = given
+        .find("You continue the work of")
+        .expect("the handover");
+    assert!(moved < handed, "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_coming_back_keeps_its_handover_when_nothing_is_said_of_the_message() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "opencode", "hello").await;
+    switch(&mut rig, &id, "codex", json!({})).await;
+    let launch = yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    talk(&mut rig, &id, &launch, "what codex did", &now()).await;
+    switch(&mut rig, &id, "opencode", json!({})).await;
+    yard.start_number(3).await;
+    switched(&mut rig, &id, "opencode").await;
+
+    let (_yard, given) = brought_back(&mut rig, &id, yard, None).await;
+
+    assert!(given.contains("You were here before"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_ends_a_switch_that_asks() {
+    let mut rig = engines_rig().await;
+    let (id, _yard) = working_agent(&mut rig, "claude", "hello").await;
+    let conversation = rig.session(&id).await["conversation_id"].clone();
+    let file = format!("fake/{}.jsonl", conversation.as_str().unwrap());
+    std::fs::write(rig.conversation_files().join(file), "not json\n").unwrap();
+    switch(&mut rig, &id, "codex", json!({})).await;
+    asks(&mut rig, &id).await;
+
+    rig.ok("sessions.finish", json!({"id": id})).await;
+
+    let session = rig.session(&id).await;
+    assert_eq!(session["state"], "done", "{session}");
+    assert!(session.get("switching").is_none(), "{session}");
 }
