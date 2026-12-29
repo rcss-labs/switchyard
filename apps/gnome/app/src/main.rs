@@ -20,6 +20,7 @@ mod collision_views;
 mod connectors;
 #[cfg(test)]
 mod connectors_tests;
+mod conversation_list;
 mod copies;
 #[cfg(test)]
 mod copies_tests;
@@ -28,12 +29,21 @@ mod database_form;
 mod desktop_search;
 mod dialogs;
 mod disconnected;
+mod engine_tabs;
+#[cfg(test)]
+mod engine_tests;
 mod environment_tab;
 mod extensions;
 mod files;
 mod files_tab;
 mod fit;
 mod graph;
+mod limit_choice;
+#[cfg(test)]
+mod limit_choice_tests;
+mod switch_offers;
+#[cfg(test)]
+mod switch_offers_tests;
 // Calendar and held notifications
 mod hold_row;
 mod icon_count;

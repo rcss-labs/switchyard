@@ -2,10 +2,11 @@
 //! read at its matches. The results stay while a conversation is read, so "Results" comes back to
 //! the same place. A conversation of thousands of messages is a list whose rows are made on demand.
 
+use crate::conversation_list::{button, draw_message, marked, text, ConversationList, Drawn};
 use crate::ctx::{Ctx, UiCommand};
 use crate::util::*;
 use adw::prelude::*;
-use app_core::markdown::is_rtl;
+use app_core::engine_switch::Fold;
 use app_core::pulls::cut;
 use app_core::search::{self, Period, Row, Search, Step};
 use app_core::state::AppState;
@@ -60,44 +61,6 @@ pub struct SearchPage {
     head_sig: Cell<u64>,
     store: gio::ListStore,
     list: gtk::ListView,
-}
-
-fn button(name: &str, label: &str) -> gtk::Button {
-    let button = gtk::Button::with_label(label);
-    button.set_widget_name(name);
-    button.set_valign(gtk::Align::Center);
-    button
-}
-
-/// Text from outside, wrapped, from the side its own letters start.
-fn text(value: &str, css: &[&str]) -> gtk::Label {
-    let value = &cut(value, 1_200);
-    let label = label(value);
-    label.set_wrap(true);
-    label.set_wrap_mode(pango::WrapMode::WordChar);
-    label.set_hexpand(true);
-    direct(&label, is_rtl(value));
-    for class in css {
-        label.add_css_class(class);
-    }
-    label
-}
-
-fn direct(widget: &impl IsA<gtk::Widget>, rtl: bool) {
-    widget.set_direction(if rtl {
-        gtk::TextDirection::Rtl
-    } else {
-        gtk::TextDirection::Ltr
-    });
-}
-
-/// Outside text with the searched words marked.
-fn marked(spans: &[TextSpan], css: &[&str]) -> gtk::Label {
-    let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
-    let label = text("", css);
-    label.set_markup(search::markup(spans).trim_end_matches('\n'));
-    direct(&label, is_rtl(&plain));
-    label
 }
 
 /// Moves the part of a message with a searched word near the top of the list.
@@ -236,18 +199,8 @@ impl SearchPage {
         let head = gtk::Box::new(gtk::Orientation::Vertical, 6);
         reader.append(&clamped(&head, 860));
         reader.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let factory = gtk::SignalListItemFactory::new();
-        let list = gtk::ListView::new(
-            Some(gtk::NoSelection::new(Some(store.clone()))),
-            Some(factory.clone()),
-        );
-        list.add_css_class("sy-conversation");
-        let column = adw::ClampScrollable::new();
-        column.set_maximum_size(860);
-        column.set_tightening_threshold(760);
-        column.set_child(Some(&list));
-        reader.append(&scrolled(&column));
+        let conversation = ConversationList::new();
+        reader.append(&conversation.scroller);
         root.add_named(&reader, Some("read"));
         root.set_visible_child_name("list");
 
@@ -274,30 +227,14 @@ impl SearchPage {
             confirmation: RefCell::default(),
             head,
             head_sig: Cell::new(0),
-            store,
-            list,
+            store: conversation.store.clone(),
+            list: conversation.list.clone(),
         });
 
-        factory.connect_setup(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
-            item.set_activatable(false);
-            item.set_focusable(false);
-            item.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
-        });
         let weak = Rc::downgrade(&this);
-        factory.connect_bind(move |_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
-            let holder = item.child().and_downcast::<gtk::Box>().expect("its box");
-            let row = item.item().and_downcast::<glib::BoxedAnyObject>();
-            if let (Some(this), Some(row)) = (weak.upgrade(), row) {
-                clear_box(&holder);
-                this.draw_message(&holder, &row.borrow::<Read>());
-            }
-        });
-        factory.connect_unbind(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
-            if let Some(holder) = item.child().and_downcast::<gtk::Box>() {
-                clear_box(&holder);
+        conversation.draw_rows(move |holder, read: &Read| {
+            if let Some(this) = weak.upgrade() {
+                this.draw_message(holder, read);
             }
         });
 
@@ -1016,87 +953,26 @@ impl SearchPage {
     }
 
     fn draw_message(self: &Rc<Self>, holder: &gtk::Box, (row, current): &Read) {
-        let (earlier, n, kind, at, spans, first, last, cut) = match row {
-            Row::Earlier => (true, 0, MessageKind::Owner, None, None, true, true, false),
-            Row::Later => (false, 0, MessageKind::Owner, None, None, true, true, false),
-            Row::Part {
-                n,
-                kind,
-                at,
-                spans,
-                first,
-                last,
-                cut,
-            } => (false, *n, *kind, *at, Some(spans), *first, *last, *cut),
+        let agent = self.model.borrow().conversation().map(|v| v.agent);
+        let drawn = Drawn {
+            prefix: "sy-search",
+            agent: agent.map_or("Agent", agent_kind_label),
+            current: *current,
+            fold: Fold::None,
+            cut_note: "The rest of this message is not kept in the index.",
         };
-        let Some(spans) = spans else {
-            let (name, words) = if earlier {
-                ("sy-search-earlier", "Earlier")
-            } else {
-                ("sy-search-later", "Later")
-            };
-            let more = button(name, words);
-            more.set_halign(gtk::Align::Start);
-            more.add_css_class("sy-message");
-            let weak = Rc::downgrade(self);
-            more.connect_clicked(move |_| {
+        let weak = Rc::downgrade(self);
+        draw_message(
+            holder,
+            row,
+            drawn,
+            move |earlier| {
                 if let Some(this) = weak.upgrade() {
                     this.more_of_it(earlier);
                 }
-            });
-            holder.append(&more);
-            return;
-        };
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        card.set_widget_name(&format!("sy-search-message-{n}"));
-        card.add_css_class("sy-message");
-        for (on, class) in [
-            (kind == MessageKind::Owner, "sy-owner"),
-            (*current, "sy-current"),
-            (first, "sy-first"),
-            (last, "sy-last"),
-        ] {
-            if on {
-                card.add_css_class(class);
-            }
-        }
-        if first {
-            let agent = self.model.borrow().conversation().map(|v| v.agent);
-            let who = match kind {
-                MessageKind::Owner => "You",
-                MessageKind::Agent => agent.map_or("Agent", agent_kind_label),
-                MessageKind::Command => "Command",
-                MessageKind::Output => "Output",
-            };
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let who = label(who);
-            who.add_css_class("caption-heading");
-            line.append(&who);
-            if let Some(at) = at {
-                let at = dim_label(
-                    &at.with_timezone(&Local)
-                        .format("%-d %b %Y, %H:%M")
-                        .to_string(),
-                );
-                at.add_css_class("caption");
-                line.append(&at);
-            }
-            card.append(&line);
-        }
-        let body = marked(spans, &[]);
-        body.set_selectable(true);
-        if matches!(kind, MessageKind::Command | MessageKind::Output) {
-            body.add_css_class("sy-mono");
-            direct(&body, false);
-        }
-        card.append(&body);
-        if last && cut {
-            card.append(&text(
-                "The rest of this message is not kept in the index.",
-                &["dim-label", "caption"],
-            ));
-        }
-        holder.append(&card);
+            },
+            Rc::new(|_| {}),
+        );
     }
 
     fn more_of_it(self: &Rc<Self>, earlier: bool) {

@@ -167,6 +167,7 @@ fn close(attempt: Arc<Attempt>) {
 
 mod calendar;
 mod copies;
+mod engine_switch;
 mod insight;
 mod plan;
 mod servers;
@@ -381,6 +382,7 @@ impl Controller {
             } => {
                 self.update(|s| {
                     s.connection = Connection::Connected { version };
+                    s.connections += 1;
                     s.disk.supported = capabilities.iter().any(|c| c == CAPABILITY_COPIES);
                     s.capabilities = capabilities;
                     s.update_ui.restarting_since = None;
@@ -433,14 +435,19 @@ impl Controller {
                 {
                     // Another app's request is not answered, and a reason this app does not
                     // know is not typed.
-                    let own = client_id == self.inner.client_id && reason == TYPE_LIMIT_RESET;
-                    if own && self.inner.typed_ids.lock().unwrap().insert(type_id.clone()) {
-                        self.emit(Change::TerminalType(crate::limits::TypeRequest {
-                            type_id,
-                            session_id,
-                            steps,
-                            submitted_at,
-                        }));
+                    let own = (client_id == self.inner.client_id)
+                        .then(|| crate::limits::TypeReason::parse(&reason))
+                        .flatten();
+                    if let Some(reason) = own {
+                        if self.inner.typed_ids.lock().unwrap().insert(type_id.clone()) {
+                            self.emit(Change::TerminalType(crate::limits::TypeRequest {
+                                type_id,
+                                session_id,
+                                steps,
+                                submitted_at,
+                                reason,
+                            }));
+                        }
                     }
                     return;
                 }
@@ -849,6 +856,12 @@ impl Controller {
                 let mut changes = settings_to_save(&draft, &base, &fresh);
                 // Only the calendar's switches store `calendar`.
                 changes.remove("calendar");
+                if let (Some(on_limit), Some(had)) = (
+                    changes.get_mut("on_limit"),
+                    this.inner.client.limit_order(crate::limit_choice::SETTINGS),
+                ) {
+                    crate::limit_choice::keep_unknown(&had, on_limit);
+                }
                 // Left out of the settings when empty, so clearing it is not a difference.
                 if draft.opencode_path.is_empty() && !base.opencode_path.is_empty() {
                     changes.insert("opencode_path".into(), json!(""));
@@ -1811,6 +1824,9 @@ impl Controller {
             | SESSIONS_LINK_SOURCE
             | SESSIONS_CREATE
             | SESSIONS_PIN
+            | SESSIONS_SWITCH_ENGINE
+            | SESSIONS_SWITCH_CANCEL
+            | SESSIONS_ON_LIMIT
             | SEARCH_CONTINUE
             | SESSIONS_CIRCLES_QUIET => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {

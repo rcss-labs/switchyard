@@ -109,6 +109,8 @@ pub enum UiCommand {
     OpenCollisions,
     /// The agent with the dropdown of its question open.
     AskAgent(String),
+    /// The agent with the menu of the other engines opened, from the agent's menu.
+    OpenEngineMenu(String),
     /// The agent at its terminal, with a panel over it when one is named.
     OpenAgent(String, Option<app_core::panel::Panel>),
     OpenSettings(SettingsPage),
