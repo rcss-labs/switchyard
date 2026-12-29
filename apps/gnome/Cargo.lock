@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-app-core"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "pulldown-cmark",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-gnome"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-channel",
  "chrono",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-proto"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "base64",
  "chrono",
