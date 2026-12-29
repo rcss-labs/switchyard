@@ -4,7 +4,7 @@
 
 use super::handover::{message, FolderState, Remark, Told, Why};
 use super::kinds::program_kinds;
-use super::on_limit::OWNER_CHOOSES_ENGINE;
+use super::on_limit::{Candidate, OWNER_CHOOSES_ENGINE};
 use super::opencode::new_conversation_id;
 use super::runs::{is_live, Carried, Pending, CONTINUE_PROMPT};
 use super::sessions::{compose_prompt, current_conversation, Busy};
@@ -241,6 +241,28 @@ impl Engine {
             return Err(format!("{host} is not connected."));
         }
         self.check_clis_on(host).await
+    }
+
+    /// What a switch by itself knows of these engines on a computer.
+    pub(super) async fn engine_candidates(
+        &self,
+        host: &str,
+        agents: Vec<AgentKind>,
+    ) -> Vec<Candidate> {
+        let checked = self.engine_checks(host, agents.clone()).await;
+        let checked = checked.unwrap_or_default();
+        agents
+            .into_iter()
+            .map(|agent| {
+                let check = checked.iter().find(|check| check.agent == agent);
+                Candidate {
+                    agent,
+                    can_start: check.is_some_and(|check| cannot_start(check).is_none()),
+                    signed_out: check.is_some_and(|check| check.logged_in == Some(false)),
+                    spent_until: self.spent_until(agent, host),
+                }
+            })
+            .collect()
     }
 
     pub(super) async fn switch_options(&self, id: &str) -> ApiResult {
@@ -515,6 +537,26 @@ impl Engine {
         self.switch_held(id, order).await
     }
 
+    /// A switch by itself for an engine that was just checked, so that nothing slow comes between
+    /// the look at the prompt and the stop. None: the session is not free.
+    pub(super) async fn switch_at_limit(
+        &self,
+        id: &str,
+        to: AgentKind,
+        why: Why,
+    ) -> Option<Result<(), SwitchFailure>> {
+        let claimed = self.claim_switch(id, to, Some(SwitchWhen::Now), true, false);
+        let (_claim, ..) = claimed.ok()?;
+        let order = Order {
+            to,
+            why,
+            remark: None,
+            by_itself: true,
+            accept_gaps: false,
+        };
+        Some(self.switch_held(id, order).await)
+    }
+
     /// The switch of one that waited for the end of the turn. When the session is not free, or
     /// a turn began meanwhile, it goes on waiting.
     pub(super) async fn switch_waited(
@@ -646,8 +688,8 @@ impl Engine {
         let was_working = self.in_mid_turn(&session);
         // Its end is heard while it is stopped, and says nothing about a missing part.
         let heard = session.last_event_at;
-        let stop = self.shown(session.clone()).limit_stop;
-        let limit_resets_at = stop.and_then(|stop| stop.resets_at);
+        let limit_resets_at = self.spent_until(session.agent, &session.host);
+        let at_limit = matches!(order.why, Why::Limit);
 
         // Cancelled during the checks: nothing is stopped yet.
         if self.switch_is_cancelled(id) {
@@ -759,7 +801,8 @@ impl Engine {
 
         // One that wound down for this is told to go on with what is left.
         let wound_down = matches!(order.why, Why::WoundDown);
-        let idle = order.by_itself && !was_working && !wound_down && prepared.back;
+        // At a limit the work must go on.
+        let idle = order.by_itself && !was_working && !wound_down && !at_limit && prepared.back;
         let told = Telling {
             why: order.why,
             from: session.agent,
@@ -806,6 +849,9 @@ impl Engine {
             limit_resets_at,
             told_until,
         };
+        if order.by_itself {
+            self.begins_by_itself(&session, to, idle);
+        }
         self.update_session(id, |s| {
             change_engine(s, to, &prepared, order.by_itself, left);
             true
@@ -832,6 +878,9 @@ impl Engine {
             }
             true
         });
+        if order.by_itself {
+            self.say_moved(&session, session.agent, to, at_limit);
+        }
         if prepared.gone {
             let name = name_of(to);
             self.notice(
@@ -907,7 +956,12 @@ impl Engine {
 
     /// The old engine is stopped and nothing is offered: it stays so, with Continue, until the
     /// owner acts. `switching` is what still waits for them.
-    fn stopped_without_offer(&self, id: &str, was_working: bool, switching: Option<Switching>) {
+    pub(super) fn stopped_without_offer(
+        &self,
+        id: &str,
+        was_working: bool,
+        switching: Option<Switching>,
+    ) {
         self.end_questions(id);
         self.leave_stopped(id, true);
         let at = self.now();
