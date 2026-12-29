@@ -161,7 +161,7 @@ import FakeCoreKit
 
 /// AppKit would cut it down to the screen, 1024 points wide on the CI machine: there a 720 point panel leaves no
 /// terminal to its left, and the test is about the part it leaves.
-private final class UnconstrainedWindow: NSWindow {
+final class UnconstrainedWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 

@@ -4,7 +4,6 @@ import SwitchyardKit
 struct InboxView: View {
     @Environment(AppStore.self) private var store
     @State private var refreshing = false
-    @State private var pageWidth: CGFloat = 0
     @State private var refreshErrors: [String] = []
     @State private var dismissQuestion: ConfirmationQuestion?
 
@@ -94,33 +93,36 @@ struct InboxView: View {
                 EmptyState(title: store.inbox.isEmpty ? "Inbox is empty" : "Nothing matches", symbol: "tray",
                            message: store.inbox.isEmpty ? store.emptyInboxWords : "Change the filters or the search to see more.")
             } else {
-                HStack(spacing: 0) {
-                    List(items, selection: $store.listSelection) { item in
-                        InboxRow(item: item).tag(item.id)
-                    }
-                    .onKeyPress(.space) {
-                        guard let id = store.inboxSelection else { return .ignored }
-                        store.toggleChecked(id)
-                        return .handled
-                    }
-                    // The list gives way first: the item is what is read.
-                    .frame(width: min(420, max(280, pageWidth * 0.36)))
-                    Divider()
-                    Group {
-                        if picked.count >= 2 {
-                            InboxSelectionPane(items: picked) { starting = store.makeStartPlan(picked.map(\.id)) }
-                                dismiss: { dismissQuestion = store.dismissQuestion(picked.map(\.id)) }
-                        } else if let item = selected {
-                            // A new item starts at its top; news about the shown one leaves the place where it is.
-                            InboxDetail(item: item) { store.sendItemId = item.id }.id(item.id)
-                        } else {
-                            EmptyState(title: "Select an item", symbol: "text.page")
+                // The width comes from outside the row. Measured on the row itself and kept, it followed the list's own
+                // width by a part of a point, and for some texts layout never ended.
+                GeometryReader { page in
+                    HStack(spacing: 0) {
+                        List(items, selection: $store.listSelection) { item in
+                            InboxRow(item: item).tag(item.id)
                         }
+                        .onKeyPress(.space) {
+                            guard let id = store.inboxSelection else { return .ignored }
+                            store.toggleChecked(id)
+                            return .handled
+                        }
+                        // The list gives way first: the item is what is read.
+                        .frame(width: min(420, max(280, page.size.width * 0.36)))
+                        Divider()
+                        Group {
+                            if picked.count >= 2 {
+                                InboxSelectionPane(items: picked) { starting = store.makeStartPlan(picked.map(\.id)) }
+                                    dismiss: { dismissQuestion = store.dismissQuestion(picked.map(\.id)) }
+                            } else if let item = selected {
+                                // A new item starts at its top; news about the shown one leaves the place where it is.
+                                InboxDetail(item: item) { store.sendItemId = item.id }.id(item.id)
+                            } else {
+                                EmptyState(title: "Select an item", symbol: "text.page")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxHeight: .infinity)
                 }
-                .frame(maxHeight: .infinity)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
                 .background { ClickWatcher(store: store) }
             }
         }
