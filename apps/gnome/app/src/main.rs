@@ -20,6 +20,7 @@ mod collision_views;
 mod connectors;
 #[cfg(test)]
 mod connectors_tests;
+mod conversation_list;
 mod copies;
 #[cfg(test)]
 mod copies_tests;
@@ -28,6 +29,9 @@ mod database_form;
 mod desktop_search;
 mod dialogs;
 mod disconnected;
+mod engine_tabs;
+#[cfg(test)]
+mod engine_tests;
 mod environment_tab;
 mod extensions;
 mod files;

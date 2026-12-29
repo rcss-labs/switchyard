@@ -323,6 +323,7 @@ echo THE-LAST-LINE
         crate::servers_tests::the_servers_panel();
         crate::agent_kinds_tests::the_kinds_of_agents();
         crate::telemetry_tests::the_telemetry_page();
+        crate::engine_tests::the_tabs_of_the_engines();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

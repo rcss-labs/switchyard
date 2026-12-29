@@ -77,6 +77,7 @@ impl Controller {
         id: &str,
         agent: AgentKind,
         from: Option<u32>,
+        count: Option<u32>,
         done: impl FnOnce(RpcResult<ConversationView>) + Send + 'static,
     ) {
         if !self.engine_switch_supported() {
@@ -86,7 +87,7 @@ impl Controller {
             id: id.into(),
             agent,
             from,
-            count: None,
+            count,
         };
         match serde_json::to_value(&request) {
             Ok(params) => self.request(method::SESSIONS_CONVERSATION, params, done),

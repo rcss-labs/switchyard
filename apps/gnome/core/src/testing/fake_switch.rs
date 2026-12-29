@@ -17,8 +17,13 @@ pub struct FakeSwitch {
     /// Engines that cannot start on this computer, with the reason. A switch to one is refused
     /// with `unavailable`, and `sessions.switch_options` says why.
     pub unavailable: Vec<(AgentKind, String)>,
+    /// Engines that `sessions.switch_options` warns about, such as one that is signed out.
+    pub warnings: Vec<(AgentKind, String)>,
     /// Rows that `sessions.switch_options` answers after those of the engines, as a newer Core may.
     pub more_options: Vec<Value>,
+    /// The most messages that fit in one answer of `sessions.conversation`: a page that is too
+    /// long keeps its end, as Core's does.
+    pub longest: Option<usize>,
     /// The messages of a conversation, by its key `AGENT:ID`: what `sessions.conversation` pages.
     pub pages: BTreeMap<String, Vec<(MessageKind, String)>>,
 }
@@ -97,7 +102,13 @@ impl FakeSwitch {
             SESSIONS_SWITCH_ENGINE => {
                 let request: SwitchEngine = parse(params)?;
                 let session = session_mut(data, &request.id)?;
-                if session.switching.is_some() {
+                // A switch that asks about gaps is answered by asking for it again.
+                let answers = request.accept_gaps
+                    && session
+                        .switching
+                        .as_ref()
+                        .is_some_and(|s| s.phase == SwitchPhase::Asks && s.to == request.agent);
+                if session.switching.is_some() && !answers {
                     return Err(refusal("busy", &[], "Another switch is under way."));
                 }
                 let working = crate::engine_switch::works(session);
@@ -163,13 +174,20 @@ impl FakeSwitch {
                         "conversation not found".into(),
                     ))?;
                 let messages = &self.pages[&key];
-                let from = request.from.unwrap_or(0) as usize;
-                let count = request.count.map_or(usize::MAX, |c| c as usize);
+                let count = request.count.unwrap_or(crate::engine_switch::PAGE) as usize;
+                // Without `from` the last page, as Core does.
+                let from = request
+                    .from
+                    .map_or(messages.len().saturating_sub(count), |from| from as usize);
+                let end = from.saturating_add(count).min(messages.len());
+                let from = self
+                    .longest
+                    .map_or(from, |longest| from.max(end.saturating_sub(longest)));
                 let page: Vec<ConversationMessage> = messages
                     .iter()
                     .enumerate()
+                    .take(end)
                     .skip(from)
-                    .take(count)
                     .map(|(n, (kind, text))| ConversationMessage {
                         n: n as u32,
                         kind: *kind,
@@ -220,7 +238,11 @@ impl FakeSwitch {
                     agent,
                     available: reason.is_none(),
                     reason,
-                    warning: None,
+                    warning: self
+                        .warnings
+                        .iter()
+                        .find(|(a, _)| *a == agent)
+                        .map(|(_, warning)| warning.clone()),
                     has_tab: working || session.engines.iter().any(|tab| tab.agent == agent),
                     limit_reached: false,
                     resets_at: None,

@@ -1,9 +1,16 @@
-//! Switching the engine of an agent (docs/api.md, "Switching the engine"): the tabs of its engines
-//! and the order of the limit switch. No GTK and no I/O.
+//! Switching the engine of an agent (docs/api.md, "Switching the engine"): the tabs of its engines,
+//! the conversation of a paused one and the order of the limit switch. No GTK and no I/O.
 
 use crate::agent_kinds::{self, Kind};
+use crate::search::Row;
 use chrono::{DateTime, Utc};
-use switchyard_proto::{EngineChoice, Session, SessionState, WaitingReason};
+use std::collections::BTreeSet;
+use switchyard_proto::{
+    ConversationView, EngineChoice, MessageKind, Session, SessionState, TextSpan, WaitingReason,
+};
+
+/// How many messages Core gives for one page of a paused conversation.
+pub const PAGE: u32 = 60;
 
 /// One engine of an agent, as its tab shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +72,68 @@ fn tab(agent: Kind, working: bool, resets_at: Option<DateTime<Utc>>) -> Tab {
         paused: !working,
         resets_at,
     }
+}
+
+/// Whether a row of a paused conversation can be folded, and whether it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    None,
+    /// Only the first line of a command or an output is there.
+    Closed,
+    /// The first row of an opened one, which closes it again.
+    Open,
+}
+
+/// The rows of a paused conversation: a command or an output of more than one line shows its first
+/// line until its message is in `opened`.
+pub fn folded(rows: Vec<Row>, opened: &BTreeSet<u32>) -> Vec<(Row, Fold)> {
+    let mut shown = vec![];
+    let mut hidden = None;
+    for mut row in rows {
+        let mut fold = Fold::None;
+        if let Row::Part {
+            n,
+            kind: MessageKind::Command | MessageKind::Output,
+            spans,
+            first,
+            last,
+            cut,
+            ..
+        } = &mut row
+        {
+            if hidden == Some(*n) {
+                continue;
+            }
+            if *first {
+                let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+                let line = text.lines().next().unwrap_or_default();
+                let more = !*last || text.trim_end().len() > line.len();
+                if more && opened.contains(n) {
+                    fold = Fold::Open;
+                } else if more {
+                    fold = Fold::Closed;
+                    hidden = Some(*n);
+                    *spans = vec![TextSpan {
+                        text: line.to_string(),
+                        mark: false,
+                    }];
+                    (*last, *cut) = (true, false);
+                }
+            }
+        }
+        shown.push((row, fold));
+    }
+    shown
+}
+
+/// Puts an earlier page of a conversation on top of what is shown. A message is there once.
+pub fn add_earlier(shown: &mut ConversationView, older: ConversationView) {
+    let first = shown.messages.first().map(|m| m.n);
+    let mut messages = older.messages;
+    messages.retain(|m| first.is_none_or(|first| m.n < first));
+    messages.append(&mut shown.messages);
+    shown.messages = messages;
+    shown.earlier = older.earlier;
 }
 
 /// Moves the engine at `index` by `by` places in the order of the limit switch. The place is kept

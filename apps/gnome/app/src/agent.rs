@@ -6,6 +6,7 @@ use crate::answering::Answering;
 use crate::bundles_tab::BundlesTab;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
+use crate::engine_tabs::EngineTabs;
 use crate::environment_tab::EnvironmentTab;
 use crate::files_tab::FilesTab;
 use crate::panel::PanelHost;
@@ -90,6 +91,8 @@ pub struct AgentView {
     /// The address field of the Info panel, while it has one.
     pull_address: RefCell<Option<adw::EntryRow>>,
     question: Rc<QuestionView>,
+    /// The tabs of the agent's engines and a paused conversation.
+    engines: Rc<EngineTabs>,
     /// The line under the header, which the orange bar takes the place of.
     divider: gtk::Separator,
     brief: MarkdownPane,
@@ -156,6 +159,13 @@ impl AgentView {
         root.append(&watch_slot);
         let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
         root.append(&divider);
+        let engines = EngineTabs::new(ctx.clone());
+        root.append(&engines.bar);
+        // Over the terminal, under the dropdown of a question.
+        question.area.add_overlay(&engines.view);
+        engines
+            .view
+            .insert_after(&question.area, Some(&terminals.root));
 
         let brief = MarkdownPane::new();
 
@@ -252,6 +262,7 @@ impl AgentView {
             watch,
             pull_address: RefCell::default(),
             question,
+            engines,
             divider,
             brief,
             diff_summary,
@@ -310,12 +321,27 @@ impl AgentView {
             let Some(view) = weak.upgrade() else { return };
             if view.question.is_open() {
                 view.panels.set_open(None);
+                view.engines.look(None);
             }
             view.cover();
         });
-        let terminals = view.terminals.clone();
-        view.panels
-            .set_on_inset(move |inset| terminals.set_inset(inset));
+        let weak = Rc::downgrade(&view);
+        view.engines.set_on_looked(move |by_itself| {
+            if let Some(view) = weak.upgrade() {
+                view.looked_at_engine(by_itself);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.question.set_on_show_terminal(move || {
+            if let Some(view) = weak.upgrade() {
+                view.engines.look(None);
+            }
+        });
+        let (terminals, paused) = (view.terminals.clone(), view.engines.view.clone());
+        view.panels.set_on_inset(move |inset| {
+            terminals.set_inset(inset);
+            paused.set_margin_end(inset);
+        });
         view
     }
 
@@ -361,6 +387,7 @@ impl AgentView {
             self.watch.set_agent(id);
             self.pull_address.borrow_mut().take();
         }
+        self.engines.restart();
         self.panels.set_open(panel);
         self.refresh(state);
         if panel.is_none() {
@@ -393,6 +420,7 @@ impl AgentView {
         self.watch.refresh(state);
         self.refresh_banner(&session);
         self.question.refresh();
+        self.engines.refresh(state, &session);
         self.refresh_pull(state, &session);
         self.workers
             .set_finished(app_core::questions::finished_turn(&session));
@@ -483,6 +511,9 @@ impl AgentView {
             Some(panel) => self.load_panel(panel),
             // However the panel was closed, typing goes to the agent again.
             None if self.question.is_open() => {}
+            None if self.engines.looking() => {
+                self.engines.view.grab_focus();
+            }
             None => {
                 if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
                     self.terminals.show(&session, true);
@@ -493,8 +524,31 @@ impl AgentView {
 
     /// The keyboard may be in what lies over the terminal: the terminal does not take it from there.
     fn cover(&self) {
-        self.terminals
-            .set_covered(self.panels.open().is_some() || self.question.is_open());
+        self.terminals.set_covered(
+            self.panels.open().is_some() || self.question.is_open() || self.engines.looking(),
+        );
+    }
+
+    /// A paused engine takes no typing: the keyboard does not stay in the terminal under it.
+    fn looked_at_engine(&self, by_itself: bool) {
+        let looking = self.engines.looking();
+        self.terminals.root.set_can_focus(!looking);
+        self.cover();
+        if self.panels.open().is_some() || self.question.is_open() {
+            return;
+        }
+        if looking {
+            self.engines.view.grab_focus();
+        } else if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
+            // What happens by itself takes no keyboard from words that are being typed.
+            let typing = by_itself
+                && self
+                    .root
+                    .root()
+                    .and_then(|window| window.focus())
+                    .is_some_and(|f| f.is::<gtk::Text>() || f.is::<gtk::TextView>());
+            self.terminals.show(&session, !typing);
+        }
     }
 
     /// For screenshots: `ask`, the orange dropdown.

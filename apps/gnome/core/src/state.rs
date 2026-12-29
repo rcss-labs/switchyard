@@ -133,6 +133,8 @@ impl From<&SourceItem> for Listed {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
+    /// How often a connection to Core was made: what failed on an earlier one can be asked again.
+    pub connections: u64,
     /// What Core said it can do in `system.ping`; empty for an older Core.
     pub capabilities: Vec<String>,
     /// The six instruments on agents: what is shown of them.
@@ -280,6 +282,7 @@ impl Default for AppState {
         AppState {
             insight: Default::default(),
             connection: Connection::Connecting,
+            connections: 0,
             disk: Default::default(),
             capabilities: vec![],
             plan: None,

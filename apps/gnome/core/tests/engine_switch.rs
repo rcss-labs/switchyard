@@ -6,16 +6,18 @@ mod common;
 use app_core::agent_kinds::{self, Kind};
 use app_core::client::ClientConfig;
 use app_core::controller::Controller;
-use app_core::engine_switch::{move_choice, tabs};
+use app_core::engine_switch::{add_earlier, folded, move_choice, tabs, Fold, PAGE};
+use app_core::search::{self, Row};
 use app_core::testing::{enable_engine_switch, sample_data, FakeCore, FakeData};
 use app_core::{RpcError, RpcResult};
 use common::wait_until;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::time::Duration;
 use switchyard_proto::{
-    AgentKind, EngineTab, MessageKind, OnLimit, Question, Session, SessionState, SwitchWhen,
-    WaitingReason, CAPABILITY_ENGINE_SWITCH,
+    AgentKind, ConversationMessage, ConversationView, EngineTab, MessageKind, OnLimit, Question,
+    Session, SessionState, SwitchWhen, WaitingReason, CAPABILITY_ENGINE_SWITCH,
 };
 
 fn start(edit: impl FnOnce(&mut FakeData)) -> (tempfile::TempDir, FakeCore, Controller, String) {
@@ -293,7 +295,7 @@ fn an_older_core_is_asked_nothing() {
         })
         .err(),
         answer(|done| controller.switch_cancel(&id, done)).err(),
-        answer(|done| controller.conversation(&id, AgentKind::Claude, None, done)).err(),
+        answer(|done| controller.conversation(&id, AgentKind::Claude, None, None, done)).err(),
         answer(|done| controller.set_on_limit(&id, None, done)).err(),
     ];
     for error in refused {
@@ -374,8 +376,8 @@ fn a_page_of_a_paused_conversation_is_read_from_its_engine() {
             ],
         );
     });
-    let page =
-        answer(|done| controller.conversation(&id, AgentKind::Claude, Some(1), done)).unwrap();
+    let page = answer(|done| controller.conversation(&id, AgentKind::Claude, Some(1), None, done))
+        .unwrap();
     let texts: Vec<String> = page
         .messages
         .iter()
@@ -384,4 +386,90 @@ fn a_page_of_a_paused_conversation_is_read_from_its_engine() {
     assert_eq!(texts, vec!["second", "third"]);
     assert!(page.earlier);
     assert!(!page.later);
+}
+
+fn said(n: u32, kind: MessageKind, text: &str) -> ConversationMessage {
+    serde_json::from_value(json!({"n": n, "kind": kind, "text": [{"text": text}]})).unwrap()
+}
+
+fn page(messages: Vec<ConversationMessage>, earlier: bool, later: bool) -> ConversationView {
+    let mut view: ConversationView = serde_json::from_value(json!({
+        "key": "claude:c", "agent": "claude", "title": "", "project": "", "folder": "",
+        "messages": []
+    }))
+    .unwrap();
+    view.messages = messages;
+    view.earlier = earlier;
+    view.later = later;
+    view
+}
+
+fn words(row: &Row) -> String {
+    match row {
+        Row::Part { spans, .. } => spans.iter().map(|s| s.text.as_str()).collect(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[test]
+fn commands_and_output_are_folded_to_their_first_line() {
+    let long = "line\n".repeat(2_000);
+    let view = page(
+        vec![
+            said(0, MessageKind::Agent, "I run the tests.\nAll of them."),
+            said(1, MessageKind::Command, "cargo test"),
+            said(2, MessageKind::Output, &long),
+        ],
+        true,
+        false,
+    );
+    let closed = folded(search::rows(&view), &BTreeSet::new());
+    let shown: Vec<(String, Fold)> = closed.iter().map(|(r, f)| (words(r), *f)).collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("Earlier".into(), Fold::None),
+            ("I run the tests.\nAll of them.".into(), Fold::None),
+            ("cargo test".into(), Fold::None),
+            ("line".into(), Fold::Closed),
+        ]
+    );
+    let open = folded(search::rows(&view), &BTreeSet::from([2]));
+    assert_eq!(open[3].1, Fold::Open);
+    assert!(open.len() > 4, "a long output is in parts");
+    assert!(open[4..].iter().all(|(_, fold)| *fold == Fold::None));
+    let text: String = open[3..].iter().map(|(r, _)| words(r)).collect();
+    assert_eq!(text, long);
+}
+
+#[test]
+fn an_earlier_page_goes_on_top_once() {
+    let agent = |n| said(n, MessageKind::Agent, "x");
+    let mut shown = page(vec![agent(3), agent(4)], true, false);
+    add_earlier(
+        &mut shown,
+        page(vec![agent(1), agent(2), agent(3)], false, true),
+    );
+    let order: Vec<u32> = shown.messages.iter().map(|m| m.n).collect();
+    assert_eq!(order, vec![1, 2, 3, 4]);
+    assert!(!shown.earlier);
+    assert!(!shown.later, "the end of what is shown did not move");
+}
+
+#[test]
+fn the_last_messages_are_the_page_that_is_read_first() {
+    let (_dir, _core, controller, id) = start_with_switch(|data| {
+        data.sessions[0].conversation_id = Some("c-long".into());
+        data.switch.as_mut().unwrap().pages.insert(
+            "claude:c-long".into(),
+            (0..70)
+                .map(|n| (MessageKind::Agent, format!("m{n}")))
+                .collect(),
+        );
+    });
+    let page =
+        answer(|done| controller.conversation(&id, AgentKind::Claude, None, None, done)).unwrap();
+    assert_eq!(page.messages.first().unwrap().n, 70 - PAGE);
+    assert_eq!(page.messages.len(), PAGE as usize);
+    assert!(page.earlier);
 }

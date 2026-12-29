@@ -382,6 +382,7 @@ impl Controller {
             } => {
                 self.update(|s| {
                     s.connection = Connection::Connected { version };
+                    s.connections += 1;
                     s.disk.supported = capabilities.iter().any(|c| c == CAPABILITY_COPIES);
                     s.capabilities = capabilities;
                     s.update_ui.restarting_since = None;

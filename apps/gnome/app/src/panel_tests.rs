@@ -281,6 +281,7 @@ pub(crate) fn a_panel_lies_over_the_terminal_which_never_changes_size() {
 
 pub(crate) fn the_agent_page_without_a_tab_row() {
     let page = Page::new(1200, |data| {
+        app_core::testing::enable_engine_switch(data);
         let s = &mut data.sessions[0];
         s.state = SessionState::WaitingOnMe;
         s.waiting_reason = Some(WaitingReason::Question);
@@ -290,6 +291,7 @@ pub(crate) fn the_agent_page_without_a_tab_row() {
     });
     let root = page.root();
     assert!(all(&root, &|w| w.is::<gtk::StackSwitcher>()).is_empty());
+    assert!(named(&root, "sy-engine-bar").is_mapped(), "the engines");
     assert_eq!(buttons(&root, "Open terminal"), 0, "the terminal is there");
 
     // Branch and ticket link are at the top of Info.

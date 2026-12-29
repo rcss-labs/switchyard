@@ -101,6 +101,8 @@ pub struct ViewState {
     pub terminals: Vec<crate::plainterm::SavedTerminal>,
     /// The owner has started an OpenCode agent, and so has read that it asks less than others.
     pub opencode_told: bool,
+    /// The engines, by their word, that the owner has read are given the conversation of an agent.
+    pub engines_told: Vec<String>,
 }
 
 pub fn default_path() -> PathBuf {
