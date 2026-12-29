@@ -14,13 +14,7 @@ RowLayout {
     readonly property string agentId: agent.id || ""
     readonly property string workingEngine: agent.agent || ""
     property var options: []
-    /// An engine at its limit whose reset has passed counts as free.
-    function timed(option) { return !!option.resetsAt && !isNaN(option.resetsAt.getTime()) }
-    function atLimit(option) { return !!option.limitReached && (!timed(option) || option.resetsAt.getTime() > app.limits.now) }
-    readonly property var choices: {
-        const usable = options.filter(option => option.available && option.agent !== workingEngine)
-        return usable.filter(option => !atLimit(option)).concat(usable.filter(option => atLimit(option)))
-    }
+    readonly property var choices: app.limits.offerOrder(options.filter(option => option.available && option.agent !== workingEngine), app.limits.now)
 
     // Several of these change together when the line appears: asked once for all of them.
     function load() { if (active && agentId !== "") app.engineSwitch.options(agentId) }
@@ -57,9 +51,9 @@ RowLayout {
             }
             Words {
                 objectName: "limitOfferNewAt_" + modelData.agent
-                visible: offers.atLimit(modelData) && offers.timed(modelData)
+                visible: text !== ""
                 quiet: true
-                text: visible ? "New at " + app.limits.clock(modelData.resetsAt, app.limits.now) : ""
+                text: app.limits.limitWords(modelData, app.limits.now)
             }
         }
     }

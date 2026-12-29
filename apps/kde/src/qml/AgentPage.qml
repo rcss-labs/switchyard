@@ -246,6 +246,7 @@ Rectangle {
         SwitchBar {
             Layout.fillWidth: true
             agent: page.agent
+            onGapsFound: (engine, name, gaps) => engineSheet.askGaps(page.agent, engine, name, gaps, "now")
         }
 
         EngineTabs {
@@ -255,6 +256,7 @@ Rectangle {
             tabs: page.engineTabs
             shownAgent: page.pausedTab ? page.lookingAt : page.workingEngine
             offered: page.switchOffered
+            switching: !!page.agent.switchPhase
             onPicked: (engine) => {
                 page.lookingAt = engine === page.workingEngine ? "" : engine
                 if (page.lookingAt === "") Qt.callLater(terminals.focusTerminal)
@@ -277,6 +279,7 @@ Rectangle {
                     agentId: page.agentId
                     tab: page.pausedTab || ({})
                     offered: page.switchOffered
+                    switching: !!page.agent.switchPhase
                     covered: panel.covered
                     onContinueAsked: (engine, name) => page.continueWith(engine, name)
                 }

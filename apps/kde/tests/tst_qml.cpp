@@ -857,6 +857,9 @@ private slots:
             "Claude Code 1a2b: the file is gone\nCodex c3d4: two lines could not be read"));
         QCOMPARE(wordsOf(s, "engineButtonsAccept"), QString("Continue anyway"));
         QCOMPARE(wordsOf(s, "engineButtonsCancel"), QString("Cancel"));
+        // The second click of a double click on the button before it does not reach this one.
+        QVERIFY(!s.itemNamed("engineButtonsAccept")->isEnabled());
+        QTRY_VERIFY(s.itemNamed("engineButtonsAccept")->isEnabled());
         s.shot(schemeName() + "-engine-sheet-gaps");
         click(s, "engineButtonsAccept");
         QTRY_COMPARE(s.daemon.switches.size(), 2);
@@ -884,6 +887,7 @@ private slots:
         session.state = SessionState::Running;
         session.waitingReason.reset();
         s.daemon.pushSession(session);
+        QTRY_VERIFY(s.itemNamed("engineButtonsAccept")->isEnabled());
         click(s, "engineButtonsAccept");
         QTRY_VERIFY(shown(s, "engineButtonsNow"));
         QCOMPARE(wordsOf(s, "engineButtonsAccept"), QString("When it has finished"));
@@ -10384,8 +10388,11 @@ private slots:
         clickScrolled(s, "infoLimitOnBox");
         QTRY_VERIFY(shown(s, "infoLimitGivenAway"));
         QVERIFY(wordsOf(s, "infoLimitGivenAway").startsWith("At a limit the conversation is given to these engines and their providers without a question."));
-        // Said once: another change of the order takes it away.
+        // It stands as long as the switch is on.
         clickScrolled(s, "infoLimitUp_codex");
+        QTRY_VERIFY(sceneRect(s.itemNamed("infoLimitUse_codex")).y() < sceneRect(s.itemNamed("infoLimitUse_claude")).y());
+        QVERIFY(shown(s, "infoLimitGivenAway"));
+        clickScrolled(s, "infoLimitOnBox");
         QTRY_VERIFY(!shown(s, "infoLimitGivenAway"));
     }
 
@@ -10540,7 +10547,7 @@ private slots:
         QVERIFY(shown(s, "pausedEngine"));
     }
 
-    void whatIsGivenAwayIsNotSaidOfTheNextAgent()
+    void whatIsGivenAwayIsSaidWhileTheSwitchIsOn()
     {
         Harness s;
         seedEngines(s);
@@ -10549,14 +10556,8 @@ private slots:
         other.onLimit = OnLimit{};
         other.onLimit->on = true;
         s.daemon.pushSession(other);
-        s.controller.openAgent("s3", "info");
-        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
-        clickScrolled(s, "infoLimitOnBox");
-        QTRY_VERIFY(shown(s, "infoLimitGivenAway"));
         s.controller.openAgent("s1", "info");
-        QTRY_VERIFY(s.itemNamed("infoLimitOnBox")->property("checked").toBool());
-        QTRY_COMPARE(wordsOf(s, "limitSource"), QString("Set for this agent"));
-        QVERIFY(!shown(s, "infoLimitGivenAway"));
+        QTRY_VERIFY(shown(s, "infoLimitGivenAway")); // nobody turned it on here just now
     }
 
     void aRefusedSwitchNowIsSaidUntilThePhaseChanges()
@@ -10593,7 +10594,109 @@ private slots:
         openTerminalRunning(s, "exec sleep 100000");
         QTRY_VERIFY(shown(s, "limitOffer_opencode") && shown(s, "limitOffer_codex"));
         QVERIFY(sceneRect(s.itemNamed("limitOffer_opencode")).x() < sceneRect(s.itemNamed("limitOffer_codex")).x());
-        QVERIFY(!shown(s, "limitOfferNewAt_codex")); // no time, so none is named
+        QCOMPARE(wordsOf(s, "limitOfferNewAt_codex"), QString("At its limit"));
+        QVERIFY(s.itemNamed("limitOffer_codex")->isEnabled());
+    }
+
+    void theMenusSayWhichEngineIsAtItsLimit()
+    {
+        Harness s;
+        seedEngines(s);
+        const QString later = QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODate);
+        s.daemon.switchOptions = {
+            QJsonObject{{"agent", "claude"}, {"available", true}, {"has_tab", true}},
+            QJsonObject{{"agent", "codex"}, {"available", true}, {"limit_reached", true}},
+            QJsonObject{{"agent", "opencode"}, {"available", true}},
+        };
+        openTerminalRunning(s, "exec sleep 100000");
+        for (const auto &[open, prefix] : {std::pair{QString("engineAdd"), QString("engineAdd")}, std::pair{QString("headerMore"), QString("enginePick")}}) {
+            click(s, open.toUtf8().constData());
+            if (open == "headerMore") {
+                QTRY_VERIFY(shown(s, "headerContinueEngine"));
+                click(s, "headerContinueEngine");
+            }
+            QTRY_VERIFY(shown(s, (prefix + "_codex").toUtf8().constData()));
+            QCOMPARE(wordsOf(s, (prefix + "Limit_codex").toUtf8().constData()), QString("At its limit"));
+            QVERIFY(s.itemNamed((prefix + "_codex").toUtf8().constData())->isEnabled());
+            QVERIFY(sceneRect(s.itemNamed((prefix + "_opencode").toUtf8().constData())).y()
+                    < sceneRect(s.itemNamed((prefix + "_codex").toUtf8().constData())).y()); // offered last
+            QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+            QTRY_VERIFY(!shown(s, (prefix + "_codex").toUtf8().constData()));
+        }
+        QJsonObject codex{{"agent", "codex"}, {"available", true}, {"limit_reached", true}, {"resets_at", later}};
+        s.daemon.switchOptions.replace(1, codex);
+        click(s, "engineAdd");
+        QTRY_VERIFY(wordsOf(s, "engineAddLimit_codex").startsWith("New at "));
+    }
+
+    void aSwitchNowThatFindsAGapAsksInTheSheet()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.switchGaps = {"Claude Code 1a2b: the file is gone"};
+        openTerminalRunning(s, "exec sleep 100000");
+        waitingSwitch(s, AgentKind::Claude, SwitchPhase::Finishing);
+        QTRY_VERIFY(shown(s, "switchNow"));
+        click(s, "switchNow");
+        QTRY_VERIFY(shown(s, "engineGaps"));
+        QCOMPARE(wordsOf(s, "engineButtonsAccept"), QString("Continue anyway"));
+        QCOMPARE(wordsOf(s, "switchError"), QString());
+        QTRY_VERIFY(s.itemNamed("engineButtonsAccept")->isEnabled());
+        click(s, "engineButtonsAccept");
+        QTRY_COMPARE(s.daemon.switches.size(), 2);
+        QCOMPARE(s.daemon.switches.last().value("agent").toString(), QString("codex"));
+        QCOMPARE(s.daemon.switches.last().value("when").toString(), QString("now"));
+        QVERIFY(s.daemon.switches.last().value("accept_gaps").toBool());
+        QTRY_VERIFY(!shown(s, "engineGaps"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aRemarkIsSentWithoutTheSpacesAroundIt()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Claude);
+        QTRY_VERIFY(!s.controller.selectedAgent().value("atWork").toBool());
+        for (const char *typed : {"   ", "  Go on.  "}) {
+            click(s, "engineAdd");
+            QTRY_VERIFY(shown(s, "engineAdd_codex"));
+            s.server.setHandler("sessions.switch_engine", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "no"); });
+            click(s, "engineAdd_codex");
+            QTRY_VERIFY(shown(s, "engineRemark"));
+            s.itemNamed("engineRemark")->setProperty("text", typed);
+            const int before = s.server.countOf("sessions.switch_engine");
+            click(s, "engineButtonsAccept");
+            QTRY_COMPARE(s.server.countOf("sessions.switch_engine"), before + 1);
+            const QJsonObject sent = s.server.requests().last().second;
+            if (QString(typed).trimmed().isEmpty()) QVERIFY(!sent.contains("remark"));
+            else QCOMPARE(sent.value("remark").toString(), QString("Go on."));
+            click(s, "engineButtonsCancel");
+            QTRY_VERIFY(!shown(s, "engineRemark"));
+        }
+    }
+
+    void noOtherSwitchIsOfferedWhileOneIsUnderWay()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.seedLimits();
+        atLimit(s, AgentKind::Claude);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        atLimit(s, AgentKind::Codex);
+        QTRY_VERIFY(shown(s, "limitOffer_claude"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "continueHere"));
+        QVERIFY(s.itemNamed("continueHere")->isEnabled() && s.itemNamed("engineAdd")->isEnabled());
+        Session session = s.daemon.sessions.value("s3");
+        session.switching = Switching{AgentKind::Opencode, SwitchPhase::Reading, {}, false};
+        s.daemon.pushSession(session);
+        QTRY_VERIFY(shown(s, "switchBar"));
+        QVERIFY(!s.itemNamed("continueHere")->isEnabled());
+        QVERIFY(!s.itemNamed("engineAdd")->isEnabled());
+        QVERIFY(!shown(s, "limitOffer_claude"));
     }
 
     void theLimitLineAsksOnceAndWaitsLongerAfterEachFailure()

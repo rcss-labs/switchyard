@@ -48,7 +48,7 @@ QQC2.ScrollView {
         LimitOffers {
             objectName: "limitOffersRow"
             agent: notices.agent
-            active: notices.stopLine !== "" && notices.offered && app.engineSwitch.supported
+            active: notices.stopLine !== "" && notices.offered && app.engineSwitch.supported && !notices.agent.switchPhase
             onContinueAsked: (engine, name) => notices.continueAsked(engine, name)
         }
         CirclesBar {

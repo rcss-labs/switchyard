@@ -53,6 +53,10 @@ public:
     Q_INVOKABLE QString toolName(const QString &agent) const;
     /// A time as the app writes it short: "18:40", with the day when it is not today.
     Q_INVOKABLE QString clock(const QDateTime &at, double now) const;
+    /// The options of sessions.switch_options with those at their limit last; a reset that has passed counts as free.
+    Q_INVOKABLE QVariantList offerOrder(const QVariantList &options, double now) const;
+    /// What stands beside an engine at its limit: "New at {time}", or "At its limit" without a time; empty for a free one.
+    Q_INVOKABLE QString limitWords(const QVariantMap &option, double now) const;
     /// What the page of a stopped agent says; empty for one that is not stopped.
     Q_INVOKABLE QString stopLine(const QString &session, double now) const;
     Q_INVOKABLE bool switchOn(const QString &key) const;

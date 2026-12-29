@@ -14,6 +14,8 @@ Rectangle {
     property string shownAgent
     /// Core would take a switch of this agent.
     property bool offered: true
+    /// A switch waits or is under way: no other one is offered.
+    property bool switching: false
     signal picked(string agent)
     signal addAsked(string agent, string name)
 
@@ -29,7 +31,7 @@ Rectangle {
         function onOptionsLoaded(id, options) {
             if (id !== bar.agentId || !bar.asked) return
             bar.asked = false
-            menu.options = options.filter(option => !bar.tabs.some(tab => tab.agent === option.agent))
+            menu.options = app.limits.offerOrder(options.filter(option => !bar.tabs.some(tab => tab.agent === option.agent)), app.limits.now)
             menu.popup(add, 0, add.height + Look.xs)
         }
         function onFailed(id, call) { if (id === bar.agentId && call === "sessions.switch_options") bar.asked = false }
@@ -85,6 +87,7 @@ Rectangle {
             kind: "ghost"
             icon.name: "list-add"
             tip: "Continue with another engine"
+            enabled: !bar.switching
             onClicked: { bar.asked = true; app.engineSwitch.options(bar.agentId) }
         }
         Item { Layout.fillWidth: true }
@@ -110,10 +113,11 @@ Rectangle {
                 required property var modelData
                 /// Why it cannot be chosen, or what to know before.
                 readonly property string note: modelData.available ? modelData.warning : modelData.reason
+                readonly property string limit: app.limits.limitWords(modelData, app.limits.now)
                 objectName: "engineAdd_" + modelData.agent
                 text: "Continue with " + modelData.name
                 enabled: modelData.available
-                Accessible.name: note !== "" ? text + ". " + note : text
+                Accessible.name: [text, limit, note].filter(part => part !== "").join(". ")
                 contentItem: Column {
                     leftPadding: Look.s
                     rightPadding: Look.s
@@ -122,6 +126,7 @@ Rectangle {
                     opacity: choice.enabled ? 1 : 0.6
                     Words { width: parent.width - Look.s * 2; text: choice.text }
                     Words { width: parent.width - Look.s * 2; visible: text !== ""; text: choice.note; wrapMode: Text.Wrap; quiet: true; small: true }
+                    Words { objectName: "engineAddLimit_" + choice.modelData.agent; width: parent.width - Look.s * 2; visible: text !== ""; text: choice.limit; quiet: true; small: true }
                 }
                 onTriggered: bar.addAsked(modelData.agent, modelData.name)
             }

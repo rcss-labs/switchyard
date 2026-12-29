@@ -23,6 +23,14 @@ class TstLimits : public QObject {
             stop(true);
         }
         ~Typing() { env.controller.question()->setTerminals(nullptr); }
+        /// A wind-down is typed while the switch waits for the turn to end.
+        void switching(std::optional<SwitchPhase> phase)
+        {
+            Session s = env.daemon.sessions["s3"];
+            s.switching = phase ? std::optional<Switching>(Switching{AgentKind::Codex, *phase, {}, false}) : std::nullopt;
+            env.daemon.pushSession(s);
+            QTest::qWait(100);
+        }
         void stop(bool on)
         {
             Session s = env.daemon.sessions["s3"];
@@ -188,6 +196,7 @@ private slots:
     {
         Typing t;
         t.stop(false);
+        t.switching(SwitchPhase::Finishing);
         QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "wind_down"; }), QString());
         QCOMPARE(t.terminals.all(), QString("\x1b[200~Continue where you stopped.\x1b[201~\r"));
     }
@@ -206,6 +215,7 @@ private slots:
     {
         Typing t;
         t.stop(false);
+        t.switching(SwitchPhase::Finishing);
         t.terminals.onType = [&t](const QString &bytes) {
             if (!bytes.startsWith("\x1b[200~")) return;
             QTimer::singleShot(0, [&t] {
@@ -241,7 +251,7 @@ private slots:
             setPhase(phase);
             QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "wind_down"; }), QString("failed"));
             QVERIFY(t.terminals.typed.isEmpty());
-            setPhase(std::nullopt);
+            setPhase(SwitchPhase::Finishing);
             t.terminals.onType = [&setPhase, phase](const QString &bytes) {
                 if (bytes.startsWith("\x1b[200~")) QTimer::singleShot(0, [&setPhase, phase] { setPhase(phase); });
             };
@@ -278,11 +288,27 @@ private slots:
         QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "check_empty"; d["steps"] = QJsonArray{}; }), QString("failed"));
         QVERIFY(t.terminals.typed.isEmpty());
         inDialog(false);
+        t.switching(SwitchPhase::Finishing);
         t.terminals.onType = [&inDialog](const QString &bytes) {
             if (bytes.startsWith("\x1b[200~")) QTimer::singleShot(0, [&inDialog] { inDialog(true); });
         };
         QCOMPARE(t.ask(windDown), QString("failed"));
         QCOMPARE(t.terminals.all(), QString("\x1b[200~Continue where you stopped.\x1b[201~"));
+    }
+
+    // The switch that asked for the wind-down may be gone, or further on: then nothing of it is typed.
+    void aWindDownIsTypedOnlyWhileTheSwitchWaitsForTheTurn()
+    {
+        Typing t;
+        t.stop(false);
+        const auto windDown = [](QJsonObject &d) { d["reason"] = "wind_down"; };
+        for (const auto &phase : {std::optional<SwitchPhase>(), std::optional<SwitchPhase>(SwitchPhase::Asks)}) {
+            t.switching(phase);
+            QCOMPARE(t.ask(windDown), QString("failed"));
+            QVERIFY(t.terminals.typed.isEmpty());
+        }
+        t.switching(SwitchPhase::Finishing);
+        QCOMPARE(t.ask(windDown), QString());
     }
 
     void openCodeIsNamedAsItIsWritten()

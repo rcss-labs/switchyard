@@ -49,7 +49,6 @@ ColumnLayout {
         id: limitChoice
         objectName: "infoLimitChoice"
         value: wrap.shown
-        subject: wrap.agentId
         priorityTitle: "Priority"
         namePrefix: "info"
         onChanged: (next) => app.engineSwitch.setOnLimit(wrap.agentId, next)
