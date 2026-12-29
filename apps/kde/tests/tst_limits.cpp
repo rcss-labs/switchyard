@@ -260,6 +260,37 @@ private slots:
         QVERIFY(t.terminals.typed.isEmpty());
     }
 
+    // A dialog that Core knows of only by the reason the agent waits for: nothing may be pasted into it or confirm it.
+    void aDialogWithoutAQuestionStopsEveryTyping()
+    {
+        Typing t;
+        const auto inDialog = [&t](bool on) {
+            Session s = t.env.daemon.sessions["s3"];
+            s.state = SessionState::WaitingOnMe;
+            s.waitingReason = on ? WaitingReason::Terminal : WaitingReason::Interrupted;
+            t.env.daemon.pushSession(s);
+            QTest::qWait(100);
+        };
+        const auto windDown = [](QJsonObject &d) { d["reason"] = "wind_down"; };
+        inDialog(true);
+        QCOMPARE(t.ask(), QString("failed")); // limit_reset
+        QCOMPARE(t.ask(windDown), QString("failed"));
+        QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "check_empty"; d["steps"] = QJsonArray{}; }), QString("failed"));
+        QVERIFY(t.terminals.typed.isEmpty());
+        inDialog(false);
+        t.terminals.onType = [&inDialog](const QString &bytes) {
+            if (bytes.startsWith("\x1b[200~")) QTimer::singleShot(0, [&inDialog] { inDialog(true); });
+        };
+        QCOMPARE(t.ask(windDown), QString("failed"));
+        QCOMPARE(t.terminals.all(), QString("\x1b[200~Continue where you stopped.\x1b[201~"));
+    }
+
+    void openCodeIsNamedAsItIsWritten()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedLimits(); });
+        QCOMPARE(env.controller.limits()->toolName("opencode"), QString("OpenCode"));
+    }
+
     void anEmptyCheckFindsTheSameFaultsAsATypedLine()
     {
         Typing t;

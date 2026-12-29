@@ -97,7 +97,8 @@ QString LimitsController::clock(const QDateTime &at, double nowMs) const
 
 QString LimitsController::toolName(const QString &agent) const
 {
-    return agent == "claude" ? QStringLiteral("Claude Code") : agent == "codex" ? QStringLiteral("Codex") : agent;
+    return agent == "claude" ? QStringLiteral("Claude Code") : agent == "codex" ? QStringLiteral("Codex")
+           : agent == "opencode" ? QStringLiteral("OpenCode") : agent;
 }
 
 QVariantList LimitsController::tools(double nowMs) const
@@ -279,7 +280,8 @@ void LimitsController::typeRequested(const QJsonObject &data)
         if (reset && !s->limitStop) return QStringLiteral("no_mark");
         if (terminal == 0 || m_terminals->terminalOf(id) != terminal) return QStringLiteral("no_terminal");
         if (windDown && (s->agent != workingAgent || switchEnds(*s))) return QStringLiteral("failed");
-        if (s->question || !submitted.isValid() || !use.started.isValid() || use.started >= submitted) return QStringLiteral("failed");
+        // A dialog, also one known only by the reason the agent waits for: a paste or a Return would answer it.
+        if (s->question || m_terminals->dialogOpen(id) || s->waitingReason == WaitingReason::Terminal || !submitted.isValid() || !use.started.isValid() || use.started >= submitted) return QStringLiteral("failed");
         return {};
     };
     QString refused = refusal(first);

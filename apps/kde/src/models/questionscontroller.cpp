@@ -490,7 +490,7 @@ void QuestionsController::typeNext(std::shared_ptr<Typing> typing)
         const TerminalStep step = typing->steps.at(typing->next);
         if (typing->held && typing->held(typing->pastes)) return typed(typing, what + " was not sent.");
         // Enter in a dialog that opened meanwhile would accept it.
-        const bool dialog = hasDialog(m_session(typing->id));
+        const bool dialog = dialogOpen(typing->id);
         switch (step.type) {
         case TerminalStep::Type::Key:
             if (step.value == QLatin1String("enter") && typing->pasted) {
