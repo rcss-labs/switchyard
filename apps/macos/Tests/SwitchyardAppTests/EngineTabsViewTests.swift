@@ -48,13 +48,14 @@ import Testing
         }
     }
 
-    private func withAgent(switching enabled: Bool = true, limit: LimitStop? = nil, waiting: Switching? = nil, _ body: (Shown) async throws -> Void) async throws {
+    private func withAgent(switching enabled: Bool = true, limit: LimitStop? = nil, waiting: Switching? = nil, options: [SwitchOption]? = nil, _ body: (Shown) async throws -> Void) async throws {
         _ = NSApplication.shared
         // SwiftUI builds its accessibility tree only once it has been asked for.
         NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
         let server = FakeCoreServer(socketPath: "/tmp/sy-tabs-\(getpid()).sock")
         server.state.enableDirectTerminals()
         server.state.switchEnabled = enabled
+        server.state.switchOptionsOverride = options
         server.state.setConversation("claude:s1-claude", messages: [
             ConversationMessage(n: 0, kind: .owner, text: [TextSpan("Fix the timeout.")]),
             ConversationMessage(n: 1, kind: .output, text: [TextSpan("running 3 tests\nall passed")]),
@@ -332,6 +333,34 @@ import Testing
             try await shown.settle()
             #expect(shown.element("Continue with OpenCode") != nil)
             #expect(shown.element("Continue with Codex") == nil)
+        }
+    }
+
+    /// Core does not always know when an engine is free again.
+    @Test func anEngineAtItsLimitWithoutATimeSaysSo() async throws {
+        let options = [SwitchOption(agent: .openCode, limitReached: true)]
+        try await withAgent(limit: LimitStop(.codex), options: options) { shown in
+            #expect(shown.element("At its limit") != nil)
+            #expect(shown.element("Continue with OpenCode") != nil)
+            if let folder = ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_DIR"] {
+                for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                    shown.window.appearance = NSAppearance(named: look)
+                    try await shown.settle()
+                    Snapshotter.write(shown.window.contentView!, to: "\(folder)/limit-line-\(name).png")
+                }
+            }
+        }
+    }
+
+    @Test func switchNowRefusedForGapsOpensTheSheetThere() async throws {
+        try await withAgent(waiting: Switching(to: .claude, phase: .finishing)) { shown in
+            shown.server.state.setSwitchGaps(["A picture of Codex"], on: "s1")
+            try await shown.press("Switch now")
+            #expect(shown.store.engineSwitch.sheet?.gaps == ["A picture of Codex"])
+            #expect(shown.window.attachedSheet != nil)
+            #expect(shown.store.toast == nil)
+            shown.store.engineSwitch.dismiss(try #require(shown.store.engineSwitch.sheet).token)
+            try await shown.settle()
         }
     }
 

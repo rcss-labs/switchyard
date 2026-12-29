@@ -73,7 +73,8 @@ extension FakeCoreState {
         if options.first(where: { $0.agent == target })?.available == false {
             throw Self.refused("unavailable", "\(word) cannot start here")
         }
-        if session.switching != nil { throw Self.refused("busy", "another change of this agent is under way") }
+        // As Core: a switch that waits, for the turn or for the owner's word, can be gone on with.
+        if let phase = session.switching?.phase, ![.finishing, .asks].contains(phase) { throw Self.refused("busy", "another change of this agent is under way") }
         let working = Self.isWorking(session)
         if working && whenWord == nil { throw Self.refused("working", "the agent works: say when the switch is to happen") }
         let gaps = lock.withLock { switchGaps[id] ?? [] }
