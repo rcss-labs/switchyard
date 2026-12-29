@@ -396,7 +396,7 @@ import FakeCoreKit
         let unknown = SwitchOption(agent: .openCode, limitReached: true)
         #expect(EngineSwitchModel.limitWords(unknown, now: now) == "At its limit")
         let passed = SwitchOption(agent: .openCode, limitReached: true, resetsAt: now.addingTimeInterval(-60))
-        #expect(EngineSwitchModel.limitWords(passed, now: now) == "At its limit")
+        #expect(EngineSwitchModel.limitWords(passed, now: now) == nil)
         let ahead = SwitchOption(agent: .openCode, limitReached: true, resetsAt: later)
         #expect(EngineSwitchModel.limitWords(ahead, now: now) == "New at \(LimitClock.text(later, now: now))")
         #expect(EngineSwitchModel.limitWords(SwitchOption(agent: .openCode, resetsAt: later), now: now) == nil)

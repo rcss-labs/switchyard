@@ -309,8 +309,8 @@ public final class EngineSwitchModel {
     /// What to say of an engine at its limit; Core does not always know when it is free again.
     public static func limitWords(_ option: SwitchOption, now: Date) -> String? {
         guard option.limitReached else { return nil }
-        guard let reset = option.resetsAt, reset > now else { return "At its limit" }
-        return "New at \(LimitClock.text(reset, now: now))"
+        guard let reset = option.resetsAt else { return "At its limit" }
+        return reset > now ? "New at \(LimitClock.text(reset, now: now))" : nil // free again, as in the order
     }
 
     /// The line under an engine in the menu: why it cannot be chosen, or what to know when it is.
