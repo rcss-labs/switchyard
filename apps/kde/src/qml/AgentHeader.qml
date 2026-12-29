@@ -11,6 +11,8 @@ Item {
     property var agent: ({})
     signal linkRequested()
     signal retryRequested()
+    /// The owner chose another engine for the agent, from the menu.
+    signal continueAsked(string engine, string name)
     implicitHeight: Look.header
 
     readonly property bool present: !!agent.id
@@ -25,7 +27,11 @@ Item {
     readonly property bool menuLink: present && !agent.sourceItemId
     readonly property bool menuTemplate: present && app.templates.supported
     readonly property bool menuRemove: canRemove && !done
-    readonly property bool showMore: menuLink || menuTemplate || menuRemove
+    // Engines with a tab, as the tab bar of the page has them; the working one is a tab even with no other engine.
+    readonly property var tabAgents: (agent.engines && agent.engines.length ? agent.engines : [{ agent: agent.agent || "" }])
+    readonly property bool everyEngineHasTab: ["claude", "codex", "opencode"].every(engine => tabAgents.some(tab => tab.agent === engine))
+    readonly property bool menuContinue: present && app.engineSwitch.supported && ["preparing", "review", "done"].indexOf(agent.state) < 0 && !everyEngineHasTab
+    readonly property bool showMore: menuLink || menuTemplate || menuRemove || menuContinue
 
     readonly property string folderText: app.plainText(agent.folderLabel || "Open folder")
 
@@ -228,6 +234,14 @@ Item {
                     onTriggered: header.linkRequested()
                 }
                 QQC2.MenuItem {
+                    objectName: "headerContinueEngine"
+                    visible: header.menuContinue
+                    height: visible ? implicitHeight : 0
+                    text: "Continue with another engine"
+                    icon.name: "media-playback-start"
+                    onTriggered: picker.ask()
+                }
+                QQC2.MenuItem {
                     objectName: "headerSaveTemplate"
                     visible: header.menuTemplate
                     height: visible ? implicitHeight : 0
@@ -247,7 +261,16 @@ Item {
         }
     }
 
+    EnginePicker {
+        id: picker
+        agentId: header.agent.id || ""
+        tabs: header.tabAgents
+        anchorItem: more
+        onContinueAsked: (engine, name) => header.continueAsked(engine, name)
+    }
     RemoveDialog { id: remove }
+    /// "Continue with another engine": the engines are offered at the menu's place (also for an agent just opened).
+    function askEngines() { picker.ask() }
     /// "Finish" of the jump field: what the header's own button does.
     function finishAgent() { if (agent.isScratch) discard.open(); else finish.open() }
     // Each keeps the agent it was opened for: the page can turn under an open dialog (a place from the desktop's search).

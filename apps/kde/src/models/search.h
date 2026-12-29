@@ -20,7 +20,7 @@ QString markedHtml(const QJsonArray &spans);
 class MessagesModel : public QAbstractListModel {
     Q_OBJECT
 public:
-    enum Role { NumberRole = Qt::UserRole + 1, KindRole, HtmlRole, RtlRole, CutRole, AtRole };
+    enum Role { NumberRole = Qt::UserRole + 1, KindRole, HtmlRole, RtlRole, CutRole, AtRole, FirstRole };
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;

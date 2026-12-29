@@ -139,6 +139,12 @@ QString deletedAgentLabel() { return QStringLiteral("Deleted agent"); }
 
 namespace {
 // The entry as a figure of the chosen metric: tokens are always known; a cost is unknown without a price.
+// The engine of an entry; an entry that names none is of the engine of its session.
+std::optional<AgentKind> engineOf(const UsageEntry &e, const UsageSession *s)
+{
+    return e.agent ? e.agent : s ? s->agent : std::nullopt;
+}
+
 Sum entrySum(const UsageEntry &e, UsageMetric metric)
 {
     Sum s;
@@ -195,7 +201,7 @@ UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
         auto &day = days[e.day];
         day.day = e.day;
         const Sum figure = entrySum(e, metric);
-        const auto agent = session ? session->agent : std::nullopt; // a session that is not listed has no known tool
+        const auto agent = engineOf(e, session); // none for a session that is not listed, unless the entry names one
         double &value = !agent ? day.other : *agent == AgentKind::Codex ? day.codex : *agent == AgentKind::Claude ? day.claude : day.more[agent->word()];
         Sum &sum = !agent ? day.otherSum : *agent == AgentKind::Codex ? day.codexSum : *agent == AgentKind::Claude ? day.claudeSum : day.moreSums[agent->word()];
         value += figure.known ? figure.value : 0;
@@ -232,8 +238,8 @@ QList<UsageGroup> groupUsage(const UsageHistory &history, UsageDimension dimensi
             name = s && !s->name.isEmpty() ? s->name : deletedAgentLabel();
             break;
         case UsageDimension::Agent:
-            key = s && s->agent ? agentLabel(*s->agent) : QString();
-            name = s && s->agent ? key : QStringLiteral("Deleted agents");
+            key = engineOf(e, s) ? agentLabel(*engineOf(e, s)) : QString();
+            name = !key.isEmpty() ? key : QStringLiteral("Deleted agents");
             break;
         case UsageDimension::Model:
             key = name = modelLabel(e.model);
@@ -249,7 +255,7 @@ QList<UsageGroup> groupUsage(const UsageHistory &history, UsageDimension dimensi
         const double v = entryValue(e.usage, metric);
         g.value += v;
         total += v;
-        agents[key].insert(s && s->agent ? s->agent->word() : QString()); // empty: not known
+        agents[key].insert(engineOf(e, s) ? engineOf(e, s)->word() : QString()); // empty: not known
     }
     QList<UsageGroup> out;
     for (auto it = groups.begin(); it != groups.end(); ++it) {
@@ -342,7 +348,7 @@ ModelReport buildModelReport(const UsageHistory &history, const QList<UsageEntry
             byDay[e->day] << e;
             byAgent[e->sessionId] << e;
             const auto *session = sessions.value(e->sessionId, nullptr);
-            if (session && session->agent) tools.insert(session->agent->word());
+            if (const auto engine = engineOf(*e, session)) tools.insert(engine->word());
         }
         m.cost = costOf(it.value());
         int known = 0;
