@@ -25,7 +25,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Built first and one after the other; then the tests, which mostly wait, run at the same time.
 cargo test --no-run -p switchyard-store -p switchyard-secrets
-cargo test --no-run -p switchyard-core --test launch --test engine --test direct --test questions --test connectors --test finish_ignored
+cargo test --no-run -p switchyard-core --test launch --test engine --test direct --test questions --test connectors --test finish_ignored --test switch --test direct_remote
 cargo test --no-run -p switchyard-intake --test check
 cargo test --no-run -p yard --test cli --test run --test hook
 $run || exit 0
@@ -53,6 +53,8 @@ named() {
 
 # The database, the secrets, and what an agent is started with.
 start store-and-secrets cargo test -p switchyard-store -p switchyard-secrets
+# A rename of this one is not to go unseen among all the others.
+start store-numbers named switchyard-store store an_old_database_keeps_its_numbers
 start launch cargo test -p switchyard-core --test launch
 # What an agent asks, and that only the owner's click answers it.
 start questions cargo test -p switchyard-core --test questions
@@ -77,6 +79,15 @@ start connectors named switchyard-core connectors \
     a_token_that_cannot_be_stored_leaves_everything_as_it_was \
     a_poll_with_the_old_token_does_not_mark_the_new_one_as_refused \
     no_token_is_in_an_answer_an_event_or_a_file_of_core
+
+# Switching the engine: one engine at a time, the owner's choice only, nothing of the history lost.
+start switch named switchyard-core switch \
+    the_old_one_is_gone_before_the_new_one_starts \
+    an_agents_process_is_refused \
+    there_and_back_resumes_the_old_conversation_with_only_what_is_new
+
+start direct-remote named switchyard-core direct_remote \
+    an_agent_on_a_host_switches_and_its_history_stays_there
 
 start check named switchyard-intake check \
     a_redirect_to_another_host_is_not_followed
