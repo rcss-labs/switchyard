@@ -12,6 +12,8 @@ use switchyard_proto::{AgentKind, Session, SessionState, SwitchOption, SwitchPha
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitOffer {
     pub agent: AgentKind,
+    /// Its own limit is reached: it cannot be chosen now.
+    pub at_limit: bool,
     pub new_at: Option<String>,
 }
 
@@ -35,6 +37,7 @@ pub fn limit_offers(
         .chain(at_limit)
         .map(|option| LimitOffer {
             agent: option.agent,
+            at_limit: still_at_limit(option),
             new_at: option
                 .resets_at
                 .filter(|at| *at > now && option.limit_reached)
@@ -129,4 +132,10 @@ pub fn switch_bar(session: &Session) -> Option<SwitchBar> {
         },
     };
     Some(bar)
+}
+
+/// How long the options are not asked for again after this many failures in a row.
+pub fn retry_pause(failures: u32) -> std::time::Duration {
+    let doubled = 5u64.saturating_mul(1 << failures.saturating_sub(1).min(4));
+    std::time::Duration::from_secs(doubled.min(60))
 }

@@ -1784,9 +1784,9 @@ impl MainWindow {
     /// The agent is shown, and then its menu of the other engines opens, as from "+".
     fn open_engine_menu(self: &Rc<Self>, id: String) {
         self.window.present();
-        self.select(Selection::Agent(id), None);
+        self.select(Selection::Agent(id.clone()), None);
         let agent = self.agent.clone();
-        glib::idle_add_local_once(move || agent.open_engine_menu());
+        glib::idle_add_local_once(move || agent.open_engine_menu(&id));
     }
 
     pub fn command(&self, command: UiCommand) {

@@ -51,10 +51,12 @@ fn at_a_limit_the_other_engines_are_offered() {
         vec![
             LimitOffer {
                 agent: AgentKind::Codex,
+                at_limit: false,
                 new_at: None,
             },
             LimitOffer {
                 agent: AgentKind::Opencode,
+                at_limit: true,
                 new_at: Some(limits::clock(reset, now)),
             },
         ]
@@ -74,6 +76,7 @@ fn an_engine_that_cannot_start_is_not_offered_there() {
         offers,
         vec![LimitOffer {
             agent: AgentKind::Opencode,
+            at_limit: false,
             new_at: None,
         }]
     );
@@ -209,10 +212,12 @@ fn an_engine_whose_reset_has_passed_counts_as_free() {
         vec![
             LimitOffer {
                 agent: AgentKind::Opencode,
+                at_limit: false,
                 new_at: None,
             },
             LimitOffer {
                 agent: AgentKind::Codex,
+                at_limit: false,
                 new_at: None,
             },
         ]
@@ -234,12 +239,22 @@ fn an_engine_at_its_limit_without_a_reset_time_is_last_and_says_no_time() {
         vec![
             LimitOffer {
                 agent: AgentKind::Codex,
+                at_limit: false,
                 new_at: None,
             },
             LimitOffer {
                 agent: AgentKind::Opencode,
+                at_limit: true,
                 new_at: None,
             },
         ]
     );
+}
+
+#[test]
+fn a_call_that_keeps_failing_is_asked_less_and_less_often() {
+    let pauses: Vec<u64> = (1..=7)
+        .map(|failures| switch_offers::retry_pause(failures).as_secs())
+        .collect();
+    assert_eq!(pauses, [5, 10, 20, 40, 60, 60, 60]);
 }

@@ -228,9 +228,16 @@ impl EngineTabs {
         self.looked.get().is_some()
     }
 
+    /// Where the keyboard goes when a button above the terminal goes.
+    pub fn focus_bar(&self) {
+        self.bar.set_focusable(true);
+        self.bar.grab_focus();
+    }
+
     /// Another agent is shown, or this one again: it starts at its working engine.
     pub fn restart(self: &Rc<Self>) {
         self.close_sheet();
+        self.add.popdown();
         self.asked.set(None);
         self.working.set(None);
         self.session.borrow_mut().take();
@@ -683,7 +690,7 @@ impl EngineTabs {
             });
         });
         sheet.dialog.present(Some(&self.bar));
-        sheet.entry.grab_focus();
+        sheet.focus_start();
         *self.sheet.borrow_mut() = Some(sheet);
     }
 }
@@ -736,6 +743,8 @@ struct Sheet {
     id: String,
     to: AgentKind,
     entry: gtk::Entry,
+    /// Everything under the title, which takes the keyboard when no button should have it.
+    body: gtk::Box,
     /// What is asked or was refused.
     said: gtk::Label,
     buttons: gtk::Box,
@@ -810,6 +819,7 @@ impl Sheet {
             id: session.id.clone(),
             to,
             entry,
+            body: column,
             said,
             buttons,
             when: Cell::new(asks.then_some(SwitchWhen::Now)),
@@ -845,6 +855,16 @@ impl Sheet {
         sheet
     }
 
+    /// Core's question, which opens by itself, starts with no button under Space or Return.
+    fn focus_start(&self) {
+        if self.waits {
+            self.body.set_focusable(true);
+            self.body.grab_focus();
+        } else {
+            self.entry.grab_focus();
+        }
+    }
+
     /// The words and the buttons of a step. What was typed stays.
     fn show(self: &Rc<Self>, step: Step, working: &str) {
         clear_box(&self.buttons);
@@ -871,6 +891,8 @@ impl Sheet {
                 self.send_button("sy-switch-now", "Switch now", Some(SwitchWhen::Now), false);
             }
             Step::Gaps(list) | Step::Asked(list) => {
+                self.body.set_focusable(true);
+                self.body.grab_focus();
                 let lines: String = list.iter().map(|g| format!("\n{g}")).collect();
                 self.say(&format!(
                     "Not all of the conversation could be read:{lines}"

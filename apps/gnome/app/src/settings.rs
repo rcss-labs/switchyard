@@ -563,6 +563,14 @@ impl SettingsView {
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
         self.offer(state);
+        let choice = self.limit_choice.borrow().clone();
+        if let (Some(choice), Some(settings)) = (choice, &state.settings) {
+            choice.refresh(
+                "settings",
+                Some(settings.on_limit.clone()),
+                Default::default(),
+            );
+        }
         if self.current.get() == SettingsPage::Disk {
             if state.disk.supported {
                 return self.disk.refresh(state);
@@ -1114,17 +1122,23 @@ impl SettingsView {
     }
 
     /// The default choice at a limit. Each change is saved at once, with only that key changed.
+    /// One view for as long as the window lives: a change on its way is kept when the page is left.
     fn limit_choice_view(self: &Rc<Self>) -> Rc<ChoiceView> {
+        if let Some(view) = self.limit_choice.borrow().clone() {
+            if let Some(column) = view.root.parent().and_downcast::<gtk::Box>() {
+                column.remove(&view.root);
+            }
+            return view;
+        }
         let ctx = self.ctx.clone();
         let sender: Sender = Rc::new(move |_id: String, value, done| {
-            let Some(base) = ctx.controller.snapshot().settings.clone() else {
+            // Settings has no default to go back to.
+            let Some(value) = value else {
                 return done(false);
             };
-            let mut draft = base.clone();
-            draft.on_limit = value;
             let (controller, report) = (ctx.controller.clone(), ctx.clone());
             on_answer(
-                move |sent| controller.save_settings(draft, base, sent),
+                move |sent| controller.save_on_limit(value, sent),
                 move |answer: app_core::RpcResult<()>| match answer {
                     Ok(()) => done(true),
                     Err(e) => {
@@ -1134,7 +1148,7 @@ impl SettingsView {
                 },
             );
         });
-        let view = ChoiceView::new(sender, None, "Default priority");
+        let view = ChoiceView::new(sender, false, "Default priority");
         *self.limit_choice.borrow_mut() = Some(view.clone());
         view
     }
@@ -1181,7 +1195,11 @@ impl SettingsView {
             *self.programs_group.borrow_mut() = Some(programs);
             let choice = self.limit_choice_view();
             choice.root.set_visible(state.has(CAPABILITY_ENGINE_SWITCH));
-            choice.refresh("settings", settings.on_limit.clone(), false);
+            choice.refresh(
+                "settings",
+                Some(settings.on_limit.clone()),
+                Default::default(),
+            );
             column.append(&choice.root);
             let help = later_switches(state, settings);
             let taught = help.plan.is_some().then(|| Taught::new(state));

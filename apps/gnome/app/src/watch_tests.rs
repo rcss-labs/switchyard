@@ -405,8 +405,10 @@ pub(crate) fn the_wind_down_and_the_empty_check() {
         submitted_at: Some(Utc::now() + Duration::seconds(1)),
     };
     let typed_ok = |id: &str| serde_json::json!({"type_id": id, "typed": true});
+    // The check types nothing, whatever steps come with it.
+    let stray = vec![Step::Paste("Not for this.".into())];
     assert_eq!(
-        typed(&page, request("c1", limits::TypeReason::CheckEmpty, vec![])),
+        typed(&page, request("c1", limits::TypeReason::CheckEmpty, stray)),
         typed_ok("c1")
     );
     let line = || {
@@ -422,6 +424,7 @@ pub(crate) fn the_wind_down_and_the_empty_check() {
     pump_until("the line in the terminal", || {
         screen(&terminal).contains("Switching now.")
     });
+    assert!(!screen(&terminal).contains("Not for this."));
 
     // The switch starts between the pasted line and Return: Return is held back.
     let before = asked(&page, method::TERMINALS_TYPED);
@@ -445,6 +448,12 @@ pub(crate) fn the_wind_down_and_the_empty_check() {
         serde_json::json!({"type_id": "w2", "typed": false, "reason": "failed"})
     );
 
+    // The check asked after the owner began a line: it is not empty.
+    terminal.feed_child(b"x");
+    assert_eq!(
+        typed(&page, request("c3", limits::TypeReason::CheckEmpty, vec![])),
+        serde_json::json!({"type_id": "c3", "typed": false, "reason": "owner_input"})
+    );
     page.close();
 }
 

@@ -398,6 +398,14 @@ fn gaps_are_shown_with_continue_anyway() {
     asks(&page);
     let shown = sheet(&page);
     assert!(says(&shown, gap));
+    // It opened by itself: what Space or Return would press accepts nothing.
+    armed();
+    let before = sent(&page);
+    let focus = shown.root().and_then(|r| r.focus()).expect("a focus");
+    assert_ne!(focus.widget_name(), "sy-switch-anyway");
+    focus.activate();
+    pump_until_idle();
+    assert_eq!(sent(&page), before);
     press(&shown, "sy-switch-cancel");
     until(&page, "the switch to be given up", || {
         page._core

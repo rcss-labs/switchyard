@@ -225,7 +225,7 @@ impl AgentView {
             Rc::new(move |id: String, value, done| {
                 let (controller, report) = (ctx.controller.clone(), ctx.clone());
                 on_answer(
-                    move |sent| controller.set_on_limit(&id, Some(value), sent),
+                    move |sent| controller.set_on_limit(&id, value, sent),
                     move |answer: app_core::RpcResult<Session>| match answer {
                         Ok(_) => done(true),
                         Err(e) => {
@@ -236,17 +236,7 @@ impl AgentView {
                 );
             })
         };
-        let reset: Rc<dyn Fn(String)> = {
-            let ctx = ctx.clone();
-            Rc::new(move |id: String| {
-                let (controller, report) = (ctx.controller.clone(), ctx.clone());
-                on_answer(
-                    move |sent| controller.set_on_limit(&id, None, sent),
-                    move |answer: app_core::RpcResult<Session>| report.handle(answer, |_| {}),
-                );
-            })
-        };
-        let choice = ChoiceView::new(sender, Some(reset), "Priority");
+        let choice = ChoiceView::new(sender, true, "Priority");
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
             &question.area,
@@ -604,8 +594,11 @@ impl AgentView {
     }
 
     /// The menu of the other engines, from the agent's menu.
-    pub fn open_engine_menu(&self) {
-        self.engines.open_menu();
+    pub fn open_engine_menu(&self, id: &str) {
+        // Another agent may have been chosen since this was asked for.
+        if self.current.borrow().as_deref() == Some(id) {
+            self.engines.open_menu();
+        }
     }
 
     /// The agent's choice at a limit: its own, else the one of Settings.
@@ -613,13 +606,13 @@ impl AgentView {
         let setting = state
             .settings
             .as_ref()
-            .map(|settings| settings.on_limit.clone());
-        let saved = session.on_limit.clone().or(setting).unwrap_or_default();
+            .map(|settings| settings.on_limit.clone())
+            .unwrap_or_default();
         self.choice
             .root
             .set_visible(state.has(CAPABILITY_ENGINE_SWITCH));
         self.choice
-            .refresh(&session.id, saved, session.on_limit.is_some());
+            .refresh(&session.id, session.on_limit.clone(), setting);
     }
 
     /// For screenshots: the first answer of the open dropdown.

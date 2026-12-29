@@ -55,7 +55,11 @@ fn begin(answering: &Rc<Answering>, request: TypeRequest) -> Result<Going, NotTy
     let terminal = terminals.typable(&session.id).ok_or(NotTyped::NoTerminal)?;
     let prompt = terminals.prompt(&session.id).ok_or(NotTyped::Failed)?;
     prompt.may_type(request.submitted_at, asks(session), false)?;
-    let steps = terminal_steps(&request.steps).ok_or(NotTyped::Failed)?;
+    // The check of an empty line types nothing, whatever comes with it.
+    let steps = match request.reason {
+        TypeReason::CheckEmpty => vec![],
+        _ => terminal_steps(&request.steps).ok_or(NotTyped::Failed)?,
+    };
     if state.being_replaced() || !terminals.begin_typing_after_limit(&session.id) {
         return Err(NotTyped::Failed);
     }
