@@ -16,6 +16,7 @@ QQC2.Menu {
     signal continueAsked(string engine, string name)
     width: Look.size(340)
 
+    onAgentIdChanged: { asked = false; close() }
     function ask() { asked = true; app.engineSwitch.options(agentId) }
     Connections {
         target: app.engineSwitch

@@ -28,6 +28,8 @@ T.ItemDelegate {
     required property var account
     required property int running
     required property var filesSeen
+    /// Every engine has a tab: there is no other one to continue with.
+    required property bool allEngines
     signal opened()
     signal teachRequested(string project)
     signal leftRunningRequested()
@@ -36,8 +38,8 @@ T.ItemDelegate {
     signal continueRequested()
 
     readonly property bool local: host === "" || host === "local"
-    /// Core switches engines and the agent has not ended: the menu offers the other engines.
-    readonly property bool canContinue: app.engineSwitch.supported && ["preparing", "review", "done"].indexOf(state) < 0
+    /// Core switches engines, one is left and the agent has not ended: the menu offers the other engines.
+    readonly property bool canContinue: app.engineSwitch.supported && !allEngines && ["preparing", "review", "done"].indexOf(state) < 0
     readonly property string toolName: app.kindByWire[agent] ? app.kindByWire[agent].name : agent
     readonly property string tool: agent === "claude" ? "Claude" : toolName
     readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))

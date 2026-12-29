@@ -3,6 +3,8 @@
 // what it must refuse.
 #pragma once
 
+#include <QHash>
+#include <QJsonValue>
 #include <QObject>
 #include <QVariantList>
 #include <QVariantMap>
@@ -54,13 +56,22 @@ public:
     Q_INVOKABLE void readEarlier();
     /// Asks again for the page that did not come.
     Q_INVOKABLE void readAgain();
-    /// sessions.on_limit: {on, order: [{agent, use}]}. Without a value the agent goes back to the setting.
+    /// sessions.on_limit: {on, order: [{agent, use}]}. Without a value the agent goes back to the setting. One call at a
+    /// time for each agent; the newest value is the one sent next, whatever is shown meanwhile.
     Q_INVOKABLE void setOnLimit(const QString &id, const QVariantMap &limit = {});
+    /// {value}: the newest choice of the agent that is not answered, an empty value for the setting. Empty while none is.
+    Q_INVOKABLE QVariantMap pendingLimit(const QString &id) const;
+    /// Why the last choice of the agent was not stored; empty when it was.
+    Q_INVOKABLE QString limitProblem(const QString &id) const { return m_limits.value(id).problem; }
     /// The order with the engine at `index` moved by `by` places. A move past either end changes nothing; no engine is lost.
     static QList<EngineChoice> move(QList<EngineChoice> order, int index, int by);
 
 signals:
     void changed();
+    /// `pendingLimit` or `limitProblem` of an agent is another.
+    void limitChanged();
+    /// The session as Core answered a choice with it.
+    void answered(const QJsonObject &session);
     void optionsLoaded(const QString &id, const QVariantList &options);
     void conversationLoaded(const QString &id, const QString &agent, const QVariantMap &view);
     void readChanged();
@@ -74,8 +85,16 @@ signals:
 
 private:
     void page(int from);
+    void sendLimit(const QString &id);
+    struct Limit {
+        std::optional<QVariantMap> pending; ///< an empty map: back to the setting
+        int count = 0; ///< of the choices made: tells whether the one that was sent is still the newest
+        bool sending = false;
+        QString problem;
+    };
 
     RpcFunction m_rpc;
+    QHash<QString, Limit> m_limits;
     bool m_supported = false;
     MessagesModel m_messages;
     QString m_readId, m_readAgent, m_readProblem;

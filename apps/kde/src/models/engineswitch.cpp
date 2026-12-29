@@ -193,10 +193,41 @@ void EngineSwitchController::page(int from)
 void EngineSwitchController::setOnLimit(const QString &id, const QVariantMap &limit)
 {
     if (!m_supported) return;
+    Limit &choice = m_limits[id];
+    choice.pending = limit;
+    ++choice.count;
+    choice.problem.clear();
+    emit limitChanged();
+    sendLimit(id);
+}
+
+QVariantMap EngineSwitchController::pendingLimit(const QString &id) const
+{
+    const Limit choice = m_limits.value(id);
+    if (!choice.pending) return {};
+    return {{"value", choice.pending->isEmpty() ? QVariant() : QVariant(*choice.pending)}};
+}
+
+void EngineSwitchController::sendLimit(const QString &id)
+{
+    Limit &choice = m_limits[id];
+    if (choice.sending || !choice.pending) return;
+    choice.sending = true;
     QJsonObject params{{"id", id}};
-    if (!limit.isEmpty()) params.insert("on_limit", QJsonObject::fromVariantMap(limit));
-    m_rpc(QString::fromLatin1(method::SessionsOnLimit), params, [this, id](const RpcResult &r) {
-        if (!r.ok) emit failed(id, QString::fromLatin1(method::SessionsOnLimit), r.errorMessage);
+    if (!choice.pending->isEmpty()) params.insert("on_limit", QJsonObject::fromVariantMap(*choice.pending));
+    m_rpc(QString::fromLatin1(method::SessionsOnLimit), params, [this, id, sent = choice.count](const RpcResult &r) {
+        Limit &choice = m_limits[id];
+        choice.sending = false;
+        if (r.ok) emit answered(r.result.toObject()); // before the choice is dropped: the rows never show the old value
+        if (!r.ok) {
+            choice.problem = r.errorMessage;
+            choice.pending.reset();
+            emit failed(id, QString::fromLatin1(method::SessionsOnLimit), r.errorMessage);
+        } else if (choice.count == sent) {
+            choice.pending.reset();
+        }
+        emit limitChanged();
+        sendLimit(id);
     });
 }
 

@@ -15,25 +15,28 @@ RowLayout {
     readonly property string workingEngine: agent.agent || ""
     property var options: []
     /// An engine at its limit whose reset has passed counts as free.
-    function atLimit(option) { return !!option.limitReached && !!option.resetsAt && option.resetsAt.getTime() > app.limits.now }
+    function timed(option) { return !!option.resetsAt && !isNaN(option.resetsAt.getTime()) }
+    function atLimit(option) { return !!option.limitReached && (!timed(option) || option.resetsAt.getTime() > app.limits.now) }
     readonly property var choices: {
         const usable = options.filter(option => option.available && option.agent !== workingEngine)
         return usable.filter(option => !atLimit(option)).concat(usable.filter(option => atLimit(option)))
     }
 
-    function load() { if (agentId !== "") app.engineSwitch.options(agentId) }
-    onActiveChanged: if (active) load()
-    onAgentIdChanged: { options = []; if (active) load() }
+    // Several of these change together when the line appears: asked once for all of them.
+    function load() { if (active && agentId !== "") app.engineSwitch.options(agentId) }
+    function ask() { Qt.callLater(load) }
+    onActiveChanged: ask()
+    onAgentIdChanged: { options = []; retry.interval = 5000; ask() }
     // What the choices depend on: a changed state, engines or connection asks again.
     readonly property string reloadKey: [agent.state || "", JSON.stringify(agent.engines || []), app.connectionState].join("|")
-    onReloadKeyChanged: if (active) load()
+    onReloadKeyChanged: ask()
     Connections {
         target: app.engineSwitch
-        function onOptionsLoaded(id, loaded) { if (id === offers.agentId) offers.options = loaded }
+        function onOptionsLoaded(id, loaded) { if (id === offers.agentId) { offers.options = loaded; retry.interval = 5000 } }
         function onFailed(id, call) { if (id === offers.agentId && call === "sessions.switch_options") retry.restart() }
     }
-    // A failed answer is asked again after a while, not at once.
-    Timer { id: retry; interval: 5000; onTriggered: if (offers.active) offers.load() }
+    // A failed answer is asked again after a while, not at once, and less often each time.
+    Timer { id: retry; objectName: "limitRetry"; interval: 5000; onTriggered: { interval = Math.min(interval * 2, 60000); offers.load() } }
 
     visible: active && choices.length > 0
     spacing: Look.m
@@ -54,7 +57,7 @@ RowLayout {
             }
             Words {
                 objectName: "limitOfferNewAt_" + modelData.agent
-                visible: offers.atLimit(modelData)
+                visible: offers.atLimit(modelData) && offers.timed(modelData)
                 quiet: true
                 text: visible ? "New at " + app.limits.clock(modelData.resetsAt, app.limits.now) : ""
             }

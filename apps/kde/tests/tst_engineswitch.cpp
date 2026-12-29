@@ -242,7 +242,7 @@ private slots:
         QTRY_VERIFY(env.daemon.sessions.value("s1").switching.has_value());
         QVERIFY(env.daemon.sessions.value("s1").switching->phase == SwitchPhase::Finishing);
         QCOMPARE(env.daemon.sessions.value("s1").agent.word(), QString("claude"));
-        engines->switchTo("s1", "codex", "", "now", false);
+        engines->switchTo("s1", "opencode", "", "now", false);
         QTRY_COMPARE(refused.count(), 1);
         QCOMPARE(refused.first().at(1).toString(), QString("busy"));
         env.daemon.finishSwitch("s1");
@@ -295,6 +295,44 @@ private slots:
         QCOMPARE(env.server.countOf("sessions.switch_options"), 0);
         QCOMPARE(env.server.countOf("sessions.conversation"), 0);
         QCOMPARE(env.server.countOf("sessions.on_limit"), 0);
+    }
+
+    // The newest choice is kept for each agent, whatever the views show meanwhile: one call at a time, none lost.
+    void aChoiceAtALimitWaitsForTheAnswerBeforeIt()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        auto *switching = env.controller.engineSwitch();
+        env.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::defer(); });
+        const auto choice = [](bool on) { return QVariantMap{{"on", on}, {"order", QVariantList{}}}; };
+        switching->setOnLimit("s1", choice(true));
+        switching->setOnLimit("s1", choice(false));
+        QTRY_COMPARE(env.server.countOf("sessions.on_limit"), 1);
+        QCOMPARE(switching->pendingLimit("s1").value("value").toMap().value("on"), QVariant(false));
+        QVERIFY(switching->pendingLimit("s2").isEmpty());
+        Session answered = env.daemon.sessions.value("s1");
+        answered.onLimit = OnLimit{};
+        QVERIFY(env.server.release("sessions.on_limit", FakeReply::ok(answered.toJson())));
+        QTRY_COMPARE(env.server.countOf("sessions.on_limit"), 2);
+        QCOMPARE(env.server.requests().last().second.value("on_limit").toObject().value("on"), QJsonValue(false));
+        answered.onLimit->on = true;
+        QVERIFY(env.server.release("sessions.on_limit", FakeReply::ok(answered.toJson())));
+        QTRY_VERIFY(switching->pendingLimit("s1").isEmpty());
+        // The answered agent is taken as it is, without a report of its own.
+        QVERIFY(env.controller.session("s1")->onLimit && env.controller.session("s1")->onLimit->on);
+    }
+
+    void aRefusedChoiceIsSaidUntilTheNextOne()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        auto *switching = env.controller.engineSwitch();
+        env.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "cannot store"); });
+        switching->setOnLimit("s1");
+        QTRY_COMPARE(switching->limitProblem("s1"), QString("cannot store"));
+        QVERIFY(switching->pendingLimit("s1").isEmpty());
+        switching->setOnLimit("s1");
+        QCOMPARE(switching->limitProblem("s1"), QString());
     }
 
     void anUnknownEngineInATabIsLeftOut()

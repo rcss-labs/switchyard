@@ -12,13 +12,24 @@ static QJsonObject obj(const char *json) { return QJsonDocument::fromJson(json).
 class TstWire : public QObject {
     Q_OBJECT
 private slots:
-    void anUnknownEngineInTheOrderAtALimitCostsOnlyItsEntry()
+    void anUnknownEngineInTheOrderAtALimitKeepsItsPlace()
     {
         const OnLimit limit = OnLimit::fromJson(QJsonObject{{"on", true}, {"order", QJsonArray{
             QJsonObject{{"agent", "gemini"}, {"use", true}}, QJsonObject{{"agent", "codex"}, {"use", true}},
             QJsonObject{{"agent", "claude"}, {"use", false}}}}});
         QVERIFY(limit.on);
-        QCOMPARE(limit.order, (QList<EngineChoice>{{AgentKind::Codex, true}, {AgentKind::Claude, false}}));
+        QCOMPARE(limit.order, (QList<EngineChoice>{{AgentKind(QStringLiteral("gemini")), true}, {AgentKind::Codex, true}, {AgentKind::Claude, false}}));
+        QCOMPARE(limit.toJson().value("order").toArray().first().toObject().value("agent").toString(), QString("gemini"));
+    }
+
+    void aUsageEntryMayNameItsEngine()
+    {
+        const QJsonObject wire{{"day", "2026-12-28"}, {"session_id", "s1"}, {"model", "gpt-5-codex"}, {"agent", "codex"}};
+        const UsageEntry entry = UsageEntry::fromJson(wire);
+        QVERIFY(entry.agent && *entry.agent == AgentKind::Codex);
+        QCOMPARE(entry.toJson().value("agent").toString(), QString("codex"));
+        QVERIFY(!UsageEntry::fromJson(QJsonObject{{"day", "2026-12-28"}}).agent);
+        QVERIFY(!UsageEntry::fromJson(QJsonObject{{"day", "2026-12-28"}}).toJson().contains("agent"));
     }
 
     void everyEnumRoundTripsItsWireNames()

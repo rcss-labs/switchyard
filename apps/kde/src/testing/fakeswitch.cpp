@@ -74,7 +74,10 @@ void FakeDaemon::installSwitch()
         Session s = sessions.value(id);
         // A switch that asks is answered by accept_gaps (docs/api.md); any other switch under way is busy.
         const bool answersAsks = s.switching && s.switching->phase == SwitchPhase::Asks && p.value("accept_gaps").toBool();
-        if (s.switching && !answersAsks) return refusal("busy");
+        // "now" for the engine a switch already waits for makes that switch at once.
+        const bool hurries = s.switching && s.switching->phase == SwitchPhase::Finishing && p.value("when").toString() == "now"
+                             && s.switching->to.word() == p.value("agent").toString();
+        if (s.switching && !answersAsks && !hurries) return refusal("busy");
         const bool working = s.state == SessionState::Running || s.question || s.waitingReason == WaitingReason::Terminal;
         if (working && !p.contains("when")) return refusal("working");
         const AgentKind to(p.value("agent").toString());

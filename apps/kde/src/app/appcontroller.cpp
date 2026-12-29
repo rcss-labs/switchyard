@@ -125,6 +125,9 @@ AppController::AppController(QObject *parent)
     });
     connect(&m_collisions, &CollisionsController::gone, this, [this](const QString &id) { m_tell.tidy("collision:" + id + ':'); });
     connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
+    connect(&m_engineSwitch, &EngineSwitchController::answered, this, [this](const QJsonObject &session) {
+        applyResult(QLatin1String(method::SessionsGet), {}, session, false);
+    });
     connect(this, &AppController::settingsChanged, &m_limits, &LimitsController::settingsChanged);
     connect(&m_circles, &CirclesController::failed, this, &AppController::errorMessage);
     connect(&m_collisions, &CollisionsController::failed, this, &AppController::errorMessage);

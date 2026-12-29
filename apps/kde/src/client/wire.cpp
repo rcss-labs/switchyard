@@ -247,11 +247,8 @@ OnLimit OnLimit::fromJson(const QJsonObject &o)
     limit.on = flag(o, "on", false);
     if (o.value("order").isArray()) {
         limit.order.clear();
-        for (const auto &value : o.value("order").toArray()) {
-            const QString agent = str(value.toObject(), "agent");
-            const bool known = agent == AgentKind::Claude.word() || agent == AgentKind::Codex.word() || agent == AgentKind::Opencode.word();
-            if (known) limit.order << EngineChoice::fromJson(value.toObject());
-        }
+        // An engine this app does not know keeps its place: the order is stored whole.
+        for (const auto &value : o.value("order").toArray()) limit.order << EngineChoice::fromJson(value.toObject());
     }
     return limit;
 }
@@ -788,12 +785,15 @@ UsageEntry UsageEntry::fromJson(const QJsonObject &o)
     e.day = QDate::fromString(o.value("day").toString(), Qt::ISODate);
     e.sessionId = o.value("session_id").toString();
     e.model = o.value("model").toString();
+    if (const QString agent = o.value("agent").toString(); !agent.isEmpty()) e.agent = AgentKind(agent);
     e.usage = TokenUsage::fromJson(o.value("usage").toObject());
     return e;
 }
 QJsonObject UsageEntry::toJson() const
 {
-    return {{"day", day.toString(Qt::ISODate)}, {"session_id", sessionId}, {"model", jsonOfText(model)}, {"usage", usage.toJson()}};
+    QJsonObject o{{"day", day.toString(Qt::ISODate)}, {"session_id", sessionId}, {"model", jsonOfText(model)}, {"usage", usage.toJson()}};
+    if (agent) o.insert("agent", agent->word());
+    return o;
 }
 
 UsageSession UsageSession::fromJson(const QJsonObject &o)

@@ -10207,9 +10207,9 @@ private slots:
         waitingSwitch(s, AgentKind::Claude, SwitchPhase::Finishing);
         QTRY_VERIFY(shown(s, "switchNow"));
         click(s, "switchNow");
-        QTRY_COMPARE(s.server.countOf("sessions.switch_cancel"), 1);
         QTRY_COMPARE(s.server.countOf("sessions.switch_engine"), 1);
         QCOMPARE(s.server.requests().last().second.value("when").toString(), QString("now"));
+        QCOMPARE(s.server.countOf("sessions.switch_cancel"), 0); // one call: the waiting switch is not ended first
         QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
         QTRY_VERIFY(!shown(s, "switchBar"));
     }
@@ -10403,6 +10403,7 @@ private slots:
         QCOMPARE(sceneRect(s.itemNamed("limitsChoice")).x(), sceneRect(s.itemNamed("scratchFolders")).x());
         clickScrolled(s, "settingsLimitOnBox");
         QTRY_VERIFY(shown(s, "settingsLimitGivenAway"));
+        const QJsonObject before = s.daemon.settings.toJson();
         click(s, "generalSave");
         QTRY_COMPARE(s.server.countOf("settings.save"), 1);
         const QJsonObject saved = lastSavedSettings(s);
@@ -10411,9 +10412,193 @@ private slots:
         const QJsonObject limit = saved.value("on_limit").toObject();
         QVERIFY(limit.value("on").toBool());
         for (const auto &entry : limit.value("order").toArray()) QVERIFY(entry.toObject().value("use").toBool());
+        // Everything else is sent as it was stored.
+        for (const QString &key : saved.keys())
+            if (key != "on_limit") QVERIFY2(saved.value(key) == before.value(key), qPrintable(key));
         QVERIFY(!saved.contains("claude_path"));
         QVERIFY(!saved.contains("codex_path"));
         s.shot("k4-settings-" + schemeName());
+    }
+
+    /// The order with an engine that this app does not know, in the middle.
+    static OnLimit orderWithAnUnknownEngine()
+    {
+        OnLimit limit;
+        limit.order.insert(1, EngineChoice{AgentKind(QStringLiteral("gemini")), true});
+        return limit;
+    }
+    static QStringList agentsSent(const QJsonObject &limit)
+    {
+        QStringList out;
+        for (const auto &entry : limit.value("order").toArray()) out << entry.toObject().value("agent").toString();
+        return out;
+    }
+
+    void anUnknownEngineKeepsItsPlaceThroughSettings()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.settings.onLimit = orderWithAnUnknownEngine();
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "limitsChoice"));
+        QTRY_VERIFY(s.itemNamed("settingsLimitUse_claude")->property("checked").toBool());
+        QCOMPARE(wordsOf(s, "settingsLimitNumber_codex"), QString("2."));
+        clickScrolled(s, "settingsLimitUp_codex");
+        click(s, "generalSave");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        QCOMPARE(agentsSent(lastSavedSettings(s).value("on_limit").toObject()), (QStringList{"codex", "gemini", "claude", "opencode"}));
+    }
+
+    void anUnknownEngineKeepsItsPlaceThroughInfo()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.settings.onLimit = orderWithAnUnknownEngine();
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitUp_codex"));
+        clickScrolled(s, "infoLimitUp_codex");
+        QTRY_COMPARE(s.daemon.onLimitAsks.size(), 1);
+        QCOMPARE(agentsSent(s.daemon.onLimitAsks.first().value("on_limit").toObject()), (QStringList{"codex", "gemini", "claude", "opencode"}));
+    }
+
+    void aPendingChoiceIsStillShownAfterAnotherAgent()
+    {
+        Harness s;
+        seedEngines(s);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        s.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::defer(); });
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_COMPARE(s.server.countOf("sessions.on_limit"), 1);
+        s.controller.openAgent("s1", "info");
+        QTRY_COMPARE(wordsOf(s, "limitSource"), QString("From Settings"));
+        s.controller.openAgent("s3", "info");
+        QTRY_COMPARE(wordsOf(s, "limitSource"), QString("Set for this agent"));
+        QVERIFY(s.itemNamed("infoLimitOnBox")->property("checked").toBool());
+    }
+
+    void aRefusedChoiceIsShownInInfo()
+    {
+        Harness s;
+        seedEngines(s);
+        s.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "cannot store"); });
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_COMPARE(wordsOf(s, "limitProblem"), QString("cannot store"));
+        QCOMPARE(wordsOf(s, "limitSource"), QString("From Settings"));
+        QVERIFY(!s.itemNamed("infoLimitOnBox")->property("checked").toBool());
+    }
+
+    void whatIsGivenAwayIsNotSaidOfTheNextAgent()
+    {
+        Harness s;
+        seedEngines(s);
+        QVERIFY(s.waitConnected());
+        Session other = s.daemon.sessions.value("s1");
+        other.onLimit = OnLimit{};
+        other.onLimit->on = true;
+        s.daemon.pushSession(other);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_VERIFY(shown(s, "infoLimitGivenAway"));
+        s.controller.openAgent("s1", "info");
+        QTRY_VERIFY(s.itemNamed("infoLimitOnBox")->property("checked").toBool());
+        QTRY_COMPARE(wordsOf(s, "limitSource"), QString("Set for this agent"));
+        QVERIFY(!shown(s, "infoLimitGivenAway"));
+    }
+
+    void aRefusedSwitchNowIsSaidUntilThePhaseChanges()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        waitingSwitch(s, AgentKind::Claude, SwitchPhase::Finishing);
+        QTRY_VERIFY(shown(s, "switchNow"));
+        s.server.setHandler("sessions.switch_engine", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "Codex did not start"); });
+        click(s, "switchNow");
+        QTRY_COMPARE(wordsOf(s, "switchError"), QString("Codex did not start"));
+        QVERIFY(shown(s, "switchStay")); // the waiting switch is still there
+        Session report = s.daemon.sessions.value("s3");
+        report.lastMessage = "one more line";
+        s.daemon.pushSession(report);
+        s.settle(300);
+        QCOMPARE(wordsOf(s, "switchError"), QString("Codex did not start"));
+        waitingSwitch(s, AgentKind::Claude, SwitchPhase::Stopping);
+        QTRY_COMPARE(wordsOf(s, "switchError"), QString());
+    }
+
+    void anEngineAtItsLimitWithoutATimeIsAtItsLimit()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.seedLimits();
+        s.daemon.switchOptions = {
+            QJsonObject{{"agent", "claude"}, {"available", true}, {"has_tab", true}},
+            QJsonObject{{"agent", "codex"}, {"available", true}, {"limit_reached", true}},
+            QJsonObject{{"agent", "opencode"}, {"available", true}},
+        };
+        atLimit(s, AgentKind::Claude);
+        openTerminalRunning(s, "exec sleep 100000");
+        QTRY_VERIFY(shown(s, "limitOffer_opencode") && shown(s, "limitOffer_codex"));
+        QVERIFY(sceneRect(s.itemNamed("limitOffer_opencode")).x() < sceneRect(s.itemNamed("limitOffer_codex")).x());
+        QVERIFY(!shown(s, "limitOfferNewAt_codex")); // no time, so none is named
+    }
+
+    void theLimitLineAsksOnceAndWaitsLongerAfterEachFailure()
+    {
+        Harness s;
+        seedEngines(s);
+        s.daemon.seedLimits();
+        atLimit(s, AgentKind::Claude);
+        s.server.setHandler("sessions.switch_options", [](const QJsonObject &) { return FakeReply::error(error_code::NotFound, "not now"); });
+        openTerminalRunning(s, "exec sleep 100000");
+        QTRY_VERIFY(s.server.countOf("sessions.switch_options") >= 1);
+        s.settle(300);
+        QCOMPARE(s.server.countOf("sessions.switch_options"), 1);
+        QObject *retry = s.window->quickWidget()->rootObject()->findChild<QObject *>("limitRetry");
+        QVERIFY(retry);
+        QCOMPARE(retry->property("interval").toInt(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(s.server.countOf("sessions.switch_options"), 2, 8000);
+        QTRY_COMPARE(retry->property("interval").toInt(), 10000);
+    }
+
+    void aMenuAskedOfOneAgentDoesNotOpenLater()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        s.server.setHandler("sessions.switch_options", [](const QJsonObject &) { return FakeReply::defer(); });
+        QTRY_VERIFY(shown(s, "headerMore"));
+        click(s, "headerMore");
+        QTRY_VERIFY(shown(s, "headerContinueEngine"));
+        click(s, "headerContinueEngine");
+        QTRY_COMPARE(s.server.countOf("sessions.switch_options"), 1);
+        s.controller.openAgent("s1", "terminal");
+        s.settle(200);
+        s.controller.openAgent("s3", "terminal");
+        s.settle(200);
+        s.server.setHandler("sessions.switch_options", [&s](const QJsonObject &) { return FakeReply::ok(s.daemon.switchOptions); });
+        click(s, "engineAdd");
+        QTRY_VERIFY(shown(s, "engineAdd_codex"));
+        s.settle(300);
+        QVERIFY(!shown(s, "enginePick_codex"));
+    }
+
+    void theRowOffersNothingWhenEveryEngineHasATab()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        Session all = s.daemon.sessions.value("s3");
+        all.engines = {EngineTab{AgentKind::Claude}, EngineTab{AgentKind::Codex}, EngineTab{AgentKind::Opencode}};
+        s.daemon.pushSession(all);
+        QTRY_VERIFY(shown(s, "engineTab_opencode"));
+        QTest::mouseClick(s.window->quickWidget(), Qt::RightButton, Qt::NoModifier, sceneRect(s.itemNamed("row_s3")).center());
+        s.settle(400);
+        QVERIFY(!shown(s, "rowContinueEngine"));
     }
 
     void openCodeNotLastSaysThatItTellsNoLimits()

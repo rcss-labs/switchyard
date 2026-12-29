@@ -19,7 +19,9 @@ Rectangle {
 
     /// What Core refused, if it did.
     property string errorMessage: ""
-    onAgentChanged: errorMessage = ""
+    // Not at each report of the agent: what was refused stays said while the same switch waits.
+    readonly property string subject: (agent.id || "") + "/" + phase
+    onSubjectChanged: errorMessage = ""
     Connections {
         target: app.engineSwitch
         function onFailed(id, call, message) {
@@ -58,15 +60,7 @@ Rectangle {
             visible: bar.phase === "finishing"
             kind: "normal"
             text: "Switch now"
-            // Core takes a new switch only when none waits: the waiting one is ended first, then the switch is made now.
-            onClicked: {
-                bar.errorMessage = ""
-                const id = bar.agent.id, engine = bar.agent.switchTo
-                app.call("sessions.switch_cancel", { id: id }, function(ok, r, m) {
-                    if (!ok) { if (bar.agent.id === id) bar.errorMessage = app.plainText(m); return }
-                    app.engineSwitch.switchTo(id, engine, "", "now", false)
-                })
-            }
+            onClicked: { bar.errorMessage = ""; app.engineSwitch.switchTo(bar.agent.id, bar.agent.switchTo, "", "now", false) }
         }
         ActionButton {
             objectName: "switchStay"

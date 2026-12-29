@@ -9,6 +9,9 @@ ColumnLayout {
     /// What is shown when nothing is stored: the fresh-install value of Core (switch off, all three engines used).
     readonly property var fresh: ({ on: false, order: [{ agent: "claude", use: true }, { agent: "codex", use: true }, { agent: "opencode", use: true }] })
     property var value: fresh
+    /// Whose value it is; the note about what is given away is not carried to another.
+    property string subject: ""
+    onSubjectChanged: justTurnedOn = false
     property string priorityTitle: "Priority"
     /// Tells the copies of this view apart by name: the Info tab of an agent and Settings both show it.
     property string namePrefix: "info"

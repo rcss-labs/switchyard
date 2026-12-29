@@ -394,6 +394,7 @@ struct UsageEntry {
     QDate day;
     QString sessionId;
     QString model; // empty for days recorded before Core kept the model
+    std::optional<AgentKind> agent; // none: the engine of the session
     TokenUsage usage;
     static UsageEntry fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
