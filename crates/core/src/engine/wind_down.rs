@@ -3,7 +3,7 @@
 //! it waits, so the session is not held either.
 
 use super::handover::Why;
-use super::runs::is_live;
+use super::runs::{is_live, PromptLine};
 use super::switch::name_of;
 use super::*;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -20,6 +20,9 @@ pub(super) const WIND_DOWN: &str =
 const ASK_AGAIN: TimeDelta = TimeDelta::seconds(30);
 /// The app answers a `terminal_type` within this, or it did not type.
 const ANSWER_WITHIN: TimeDelta = TimeDelta::seconds(30);
+/// A turn has ended only when no other began this long after it: a queued message starts one at
+/// once.
+const SETTLE: TimeDelta = TimeDelta::seconds(5);
 /// After the end of a turn, the end of a subagent that was not heard is not waited for longer.
 const SUBAGENTS_SURE: TimeDelta = TimeDelta::minutes(10);
 
@@ -38,6 +41,12 @@ pub(super) struct Waiting {
     submitted_at: Option<DateTime<Utc>>,
     tell_after: Option<DateTime<Utc>>,
     check_after: Option<DateTime<Utc>>,
+}
+
+/// The last end of a turn that was heard.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TurnEnd {
+    at: DateTime<Utc>,
 }
 
 /// What an app answered to a `terminal_type`; no answer in time is `No`.
@@ -105,7 +114,11 @@ impl Engine {
             return;
         };
         for session in sessions {
-            if !is_finishing(&session) || !is_live(session.state) {
+            // A computer that is away can be asked nothing: it is waited for.
+            if !is_finishing(&session)
+                || !is_live(session.state)
+                || !self.host_connected(&session.host)
+            {
                 continue;
             }
             if !self
@@ -136,12 +149,20 @@ impl Engine {
 
     /// Whether the engine has done all it had begun. Its own limit ends that at once, but not a
     /// dialog in its terminal: that waits for the owner's answer.
-    fn has_finished(&self, session: &Session) -> bool {
+    pub(super) fn has_finished(&self, session: &Session) -> bool {
         let dialog = session.state == SessionState::WaitingOnMe
             && session.waiting_reason == Some(WaitingReason::Terminal);
         !dialog
             && (session.limit_stop.is_some()
-                || (!self.in_mid_turn(session) && !self.subagents_running(session)))
+                || (!self.in_mid_turn(session)
+                    && self.has_settled(&session.id)
+                    && !self.subagents_running(session)))
+    }
+
+    /// An end that this Core did not hear is long past.
+    fn has_settled(&self, id: &str) -> bool {
+        let ended = self.switches.turn_ended.lock().unwrap().get(id).copied();
+        ended.is_none_or(|end| self.now() - end.at >= SETTLE)
     }
 
     async fn look_at_waiting(&self, id: &str) {
@@ -154,19 +175,26 @@ impl Engine {
             }
             return;
         }
-        // The switch stops the program, and what is typed at its prompt would be lost with it.
-        if self.terminal_of(id).is_some() {
-            let not_yet = self.waiting(id).check_after;
-            if not_yet.is_some_and(|at| self.now() < at) {
-                return;
-            }
-            if self.ask_app(id, TYPE_CHECK_EMPTY, Vec::new()).await != Typed::Yes {
-                let again = self.now() + ASK_AGAIN;
-                self.change_waiting(id, |w| w.check_after = Some(again));
-                return;
-            }
+        let not_yet = self.waiting(id).check_after;
+        let line = self.prompt_line(id);
+        if not_yet.is_some_and(|at| self.now() < at) || line == PromptLine::Unknown {
+            return;
         }
-        self.switch_after_waiting(id).await;
+        // Everything slow comes before the session is taken, and a message that arrives
+        // meanwhile ends this look.
+        let submitted = self.last_submitted(id);
+        if !self.can_start_there(&session, to).await {
+            return;
+        }
+        // The switch stops the program, and what is typed at its prompt would be lost with it.
+        if line == PromptLine::App
+            && self.ask_app(id, TYPE_CHECK_EMPTY, Vec::new()).await != Typed::Yes
+        {
+            let again = self.now() + ASK_AGAIN;
+            self.change_waiting(id, |w| w.check_after = Some(again));
+            return;
+        }
+        self.switch_after_waiting(id, submitted).await;
     }
 
     async fn tell_to_wind_down(&self, session: &Session, to: AgentKind) {
@@ -231,13 +259,10 @@ impl Engine {
     }
 
     /// The turn is over: the session is taken now, and everything is checked again.
-    async fn switch_after_waiting(&self, id: &str) {
+    async fn switch_after_waiting(&self, id: &str, submitted: Option<DateTime<Utc>>) {
         let Some((session, to, by_itself)) = self.waiting_switch(id) else {
             return;
         };
-        if !self.has_finished(&session) {
-            return;
-        }
         let waiting = self.waiting(id);
         let why = if session.limit_stop.is_some() {
             Why::Limit
@@ -249,7 +274,8 @@ impl Engine {
                 question: None,
             }
         };
-        self.switch_waited(id, to, why, waiting, by_itself).await;
+        self.switch_waited(id, to, why, waiting, by_itself, submitted)
+            .await;
     }
 
     // ---- what the run record keeps ----
@@ -290,7 +316,7 @@ impl Engine {
             "Stop" | "StopFailure" | "Interrupt" => {
                 let now = self.now();
                 let mut ended = self.switches.turn_ended.lock().unwrap();
-                ended.insert(id.to_string(), now);
+                ended.insert(id.to_string(), TurnEnd { at: now });
             }
             "UserPromptSubmit" => {
                 self.switches.turn_ended.lock().unwrap().remove(id);
@@ -313,6 +339,9 @@ impl Engine {
         }
         let now = self.now();
         let mut ended = self.switches.turn_ended.lock().unwrap();
-        now - *ended.entry(session.id.clone()).or_insert(now) < SUBAGENTS_SURE
+        let end = ended
+            .entry(session.id.clone())
+            .or_insert(TurnEnd { at: now });
+        now - end.at < SUBAGENTS_SURE
     }
 }

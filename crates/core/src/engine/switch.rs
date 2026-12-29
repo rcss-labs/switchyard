@@ -8,7 +8,7 @@ use super::on_limit::OWNER_CHOOSES_ENGINE;
 use super::opencode::new_conversation_id;
 use super::runs::{is_live, Carried, Pending, CONTINUE_PROMPT};
 use super::sessions::{compose_prompt, current_conversation, Busy};
-use super::wind_down::{is_finishing, Typed, Waiting};
+use super::wind_down::{is_finishing, TurnEnd, Typed, Waiting};
 use super::*;
 use chrono::TimeDelta;
 use std::collections::{HashMap, HashSet};
@@ -76,7 +76,7 @@ pub(super) struct Switches {
     /// The subagents of Claude that have started and not ended, as far as Core was told.
     pub(super) subagents: Mutex<HashMap<String, u32>>,
     /// When the last turn of an agent ended.
-    pub(super) turn_ended: Mutex<HashMap<String, chrono::DateTime<chrono::Utc>>>,
+    pub(super) turn_ended: Mutex<HashMap<String, TurnEnd>>,
 }
 
 impl Switches {
@@ -291,8 +291,8 @@ impl Engine {
             }
         }
         let session = self.session(&call.id)?;
-        let works = self.in_mid_turn(&session) || self.subagents_running(&session);
-        if call.when == Some(SwitchWhen::Finished) && !asking && works {
+        // Also one whose turn is over: the same checks come before anything is stopped.
+        if call.when == Some(SwitchWhen::Finished) && !asking && is_live(session.state) {
             self.can_switch(&session)?;
             self.finish_then_switch(&call.id, call.agent, false)?;
             self.change_waiting(&call.id, |waiting| {
@@ -505,6 +505,20 @@ impl Engine {
         self.switch_held(id, order).await
     }
 
+    /// Whether `to` can start now, before a waiting switch takes the session. One that cannot
+    /// ends the waiting; a computer that just went away does not.
+    pub(super) async fn can_start_there(&self, session: &Session, to: AgentKind) -> bool {
+        let checked = self.engine_checks(&session.host, vec![to]).await;
+        let Some(reason) = option_of(session, to, &checked).reason else {
+            return true;
+        };
+        if self.host_connected(&session.host) {
+            self.drop_finishing(&session.id);
+            self.say_not_switched(session, &reason);
+        }
+        false
+    }
+
     /// The switch of one that waited for the end of the turn. When the session is not free, or
     /// a turn began meanwhile, it goes on waiting.
     pub(super) async fn switch_waited(
@@ -514,20 +528,32 @@ impl Engine {
         why: Why,
         waiting: Waiting,
         by_itself: bool,
+        submitted: Option<chrono::DateTime<chrono::Utc>>,
     ) {
         let claimed = self.claim_switch(id, to, Some(SwitchWhen::Finished), by_itself, true);
         let Ok((_claim, ..)) = claimed else {
             return;
         };
+        // Looked at again with the session held: nothing slow lies between this and the stop.
         let Ok(session) = self.session(id) else {
             return;
         };
-        let checked = self.engine_checks(&session.host, vec![to]).await;
-        if let Some(reason) = option_of(&session, to, &checked).reason {
-            self.not_switching(id);
-            self.say_not_switched(&session, &reason);
+        if !self.has_finished(&self.shown(session)) || self.last_submitted(id) != submitted {
+            if self.switch_is_cancelled(id) {
+                self.not_switching(id);
+                self.keep_waiting(id, None);
+            } else {
+                let _ = self.update_session(id, |s| {
+                    let switching = s.switching.as_mut();
+                    switching.is_some_and(|w| {
+                        w.phase = SwitchPhase::Finishing;
+                        true
+                    })
+                });
+            }
             return;
         }
+        self.keep_waiting(id, None);
         let order = Order {
             to,
             why,
@@ -589,7 +615,10 @@ impl Engine {
             self.switches.going.lock().unwrap().remove(id);
             return Err(busy());
         }
-        self.keep_waiting(id, None);
+        // One that waited is looked at once more before its record goes.
+        if !waited {
+            self.keep_waiting(id, None);
+        }
         let claim = Claim {
             engine: self,
             id: id.to_string(),

@@ -379,6 +379,17 @@ fn turn_after(event: &str) -> Option<bool> {
     }
 }
 
+/// Where an unsent text could be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromptLine {
+    /// An app has the terminal and can be asked.
+    App,
+    /// No app's terminal: the owner's own, or no run at all.
+    NoApps,
+    /// It cannot be known now.
+    Unknown,
+}
+
 pub(super) fn is_live(state: SessionState) -> bool {
     matches!(state, SessionState::Running | SessionState::WaitingOnMe)
 }
@@ -1822,6 +1833,20 @@ impl Engine {
         match known {
             true => empty(),
             false => Err(conflict("Core does not know this run")),
+        }
+    }
+
+    /// Whose prompt line the agent's run has.
+    pub(super) fn prompt_line(&self, id: &str) -> PromptLine {
+        if self.terminal_of(id).is_some() {
+            return PromptLine::App;
+        }
+        let inner = self.runs();
+        match inner.slots.get(id).and_then(|s| s.run.as_ref()) {
+            None => PromptLine::NoApps,
+            Some(run) if run.conn.is_some() && run.record.client_id.is_none() => PromptLine::NoApps,
+            // An app's that is not connected, or a run that is not adopted yet.
+            Some(_) => PromptLine::Unknown,
         }
     }
 
