@@ -614,8 +614,12 @@ impl Engine {
         let remark = self.waiting(&session.id).remark;
         let by_itself = session.switching.as_ref().is_some_and(|w| w.by_itself);
         self.switch_failed(&session.id, to, by_itself, why);
-        if self.drop_finishing_to(&session.id, Some(to)) {
+        // Kept first: the owner may switch again as soon as nothing is seen to wait.
+        let now = self.session(&session.id).ok();
+        if now.is_some_and(|s| s.switching.is_some_and(|w| w.to == to)) {
             self.keep_asked_remark(&session.id, remark);
+        }
+        if self.drop_finishing_to(&session.id, Some(to)) {
             self.say_not_switched(session, why);
         }
     }

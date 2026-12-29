@@ -1302,10 +1302,27 @@ async fn answer(rig: &mut Rig, told: &Value, reason: Option<&str>) {
     rig.ok("terminals.typed", params).await;
 }
 
+/// Reads the notices of the owner until `body` is one of them, and a little longer.
+async fn notices_until(listener: &mut common::Client, body: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    while !said.iter().any(|one| one == body) {
+        let more = common::direct::notices(listener, "waiting_on_you", 1).await;
+        assert!(!more.is_empty(), "never said {body}: {said:?}");
+        said.extend(more);
+    }
+    said
+}
+
 /// The app says that the owner's text is at the prompt. Waits until Core has taken that in, so that
 /// moving its clock afterwards counts.
 async fn text_at_the_prompt(rig: &mut Rig, id: &str, told: &Value) {
-    answer(rig, told, Some("owner_input")).await;
+    not_typed(rig, id, told, "owner_input").await;
+}
+
+/// The same for any reason that the app is asked again after. The answer is taken when the next
+/// time to ask is set; the clock must not be moved before.
+async fn not_typed(rig: &mut Rig, id: &str, told: &Value, reason: &str) {
+    answer(rig, told, Some(reason)).await;
     let engine = rig.core.as_ref().unwrap().engine.clone();
     common::direct::until("the next look", || {
         let ahead = rig
@@ -1669,7 +1686,7 @@ async fn an_answer_to_check_empty_counts_nothing_and_raises_no_notice() {
     let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
     listener.call(1, "events.subscribe", Value::Null).await;
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
     let said = common::direct::notices(&mut listener, "limit_waits", 0).await;
     assert!(said.is_empty(), "{said:?}");
     let session = rig.session(&id).await;
@@ -2214,7 +2231,7 @@ async fn a_restart_of_core_does_not_take_an_apps_terminal_for_the_owners_own() {
     answer(&mut rig, &told, None).await;
     turn_ends(&mut rig, &id).await;
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
 
     // No app has registered yet, and the run is not adopted.
     rig.stop_core().await;
@@ -2407,11 +2424,11 @@ async fn words_that_the_app_could_not_type_are_tried_again() {
     let (id, mut app, _yard) = hosted_in_turn(&mut rig).await;
     switch_when_finished(&mut rig, &id).await;
     let told = typed(&mut app, "wind_down").await;
-    answer(&mut rig, &told, Some("failed")).await;
+    not_typed(&mut rig, &id, &told, "failed").await;
     nothing_typed(&mut app).await;
     later(&rig, 31);
     let told = typed(&mut app, "wind_down").await;
-    answer(&mut rig, &told, Some("no_terminal")).await;
+    not_typed(&mut rig, &id, &told, "no_terminal").await;
     later(&rig, 31);
     typed(&mut app, "wind_down").await;
 }
@@ -2511,7 +2528,7 @@ async fn a_check_that_fails_for_now_keeps_the_waiting_switch_and_says_why_once()
     turn_ends(&mut rig, &id).await;
 
     let why = "t waits to switch to Codex: codex did not answer --version.";
-    let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
+    let said = notices_until(&mut listener, why).await;
     assert_eq!(said.iter().filter(|b| *b == why).count(), 1, "{said:?}");
     later(&rig, 31);
     still_waiting(&mut rig, &id, &yard).await;
@@ -2618,7 +2635,7 @@ async fn an_agent_that_worked_while_its_switch_waited_is_told_to_go_on() {
         .finish_then_switch_for_test(&id, AgentKind::Claude)
         .unwrap();
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
 
     event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
     event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
@@ -2626,6 +2643,8 @@ async fn an_agent_that_worked_while_its_switch_waited_is_told_to_go_on() {
     // The watcher may or may not have seen the turn, and had it told to wind down.
     let mut check = next_typed(&mut app).await;
     if check["reason"] == "wind_down" {
+        // Core waits for the answer before it looks again.
+        answer(&mut rig, &check, None).await;
         check = typed(&mut app, "check_empty").await;
     }
     answer(&mut rig, &check, None).await;
@@ -2643,15 +2662,14 @@ async fn a_prompt_line_that_cannot_be_checked_is_not_called_unsent_text() {
     turn_ends(&mut rig, &id).await;
     switch_when_finished(&mut rig, &id).await;
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("failed")).await;
+    not_typed(&mut rig, &id, &check, "failed").await;
 
     later(&rig, 130);
     let check = typed(&mut app, "check_empty").await;
     answer(&mut rig, &check, Some("failed")).await;
-    let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
     let waits = "t waits to switch to Codex: its prompt line cannot be checked. \
                  Switch now moves it.";
-    assert!(said.iter().any(|body| body == waits), "{said:?}");
+    notices_until(&mut listener, waits).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3401,11 +3419,19 @@ async fn ten_finishing_agents_stopped_together_move_twenty_seconds_apart() {
     for (id, yard) in &agents {
         claude_limit(&mut rig, id, &yard.launch(), 300).await;
     }
-    for moved in 1..=10 {
+    let mut moved = 0;
+    while moved < 10 {
         let check = next_check(&mut rig, &mut app, Duration::from_secs(20))
             .await
             .expect("check_empty");
-        answer(&mut rig, &check, None).await;
+        // One asked while the others were still being set up may be over when it is read here:
+        // its agent is asked again later.
+        let typed = json!({"type_id": check["type_id"], "typed": true});
+        let answered = rig.client.call(1, "terminals.typed", typed).await;
+        if answered.get("error").is_some() {
+            continue;
+        }
+        moved += 1;
         let more = next_check(&mut rig, &mut app, Duration::from_millis(700)).await;
         assert!(more.is_none(), "{more:?}");
         common::direct::until("one more has moved", || {

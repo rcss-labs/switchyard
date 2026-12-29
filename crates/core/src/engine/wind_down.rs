@@ -415,6 +415,10 @@ impl Engine {
             }
         }
         self.switches.typing.lock().unwrap().remove(&type_id);
+        // One that was taken just before the time ran out counts.
+        if let Ok(typed) = answered.try_recv() {
+            return typed;
+        }
         match sent {
             true => Typed::NoAnswer,
             false => Typed::Refused,

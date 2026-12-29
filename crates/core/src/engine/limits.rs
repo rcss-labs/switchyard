@@ -1441,10 +1441,13 @@ impl Engine {
     /// `terminals.typed`.
     pub(super) fn terminals_typed(&self, answer: TerminalTyped) -> ApiResult {
         // A waiting switch asked: nothing is counted or said for a limit.
-        let waits = self.switches.typing.lock().unwrap().remove(&answer.type_id);
-        if let Some(waits) = waits {
-            let _ = waits.send(Typed::of(&answer));
-            return empty();
+        {
+            // Sent under the lock: who gives the question up finds the answer.
+            let mut typing = self.switches.typing.lock().unwrap();
+            if let Some(waits) = typing.remove(&answer.type_id) {
+                let _ = waits.send(Typed::of(&answer));
+                return empty();
+            }
         }
         let now = self.now();
         let asked = {

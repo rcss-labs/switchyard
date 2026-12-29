@@ -385,11 +385,16 @@ async fn a_codex_turn_that_a_limit_ended_is_found_in_its_log() {
     let end = json!({"timestamp": at.to_rfc3339(), "type": "event_msg", "payload": {
         "type": "task_complete", "error": {"codex_error_info": "usage_limit_exceeded"}}});
     codex_log(&rig, "c-9", &[token_count(at, window, Value::Null), end]);
-    let s = rig
-        .wait_for(&id, "stopped for the limit", |s| {
-            s["limit_stop"]["resets_at"].is_string()
-        })
-        .await;
+    // A look that came before the log was written is repeated after a time of Core's clock.
+    let mut s = rig.session(&id).await;
+    for _ in 0..200 {
+        if s["limit_stop"]["resets_at"].is_string() {
+            break;
+        }
+        later(&rig, 15);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s = rig.session(&id).await;
+    }
     assert_eq!(s["state"], "waiting_on_me", "{s}");
     assert_eq!(s["limit_stop"]["window"], "five_hours");
 }
