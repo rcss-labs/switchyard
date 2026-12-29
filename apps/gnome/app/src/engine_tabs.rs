@@ -11,13 +11,18 @@ use app_core::engine_switch::{add_earlier, folded, tabs, works, Fold, Tab, PAGE}
 use app_core::limits;
 use app_core::search::{self, Row};
 use app_core::state::AppState;
+use app_core::viewmodel::agent_title;
 use app_core::{RpcError, RpcResult};
 use chrono::Utc;
 use gtk::{glib, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use switchyard_proto::*;
+
+/// As long as the question card takes none: see question.rs.
+const ARMING: Duration = Duration::from_millis(500);
 
 const CUT_NOTE: &str = "The rest of this message is not shown.";
 
@@ -399,7 +404,10 @@ impl EngineTabs {
         else {
             return;
         };
-        self.words.set_text(&format!("{} is paused.", tab.name));
+        let paused = format!("{} is paused.", tab.name);
+        self.words.set_text(&paused);
+        self.view
+            .update_property(&[gtk::accessible::Property::Label(&paused)]);
         let now = Utc::now();
         let reset = tab.resets_at.filter(|at| *at > now);
         self.reset.set_visible(reset.is_some());
@@ -430,7 +438,9 @@ impl EngineTabs {
                 }
                 match answer {
                     Ok(view) => {
+                        this.retry.set_visible(false);
                         let mut paused = this.paused.borrow_mut();
+                        paused.failed = None;
                         match &mut paused.conversation {
                             Some(shown) => add_earlier(shown, view),
                             None => paused.conversation = Some(view),
@@ -588,6 +598,7 @@ impl EngineTabs {
             let line = line_under(more);
             line.set_margin_start(10);
             line.set_margin_bottom(4);
+            button.update_relation(&[gtk::accessible::Relation::DescribedBy(&[line.upcast_ref()])]);
             entry.append(&line);
         }
         entry
@@ -626,6 +637,10 @@ impl EngineTabs {
         if self.asked.get() == to || !self.bar.is_mapped() {
             return;
         }
+        // Words being typed are not thrown away: the question comes when that sheet has gone.
+        if self.sheet.borrow().as_ref().is_some_and(|s| s.typed()) {
+            return;
+        }
         self.asked.set(to);
         if let Some(switching) = asks {
             let step = Step::Asked(switching.gaps.clone());
@@ -643,14 +658,30 @@ impl EngineTabs {
     fn open_sheet(self: &Rc<Self>, session: &Session, to: AgentKind, step: Step) {
         self.close_sheet();
         let weak = Rc::downgrade(self);
+        let id = session.id.clone();
         let switched = move || {
             if let Some(this) = weak.upgrade() {
+                // The answer may come when another agent is shown.
+                if this.session.borrow().as_ref().is_none_or(|s| s.id != id) {
+                    return;
+                }
                 this.look(None);
                 // Also when the news of the switch came first and the tab is there already.
                 this.tell_looked(false);
             }
         };
         let sheet = Sheet::new(self.ctx.clone(), session, to, step, switched);
+        let weak = Rc::downgrade(self);
+        sheet.dialog.connect_closed(move |_| {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                let Some(this) = weak.upgrade() else { return };
+                let session = this.session.borrow().clone();
+                if let Some(session) = session {
+                    this.follow_switch(&session);
+                }
+            });
+        });
         sheet.dialog.present(Some(&self.bar));
         sheet.entry.grab_focus();
         *self.sheet.borrow_mut() = Some(sheet);
@@ -667,7 +698,7 @@ fn line_under(words: &str) -> gtk::Label {
 
 fn why(error: &RpcError) -> String {
     match error {
-        RpcError::Rpc { message, .. } => message.clone(),
+        RpcError::Rpc { message, .. } | RpcError::SwitchRefused { message, .. } => message.clone(),
         other => other.user_message(),
     }
 }
@@ -716,6 +747,8 @@ struct Sheet {
     waits: bool,
     switched: Box<dyn Fn()>,
     closed: Cell<bool>,
+    /// Until when a new step takes no press: a double click does not answer what was not read.
+    armed_at: Cell<Option<Instant>>,
 }
 
 impl Sheet {
@@ -784,6 +817,7 @@ impl Sheet {
             waits: asks,
             switched: Box::new(switched),
             closed: Cell::new(false),
+            armed_at: Cell::new(None),
         });
         let weak = Rc::downgrade(&sheet);
         sheet.dialog.connect_closed(move |_| {
@@ -793,12 +827,17 @@ impl Sheet {
         });
         let working = agent_kinds::name(agent_kinds::kind_of(session));
         sheet.show(step, working);
+        if asks {
+            // Core's question comes by itself, maybe under a click.
+            sheet.arm();
+        }
         let weak = Rc::downgrade(&sheet);
         // Return takes the first button, which for a working agent waits for it.
         sheet.entry.connect_activate(move |_| {
             let first = weak.upgrade().and_then(|s| s.buttons.first_child());
             if let Some(button) = first.and_downcast::<gtk::Button>() {
-                if button.is_sensitive() {
+                // Return never goes on without what cannot be read.
+                if button.is_sensitive() && button.widget_name() != "sy-switch-anyway" {
                     button.emit_clicked();
                 }
             }
@@ -858,11 +897,20 @@ impl Sheet {
         self.buttons.append(&cancel);
     }
 
-    /// Closing a dialog that has been closed crashes libadwaita.
+    /// Closing a dialog that has been closed crashes libadwaita. In a window that holds no dialogs
+    /// it has one of its own, and closing that one tells nothing: then it has no root.
     fn close(&self) {
-        if !self.closed.replace(true) {
+        if !self.closed.replace(true) && self.dialog.root().is_some() {
             self.dialog.force_close();
         }
+    }
+
+    fn typed(&self) -> bool {
+        !self.closed.get() && self.dialog.root().is_some() && !self.entry.text().is_empty()
+    }
+
+    fn arm(&self) {
+        self.armed_at.set(Some(Instant::now() + ARMING));
     }
 
     fn say(&self, words: &str) {
@@ -881,7 +929,8 @@ impl Sheet {
         button.set_widget_name(name);
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |_| {
-            if let Some(sheet) = weak.upgrade() {
+            let armed = |s: &Rc<Sheet>| s.armed_at.get().is_none_or(|at| Instant::now() >= at);
+            if let Some(sheet) = weak.upgrade().filter(armed) {
                 sheet.send(when, accept_gaps);
             }
         });
@@ -910,6 +959,18 @@ impl Sheet {
     }
 
     fn answered(self: &Rc<Self>, answer: RpcResult<Session>) {
+        // Closed while Core was asked: another agent is shown, and only a refusal is still news.
+        if self.closed.get() || self.dialog.root().is_none() {
+            if let Err(error) = &answer {
+                let state = self.ctx.controller.snapshot();
+                let agent = state
+                    .agents
+                    .get(&self.id)
+                    .map_or("Agent".to_string(), |s| agent_title(s, &state));
+                self.ctx.toast(&format!("{agent}: {}", why(error)));
+                return;
+            }
+        }
         self.buttons.set_sensitive(true);
         if !self.closed.get() {
             self.dialog.set_can_close(true);
@@ -917,17 +978,20 @@ impl Sheet {
         match answer {
             Ok(_) => {
                 let word = Kind::from(self.to).word().to_string();
-                let mut view = self.ctx.view.borrow_mut();
-                if !view.engines_told.contains(&word) {
-                    view.engines_told.push(word);
-                    drop(view);
+                let told = self.ctx.view.borrow().engines_told.contains(&word);
+                if !told {
+                    self.ctx.view.borrow_mut().engines_told.push(word);
                     self.ctx.save_view();
                 }
+                let here = !self.closed.get();
                 self.close();
-                (self.switched)();
+                if here {
+                    (self.switched)();
+                }
             }
             Err(RpcError::SwitchRefused { why, gaps, message }) => match why.as_str() {
                 "working" => {
+                    self.arm();
                     let state = self.ctx.controller.snapshot();
                     let working = state
                         .agents
@@ -935,7 +999,10 @@ impl Sheet {
                         .map_or("The agent", |s| agent_kinds::name(agent_kinds::kind_of(s)));
                     self.show(Step::Working, working);
                 }
-                "gaps" => self.show(Step::Gaps(gaps), ""),
+                "gaps" => {
+                    self.arm();
+                    self.show(Step::Gaps(gaps), "");
+                }
                 _ => self.say(&message),
             },
             Err(e) => self.say(&why(&e)),

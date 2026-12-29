@@ -71,6 +71,15 @@ fn until(page: &Page, what: &str, mut done: impl FnMut() -> bool) {
     pump_until_idle();
 }
 
+/// Waits out the time in which a new step of the sheet takes no press.
+fn armed() {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(600);
+    while std::time::Instant::now() < end {
+        pump_until_idle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn there(root: &gtk::Widget, name: &str) -> bool {
     all(root, &|w| w.widget_name() == name && w.is_mapped()).len() == 1
 }
@@ -349,9 +358,18 @@ fn gaps_are_shown_with_continue_anyway() {
         .emit_clicked();
     assert!(!dialog.can_close(), "Escape waits for the answer");
     assert!(!named(&shown, "sy-switch-cancel").is_sensitive());
-    until(&page, "the gaps", || {
+    // Pressed as soon as it is there: the time without presses is short.
+    pump_until("the gaps", || {
         says(&shown, "Not all of the conversation could be read:")
     });
+    // A double click or a held Return does not accept what was not read.
+    press(&shown, "sy-switch-anyway");
+    armed();
+    assert!(says(&shown, gap));
+    assert_eq!(sent(&page).get("accept_gaps"), None, "a double click");
+    remark(&shown).emit_activate();
+    armed();
+    assert_eq!(sent(&page).get("accept_gaps"), None, "Return never accepts");
     assert!(says(&shown, gap));
     assert!(there(&shown, "sy-switch-cancel"));
     assert!(!there(&shown, "sy-switch-go"));
@@ -416,6 +434,7 @@ fn gaps_are_shown_with_continue_anyway() {
     page.click("sy-engine-tab-claude");
     asks(&page);
     let shown = sheet(&page);
+    armed();
     press(&shown, "sy-switch-anyway");
     until(&page, "the switch", || engine_of(&page) == AgentKind::Codex);
     until(&page, "the sheet to go", || sheets().is_empty());
@@ -610,9 +629,11 @@ fn work_that_began_meanwhile_keeps_the_accepted_gaps() {
     press(&shown, "sy-switch-go");
     until(&page, "the gaps", || there(&shown, "sy-switch-anyway"));
     page._core.data().sessions[0].state = SessionState::Running;
+    armed();
     press(&shown, "sy-switch-anyway");
     until(&page, "when", || there(&shown, "sy-switch-now"));
     assert!(there(&shown, "sy-switch-finished"));
+    armed();
     press(&shown, "sy-switch-now");
     until(&page, "the switch", || {
         engine_of(&page) == AgentKind::Claude
@@ -674,6 +695,201 @@ fn a_conversation_without_messages_says_so() {
     page.close();
 }
 
+/// A window that holds no dialogs shows the sheet in a window of its own, and closing it from
+/// outside tells nothing: it must not be closed again.
+fn a_sheet_closed_from_outside_is_left_alone() {
+    let page = two_engines(talk(), |_| {});
+    let window = page.window.clone().downcast::<adw::Window>().unwrap();
+    window.set_content(None::<&gtk::Widget>);
+    let plain = gtk::Window::new();
+    plain.set_default_size(1000, 700);
+    plain.set_child(Some(&page.view.root));
+    plain.present();
+    look_at_claude(&page);
+    page.click("sy-continue-here");
+    let dialog: adw::Dialog = sheet(&page).downcast().unwrap();
+    dialog.force_close();
+    until(&page, "the sheet to go", || sheets().is_empty());
+    page.click("sy-continue-here");
+    until(&page, "another sheet", || sheets().len() == 1);
+    page.view
+        .select(&page.id, None, &page.controller.snapshot());
+    until(&page, "it to go", || sheets().is_empty());
+    plain.destroy();
+    page.close();
+}
+
+fn a_late_answer_leaves_the_agent_now_shown() {
+    let page = two_engines(talk(), |data| {
+        data.sessions[0].state = SessionState::Failed;
+        let engines = data.sessions[0].engines.clone();
+        let other = &mut data.sessions[1];
+        other.agent = AgentKind::Codex;
+        other.conversation_id = None;
+        other.engines = engines;
+        data.method_delays.insert(
+            method::SESSIONS_SWITCH_ENGINE.into(),
+            std::time::Duration::from_millis(800),
+        );
+    });
+    let other = page._core.data().sessions[1].id.clone();
+    let name = {
+        let state = page.controller.snapshot();
+        app_core::viewmodel::agent_title(&state.agents[&page.id], &state)
+    };
+    // Sends a switch, then shows the other agent at its paused engine before the answer is here.
+    let send_and_leave = || {
+        page.view
+            .select(&page.id, None, &page.controller.snapshot());
+        look_at_claude(&page);
+        page.click("sy-continue-here");
+        let shown = sheet(&page);
+        named(&shown, "sy-switch-go")
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        page.view.select(&other, None, &page.controller.snapshot());
+        until(&page, "the other agent's tabs", || {
+            there(&page.root(), "sy-engine-tab-claude")
+        });
+        page.click("sy-engine-tab-claude");
+    };
+    page._core.data().switch.as_mut().unwrap().unavailable =
+        vec![(AgentKind::Claude, "No.".into())];
+    send_and_leave();
+    until(&page, "the refusal to be said", || {
+        page.said()
+            .iter()
+            .any(|t| t.contains(&name) && t.contains("The engine cannot start here."))
+    });
+    page._core
+        .data()
+        .switch
+        .as_mut()
+        .unwrap()
+        .unavailable
+        .clear();
+    send_and_leave();
+    until(&page, "the switch", || {
+        engine_of(&page) == AgentKind::Claude
+    });
+    armed();
+    assert!(there(&page.root(), "sy-paused"), "the look stays");
+    page.close();
+}
+
+fn a_second_switch_to_an_engine() {
+    let page = two_engines(talk(), |data| data.sessions[0].state = SessionState::Failed);
+    let original = page._core.data().sessions[0].clone();
+    for _ in 0..2 {
+        look_at_claude(&page);
+        page.click("sy-continue-here");
+        press(&sheet(&page), "sy-switch-go");
+        until(&page, "the switch", || {
+            engine_of(&page) == AgentKind::Claude
+        });
+        until(&page, "the sheet to go", || sheets().is_empty());
+        // Back, from elsewhere.
+        page._core.data().sessions[0] = original.clone();
+        page._core
+            .push_event(&Event::SessionChanged(original.clone()));
+        until(&page, "Codex again", || {
+            engine_of(&page) == AgentKind::Codex
+        });
+    }
+    page.close();
+}
+
+fn a_read_that_works_takes_the_retry_away() {
+    let messages = (0..70)
+        .map(|n| (MessageKind::Agent, format!("Message {n}.")))
+        .collect();
+    let page = two_engines(messages, |_| {});
+    until(&page, "the tabs", || {
+        there(&page.root(), "sy-engine-tab-claude")
+    });
+    page.click("sy-engine-tab-claude");
+    until(&page, "the end", || says(&page.root(), "Message 69."));
+    let list: gtk::ListView = all(&page.root(), &|w| w.widget_name() == "sy-paused-list")
+        .remove(0)
+        .downcast()
+        .unwrap();
+    until(&page, "the earlier button", || {
+        list.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        there(&page.root(), "sy-engine-earlier")
+    });
+    let pages = std::mem::take(&mut page._core.data().switch.as_mut().unwrap().pages);
+    page.click("sy-engine-earlier");
+    until(&page, "the failure", || {
+        there(&page.root(), "sy-engine-retry")
+    });
+    page._core.data().switch.as_mut().unwrap().pages = pages;
+    page.click("sy-engine-earlier");
+    until(&page, "the retry to go", || {
+        !there(&page.root(), "sy-engine-retry")
+    });
+    page.close();
+}
+
+fn a_button_elsewhere_keeps_the_keyboard() {
+    let page = two_engines(talk(), |_| {});
+    running_terminal(&page);
+    look_at_claude(&page);
+    let elsewhere = all(&page.root(), &|w| {
+        w.is::<gtk::Button>()
+            && w.is_mapped()
+            && w.is_sensitive()
+            && !["sy-engine-bar", "sy-paused"].iter().any(|name| {
+                std::iter::successors(Some(w.clone()), |w| w.parent())
+                    .any(|w| w.widget_name() == *name)
+            })
+    })
+    .remove(0);
+    assert!(elsewhere.grab_focus());
+    let session = {
+        let mut data = page._core.data();
+        data.sessions[0].agent = AgentKind::Claude;
+        data.sessions[0].clone()
+    };
+    page._core.push_event(&Event::SessionChanged(session));
+    until(&page, "the other engine in front", || {
+        !there(&page.root(), "sy-paused")
+    });
+    assert!(page.focus_is_in(&elsewhere));
+    page.close();
+}
+
+fn the_question_of_core_waits_for_what_is_being_typed() {
+    let page = two_engines(talk(), |_| {});
+    look_at_claude(&page);
+    page.click("sy-continue-here");
+    let shown = sheet(&page);
+    remark(&shown).set_text("Half a");
+    let session = {
+        let mut data = page._core.data();
+        data.sessions[0].switching = Some(Switching {
+            to: AgentKind::Claude,
+            phase: SwitchPhase::Asks,
+            gaps: vec!["A gap".into()],
+            by_itself: false,
+        });
+        data.sessions[0].clone()
+    };
+    page._core.push_event(&Event::SessionChanged(session));
+    until(&page, "the switch to be heard of", || {
+        page.controller.snapshot().agents[&page.id]
+            .switching
+            .is_some()
+    });
+    assert!(shown.is_mapped(), "the typed sheet stays");
+    assert_eq!(remark(&shown).text(), "Half a");
+    press(&shown, "sy-switch-cancel");
+    until(&page, "the question of Core", || {
+        sheets().len() == 1 && says(&sheets()[0], "A gap")
+    });
+    page.close();
+}
+
 fn an_older_core_has_no_bar() {
     let page = Page::new(1200, |data| {
         data.sessions[0].state = SessionState::Running;
@@ -697,5 +913,11 @@ pub(crate) fn the_tabs_of_the_engines() {
     work_that_began_meanwhile_keeps_the_accepted_gaps();
     a_new_terminal_leaves_the_field_the_keyboard();
     a_conversation_without_messages_says_so();
+    a_late_answer_leaves_the_agent_now_shown();
+    a_second_switch_to_an_engine();
+    a_read_that_works_takes_the_retry_away();
+    a_button_elsewhere_keeps_the_keyboard();
+    the_question_of_core_waits_for_what_is_being_typed();
+    a_sheet_closed_from_outside_is_left_alone();
     an_older_core_has_no_bar();
 }

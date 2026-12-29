@@ -443,6 +443,17 @@ fn commands_and_output_are_folded_to_their_first_line() {
 }
 
 #[test]
+fn a_folded_output_shows_its_first_line_that_says_something() {
+    let view = page(
+        vec![said(0, MessageKind::Output, "\n  \nerror: no\nmore")],
+        false,
+        false,
+    );
+    let closed = folded(search::rows(&view), &BTreeSet::new());
+    assert_eq!(words(&closed[0].0), "error: no");
+}
+
+#[test]
 fn an_earlier_page_goes_on_top_once() {
     let agent = |n| said(n, MessageKind::Agent, "x");
     let mut shown = page(vec![agent(3), agent(4)], true, false);

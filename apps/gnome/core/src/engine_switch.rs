@@ -106,8 +106,9 @@ pub fn folded(rows: Vec<Row>, opened: &BTreeSet<u32>) -> Vec<(Row, Fold)> {
             }
             if *first {
                 let text: String = spans.iter().map(|s| s.text.as_str()).collect();
-                let line = text.lines().next().unwrap_or_default();
-                let more = !*last || text.trim_end().len() > line.len();
+                let line = text.lines().find(|l| !l.trim().is_empty());
+                let line = line.unwrap_or_default();
+                let more = !*last || text.trim().len() > line.trim().len();
                 if more && opened.contains(n) {
                     fold = Fold::Open;
                 } else if more {

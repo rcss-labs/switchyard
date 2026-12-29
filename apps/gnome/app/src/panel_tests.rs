@@ -60,9 +60,11 @@ impl Page {
         let terminals = Terminals::new(ctx.clone());
         let answering = crate::answering::Answering::new(ctx.clone(), terminals.clone());
         let view = AgentView::new(ctx.clone(), answering.clone());
-        let window = gtk::Window::new();
+        // A window that holds dialogs, as the app's does.
+        let window = adw::Window::new();
         window.set_default_size(width, 700);
-        window.set_child(Some(&view.root));
+        window.set_content(Some(&view.root));
+        let window: gtk::Window = window.upcast();
         window.present();
         controller.set_on_screen(Some(id.clone()));
         view.select(&id, None, &controller.snapshot());

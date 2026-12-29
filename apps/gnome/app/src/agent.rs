@@ -580,14 +580,16 @@ impl AgentView {
         if looking {
             self.engines.view.grab_focus();
         } else if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
-            // What happens by itself takes no keyboard from words that are being typed.
-            let typing = by_itself
+            // As terminals::update_page: what happens by itself takes the keyboard from nothing else.
+            let taken = by_itself
                 && self
                     .root
                     .root()
                     .and_then(|window| window.focus())
-                    .is_some_and(|f| f.is::<gtk::Text>() || f.is::<gtk::TextView>());
-            self.terminals.show(&session, !typing);
+                    .is_some_and(|f| {
+                        !f.is_ancestor(&self.terminals.root) && !f.is_ancestor(&self.engines.view)
+                    });
+            self.terminals.show(&session, !taken);
         }
     }
 
