@@ -5149,6 +5149,8 @@ private slots:
         const QString id = s.controller.shells()->add(QDir::tempPath());
         QMetaObject::invokeMethod(s.mainView(), "openTerminal", Q_ARG(QVariant, id));
         QCOMPARE(openedShell(s), id);
+        // What is typed before the shell is at its prompt can be lost.
+        QTRY_VERIFY_WITH_TIMEOUT(s.window->terminalHost()->programRuns(id) == std::optional<bool>(false), 8000);
         QVERIFY(s.window->terminalHost()->sendInput(id, "sleep 300\r"));
         QTRY_VERIFY_WITH_TIMEOUT(s.window->terminalHost()->programRuns(id) == std::optional<bool>(true), 8000);
         click(s, "closeTerminalButton");

@@ -1302,6 +1302,24 @@ async fn answer(rig: &mut Rig, told: &Value, reason: Option<&str>) {
     rig.ok("terminals.typed", params).await;
 }
 
+/// The app says that the owner's text is at the prompt. Waits until Core has taken that in, so that
+/// moving its clock afterwards counts.
+async fn text_at_the_prompt(rig: &mut Rig, id: &str, told: &Value) {
+    answer(rig, told, Some("owner_input")).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    common::direct::until("the next look", || {
+        let ahead = rig
+            .cfg
+            .clock_ahead
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let now = chrono::Utc::now() + chrono::TimeDelta::seconds(ahead);
+        engine
+            .looks_again_at_for_test(id)
+            .is_some_and(|at| at > now)
+    })
+    .await;
+}
+
 /// A Claude agent in the middle of a turn, in a terminal of the app.
 async fn hosted_in_turn(rig: &mut Rig) -> (String, common::Client, Yard) {
     let app = app_client(rig).await;
@@ -1546,17 +1564,17 @@ async fn unsent_text_holds_the_telling_back() {
     let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
     switch_when_finished(&mut rig, &id).await;
     let told = typed(&mut app, "wind_down").await;
-    answer(&mut rig, &told, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &told).await;
     nothing_typed(&mut app).await;
 
     later(&rig, 31);
     let told = typed(&mut app, "wind_down").await;
-    answer(&mut rig, &told, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &told).await;
 
     // The switch waits for the text too.
     turn_ends(&mut rig, &id).await;
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
     nothing_typed(&mut app).await;
     still_waiting(&mut rig, &id, &yard).await;
 
@@ -2333,12 +2351,12 @@ async fn the_owner_is_told_once_that_unsent_text_holds_the_switch() {
     turn_ends(&mut rig, &id).await;
     switch_when_finished(&mut rig, &id).await;
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
 
     let waits = "t waits to switch to Codex: there may be unsent text at its prompt.";
     later(&rig, 90);
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
     let said = common::direct::notices(&mut listener, "waiting_on_you", 0).await;
     assert!(
         !said.iter().any(|body| body == waits),
@@ -2347,7 +2365,7 @@ async fn the_owner_is_told_once_that_unsent_text_holds_the_switch() {
 
     later(&rig, 40);
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
     let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
     assert_eq!(
         said.iter().filter(|body| *body == waits).count(),
@@ -2357,7 +2375,7 @@ async fn the_owner_is_told_once_that_unsent_text_holds_the_switch() {
 
     later(&rig, 600);
     let check = typed(&mut app, "check_empty").await;
-    answer(&mut rig, &check, Some("owner_input")).await;
+    text_at_the_prompt(&mut rig, &id, &check).await;
     let said = common::direct::notices(&mut listener, "waiting_on_you", 0).await;
     assert!(!said.iter().any(|body| body == waits), "twice: {said:?}");
 }

@@ -178,6 +178,13 @@ impl Engine {
         Ok(())
     }
 
+    /// When the prompt of an agent whose switch waits is looked at again.
+    #[doc(hidden)]
+    pub fn looks_again_at_for_test(&self, id: &str) -> Option<DateTime<Utc>> {
+        let waiting = self.waiting(id);
+        waiting.check_after.max(waiting.tell_after)
+    }
+
     #[doc(hidden)]
     pub fn finish_then_switch_for_test(&self, id: &str, to: AgentKind) -> Result<(), String> {
         self.finish_then_switch(id, to, true).map_err(|e| e.message)
