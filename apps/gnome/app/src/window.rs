@@ -527,6 +527,7 @@ impl MainWindow {
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
             UiCommand::OpenQuestions => self.select(Selection::Questions, None),
             UiCommand::AskAgent(id) => self.ask(id, false),
+            UiCommand::OpenEngineMenu(id) => self.open_engine_menu(id),
             UiCommand::AskFromSearch(id) => self.ask(id, true),
             UiCommand::OpenAgent(id, panel) => {
                 self.window.present();
@@ -1778,6 +1779,14 @@ impl MainWindow {
             true => agent.open_question_from_search(),
             false => agent.open_question(),
         });
+    }
+
+    /// The agent is shown, and then its menu of the other engines opens, as from "+".
+    fn open_engine_menu(self: &Rc<Self>, id: String) {
+        self.window.present();
+        self.select(Selection::Agent(id), None);
+        let agent = self.agent.clone();
+        glib::idle_add_local_once(move || agent.open_engine_menu());
     }
 
     pub fn command(&self, command: UiCommand) {

@@ -38,6 +38,9 @@ mod files;
 mod files_tab;
 mod fit;
 mod graph;
+mod switch_offers;
+#[cfg(test)]
+mod switch_offers_tests;
 // Calendar and held notifications
 mod hold_row;
 mod icon_count;

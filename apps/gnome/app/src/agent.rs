@@ -14,6 +14,7 @@ use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
 use crate::servers_tab::ServersTab;
 use crate::steps_view::StepsView;
+use crate::switch_offers::SwitchOffers;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
@@ -110,6 +111,8 @@ pub struct AgentView {
     info_sig: Cell<u64>,
     data_sig: Cell<u64>,
     watch: Rc<Watch>,
+    /// The switch at the limit line and the bar of a switch that waits.
+    offers: Rc<SwitchOffers>,
     notes: RefCell<Vec<Note>>,
     /// None until Core answered; an error is shown as one, never as "None".
     seen_extensions: RefCell<Option<Result<Vec<Extension>, String>>>,
@@ -211,6 +214,8 @@ impl AgentView {
         let servers = ServersTab::new(ctx.clone());
         let bundles = BundlesTab::new(ctx.clone());
         let watch = Watch::new(ctx.clone(), answering.clone());
+        let offers = SwitchOffers::new(ctx.clone(), engines.clone());
+        watch.attach_offers(&offers.root);
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
             &question.area,
@@ -260,6 +265,7 @@ impl AgentView {
             marks,
             pull,
             watch,
+            offers,
             pull_address: RefCell::default(),
             question,
             engines,
@@ -418,6 +424,7 @@ impl AgentView {
         self.refresh_insight(state);
         self.copy_removed.update(state, &session);
         self.watch.refresh(state);
+        self.offers.refresh(state, &session);
         self.refresh_banner(&session);
         self.question.refresh();
         self.engines.refresh(state, &session);
@@ -559,6 +566,11 @@ impl AgentView {
     /// The same for the desktop's search, whose Return may still be held.
     pub fn open_question_from_search(&self) {
         self.question.open_from_search();
+    }
+
+    /// The menu of the other engines, from the agent's menu.
+    pub fn open_engine_menu(&self) {
+        self.engines.open_menu();
     }
 
     /// For screenshots: the first answer of the open dropdown.

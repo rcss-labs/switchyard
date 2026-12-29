@@ -20,7 +20,7 @@ use gtk::{gio, glib};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use switchyard_proto::{method, ProjectColor, Session};
+use switchyard_proto::{method, ProjectColor, Session, CAPABILITY_ENGINE_SWITCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
@@ -834,6 +834,8 @@ struct Menu {
     teach: Option<String>,
     /// The agent that "Watch for circles again" is offered for, once its sign was called fine.
     watch: Option<String>,
+    /// The agent that "Continue with another engine" is offered for.
+    switch: Option<String>,
 }
 
 impl Menu {
@@ -844,6 +846,7 @@ impl Menu {
             && self.remove.is_none()
             && self.template.is_none()
             && self.watch.is_none()
+            && self.switch.is_none()
             && self.teach.is_none()
     }
 }
@@ -862,6 +865,9 @@ fn agent_menu(state: &AppState, agent: &Session, color: Option<ProjectColor>) ->
         teach: Some(project_path(agent).to_string())
             .filter(|path| teach::projects(state).contains(path)),
         watch: circles_offered(state).then(|| agent.id.clone()),
+        switch: (state.has(CAPABILITY_ENGINE_SWITCH)
+            && app_core::switch_offers::menu_offers_engines(agent))
+        .then(|| agent.id.clone()),
     }
 }
 
@@ -1005,6 +1011,17 @@ fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
                 popover.popdown();
             }
             ctx.command(UiCommand::Teach(path.clone()));
+        });
+        column.append(&button);
+    }
+    if let Some(id) = &menu.switch {
+        let button = menu_button("sy-agent-switch", "Continue with another engine");
+        let (ctx, weak, id) = (ctx.clone(), popover.downgrade(), id.clone());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            ctx.command(UiCommand::OpenEngineMenu(id.clone()));
         });
         column.append(&button);
     }

@@ -1,0 +1,97 @@
+//! The offers of the limit line and the bar of a waiting switch, in a real window against the fake
+//! Core. Called from the one test that owns GTK (`runterm::tests`).
+
+use crate::panel_tests::{all, Page};
+use crate::runterm::tests::{pump_until, pump_until_idle};
+use adw::prelude::*;
+use app_core::testing::{enable_engine_switch, FakeData};
+use chrono::{DateTime, Duration, Utc};
+use switchyard_proto::*;
+
+/// An agent that works with Claude Code and has no other engine.
+fn working(edit: impl FnOnce(&mut FakeData)) -> Page {
+    Page::new(1200, |data| {
+        enable_engine_switch(data);
+        let s = &mut data.sessions[0];
+        s.agent = AgentKind::Claude;
+        s.state = SessionState::Running;
+        s.waiting_reason = None;
+        s.question = None;
+        s.engines = vec![];
+        edit(data);
+    })
+}
+
+fn stopped_at_limit(reset: DateTime<Utc>) -> LimitStop {
+    LimitStop {
+        agent: AgentKind::Claude,
+        window: Some(LimitWindowId::FiveHours),
+        resets_at: Some(reset),
+        continued: 0,
+    }
+}
+
+fn until(page: &Page, what: &str, mut done: impl FnMut() -> bool) {
+    pump_until(what, || {
+        page.view.refresh(&page.controller.snapshot());
+        done()
+    });
+    pump_until_idle();
+    page.view.refresh(&page.controller.snapshot());
+    pump_until_idle();
+}
+
+fn there(root: &gtk::Widget, name: &str) -> bool {
+    all(root, &|w| w.widget_name() == name && w.is_mapped()).len() == 1
+}
+
+fn says(root: &gtk::Widget, text: &str) -> bool {
+    all(root, &|w| w.is_mapped()).into_iter().any(|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text().contains(text))
+    })
+}
+
+pub(crate) fn the_limit_line_and_the_waiting_switch() {
+    the_limit_line_offers_the_other_engines();
+    the_waiting_switch_shows_its_bar_and_stay_cancels();
+}
+
+fn the_limit_line_offers_the_other_engines() {
+    let reset = Utc::now() + Duration::hours(2);
+    let page = working(|data| {
+        data.sessions[0].limit_stop = Some(stopped_at_limit(reset));
+        data.switch.as_mut().unwrap().limits = vec![(AgentKind::Opencode, reset)];
+    });
+    until(&page, "the offers of the limit line", || {
+        there(&page.root(), "sy-limit-switch-codex")
+    });
+    let root = page.root();
+    assert!(there(&root, "sy-limit-switch-opencode"));
+    assert!(says(&root, "New at "));
+    assert!(!there(&root, "sy-limit-switch-claude"));
+}
+
+fn the_waiting_switch_shows_its_bar_and_stay_cancels() {
+    let page = working(|data| {
+        data.sessions[0].switching = Some(Switching {
+            to: AgentKind::Codex,
+            phase: SwitchPhase::Finishing,
+            gaps: vec![],
+            by_itself: false,
+        });
+    });
+    until(&page, "the bar of the waiting switch", || {
+        there(&page.root(), "sy-waiting-stay")
+    });
+    let root = page.root();
+    assert!(says(&root, "is finishing its task, then"));
+    assert!(there(&root, "sy-waiting-now"));
+    page.click("sy-waiting-stay");
+    until(&page, "the switch to be given up", || {
+        page.controller.snapshot().agents[&page.id]
+            .switching
+            .is_none()
+    });
+    assert!(!there(&page.root(), "sy-waiting-stay"));
+}

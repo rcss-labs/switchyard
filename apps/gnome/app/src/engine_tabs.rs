@@ -206,6 +206,13 @@ impl EngineTabs {
             });
     }
 
+    /// Opens the "+" menu of the engines, when the agent has one to offer.
+    pub fn open_menu(&self) {
+        if self.add.is_visible() {
+            self.add.popup();
+        }
+    }
+
     /// Told when another tab is looked at.
     pub fn set_on_looked(&self, f: impl Fn(bool) + 'static) {
         *self.on_looked.borrow_mut() = Some(Box::new(f));
@@ -666,7 +673,7 @@ fn why(error: &RpcError) -> String {
 }
 
 /// Runs a call of the controller and hands its answer back on the thread of the window.
-fn on_answer<T: Send + 'static>(
+pub(crate) fn on_answer<T: Send + 'static>(
     call: impl FnOnce(Box<dyn FnOnce(RpcResult<T>) + Send>),
     then: impl FnOnce(RpcResult<T>) + 'static,
 ) {

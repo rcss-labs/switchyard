@@ -19,6 +19,8 @@ pub struct FakeSwitch {
     pub unavailable: Vec<(AgentKind, String)>,
     /// Engines that `sessions.switch_options` warns about, such as one that is signed out.
     pub warnings: Vec<(AgentKind, String)>,
+    /// Engines at their own limit, with the time that their limit is new at.
+    pub limits: Vec<(AgentKind, DateTime<Utc>)>,
     /// Rows that `sessions.switch_options` answers after those of the engines, as a newer Core may.
     pub more_options: Vec<Value>,
     /// The most messages that fit in one answer of `sessions.conversation`: a page that is too
@@ -229,6 +231,7 @@ impl FakeSwitch {
             .map(|&agent| {
                 let unavailable = self.unavailable.iter().find(|(a, _)| *a == agent);
                 let working = agent == session.agent;
+                let limit = self.limits.iter().find(|(at_limit, _)| *at_limit == agent);
                 let reason = match (unavailable, working) {
                     (Some((_, reason)), _) => Some(reason.clone()),
                     (None, true) => Some("This is the engine now.".into()),
@@ -244,8 +247,8 @@ impl FakeSwitch {
                         .find(|(a, _)| *a == agent)
                         .map(|(_, warning)| warning.clone()),
                     has_tab: working || session.engines.iter().any(|tab| tab.agent == agent),
-                    limit_reached: false,
-                    resets_at: None,
+                    limit_reached: limit.is_some(),
+                    resets_at: limit.map(|(_, at)| *at),
                 }
             })
             .collect()

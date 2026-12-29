@@ -42,6 +42,7 @@ pub mod servers;
 pub mod startplan;
 pub mod state;
 pub mod suggest;
+pub mod switch_offers;
 pub mod teach;
 pub mod telemetry;
 pub mod tell;

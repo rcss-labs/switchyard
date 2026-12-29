@@ -278,6 +278,11 @@ impl Watch {
         field
     }
 
+    /// Puts the offers of a switch under the limit line.
+    pub fn attach_offers(&self, offers: &gtk::Box) {
+        self.root.insert_child_after(offers, Some(&self.limit));
+    }
+
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
         let Some(session) = self.id().and_then(|id| state.agents.get(&id)) else {
             return;
