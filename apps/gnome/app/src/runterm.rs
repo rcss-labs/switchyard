@@ -330,6 +330,7 @@ echo THE-LAST-LINE
         crate::telemetry_tests::the_telemetry_page();
         crate::engine_tests::the_tabs_of_the_engines();
         crate::switch_offers_tests::the_limit_line_and_the_waiting_switch();
+        crate::limit_choice_tests::the_limit_choice_of_the_agent_and_of_settings();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

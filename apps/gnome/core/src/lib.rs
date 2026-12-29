@@ -23,6 +23,7 @@ pub mod grouping;
 pub mod inputline;
 pub mod itemactions;
 pub mod jump;
+pub mod limit_choice;
 pub mod limits;
 pub mod logs;
 pub mod machine;

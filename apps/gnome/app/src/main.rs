@@ -38,6 +38,9 @@ mod files;
 mod files_tab;
 mod fit;
 mod graph;
+mod limit_choice;
+#[cfg(test)]
+mod limit_choice_tests;
 mod switch_offers;
 #[cfg(test)]
 mod switch_offers_tests;

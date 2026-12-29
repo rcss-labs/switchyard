@@ -6,9 +6,10 @@ use crate::answering::Answering;
 use crate::bundles_tab::BundlesTab;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
-use crate::engine_tabs::EngineTabs;
+use crate::engine_tabs::{on_answer, EngineTabs};
 use crate::environment_tab::EnvironmentTab;
 use crate::files_tab::FilesTab;
+use crate::limit_choice::{ChoiceView, Sender};
 use crate::panel::PanelHost;
 use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
@@ -113,6 +114,9 @@ pub struct AgentView {
     watch: Rc<Watch>,
     /// The switch at the limit line and the bar of a switch that waits.
     offers: Rc<SwitchOffers>,
+    /// The choice at a limit of this agent, in the Info tab, and the agent it is for.
+    choice: Rc<ChoiceView>,
+    limit_id: Rc<RefCell<String>>,
     notes: RefCell<Vec<Note>>,
     /// None until Core answered; an error is shown as one, never as "None".
     seen_extensions: RefCell<Option<Result<Vec<Extension>, String>>>,
@@ -216,6 +220,37 @@ impl AgentView {
         let watch = Watch::new(ctx.clone(), answering.clone());
         let offers = SwitchOffers::new(ctx.clone(), engines.clone());
         watch.attach_offers(&offers.root);
+        // The agent's own choice at a limit; the id is the agent shown.
+        let limit_id = Rc::new(RefCell::new(String::new()));
+        let sender: Sender = {
+            let (ctx, id) = (ctx.clone(), limit_id.clone());
+            Rc::new(move |value, done| {
+                let id = id.borrow().clone();
+                let (controller, report) = (ctx.controller.clone(), ctx.clone());
+                on_answer(
+                    move |sent| controller.set_on_limit(&id, Some(value), sent),
+                    move |answer: app_core::RpcResult<Session>| match answer {
+                        Ok(_) => done(true),
+                        Err(e) => {
+                            report.report(&e);
+                            done(false)
+                        }
+                    },
+                );
+            })
+        };
+        let reset: Rc<dyn Fn()> = {
+            let (ctx, id) = (ctx.clone(), limit_id.clone());
+            Rc::new(move || {
+                let id = id.borrow().clone();
+                let (controller, report) = (ctx.controller.clone(), ctx.clone());
+                on_answer(
+                    move |sent| controller.set_on_limit(&id, None, sent),
+                    move |answer: app_core::RpcResult<Session>| report.handle(answer, |_| {}),
+                );
+            })
+        };
+        let choice = ChoiceView::new(sender, Some(reset), "Priority");
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
             &question.area,
@@ -266,6 +301,8 @@ impl AgentView {
             pull,
             watch,
             offers,
+            choice,
+            limit_id,
             pull_address: RefCell::default(),
             question,
             engines,
@@ -425,6 +462,7 @@ impl AgentView {
         self.copy_removed.update(state, &session);
         self.watch.refresh(state);
         self.offers.refresh(state, &session);
+        self.refresh_choice(state, &session);
         self.refresh_banner(&session);
         self.question.refresh();
         self.engines.refresh(state, &session);
@@ -571,6 +609,20 @@ impl AgentView {
     /// The menu of the other engines, from the agent's menu.
     pub fn open_engine_menu(&self) {
         self.engines.open_menu();
+    }
+
+    /// The agent's choice at a limit: its own, else the one of Settings.
+    fn refresh_choice(&self, state: &AppState, session: &Session) {
+        self.limit_id.replace(session.id.clone());
+        let setting = state
+            .settings
+            .as_ref()
+            .map(|settings| settings.on_limit.clone());
+        let saved = session.on_limit.clone().or(setting).unwrap_or_default();
+        self.choice
+            .root
+            .set_visible(state.has(CAPABILITY_ENGINE_SWITCH));
+        self.choice.refresh(saved, session.on_limit.is_some());
     }
 
     /// For screenshots: the first answer of the open dropdown.
@@ -1112,6 +1164,7 @@ impl AgentView {
             &relative_time(session.created_at, chrono::Utc::now()),
         ));
         self.info.append(&facts);
+        self.info.append(&self.choice.root);
 
         let creds = group(
             "Credentials",

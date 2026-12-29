@@ -1,0 +1,92 @@
+//! The choice at a limit, of an agent and of Settings (docs/api.md, "Switching the engine"): the
+//! words that say what it does, and the pending value while calls to Core are on their way. No GTK
+//! and no I/O.
+
+use crate::agent_kinds::{self, Kind};
+use switchyard_proto::{AgentKind, EngineChoice, OnLimit};
+
+const GIVEN_AWAY: &str =
+    "At a limit the conversation is given to these engines and their providers without a question.";
+const OPENCODE_NOTE: &str =
+    "OpenCode tells no limits: nothing goes on by itself from it at its own limit.";
+
+/// Whether an agent has its own choice; otherwise it follows Settings.
+pub fn source_words(own: &Option<OnLimit>) -> &'static str {
+    match own {
+        Some(_) => "Set for this agent",
+        None => "From Settings",
+    }
+}
+
+/// The sentence for a switch that is turned on, and the words of each ticked engine that says what
+/// it does without asking.
+pub fn given_away(order: &[EngineChoice]) -> Vec<String> {
+    let mut lines = vec![GIVEN_AWAY.to_string()];
+    for choice in order.iter().filter(|choice| choice.used) {
+        if let Some(words) = agent_kinds::asks_less(Kind::from(choice.agent)) {
+            lines.push(words);
+        }
+    }
+    lines
+}
+
+/// OpenCode ticked, with an engine that is ticked after it: nothing goes on from it by itself.
+pub fn opencode_note(order: &[EngineChoice]) -> Option<&'static str> {
+    let position = order
+        .iter()
+        .position(|choice| choice.used && choice.agent == AgentKind::Opencode)?;
+    order[position + 1..]
+        .iter()
+        .any(|choice| choice.used)
+        .then_some(OPENCODE_NOTE)
+}
+
+/// The value that a change of the choice shows at once, until Core has answered it. At most one call
+/// to Core is in flight; a change made meanwhile builds on the pending value and is sent with the
+/// next call.
+#[derive(Debug, Default)]
+pub struct Sync<T> {
+    /// The newest value of the owner, not yet answered.
+    pending: Option<T>,
+    /// The value of the call in flight.
+    sent: Option<T>,
+}
+
+impl<T: Clone + PartialEq> Sync<T> {
+    /// What the rows show: the pending value, else what Core has.
+    pub fn shown(&self, saved: &T) -> T {
+        self.pending.clone().unwrap_or_else(|| saved.clone())
+    }
+
+    /// A change of the shown value. Returns the value to send now, or None while a call is in
+    /// flight.
+    pub fn change(&mut self, saved: &T, edit: impl FnOnce(T) -> T) -> Option<T> {
+        let next = edit(self.shown(saved));
+        self.pending = Some(next.clone());
+        if self.sent.is_some() {
+            return None;
+        }
+        self.sent = Some(next.clone());
+        Some(next)
+    }
+
+    /// The answer to the call in flight. A failed call drops the pending value. After a good one the
+    /// newest value is sent again when it differs from what was sent; otherwise it is dropped.
+    pub fn answered(&mut self, ok: bool) -> Option<T> {
+        let sent = self.sent.take();
+        if !ok {
+            self.pending = None;
+            return None;
+        }
+        match self.pending.clone() {
+            Some(pending) if Some(&pending) != sent.as_ref() => {
+                self.sent = Some(pending.clone());
+                Some(pending)
+            }
+            _ => {
+                self.pending = None;
+                None
+            }
+        }
+    }
+}

@@ -27,9 +27,8 @@ pub fn limit_offers(
         .iter()
         .filter(|option| option.available && Kind::from(option.agent) != working);
     // An engine whose reset has passed is free again, so it is ordered with the others.
-    let still_at_limit = |option: &SwitchOption| {
-        option.limit_reached && !option.resets_at.is_some_and(|at| at <= now)
-    };
+    let still_at_limit =
+        |option: &SwitchOption| option.limit_reached && option.resets_at.is_none_or(|at| at > now);
     let (free, at_limit): (Vec<&SwitchOption>, Vec<&SwitchOption>) =
         usable.partition(|option| !still_at_limit(option));
     free.into_iter()
