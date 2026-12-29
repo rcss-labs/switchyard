@@ -1,8 +1,11 @@
 //! Agent lifecycle (design section 6): create and prepare, launch, finish,
 //! graduate, discard, retry and restart recovery.
 
+use super::handover::{with_own, without_to_do};
 use super::kinds::can;
 use super::opencode::{new_conversation_id, UPDATE_FOR_OPENCODE};
+use super::runs::CONTINUE_PROMPT;
+use super::switch::{bytes_sent, name_of};
 use super::*;
 use std::path::Path;
 use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
@@ -13,12 +16,16 @@ use switchyard_proto::{
     SourceItem, SourceKind, TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers,
     WorkspaceKind, WorkspaceRequest, LOCAL_HOST,
 };
+use switchyard_runner::handover::Aside;
 use switchyard_runner::ops::CodexConversation;
 use switchyard_runner::programs::YUMDRAKE_PAIR;
 use switchyard_runner::workers::WorkersAsk;
 use switchyard_workspace::branch::plain_base;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git, reporting};
+
+/// The longest message that one call to a Runner takes, beside the rest of its line.
+const MOST_SENT: usize = switchyard_runner::wire::MAX_LINE_BYTES - 64 * 1024;
 
 #[derive(Default)]
 struct Created {
@@ -36,6 +43,10 @@ pub(crate) struct LaunchOptions {
     pub codex_home: Option<String>,
     /// Pictures that Codex gets with the first message.
     pub images: Vec<String>,
+    /// Goes with the instructions of the launch, not as a message.
+    pub note: Option<String>,
+    /// The engine has not had a turn since it was first given.
+    pub note_unheard: bool,
 }
 
 /// Where the agent's brief lives: inside the workspace, readable by the agent.
@@ -44,6 +55,49 @@ fn state_path(session: &Session, file: &str) -> String {
 }
 
 impl Engine {
+    /// `with_own`, with the words put whole into the history when the message cuts them.
+    async fn with_whole_kept(
+        &self,
+        session: &Session,
+        handed: &str,
+        own: &str,
+        used: usize,
+    ) -> String {
+        let id = &session.id;
+        let history = format!("{}/.switchyard/handover-{id}.md", session.path);
+        let whole = format!("the whole is in {history}");
+        let (text, cut) = with_own(handed, own, used, &whole);
+        if !cut {
+            return text;
+        }
+        let aside = Aside {
+            label: "A message of the owner, whole".into(),
+            text: own.into(),
+        };
+        // A line that is too long would close the link to the host.
+        let too_long = session.host != LOCAL_HOST && bytes_sent(&aside) > MOST_SENT;
+        let kept = match self.workspace(&session.host) {
+            _ if too_long => Err("it is too long for a host".to_string()),
+            Ok(ws) => ws
+                .keep_asides(id, &session.path, vec![aside])
+                .await
+                .map_err(|e| e.0),
+            Err(e) => Err(e.message),
+        };
+        let Err(why) = kept else {
+            return text;
+        };
+        tracing::warn!(session = %id, "the whole message was not kept: {why}");
+        let body = format!(
+            "Your message was too long: {} gets its newest part, and the older part could not be \
+             kept.",
+            name_of(session.agent)
+        );
+        let title = "a part of your message is lost";
+        self.notice(NoticeKind::WaitingOnYou, session, title, &body);
+        with_own(handed, own, used, "the older part could not be kept").0
+    }
+
     /// Every session, or those of one host.
     pub(crate) fn sessions_list(&self, host: Option<&str>) -> ApiResult {
         let mut sessions = self.store.list_sessions().map_err(store_err)?;
@@ -118,6 +172,9 @@ impl Engine {
             .unwrap_or_else(|| "Untitled agent".into());
         let session = Session {
             account: None,
+            engines: Vec::new(),
+            switching: None,
+            on_limit: None,
             files: None,
             running: 0,
             id: id.clone(),
@@ -353,6 +410,8 @@ impl Engine {
             resume,
             codex_home: None,
             images: Vec::new(),
+            note: None,
+            note_unheard: false,
         };
         files.add_to(&mut options);
         bundles.add_to(&mut options);
@@ -518,7 +577,12 @@ impl Engine {
         let parts = self.taught_on(&session.host, login);
         // What an OpenCode conversation that is new is told ahead of its first message.
         let mut ahead = None;
-        if let Some(text) = super::taught::taught_text(&parts, &yard) {
+        let taught = super::taught::taught_text(&parts, &yard);
+        let text = match (taught, &options.note) {
+            (Some(taught), Some(note)) => Some(format!("{taught}\n\n{note}")),
+            (taught, note) => taught.or_else(|| note.clone()),
+        };
+        if let Some(text) = text {
             match can(session.agent).instructions {
                 Instructions::SystemPrompt => spec.instructions = Some(text),
                 // Not when the owner's configuration has instructions of its own.
@@ -532,6 +596,13 @@ impl Engine {
                         .await;
                     if takes {
                         spec.instructions = Some(text);
+                    } else if options.note_unheard {
+                        // The only way left to say it.
+                        let message = spec.first_prompt.take();
+                        spec.first_prompt = Some(match message {
+                            Some(message) => format!("{text}\n\n{message}"),
+                            None => text,
+                        });
                     } else if spec.resume.is_none() {
                         // Else it ends the first message of a new agent.
                         let message = spec.first_prompt.take();
@@ -791,6 +862,10 @@ impl Engine {
         } else {
             None
         };
+        // A switch of the engine holds this: a retry would start the engine it just stopped.
+        let _busy = self.mark_busy(id)?;
+        // It may have changed while the locks were waited for.
+        let session = self.session(id)?;
         if session.state != SessionState::Failed {
             return Err(conflict("only a failed session can be retried"));
         }
@@ -803,6 +878,7 @@ impl Engine {
                  gave it; end it there first",
             ));
         }
+        self.leave_stopped(id, false);
         if session.path.is_empty() {
             // Preparation never finished and its leftovers were removed: run it again.
             let req = self
@@ -894,6 +970,7 @@ impl Engine {
         }
         let ws = self.workspace(&session.host)?;
         // Nothing brings the agent back while its folder goes away.
+        self.end_switch(id);
         let _busy = self.wait_until_free(id).await?;
         self.stop_agent(&session).await?;
         if session.workspace_kind == WorkspaceKind::Worktree {
@@ -918,10 +995,11 @@ impl Engine {
             s.state = SessionState::Done;
             s.waiting_reason = None;
             s.interruption = None;
+            s.switching = None;
             s.ended_at = Some(self.now());
             true
         })?;
-        self.forget_run(id);
+        self.close_run(id);
         empty()
     }
 
@@ -971,6 +1049,8 @@ impl Engine {
             (wanted, session.name.clone())
         };
         let dest_root = dest_root.to_string_lossy().into_owned();
+        // Looked for while the folder is where its programs know it.
+        let never_begun = self.conversations_never_begun(&session, &ws).await?;
         // The folder moves and git is run in it: no agent process may still be active there.
         self.stop_agent(&session).await?;
         let new_path = ws
@@ -983,17 +1063,48 @@ impl Engine {
             s.graduated_to = Some(new_path.clone());
             s.workspace_kind = WorkspaceKind::Folder;
             s.base_branch = Some("main".into());
+            s.switching = None;
+            // A paused engine's conversation was about the folder where it was: its next start is
+            // new, with the whole history.
+            let working = s.agent;
+            for tab in s.engines.iter_mut().filter(|tab| tab.agent != working) {
+                let conversation = tab.conversation_id.take();
+                if let Some(conversation) = conversation.filter(|c| !never_begun.contains(c)) {
+                    tab.earlier_conversations.retain(|c| *c != conversation);
+                    tab.earlier_conversations.push(conversation);
+                }
+                tab.agent_started = false;
+            }
             // Core cannot see into OpenCode's database: its new conversation has not begun.
             s.agent_started &= s.agent != AgentKind::Opencode;
             true
         })?;
-        self.start_new_conversation(id);
+        // Claude keeps its conversation's id in the new folder.
+        if moved.agent != AgentKind::Claude {
+            self.start_new_conversation(id);
+        }
         let moved = self.session(&moved.id)?;
         let prompt = format!("This folder moved to {new_path}. Continue the previous task.");
-        if moved.agent == AgentKind::Opencode {
-            self.keep_prompt(id, &prompt);
-        }
+        // A handover that waits is not to be written over: it says that the folder moved, and
+        // with a note it names the history where that is now.
+        self.move_kept_texts(id, &new_path, &format!("This folder moved to {new_path}."));
+        let prompt = match self.kept_handover(id) {
+            Some(handed) => match self.carried(id).own {
+                Some(own) => {
+                    let note = self.kept_note(id).map_or(0, |note| note.text.len());
+                    self.with_whole_kept(&moved, &handed, &own, note).await
+                }
+                None => handed,
+            },
+            None => {
+                if moved.agent == AgentKind::Opencode {
+                    self.keep_prompt(id, &prompt);
+                }
+                prompt
+            }
+        };
         let prompt = Some(prompt);
+        let note = self.kept_note(id);
         self.launch_agent(
             &moved,
             &ws,
@@ -1002,11 +1113,51 @@ impl Engine {
                 first_prompt: prompt,
                 codex_home: None,
                 images: Vec::new(),
+                note_unheard: note.as_ref().is_some_and(|note| !note.heard),
+                note: note.map(|note| match note.heard {
+                    true => without_to_do(&note.text).to_string(),
+                    false => note.text,
+                }),
             },
         )
         .await
         .map_err(internal)?;
         to_value(&moved)
+    }
+
+    /// The conversations of paused engines that hold nothing: an engine that never started and
+    /// left no log.
+    async fn conversations_never_begun(
+        &self,
+        session: &Session,
+        ws: &Workspace,
+    ) -> Result<Vec<String>, RpcError> {
+        let mut none = Vec::new();
+        let paused = session
+            .engines
+            .iter()
+            .filter(|tab| tab.agent != session.agent);
+        for tab in paused.filter(|tab| !tab.agent_started) {
+            let Some(conversation) = &tab.conversation_id else {
+                continue;
+            };
+            let there = match tab.agent {
+                AgentKind::Claude => ws
+                    .has_transcript(conversation)
+                    .await
+                    .map_err(|e| internal(e.0))?,
+                AgentKind::Codex => ws
+                    .find_codex_conversation(&session.id, conversation)
+                    .await
+                    .map_err(|e| internal(e.0))?
+                    .is_some(),
+                AgentKind::Opencode => false,
+            };
+            if !there {
+                none.push(conversation.clone());
+            }
+        }
+        Ok(none)
     }
 
     pub(crate) async fn sessions_finish(&self, id: &str, steps: Option<FinishSteps>) -> ApiResult {
@@ -1029,7 +1180,10 @@ impl Engine {
 
         // Nothing brings the agent back while it is finished. It stops before anything leaves this
         // computer: one that goes on is not finished, and a second try must not comment twice.
+        self.end_switch(id);
         let _busy = self.wait_until_free(id).await?;
+        // A switch may have changed the engine while it was waited for.
+        let session = self.session(id)?;
         self.stop_agent(&session).await?;
         if steps.open_draft_pr {
             if !has_branch {
@@ -1086,12 +1240,13 @@ impl Engine {
             s.state = self.state_when_finished(id, pr_url.as_deref());
             s.waiting_reason = None;
             s.interruption = None;
+            s.switching = None;
             s.pinned = false;
             s.pr_url = pr_url.clone();
             s.ended_at = Some(self.now());
             true
         })?;
-        self.forget_run(id);
+        self.close_run(id);
         Ok(json!({"session": finished, "warnings": warnings}))
     }
 
@@ -1148,11 +1303,13 @@ impl Engine {
             return;
         };
         for session in &sessions {
-            if super::runs::is_live(session.state) {
+            // One that is over may be taken up again, with what a switch left for it.
+            if super::runs::is_live(session.state) || self.has_run_record(&session.id) {
                 self.load_run(session);
             }
         }
         for session in sessions {
+            let session = self.recover_switch(session);
             match session.state {
                 // A retry of an agent that was prepared before: nothing of it is undone.
                 SessionState::Preparing if self.retry_note(&session.id).exists() => {
@@ -1269,7 +1426,7 @@ fn draft_pr_text(name: &str, typed: bool, source: Option<&SourceItem>) -> (Strin
 }
 
 /// What a new agent is told first.
-fn compose_prompt(source: Option<&SourceItem>, first: Option<&str>) -> Option<String> {
+pub(super) fn compose_prompt(source: Option<&SourceItem>, first: Option<&str>) -> Option<String> {
     let ticket = source.map(|item| {
         let from = match item.source {
             SourceKind::Yumdrake => "a failed deploy",
@@ -1330,7 +1487,8 @@ impl Engine {
             Keep(format!("could not look for the conversation: {}", e.0))
         };
         let mut codex_home = None;
-        let conversation = match (&session.conversation_id, session.agent) {
+        let current = current_conversation(&session).map(str::to_string);
+        let conversation = match (&current, session.agent) {
             (Some(conv), AgentKind::Claude) => {
                 let there = ws.has_transcript(conv).await.map_err(unknown)?;
                 there.then(|| conv.clone())
@@ -1351,23 +1509,88 @@ impl Engine {
             (Some(conv), AgentKind::Opencode) => session.agent_started.then(|| conv.clone()),
             (None, _) => None,
         };
+        // A note goes with the instructions, not as a message.
+        let note = (!start_over).then(|| self.kept_note(id)).flatten();
+        // Continue says nothing to an engine that was only told to wait and has not had a turn.
+        let unheard = note.as_ref().is_some_and(|note| !note.heard);
+        let prompt = prompt.filter(|p| !unheard || p != CONTINUE_PROMPT);
+        // The message of a switch that the engine has not had is what it is told, whoever starts
+        // it; a caller's own words follow it.
+        let handed = (!start_over).then(|| self.kept_handover(id)).flatten();
+        let words = prompt
+            .clone()
+            .filter(|p| p != CONTINUE_PROMPT && Some(p) != handed.as_ref());
         // What graduating had to say to a conversation that has not begun.
-        let moved = (!start_over && !session.agent_started && session.agent == AgentKind::Opencode)
+        let moved = (handed.is_none()
+            && !start_over
+            && !session.agent_started
+            && session.agent == AgentKind::Opencode)
             .then(|| self.undelivered_prompt(id))
             .flatten();
         let as_moved = moved.is_some();
+        // The owner began a new conversation and said nothing in it: there is nothing to resume,
+        // and the first message of the agent does not belong to it.
+        let unbegun = !start_over && conversation.is_none() && self.is_unbegun(&session);
+        // An engine that took over has no original prompt of its own: it gets the history again.
+        let lost = !session.agent_started && conversation.is_none() && !as_moved && !unbegun;
+        let handed = match handed {
+            None if !session.engines.is_empty() && (start_over || lost && note.is_none()) => {
+                let text = self.handover_anew(&session).await.map_err(Keep)?;
+                self.keep_prompt_for(id, session.agent, &text);
+                Some(text)
+            }
+            handed => handed,
+        };
+        // A note goes to the same command line, and so do the words that came after a handover.
+        let note = note.map(|note| match note.heard {
+            true => (without_to_do(&note.text).to_string(), true),
+            false => (note.text, false),
+        });
+        let used = note.as_ref().map_or(0, |(text, _)| text.len());
+        let handed = match handed {
+            Some(handed) => Some(match self.join_own_words(id, words.clone()) {
+                Some(own) => self.with_whole_kept(&session, &handed, &own, used).await,
+                None => handed,
+            }),
+            None => None,
+        };
+        let prompt = match (&handed, prompt) {
+            (Some(handed), _) => Some(handed.clone()),
+            (None, Some(prompt)) if used > 0 => {
+                Some(self.with_whole_kept(&session, "", &prompt, used).await)
+            }
+            (None, prompt) => prompt,
+        };
+        let as_handed = handed.is_some() && (start_over || conversation.is_none());
         let mut options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
                 first_prompt: prompt,
                 codex_home,
                 images: Vec::new(),
+                ..Default::default()
+            },
+            _ if as_handed => LaunchOptions {
+                first_prompt: handed,
+                ..Default::default()
+            },
+            _ if note.is_some() && !session.agent_started => LaunchOptions {
+                first_prompt: prompt,
+                ..Default::default()
+            },
+            _ if unbegun => LaunchOptions {
+                resume: None,
+                first_prompt: prompt,
+                codex_home: None,
+                images: Vec::new(),
+                ..Default::default()
             },
             _ if as_moved => LaunchOptions {
                 resume: None,
                 first_prompt: moved,
                 codex_home: None,
                 images: Vec::new(),
+                ..Default::default()
             },
             _ => {
                 if !start_over && session.agent_started {
@@ -1391,13 +1614,20 @@ impl Engine {
                     ),
                     codex_home: None,
                     images: Vec::new(),
+                    ..Default::default()
                 }
             }
         };
+        options.note_unheard = note.as_ref().is_some_and(|(_, heard)| !heard);
+        options.note = note.map(|(text, _)| text);
         if options.resume.is_none() {
-            // OpenCode's id stays for an agent that never worked: see above.
-            if start_over || session.agent != AgentKind::Opencode {
+            // Claude takes its id again, and OpenCode's stays for an agent that never worked: see
+            // above. A fresh Codex names its own.
+            if start_over || session.agent == AgentKind::Codex {
                 self.start_new_conversation(id);
+            }
+            if unbegun && session.agent == AgentKind::Codex {
+                self.note_unbegun(id, "");
             }
             let _ = self.update_session(id, |s| {
                 s.agent_started = false;
@@ -1409,7 +1639,9 @@ impl Engine {
             });
         }
         let session = self.session(id).map_err(|e| Keep(e.message))?;
-        if options.resume.is_none() && !as_moved {
+        // What took over reads of the files of the first message in the history.
+        let takes_over = as_handed || options.note.is_some();
+        if options.resume.is_none() && !as_moved && !unbegun && !takes_over {
             let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
             files.add_to(&mut options);
             let paths = self.load_request(id).map(|r| r.bundles).unwrap_or_default();
@@ -1424,8 +1656,10 @@ impl Engine {
         if fresh {
             self.drop_staged(id);
         }
-        // A resumed conversation with no new prompt is waiting for the owner, not working.
-        let idle_after_resume = options.resume.is_some() && options.first_prompt.is_none();
+        // A resumed or blank conversation with no new prompt is waiting for the owner, not working.
+        let blank = unbegun || options.note.is_some();
+        let idle_after_resume =
+            (options.resume.is_some() || blank) && options.first_prompt.is_none();
         if idle_after_resume {
             self.last_events.lock().unwrap().remove(id);
         }
@@ -1447,20 +1681,82 @@ impl Engine {
         Ok(())
     }
 
-    /// A fresh Codex names its new conversation itself, OpenCode's gets its id here. What the ones
-    /// before used is still counted.
+    /// A fresh Codex names its new conversation itself, the others get their id here. What the
+    /// ones before used is still counted.
     fn start_new_conversation(&self, id: &str) {
+        self.remove_unbegun(id);
         let _ = self.update_session(id, |s| {
             let new = match s.agent {
+                AgentKind::Claude => Some(uuid::Uuid::new_v4().to_string()),
                 AgentKind::Codex => None,
                 AgentKind::Opencode => Some(new_conversation_id()),
-                AgentKind::Claude => return false,
             };
-            let earlier = std::mem::replace(&mut s.conversation_id, new);
-            let changed = earlier != s.conversation_id;
-            s.earlier_conversations.extend(earlier);
-            changed
+            change_conversation(s, new)
         });
+    }
+
+    /// Goes on with the conversation that the owner went to inside the agent.
+    pub(super) fn follow_conversation(&self, session: &Session, conversation: &str, unbegun: bool) {
+        // Until something is said in a new one, the CLI may have written nothing to resume.
+        match unbegun {
+            true => self.note_unbegun(&session.id, conversation),
+            false => self.remove_unbegun(&session.id),
+        }
+        let _ = self.update_session(&session.id, |s| {
+            change_conversation(s, Some(conversation.to_string()))
+        });
+    }
+
+    /// Takes the id of a conversation that had none yet.
+    pub(super) fn learn_conversation(&self, id: &str, conversation: &str) {
+        let mut learned = false;
+        let _ = self.update_session(id, |s| {
+            learned = s.conversation_id.is_none();
+            learned && change_conversation(s, Some(conversation.to_string()))
+        });
+        // A blank Codex has named itself, and nothing is said in it yet.
+        if learned && self.noted_unbegun(id).is_some_and(|noted| noted.is_empty()) {
+            self.note_unbegun(id, conversation);
+        }
+    }
+
+    pub(super) fn remove_unbegun(&self, id: &str) {
+        let _ = std::fs::remove_file(self.unbegun_note(id));
+    }
+
+    /// Something is said in the conversation: from now on it must not be silently replaced. An
+    /// event that names another one says nothing of the noted one.
+    pub(super) fn forget_unbegun(&self, id: &str, spoken_in: Option<&str>) {
+        let noted = self.noted_unbegun(id);
+        if noted.is_some_and(|noted| spoken_in.is_none_or(|spoken| spoken == noted)) {
+            self.remove_unbegun(id);
+        }
+    }
+
+    fn unbegun_note(&self, id: &str) -> PathBuf {
+        self.cfg.requests_dir().join(format!("{id}.unbegun"))
+    }
+
+    pub(super) fn noted_unbegun(&self, id: &str) -> Option<String> {
+        std::fs::read_to_string(self.unbegun_note(id)).ok()
+    }
+
+    fn note_unbegun(&self, id: &str, conversation: &str) {
+        let path = self.unbegun_note(id);
+        let written = std::fs::create_dir_all(self.cfg.requests_dir())
+            .and_then(|()| std::fs::write(path, conversation));
+        if let Err(e) = written {
+            tracing::warn!(session = id, "a new conversation is not noted: {e}");
+        }
+    }
+
+    /// Whether the current conversation is one the owner began, which may not be on disk yet.
+    fn is_unbegun(&self, session: &Session) -> bool {
+        let current = session.conversation_id.as_deref().unwrap_or_default();
+        session.agent != AgentKind::Opencode
+            && self
+                .noted_unbegun(&session.id)
+                .is_some_and(|noted| noted == current)
     }
 
     /// Builds a launch again that was offered long ago and never claimed.
@@ -1482,10 +1778,11 @@ impl Engine {
         if !self.resuming.lock().unwrap().insert(id.to_string()) {
             return;
         }
-        // It may have been ended since the caller looked.
+        // It may have been ended, switched or left stopped since the caller looked.
         if !self
             .session(id)
             .is_ok_and(|s| super::runs::is_live(s.state))
+            || !self.may_be_brought_back(id)
         {
             self.resuming.lock().unwrap().remove(id);
             return;
@@ -1591,6 +1888,13 @@ impl Engine {
     }
 }
 
+impl Busy<'_> {
+    /// The session was let go already, and may be held by another by now.
+    pub(super) fn disown(mut self) {
+        self.id.clear();
+    }
+}
+
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.engine.resuming.lock().unwrap().remove(&self.id);
@@ -1623,6 +1927,26 @@ impl ResumeFailure {
             ResumeFailure::Keep(r) | ResumeFailure::Fail(r) => r,
         }
     }
+}
+
+/// The conversation the working engine is in. Claude's first one has the agent's own id, which an
+/// older record may not name.
+pub(super) fn current_conversation(s: &Session) -> Option<&str> {
+    let own = (s.agent == AgentKind::Claude).then_some(s.id.as_str());
+    s.conversation_id.as_deref().or(own)
+}
+
+/// Makes `new` the current conversation. The one before is kept, each once.
+fn change_conversation(s: &mut Session, new: Option<String>) -> bool {
+    let old = current_conversation(s).map(str::to_string);
+    let changed = old != new;
+    if changed {
+        s.earlier_conversations
+            .retain(|c| Some(c) != old.as_ref() && Some(c) != new.as_ref());
+        s.earlier_conversations.extend(old);
+    }
+    s.conversation_id = new;
+    changed
 }
 
 #[cfg(test)]

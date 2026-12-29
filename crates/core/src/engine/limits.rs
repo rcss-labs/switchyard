@@ -3,7 +3,9 @@
 //! an app types one line into an agent that a limit had stopped.
 
 use super::kinds::{can, limit_kinds};
+use super::on_limit::{AtLimit, Typing};
 use super::questions::agent_of;
+use super::wind_down::{is_wind_down, Typed};
 use super::*;
 use chrono::{Local, TimeDelta};
 use serde::Deserialize;
@@ -14,6 +16,7 @@ use switchyard_proto::{
     LimitWindowId, Limits, NoticeKind, ProgramSource, StatusLineReport, Step, TerminalStatus,
     TerminalTyped, ToolLimits, WaitingReason, LOCAL_HOST, NOT_TYPED_NO_MARK, TYPE_LIMIT_RESET,
 };
+use switchyard_runner::ops::{OpResult, NEEDS_UPDATE};
 use switchyard_usage::CodexLimits;
 
 /// What Switchyard types, when the owner switched that on.
@@ -23,7 +26,7 @@ const MOST_IN_A_ROW: u32 = 3;
 const CONTINUE_AFTER: TimeDelta = TimeDelta::minutes(1);
 /// Claude Code goes on by itself; it gets this long first.
 const CLAUDE_FIRST: TimeDelta = TimeDelta::minutes(3);
-const BETWEEN_AGENTS: TimeDelta = TimeDelta::seconds(20);
+pub(super) const BETWEEN_AGENTS: TimeDelta = TimeDelta::seconds(20);
 /// The app answers a `terminal_type` within this, or it did not type.
 const ANSWER_WITHIN: TimeDelta = TimeDelta::seconds(30);
 /// A log written this long after a limit stopped the agent says that it went on.
@@ -46,6 +49,14 @@ const CODEX_BUSY: TimeDelta = TimeDelta::seconds(15);
 const HOST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const FIVE_HOURS: u32 = 300;
 const WEEK: u32 = 7 * 24 * 60;
+/// A window used this far is full.
+const FULL: f64 = 99.5;
+/// A limit that no reset is known of counts this long from the stop.
+const GUESS: TimeDelta = TimeDelta::hours(5);
+/// A reset of a window of unsaid length is believed this far ahead: the longest is a year.
+const FURTHEST_UNSAID: TimeDelta = TimeDelta::days(366);
+/// Claude's log is read again this often while its reset is not known.
+const LOG_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Default, Clone, serde::Serialize, Deserialize)]
 struct Figure {
@@ -179,8 +190,11 @@ fn shown_window(minutes: u32, figure: &Figure, now: DateTime<Utc>) -> LimitWindo
     window
 }
 
+/// The limit stop of an agent as it is kept, for a switch that may have to be taken back.
+pub(super) type KeptStop = Stop;
+
 #[derive(Clone, serde::Serialize, Deserialize)]
-struct Stop {
+pub(super) struct Stop {
     stop: LimitStop,
     at: DateTime<Utc>,
     /// An app was asked to type, or the owner was told: nothing more is tried.
@@ -196,6 +210,59 @@ struct Stop {
     /// When the agent last took a message.
     #[serde(default)]
     submitted_at: Option<DateTime<Utc>>,
+}
+
+/// A limit of an engine on a computer, which counts for all its agents there. The figures name no
+/// account, so there is one for each computer.
+#[derive(Clone, serde::Serialize, Deserialize)]
+struct Spent {
+    agent: AgentKind,
+    host: String,
+    until: DateTime<Utc>,
+    /// False: nothing told the reset, and `until` is a guess.
+    known: bool,
+    /// How long the window is that the reset came from, in minutes; 0: not said.
+    #[serde(default)]
+    length: u32,
+}
+
+impl Spent {
+    fn believable(&self, now: DateTime<Utc>) -> bool {
+        // Further off than its window is long: the clock was set back, or the figure is bad.
+        let furthest = match (self.known, self.length) {
+            (false, _) => GUESS,
+            (true, 0) => FURTHEST_UNSAID,
+            (true, minutes) => TimeDelta::minutes(minutes.into()) + RESET_SLACK,
+        };
+        self.until - now <= furthest
+    }
+
+    /// Over only a while after the reset: nobody goes back too early.
+    fn counts(&self, now: DateTime<Utc>) -> bool {
+        self.until + CONTINUE_AFTER > now && self.believable(now)
+    }
+}
+
+/// A known time takes the place of a guess, however early; else only a later time counts. One
+/// that is past or not believed takes no part.
+fn learn(spent: &mut Vec<Spent>, new: Spent, now: DateTime<Utc>) {
+    if !new.believable(now) {
+        return;
+    }
+    let of_it = |s: &&mut Spent| s.agent == new.agent && s.host == new.host;
+    match spent.iter_mut().find(of_it) {
+        None => spent.push(new),
+        Some(old) => {
+            let better = match (old.known, new.known) {
+                (false, true) => true,
+                (true, false) => false,
+                _ => new.until > old.until,
+            };
+            if better || old.until <= now || !old.believable(now) {
+                *old = new;
+            }
+        }
+    }
 }
 
 /// A `terminal_type` that no app has answered yet.
@@ -217,6 +284,7 @@ struct State {
     told: BTreeSet<String>,
     /// The newest stop of each Codex agent that its log told.
     seen: HashMap<String, DateTime<Utc>>,
+    spent: Vec<Spent>,
 }
 
 #[derive(Default)]
@@ -235,6 +303,8 @@ struct Passing {
     continued: Vec<String>,
     /// When each agent last took a message.
     submitted: HashMap<String, DateTime<Utc>>,
+    /// The stopped agents whose log was asked for the reset, while their computer is there.
+    log_asked: std::collections::HashSet<String>,
     /// The stops whose hooks Core has all heard since: not after a restart, nor after the
     /// agent's computer was away.
     sure: std::collections::HashSet<String>,
@@ -248,6 +318,7 @@ pub(super) struct LimitsWatch {
     file: PathBuf,
     state: Mutex<State>,
     passing: Mutex<Passing>,
+    pub(super) at_limit: AtLimit,
 }
 
 impl LimitsWatch {
@@ -258,15 +329,18 @@ impl LimitsWatch {
             file,
             state: Mutex::new(state),
             passing: Mutex::default(),
+            at_limit: AtLimit::default(),
         }
     }
 
     /// An agent that was removed.
     pub(super) fn forget(&self, id: &str) {
+        self.at_limit.forget(id);
         {
             let mut passing = self.passing.lock().unwrap();
             passing.submitted.remove(id);
             passing.sure.remove(id);
+            passing.log_asked.remove(id);
             passing.passed.remove(id);
             passing.resuming.remove(id);
             passing.asked.retain(|_, asked| asked.session != id);
@@ -276,6 +350,11 @@ impl LimitsWatch {
             state.continued.remove(id);
             state.seen.remove(id);
         });
+    }
+
+    /// A limit has stopped this agent, and it has not gone on since.
+    pub(super) fn is_stopped(&self, id: &str) -> bool {
+        self.state.lock().unwrap().stops.contains_key(id)
     }
 
     /// Changes what is kept, writes it, and has the apps told.
@@ -313,21 +392,89 @@ fn tool_of<'a>(tools: &'a mut Vec<Tool>, agent: AgentKind, host: &str) -> &'a mu
     &mut tools[at]
 }
 
-/// The window that a stopped agent waits for, once the figures say which is full.
+/// Of the full windows the one that resets last: its length and its reset.
+fn last_full<'a>(
+    windows: impl IntoIterator<Item = (&'a u32, &'a Figure)>,
+    now: DateTime<Utc>,
+) -> Option<(u32, DateTime<Utc>)> {
+    let full = |(&minutes, f): (&u32, &Figure)| {
+        let at = f.resets_at.filter(|&at| f.used >= FULL && at > now)?;
+        Some((minutes, at))
+    };
+    windows
+        .into_iter()
+        .filter_map(full)
+        .max_by_key(|&(_, at)| at)
+}
+
+/// A guess ends when a figure from after its stop shows a window that began after it, and none
+/// is full.
+fn end_guesses(spent: &mut Vec<Spent>, tools: &[Tool], now: DateTime<Utc>) {
+    spent.retain(|s| {
+        let of_it = |t: &&Tool| t.agent == s.agent && t.host == s.host;
+        let Some(tool) = tools.iter().find(of_it).filter(|_| !s.known) else {
+            return true;
+        };
+        let stopped = s.until - GUESS;
+        let began_since = tool.windows.iter().any(|(&minutes, f)| {
+            let length = TimeDelta::minutes(minutes.into());
+            minutes > 0 && f.as_of > stopped && f.resets_at.is_some_and(|at| at - length > stopped)
+        });
+        !began_since || last_full(&tool.windows, now).is_some()
+    });
+}
+
+/// The window that a stopped agent waits for, once the figures say which is full. What is full
+/// or stopped is also noted for its computer.
 fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc>) {
-    let State { tools, stops, .. } = state;
-    for (session, stop) in stops {
-        if stop.stop.resets_at.is_some() {
-            continue;
+    let State {
+        tools,
+        stops,
+        spent,
+        ..
+    } = state;
+    end_guesses(spent, tools, now);
+    let mut note = |agent, host: &str, full: Option<(u32, DateTime<Utc>)>| {
+        if let Some((length, until)) = full {
+            let new = Spent {
+                agent,
+                host: host.into(),
+                until,
+                known: true,
+                length,
+            };
+            learn(spent, new, now);
         }
+    };
+    // With bought credits Codex works on at a full window.
+    for tool in tools.iter().filter(|t| t.credits != Some(true)) {
+        note(tool.agent, &tool.host, last_full(&tool.windows, now));
+    }
+    for (session, stop) in stops {
         let Some(host) = hosts.get(session) else {
             continue;
         };
+        // A stopped agent's own computer says it, credits or not. Another's figures do not.
+        let own = |t: &&Tool| t.agent == stop.stop.agent && t.host == *host;
+        if let Some(tool) = tools.iter().find(own) {
+            // Only of windows that ran when it stopped: a later one says nothing of this stop.
+            let ran = |(&minutes, f): &(&u32, &Figure)| {
+                let length = TimeDelta::minutes(minutes.into());
+                minutes == 0
+                    || f.resets_at
+                        .is_some_and(|at| at - length <= stop.at + RESET_SLACK)
+            };
+            let full = last_full(tool.windows.iter().filter(ran), now);
+            note(stop.stop.agent, host, full);
+        }
+        if stop.stop.resets_at.is_some() {
+            continue;
+        }
         let full = tools
             .iter()
             .filter(|t| t.agent == stop.stop.agent && (t.host == *host || t.host == LOCAL_HOST))
             .flat_map(|t| &t.windows)
-            .filter(|(_, f)| f.used >= 99.5 && f.resets_at.is_some_and(|at| at > now))
+            .filter(|&(minutes, f)| last_full([(minutes, f)], now).is_some())
             // Every full window has to reset.
             .max_by_key(|(_, f)| f.resets_at);
         if let Some((minutes, figure)) = full {
@@ -345,7 +492,7 @@ fn delay(stop: &Stop) -> TimeDelta {
     }
 }
 
-fn clock(at: DateTime<Utc>) -> String {
+pub(super) fn clock(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%H:%M").to_string()
 }
 
@@ -358,6 +505,31 @@ fn window_name(minutes: u32) -> String {
         LimitWindowId::FiveHours => "5 hours".into(),
         LimitWindowId::Week => "week".into(),
         LimitWindowId::Other => format!("{minutes} minutes"),
+    }
+}
+
+/// Reads until the log names a reset, or one is told otherwise. A Runner too old to read the
+/// log is asked once.
+async fn ask_until_known<F>(
+    mut read: impl FnMut() -> F,
+    told: impl Fn() -> bool,
+) -> Option<DateTime<Utc>>
+where
+    F: std::future::Future<Output = OpResult<Option<DateTime<Utc>>>>,
+{
+    let mut can_read = true;
+    loop {
+        if can_read {
+            match read().await {
+                Ok(Some(until)) => return Some(until),
+                Err(e) if e.0 == NEEDS_UPDATE => can_read = false,
+                _ => {}
+            }
+        }
+        if told() {
+            return None;
+        }
+        tokio::time::sleep(LOG_AGAIN).await;
     }
 }
 
@@ -422,6 +594,18 @@ impl Engine {
 
     /// What one hook event of an agent says about limits.
     pub(super) fn watch_limits(&self, session: &Session, event: &HookEvent) {
+        // An engine that was started by itself has begun.
+        if agent_of(&event.payload).is_none() {
+            self.limits.at_limit.heard(&session.id);
+        }
+        // Of every engine: a switch asks the app about the prompt line since this.
+        if event.event == "UserPromptSubmit" && agent_of(&event.payload).is_none() {
+            let now = self.now();
+            let mut passing = self.limits.passing.lock().unwrap();
+            passing.submitted.insert(session.id.clone(), now);
+            drop(passing);
+            self.keep_submitted(&session.id, now);
+        }
         if !can(session.agent).limits || agent_of(&event.payload).is_some() {
             return;
         }
@@ -450,13 +634,10 @@ impl Engine {
                 }
             }
             "UserPromptSubmit" => {
-                let now = self.now();
-                let resumed = {
-                    let mut passing = self.limits.passing.lock().unwrap();
-                    passing.submitted.insert(id.to_string(), now);
-                    passing.resuming.remove(id)
-                };
-                let owners = !resumed && event.payload["prompt"] != CONTINUE;
+                let resumed = self.limits.passing.lock().unwrap().resuming.remove(id);
+                let prompt = &event.payload["prompt"];
+                let ours = *prompt == CONTINUE || prompt.as_str().is_some_and(is_wind_down);
+                let owners = !resumed && !ours;
                 let known = {
                     let state = self.limits.state.lock().unwrap();
                     state.stops.contains_key(id) || state.continued.contains_key(id)
@@ -473,6 +654,19 @@ impl Engine {
             }
             _ => {}
         }
+    }
+
+    /// When the agent last took a message, as far as this Core has heard.
+    pub(super) fn last_submitted(&self, id: &str) -> Option<DateTime<Utc>> {
+        let heard = self
+            .limits
+            .passing
+            .lock()
+            .unwrap()
+            .submitted
+            .get(id)
+            .copied();
+        heard.or_else(|| self.kept_submitted(id))
     }
 
     /// Something of the owner waits at the agent's prompt, unsent: a line that Switchyard types
@@ -500,7 +694,7 @@ impl Engine {
         });
     }
 
-    fn end_limit_stop(&self, id: &str) {
+    pub(super) fn end_limit_stop(&self, id: &str) {
         if !self.limits.state.lock().unwrap().stops.contains_key(id) {
             return;
         }
@@ -513,12 +707,12 @@ impl Engine {
     fn stopped_for_limit(&self, session: &Session, at: DateTime<Utc>) {
         let hosts = self.limit_hosts();
         let now = self.now();
-        let submitted_at = {
+        let submitted_at = self.last_submitted(&session.id);
+        {
             let mut passing = self.limits.passing.lock().unwrap();
             passing.sure.insert(session.id.clone());
             passing.passed.remove(&session.id);
-            passing.submitted.get(&session.id).copied()
-        };
+        }
         let stop = self.limits.change(|state| {
             let continued = state.continued.get(&session.id).copied().unwrap_or(0);
             let stop = Stop {
@@ -537,9 +731,30 @@ impl Engine {
             };
             state.stops.insert(session.id.clone(), stop);
             resolve(state, &hosts, now);
-            state.stops[&session.id].stop.clone()
+            let stop = state.stops[&session.id].stop.clone();
+            // A stop that a log dates ahead of Core's clock is one of now.
+            let guess = at.min(now) + GUESS;
+            if guess > now {
+                let new = Spent {
+                    agent: session.agent,
+                    host: session.host.clone(),
+                    until: guess,
+                    known: false,
+                    length: 0,
+                };
+                learn(&mut state.spent, new, now);
+            }
+            stop
         });
+        // After the guess is kept: the round must find the engine at its limit.
+        self.limits.at_limit.stopped(&session.id, at);
         let _ = self.update_session(&session.id, |_| true);
+        if session.agent == AgentKind::Claude {
+            let mut passing = self.limits.passing.lock().unwrap();
+            passing.log_asked.insert(session.id.clone());
+            drop(passing);
+            self.ask_log(session.clone());
+        }
         let window = stop.window.map_or(String::new(), |w| format!("{w:?}"));
         // With no reset to tell one limit from the next, the day does.
         let which = match stop.resets_at {
@@ -552,6 +767,174 @@ impl Engine {
             None => tool_name(session.agent).to_string(),
         };
         self.say_limit(NoticeKind::LimitReached, key, "Limit reached", body);
+    }
+
+    /// When this engine's limit on this computer is over, and whether that was told or is a
+    /// guess; None: it is not at one, as far as is known.
+    pub(super) fn spent(&self, agent: AgentKind, host: &str) -> Option<(DateTime<Utc>, bool)> {
+        let now = self.now();
+        let state = self.limits.state.lock().unwrap();
+        let of_it = |s: &&Spent| s.agent == agent && s.host == host && s.counts(now);
+        state.spent.iter().find(of_it).map(|s| (s.until, s.known))
+    }
+
+    /// The agents that a limit stopped, the longest stopped first.
+    pub(super) fn limit_stops_by_age(&self) -> Vec<(String, DateTime<Utc>)> {
+        let state = self.limits.state.lock().unwrap();
+        let mut all: Vec<(String, DateTime<Utc>)> = state
+            .stops
+            .iter()
+            .map(|(id, stop)| (id.clone(), stop.at))
+            .collect();
+        all.sort_by_key(|(id, at)| (*at, id.clone()));
+        all
+    }
+
+    /// Something of the owner is at the prompt, or the program was started again since.
+    pub(super) fn owner_wrote_at_limit(&self, id: &str) -> bool {
+        let state = self.limits.state.lock().unwrap();
+        state
+            .stops
+            .get(id)
+            .is_some_and(|stop| stop.owner_wrote || stop.relaunched)
+    }
+
+    /// Core has heard all of the agent since its stop: not after its computer was away.
+    pub(super) fn heard_since_stop(&self, id: &str) -> bool {
+        self.limits.passing.lock().unwrap().sure.contains(id)
+    }
+
+    /// As after a time in which the agent's computer was away.
+    #[doc(hidden)]
+    pub fn lose_sight_for_test(&self, id: &str) {
+        self.limits.passing.lock().unwrap().sure.remove(id);
+    }
+
+    pub(super) fn hear_again(&self, id: &str) {
+        let mut passing = self.limits.passing.lock().unwrap();
+        passing.sure.insert(id.to_string());
+    }
+
+    pub(super) fn kept_stop(&self, id: &str) -> Option<KeptStop> {
+        self.limits.state.lock().unwrap().stops.get(id).cloned()
+    }
+
+    pub(super) fn restore_stop(&self, id: &str, stop: KeptStop) {
+        self.limits.change(|state| {
+            state.stops.insert(id.to_string(), stop);
+        });
+        let _ = self.update_session(id, |_| true);
+    }
+
+    /// The limit of a waiting agent is over, though its stop may name no reset.
+    pub(super) fn reset_is_past(&self, id: &str) {
+        let now = self.now();
+        let mut passing = self.limits.passing.lock().unwrap();
+        if !passing.passed.contains_key(id) {
+            passing.passed.insert(id.to_string(), now);
+            passing.changed = true;
+        }
+    }
+
+    /// Claude Code's limit event names no time: it is read from the end of its log, which may be
+    /// written a little later, and else the status line of the failed turn is waited for. One
+    /// limit of time holds for all of it. Codex's log tells both at once.
+    pub(super) async fn learn_reset(&self, session: &Session) {
+        if session.agent != AgentKind::Claude {
+            return;
+        }
+        let read = || self.reset_in_log(session);
+        let told = || matches!(self.spent(session.agent, &session.host), Some((_, true)));
+        let asked = ask_until_known(read, told);
+        let Ok(Some(until)) = tokio::time::timeout(HOST_TIMEOUT, asked).await else {
+            return;
+        };
+        let new = Spent {
+            agent: session.agent,
+            host: session.host.clone(),
+            until,
+            known: true,
+            length: WEEK,
+        };
+        let now = self.now();
+        self.limits
+            .change(|state| learn(&mut state.spent, new, now));
+    }
+
+    /// `learn_reset` in the background, ended when Core stops.
+    fn ask_log(&self, session: Session) {
+        let engine = self.arc();
+        let mut stop = self.stop.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = engine.learn_reset(&session) => {}
+                _ = stop.wait_for(|stopped| *stopped) => {}
+            }
+        });
+    }
+
+    /// Asks once more for the Claude agents that only a guess is known for: when Core starts, and
+    /// when their computer is back.
+    fn ask_logs_for_guesses(&self) {
+        let stopped: Vec<String> = {
+            let state = self.limits.state.lock().unwrap();
+            let claude = state
+                .stops
+                .iter()
+                .filter(|(_, s)| s.stop.agent == AgentKind::Claude);
+            claude.map(|(id, _)| id.clone()).collect()
+        };
+        for id in stopped {
+            let Ok(session) = self.session(&id) else {
+                continue;
+            };
+            let there = self.host_connected(&session.host);
+            {
+                let mut passing = self.limits.passing.lock().unwrap();
+                if !there {
+                    passing.log_asked.remove(&id);
+                    continue;
+                }
+                if !passing.log_asked.insert(id) {
+                    continue;
+                }
+            }
+            if matches!(self.spent(session.agent, &session.host), Some((_, false))) {
+                self.ask_log(session);
+            }
+        }
+    }
+
+    /// Only a time that is still to come.
+    async fn reset_in_log(&self, session: &Session) -> OpResult<Option<DateTime<Utc>>> {
+        let Ok(workspace) = self.workspace(&session.host) else {
+            return Ok(None);
+        };
+        // Claude's first conversation has the agent's own id.
+        let conversation = session.conversation_id.as_ref().unwrap_or(&session.id);
+        let read = workspace.claude_reset(conversation).await?;
+        let now = self.now();
+        Ok(read.filter(|&at| at > now))
+    }
+
+    /// Codex tells no hook of its limit, so its log is looked at when it leaves by itself.
+    pub(super) async fn read_codex_log_of(&self, session: &Session) {
+        let Some(conversation) = session.conversation_id.clone() else {
+            return;
+        };
+        let Ok(workspace) = self.workspace(&session.host) else {
+            return;
+        };
+        let asked = workspace.limits(vec![(session.id.clone(), conversation)]);
+        let Ok(Ok(read)) = tokio::time::timeout(HOST_TIMEOUT, asked).await else {
+            return;
+        };
+        if let Some(codex) = read.codex {
+            self.take_codex(&session.host, codex);
+        }
+        for (id, at) in read.stopped {
+            self.codex_stopped(&id, at);
+        }
     }
 
     /// Once for each key.
@@ -771,12 +1154,10 @@ impl Engine {
             .unwrap_or_default()
             .into_iter()
             .filter(|s| {
-                // Claude's figures come with its status line.
-                let in_logs = match s.agent {
-                    AgentKind::Codex => true,
-                    AgentKind::Claude | AgentKind::Opencode => false,
-                };
-                in_logs && !is_over(s.state)
+                // A paused Codex engine is an agent of its host too, so its logs are read.
+                let has_codex = s.agent == AgentKind::Codex
+                    || s.engines.iter().any(|tab| tab.agent == AgentKind::Codex);
+                has_codex && !is_over(s.state)
             })
             .collect();
         {
@@ -794,7 +1175,11 @@ impl Engine {
         hosts.entry(LOCAL_HOST).or_default();
         for session in &sessions {
             let agents = hosts.entry(&session.host).or_default();
-            if let Some(conversation) = &session.conversation_id {
+            // Only the working engine's conversation is asked: a stop found in a paused one's log
+            // would be taken for the session's.
+            if let (AgentKind::Codex, Some(conversation)) =
+                (session.agent, &session.conversation_id)
+            {
                 agents.push((session.id.clone(), conversation.clone()));
             }
         }
@@ -825,11 +1210,20 @@ impl Engine {
         }
     }
 
+    #[doc(hidden)]
+    pub fn codex_stopped_for_test(&self, id: &str) {
+        self.codex_stopped(id, self.now());
+    }
+
     /// Codex tells no hook that a limit ended its turn; its log does.
     fn codex_stopped(&self, id: &str, at: DateTime<Utc>) {
         let Ok(session) = self.session(id) else {
             return;
         };
+        // Switched while the logs were read.
+        if session.agent != AgentKind::Codex {
+            return;
+        }
         let new = {
             let state = self.limits.state.lock().unwrap();
             state.seen.get(id).is_none_or(|seen| *seen < at)
@@ -855,9 +1249,6 @@ impl Engine {
         let now = self.now();
         self.note_passed_and_unheard(now);
         self.drop_unanswered(now);
-        if !self.settings().continue_after_limit {
-            return;
-        }
         let mut due: Vec<(DateTime<Utc>, String)> = {
             let state = self.limits.state.lock().unwrap();
             let passing = self.limits.passing.lock().unwrap();
@@ -872,6 +1263,12 @@ impl Engine {
                 .collect()
         };
         due.sort();
+        let all_of_them = self.settings().continue_after_limit;
+        due.retain(|(_, id)| match self.typing_after_limit(id) {
+            Typing::AsBefore => all_of_them,
+            Typing::Continue => true,
+            Typing::Hold => false,
+        });
         // Nothing is typed into a program that was started again, whatever it does now.
         let again: Vec<String> = {
             let state = self.limits.state.lock().unwrap();
@@ -984,7 +1381,11 @@ impl Engine {
     }
 
     /// Whether the agent's own log was written since the limit stopped it; None: cannot look.
-    async fn went_on(&self, session: &Session, stopped_at: DateTime<Utc>) -> Option<bool> {
+    pub(super) async fn went_on(
+        &self,
+        session: &Session,
+        stopped_at: DateTime<Utc>,
+    ) -> Option<bool> {
         let workspace = self.workspace(&session.host).ok()?;
         let mut conversations = vec![session.id.clone()];
         conversations.extend(session.conversation_id.clone());
@@ -1039,6 +1440,15 @@ impl Engine {
 
     /// `terminals.typed`.
     pub(super) fn terminals_typed(&self, answer: TerminalTyped) -> ApiResult {
+        // A waiting switch asked: nothing is counted or said for a limit.
+        {
+            // Sent under the lock: who gives the question up finds the answer.
+            let mut typing = self.switches.typing.lock().unwrap();
+            if let Some(waits) = typing.remove(&answer.type_id) {
+                let _ = waits.send(Typed::of(&answer));
+                return empty();
+            }
+        }
         let now = self.now();
         let asked = {
             let mut passing = self.limits.passing.lock().unwrap();
@@ -1134,7 +1544,31 @@ pub(super) async fn limits_loop(engine: Arc<Engine>) {
             _ = stop.changed() => return,
         }
         engine.read_codex_limits().await;
+        engine.ask_logs_for_guesses();
+        engine.on_limit_step();
         engine.continue_after_limit().await;
+        engine.watch_waiting_switches();
         engine.publish_limits();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use switchyard_runner::ops::OpError;
+
+    #[tokio::test]
+    async fn a_runner_too_old_to_read_the_log_is_asked_once() {
+        let asked = AtomicU32::new(0);
+        let read = || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            async { Err(OpError(NEEDS_UPDATE.into())) }
+        };
+        let waiting = ask_until_known(read, || false);
+        let waited = tokio::time::timeout(LOG_AGAIN * 3, waiting).await;
+        // It goes on waiting for a status line.
+        assert!(waited.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 }

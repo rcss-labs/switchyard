@@ -267,6 +267,7 @@ public final class AppStore {
     public let tells = TellModel()
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
+    public let engineSwitch = EngineSwitchModel()
     public let aws = AwsModel()
     public let calendar = CalendarModel()
     public let plan = PlanModel()
@@ -446,6 +447,7 @@ public final class AppStore {
         if calendar.holdSupported { Task { await calendar.loadHold() } }
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
+        engineSwitch.supported = caps.contains(Capabilities.engineSwitch)
         plan.supported = caps.contains(Capabilities.plan)
         if plan.supported { Task { await plan.connected() } }
         else if route == .plan { route = .inbox }
@@ -602,6 +604,7 @@ public final class AppStore {
         machine.changed = { [unowned self] in persist() }
         bundles.changed = { [unowned self] in persist() }
         plan.changed = { [unowned self] in persist() }
+        engineSwitch.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
@@ -610,6 +613,7 @@ public final class AppStore {
         tells.store = self
         collisions.store = self
         limits.store = self
+        engineSwitch.store = self
         aws.attach(self)
         calendar.attach(self)
         plan.store = self
@@ -649,6 +653,7 @@ public final class AppStore {
         machine.period = s.machinePeriod.flatMap(MachinePeriod.init(rawValue:)) ?? machine.period
         toolsSection = s.toolsSection.flatMap(ToolsSection.init(rawValue:)) ?? toolsSection
         bundles.restore(toTell: s.bundlesToTell ?? [], untold: s.bundlesUntold ?? [])
+        engineSwitch.restore(toldEngines: s.enginesTold ?? [])
         restoring = false
         if case .agent = route { routeNeedsCheck = true }
     }
@@ -676,6 +681,7 @@ public final class AppStore {
         s.machinePeriod = machine.period.rawValue
         s.toolsSection = toolsSection.rawValue
         (s.bundlesToTell, s.bundlesUntold) = bundles.owed
+        s.enginesTold = engineSwitch.toldEngines
         store.save(s)
     }
 

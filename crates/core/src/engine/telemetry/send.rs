@@ -1004,7 +1004,12 @@ mod tests {
         };
         engine
             .store
-            .set_usage_total("s", engine.now().date_naive(), &usage)
+            .set_usage_total(
+                "s",
+                switchyard_proto::AgentKind::Claude,
+                engine.now().date_naive(),
+                &usage,
+            )
             .unwrap();
     }
 

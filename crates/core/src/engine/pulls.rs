@@ -833,7 +833,7 @@ impl Engine {
     }
 
     /// Starts an agent that had ended again, with its conversation and `prompt`.
-    async fn continue_with(&self, id: &str, prompt: String) -> Result<(), RpcError> {
+    pub(super) async fn continue_with(&self, id: &str, prompt: String) -> Result<(), RpcError> {
         let _busy = self
             .wait_until_free(id)
             .await

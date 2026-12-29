@@ -118,5 +118,5 @@ fn an_older_file_gets_the_tables() {
 #[test]
 fn the_schema_version_is_unchanged() {
     let store = Store::open_in_memory().unwrap();
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
 }

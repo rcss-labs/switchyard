@@ -19,6 +19,9 @@ pub struct UsageHistory {
 pub struct UsageEntry {
     pub day: NaiveDate,
     pub session_id: String,
+    /// The engine of the agent that used it. None when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentKind>,
     /// None for days recorded before Core kept the model.
     pub model: Option<String>,
     pub usage: TokenUsage,

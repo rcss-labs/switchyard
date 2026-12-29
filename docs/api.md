@@ -12,7 +12,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 
 | Method | Params | Result |
 |---|---|---|
-| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `launcher`: see "Desktop search") |
+| `system.ping` | none | `{version, capabilities?: string[]}` (`direct_terminal`: see "Direct terminal"; `yumdrake`: see "Yumdrake"; `aws_inbox`: see "AWS"; `servers`: see "Servers"; `databases`: see "Databases"; `agent_opencode`: see "Agent kinds"; `telemetry`: see "Telemetry"; `engine_switch`: see "Switching the engine"; `launcher`: see "Desktop search") |
 | `events.subscribe` | none | `{}` |
 | `sessions.list` | none | `Session[]` |
 | `sessions.get` | `{id}` | `Session` |
@@ -37,6 +37,11 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
 | `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
 | `sessions.tell` | `{id, text}` | `{type: Step[]}` (see "Circles, collisions and limits", also the next six) |
+| `sessions.switch_options` | `{id}` | `SwitchOption[]`, one for each engine but the working one (see "Switching the engine") |
+| `sessions.switch_engine` | `{id, agent, remark?, when?, accept_gaps?}` | `Session` (see "Switching the engine") |
+| `sessions.switch_cancel` | `{id}` | `Session` (see "Switching the engine") |
+| `sessions.conversation` | `{id, agent, from?, count?}` | `ConversationView`, `key` `"ENGINE:CONVERSATION_ID"` (see "Switching the engine") |
+| `sessions.on_limit` | `{id, on_limit?}` | `Session` (see "Switching the engine") |
 | `sessions.circles` | `{id}` | `{tries}` |
 | `sessions.circles_quiet` | `{id, quiet}` | `Session` |
 | `collisions.list`, `collisions.notes` | none | `Collision[]`, `string[]` |
@@ -50,7 +55,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `teach.look` | `{project}` | `TeachView`, state `looking` |
 | `teach.add` | `{project, id, line?}` | `TeachView` |
 | `teach.refuse` | `{project, id, undo?}` | `TeachView` |
-| `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
+| `hook.event` | `{session_id, event, payload?, run_id?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
 | `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions"); `{reply}` in place of `output` for a kind answered by API (see "OpenCode"); -32014 for a process that is not of that session's run (see "Who may answer") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
 | `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |
@@ -1175,7 +1180,7 @@ Core watches and tells; none of it stops, delays or refuses anything an agent do
 
 ### Words for a working agent
 
-`sessions.tell {id, text}` -> `{type: Step[]}`: a `paste` and an `enter`, typed as for `sessions.answer`. Both tools keep a message typed while they work and take it after the running tool call. -32005 while the agent asks something in its terminal or its program is not running; -32602 for empty text or more than 16 KB.
+`sessions.tell {id, text}` -> `{type: Step[]}`: a `paste` and an `enter`, typed as for `sessions.answer`. Both tools keep a message typed while they work and take it after the running tool call. -32005 while the agent asks something in its terminal or its program is not running, and with `data.why: busy` while `switching.phase` is `stopping`, `reading` or `starting`; -32602 for empty text or more than 16 KB.
 
 ### Circles
 
@@ -1217,7 +1222,7 @@ Limits      {tools: ToolLimits[], waiting: [{session_id, continues_at?}], sugges
 ToolLimits  {agent, host?, plan?, source, problem?, credits?, continues_itself?, windows: LimitWindow[]}
 LimitWindow {id, minutes, used_percent?, resets_at?, as_of, full_at?, outlook, reached}
 Session.limit_stop? {agent, window?, resets_at?, continued}
-terminal_type {type_id, session_id, client_id, steps: Step[], reason: "limit_reset", submitted_at?}   (event)
+terminal_type {type_id, session_id, client_id, steps: Step[], reason: "limit_reset" | "wind_down" | "check_empty", submitted_at?}   (event)
 terminals.typed {type_id, typed, reason?} -> {}
 ```
 
@@ -1257,6 +1262,51 @@ With Claude Code 2.1.357 and Codex 0.163.0, temporary `HOME`s without a login an
 | A message typed while the tool works | Both take it after the running tool call, in the same turn, with a `UserPromptSubmit` |
 
 Not tested: a real plan limit of either service, and a Team plan.
+
+## Switching the engine
+
+Capability `engine_switch`. An agent can change its engine (Claude Code, Codex, OpenCode) and keep its conversation: the conversation of the old engine is written to a history file that the new one reads. Switching by itself is off at first, and it is only for an agent that has reached its limit.
+
+```
+Session.engines?      EngineTab[]   (left out while there is one engine; else one entry per engine, in order of first use)
+EngineTab             {agent, conversation_id?, earlier_conversations?, agent_started?, paused_at?, limit_resets_at?, by_itself?, told_until?}
+Session.switching?    {to, phase, gaps?, by_itself?}   phase: finishing | stopping | reading | asks | starting
+Session.on_limit?     OnLimit   (absent while the agent follows Settings)
+Settings.on_limit     OnLimit   {on, order: [{agent, use}]}; a fresh install: off, all three used, in the order claude, codex, opencode
+SwitchOption          {agent, available, reason?, warning?, has_tab?, limit_reached?, resets_at?}
+```
+
+- Optional fields and empty lists are left out; booleans are left out when false, except `on` (`OnLimit`), `use` (`EngineChoice`) and `available` (`SwitchOption`), which are always written.
+- `told_until` is up to where an engine knows the conversation, by the clock of the agent's computer; a way back tells it what was said after that.
+- The working engine's entry in `engines` keeps only `agent`, `by_itself` and `told_until`; its other values are the session's own (`conversation_id`, `earlier_conversations`, `agent_started`). `Session.conversations_of(agent)` and `all_conversations()` read all of them; a client that does not know `engines` sees the working engine only.
+- `sessions.switch_options {id}` gives every engine but the working one, once, with why it cannot be chosen (`reason`), a `warning` (for an engine that is signed out) and whether it has a tab. `limit_reached` says that the engine is at its limit on the agent's computer; `resets_at` is given only when the reset was told, not when Core only counts five hours.
+- `sessions.switch_engine {id, agent, remark?, when?, accept_gaps?}` answers as soon as the checks have passed; the rest goes on in the background and `Session.switching` shows it. `when` is `finished` (after the running turn) or `now`. `accept_gaps` says the owner accepts a conversation that could not be read in full. `remark` is the owner's note for the new engine, at most 16 KB; it is never written to a log. Refusals are -32005 with `data.why`:
+  - `working`: the agent works or asks and no `when` was sent,
+  - `gaps`: a conversation cannot be read and `accept_gaps` was not sent,
+  - `unavailable`: the new engine cannot start there,
+  - `busy`: another change of this agent is under way.
+- While `switching.phase` is `asks`, `sessions.switch_engine` with `accept_gaps: true` goes on with that switch: without a `remark` the one of the first call is kept, and so is the reason. Another `agent` in it starts the switch to that engine.
+- With `when: finished` the answer has `switching.phase: finishing` and nothing is stopped. Core has `wind_down` typed once into a terminal of an app; an app that says it did not type is asked again. The switch comes when the turn has been over for 5 seconds, no subagent of Claude runs (at most 10 minutes), no question is open, the computer is connected, and an app that has the terminal answered `check_empty` with `typed: true`. Its own limit stop ends the wait for the turn. A prompt line that holds it for 2 minutes is told once by a `waiting_on_you` notice. The engine is checked after the prompt line, which is checked again if that took over 2 seconds. A check that fails for now (no answer, no version) keeps the switch waiting, is tried again after 30 seconds and is told once by a `waiting_on_you` notice with the reason; a program that is gone or too old, or a computer that Core does not know, ends it, and the remark is kept for the next switch.
+- While `finishing`, `sessions.switch_engine` with `when: now` switches at once ("Switch now"; the remark is kept), and with `when: finished` and another `agent` changes the target. `sessions.switch_cancel` is "Stay with …": the engine goes on, and one that was moved to by itself stays as if chosen by hand. Finish, Stop and quitting end the waiting; a restart of Core does not.
+- `sessions.switch_cancel {id}` ends a switch that waits (for the running turn, or for an answer to `asks`).
+- `sessions.conversation {id, agent, from?, count?}` gives a page of one engine's conversation, in the shape of `ConversationView`; `key` is `ENGINE:CONVERSATION_ID`, for example `codex:c1`.
+- `sessions.on_limit {id, on_limit?}` sets the limit switch of one agent; without `on_limit` the agent goes back to the setting. Stored in `Session.on_limit`. Both answer the `Session`.
+- A process of an agent is refused by `sessions.switch_engine`, `sessions.on_limit` and a `settings.save` that changes `on_limit`, as it is refused for questions.
+- Limit switching: `on` and the order of `use: true` engines. OpenCode tells no limits, so nothing goes on by itself from it at its own limit.
+- Going back: when the limit of an engine higher in the order is over, the agent goes back to it, also when the engine it has still has room. Its conversation resumes with a handover that covers only what happened since it was paused. If that conversation is gone, it starts a new one with the full handover, and the owner is told.
+- Going on by itself, when `on` is set and Core has marked the agent with `limit_stop`: the first other `use: true` engine that can start, is not signed out and is not at its own limit takes over, without a `when` or a `remark`. Core first asks the app that has the terminal (`check_empty`). The agent stays, with its `limit_stop`, when there may be unsent text, the app does not answer, the agent runs in a terminal of no app (the owner's own), or a conversation has a gap that the owner has not accepted before. An open dialog or question is waited for. Agents move one at a time, 20 seconds apart; a look that moves nothing does not count. When the prompt line cannot be checked (the app or the run is not back), it looks again, and after 2 minutes says so once.
+- When no engine is left, the agent waits. The first `use: true` engine whose limit is over takes it; when that is the working one, Core has the app type the line of "Typing after a reset", also with `continue_after_limit` off. The same for a stop that is turned on after the working engine's limit is over: it does not move. A check of an engine that fails for now is tried again later and does not count as "no engine is left".
+- A stop whose computer was away meanwhile is looked at in the agent's own log: written since, the stop is over; not written, it stands; unreadable, the agent stays with a notice.
+- When the new engine does not start, the record is as before the switch and the next engine is tried, each once, unless the owner acts meanwhile (Continue, a switch by hand, turning it off). When none starts, the agent is `interrupted` with its `limit_stop`. One that runs and says nothing for 60 seconds is taken to ask something in its terminal: a notice, and nothing else is tried. No such notice for Codex on a way back with nothing to send: it says nothing before its first message.
+- Only a working engine with `by_itself` goes back by itself. In a terminal of an app it is asked (`check_empty`) first; in the owner's own terminal the end of the turn is waited for without telling, then it moves. A switch back that fails for more than a moment (a gap, the old engine does not stop, the new one cannot start) is not tried again until the agent's next limit stop. A waiting one is dropped when `on` is turned off, the target is unticked, is at its limit again or, without a `limit_stop`, is no longer higher in the order; this is read again after the app is asked. When it is dropped because the target is at its limit again and the engine was told to finish, a `limit_waits` notice says "NAME stays with W: E is at its limit again." A stop from before Core started is left to the owner.
+- `sessions.switch_cancel` before the record names the new engine also clears `by_itself` of the working engine, in whatever phase.
+- A switch writes a reset that was told into the old engine's tab (`limit_resets_at`); the guess of five hours is left out.
+- Notices: `limit_continued` for a move ("NAME continues with E: W reached its limit.", "NAME is back with E: its limit is over."), `limit_waits` for an agent that waits or stays, or whose new engine asks in its terminal.
+- Events: `terminal_type` with `reason` `wind_down` (the agent finishes its turn, then its engine is switched) or `check_empty` (the steps are empty: the app only answers). Both use the checks of "Typing after a reset", except `no_mark`, since they need no `limit_stop`. `wind_down` types its steps. `check_empty` types nothing and answers `typed: true` when the prompt line is empty. Without `submitted_at` both answer `failed`. An event with any other reason gets no answer.
+- A Runner before 0.1.33 has none of the switch operations: the app says "Update Switchyard on this computer to switch the engine."
+- The first message is at most 48 KB (`48 * 1024` bytes). It begins with what happened, and always says that commands and subagents that the old engine left running were ended with it. A move by itself to an engine higher in the order is said as one, not as the owner's switch.
+- The history file also holds the owner's words that the first message may cut, at most 256 KB together; the oldest are left out first, and a line there says so. When a message on its way to an engine is cut and its older part cannot be kept (over about 1 MB on a host), the message says so and the owner gets a `waiting_on_you` notice.
+- An idle agent that goes back gets no message, also when the engine was not here before; OpenCode, which takes no instructions for one start, gets one.
 
 ## Questions
 
@@ -1357,13 +1407,14 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
 
 ```json
 {"from":"2026-11-23","to":"2026-12-22","times_since":"2026-12-22T08:00:00Z",
- "entries":[{"day":"2026-12-22","session_id":"s1","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5,"unpriced_models":[]}}],
+ "entries":[{"day":"2026-12-22","session_id":"s1","agent":"claude","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":3,"cache_write_tokens":4,"estimated_cost_usd":0.5,"unpriced_models":[]}}],
  "sessions":[{"id":"s1","name":"Move dev Mongo","agent":"claude","repo":"infra","state":"running","created_at":"...","ended_at":null,
               "worked_seconds":5400,"waited_seconds":600,"pull_request":true}]}
 ```
 
 - Days are local calendar days of the computer Core runs on (midnight to midnight, daylight saving respected); `usage.summary` and `usage.history` cut them the same way, and so do the times below. Days of a session whose transcript no longer exists keep the figures recorded earlier, which were cut at UTC midnight.
-- `model` is null for days recorded before Core kept the model. A log that names no model is reported as `<unknown>`. A day and session has either entries with a model or one without, never both, so entries can be summed.
+- An entry's `agent` is the engine that used it: an agent that switched engines has entries for each, and `sessions[].agent` is only the one it works with now. It is left out when the engine is not known (usage of an agent removed before engines were recorded); clients then use the session's.
+- `model` is null for days recorded before Core kept the model. A log that names no model is reported as `<unknown>`. A day, session and engine has either entries with a model or one without, never both, so entries can be summed.
 - `sessions` lists every session with an entry in the period or active in it. A session that was discarded keeps its name, agent and repository here (`state` is null only when the session row was deleted).
 - A session deleted before Core kept history (an upgrade from v0.1.0) has usage but no record of its own. It is still listed, with only what is known: `name`, `agent` and `created_at` are null (the tool is given only when a recorded model names it), as are `repo`, `state`, `ended_at`, `worked_seconds` and `waited_seconds`; `pull_request` is false. Clients show "Not available" for the null fields and place the session by its entries.
 - `worked_seconds` (preparing, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.
@@ -1451,9 +1502,9 @@ Both CLIs are asked at the same time, for `extensions.available` and `marketplac
 
 Agents run in the terminals of the app (or of `yard attach`), and quitting the app stops them. A restart of Core alone does not: `yard run` finds the new Core and its agent is adopted. Whenever an agent was stopped or lost before it was finished (quit, reboot, crash, logout, update), Core offers it again: same workspace, same conversation. A resumed agent waits for input; it does not continue on its own. An agent becomes `failed` only if it can't be resumed, and `sessions.retry` tries again.
 
-Resume never silently starts over. The conversation is the CLI's own (`Session.conversation_id`: Claude's session id; Codex's id is captured from its first hook payload). If looking for it fails (for example the host is unreachable) the session keeps its state, Core tries again and a notice says why. If the agent has produced hook events (`Session.agent_started`) but its conversation is gone, the session becomes `failed` with a reason and the owner chooses: `sessions.retry {id, start_over: true}` runs the original prompt again in a fresh agent. A fresh agent starts by itself only when the agent never produced anything.
+Resume never silently starts over. The conversation is the CLI's own (`Session.conversation_id`: Claude's session id; Codex's id is captured from its first hook payload), the one the agent is in now: `/clear` and `/new` begin another one, which Core follows, as it does Codex's `/fork` and a `/resume` to one the agent had before. A new one in which nothing was said yet starts blank. Codex tells of a `/new`, `/clear` or `/fork` only with the next message: until something is said there, Switchyard does not know of it, and a restart resumes the one before. A fork's log does not hold what came before it: that is read from the parent's log up to where the fork left it, no turn twice, and a parent that cannot be read is named among the gaps. A `/clear` or `/new` made while Core is not running is not heard. If looking for it fails (for example the host is unreachable) the session keeps its state, Core tries again and a notice says why. If the agent has produced hook events (`Session.agent_started`) but its conversation is gone, the session becomes `failed` with a reason and the owner chooses: `sessions.retry {id, start_over: true}` runs the original prompt again in a fresh agent. A fresh agent starts by itself only when the agent never produced anything.
 
-Codex keeps its conversations in the owner's `CODEX_HOME` (`~/.codex`). A conversation from version 0.1.4 or older, which gave each session a Codex home of its own, is resumed from there. `Session.earlier_conversations` (omitted when empty) lists the Codex conversations a session had before the present one, whose usage counts too. `Session.agent_started` (omitted when false) says that the agent has produced a hook event.
+Codex keeps its conversations in the owner's `CODEX_HOME` (`~/.codex`). A conversation from version 0.1.4 or older, which gave each session a Codex home of its own, is resumed from there. `Session.earlier_conversations` (omitted when empty) lists the conversations a session had before the present one, whose usage counts too. `Session.agent_started` (omitted when false) says that the agent has produced a hook event.
 
 Clients save their own view state: selected agent, filters, sidebar and window size.
 
@@ -1491,7 +1542,7 @@ OpenCode 2 only. Design: `docs/superpowers/specs/2026-12-26-opencode-design.md`.
 
 **The first message** is `helper.first_message`: Switchyard's words for the agent, then the owner's message. It is in no `argv`, log or `Debug` output. With no message from the owner nothing is sent, so that an agent that starts at a blank prompt stays blank: such an agent is not told Switchyard's words. Attached pictures are not passed; the message names their files and says so. `yard run` reads the events, makes the session (`POST /api/session` with the id), tells `SessionStart`, sends the message (`POST /api/session/ID/prompt`), and then starts the screen. It sends only when the session has no message yet, neither one whose turn began (`GET .../message`) nor one that waits for it (`GET .../inbox`), so a restart does not send it twice. When it leaves the first message out and the session does not run, it says `Notification` with `notification_type` `idle_prompt`: the agent waits for the owner. The POST has 30 s. Without an answer that it was taken, the message may be there all the same: `yard run` asks both lists before it stops the server, goes on as sent when the message is in one, and says `unsent` only when both could be asked and it is in neither. `helper.next_message` is what a conversation that exists goes on with ("continue", a comment of a pull request): `yard run` sends it once for the launch, the same way.
 
-**The conversation.** `Session.conversation_id` is OpenCode's session id. Core makes it at the first launch: `ses_` and 32 hexadecimal digits (OpenCode refuses an id that does not begin with `ses`). A later start continues it with `--session ID`; an agent that never worked is given its first message again with the same id. Starting over and graduating make a new id. After graduating the agent counts as not having worked, and until it has, a start gives it the message about the move again. A session the owner makes on the screen with `/new` is told as the same agent; a later start opens the first one.
+**The conversation.** `Session.conversation_id` is OpenCode's session id. Core makes it at the first launch: `ses_` and 32 hexadecimal digits (OpenCode refuses an id that does not begin with `ses`). A later start continues it with `--session ID`; an agent that never worked is given its first message again with the same id. Starting over and graduating make a new id. After graduating the agent counts as not having worked, and until it has, a start gives it the message about the move again. A session the owner makes on the screen with `/new` is told as the same agent and becomes its conversation: a later start opens it.
 
 **Events.** `yard run` reads `GET /api/event` (`types` once for each kind) and sends each event as `hook.event`, with the payload fields Core already reads (`session_id`, `tool_name`, `tool_input`, `last_assistant_message`, `error`, `notification_type`, `agent_id`, `agent_type`). The session of an event is `data.sessionID`.
 
@@ -1617,7 +1668,7 @@ A worker that is not marked finished is `stopped` when the agent does not run, a
 
 Core reads only what was added since the last call, so asking every 2 seconds is cheap. The first call for a large session takes about a second.
 
-- **Claude Code**: `<claude home>/projects/*/<session id>.jsonl` and `<session id>/subagents/`. A conversation that Claude Code starts under another id (`/clear`) is not followed. The log format is not a promise of Claude Code.
+- **Claude Code**: `<claude home>/projects/*/<session id>.jsonl` and `<session id>/subagents/`. The logs of all conversations of the agent are read (`/clear` begins another one). The log format is not a promise of Claude Code.
 - **Codex** (the format of 0.163.0): the rollouts of the conversations and of the threads they spawned. Subagents are shown; background commands are not, and have no box.
 
 ## Removing sessions

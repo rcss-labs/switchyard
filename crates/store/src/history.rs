@@ -436,8 +436,8 @@ impl Store {
     }
 }
 
-/// Usage rows of the days, by model where models were recorded and with `model: None` for a
-/// (session, day) that was recorded without. Rows with nothing in them are left out.
+/// Usage rows of the days for each engine, by model where models were recorded and with
+/// `model: None` for a (session, day, engine) that was recorded without. Rows with nothing in them are left out.
 fn read_entries(conn: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Vec<UsageEntry>> {
     fn usage_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<TokenUsage> {
         Ok(TokenUsage {
@@ -450,10 +450,12 @@ fn read_entries(conn: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Vec
         })
     }
     let (from, to) = (from.to_string(), to.to_string());
-    let mut by_model: BTreeMap<(String, String), BTreeMap<String, TokenUsage>> = BTreeMap::new();
+    // By day, session and engine.
+    let mut by_model: BTreeMap<(String, String, String), BTreeMap<String, TokenUsage>> =
+        BTreeMap::new();
     let mut stmt = conn.prepare(
         "SELECT day, session_id, model, input_tokens, output_tokens, cache_read_tokens,
-                cache_write_tokens, estimated_cost_usd, unpriced_models
+                cache_write_tokens, estimated_cost_usd, unpriced_models, agent
          FROM usage_models WHERE day >= ?1 AND day <= ?2",
     )?;
     let rows = stmt.query_map([&from, &to], |r| {
@@ -462,35 +464,37 @@ fn read_entries(conn: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Vec
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             usage_of(r, 3)?,
+            r.get::<_, String>(9)?,
         ))
     })?;
     for row in rows {
-        let (day, session, model, usage) = row?;
+        let (day, session, model, usage, agent) = row?;
         by_model
-            .entry((day, session))
+            .entry((day, session, agent))
             .or_default()
             .insert(model, usage);
     }
     let mut stmt = conn.prepare(
         "SELECT day, session_id, input_tokens, output_tokens, cache_read_tokens,
-                cache_write_tokens, estimated_cost_usd, unpriced_models
-         FROM usage WHERE day >= ?1 AND day <= ?2 ORDER BY day, session_id",
+                cache_write_tokens, estimated_cost_usd, unpriced_models, agent
+         FROM usage WHERE day >= ?1 AND day <= ?2 ORDER BY day, session_id, agent",
     )?;
     let rows = stmt.query_map([&from, &to], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             usage_of(r, 2)?,
+            r.get::<_, String>(8)?,
         ))
     })?;
     let mut entries = Vec::new();
     for row in rows {
-        let (day, session, total) = row?;
+        let (day, session, total, agent) = row?;
         let Ok(date) = NaiveDate::parse_from_str(&day, "%Y-%m-%d") else {
             continue;
         };
         let parts: Vec<(Option<String>, TokenUsage)> =
-            match by_model.remove(&(day, session.clone())) {
+            match by_model.remove(&(day, session.clone(), agent.clone())) {
                 Some(models) => models.into_iter().map(|(m, u)| (Some(m), u)).collect(),
                 None => vec![(None, total)],
             };
@@ -505,6 +509,7 @@ fn read_entries(conn: &Connection, from: NaiveDate, to: NaiveDate) -> Result<Vec
                 entries.push(UsageEntry {
                     day: date,
                     session_id: session.clone(),
+                    agent: parse_wire(&agent),
                     model,
                     usage,
                 });

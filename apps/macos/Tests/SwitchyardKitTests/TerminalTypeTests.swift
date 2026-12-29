@@ -21,6 +21,14 @@ import FakeCoreKit
     }
 
     /// `submittedAt`: the agent took a message a little while ago, unless the test says when.
+    /// A wind-down is asked for while a switch waits for the running turn.
+    private func finishing(_ server: FakeCoreServer, _ store: AppStore) async throws {
+        var waiting = try #require(store.session("s1"))
+        waiting.switching = Switching(to: .codex, phase: .finishing)
+        server.broadcast(.sessionChanged(waiting))
+        #expect(await waitUntil { store.session("s1")?.switching != nil })
+    }
+
     private func request(_ id: String, client: String, reason: String = "limit_reset", submittedAt: Date? = Date(timeIntervalSinceNow: -30)) -> Event {
         .terminalType(TerminalTypeRequest(id, session: "s1", client: client, steps: steps, reason: reason, submittedAt: submittedAt))
     }
@@ -72,6 +80,36 @@ import FakeCoreKit
         #expect(terminal.typed.isEmpty)
     }
 
+    /// The answer lets Core type into the session: it is held to the checks of a typed line.
+    @Test func anEmptyLineIsNotVouchedForUnderADialogOrAfterALateStart() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        terminal.startedAt = Date(timeIntervalSinceNow: -10)
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        terminal.startedAt = Date(timeIntervalSinceNow: -60)
+        try asks(server, store)
+        #expect(await waitUntil { store.session("s1")?.question?.id == "p9" })
+        server.broadcast(request("t2", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers.last == "t2 failed" })
+    }
+
+    /// The words to wind down are for the engine that worked when they were asked for.
+    @Test(arguments: [nil, SwitchPhase.stopping, .reading, .starting])
+    func windDownStopsWhenTheEngineChangesBetweenTheWordsAndReturn(_ phase: SwitchPhase?) async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        store.questions.enterDelay = .milliseconds(500)
+        terminal.onType = {
+            terminal.onType = nil
+            var changed = store.session("s1")!
+            if let phase { changed.switching = Switching(to: .codex, phase: phase) } else { changed.agent = .codex }
+            server.broadcast(.sessionChanged(changed))
+        }
+        try await finishing(server, store)
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        #expect(terminal.typed == [steps[0]])
+    }
+
     private func asks(_ server: FakeCoreServer, _ store: AppStore) throws {
         var asking = try #require(store.session("s1"))
         asking.question = Question(id: "p9", kind: .permission, title: "Wants to run a command", text: "ls", detail: "ls", yesNo: true)
@@ -84,6 +122,20 @@ import FakeCoreKit
         try asks(server, store)
         #expect(await waitUntil { store.session("s1")?.question?.id == "p9" })
         server.broadcast(request("t1", client: store.terminalClientId))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// Of some dialogs only a notice comes: the session waits in its terminal, without a question.
+    @Test(arguments: ["limit_reset", "wind_down", "check_empty"])
+    func nothingIsTypedIntoADialogThatHasNoQuestion(_ reason: String) async throws {
+        let (server, store, terminal) = try await loaded(); defer { server.stop(); store.stop() }
+        var session = try #require(store.session("s1"))
+        session.state = .waitingOnMe
+        session.waitingReason = .terminal
+        server.broadcast(.sessionChanged(session))
+        #expect(await waitUntil { store.session("s1")?.waitingReason == .terminal })
+        server.broadcast(request("t1", client: store.terminalClientId, reason: reason))
         #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
         #expect(terminal.typed.isEmpty)
     }
@@ -117,6 +169,79 @@ import FakeCoreKit
         terminal.canType = false
         server.broadcast(request("t2", client: store.terminalClientId))
         #expect(await waitUntil { server.state.typedAnswers.last == "t2 no_terminal" })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// The clean cutoff: the steps are typed after a turn, with no limit stop to say so.
+    @Test func windDownIsTypedWithoutALimit() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        try await finishing(server, store)
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 typed"] })
+        #expect(terminal.typed == steps)
+    }
+
+    /// Without a switch that waits for the turn, nobody wants the words any more.
+    @Test(arguments: [nil, SwitchPhase.stopping, .reading, .asks, .starting])
+    func windDownIsNotTypedUnlessTheSwitchStillWaits(_ phase: SwitchPhase?) async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        if let phase {
+            var changed = try #require(store.session("s1"))
+            changed.switching = Switching(to: .codex, phase: phase)
+            server.broadcast(.sessionChanged(changed))
+            #expect(await waitUntil { store.session("s1")?.switching != nil })
+        }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    @Test func windDownIsNotTypedOverTheOwnersText() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        terminal.lineClear = false
+        try await finishing(server, store)
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 owner_input"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// The check of the line types nothing, even when steps came with it, and says whether the line is empty.
+    @Test func anEmptyLineIsAnsweredWithoutTyping() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 typed"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    @Test func checkEmptyIsAnsweredWithoutALimit() async throws {
+        let (server, store, _) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 typed"] })
+    }
+
+    @Test func aHalfTypedLineIsAnswered() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        terminal.lineClear = false
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "check_empty"))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 owner_input"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// A reset still needs the mark of its limit; the two new reasons do not.
+    @Test func limitResetStillNeedsItsMark() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 no_mark"] })
+        #expect(terminal.typed.isEmpty)
+    }
+
+    /// Without the time of the last message, neither new reason can tell that the program started before it.
+    @Test func withoutSubmittedAtBothNewReasonsFail() async throws {
+        let (server, store, terminal) = try await loaded(stopped: false); defer { server.stop(); store.stop() }
+        server.broadcast(request("t1", client: store.terminalClientId, reason: "wind_down", submittedAt: nil))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed"] })
+        server.broadcast(request("t2", client: store.terminalClientId, reason: "check_empty", submittedAt: nil))
+        #expect(await waitUntil { server.state.typedAnswers == ["t1 failed", "t2 failed"] })
         #expect(terminal.typed.isEmpty)
     }
 }

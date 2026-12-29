@@ -480,6 +480,26 @@ pub fn swatch(css: &str) -> gtk::Box {
     dot
 }
 
+/// The name of the widget inside `container` that has the keyboard.
+pub fn focused_name(container: &impl IsA<gtk::Widget>) -> Option<glib::GString> {
+    let focus = container.root().and_then(|root| root.focus())?;
+    focus.is_ancestor(container).then(|| focus.widget_name())
+}
+
+pub fn find_named(container: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    let mut child = container.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == name {
+            return Some(widget);
+        }
+        if let Some(found) = find_named(&widget, name) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
 /// Children side by side, continued on the next line when the width ends.
 pub fn wrap_box(column_spacing: i32, row_spacing: i32) -> gtk::Box {
     let layout = glib::Object::new::<wrap::WrapLayout>();

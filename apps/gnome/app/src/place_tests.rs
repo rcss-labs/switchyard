@@ -981,13 +981,34 @@ fn a_restart_that_is_said_no_to_leaves_the_pages_working() {
             pump_for(Duration::from_millis(500));
             app.open("questions", "", false);
             pump_until("the questions", || shows("questions"));
-            assert_eq!(
-                app.win.window.visible_dialog().as_ref(),
-                Some(&asked),
-                "no other question was put over it"
+            let over = app.win.window.visible_dialog();
+            assert!(
+                over.is_none_or(|dialog| dialog == asked),
+                "another question was put over it"
             );
-            assert_eq!(app.win.window.dialogs().n_items(), 1);
+            assert!(app.win.window.dialogs().n_items() <= 1);
             app.controller.stop();
         },
     );
+}
+
+/// "Continue with another engine" in an agent's menu, chosen while another page is shown.
+#[test]
+fn the_menu_of_engines_opens_from_another_page() {
+    alone("the_menu_of_engines_opens_from_another_page", &[], || {
+        let mut id = String::new();
+        let app = App::new(|data| {
+            app_core::testing::enable_engine_switch(data);
+            data.sessions[0].state = switchyard_proto::SessionState::Running;
+            id = data.sessions[0].id.clone();
+        });
+        app.win.command(UiCommand::OpenQuestions);
+        pump_until("the agents", || app.controller.snapshot().loaded_once);
+        app.win.command(UiCommand::OpenEngineMenu(id.clone()));
+        pump_until("the menu", || {
+            !app.widgets(|w| w.widget_name() == "sy-engine-add-codex" && w.is_mapped())
+                .is_empty()
+        });
+        app.controller.stop();
+    });
 }

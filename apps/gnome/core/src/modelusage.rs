@@ -4,6 +4,7 @@
 
 use crate::agent_kinds::Kind;
 use crate::api_types::{UsageHistory, UsageSession, DELETED_AGENT};
+use crate::usage::engine_of;
 use crate::usage::{known_model, model_label, Metric, NOT_AVAILABLE};
 use chrono::{Duration, NaiveDate};
 use std::cmp::Ordering;
@@ -220,7 +221,7 @@ impl ModelReport {
                 });
                 let tools: BTreeSet<Kind> = entries
                     .iter()
-                    .filter_map(|e| sessions.get(e.session_id.as_str()).and_then(|s| s.agent))
+                    .filter_map(|e| engine_of(e, sessions.get(e.session_id.as_str()).copied()))
                     .collect();
                 let tools_count = tools.len();
                 let tool = (tools.len() == 1)
@@ -587,6 +588,7 @@ mod tests {
         UsageEntry {
             day: today(),
             session_id: "s1".into(),
+            agent: None,
             model: model.map(str::to_string),
             usage: TokenUsage {
                 input_tokens: 100,
@@ -725,6 +727,7 @@ mod tests {
         UsageEntry {
             day: day.parse().unwrap(),
             session_id: id.into(),
+            agent: None,
             model: Some(model.into()),
             usage: TokenUsage {
                 input_tokens: input,

@@ -77,7 +77,8 @@ pub(super) struct Planner {
     touched: AtomicBool,
     unwritten: AtomicBool,
     writing: AtomicBool,
-    disk: Mutex<()>,
+    /// Held while the files are written; true when Core has written them for the last time.
+    disk: Mutex<bool>,
     /// What was last read of who works inside each agent.
     workers: Mutex<HashMap<String, Vec<Worker>>>,
     reading: AtomicBool,
@@ -890,8 +891,9 @@ impl Engine {
 
     /// False when it could not be written; then it is still to write.
     fn plan_write(&self) -> bool {
-        let _one = self.plan.disk.lock().unwrap();
-        if !self.plan.unwritten.swap(false, Ordering::SeqCst) {
+        let ended = self.plan.disk.lock().unwrap();
+        // The files may be another Core's by now.
+        if !self.plan.unwritten.swap(false, Ordering::SeqCst) || *ended {
             return true;
         }
         let kept = self.plan.kept.lock().unwrap().clone();
@@ -914,8 +916,10 @@ impl Engine {
         }
     }
 
-    /// Everything that is not written yet, before Core ends.
+    /// Everything that is not written yet, before Core ends. Nothing is written after it, also not
+    /// by a look at the plan that is still under way.
     pub(super) fn plan_flush(&self) {
         self.plan_write();
+        *self.plan.disk.lock().unwrap() = true;
     }
 }

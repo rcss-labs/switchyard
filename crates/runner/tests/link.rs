@@ -1012,6 +1012,31 @@ async fn new_launch_stops_the_old_run_first() {
 }
 
 #[tokio::test]
+async fn a_history_is_not_written_while_the_run_of_the_session_is_there() {
+    let f = start_runner_with(|c| {
+        fast()(c);
+        c.history_wait = Duration::from_millis(500);
+    });
+    let link = linked(&f, CORE_A).await;
+    let mut run = FakeRun::connect(f.dir.path()).await;
+    offer(&link, "s1", "r1", 1).await.unwrap();
+    run.claim("s1").await.unwrap();
+    run.started("r1", CLI_PID).await.unwrap();
+    let write = |session: &str| {
+        let args = json!({"op": "write_handover", "session_id": session});
+        json!({"op": "write_handover", "args": args})
+    };
+
+    let err = link.call("runner.exec", write("s1"), T).await.unwrap_err();
+    assert!(err.message.contains("still runs"), "{}", err.message);
+    // The runs of other agents are not waited for.
+    link.call("runner.exec", write("s2"), T).await.unwrap();
+    run.exited("s1", "r1", "stopped").await.unwrap();
+    let answer = link.call("runner.exec", write("s1"), T).await.unwrap();
+    assert_eq!(answer["op"], "write_handover");
+}
+
+#[tokio::test]
 async fn an_old_run_that_will_not_stop_blocks_the_new_launch_and_keeps_the_offer() {
     let f = start_runner_with(fast());
     let link = linked(&f, CORE_A).await;

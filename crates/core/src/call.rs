@@ -510,6 +510,11 @@ calls! {
         SessionsAnswer(AnswerQuestion) = "sessions.answer",
         SessionsContinue(IdParams) = "sessions.continue",
         SessionsTell(TellSession) = "sessions.tell",
+        SessionsSwitchOptions(IdParams) = "sessions.switch_options",
+        SessionsSwitchEngine(switchyard_proto::SwitchEngine) = "sessions.switch_engine",
+        SessionsSwitchCancel(IdParams) = "sessions.switch_cancel",
+        SessionsConversation(switchyard_proto::AgentConversation) = "sessions.conversation",
+        SessionsOnLimit(switchyard_proto::SetOnLimit) = "sessions.on_limit",
         SessionsCircles(IdParams) = "sessions.circles",
         HookStatusLine(StatusLineReport) = "hook.status_line",
         CollisionsDiff(IdParams) = "collisions.diff",
@@ -846,6 +851,16 @@ impl Call {
             Call::SessionsTell(t) if !id_ok(&t.id) || t.text.len() > 16 * 1024 => {
                 bad("id must be 1 to 256 characters and the text at most 16 KB")
             }
+            Call::SessionsSwitchEngine(s)
+                if !id_ok(&s.id) || s.remark.as_ref().is_some_and(|r| r.len() > 16 * 1024) =>
+            {
+                bad("id must be 1 to 256 characters and the remark at most 16 KB")
+            }
+            Call::SessionsSwitchOptions(p) | Call::SessionsSwitchCancel(p) if !id_ok(&p.id) => {
+                bad("id must be 1 to 256 characters")
+            }
+            Call::SessionsConversation(c) if !id_ok(&c.id) => bad("id must be 1 to 256 characters"),
+            Call::SessionsOnLimit(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::RunsClaim(c)
                 if !id_ok(&c.session_id) || c.client_id.as_deref().is_some_and(|id| !id_ok(id)) =>
             {
@@ -1027,6 +1042,17 @@ mod tests {
             ("hold.start", json!({"minutes": 60})),
             ("hold.release", json!({})),
             ("sessions.get", id.clone()),
+            ("sessions.switch_options", id.clone()),
+            (
+                "sessions.switch_engine",
+                json!({"id": "s", "agent": "codex"}),
+            ),
+            ("sessions.switch_cancel", id.clone()),
+            (
+                "sessions.conversation",
+                json!({"id": "s", "agent": "claude"}),
+            ),
+            ("sessions.on_limit", id.clone()),
             ("sessions.create", json!({"workspace": {"kind": "scratch"}})),
             (
                 "agents.open",
@@ -1214,6 +1240,11 @@ mod tests {
         for m in [
             PULLS_GET,
             PULLS_SET_URL,
+            SESSIONS_SWITCH_OPTIONS,
+            SESSIONS_SWITCH_ENGINE,
+            SESSIONS_SWITCH_CANCEL,
+            SESSIONS_CONVERSATION,
+            SESSIONS_ON_LIMIT,
             PULLS_LOG,
             PULLS_SEND,
             PULLS_READY,
@@ -1322,6 +1353,48 @@ mod tests {
                 err.is_none_or(|e| e.code != error_code::METHOD_NOT_FOUND),
                 "{m} is not routed"
             );
+        }
+    }
+
+    #[test]
+    fn a_switch_remark_is_bounded_and_kept_out_of_debug_output() {
+        let params = json!({"id": "s", "agent": "codex", "remark": "private-remark-text"});
+        let call = Call::parse("sessions.switch_engine", &params).unwrap();
+        call.validate().unwrap();
+        assert!(!format!("{call:?}").contains("private-remark-text"));
+        let at_limit = json!({"id": "s", "agent": "codex", "remark": "x".repeat(16 * 1024)});
+        Call::parse("sessions.switch_engine", &at_limit)
+            .unwrap()
+            .validate()
+            .unwrap();
+        let too_long = json!({"id": "s", "agent": "codex", "remark": "x".repeat(16 * 1024 + 1)});
+        let refused = Call::parse("sessions.switch_engine", &too_long)
+            .unwrap()
+            .validate()
+            .unwrap_err();
+        assert_eq!(refused.code, error_code::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn a_switch_call_refuses_an_empty_or_long_id() {
+        let long = "x".repeat(257);
+        let calls = [
+            ("sessions.switch_options", json!({})),
+            ("sessions.switch_engine", json!({"agent": "codex"})),
+            ("sessions.switch_cancel", json!({})),
+            ("sessions.conversation", json!({"agent": "claude"})),
+            ("sessions.on_limit", json!({})),
+        ];
+        for (method, params) in calls {
+            for id in ["", long.as_str()] {
+                let mut with_id = params.clone();
+                with_id["id"] = json!(id);
+                let refused = Call::parse(method, &with_id)
+                    .unwrap()
+                    .validate()
+                    .unwrap_err();
+                assert_eq!(refused.code, error_code::INVALID_PARAMS, "{method}");
+            }
         }
     }
 

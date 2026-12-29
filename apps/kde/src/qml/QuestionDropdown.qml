@@ -7,6 +7,8 @@ import org.kde.kirigami as Kirigami
 /// so it is cut back by `covered`; its size never changes. Everything an agent wrote is shown as plain text.
 FocusScope {
     id: drop
+    /// "Show in terminal" was pressed.
+    signal terminalAsked()
     objectName: "questionDropdown"
     property real maximumHeight: 0
     readonly property bool shown: app.question.open
@@ -192,7 +194,7 @@ FocusScope {
                 objectName: "showInTerminal"
                 text: "Show in terminal"
                 icon.name: "utilities-terminal-symbolic"
-                onClicked: app.question.showInTerminal()
+                onClicked: { drop.terminalAsked(); app.question.showInTerminal() }
             }
         }
     }

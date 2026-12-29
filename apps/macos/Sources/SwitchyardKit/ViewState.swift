@@ -27,6 +27,8 @@ public struct ViewState: Codable, Equatable, Sendable {
     /// Bundles added to a running agent that it was not told of yet, and those that could not be told.
     public var bundlesToTell: [String]?
     public var bundlesUntold: [String]?
+    /// The engines whose sheet has said that the conversation is given to them.
+    public var enginesTold: [String]?
     public init() {}
 }
 

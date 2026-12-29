@@ -620,6 +620,7 @@ mod tests {
             session_id: session.id.clone(),
             event: name.into(),
             payload,
+            run_id: None,
         };
         recorder.hook(&session, &event, at(second));
     }
@@ -639,6 +640,7 @@ mod tests {
                 session_id: "a".into(),
                 event: name.into(),
                 payload: json!({"tool_name": "shell"}),
+                run_id: None,
             };
             recorder.hook(&agent, &event, at(second));
         };

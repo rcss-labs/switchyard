@@ -189,6 +189,7 @@ struct InfoTab: View {
             VStack(alignment: .leading, spacing: 20) {
                 StepsCard(session: session)
                 details
+                limitSection
                 lfsNote
                 pullSection
                 usageSection
@@ -197,6 +198,28 @@ struct InfoTab: View {
             }
         }
         .sheet(isPresented: $showLink) { LinkTicketSheet(session: session) }
+    }
+
+    /// The limit choice of this agent. Until the owner changes it here it follows the Settings default.
+    @ViewBuilder private var limitSection: some View {
+        if store.engineSwitch.supported {
+            let engines = store.engineSwitch
+            let current = engines.limitChoice(session)
+            let id = session.id
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("At a limit").font(.headline)
+                    Text(current.source == .settings ? "From Settings" : "Set for this agent").foregroundStyle(.secondary)
+                    if current.source == .agent {
+                        Button("Use the default") { Task { _ = await store.run { try await engines.choose(id, nil) } } }.buttonStyle(.link)
+                    }
+                }
+                // Read when asked, not when drawn: a second change is built on the first.
+                LimitChoiceView(priority: "Priority", value: Binding(get: { engines.limitChoice(store.session(id) ?? session).value }, set: { newValue in
+                    Task { _ = await store.run { try await engines.choose(id, newValue) } }
+                }))
+            }
+        }
     }
 
     /// A pull request that Core does not know of is named here.

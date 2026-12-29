@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/conversation",
     "crates/proto",
     "crates/store",
     "crates/workspace",
@@ -17,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.32"
+version = "0.1.33"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/rcss-labs/switchyard"
@@ -41,6 +42,7 @@ switchyard-workspace = { path = "crates/workspace" }
 switchyard-secrets = { path = "crates/secrets" }
 switchyard-intake = { path = "crates/intake" }
 switchyard-search = { path = "crates/search" }
+switchyard-conversation = { path = "crates/conversation" }
 switchyard-usage = { path = "crates/usage" }
 switchyard-extensions = { path = "crates/extensions" }
 switchyard-update = { path = "crates/update" }

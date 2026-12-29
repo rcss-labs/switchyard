@@ -6,10 +6,14 @@ use switchyard_proto::{AgentKind, Session, UsageTotals};
 impl Engine {
     /// Adds what the totals of a `Usage` event grew by to today.
     pub(crate) fn agent_usage(&self, session: &Session, payload: &Value) -> Result<(), RpcError> {
-        match session.agent {
-            // What these used is read from their logs.
-            AgentKind::Claude | AgentKind::Codex => return Ok(()),
-            AgentKind::Opencode => {}
+        // What the others used is read from their logs. A paused OpenCode may still report.
+        let has_opencode = session.agent == AgentKind::Opencode
+            || session
+                .engines
+                .iter()
+                .any(|tab| tab.agent == AgentKind::Opencode);
+        if !has_opencode {
+            return Ok(());
         }
         let totals: UsageTotals = serde_json::from_value(payload.clone())
             .map_err(|e| invalid(format!("the usage cannot be read: {e}")))?;
@@ -18,7 +22,7 @@ impl Engine {
         }
         let day = self.zone().day_of(self.now());
         self.store
-            .count_usage(&session.id, day, &totals)
+            .count_usage(&session.id, AgentKind::Opencode, day, &totals)
             .map_err(store_err)?;
         let total = self
             .store

@@ -23,6 +23,7 @@ pub use creds::{YumdrakeEnv, YumdrakeGap};
 mod digest;
 mod ext;
 mod files_seen;
+mod handover;
 mod hold;
 pub use hold::MeetingHold;
 mod hooks;
@@ -34,8 +35,10 @@ mod logs;
 mod machine;
 mod monitor;
 mod oldtmux;
+mod on_limit;
 mod opencode;
 mod own_file;
+mod paused;
 mod plan;
 mod procs;
 mod programs;
@@ -52,6 +55,7 @@ pub(crate) mod servers;
 mod sessions;
 mod slack_marks;
 mod suggest;
+mod switch;
 mod taught;
 mod teach;
 mod teach_files;
@@ -66,6 +70,7 @@ mod tunnels;
 pub mod updates;
 mod usage;
 mod usage_history;
+mod wind_down;
 mod yumdrake;
 
 use crate::api::{Api, Scope};
@@ -224,6 +229,7 @@ pub struct Engine {
     pulls: pulls::Pulls,
     /// The index of old conversations.
     search: search::Searcher,
+    switches: switch::Switches,
     circles: circles::Watcher,
     collisions: collisions::Collisions,
     limits: limits::LimitsWatch,
@@ -285,6 +291,7 @@ impl Engine {
             logs: Default::default(),
             pulls,
             search,
+            switches: Default::default(),
             workers: Arc::default(),
             cfg,
             store,
@@ -549,6 +556,7 @@ impl Api for Engine {
     fn capabilities(&self) -> Vec<String> {
         [
             switchyard_proto::CAPABILITY_DIRECT_TERMINAL,
+            switchyard_proto::CAPABILITY_ENGINE_SWITCH,
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
             switchyard_proto::CAPABILITY_CIRCLES,
@@ -667,6 +675,7 @@ impl Api for Engine {
             // From a Runner's link: the dispatcher checked that the session is on that host.
             Call::RunsExited(p) => {
                 self.wait_recovered().await;
+                self.note_hosts_word(&p);
                 self.runs_exited(p)
             }
             Call::RunsStarted(p) => match scope {
@@ -685,6 +694,11 @@ impl Api for Engine {
             | Call::RunsStopAll(_)
             | Call::TerminalsRegister(_)
             | Call::ConnectorsConnect(_) => Err(unknown_method(&call)),
+            Call::SessionsConversation(p) => self.conversation_page(p).await,
+            Call::SessionsSwitchOptions(p) => self.switch_options(&p.id).await,
+            Call::SessionsSwitchEngine(p) => self.switch_engine(p).await,
+            Call::SessionsSwitchCancel(p) => self.switch_cancel(&p.id),
+            Call::SessionsOnLimit(p) => self.sessions_on_limit(p),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
@@ -832,6 +846,7 @@ impl Api for Engine {
     }
 
     async fn shutdown(&self) {
+        self.switches.stop();
         self.suggest.stop();
         self.digests.stop();
         self.checks.headless.stop();

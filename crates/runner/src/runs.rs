@@ -814,6 +814,30 @@ impl Hub {
         .unwrap_or(true)
     }
 
+    /// Whether the session has no run and nothing of one is left, waited for up to `limit`.
+    pub async fn gone_within(&self, session_id: &str, limit: Duration) -> bool {
+        let gone = async {
+            loop {
+                {
+                    let _gate = self.sweep_gate.lock().await;
+                    let running = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .runs
+                        .values()
+                        .any(|r| r.session_id == session_id);
+                    // The lock of the state is not held over the sweep.
+                    if !running && !self.something_remains(session_id).await {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(limit, gone).await.is_ok()
+    }
+
     fn release_claim(&self, session_id: &str, token: u64) {
         let mut st = self.state.lock().unwrap();
         if let Some(o) = st.offers.get_mut(session_id).filter(|o| o.token == token) {

@@ -1973,8 +1973,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "switchyard-conversation"
+version = "0.1.33"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "switchyard-proto",
+ "tempfile",
+]
+
+[[package]]
 name = "switchyard-core"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1986,6 +1997,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "switchyard-conversation",
  "switchyard-extensions",
  "switchyard-intake",
  "switchyard-proto",
@@ -2009,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-extensions"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "libc",
  "serde",
@@ -2021,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-intake"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2041,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-launcher"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "serde_json",
  "switchyard-proto",
@@ -2053,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-proto"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2066,7 +2078,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-runner"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2075,6 +2087,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "switchyard-conversation",
  "switchyard-proto",
  "switchyard-usage",
  "switchyard-workspace",
@@ -2089,12 +2102,13 @@ dependencies = [
 
 [[package]]
 name = "switchyard-search"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "rusqlite",
  "serde",
  "serde_json",
+ "switchyard-conversation",
  "switchyard-proto",
  "tempfile",
  "thiserror",
@@ -2103,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-secrets"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "serde",
@@ -2117,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-store"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -2132,7 +2146,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-update"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2146,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-usage"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "serde",
@@ -2157,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-workspace"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "chrono",
  "flate2",
@@ -2972,7 +2986,7 @@ dependencies = [
 
 [[package]]
 name = "yard"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2994,6 +3008,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "stringprep",
+ "switchyard-conversation",
  "switchyard-core",
  "switchyard-intake",
  "switchyard-proto",

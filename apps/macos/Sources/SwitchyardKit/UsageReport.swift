@@ -179,6 +179,8 @@ public struct UsageReport: Equatable, Sendable {
     /// Said under the chart when OpenCode has usage in the period: its totals are OpenCode's own count.
     public var openCodeNote: String? { period.seen.contains(.opencode) ? "As OpenCode counts it." : nil }
     private let modelSums: [String: ModelSum]
+    /// Each engine's own part of the entries, by its name.
+    private let toolSums: [String: ModelSum]
     public let sessionCount: Int
     public let finishedCount: Int
     public let pullRequestCount: Int
@@ -199,7 +201,7 @@ public struct UsageReport: Equatable, Sendable {
         let sessions = Dictionary(history.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         struct Sum { var cost: Double?, tokens: UInt64?, modelCost: [String: Double] = [:] }
         // Per model, from the entries themselves: a session's cost is not given to the model that cost it most.
-        var perModel: [String: ModelSum] = [:]
+        var perModel: [String: ModelSum] = [:], perTool: [String: ModelSum] = [:]
         /// An entry made only of unpriced models says nothing about cost; its tokens are still real.
         func costKnown(_ u: TokenUsage) -> Bool { u.unpricedModels.isEmpty || u.estimatedCostUsd > 0 }
         var periodTally = UsageDay(day: history.to, date: history.to.date(calendar: calendar))
@@ -213,13 +215,19 @@ public struct UsageReport: Equatable, Sendable {
             if costKnown(e.usage) { s.cost = (s.cost ?? 0) + e.usage.estimatedCostUsd; anyCost += e.usage.estimatedCostUsd; anyCostKnown = true }
             s.tokens = (s.tokens ?? 0) + tokens; anyTokens += tokens
             if let model = e.model { s.modelCost[model, default: 0] += e.usage.estimatedCostUsd }
-            let agent = sessions[e.sessionId]?.agent
+            let agent = e.agent ?? sessions[e.sessionId]?.agent
             let bucket = UsageBucket(agent)
             var m = perModel[ModelName.display(e.model), default: ModelSum()]
             if costKnown(e.usage) { m.cost = (m.cost ?? 0) + e.usage.estimatedCostUsd }
             m.tokens += tokens
             if let agent { m.tools.insert(agent) }
             perModel[ModelName.display(e.model)] = m
+            let tool = agent?.displayName ?? UsageBucket.deletedLabel
+            var t = perTool[tool, default: ModelSum()]
+            if costKnown(e.usage) { t.cost = (t.cost ?? 0) + e.usage.estimatedCostUsd }
+            t.tokens += tokens
+            if let agent { t.tools.insert(agent) }
+            perTool[tool] = t
             perSession[e.sessionId] = s
             periodTally.add(e.usage, to: bucket)
             if var d = byDay[e.day] { d.add(e.usage, to: bucket); byDay[e.day] = d }
@@ -242,6 +250,7 @@ public struct UsageReport: Equatable, Sendable {
                             workedSeconds: nil, waitedSeconds: nil, cost: sum.cost, tokens: sum.tokens, pullRequest: false)
         }
         modelSums = perModel
+        toolSums = perTool
         func total(_ values: [UInt64?]) -> UInt64? { let known = values.compactMap { $0 }; return known.isEmpty ? nil : known.reduce(0, +) }
         workedSeconds = total(history.sessions.map(\.workedSeconds))
         waitedSeconds = total(history.sessions.map(\.waitedSeconds))
@@ -271,8 +280,9 @@ public struct UsageReport: Equatable, Sendable {
             UsageGroup(id: id, name: name, tool: tools.count == 1 ? tools.first : nil, value: value, share: total > 0 ? value / total : 0)
         }
         func ordered(_ groups: [UsageGroup]) -> [UsageGroup] { groups.sorted { ($0.value, $1.name, $1.id) > ($1.value, $0.name, $0.id) } }
-        if grouping == .model {
-            let known = modelSums.compactMap { name, m -> (String, Double, Set<AgentKind>)? in
+        // Tools from the entries: an agent that switched engines is shown under each of them.
+        if grouping == .model || grouping == .tool {
+            let known = (grouping == .model ? modelSums : toolSums).compactMap { name, m -> (String, Double, Set<AgentKind>)? in
                 let v = metric == .cost ? m.cost : Double(m.tokens)
                 return v.map { (name, $0, m.tools) }
             }
@@ -284,7 +294,7 @@ public struct UsageReport: Equatable, Sendable {
         if grouping == .agent {
             return ordered(known.map { group(id: $0.id, name: $0.name, value: value($0, metric) ?? 0, tools: $0.tool.map { [$0] } ?? [], total: total) })
         }
-        func key(_ r: UsageRow) -> String { grouping == .tool ? r.toolName : r.tool == nil ? UsageBucket.deletedLabel : r.repositoryLabel }
+        func key(_ r: UsageRow) -> String { r.tool == nil ? UsageBucket.deletedLabel : r.repositoryLabel }
         return ordered(Dictionary(grouping: known, by: key).map { name, members in
             group(id: name, name: name, value: members.reduce(0) { $0 + (value($1, metric) ?? 0) }, tools: Set(members.compactMap(\.tool)), total: total)
         })

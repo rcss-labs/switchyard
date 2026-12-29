@@ -17,6 +17,9 @@ fn session(
 ) -> Session {
     Session {
         progress: None,
+        engines: Vec::new(),
+        switching: None,
+        on_limit: None,
         circles: None,
         circles_quiet: false,
         collisions: 0,

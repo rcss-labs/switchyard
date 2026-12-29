@@ -1,6 +1,7 @@
 //! The limits of the plans (docs/api.md, "Limits"): what the card says, and when the line after a
 //! reset may be typed. A figure that no tool told is not known: nothing here estimates one. No GTK.
 
+use crate::agent_kinds::Kind;
 use crate::state::AppState;
 use chrono::{DateTime, Local, Utc};
 use switchyard_proto::*;
@@ -232,6 +233,34 @@ fn is_report(sequence: &str) -> bool {
 
 // ----- typing after a reset -----
 
+/// What a `terminal_type` asks of this app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeReason {
+    /// The limit has reset: the line goes after the mark of the limit.
+    LimitReset,
+    /// The agent finishes its turn, then its engine is switched: there is no limit to mark.
+    WindDown,
+    /// Only an answer, whether the line is empty: nothing is typed.
+    CheckEmpty,
+}
+
+impl TypeReason {
+    /// The reason of a request, or None for one this app does not know.
+    pub fn parse(word: &str) -> Option<TypeReason> {
+        match word {
+            TYPE_LIMIT_RESET => Some(TypeReason::LimitReset),
+            TYPE_WIND_DOWN => Some(TypeReason::WindDown),
+            TYPE_CHECK_EMPTY => Some(TypeReason::CheckEmpty),
+            _ => None,
+        }
+    }
+
+    /// Only the reset is typed after a limit, so only it needs the limit's mark.
+    pub fn needs_limit_mark(self) -> bool {
+        self == TypeReason::LimitReset
+    }
+}
+
 /// Core's `terminal_type` for this app.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeRequest {
@@ -240,6 +269,33 @@ pub struct TypeRequest {
     pub steps: Vec<Step>,
     /// When the agent last took a message; None: not known.
     pub submitted_at: Option<DateTime<Utc>>,
+    pub reason: TypeReason,
+}
+
+/// A wind-down is typed only while the switch waits for the agent to finish; a phase that is not
+/// known leaves no switch here.
+pub fn wind_down_starts(phase: Option<SwitchPhase>) -> Result<(), NotTyped> {
+    match phase {
+        Some(SwitchPhase::Finishing) => Ok(()),
+        _ => Err(NotTyped::Failed),
+    }
+}
+
+/// The check of a wind-down before each step. It stops when the engine is no longer the one it
+/// started with, or when the switch is past waiting for the agent to finish.
+pub fn wind_down_holds(
+    started: Kind,
+    now: Option<Kind>,
+    phase: Option<SwitchPhase>,
+) -> Result<(), NotTyped> {
+    let moving = matches!(
+        phase,
+        Some(SwitchPhase::Stopping | SwitchPhase::Reading | SwitchPhase::Starting)
+    );
+    if now != Some(started) || moving {
+        return Err(NotTyped::Failed);
+    }
+    Ok(())
 }
 
 /// `terminals.typed`, `reason`.

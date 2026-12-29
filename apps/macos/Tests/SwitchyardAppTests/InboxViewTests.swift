@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
-import FakeCoreKit
+@testable import FakeCoreKit
 @testable import SwitchyardKit
 @testable import Switchyard
 
@@ -37,6 +37,37 @@ import FakeCoreKit
             try await settle()
         }
         #expect(store.sourceItem(id)?.seen == true && store.inboxSelection == id)
+    }
+
+    /// The list was as wide as a share of the row it is in, and the row's width followed the list's by a part of a
+    /// point: with this ticket, or this sentence alone, layout never ended.
+    @Test(arguments: [nil, "See the NAT gateway metrics page. A dashboard is enough We agreed in the review that a dashboard is not enough."])
+    func theTicketThatFrozeTheInboxIsOnScreenQuickly(onlyText: String?) async throws {
+        _ = NSApplication.shared
+        let server = FakeCoreServer(socketPath: "/tmp/sy-inbox-loop-\(getpid()).sock")
+        if let onlyText { _ = try server.state.mutateItem("i6") { $0.body = onlyText; $0.detail = nil } }
+        try server.start(); defer { server.stop() }
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: QuietNotifier())
+        let model = AppModel(store: store, terminals: TerminalRegistry())
+        store.start(); defer { store.stop() }
+        for _ in 0..<100 where !store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
+        store.route = .inbox
+        store.inboxSelection = "i6"
+        // A main thread that never ends its layout fails no expectation: end the run and say why.
+        let stuck = DispatchWorkItem { fatalError("the Inbox never finished its layout") }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: stuck)
+        defer { stuck.cancel() }
+        let began = Date()
+        // Wider than the CI machine's screen, where AppKit would cut it down.
+        let window = UnconstrainedWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 800), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: RootView().environment(store).environment(model))
+        window.setContentSize(NSSize(width: 1300, height: 800))
+        window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        defer { window.orderOut(nil) }
+        for _ in 0..<5 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(Date().timeIntervalSince(began) < 4, "it took \(Date().timeIntervalSince(began)) s")
     }
 }
 

@@ -54,6 +54,30 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
         #expect(r.groups(by: .agent, metric: .cost)[0].tool == .claude)
     }
 
+    /// An agent that switched engines: each entry is shown under the engine that made it, not under the session's current one.
+    @Test func usageOfASwitchedAgentIsShownUnderEachEngine() {
+        var claudeEntry = entry(22, "a", "claude-opus-5-5", usage(0, 10, 6))
+        claudeEntry.agent = .claude
+        var codexEntry = entry(22, "a", "gpt-5-codex", usage(0, 30, 3))
+        codexEntry.agent = .codex
+        let r = UsageReport(history(entries: [claudeEntry, codexEntry], sessions: [session("a", .codex)]), calendar: cal)
+        let byTool = r.groups(by: .tool, metric: .cost)
+        #expect(byTool.map(\.name) == ["Claude Code", "Codex"])
+        #expect(byTool.map(\.value) == [6, 3])
+    }
+
+    @Test func theToolListKeepsAKnownZeroAndTheNamesOfUnknownKinds() throws {
+        var other = entry(22, "a", "z-1", usage(0, 30, 2))
+        other.agent = try #require(AgentKind(rawValue: "zed"))
+        var free = entry(22, "a", "gpt-5-codex", usage(0, 10, 0))
+        free.agent = .codex
+        var unpriced = entry(22, "a", "x", usage(0, 5, 0, unpriced: ["x"]))
+        unpriced.agent = .openCode
+        let r = UsageReport(history(entries: [other, free, unpriced], sessions: [session("a", .claude)]), calendar: cal)
+        #expect(r.groups(by: .tool, metric: .cost).map(\.name) == ["zed", "Codex"])
+        #expect(r.groups(by: .tool, metric: .tokens).map(\.name) == ["zed", "Codex", "OpenCode"])
+    }
+
     @Test func workedAndWaitedAreNotAvailableWhenNothingWasRecorded() {
         let none = UsageReport(history(entries: [], sessions: [session("a", worked: nil, waited: nil)]), calendar: cal)
         #expect(none.workedSeconds == nil && none.waitedSeconds == nil)

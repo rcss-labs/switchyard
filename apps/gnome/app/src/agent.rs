@@ -6,13 +6,16 @@ use crate::answering::Answering;
 use crate::bundles_tab::BundlesTab;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
+use crate::engine_tabs::{on_answer, EngineTabs};
 use crate::environment_tab::EnvironmentTab;
 use crate::files_tab::FilesTab;
+use crate::limit_choice::{ChoiceView, Sender};
 use crate::panel::PanelHost;
 use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
 use crate::servers_tab::ServersTab;
 use crate::steps_view::StepsView;
+use crate::switch_offers::SwitchOffers;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
@@ -90,6 +93,8 @@ pub struct AgentView {
     /// The address field of the Info panel, while it has one.
     pull_address: RefCell<Option<adw::EntryRow>>,
     question: Rc<QuestionView>,
+    /// The tabs of the agent's engines and a paused conversation.
+    engines: Rc<EngineTabs>,
     /// The line under the header, which the orange bar takes the place of.
     divider: gtk::Separator,
     brief: MarkdownPane,
@@ -107,6 +112,10 @@ pub struct AgentView {
     info_sig: Cell<u64>,
     data_sig: Cell<u64>,
     watch: Rc<Watch>,
+    /// The switch at the limit line and the bar of a switch that waits.
+    offers: Rc<SwitchOffers>,
+    /// The choice at a limit of this agent, in the Info tab.
+    choice: Rc<ChoiceView>,
     notes: RefCell<Vec<Note>>,
     /// None until Core answered; an error is shown as one, never as "None".
     seen_extensions: RefCell<Option<Result<Vec<Extension>, String>>>,
@@ -156,6 +165,13 @@ impl AgentView {
         root.append(&watch_slot);
         let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
         root.append(&divider);
+        let engines = EngineTabs::new(ctx.clone());
+        root.append(&engines.bar);
+        // Over the terminal, under the dropdown of a question.
+        question.area.add_overlay(&engines.view);
+        engines
+            .view
+            .insert_after(&question.area, Some(&terminals.root));
 
         let brief = MarkdownPane::new();
 
@@ -201,6 +217,26 @@ impl AgentView {
         let servers = ServersTab::new(ctx.clone());
         let bundles = BundlesTab::new(ctx.clone());
         let watch = Watch::new(ctx.clone(), answering.clone());
+        let offers = SwitchOffers::new(ctx.clone(), engines.clone());
+        watch.attach_offers(&offers.root);
+        // The agent's own choice at a limit, sent for the agent whose id comes with each change.
+        let sender: Sender = {
+            let ctx = ctx.clone();
+            Rc::new(move |id: String, value, done| {
+                let (controller, report) = (ctx.controller.clone(), ctx.clone());
+                on_answer(
+                    move |sent| controller.set_on_limit(&id, value, sent),
+                    move |answer: app_core::RpcResult<Session>| match answer {
+                        Ok(_) => done(true),
+                        Err(e) => {
+                            report.report(&e);
+                            done(false)
+                        }
+                    },
+                );
+            })
+        };
+        let choice = ChoiceView::new(sender, true, "Priority");
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
             &question.area,
@@ -250,8 +286,11 @@ impl AgentView {
             marks,
             pull,
             watch,
+            offers,
+            choice,
             pull_address: RefCell::default(),
             question,
+            engines,
             divider,
             brief,
             diff_summary,
@@ -310,12 +349,27 @@ impl AgentView {
             let Some(view) = weak.upgrade() else { return };
             if view.question.is_open() {
                 view.panels.set_open(None);
+                view.engines.look(None);
             }
             view.cover();
         });
-        let terminals = view.terminals.clone();
-        view.panels
-            .set_on_inset(move |inset| terminals.set_inset(inset));
+        let weak = Rc::downgrade(&view);
+        view.engines.set_on_looked(move |by_itself| {
+            if let Some(view) = weak.upgrade() {
+                view.looked_at_engine(by_itself);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.question.set_on_show_terminal(move || {
+            if let Some(view) = weak.upgrade() {
+                view.engines.look(None);
+            }
+        });
+        let (terminals, paused) = (view.terminals.clone(), view.engines.view.clone());
+        view.panels.set_on_inset(move |inset| {
+            terminals.set_inset(inset);
+            paused.set_margin_end(inset);
+        });
         view
     }
 
@@ -361,6 +415,7 @@ impl AgentView {
             self.watch.set_agent(id);
             self.pull_address.borrow_mut().take();
         }
+        self.engines.restart();
         self.panels.set_open(panel);
         self.refresh(state);
         if panel.is_none() {
@@ -391,8 +446,11 @@ impl AgentView {
         self.refresh_insight(state);
         self.copy_removed.update(state, &session);
         self.watch.refresh(state);
+        self.offers.refresh(state, &session);
+        self.refresh_choice(state, &session);
         self.refresh_banner(&session);
         self.question.refresh();
+        self.engines.refresh(state, &session);
         self.refresh_pull(state, &session);
         self.workers
             .set_finished(app_core::questions::finished_turn(&session));
@@ -483,6 +541,9 @@ impl AgentView {
             Some(panel) => self.load_panel(panel),
             // However the panel was closed, typing goes to the agent again.
             None if self.question.is_open() => {}
+            None if self.engines.looking() => {
+                self.engines.view.grab_focus();
+            }
             None => {
                 if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
                     self.terminals.show(&session, true);
@@ -493,8 +554,33 @@ impl AgentView {
 
     /// The keyboard may be in what lies over the terminal: the terminal does not take it from there.
     fn cover(&self) {
-        self.terminals
-            .set_covered(self.panels.open().is_some() || self.question.is_open());
+        self.terminals.set_covered(
+            self.panels.open().is_some() || self.question.is_open() || self.engines.looking(),
+        );
+    }
+
+    /// A paused engine takes no typing: the keyboard does not stay in the terminal under it.
+    fn looked_at_engine(&self, by_itself: bool) {
+        let looking = self.engines.looking();
+        self.terminals.root.set_can_focus(!looking);
+        self.cover();
+        if self.panels.open().is_some() || self.question.is_open() {
+            return;
+        }
+        if looking {
+            self.engines.view.grab_focus();
+        } else if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
+            // As terminals::update_page: what happens by itself takes the keyboard from nothing else.
+            let taken = by_itself
+                && self
+                    .root
+                    .root()
+                    .and_then(|window| window.focus())
+                    .is_some_and(|f| {
+                        !f.is_ancestor(&self.terminals.root) && !f.is_ancestor(&self.engines.view)
+                    });
+            self.terminals.show(&session, !taken);
+        }
     }
 
     /// For screenshots: `ask`, the orange dropdown.
@@ -505,6 +591,28 @@ impl AgentView {
     /// The same for the desktop's search, whose Return may still be held.
     pub fn open_question_from_search(&self) {
         self.question.open_from_search();
+    }
+
+    /// The menu of the other engines, from the agent's menu.
+    pub fn open_engine_menu(&self, id: &str) {
+        // Another agent may have been chosen since this was asked for.
+        if self.current.borrow().as_deref() == Some(id) {
+            self.engines.open_menu();
+        }
+    }
+
+    /// The agent's choice at a limit: its own, else the one of Settings.
+    fn refresh_choice(&self, state: &AppState, session: &Session) {
+        let setting = state
+            .settings
+            .as_ref()
+            .map(|settings| settings.on_limit.clone())
+            .unwrap_or_default();
+        self.choice
+            .root
+            .set_visible(state.has(CAPABILITY_ENGINE_SWITCH));
+        self.choice
+            .refresh(&session.id, session.on_limit.clone(), setting);
     }
 
     /// For screenshots: the first answer of the open dropdown.
@@ -1046,6 +1154,7 @@ impl AgentView {
             &relative_time(session.created_at, chrono::Utc::now()),
         ));
         self.info.append(&facts);
+        self.info.append(&self.choice.root);
 
         let creds = group(
             "Credentials",

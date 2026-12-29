@@ -243,6 +243,9 @@ pub struct FakeData {
     pub tickets: super::FakeTickets,
     /// `servers.*`; `None` is an older Core.
     pub servers: Option<super::FakeServers>,
+    /// Switching the engine (`sessions.switch_*`, `sessions.conversation`, `sessions.on_limit`);
+    /// `None` is an older Core.
+    pub switch: Option<super::FakeSwitch>,
     /// `telemetry.*`; `None` is an older Core.
     pub telemetry: Option<super::FakeTelemetry>,
     pub later: super::FakeLater,
@@ -310,6 +313,7 @@ impl Default for FakeData {
             wanted_on_register: vec![],
             tickets: Default::default(),
             servers: None,
+            switch: None,
             telemetry: None,
             later: Default::default(),
             insight: Default::default(),
@@ -934,27 +938,37 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, (i64, String)>
 fn response(id: u64, outcome: Outcome) -> Response {
     match outcome {
         Ok(value) => Response::ok(id, value),
-        Err((code, message)) => match message.split_once(FIELD_MARK) {
-            Some((field, reason)) => Response::failure(
+        Err((code, message)) => match message.split_once(DATA_MARK) {
+            Some((data, reason)) => Response::failure(
                 Some(id),
                 switchyard_proto::RpcError {
                     code,
                     message: reason.into(),
-                    data: Some(json!({"field": field, "reason": reason})),
+                    data: serde_json::from_str(data).ok(),
                 },
             ),
-            _ => match message.split_once(COMMAND_MARK) {
-                Some((command, reason)) if code == error_code::CONNECTOR_REFUSED => {
-                    Response::failure(
-                        Some(id),
-                        switchyard_proto::RpcError {
-                            code,
-                            message: reason.into(),
-                            data: Some(json!({"reason": reason, "command": command})),
-                        },
-                    )
-                }
-                _ => Response::err(Some(id), code, message),
+            None => match message.split_once(FIELD_MARK) {
+                Some((field, reason)) => Response::failure(
+                    Some(id),
+                    switchyard_proto::RpcError {
+                        code,
+                        message: reason.into(),
+                        data: Some(json!({"field": field, "reason": reason})),
+                    },
+                ),
+                _ => match message.split_once(COMMAND_MARK) {
+                    Some((command, reason)) if code == error_code::CONNECTOR_REFUSED => {
+                        Response::failure(
+                            Some(id),
+                            switchyard_proto::RpcError {
+                                code,
+                                message: reason.into(),
+                                data: Some(json!({"reason": reason, "command": command})),
+                            },
+                        )
+                    }
+                    _ => Response::err(Some(id), code, message),
+                },
             },
         },
     }
@@ -963,6 +977,8 @@ fn response(id: u64, outcome: Outcome) -> Response {
 pub(super) const FIELD_MARK: char = '\u{1}';
 /// The same for what a refusal says to run.
 pub(super) const COMMAND_MARK: char = '\u{2}';
+/// Comes after the `data` of a refusal, as JSON, and before its message.
+pub(super) const DATA_MARK: char = '\u{3}';
 
 fn refused(field: &str, reason: impl std::fmt::Display) -> (i64, String) {
     (
@@ -1131,6 +1147,7 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
     let mut outcome = super::fake_plan::answer(data, method_name, params)
         .or_else(|| super::fake_tools::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_servers::answer(data, method_name, params, &mut events))
+        .or_else(|| super::fake_switch::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_calendar::answer(data, method_name, params, &mut events))
         .or_else(|| super::fake_telemetry::answer(data, method_name, params))
         .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
@@ -1192,6 +1209,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             if data.servers.is_some() {
                 can.push(CAPABILITY_SERVERS);
+            }
+            if data.switch.is_some() {
+                can.push(CAPABILITY_ENGINE_SWITCH);
             }
             if data.telemetry.is_some() {
                 can.push(switchyard_proto::CAPABILITY_TELEMETRY);
@@ -1404,6 +1424,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     .unwrap_or(data.settings.remote_control);
             let session = Session {
                 progress: None,
+                engines: Vec::new(),
+                switching: None,
+                on_limit: None,
                 circles: None,
                 circles_quiet: false,
                 collisions: 0,
@@ -1732,6 +1755,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         | TEACH_REFUSE => super::fake_012::dispatch(data, name, params, events),
         SETTINGS_GET => {
             let mut answer = json!(data.settings);
+            if let Some(order) = data.switch.as_ref().and_then(|s| s.limit_order.clone()) {
+                answer["on_limit"]["order"] = json!(order);
+            }
             if data.settings_without_remote_control {
                 if let Some(map) = answer.as_object_mut() {
                     map.remove("remote_control");

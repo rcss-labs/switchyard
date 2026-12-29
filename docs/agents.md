@@ -43,6 +43,118 @@ Below the agents in the sidebar is a section **Terminals**. A terminal there is 
 
 Terminals do not have tabs or splits, and there are no terminals on remote hosts in this version.
 
+## Go on with another engine
+
+An agent can go on with another engine. Claude Code, Codex and OpenCode are the three engines. Each engine has its own tab on the agent's screen. The first tab is the engine the agent started with. Going back to an engine opens its own conversation again.
+
+This is most useful at a limit. When the plan's limit stops an agent in the middle of its work, you can go on with another engine at once. The agent keeps its name, folder, branch, ticket, pull request and plan.
+
+**Tabs.** The tab bar sits right above the terminal. It is there even with one engine. Each engine has at most one tab, so there are at most three. Only one tab works at a time. The others are paused. You can read a paused tab, and you can continue in it.
+
+**Going on.** Press "+" on the tab bar, and choose the engine. The agent's menu has the same choice, "Continue with another engine". "+" is not shown when every engine has a tab. An engine that is not installed, is too old or cannot run on that computer is shown disabled, with the reason.
+
+**At a limit.** The line says so, with a button for each engine that can start:
+
+```
+Claude Code reached its limit. New at 18:40.
+[Continue with Codex]  [Continue with OpenCode]
+```
+
+An engine whose own limit is known to be reached is offered last, with "New at" and the time beside its button, or "At its limit" when the time is not known. To wait, do nothing.
+
+**While it works or asks you something.** Switchyard asks first:
+
+> Claude Code is working. Switching stops it in the middle of its turn.
+
+- **When it has finished** waits for the clean cutoff described under "Back to the preferred engine".
+- **Switch now** stops the engine in the middle of its turn.
+- **Cancel** keeps everything as it is.
+
+An open question is closed without an answer, and the handover says so.
+
+**The sheet.** Every switch opens a small sheet. It has an optional field, "Anything to add for Codex?", and the button "Continue with Codex". Whatever you write there goes into the first message of the new engine. Once for each engine, the sheet also says:
+
+> The conversation of this agent is given to Codex and its provider.
+
+**Paused tabs.** A tab that is not working shows its engine's conversation for reading. Commands and output are folded. The tab shows a bar:
+
+> Claude Code is paused.
+
+with the button "Continue here". When a limit stopped the engine, the bar also says "New at 18:40". You cannot type into a paused tab. "Continue here" is a switch like any other, with the same sheet and the same question.
+
+**If the new engine does not start.** Switchyard checks first that the new engine can start on that computer. If it cannot, nothing is stopped. If it fails after that, its tab shows the failure, with "Retry". The other tabs keep "Continue here".
+
+**What goes across.**
+
+- The conversation of the agent is given to the new engine and to its provider. Switchyard writes the whole conversation to a history file, and the new engine starts with a first message that holds the essentials and names that file.
+- Commands and subagents that the old engine left running end with it. The first message says so, and that the new engine starts again what it needs.
+- The model's hidden reasoning is not carried over. It cannot be moved between engines.
+- What belongs to an engine stays with it: its model choice, its permission mode, its "always allow" answers, its MCP servers and its skills.
+- The name, folder, branch, ticket, pull request, plan, files, servers, notices and Finish are shared by all tabs.
+- Usage and cost add up all engines. The usage screens show each engine's part under its own name.
+
+**The history file.** Switchyard writes `.switchyard/handover-AGENT_ID.md` in the agent's folder, on the computer where the agent runs. It is made anew at each switch. It holds every message, every command with its input, and every output, in order, numbered. Git leaves it out, as it leaves out the other files there. Only your user account can read it, and agents run as you, so they can read it too.
+
+- Text is whole where the engine's own record has it whole.
+- What the record does not have is said in its place. Pictures and output that the engine itself shortened are marked.
+- Subagents: their calls and results are in the file, their own conversations are not.
+
+**If part of a conversation cannot be read.** Switchyard does not go on silently. It says what is missing:
+
+> Not all of the conversation could be read:
+
+followed by the list, with the buttons "Continue anyway" and "Cancel".
+
+**Going on by itself at a limit.** Switchyard can switch the engine of an agent by itself when the plan's limit stops it. It is off as Switchyard comes. Only Claude Code and Codex report their limits to Switchyard. OpenCode does not; see "OpenCode tells no limits" below.
+
+- **Settings.** In Settings, Agents, "Switch engine at a limit" turns it on or off. "Default priority" is the order: Claude Code, Codex, OpenCode as Switchyard comes.
+- **Each agent.** The Info tab in the agent's right-hand menu has its own switch and its own order, under "Priority". It says which one applies: "From Settings" or "Set for this agent". "Set for this agent" comes with "Use the default", which takes the agent back to Settings.
+- **Settings reaches agents that follow it.** An agent follows Settings, also when Settings change later, until you change something in its Info tab.
+- **The order.** Every engine is in the list, the working one too. Take the tick away from an engine that is not to take over.
+- **Turning it on** shows this once:
+
+  > At a limit the conversation is given to these engines and their providers without a question.
+
+  Under it comes the note of each ticked engine that has one. OpenCode's note is: "OpenCode runs commands and edits files without asking, unless its configuration says otherwise."
+- **Which engine.** The first ticked engine in the order that is not the working one, and that can start on that computer. It must not be known to be signed out, nor known to be at its own limit. An engine that stopped at a limit is skipped until its reset has passed. Without a known reset, it is skipped for 5 hours.
+- **When.** Only when a limit stopped the agent. Not for another error, and not for a warning that a limit is near.
+- **None is left.** The agent waits. The notice says that no engine is left, which engine is new first, and when. The first ticked engine whose limit is over takes the agent, and that can be the engine that stopped. It is told to continue.
+- **Many agents** that stop at one limit switch one after the other, 20 seconds apart. Before each switch, the limit of the next engine is checked again.
+- **Typed text.** Switchyard does not switch while there is text at the prompt that you have not sent. It asks the app that has the terminal. If the app does not answer within 30 seconds, the text counts as there.
+- **It does not switch** when part of the conversation cannot be read, or when the app has no terminal for the agent. The buttons on the limit line stay, and the notice says why.
+- **When you turn it on** for an agent that already waits at a limit, that agent switches at once. A stop from before Switchyard or Core restarted is left to you, so that opening the app does not move many agents.
+- **The new engine does not start.** Switchyard tries the next engine in the order, each once. When none starts, the agent goes back to the engine that stopped, as an interrupted agent with the buttons. The notice names the reasons. A question of the new engine before it begins, such as whether to trust the folder or a login, is not a failure. You get a notice that the question is in its terminal, and nothing else is tried.
+- **What counts as a limit.** Each engine's limit is kept for each computer, not for each agent. So one agent's limit stop also counts for the others.
+
+**Back to the preferred engine.** When the limit of an engine higher in the order is over, the agent goes back to it. This happens also when the engine the agent has now still has room. For example, Claude Code is first and stops at its limit. Codex takes over. Claude Code's limit is new at 18:40, so the agent goes back to Claude Code then.
+
+- Only an agent that Switchyard moved by itself goes back by itself. An engine that you chose by hand, or that started the agent, stays until its next limit. "Stay with Codex", in step 2 below, works the same way.
+- **The clean cutoff.** Nothing is stopped in the middle of a turn.
+  1. When the reset has passed, Switchyard tells the working engine to finish the task it is on and to start no new one. It asks the engine to wait for the commands it left running in the background, or to say that they still run. It asks for a short account of what is done and what is left.
+  2. The agent shows "Codex is finishing its task, then Claude Code goes on." with "Switch now" and "Stay with Codex".
+  3. When the turn is over, the switch happens. For Claude Code, Switchyard also waits for the subagents it knows of. Commands still running in the background are ended with the engine, and the handover says so. The closing words of the engine are in the handover, word for word.
+  4. The preferred engine is told to go on with what is left. When nothing is left, it is told to wait for you.
+- **No time limit.** A long turn is waited for. An open question waits for your answer, also one at the end of a message. If the working engine reaches its own limit meanwhile, the agent moves at once.
+- **An agent that is idle.** When the reset passes and the turn is already over, the agent moves within seconds. Nothing is sent to the preferred engine. Its conversation is opened and waits for you, so that idle agents do not use up the new limit.
+- **Knowing the reset.** Switchyard takes the reset time from Claude Code's log, or waits up to 10 seconds for the status line. A reset time that is learned later still counts. When no reset time is known, a limit counts as over 5 hours after the stop.
+- **When a limit counts as over.** The latest known reset has passed, and no newer figure shows a full window. If the engine is at its limit after all, it stops again, and Switchyard chooses the order again.
+- **Text at the prompt** holds both the telling and the switch back until it is sent.
+- The notice reads: "FIX-214 is back with Claude Code: its limit is over."
+
+**OpenCode tells no limits.** Switchyard cannot tell a limit from another error in OpenCode. So nothing goes on by itself from OpenCode. The Info tab says so when OpenCode is ticked and is not the last:
+
+> OpenCode tells no limits: nothing goes on by itself from it at its own limit.
+
+**Agents on other computers.** The switch works for agents on a remote host when the host runs Switchyard 0.1.33 or newer. On an older host, the switch shows: "Update Switchyard on this computer to switch the engine."
+
+**Which conversation counts.** After you type `/clear` or `/new` in a program, Switchyard follows the new conversation, and Continue opens the newest one. The older one is kept.
+
+**There is no command for it.** The switch is made in the app. Nothing in the `yard` command line switches an engine in this version.
+
+**Codex.** After `/fork`, Switchyard follows the fork, and a switch gives the turns from before the fork too. A `/new` or `/clear` in Codex in which you wrote nothing yet is not known to Switchyard: a restart opens the conversation before it.
+
+**Tried and not tried.** Tried with the real programs: `/clear` in Claude Code, `/new`, `/clear` and `/fork` in Codex 0.163.0, and a switch from OpenCode 2.6.7 and back. A switch at a real limit has not been tried with real accounts, nor whether OpenCode takes a message while it is in the middle of a turn.
+
 ## Questions and permissions
 
 An agent asks you when it needs a decision: a command to run, a file to edit, a question, or a plan to approve. You can always answer in the agent's own terminal. Switchyard adds four places:
@@ -127,6 +239,7 @@ An agent that states no plan still appears on the Plan: under its project, with 
 
 - An agent that was cut off in the middle of its work shows "Continue". Press it to go on. The agent does not continue on its own.
 - An agent that could not be resumed is failed. Press "Retry" to try again.
+- An agent that is stopped at a limit, and that you end with `/exit`, is marked as interrupted, not done. So you can still go on with another engine. See [Go on with another engine](#go-on-with-another-engine).
 
 **Finish.** "Finish..." on the agent's page asks what happens to the work. The words differ a little between the apps. Each step is optional, and Settings has the defaults, under "Finishing work" ("Finish defaults" on GNOME):
 

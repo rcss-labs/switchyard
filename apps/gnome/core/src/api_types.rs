@@ -93,6 +93,18 @@ where
     Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
+/// An entry of an engine that the shared types do not list counts for the agent's engine.
+fn entries<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<UsageEntry>, D::Error> {
+    let mut entries = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    for entry in entries.iter_mut().filter_map(|e| e.as_object_mut()) {
+        let agent = entry.get("agent");
+        if agent.is_some_and(|a| AgentKind::deserialize(a).is_err()) {
+            entry.remove("agent");
+        }
+    }
+    serde_json::from_value(entries.into()).map_err(serde::de::Error::custom)
+}
+
 /// `switchyard_proto::Template` with the kind as its word, so that a template of a kind the shared
 /// types do not list is shown, edited and saved as it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,7 +215,7 @@ pub struct UsageHistory {
     pub to: NaiveDate,
     #[serde(default)]
     pub times_since: Option<DateTime<Utc>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "entries")]
     pub entries: Vec<UsageEntry>,
     #[serde(default)]
     pub sessions: Vec<UsageSession>,

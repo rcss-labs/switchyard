@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use switchyard_intake::usage::{DayZone, OffsetZone};
+use switchyard_proto::{AgentKind, EngineTab};
+use switchyard_store::Store;
 
 async fn remote() -> (Rig, RemoteHost) {
     let mut host = None;
@@ -93,6 +95,37 @@ async fn usage_on_a_host_is_counted_once_in_the_days_of_this_computer() {
     let history = rig.ok("usage.history", json!({"days": 3})).await;
     assert_eq!(history["to"], *today, "{history}");
     assert_eq!(entries(&history), [(today, 120)], "{history}");
+}
+
+#[tokio::test]
+async fn every_engine_of_a_switched_agent_on_a_host_is_read() {
+    let (mut rig, host) = remote().await;
+    let id = agent(&mut rig).await;
+    let store = Store::open(rig.cfg.data_dir.join("switchyard.db")).unwrap();
+    let mut switched = store.get_session(&id).unwrap().unwrap();
+    switched.agent = AgentKind::Codex;
+    switched.conversation_id = Some("c1".into());
+    switched.engines = vec![EngineTab {
+        agent: AgentKind::Claude,
+        conversation_id: None,
+        earlier_conversations: Vec::new(),
+        agent_started: true,
+        paused_at: None,
+        limit_resets_at: None,
+        by_itself: false,
+        told_until: None,
+    }];
+    store.upsert_session(&switched).unwrap();
+
+    std::fs::write(log_of(&host, &id), answers(&[100])).unwrap();
+    let dir = host.home.join(".codex/sessions/2026/12/22");
+    std::fs::create_dir_all(&dir).unwrap();
+    let count = json!({"type": "event_msg", "timestamp": chrono::Utc::now().to_rfc3339(),
+        "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": 7, "cached_input_tokens": 0, "output_tokens": 1},
+            "last_token_usage": {"input_tokens": 7}}}});
+    std::fs::write(dir.join("rollout-a-c1.jsonl"), format!("{count}\n")).unwrap();
+    counted(&mut rig, &id, 107).await;
 }
 
 #[tokio::test]

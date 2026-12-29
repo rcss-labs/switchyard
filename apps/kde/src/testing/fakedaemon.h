@@ -166,6 +166,16 @@ public:
     QJsonObject limits;               // limits.get
     QList<QJsonObject> typedAnswers;  // terminals.typed
     bool limitsDeferred = false;
+    // Switching the engine (fakeswitch.cpp, docs/api.md "Switching the engine"). `seedSwitch` adds the capability.
+    void installSwitch();
+    void seedSwitch();
+    QList<QJsonObject> switches;          // params of sessions.switch_engine
+    QJsonArray switchOptions;             // sessions.switch_options
+    QJsonArray switchGaps;                // gaps refused unless accept_gaps is sent; empty: none
+    QMap<QString, QJsonObject> conversationPages; // agent word -> ConversationView of sessions.conversation
+    int conversationLimit = 60;           // a larger page keeps its end
+    QList<QJsonObject> conversationAsks;  // params of sessions.conversation
+    QList<QJsonObject> onLimitAsks;       // params of sessions.on_limit
     // 0.1.19 (fake019.cpp). `seedX` reads Core's fixtures and adds the capability.
     void install019();
     void seedTimeline();
@@ -369,8 +379,11 @@ public:
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);
     void installFollow();
     void pushSession(const sy::Session &session);
+    /// The turn a waiting switch waits for has ended.
+    void finishSwitch(const QString &id);
 
 private:
+    void switchNow(const QString &id, const sy::AgentKind &to);
     FakeReply withSession(const QJsonObject &params, const std::function<FakeReply(sy::Session &)> &then);
     void install();
     void stepInstall(int percent);

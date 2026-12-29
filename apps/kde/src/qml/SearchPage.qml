@@ -294,85 +294,25 @@ Rectangle {
             Kirigami.InlineMessage { Layout.fillWidth: true; visible: page.search.problem !== ""; type: Kirigami.MessageType.Warning; text: app.plainText(page.search.problem) }
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
-        ListView {
+        ConversationList {
             id: messages
             objectName: "conversationList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            spacing: Look.m
-            topMargin: Look.l
-            bottomMargin: Look.l
-            boundsBehavior: Flickable.StopAtBounds
-            QQC2.ScrollBar.vertical: ThinBar {}
             model: page.search.messages
+            agentName: page.conversation.agent || ""
+            columnWidth: page.columnWidth
+            current: page.search.current
+            earlier: page.conversation.earlier === true
+            later: page.conversation.later === true
+            earlierName: "searchEarlier"
+            laterName: "searchLater"
+            cutNote: "The rest of this message is not kept in the index."
+            onEarlierAsked: page.search.earlier()
+            onLaterAsked: page.search.later()
             Connections {
                 target: page.search
                 function onScrollTo(row) { Qt.callLater(() => { messages.forceLayout(); messages.positionViewAtIndex(row, ListView.Center) }) }
-            }
-            header: Item {
-                width: messages.width
-                implicitHeight: page.conversation.earlier === true ? earlier.implicitHeight + Look.m : 0
-                ActionButton { id: earlier; objectName: "searchEarlier"; visible: page.conversation.earlier === true; anchors.horizontalCenter: parent.horizontalCenter; text: "Earlier"; onClicked: page.search.earlier() }
-            }
-            footer: Item {
-                width: messages.width
-                implicitHeight: page.conversation.later === true ? later.implicitHeight + Look.m : 0
-                ActionButton { id: later; objectName: "searchLater"; visible: page.conversation.later === true; anchors.horizontalCenter: parent.horizontalCenter; y: Look.m; text: "Later"; onClicked: page.search.later() }
-            }
-            delegate: Item {
-                id: message
-                required property int n
-                required property string kind
-                required property string html
-                required property bool rtl
-                required property bool cut
-                required property string at
-                readonly property bool machine: kind === "command" || kind === "output"
-                readonly property bool current: page.search.current === n
-                objectName: "message_" + n
-                width: messages.width
-                implicitHeight: box.implicitHeight
-                Rectangle {
-                    id: box
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: page.columnWidth
-                    implicitHeight: body.implicitHeight + Look.l * 2
-                    radius: Look.cardRadius
-                    color: message.kind === "owner" ? Look.side : "transparent"
-                    border.width: message.current ? 2 : 0
-                    border.color: Brand.signalOrange
-                    ColumnLayout {
-                        id: body
-                        x: Look.l
-                        y: Look.l
-                        width: parent.width - Look.l * 2
-                        spacing: Look.xs
-                        Words {
-                            Layout.fillWidth: true
-                            text: (message.kind === "owner" ? "You" : message.kind === "command" ? "Command" : message.kind === "output" ? "Output" : page.conversation.agent || "Agent")
-                                  + (message.at !== "" ? " \u00b7 " + message.at : "")
-                            small: true
-                            quiet: true
-                            horizontalAlignment: message.rtl ? Text.AlignRight : Text.AlignLeft
-                        }
-                        TextEdit {
-                            objectName: "messageText_" + message.n
-                            Layout.fillWidth: true
-                            readOnly: true
-                            selectByMouse: true
-                            textFormat: TextEdit.RichText // escaped by app.search
-                            wrapMode: TextEdit.Wrap
-                            color: Look.ink
-                            selectionColor: Brand.signalOrange
-                            selectedTextColor: Brand.carbon
-                            font.family: message.machine ? "monospace" : Application.font.family
-                            font.pixelSize: Look.text
-                            text: message.html
-                        }
-                        Words { visible: message.cut; text: "The rest of this message is not kept in the index."; quiet: true; small: true }
-                    }
-                }
             }
         }
     }

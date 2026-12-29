@@ -145,6 +145,7 @@ final class TerminalRegistry {
 /// Keeps the hosted terminal exactly the size of its area, including when the area is resized
 /// from zero (autoresizing masks cannot grow a view that started with no size).
 final class TerminalContainerView: NSView {
+    var wantsKeyboard = false
     var hosted: NSView? {
         didSet {
             guard hosted !== oldValue else { return }
@@ -162,11 +163,25 @@ final class TerminalContainerView: NSView {
     }
 }
 
+/// Whether the agent in front had a terminal on screen before: one that replaces it is not the owner's opening.
+final class HostedTerminal {
+    private var agent: String?
+    fileprivate var had = false
+
+    func show(_ agent: String) {
+        guard agent != self.agent else { return }
+        self.agent = agent
+        had = false
+    }
+}
+
 /// Hosts an already-running terminal view. Updating swaps which terminal is shown; the previous
 /// one is only detached, never closed.
 struct TerminalHost: NSViewRepresentable {
     let terminal: AgentTerminal
     let focus: Bool
+    var covered = false
+    var hosted: HostedTerminal?
 
     func makeNSView(context: Context) -> TerminalContainerView {
         TerminalContainerView()
@@ -175,11 +190,19 @@ struct TerminalHost: NSViewRepresentable {
     func updateNSView(_ container: TerminalContainerView, context: Context) {
         let opened = container.hosted !== terminal.view
         container.hosted = terminal.view
+        container.wantsKeyboard = focus
+        terminal.view.covered = covered
+        let replaced = opened && hosted?.had == true
+        hosted?.had = true
         container.layoutSubtreeIfNeeded()
         guard focus else { return }
-        DispatchQueue.main.async { Self.takeKeyboard(terminal.view, evenFromText: opened) }
+        DispatchQueue.main.async { Self.takeKeyboard(terminal.view, evenFromText: opened && !replaced) }
         // The sidebar takes the keyboard itself a moment after a click or when the window appears.
-        if opened { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { Self.takeKeyboard(terminal.view, evenFromText: false) } }
+        if opened {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak container] in
+                if container?.wantsKeyboard == true { Self.takeKeyboard(terminal.view, evenFromText: false) }
+            }
+        }
     }
 
     /// Opening an agent moves the keyboard to its terminal. Afterwards a field the owner types in keeps it.
@@ -196,9 +219,12 @@ struct TerminalPane: View {
     let terminal: AgentTerminal
     let session: Session
     var takesKeyboard = true
+    /// Something lies over it: it takes no files.
+    var covered = false
+    var hosted: HostedTerminal?
     var body: some View {
         ZStack {
-            TerminalHost(terminal: terminal, focus: takesKeyboard)
+            TerminalHost(terminal: terminal, focus: takesKeyboard, covered: covered, hosted: hosted)
             if store?.attaching.contains(session.id) == true { copying }
             if let failure = terminal.failure { notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil) }
         }

@@ -36,11 +36,21 @@ fn growth_is_added_to_the_day_and_the_model() {
     let store = Store::open_in_memory().unwrap();
     for input in [100, 100, 150] {
         store
-            .count_usage("s1", day(1), &totals("ses_1", input))
+            .count_usage(
+                "s1",
+                switchyard_proto::AgentKind::Opencode,
+                day(1),
+                &totals("ses_1", input),
+            )
             .unwrap();
     }
     store
-        .count_usage("s1", day(2), &totals("ses_1", 160))
+        .count_usage(
+            "s1",
+            switchyard_proto::AgentKind::Opencode,
+            day(2),
+            &totals("ses_1", 160),
+        )
         .unwrap();
     let on = |n| store.usage_for_session_day("s1", day(n)).unwrap().unwrap();
     assert_eq!(on(1).input_tokens, 150);
@@ -76,5 +86,5 @@ fn an_older_file_gets_the_table() {
 #[test]
 fn the_schema_version_is_unchanged() {
     let store = Store::open_in_memory().unwrap();
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
 }

@@ -40,6 +40,8 @@ pub struct QuestionView {
     held: Cell<Option<bool>>,
     /// Told when the dropdown opens or closes.
     on_opened: RefCell<Option<Opened>>,
+    /// Told before "Show in terminal" shows it.
+    on_show_terminal: RefCell<Option<Opened>>,
 }
 
 impl QuestionView {
@@ -72,6 +74,7 @@ impl QuestionView {
             armed_at: Cell::new(None),
             held: Cell::new(None),
             on_opened: RefCell::new(None),
+            on_show_terminal: RefCell::new(None),
         });
         this.connect();
         this
@@ -91,6 +94,10 @@ impl QuestionView {
         self.bar.add_controller(left);
         // As high as what it says, at most 60 % of the area.
         self.area.connect_get_child_position(|area, child| {
+            // Only the dropdown is placed here; what else lies over the terminal fills it.
+            if child.widget_name() != "sy-ask-card" {
+                return None;
+            }
             let (width, height) = (area.width(), area.height());
             child.measure(gtk::Orientation::Horizontal, -1);
             let (min, natural, ..) = child.measure(gtk::Orientation::Vertical, width);
@@ -234,6 +241,10 @@ impl QuestionView {
             }
             None => self.close_by_itself(),
         }
+    }
+
+    pub fn set_on_show_terminal(&self, f: impl Fn() + 'static) {
+        *self.on_show_terminal.borrow_mut() = Some(Box::new(f));
     }
 
     pub fn set_on_opened(&self, f: impl Fn() + 'static) {
@@ -555,6 +566,9 @@ impl QuestionView {
     fn show_in_terminal(self: &Rc<Self>) {
         let Some(card) = self.card() else { return };
         self.close(false);
+        if let Some(told) = self.on_show_terminal.borrow().as_ref() {
+            told();
+        }
         let Some(session) = self.session(&card.session) else {
             return;
         };

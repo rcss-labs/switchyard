@@ -135,6 +135,7 @@ ListView {
         onTeachRequested: (project) => list.teachRequested(project)
         onLeftRunningRequested: list.leftRunningRequested()
         onRemoveRequested: list.removeRequested([agentId])
+        onContinueRequested: { list.agentRequested(agentId); app.askEngine(agentId) }
     }
 
     EmptyNote {

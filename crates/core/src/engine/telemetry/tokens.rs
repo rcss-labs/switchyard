@@ -39,8 +39,14 @@ impl Seen {
     }
 }
 
-/// By session id, then by model.
+/// By session id, then by `key_of` the engine and model.
 type Looked = BTreeMap<String, BTreeMap<String, Seen>>;
+
+/// Two engines of an agent may name a model alike. Without a known engine, and in a file from
+/// before engines were counted apart, the key is the model alone.
+fn key_of(agent: AgentKind, model: &str) -> String {
+    format!("{agent:?}\t{model}")
+}
 
 /// `telemetry.json`. The two are read apart, so that a count this version cannot read does not
 /// lose the id.
@@ -119,22 +125,30 @@ impl Counted {
         let mut seen = Looked::new();
         for total in now_totals {
             let mut new = Seen::of(&total.usage);
-            let old = before
-                .get(&total.session_id)
-                .and_then(|models| models.get(&total.model));
-            match total.agent {
-                Some(agent) => {
-                    if !first_look {
-                        self.add(agent, &total.model, old, &new, since);
-                    }
-                    // A cost that is no number leaves the last one that was.
-                    new.cost_usd = new.cost_usd.or(old.and_then(|old| old.cost_usd));
+            let models = before.get(&total.session_id);
+            let kept = seen.entry(total.session_id.clone()).or_default();
+            let Some(agent) = total.agent else {
+                // All that was remembered of the model stays.
+                let ending = format!("\t{}", total.model);
+                let mut remembered = models
+                    .into_iter()
+                    .flatten()
+                    .filter(|(key, _)| **key == total.model || key.ends_with(&ending))
+                    .peekable();
+                if remembered.peek().is_none() {
+                    kept.insert(total.model.clone(), new);
                 }
-                None => new = old.copied().unwrap_or(new),
+                kept.extend(remembered.map(|(key, old)| (key.clone(), *old)));
+                continue;
+            };
+            let key = key_of(agent, &total.model);
+            let old = models.and_then(|m| m.get(&key).or_else(|| m.get(&total.model)));
+            if !first_look {
+                self.add(agent, &total.model, old, &new, since);
             }
-            seen.entry(total.session_id.clone())
-                .or_default()
-                .insert(total.model.clone(), new);
+            // A cost that is no number leaves the last one that was.
+            new.cost_usd = new.cost_usd.or(old.and_then(|old| old.cost_usd));
+            kept.insert(key, new);
         }
         self.seen = Some(seen);
         self.looked_at = Some(now);
@@ -519,7 +533,7 @@ mod tests {
             file,
             serde_json::json!({
                 "id": id,
-                "counted": {"s1": {"opus": {
+                "counted": {"s1": {"Claude\topus": {
                     "input": 10, "output": 20, "cache_read": 30, "cache_write": 40,
                     "cost_usd": 1.0
                 }}}
@@ -600,5 +614,38 @@ mod tests {
         counted.grow(&[used("s1", "opus", 15, 1.5)], at(2));
         counted.save().unwrap();
         assert!(path.exists());
+    }
+
+    #[test]
+    fn two_engines_of_one_agent_with_one_model_name_are_counted_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut counted = Counted::load(dir.path());
+        let engines = |claude, codex| {
+            let mut other = used("s1", "opus", codex, 0.0);
+            other.agent = Some(AgentKind::Codex);
+            [used("s1", "opus", claude, 0.0), other]
+        };
+        counted.grow(&engines(10, 100), at(1));
+        assert!(counted.grow(&engines(10, 100), at(2)).is_empty());
+        assert_eq!(
+            counted.grow(&engines(11, 102), at(3)),
+            [
+                row(2, CLAUDE, "opus", 1, 0.0),
+                row(2, AgentKind::Codex, "opus", 2, 0.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_count_from_before_engines_counts_only_the_growth() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("telemetry.json"),
+            r#"{"id":"i","counted":{"s1":{"opus":{"input":10,"output":20,"cache_read":30,"cache_write":40,"cost_usd":1.0}}}}"#,
+        )
+        .unwrap();
+        let mut counted = Counted::load(dir.path());
+        let rows = counted.grow(&[used("s1", "opus", 12, 1.5)], at(10));
+        assert_eq!(rows, [row(9, CLAUDE, "opus", 2, 0.5)]);
     }
 }

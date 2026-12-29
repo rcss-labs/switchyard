@@ -24,6 +24,7 @@ Switchyard takes its name from a railway switchyard, where trains are coordinate
 
 - **Keep work separate.** Give an agent a Git worktree, an existing folder or a scratch workspace.
 - **Follow the work.** Use live terminals, diffs, plans and pull requests to see what each agent is doing.
+- **Go on with another engine.** When an agent reaches its limit, it can go on with Claude Code, Codex or OpenCode, in the same agent, and the new engine gets the conversation. Switchyard can do this by itself, if you turn it on.
 - **Open plain terminals.** A section in the sidebar holds shells with your login shell on this computer, for work that needs no agent. They are not agents.
 - **Find what needs you.** Answer the questions of all agents in one place, and use the timeline to understand when they worked or waited.
 - **Let agents open agents.** An agent can hand a separate piece of work to a new agent, within limits, and you are told.
@@ -108,7 +109,7 @@ Desktop clients have separate build requirements and checks:
 
 **Using Switchyard**
 
-- [Working with agents](docs/agents.md): questions, plans, agents that open agents
+- [Working with agents](docs/agents.md): questions, plans, switching the engine, agents that open agents
 - [OpenCode agents](docs/opencode.md)
 - [Remote hosts](docs/remote.md)
 - [Servers and databases for an agent](docs/servers.md)

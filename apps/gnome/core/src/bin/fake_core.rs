@@ -416,6 +416,43 @@ fn main() {
             }
         }
     }
+    // Switching the engine: ag-flaky stopped at its limit, with the other engines offered there, and
+    // with --switch-waiting ag-docdb is a switch that waits for the end of its turn.
+    if flags.iter().any(|f| f == "--switch") {
+        app_core::testing::enable_engine_switch(&mut data);
+        let now = chrono::Utc::now();
+        if let Some(switch) = data.switch.as_mut() {
+            switch.limits = vec![
+                (
+                    switchyard_proto::AgentKind::Codex,
+                    Some(now + chrono::Duration::hours(2)),
+                ),
+                (switchyard_proto::AgentKind::Opencode, None),
+            ];
+        }
+        if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-flaky") {
+            s.agent = switchyard_proto::AgentKind::Claude;
+            s.state = switchyard_proto::SessionState::WaitingOnMe;
+            s.waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
+            s.question = None;
+            s.limit_stop = Some(switchyard_proto::LimitStop {
+                agent: switchyard_proto::AgentKind::Claude,
+                window: Some(switchyard_proto::LimitWindowId::FiveHours),
+                resets_at: Some(now + chrono::Duration::hours(2)),
+                continued: 0,
+            });
+        }
+        if flags.iter().any(|f| f == "--switch-waiting") {
+            if let Some(s) = data.sessions.iter_mut().find(|s| s.id == "ag-docdb") {
+                s.switching = Some(switchyard_proto::Switching {
+                    to: switchyard_proto::AgentKind::Codex,
+                    phase: switchyard_proto::SwitchPhase::Finishing,
+                    gaps: vec![],
+                    by_itself: false,
+                });
+            }
+        }
+    }
     // Progress, the ticket check, what agents should know and attachments.
     if let Some(set) = value_of("--aws") {
         aws(&mut data, set);

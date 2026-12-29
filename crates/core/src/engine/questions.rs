@@ -656,7 +656,10 @@ impl Engine {
     }
 
     pub(super) fn sessions_answer(&self, call: AnswerQuestion) -> ApiResult {
-        self.not_an_agent(&call.id)?;
+        self.not_an_agent(
+            &call.id,
+            "A process of an agent cannot answer a question. If this is your Switchyard, start it from the desktop, not from an agent's terminal.",
+        )?;
         let answered = self.take_answer(&call);
         // The kind of the answer only, never what it says.
         let kind = match call.answer {

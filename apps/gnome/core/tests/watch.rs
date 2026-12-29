@@ -5,7 +5,7 @@ mod common;
 
 use app_core::client::ClientConfig;
 use app_core::controller::{Change, Controller};
-use app_core::limits::{NotTyped, TypeRequest};
+use app_core::limits::{NotTyped, TypeReason, TypeRequest};
 use app_core::testing::{sample_data, FakeCore, FakeData, FakeWatch};
 use chrono::Utc;
 use common::wait_until;
@@ -140,6 +140,38 @@ fn only_this_apps_requests_are_typed_and_each_once() {
     assert_eq!(
         core.last_params(method::TERMINALS_TYPED).unwrap(),
         json!({"type_id": "t3", "typed": true})
+    );
+    controller.stop();
+}
+
+#[test]
+fn wind_down_and_check_empty_are_asked_of_this_app_without_a_limit() {
+    let (_dir, core, controller, id, typed) = start(|_| {});
+    assert!(controller.agent(&id).unwrap().limit_stop.is_none());
+    let event = |type_id: &str, reason: &str| Event::TerminalType {
+        type_id: type_id.into(),
+        submitted_at: Some(Utc::now()),
+        session_id: id.clone(),
+        client_id: controller.client_id(),
+        steps: vec![],
+        reason: reason.into(),
+    };
+    core.push_event(&event("w1", "wind_down"));
+    core.push_event(&event("x1", "something_else"));
+    core.push_event(&event("c1", "check_empty"));
+    wait_until("both", || typed.lock().unwrap().len() == 2);
+    let reasons: Vec<(String, TypeReason)> = typed
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| (r.type_id.clone(), r.reason))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("w1".to_string(), TypeReason::WindDown),
+            ("c1".to_string(), TypeReason::CheckEmpty)
+        ]
     );
     controller.stop();
 }
