@@ -701,3 +701,148 @@ async fn limits_of_codex_are_read_while_it_is_paused() {
     let found = codex_windows(&mut rig, 1).await;
     assert_eq!(found[0]["used_percent"], 42.0);
 }
+
+/// What an agent of another engine is told about Claude Code's limit on this computer.
+async fn claude_at_its_limit(rig: &mut Rig, other: &str) -> Option<DateTime<Utc>> {
+    let options = rig
+        .ok("sessions.switch_options", json!({"id": other}))
+        .await;
+    let claude = options
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["agent"] == "claude")
+        .unwrap()
+        .clone();
+    let resets = claude["resets_at"].as_str().map(|at| at.parse().unwrap());
+    assert_eq!(
+        claude["limit_reached"] == true,
+        resets.is_some(),
+        "{claude}"
+    );
+    resets
+}
+
+/// An agent of Claude Code that a limit stops with no word of its reset, and one of Codex.
+async fn stopped_and_another(rig: &mut Rig) -> (String, String) {
+    let id = claude(rig).await;
+    let other = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    assert_eq!(claude_at_its_limit(rig, &other).await, None);
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    (id, other)
+}
+
+fn near(at: DateTime<Utc>, expected: DateTime<Utc>) -> bool {
+    (at - expected).num_seconds().abs() <= 60
+}
+
+async fn reads_both(rig: &mut Rig, id: &str, five: DateTime<Utc>, week: DateTime<Utc>) {
+    let full = |at: DateTime<Utc>| json!({"used_percentage": 100.0, "resets_at": at.timestamp()});
+    let limits = json!({"five_hour": full(five), "seven_day": full(week)});
+    let params = json!({"session_id": id, "rate_limits": limits, "auto_continue": true});
+    rig.ok("hook.status_line", params).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_time_it_is_five_hours() {
+    let mut rig = rig().await;
+    let stopped_at = now(&rig);
+    let (_, other) = stopped_and_another(&mut rig).await;
+    let until = claude_at_its_limit(&mut rig, &other).await.unwrap();
+    assert!(near(until, stopped_at + TimeDelta::hours(5)), "{until}");
+    // What is known is kept over a restart of Core.
+    rig.stop_core().await;
+    rig.start_core().await;
+    assert_eq!(claude_at_its_limit(&mut rig, &other).await, Some(until));
+    later(&rig, 5 * 60 * MINUTE + 2 * MINUTE);
+    assert_eq!(claude_at_its_limit(&mut rig, &other).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_agents_stop_counts_for_all_on_that_computer() {
+    let mut rig = rig().await;
+    let (_, other) = stopped_and_another(&mut rig).await;
+    let third = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    let until = claude_at_its_limit(&mut rig, &other).await;
+    assert!(until.is_some());
+    assert_eq!(claude_at_its_limit(&mut rig, &third).await, until);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_learned_later_replaces_the_guess() {
+    let mut rig = rig().await;
+    let (_, other) = stopped_and_another(&mut rig).await;
+    // Another agent of Claude Code, which no limit stopped, tells the reset.
+    let second = claude(&mut rig).await;
+    let resets = now(&rig) + TimeDelta::hours(2);
+    reads(&mut rig, &second, 100.0, resets).await;
+    let until = claude_at_its_limit(&mut rig, &other).await.unwrap();
+    assert!(near(until, resets), "{until}");
+    later(&rig, 2 * 60 * MINUTE + 2 * MINUTE);
+    assert_eq!(claude_at_its_limit(&mut rig, &other).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fuller_figure_keeps_it_spent() {
+    let mut rig = rig().await;
+    let (id, other) = stopped_and_another(&mut rig).await;
+    let soon = now(&rig) + TimeDelta::minutes(5);
+    reads(&mut rig, &id, 100.0, soon).await;
+    let week = now(&rig) + TimeDelta::days(2);
+    reads_both(&mut rig, &id, soon, week).await;
+    later(&rig, 6 * MINUTE);
+    let until = claude_at_its_limit(&mut rig, &other).await.unwrap();
+    assert!(near(until, week), "{until}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reset_is_read_from_claudes_log() {
+    let mut rig = rig().await;
+    let id = claude(&mut rig).await;
+    let _yard = rig.yard(&id).await;
+    let other = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    let resets = now(&rig) + TimeDelta::hours(3);
+    let line = json!({"type": "assistant", "error": "rate_limit",
+        "quotaLimits": {"resetsAt": resets.timestamp()}});
+    let log = rig.conversation_files().join(format!("fake/{id}.jsonl"));
+    common::direct::until("the conversation file", || {
+        std::fs::metadata(&log).is_ok_and(|m| m.len() > 0)
+    })
+    .await;
+    std::fs::write(&log, format!("{line}\n")).unwrap();
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    for _ in 0..200 {
+        if claude_at_its_limit(&mut rig, &other)
+            .await
+            .is_some_and(|until| near(until, resets))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the reset in the log was never read");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exit_at_a_limit_is_interrupted_and_stays_stopped() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "claude"})).await;
+    let id = id_of(&s);
+    let _yard = rig.yard(&id).await;
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("exit"), "0").unwrap();
+    let ended = rig
+        .wait_for(&id, "the program's end", |s| {
+            s.get("terminal").is_none() && s["state"] != "running"
+        })
+        .await;
+    assert_eq!(ended["state"], "waiting_on_me", "{ended}");
+    assert_eq!(ended["waiting_reason"], "interrupted", "{ended}");
+    assert!(ended["limit_stop"].is_object(), "{ended}");
+    let (_, why) = rig.claim_error(&id, json!({"client_id": "app"})).await;
+    assert!(why.contains("left stopped"), "{why}");
+}

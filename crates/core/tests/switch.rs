@@ -362,3 +362,22 @@ async fn a_conversation_from_before_that_may_lack_a_part_is_said() {
     let error = switch_error(&mut rig, &id, json!({"accept_gaps": true})).await;
     assert_eq!(error["message"], NOT_BUILT, "{error}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn options_say_which_engine_is_at_its_limit() {
+    let mut rig = engines_rig().await;
+    let claude = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    let codex = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    rig.event(&claude, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let options = rig
+        .ok("sessions.switch_options", json!({"id": codex}))
+        .await;
+    let spent = option(&options, "claude");
+    assert_eq!(spent["limit_reached"], true, "{options}");
+    assert!(spent["resets_at"].is_string(), "{options}");
+    assert_eq!(spent["available"], true, "{options}");
+    let free = option(&options, "opencode");
+    assert!(free.get("limit_reached").is_none(), "{options}");
+    assert!(free.get("resets_at").is_none(), "{options}");
+}

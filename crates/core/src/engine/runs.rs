@@ -1398,6 +1398,11 @@ impl Engine {
                      again in a fresh agent"
                 ),
             );
+        } else if exit.exit_code == Some(0) && self.limits.is_stopped(id) {
+            // A program that left at its limit did not finish, and starting it again would
+            // only meet the limit again.
+            self.leave_stopped(id, true);
+            self.show_left_stopped(id);
         } else if exit.exit_code == Some(0) {
             self.finish_quietly(id);
         } else {

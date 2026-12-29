@@ -46,6 +46,10 @@ const CODEX_BUSY: TimeDelta = TimeDelta::seconds(15);
 const HOST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const FIVE_HOURS: u32 = 300;
 const WEEK: u32 = 7 * 24 * 60;
+/// A window used this far is full.
+const FULL: f64 = 99.5;
+/// A limit that no reset is known of counts this long from the stop.
+const GUESS: TimeDelta = TimeDelta::hours(5);
 
 #[derive(Default, Clone, serde::Serialize, Deserialize)]
 struct Figure {
@@ -198,6 +202,36 @@ struct Stop {
     submitted_at: Option<DateTime<Utc>>,
 }
 
+/// A limit of an engine on a computer, which counts for all its agents there. The figures name no
+/// account, so there is one for each computer.
+#[derive(Clone, serde::Serialize, Deserialize)]
+struct Spent {
+    agent: AgentKind,
+    host: String,
+    until: DateTime<Utc>,
+    /// False: nothing told the reset, and `until` is a guess.
+    known: bool,
+}
+
+/// A known time takes the place of a guess, however early; else only a later time counts. One
+/// that is over takes no part.
+fn learn(spent: &mut Vec<Spent>, new: Spent, now: DateTime<Utc>) {
+    let of_it = |s: &&mut Spent| s.agent == new.agent && s.host == new.host;
+    match spent.iter_mut().find(of_it) {
+        None => spent.push(new),
+        Some(old) => {
+            let better = match (old.known, new.known) {
+                (false, true) => true,
+                (true, false) => false,
+                _ => new.until > old.until,
+            };
+            if better || old.until <= now {
+                *old = new;
+            }
+        }
+    }
+}
+
 /// A `terminal_type` that no app has answered yet.
 struct Asked {
     session: String,
@@ -217,6 +251,7 @@ struct State {
     told: BTreeSet<String>,
     /// The newest stop of each Codex agent that its log told.
     seen: HashMap<String, DateTime<Utc>>,
+    spent: Vec<Spent>,
 }
 
 #[derive(Default)]
@@ -278,6 +313,11 @@ impl LimitsWatch {
         });
     }
 
+    /// A limit has stopped this agent, and it has not gone on since.
+    pub(super) fn is_stopped(&self, id: &str) -> bool {
+        self.state.lock().unwrap().stops.contains_key(id)
+    }
+
     /// Changes what is kept, writes it, and has the apps told.
     fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let mut state = self.state.lock().unwrap();
@@ -313,9 +353,27 @@ fn tool_of<'a>(tools: &'a mut Vec<Tool>, agent: AgentKind, host: &str) -> &'a mu
     &mut tools[at]
 }
 
-/// The window that a stopped agent waits for, once the figures say which is full.
+/// The window that a stopped agent waits for, once the figures say which is full. What is full
+/// or stopped is also noted for its computer.
 fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc>) {
-    let State { tools, stops, .. } = state;
+    let State {
+        tools,
+        stops,
+        spent,
+        ..
+    } = state;
+    let full_until = |f: &Figure| f.resets_at.filter(|&at| f.used >= FULL && at > now);
+    for tool in tools.iter() {
+        if let Some(until) = tool.windows.values().filter_map(full_until).max() {
+            let new = Spent {
+                agent: tool.agent,
+                host: tool.host.clone(),
+                until,
+                known: true,
+            };
+            learn(spent, new, now);
+        }
+    }
     for (session, stop) in stops {
         if stop.stop.resets_at.is_some() {
             continue;
@@ -327,12 +385,21 @@ fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc
             .iter()
             .filter(|t| t.agent == stop.stop.agent && (t.host == *host || t.host == LOCAL_HOST))
             .flat_map(|t| &t.windows)
-            .filter(|(_, f)| f.used >= 99.5 && f.resets_at.is_some_and(|at| at > now))
+            .filter(|(_, f)| full_until(f).is_some())
             // Every full window has to reset.
             .max_by_key(|(_, f)| f.resets_at);
         if let Some((minutes, figure)) = full {
             stop.stop.window = Some(window_id(*minutes));
             stop.stop.resets_at = figure.resets_at;
+            if let Some(until) = figure.resets_at {
+                let new = Spent {
+                    agent: stop.stop.agent,
+                    host: host.clone(),
+                    until,
+                    known: true,
+                };
+                learn(spent, new, now);
+            }
         }
     }
 }
@@ -537,9 +604,24 @@ impl Engine {
             };
             state.stops.insert(session.id.clone(), stop);
             resolve(state, &hosts, now);
-            state.stops[&session.id].stop.clone()
+            let stop = state.stops[&session.id].stop.clone();
+            let guess = at + GUESS;
+            if stop.resets_at.is_none() && guess > now {
+                let new = Spent {
+                    agent: session.agent,
+                    host: session.host.clone(),
+                    until: guess,
+                    known: false,
+                };
+                learn(&mut state.spent, new, now);
+            }
+            stop
         });
         let _ = self.update_session(&session.id, |_| true);
+        if stop.resets_at.is_none() {
+            let (engine, session) = (self.arc(), session.clone());
+            tokio::spawn(async move { engine.learn_reset(&session).await });
+        }
         let window = stop.window.map_or(String::new(), |w| format!("{w:?}"));
         // With no reset to tell one limit from the next, the day does.
         let which = match stop.resets_at {
@@ -552,6 +634,65 @@ impl Engine {
             None => tool_name(session.agent).to_string(),
         };
         self.say_limit(NoticeKind::LimitReached, key, "Limit reached", body);
+    }
+
+    /// When this engine's limit on this computer is over; None: it is not at one, as far as is
+    /// known.
+    pub(super) fn spent_until(&self, agent: AgentKind, host: &str) -> Option<DateTime<Utc>> {
+        let now = self.now();
+        let state = self.limits.state.lock().unwrap();
+        let of_it = |s: &&Spent| s.agent == agent && s.host == host && s.until > now;
+        state.spent.iter().find(of_it).map(|s| s.until)
+    }
+
+    /// Claude Code's limit event names no time: it is read from the end of its log, and else the
+    /// status line of the failed turn is waited for. Codex's log tells both at once.
+    pub(super) async fn learn_reset(&self, session: &Session) {
+        if session.agent != AgentKind::Claude {
+            return;
+        }
+        if let Some(until) = self.reset_in_log(session).await {
+            let new = Spent {
+                agent: session.agent,
+                host: session.host.clone(),
+                until,
+                known: true,
+            };
+            let now = self.now();
+            self.limits
+                .change(|state| learn(&mut state.spent, new, now));
+            return;
+        }
+        let known = |state: &State| {
+            state.spent.iter().any(|s| {
+                s.agent == session.agent
+                    && s.host == session.host
+                    && s.known
+                    && s.until > self.now()
+            })
+        };
+        let waited = async {
+            while !known(&self.limits.state.lock().unwrap()) {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        let _ = tokio::time::timeout(HOST_TIMEOUT, waited).await;
+    }
+
+    /// Only a time that is still to come, and no further than the longest window: the log's form
+    /// is not documented.
+    async fn reset_in_log(&self, session: &Session) -> Option<DateTime<Utc>> {
+        let workspace = self.workspace(&session.host).ok()?;
+        // Claude's first conversation has the agent's own id.
+        let conversation = session.conversation_id.as_ref().unwrap_or(&session.id);
+        let asked = workspace.claude_reset(conversation);
+        let at = tokio::time::timeout(HOST_TIMEOUT, asked)
+            .await
+            .ok()?
+            .ok()??;
+        let now = self.now();
+        let longest = TimeDelta::minutes(WEEK.into()) + RESET_SLACK;
+        (at > now && at - now <= longest).then_some(at)
     }
 
     /// Once for each key.
