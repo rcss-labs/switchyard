@@ -11,6 +11,7 @@ use super::sessions::{compose_prompt, current_conversation, Busy};
 use super::*;
 use chrono::TimeDelta;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use switchyard_proto::{
     kinds, AgentKind, CliCheck, EngineTab, Interruption, InterruptionCause, NoticeKind, Session,
@@ -62,9 +63,17 @@ struct Going {
 
 #[derive(Default)]
 pub(super) struct Switches {
+    /// Core is stopping: what a switch leaves is for the next start to read.
+    stopping: AtomicBool,
     going: Mutex<HashMap<String, Going>>,
     /// What happened and the owner's remark, for a switch that asks about gaps.
     asked: Mutex<HashMap<String, (Why, Option<String>)>>,
+}
+
+impl Switches {
+    pub(super) fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
 }
 
 /// What was read for a switch.
@@ -93,7 +102,9 @@ impl Drop for Claim<'_> {
         going
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.id);
-        self.engine.repair_switch(&self.id);
+        if !self.engine.switches.stopping.load(Ordering::SeqCst) {
+            self.engine.repair_switch(&self.id);
+        }
     }
 }
 
@@ -134,6 +145,14 @@ fn refused(why: &str, message: impl Into<String>) -> RpcError {
     let mut error = conflict(message);
     error.data = Some(serde_json::json!({ "why": why }));
     error
+}
+
+/// A gap as it is remembered when the owner goes on with it: with the conversations of the engine
+/// that it names.
+fn gap_key(session: &Session, gap: &str) -> String {
+    let engine = program_kinds().find(|&agent| gap.contains(name_of(agent)));
+    let conversations = engine.map_or_else(Vec::new, |agent| session.conversations_of(agent));
+    format!("{gap} [{}]", conversations.join(" "))
 }
 
 fn name_of(agent: AgentKind) -> &'static str {
@@ -255,7 +274,7 @@ impl Engine {
         if !call.accept_gaps {
             let accepted = self.carried(&call.id).accepted;
             let gap = self.part_may_be_missing(&session).await;
-            if let Some(gap) = gap.filter(|gap| !accepted.contains(gap)) {
+            if let Some(gap) = gap.filter(|gap| !accepted.contains(&gap_key(&session, gap))) {
                 let mut error = conflict(gap.clone());
                 error.data = Some(serde_json::json!({ "why": "gaps", "gaps": [gap] }));
                 return Err(error);
@@ -530,6 +549,8 @@ impl Engine {
             .session(id)
             .map_err(|e| SwitchFailure::Kept(e.message))?;
         let was_working = self.in_mid_turn(&session);
+        // Its end is heard while it is stopped, and says nothing about a missing part.
+        let heard = session.last_event_at;
         let stop = self.shown(session.clone()).limit_stop;
         let limit_resets_at = stop.and_then(|stop| stop.resets_at);
 
@@ -557,9 +578,10 @@ impl Engine {
             true
         });
         // The old engine is gone: what it said last and where it is are final now.
-        let session = self
+        let mut session = self
             .session(id)
             .map_err(|e| SwitchFailure::Kept(e.message))?;
+        session.last_event_at = heard;
         let prepared = match self.prepare_handover(&session, to).await {
             Ok(prepared) => prepared,
             Err(why) => return Err(self.give_up(id, was_working, why)),
@@ -569,7 +591,8 @@ impl Engine {
         }
         let gaps = prepared.written.gaps.clone();
         let carried = self.carried(id);
-        let new_gap = gaps.iter().any(|gap| !carried.accepted.contains(gap));
+        let keys: Vec<String> = gaps.iter().map(|gap| gap_key(&session, gap)).collect();
+        let new_gap = keys.iter().any(|key| !carried.accepted.contains(key));
         if new_gap && !order.accept_gaps {
             let asks = (!order.by_itself).then(|| Switching {
                 to,
@@ -578,6 +601,7 @@ impl Engine {
                 by_itself: false,
             });
             if asks.is_some() {
+                self.keep_asked_remark(id, order.remark.clone());
                 let asked = (order.why, order.remark);
                 let mut all = self.switches.asked.lock().unwrap();
                 all.insert(id.to_string(), asked);
@@ -604,9 +628,17 @@ impl Engine {
         // An engine that has not had what it was to be told knows no more than it did.
         let told_until = match waiting.is_some() || note_unheard {
             true => None,
-            false => Some(prepared.written.newest.unwrap_or(now)),
+            false => prepared.written.newest,
         };
-        let remarks = self.remarks_so_far(id, &carried, waiting.is_some(), now);
+        let mut remarks = self.remarks_so_far(id, &carried, waiting.is_some(), now);
+        // Given at a switch that asked, when Core was restarted before the owner answered.
+        let asked = carried.asked.clone();
+        let asked = asked.filter(|asked| order.remark.as_ref() != Some(asked));
+        remarks.extend(asked.map(|text| Remark {
+            at: now,
+            text,
+            undelivered: false,
+        }));
 
         let idle = order.by_itself && !was_working && prepared.back;
         let told = Telling {
@@ -629,7 +661,6 @@ impl Engine {
             switch.committed = true;
         }
 
-        let mut remarks = remarks;
         if let Some(remark) = order.remark {
             remarks.push(Remark {
                 at: now,
@@ -638,7 +669,7 @@ impl Engine {
             });
         }
         let mut accepted = carried.accepted;
-        accepted.extend(gaps.into_iter().filter(|_| new_gap));
+        accepted.extend(keys.into_iter().filter(|_| new_gap));
         // OpenCode takes no instructions for one start.
         let quiet = idle && to != AgentKind::Opencode;
         self.keep_pending(
@@ -1004,6 +1035,33 @@ impl Engine {
             written,
             back: telling.back,
             idle: telling.idle,
+        })
+    }
+
+    /// A switch task that holds the session in `phase`; dropping it is the task ending.
+    #[doc(hidden)]
+    pub fn claim_for_test(
+        &self,
+        id: &str,
+        to: AgentKind,
+        phase: SwitchPhase,
+    ) -> Result<impl Sized + '_, String> {
+        let held = self.mark_busy(id).map_err(|e| e.message)?;
+        let switching = Switching {
+            to,
+            phase,
+            gaps: Vec::new(),
+            by_itself: false,
+        };
+        self.update_session(id, |s| {
+            s.switching = Some(switching);
+            true
+        })
+        .map_err(|e| e.message)?;
+        Ok(Claim {
+            engine: self,
+            id: id.to_string(),
+            _busy: held,
         })
     }
 

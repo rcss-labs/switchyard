@@ -7,7 +7,7 @@
 //! that has not reached the CLI yet) is kept in one small file per session, without the
 //! environment of the launch.
 
-use super::handover::Remark;
+use super::handover::{relocated, with_sentence, Remark};
 use super::procs::{self, ProcId};
 use super::sessions::{LaunchOptions, ResumeFailure};
 use super::*;
@@ -160,6 +160,9 @@ pub(super) struct Carried {
     pub own: Option<String>,
     #[serde(default)]
     pub remarks: Vec<Remark>,
+    /// The remark of a switch that asks about gaps.
+    #[serde(default)]
+    pub asked: Option<String>,
     /// Gaps the owner went on with: they are not asked about again.
     #[serde(default)]
     pub accepted: Vec<String>,
@@ -257,12 +260,23 @@ struct Slot {
 
 impl Slot {
     /// The message of the last launch is not to be given again, nor said to be in doubt.
+    /// Words that followed a handover are the owner's words from then on.
+    fn keep_own_words(&mut self) {
+        if let Some(text) = self.carried.own.take() {
+            self.carried.remarks.push(Remark {
+                at: chrono::Utc::now(),
+                text,
+                undelivered: false,
+            });
+        }
+    }
+
     fn forget_message(&mut self) -> bool {
         let of_run = self
             .run
             .as_mut()
             .is_some_and(|r| std::mem::take(&mut r.record.message));
-        self.carried.own = None;
+        self.keep_own_words();
         self.prompt_for = None;
         self.prompt.take().is_some() || of_run
     }
@@ -707,7 +721,6 @@ impl Engine {
                 };
                 if slot.prompt != before {
                     slot.prompt_for = None;
-                    slot.carried.own = None;
                 }
             }
             slot.run.as_mut().and_then(|run| {
@@ -742,9 +755,12 @@ impl Engine {
 
     fn keep_message(&self, id: &str, agent: Option<AgentKind>, text: &str) {
         self.change_record(id, |slot| {
+            // Words that waited behind the handover of this engine wait behind the new one.
+            if agent.is_none() || slot.prompt_for != agent {
+                slot.keep_own_words();
+            }
             slot.prompt = Some(text.to_string());
             slot.prompt_for = agent;
-            slot.carried.own = None;
         });
     }
 
@@ -783,6 +799,30 @@ impl Engine {
         })
     }
 
+    pub(super) fn keep_asked_remark(&self, id: &str, remark: Option<String>) {
+        if remark.is_some() {
+            self.change_record(id, |slot| slot.carried.asked = remark);
+        }
+    }
+
+    /// The folder of the agent moved: what waits for its engine names the history where it is
+    /// now, and a waiting handover says that the folder moved.
+    pub(super) fn move_kept_texts(&self, id: &str, folder: &str, sentence: &str) {
+        self.change_record(id, |slot| {
+            if let (Some(_), Some(text)) = (slot.prompt_for, &mut slot.prompt) {
+                *text = with_sentence(&relocated(text, id, folder), sentence);
+            }
+            if let Some(note) = &mut slot.carried.note {
+                note.text = relocated(&note.text, id, folder);
+            }
+        });
+    }
+
+    /// Whether anything was ever stored about runs of this session.
+    pub(super) fn has_run_record(&self, id: &str) -> bool {
+        self.record_path(id).exists()
+    }
+
     /// Kept for a switch, beside what the engine before still waits for.
     pub(super) fn keep_pending(&self, id: &str, pending: Pending) {
         self.change_record(id, |slot| slot.carried.pending = Some(pending));
@@ -800,6 +840,7 @@ impl Engine {
             slot.turn_open = None;
             slot.carried.remarks = pending.remarks;
             slot.carried.accepted = pending.accepted;
+            slot.carried.asked = None;
             slot.carried.note = None;
             if pending.quiet {
                 slot.carried.note = Some(Note {
@@ -1436,9 +1477,7 @@ impl Engine {
                 let kept =
                     slot.prompt_for.is_some() && exit.next_message != Some(MessageFate::Taken);
                 if !newer && !kept && exit.next_message != Some(MessageFate::NotSent) {
-                    slot.prompt = None;
-                    slot.prompt_for = None;
-                    slot.carried.own = None;
+                    slot.forget_message();
                 }
             }
             offered
@@ -1990,20 +2029,23 @@ impl Engine {
         if session.agent == AgentKind::Opencode && self.message_on_its_way(id) {
             self.wanted_again(id);
             self.runs.kick();
-            return self.no_longer_interrupted(id);
+            return self.no_longer_interrupted(id, false);
         }
         // A message still kept for OpenCode is one that did not arrive: it is what goes on.
         let kept = (session.agent == AgentKind::Opencode)
             .then(|| self.undelivered_prompt(id))
             .flatten();
         let prompt = kept.unwrap_or_else(|| CONTINUE_PROMPT.to_string());
+        // With a note that was not heard yet, Continue sends nothing.
+        let silent =
+            self.kept_note(id).is_some_and(|note| !note.heard) && self.kept_handover(id).is_none();
         if !self.restart_held(id, Some(prompt)).await {
             let why = self.session(id).ok().and_then(|s| s.failure_reason);
             return Err(conflict(why.unwrap_or_else(|| {
                 "the agent could not be started again; it is still interrupted".into()
             })));
         }
-        self.no_longer_interrupted(id)
+        self.no_longer_interrupted(id, silent)
     }
 
     /// A run that has not been heard yet, or a launch that waits, carries a message.
@@ -2015,13 +2057,17 @@ impl Engine {
         })
     }
 
-    fn no_longer_interrupted(&self, id: &str) -> ApiResult {
+    fn no_longer_interrupted(&self, id: &str, silent: bool) -> ApiResult {
         to_value(&self.update_session(id, |s| {
             if s.waiting_reason != Some(WaitingReason::Interrupted) {
                 return false;
             }
-            s.state = SessionState::Running;
-            s.waiting_reason = None;
+            if silent {
+                s.waiting_reason = Some(WaitingReason::Question);
+            } else {
+                s.state = SessionState::Running;
+                s.waiting_reason = None;
+            }
             true
         })?)
     }

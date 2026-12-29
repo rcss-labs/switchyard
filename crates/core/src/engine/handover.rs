@@ -14,6 +14,62 @@ use switchyard_runner::handover::{HandoverWritten, Numbered};
 /// The most bytes of one first message: the limit of a command-line argument on two engines.
 pub(super) const LONGEST: usize = 48 * 1024;
 
+/// The most bytes that one start puts on a command line, the handover, the words after it and a
+/// note together.
+pub(super) const COMMAND_LINE: usize = 100 * 1024;
+
+/// A handover, or nothing, with the words that came after it, cleaned and cut to what a command
+/// line still takes beside `used` bytes: the newest words are kept.
+pub(super) fn with_own(handed: &str, own: &str, used: usize) -> String {
+    const CUT: &str =
+        "Older words that came after this are cut here; they are not in this message.";
+    let own = clean(own);
+    let joined = |words: &str| match handed {
+        "" => words.to_string(),
+        handed => format!("{handed}\n\n{words}"),
+    };
+    let room = COMMAND_LINE.saturating_sub(used + handed.len() + 2);
+    if own.len() <= room {
+        return joined(&own);
+    }
+    let mut start = own.len() - room.saturating_sub(CUT.len() + 2);
+    while !own.is_char_boundary(start) {
+        start += 1;
+    }
+    joined(&format!("{CUT}\n\n{}", &own[start..]))
+}
+
+/// A note that the engine has had: what was to be said or done once is left out.
+pub(super) fn without_to_do(text: &str) -> &str {
+    let to_do = to_do_section(true);
+    text.strip_suffix(to_do.trim_end())
+        .map_or(text, str::trim_end)
+}
+
+/// The text after the folder of an agent moved: the history file moved with it.
+pub(super) fn relocated(text: &str, session_id: &str, folder: &str) -> String {
+    let history = format!("/.switchyard/handover-{session_id}.md");
+    let old = text
+        .split_once("The whole history is in ")
+        .and_then(|(_, rest)| rest.split_once(&history));
+    match old {
+        Some((old, _)) => text.replace(
+            &format!("{old}/.switchyard/"),
+            &format!("{folder}/.switchyard/"),
+        ),
+        None => text.to_string(),
+    }
+}
+
+/// The handover with `sentence` after its first one, which says whose work it takes over.
+pub(super) fn with_sentence(text: &str, sentence: &str) -> String {
+    const FIRST_ENDS: &str = " in this folder.";
+    match text.split_once(FIRST_ENDS) {
+        Some((first, rest)) => format!("{first}{FIRST_ENDS} {sentence}{rest}"),
+        None => format!("{sentence}\n\n{text}"),
+    }
+}
+
 /// What happened to the agent, in the words of the design.
 #[derive(Clone)]
 #[allow(dead_code)] // `WoundDown` comes with the clean cutoff.
@@ -729,5 +785,20 @@ mod tests {
         let text = message(&all);
         assert!(text.contains("x\u{fffd}y"), "{text:?}");
         assert!(text.contains("a\u{fffd}b\tc\u{fffd}d"), "{text:?}");
+    }
+
+    #[test]
+    fn words_after_a_handover_keep_the_newest_within_a_command_line() {
+        let handed = "h".repeat(48 * 1024);
+        let older = "a".repeat(48 * 1024);
+        let newer = "b".repeat(48 * 1024);
+        let own = format!("{older}\n\nOLD END\u{0}\n\n{newer}NEWEST");
+        let note = 10 * 1024;
+        let text = with_own(&handed, &own, note);
+        assert!(text.len() + note <= COMMAND_LINE, "{}", text.len());
+        assert!(text.starts_with(&handed));
+        assert!(text.ends_with("NEWEST"));
+        assert!(text.contains("are cut here"));
+        assert!(!text.contains('\u{0}'));
     }
 }

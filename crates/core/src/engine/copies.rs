@@ -851,7 +851,7 @@ impl Engine {
                 true
             });
             if finishes && updated.is_ok() {
-                self.forget_run(owner);
+                self.close_run(owner);
             }
         }
         self.copies.keep(|kept| {

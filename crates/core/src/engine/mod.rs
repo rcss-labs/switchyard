@@ -845,6 +845,7 @@ impl Api for Engine {
     }
 
     async fn shutdown(&self) {
+        self.switches.stop();
         self.suggest.stop();
         self.digests.stop();
         self.checks.headless.stop();
