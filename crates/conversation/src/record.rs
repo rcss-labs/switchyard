@@ -62,6 +62,9 @@ pub(crate) fn codex(value: &Value) -> Vec<Entry> {
         (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
             output_entries(at, &payload["output"])
         }
+        // Its words are read from the events.
+        (Some("response_item"), Some("message")) => Vec::new(),
+        (Some("response_item"), _) => gap(at, payload),
         _ => Vec::new(),
     }
 }
@@ -121,6 +124,8 @@ pub(crate) fn output_entries(at: Option<DateTime<Utc>>, content: &Value) -> Vec<
 pub(crate) fn gap(at: Option<DateTime<Utc>>, block: &Value) -> Vec<Entry> {
     match block["type"].as_str() {
         Some("thinking" | "redacted_thinking" | "reasoning") => Vec::new(),
+        // What Codex keeps to undo changes; nothing was said in it.
+        Some("ghost_snapshot") => Vec::new(),
         Some("image" | "input_image") => vec![missing(at, "a picture")],
         Some(kind) => vec![missing(at, &format!("a part of type {kind}"))],
         None => vec![missing(at, "a part of unknown type")],

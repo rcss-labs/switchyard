@@ -44,13 +44,22 @@ pub struct Entry {
     pub text: String,
 }
 
-/// Reads every entry of a conversation file, in order, and passes each to `each`. A last line
-/// without its end is left out.
-pub fn read(
+/// Reads every entry of the conversation file of a stopped engine, in order, and passes each to
+/// `each`. A last line without its end was cut, and is named.
+pub fn read(agent: AgentKind, from: impl BufRead, each: &mut dyn FnMut(Entry)) -> io::Result<()> {
+    if !read_live(agent, from, each)? {
+        each(missing(None, UNREADABLE_LINE));
+    }
+    Ok(())
+}
+
+/// As `read`, for a file that may be being written: a last line without its end is left out.
+/// False when there is one.
+pub fn read_live(
     agent: AgentKind,
     mut from: impl BufRead,
     each: &mut dyn FnMut(Entry),
-) -> io::Result<()> {
+) -> io::Result<bool> {
     if agent == AgentKind::Opencode {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -66,7 +75,8 @@ pub fn read(
                 }
             }
             Taken::TooLong => each(missing(None, TOO_LONG_LINE)),
-            Taken::Unfinished | Taken::End => return Ok(()),
+            Taken::Unfinished => return Ok(false),
+            Taken::End => return Ok(true),
         }
     }
 }

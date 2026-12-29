@@ -15,6 +15,7 @@ const FAKE: &str = concat!(
 );
 const SESSION: &str = "ses_0123456789abcdef0123456789abcdef";
 const OTHER_SESSION: &str = "ses_fedcba9876543210fedcba9876543210";
+const EXIT_FAILURE: i32 = 1;
 const EXIT_UNKNOWN_SESSION: i32 = 4;
 const EXIT_STOPPED: i32 = 128 + libc::SIGTERM;
 
@@ -212,13 +213,13 @@ fn the_password_is_in_no_output() {
 }
 
 #[test]
-fn a_cursor_that_repeats_ends_the_reading() {
+fn a_cursor_that_repeats_fails_the_reading() {
     let rig = Rig::new(&[("REPEAT_CURSOR", "1")]);
     rig.seed(&(0..3).map(user_message).collect::<Vec<_>>());
 
     let output = run_within(&rig, SESSION, Duration::from_secs(20));
 
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(EXIT_FAILURE));
     assert_eq!(rig.message_requests(), 2);
 }
 

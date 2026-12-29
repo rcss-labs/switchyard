@@ -76,8 +76,8 @@ fn install_stop_signals() {
 }
 
 /// Pages from the first, with `order` given once; the cursor the server names next is asked for
-/// until a page is empty. A cursor that was already asked for ends the reading, so a server that
-/// repeats itself cannot hold it forever.
+/// until a page is empty. A cursor that was already asked for is a failure: a server that repeats
+/// itself cannot hold the reading forever, and what it did not give is named as a gap.
 fn read_pages(
     api: &Api,
     session: &str,
@@ -138,7 +138,8 @@ fn read_pages(
             return EXIT_FAILURE;
         }
         if !asked.insert(next.to_string()) {
-            return 0;
+            eprintln!("OpenCode's server repeated a page of the messages.");
+            return EXIT_FAILURE;
         }
         cursor = Some(next.to_string());
     }
