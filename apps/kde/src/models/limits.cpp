@@ -247,22 +247,38 @@ void LimitsController::answer(const QString &typeId, const QString &refused)
     m_rpc(QString::fromLatin1(method::TerminalsTyped), params, [](const RpcResult &) {});
 }
 
+/// A switch that is stopping, reading or starting the engine: the working one is about to change.
+static bool switchEnds(const Session &s)
+{
+    return s.switching && (s.switching->phase == SwitchPhase::Stopping || s.switching->phase == SwitchPhase::Reading
+                           || s.switching->phase == SwitchPhase::Starting);
+}
+
 void LimitsController::typeRequested(const QJsonObject &data)
 {
     // Another app's request is that app's to answer.
-    if (data.value("client_id").toString() != m_sources.clientId() || data.value("reason").toString() != QLatin1String("limit_reset")) return;
+    const QString reason = data.value("reason").toString();
+    const bool reset = reason == QLatin1String("limit_reset");
+    const bool windDown = reason == QLatin1String("wind_down");
+    const bool checkOnly = reason == QLatin1String("check_empty");
+    if (data.value("client_id").toString() != m_sources.clientId() || !(reset || windDown || checkOnly)) return;
     const QString typeId = data.value("type_id").toString(), id = data.value("session_id").toString();
     if (m_typedIds.contains(typeId)) return;
     m_typedIds.insert(typeId);
     const QDateTime submitted = timeOf(data, "submitted_at");
     const quint64 terminal = m_terminals->terminalOf(id);
     const TerminalUse first = m_terminals->terminalUse(id);
+    // The engine that a wind-down was asked of: once the switch has taken its place, nothing more is typed for it.
+    const auto asked = m_sources.session(id);
+    const std::optional<AgentKind> workingAgent = asked ? std::optional<AgentKind>(asked->agent) : std::nullopt;
 
     // What holds before the line is pasted and must still hold before Return.
-    const auto refusal = [this, id, submitted, terminal](const TerminalUse &use) -> QString {
+    const auto refusal = [this, id, submitted, terminal, reset, windDown, workingAgent](const TerminalUse &use) -> QString {
         const auto s = m_sources.session(id);
-        if (!s || !s->limitStop) return QStringLiteral("no_mark");
+        if (!s) return reset ? QStringLiteral("no_mark") : QStringLiteral("failed");
+        if (reset && !s->limitStop) return QStringLiteral("no_mark");
         if (terminal == 0 || m_terminals->terminalOf(id) != terminal) return QStringLiteral("no_terminal");
+        if (windDown && (s->agent != workingAgent || switchEnds(*s))) return QStringLiteral("failed");
         if (s->question || !submitted.isValid() || !use.started.isValid() || use.started >= submitted) return QStringLiteral("failed");
         return {};
     };
@@ -271,6 +287,11 @@ void LimitsController::typeRequested(const QJsonObject &data)
     // its last message, is known to be empty.
     const bool dirty = first.inputAt.isValid() && (!first.lastWasReturn || (submitted.isValid() && first.inputAt > submitted));
     if (dirty && refused != QLatin1String("no_mark") && refused != QLatin1String("no_terminal") && submitted.isValid()) refused = QStringLiteral("owner_input");
+    // An empty line is only looked at: it types nothing, so it needs no steps and no terminal reserved.
+    if (checkOnly) {
+        answer(typeId, refused);
+        return;
+    }
     const auto steps = stepsFromJson(data.value("steps").toArray());
     if (refused.isEmpty() && !steps) refused = QStringLiteral("failed");
     if (refused.isEmpty() && m_terminals->reserve(id) == 0) refused = QStringLiteral("failed");

@@ -182,6 +182,107 @@ private slots:
         QCOMPARE(t.ask(), QString("owner_input"));
         QCOMPARE(t.terminals.all(), QString("\x1b[200~Continue where you stopped.\x1b[201~"));
     }
+
+    // A wind-down is no reset: its steps are typed with no limit mark, after the agent finished its turn.
+    void aWindDownIsTypedWithoutALimitMark()
+    {
+        Typing t;
+        t.stop(false);
+        QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "wind_down"; }), QString());
+        QCOMPARE(t.terminals.all(), QString("\x1b[200~Continue where you stopped.\x1b[201~\r"));
+    }
+
+    void aWindDownKeepsTheOwnersTextAlone()
+    {
+        Typing t;
+        t.terminals.used.inputAt = t.submitted.addSecs(-60);
+        t.terminals.used.lastWasReturn = false;
+        QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "wind_down"; }), QString("owner_input"));
+        QVERIFY(t.terminals.typed.isEmpty());
+    }
+
+    // The working engine that asked for the wind-down is still the one in the terminal when the line is sent.
+    void aWindDownStopsWhenTheWorkingEngineChangesBeforeReturn()
+    {
+        Typing t;
+        t.stop(false);
+        t.terminals.onType = [&t](const QString &bytes) {
+            if (!bytes.startsWith("\x1b[200~")) return;
+            QTimer::singleShot(0, [&t] {
+                Session changed = t.env.daemon.sessions["s3"];
+                changed.agent = AgentKind::Codex;
+                t.env.daemon.pushSession(changed);
+            });
+        };
+        QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "wind_down"; }), QString("failed"));
+        QCOMPARE(t.terminals.all(), QString("\x1b[200~Continue where you stopped.\x1b[201~"));
+    }
+
+    // While the switch is stopping, reading or starting, the line is not sent: not before the paste, and not before Return
+    // when the phase changes between them.
+    void aWindDownStopsWhileTheSwitchIsInItsLastPhases()
+    {
+        for (const SwitchPhase phase : {SwitchPhase::Stopping, SwitchPhase::Reading, SwitchPhase::Starting}) {
+            Typing t;
+            t.stop(false);
+            const auto setPhase = [&t, phase](std::optional<SwitchPhase> to) {
+                Session s = t.env.daemon.sessions["s3"];
+                if (!to) {
+                    s.switching.reset();
+                } else {
+                    Switching switching;
+                    switching.to = AgentKind::Codex;
+                    switching.phase = *to;
+                    s.switching = switching;
+                }
+                t.env.daemon.pushSession(s);
+                QTest::qWait(100);
+            };
+            setPhase(phase);
+            QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "wind_down"; }), QString("failed"));
+            QVERIFY(t.terminals.typed.isEmpty());
+            setPhase(std::nullopt);
+            t.terminals.onType = [&setPhase, phase](const QString &bytes) {
+                if (bytes.startsWith("\x1b[200~")) QTimer::singleShot(0, [&setPhase, phase] { setPhase(phase); });
+            };
+            QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "wind_down"; }), QString("failed"));
+            QCOMPARE(t.terminals.all(), QString("\x1b[200~Continue where you stopped.\x1b[201~"));
+        }
+    }
+
+    // An empty line is only looked at: the same checks as a typed line, without a limit mark and without typing.
+    void anEmptyCheckIsAnsweredWithoutTyping()
+    {
+        Typing t;
+        t.stop(false);
+        const auto check = [](QJsonObject &d) { d["reason"] = "check_empty"; d["steps"] = QJsonArray{}; };
+        QCOMPARE(t.ask(check), QString());
+        QVERIFY(t.terminals.typed.isEmpty());
+    }
+
+    void anEmptyCheckFindsTheSameFaultsAsATypedLine()
+    {
+        Typing t;
+        const auto check = [](QJsonObject &d) { d["reason"] = "check_empty"; d["steps"] = QJsonArray{}; };
+        t.terminals.used.inputAt = t.submitted.addSecs(-60);
+        t.terminals.used.lastWasReturn = false;
+        QCOMPARE(t.ask(check), QString("owner_input"));
+        t.terminals.used.inputAt = {};
+        t.terminals.used.lastWasReturn = true;
+        Session asking = t.env.daemon.sessions["s3"];
+        asking.question = Question{};
+        asking.question->id = "q1";
+        asking.question->kind = "message";
+        t.env.daemon.pushSession(asking);
+        QCOMPARE(t.ask(check), QString("failed"));
+        t.stop(false);
+        asking.question.reset();
+        t.env.daemon.pushSession(asking);
+        t.terminals.used.started = t.submitted.addSecs(5);
+        QCOMPARE(t.ask(check), QString("failed"));
+        t.terminals.used.started = t.submitted.addSecs(-600);
+        QCOMPARE(t.ask([](QJsonObject &d) { d["reason"] = "check_empty"; d["steps"] = QJsonArray{}; d.remove("submitted_at"); }), QString("failed"));
+    }
 };
 
 QTEST_MAIN(TstLimits)
