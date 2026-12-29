@@ -784,7 +784,11 @@ fn a_change_of_state_leaves_the_field_alone() {
     let window = field.root().and_downcast::<gtk::Window>().unwrap();
     window.present();
     field.grab_focus();
-    let all_files = crate::collision_views::AllFiles::open(page.ctx.clone(), &page.view.root);
+    // Over a window of its own: a dialog over the page would take the keyboard itself.
+    let (aside, over) = (gtk::Window::new(), gtk::Box::default());
+    aside.set_child(Some(&over));
+    aside.present();
+    let all_files = crate::collision_views::AllFiles::open(page.ctx.clone(), &over);
     pump_until_idle();
     let list = all_files.widget();
     field.grab_focus();
@@ -814,6 +818,7 @@ fn a_change_of_state_leaves_the_field_alone() {
     all_files.refresh(&page.controller.snapshot());
     assert!(before && show.is_ancestor(&list), "the other card was kept");
     assert!(typing_in(&page, &field));
+    aside.destroy();
     page.close();
 }
 
