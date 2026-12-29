@@ -14,6 +14,7 @@ use switchyard_proto::{
     LimitWindowId, Limits, NoticeKind, ProgramSource, StatusLineReport, Step, TerminalStatus,
     TerminalTyped, ToolLimits, WaitingReason, LOCAL_HOST, NOT_TYPED_NO_MARK, TYPE_LIMIT_RESET,
 };
+use switchyard_runner::ops::{OpResult, NEEDS_UPDATE};
 use switchyard_usage::CodexLimits;
 
 /// What Switchyard types, when the owner switched that on.
@@ -50,8 +51,8 @@ const WEEK: u32 = 7 * 24 * 60;
 const FULL: f64 = 99.5;
 /// A limit that no reset is known of counts this long from the stop.
 const GUESS: TimeDelta = TimeDelta::hours(5);
-/// A reset further away than this is not believed: the longest window is a week.
-const FURTHEST: TimeDelta = TimeDelta::days(8);
+/// A reset of a window of unsaid length is believed this far ahead: the longest is a year.
+const FURTHEST_UNSAID: TimeDelta = TimeDelta::days(366);
 /// Claude's log is read again this often while its reset is not known.
 const LOG_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -215,11 +216,19 @@ struct Spent {
     until: DateTime<Utc>,
     /// False: nothing told the reset, and `until` is a guess.
     known: bool,
+    /// How long the window is that the reset came from, in minutes; 0: not said.
+    #[serde(default)]
+    length: u32,
 }
 
 impl Spent {
     fn believable(&self, now: DateTime<Utc>) -> bool {
-        let furthest = if self.known { FURTHEST } else { GUESS };
+        // Further off than its window is long: the clock was set back, or the figure is bad.
+        let furthest = match (self.known, self.length) {
+            (false, _) => GUESS,
+            (true, 0) => FURTHEST_UNSAID,
+            (true, minutes) => TimeDelta::minutes(minutes.into()) + RESET_SLACK,
+        };
         self.until - now <= furthest
     }
 
@@ -232,6 +241,9 @@ impl Spent {
 /// A known time takes the place of a guess, however early; else only a later time counts. One
 /// that is past or not believed takes no part.
 fn learn(spent: &mut Vec<Spent>, new: Spent, now: DateTime<Utc>) {
+    if !new.believable(now) {
+        return;
+    }
     let of_it = |s: &&mut Spent| s.agent == new.agent && s.host == new.host;
     match spent.iter_mut().find(of_it) {
         None => spent.push(new),
@@ -372,13 +384,19 @@ fn tool_of<'a>(tools: &'a mut Vec<Tool>, agent: AgentKind, host: &str) -> &'a mu
     &mut tools[at]
 }
 
-/// When the last of the full windows resets.
-fn full_until<'a>(
-    windows: impl IntoIterator<Item = &'a Figure>,
+/// Of the full windows the one that resets last: its length and its reset.
+fn last_full<'a>(
+    windows: impl IntoIterator<Item = (&'a u32, &'a Figure)>,
     now: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    let full = |f: &Figure| f.resets_at.filter(|&at| f.used >= FULL && at > now);
-    windows.into_iter().filter_map(full).max()
+) -> Option<(u32, DateTime<Utc>)> {
+    let full = |(&minutes, f): (&u32, &Figure)| {
+        let at = f.resets_at.filter(|&at| f.used >= FULL && at > now)?;
+        Some((minutes, at))
+    };
+    windows
+        .into_iter()
+        .filter_map(full)
+        .max_by_key(|&(_, at)| at)
 }
 
 /// A guess ends when a figure from after its stop shows a window that began after it, and none
@@ -394,7 +412,7 @@ fn end_guesses(spent: &mut Vec<Spent>, tools: &[Tool], now: DateTime<Utc>) {
             let length = TimeDelta::minutes(minutes.into());
             minutes > 0 && f.as_of > stopped && f.resets_at.is_some_and(|at| at - length > stopped)
         });
-        !began_since || full_until(tool.windows.values(), now).is_some()
+        !began_since || last_full(&tool.windows, now).is_some()
     });
 }
 
@@ -408,20 +426,21 @@ fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc
         ..
     } = state;
     end_guesses(spent, tools, now);
-    let mut note = |agent, host: &str, windows: &BTreeMap<u32, Figure>| {
-        if let Some(until) = full_until(windows.values(), now) {
+    let mut note = |agent, host: &str, full: Option<(u32, DateTime<Utc>)>| {
+        if let Some((length, until)) = full {
             let new = Spent {
                 agent,
                 host: host.into(),
                 until,
                 known: true,
+                length,
             };
             learn(spent, new, now);
         }
     };
     // With bought credits Codex works on at a full window.
     for tool in tools.iter().filter(|t| t.credits != Some(true)) {
-        note(tool.agent, &tool.host, &tool.windows);
+        note(tool.agent, &tool.host, last_full(&tool.windows, now));
     }
     for (session, stop) in stops {
         let Some(host) = hosts.get(session) else {
@@ -430,7 +449,15 @@ fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc
         // A stopped agent's own computer says it, credits or not. Another's figures do not.
         let own = |t: &&Tool| t.agent == stop.stop.agent && t.host == *host;
         if let Some(tool) = tools.iter().find(own) {
-            note(stop.stop.agent, host, &tool.windows);
+            // Only of windows that ran when it stopped: a later one says nothing of this stop.
+            let ran = |(&minutes, f): &(&u32, &Figure)| {
+                let length = TimeDelta::minutes(minutes.into());
+                minutes == 0
+                    || f.resets_at
+                        .is_some_and(|at| at - length <= stop.at + RESET_SLACK)
+            };
+            let full = last_full(tool.windows.iter().filter(ran), now);
+            note(stop.stop.agent, host, full);
         }
         if stop.stop.resets_at.is_some() {
             continue;
@@ -439,7 +466,7 @@ fn resolve(state: &mut State, hosts: &HashMap<String, String>, now: DateTime<Utc
             .iter()
             .filter(|t| t.agent == stop.stop.agent && (t.host == *host || t.host == LOCAL_HOST))
             .flat_map(|t| &t.windows)
-            .filter(|(_, f)| full_until([*f], now).is_some())
+            .filter(|&(minutes, f)| last_full([(minutes, f)], now).is_some())
             // Every full window has to reset.
             .max_by_key(|(_, f)| f.resets_at);
         if let Some((minutes, figure)) = full {
@@ -470,6 +497,31 @@ fn window_name(minutes: u32) -> String {
         LimitWindowId::FiveHours => "5 hours".into(),
         LimitWindowId::Week => "week".into(),
         LimitWindowId::Other => format!("{minutes} minutes"),
+    }
+}
+
+/// Reads until the log names a reset, or one is told otherwise. A Runner too old to read the
+/// log is asked once.
+async fn ask_until_known<F>(
+    mut read: impl FnMut() -> F,
+    told: impl Fn() -> bool,
+) -> Option<DateTime<Utc>>
+where
+    F: std::future::Future<Output = OpResult<Option<DateTime<Utc>>>>,
+{
+    let mut can_read = true;
+    loop {
+        if can_read {
+            match read().await {
+                Ok(Some(until)) => return Some(until),
+                Err(e) if e.0 == NEEDS_UPDATE => can_read = false,
+                _ => {}
+            }
+        }
+        if told() {
+            return None;
+        }
+        tokio::time::sleep(LOG_AGAIN).await;
     }
 }
 
@@ -658,6 +710,7 @@ impl Engine {
                     host: session.host.clone(),
                     until: guess,
                     known: false,
+                    length: 0,
                 };
                 learn(&mut state.spent, new, now);
             }
@@ -706,27 +759,22 @@ impl Engine {
         if session.agent != AgentKind::Claude {
             return;
         }
-        let asked = async {
-            loop {
-                if let Some(until) = self.reset_in_log(session).await {
-                    let new = Spent {
-                        agent: session.agent,
-                        host: session.host.clone(),
-                        until,
-                        known: true,
-                    };
-                    let now = self.now();
-                    self.limits
-                        .change(|state| learn(&mut state.spent, new, now));
-                    return;
-                }
-                if matches!(self.spent(session.agent, &session.host), Some((_, true))) {
-                    return;
-                }
-                tokio::time::sleep(LOG_AGAIN).await;
-            }
+        let read = || self.reset_in_log(session);
+        let told = || matches!(self.spent(session.agent, &session.host), Some((_, true)));
+        let asked = ask_until_known(read, told);
+        let Ok(Some(until)) = tokio::time::timeout(HOST_TIMEOUT, asked).await else {
+            return;
         };
-        let _ = tokio::time::timeout(HOST_TIMEOUT, asked).await;
+        let new = Spent {
+            agent: session.agent,
+            host: session.host.clone(),
+            until,
+            known: true,
+            length: WEEK,
+        };
+        let now = self.now();
+        self.limits
+            .change(|state| learn(&mut state.spent, new, now));
     }
 
     /// `learn_reset` in the background, ended when Core stops.
@@ -773,15 +821,16 @@ impl Engine {
         }
     }
 
-    /// Only a time that is still to come, and no further than the longest window: the log's form
-    /// is not documented.
-    async fn reset_in_log(&self, session: &Session) -> Option<DateTime<Utc>> {
-        let workspace = self.workspace(&session.host).ok()?;
+    /// Only a time that is still to come.
+    async fn reset_in_log(&self, session: &Session) -> OpResult<Option<DateTime<Utc>>> {
+        let Ok(workspace) = self.workspace(&session.host) else {
+            return Ok(None);
+        };
         // Claude's first conversation has the agent's own id.
         let conversation = session.conversation_id.as_ref().unwrap_or(&session.id);
-        let at = workspace.claude_reset(conversation).await.ok()??;
+        let read = workspace.claude_reset(conversation).await?;
         let now = self.now();
-        (at > now && at - now <= FURTHEST).then_some(at)
+        Ok(read.filter(|&at| at > now))
     }
 
     /// Codex tells no hook of its limit, so its log is looked at when it leaves by itself.
@@ -1389,5 +1438,26 @@ pub(super) async fn limits_loop(engine: Arc<Engine>) {
         engine.ask_logs_for_guesses();
         engine.continue_after_limit().await;
         engine.publish_limits();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use switchyard_runner::ops::OpError;
+
+    #[tokio::test]
+    async fn a_runner_too_old_to_read_the_log_is_asked_once() {
+        let asked = AtomicU32::new(0);
+        let read = || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            async { Err(OpError(NEEDS_UPDATE.into())) }
+        };
+        let waiting = ask_until_known(read, || false);
+        let waited = tokio::time::timeout(LOG_AGAIN * 3, waiting).await;
+        // It goes on waiting for a status line.
+        assert!(waited.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 }

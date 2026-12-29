@@ -994,3 +994,97 @@ async fn exit_at_a_limit_is_interrupted_and_stays_stopped() {
     let (_, why) = rig.claim_error(&id, json!({"client_id": "app"})).await;
     assert!(why.contains("left stopped"), "{why}");
 }
+
+fn codex_full(rig: &Rig, minutes: u32, resets: DateTime<Utc>, credits: bool) {
+    let window =
+        json!({"used_percent": 100.0, "window_minutes": minutes, "resets_at": resets.timestamp()});
+    let mut count = token_count(now(rig), window, Value::Null);
+    count["payload"]["rate_limits"]["credits"]["has_credits"] = json!(credits);
+    codex_log(rig, "c-1", &[count]);
+}
+
+/// Codex's windows are a month long or more on some plans.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_monthly_window_keeps_codex_spent() {
+    let mut rig = rig().await;
+    let other = claude(&mut rig).await;
+    let codex = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    let resets = now(&rig) + TimeDelta::days(20);
+    codex_full(&rig, 43200, resets, false);
+    later(&rig, 6 * MINUTE);
+    codex_windows(&mut rig, 1).await;
+    rig.event(&codex, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let (reached, until) = told_of(&mut rig, &other, "codex").await;
+    assert!(reached && near(until.unwrap(), resets), "{until:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_begun_after_a_stop_is_no_limit_with_credits() {
+    let mut rig = rig().await;
+    let other = claude(&mut rig).await;
+    let codex = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    codex_full(&rig, 300, now(&rig) + TimeDelta::hours(2), true);
+    later(&rig, 6 * MINUTE);
+    codex_windows(&mut rig, 1).await;
+    rig.event(&codex, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    assert!(told_of(&mut rig, &other, "codex").await.0);
+    // The agent still waits, and others work on with the credits in the next window.
+    later(&rig, 3 * 60 * MINUTE);
+    let next = now(&rig) + TimeDelta::hours(5);
+    codex_full(&rig, 300, next, true);
+    later(&rig, 6 * MINUTE);
+    for _ in 0..200 {
+        let found = windows(&mut rig, "codex").await;
+        let resets = found[0]["resets_at"].as_str().unwrap();
+        if near(resets.parse().unwrap(), next) {
+            assert_eq!(told_of(&mut rig, &other, "codex").await, (false, None));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the next window was never read");
+}
+
+/// A Codex agent with a conversation whose program is running.
+async fn codex_at_work(rig: &mut Rig) -> (String, std::path::PathBuf, Yard) {
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    let prompt = json!({"session_id": "c-9", "prompt": "go"});
+    rig.event(&id, "UserPromptSubmit", prompt).await;
+    rig.event(&id, "Stop", json!({})).await;
+    let exit = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard/exit");
+    (id, exit, yard)
+}
+
+/// A switch or a finish may begin while Codex's log is read after its exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_held_for_a_change_is_not_marked_done() {
+    let mut rig = rig().await;
+    let (id, exit, _yard) = codex_at_work(&mut rig).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let change = engine.switch_for_test(&id).unwrap();
+    std::fs::write(exit, "0").unwrap();
+    rig.wait_terminal(&id, "none").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_ne!(rig.session(&id).await["state"], "done");
+    drop(change);
+    rig.wait_for(&id, "done", |s| s["state"] == "done").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn core_ending_before_the_log_is_read_is_no_interruption() {
+    let mut rig = rig().await;
+    let (id, exit, _yard) = codex_at_work(&mut rig).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let change = engine.switch_for_test(&id).unwrap();
+    std::fs::write(exit, "0").unwrap();
+    rig.wait_terminal(&id, "none").await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    let s = rig.session(&id).await;
+    assert!(s.get("interruption").is_none(), "{s}");
+    drop(change);
+}
