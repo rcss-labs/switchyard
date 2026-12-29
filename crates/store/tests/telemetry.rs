@@ -194,3 +194,41 @@ fn session(id: &str, state: SessionState) -> Session {
 fn ts() -> chrono::DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap()
 }
+
+/// Rows from before the engine was recorded, of agents that nothing named at the update.
+#[test]
+fn a_row_without_an_engine_takes_the_one_of_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yard.db");
+    let store = Store::open(&path).unwrap();
+    let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    // `session` works with Codex.
+    store
+        .upsert_session(&session("known", SessionState::Running))
+        .unwrap();
+    let models = BTreeMap::from([("m".to_string(), usage(1, 0.5))]);
+    for id in ["known", "unknown"] {
+        store
+            .set_usage_day(id, AgentKind::Claude, day, &usage(1, 0.5), &models)
+            .unwrap();
+    }
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for table in ["usage", "usage_models"] {
+        conn.execute(&format!("UPDATE {table} SET agent = ''"), [])
+            .unwrap();
+    }
+
+    let agents: Vec<_> = store
+        .usage_by_agent_and_model()
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.session_id, row.model, row.agent))
+        .collect();
+    assert_eq!(
+        agents,
+        [
+            ("known".into(), "m".into(), Some(AgentKind::Codex)),
+            ("unknown".into(), "m".into(), None)
+        ]
+    );
+}
