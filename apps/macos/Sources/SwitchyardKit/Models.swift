@@ -66,6 +66,7 @@ public enum Capabilities {
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
     public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
     public static let plan = "plan"
+    public static let engineSwitch = "engine_switch"
     public static let awsInbox = "aws_inbox"
     public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let servers = "servers"
@@ -299,6 +300,12 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var files: SeenCounts?
     public var running: Int?
     public var account: Account?
+    /// The engines of the agent in order of first use, left out while there is one. An engine this app does not know is left out.
+    public var engines: [EngineTab] = []
+    /// The switch of the engine that is under way.
+    public var switching: Switching?
+    /// Switching at a limit for this agent; nil while the agent follows Settings.
+    public var onLimit: OnLimit?
 
     /// The session without what changes with every event of the agent.
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
@@ -340,6 +347,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
         case otherAgents = "other_agents", openedBy = "opened_by", question, pinned, progress, pullNeedsYou = "pull_needs_you"
         case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop", copyRemovedAt = "copy_removed_at", files, running, account
+        case engines, switching, onLimit = "on_limit"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -373,6 +381,9 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encodeIfPresent(files, forKey: .files)
         try c.encodeIfPresent(running, forKey: .running)
         try c.encodeIfPresent(account, forKey: .account)
+        if !engines.isEmpty { try c.encode(engines, forKey: .engines) }
+        try c.encodeIfPresent(switching, forKey: .switching)
+        try c.encodeIfPresent(onLimit, forKey: .onLimit)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -413,6 +424,9 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         files = (try? c.decodeIfPresent(SeenCounts.self, forKey: .files)) ?? nil
         running = (try? c.decodeIfPresent(Int.self, forKey: .running)) ?? nil
         account = (try? c.decodeIfPresent(Account.self, forKey: .account)) ?? nil
+        engines = (try? c.decodeIfPresent([Lossy<EngineTab>].self, forKey: .engines))?.compactMap(\.value) ?? []
+        switching = (try? c.decodeIfPresent(Switching.self, forKey: .switching)) ?? nil
+        onLimit = (try? c.decodeIfPresent(OnLimit.self, forKey: .onLimit)) ?? nil
     }
 }
 
@@ -681,6 +695,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// Telemetry to the owner's collector. nil from an older Core.
     public var telemetry: TelemetrySettings?
     public var launcher = LauncherSettings()
+    /// Switching at a limit for every agent that has no setting of its own. nil from an older Core.
+    public var onLimit: OnLimit?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -695,6 +711,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case planReports = "plan_reports", yumdrakeUrl = "yumdrake_url", teachOpenAgents = "teach_open_agents"
         case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
         case aws, calendar, telemetry, launcher
+        case onLimit = "on_limit"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -733,6 +750,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         calendar = (try? c.decodeIfPresent(CalendarSettings.self, forKey: .calendar)) ?? nil
         telemetry = (try? c.decodeIfPresent(TelemetrySettings.self, forKey: .telemetry)) ?? nil
         launcher = try c.decodeIfPresent(LauncherSettings.self, forKey: .launcher) ?? def.launcher
+        onLimit = (try? c.decodeIfPresent(OnLimit.self, forKey: .onLimit)) ?? nil
     }
 }
 
