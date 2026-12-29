@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
@@ -410,6 +411,8 @@ pub struct Yard {
     pub refused: Refused,
     tell: mpsc::UnboundedSender<Do>,
     task: tokio::task::JoinHandle<()>,
+    /// How many of the starts were reported with `runs.started`.
+    started: Arc<AtomicUsize>,
 }
 
 impl Drop for Yard {
@@ -443,6 +446,7 @@ impl Yard {
         let launches = Arc::new(Mutex::new(vec![first.clone()]));
         let causes = Arc::new(Mutex::new(Vec::new()));
         let pid = Arc::new(Mutex::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
         let message = Arc::new(Mutex::new(None));
         let refused = Arc::new(Mutex::new(None));
         let (tell, told) = mpsc::unbounded_channel();
@@ -452,13 +456,19 @@ impl Yard {
             again,
             launches.clone(),
             causes.clone(),
-            (pid.clone(), message.clone(), refused.clone()),
+            (
+                pid.clone(),
+                message.clone(),
+                refused.clone(),
+                started.clone(),
+            ),
             told,
         ));
         let yard = Yard {
             launches,
             causes,
             pid,
+            started,
             message,
             refused,
             tell,
@@ -476,9 +486,13 @@ impl Yard {
         self.launches.lock().unwrap().len()
     }
 
-    /// Waits for the start number `n` (1 is the first) and returns its launch.
+    /// Waits until the start number `n` (1 is the first) is reported to Core, and returns its
+    /// launch. What the program then says comes after its run began, as with `yard run`.
     pub async fn start_number(&self, n: usize) -> Launch {
-        until("another start in the same terminal", || self.starts() >= n).await;
+        until("another start in the same terminal", || {
+            self.started.load(Ordering::SeqCst) >= n
+        })
+        .await;
         self.launches.lock().unwrap()[n - 1].clone()
     }
 
@@ -542,8 +556,9 @@ async fn serve(
     claim: Value,
     launches: Arc<Mutex<Vec<Launch>>>,
     causes: Arc<Mutex<Vec<String>>>,
-    // What the test reads and sets: the CLI's pid, and the word on the message.
-    (pid, message, refused): (Arc<Mutex<u32>>, Fate, Refused),
+    // What the test reads and sets: the CLI's pid, the word on the message, and how many
+    // starts were reported.
+    (pid, message, refused, reported): (Arc<Mutex<u32>>, Fate, Refused, Arc<AtomicUsize>),
     mut told: mpsc::UnboundedReceiver<Do>,
 ) {
     let session = launch.env["SWITCHYARD_SESSION_ID"].clone();
@@ -562,6 +577,7 @@ async fn serve(
         let r = call_keeping(&mut client, &mut held, "runs.started", started).await;
         assert!(r.get("error").is_none(), "{r}");
         *pid.lock().unwrap() = cli_pid;
+        reported.fetch_add(1, Ordering::SeqCst);
         let mut look = tokio::time::interval(Duration::from_millis(30));
         let mut code = None;
         let cause = loop {
