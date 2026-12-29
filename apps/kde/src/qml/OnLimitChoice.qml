@@ -9,9 +9,6 @@ ColumnLayout {
     /// What is shown when nothing is stored: the fresh-install value of Core (switch off, all three engines used).
     readonly property var fresh: ({ on: false, order: [{ agent: "claude", use: true }, { agent: "codex", use: true }, { agent: "opencode", use: true }] })
     property var value: fresh
-    /// Whose value it is; the note about what is given away is not carried to another.
-    property string subject: ""
-    onSubjectChanged: justTurnedOn = false
     property string priorityTitle: "Priority"
     /// Tells the copies of this view apart by name: the Info tab of an agent and Settings both show it.
     property string namePrefix: "info"
@@ -42,7 +39,6 @@ ColumnLayout {
         return out
     }
     function setUse(agent, use) {
-        justTurnedOn = false
         changed({ on: value.on === true, order: fullOrder(rows.map(row => row.agent === agent ? { agent: agent, use: use } : row)) })
     }
     function moveRow(agent, by) {
@@ -50,11 +46,8 @@ ColumnLayout {
         const at = list.findIndex(row => row.agent === agent), to = at + by
         if (at < 0 || to < 0 || to >= list.length) return
         const moved = list[at]; list[at] = list[to]; list[to] = moved
-        justTurnedOn = false
         changed({ on: value.on === true, order: fullOrder(list) })
     }
-    /// The text of what is given away when it is turned on, shown once after the turn.
-    property bool justTurnedOn: false
     readonly property var ticked: fullOrder(rows).filter(entry => known.indexOf(entry.agent) >= 0 && entry.use === true)
     readonly property bool openCodeNotLast: {
         const at = ticked.findIndex(entry => entry.agent === "opencode")
@@ -72,14 +65,13 @@ ColumnLayout {
         text: "Switch engine at a limit"
         checked: choice.value.on === true
         onToggled: {
-            choice.justTurnedOn = checked
             choice.changed({ on: checked, order: choice.fullOrder(choice.rows) })
             checked = Qt.binding(() => choice.value.on === true)
         }
     }
     Words {
         objectName: choice.namePrefix + "LimitGivenAway"
-        visible: choice.justTurnedOn && choice.value.on === true
+        visible: choice.value.on === true
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         quiet: true

@@ -95,6 +95,26 @@ QString LimitsController::clock(const QDateTime &at, double nowMs) const
     return clockText(at, QDateTime::fromMSecsSinceEpoch(qint64(nowMs)));
 }
 
+static bool atLimit(const QVariantMap &option, double nowMs)
+{
+    const QDateTime resets = option.value("resetsAt").toDateTime();
+    return option.value("limitReached").toBool() && (!resets.isValid() || double(resets.toMSecsSinceEpoch()) > nowMs);
+}
+
+QVariantList LimitsController::offerOrder(const QVariantList &options, double nowMs) const
+{
+    QVariantList out = options;
+    std::stable_partition(out.begin(), out.end(), [nowMs](const QVariant &option) { return !atLimit(option.toMap(), nowMs); });
+    return out;
+}
+
+QString LimitsController::limitWords(const QVariantMap &option, double nowMs) const
+{
+    if (!atLimit(option, nowMs)) return {};
+    const QDateTime resets = option.value("resetsAt").toDateTime();
+    return resets.isValid() ? QStringLiteral("New at ") + clock(resets, nowMs) : QStringLiteral("At its limit");
+}
+
 QString LimitsController::toolName(const QString &agent) const
 {
     return agent == "claude" ? QStringLiteral("Claude Code") : agent == "codex" ? QStringLiteral("Codex")
@@ -285,6 +305,12 @@ void LimitsController::typeRequested(const QJsonObject &data)
         return {};
     };
     QString refused = refusal(first);
+    // Before the first step the switch that asked for a wind-down must still wait for the turn: an unknown phase does not.
+    const auto notWaiting = [this, id] {
+        const auto s = m_sources.session(id);
+        return !s || !s->switching || s->switching->phase != SwitchPhase::Finishing;
+    };
+    if (refused.isEmpty() && windDown && notWaiting()) refused = QStringLiteral("failed");
     // Anything that stands in the prompt line would be sent along: only a line that a Return sent, before the agent took
     // its last message, is known to be empty.
     const bool dirty = first.inputAt.isValid() && (!first.lastWasReturn || (submitted.isValid() && first.inputAt > submitted));
@@ -303,10 +329,11 @@ void LimitsController::typeRequested(const QJsonObject &data)
     }
     // Since the request, the line has got nothing but what is typed here: not a key, and no other paste of the app,
     // such as the path of an attached file.
-    const auto why = [this, id, refusal, seen = first.inputs](int pasted) -> QString {
+    const auto why = [this, id, refusal, notWaiting, windDown, seen = first.inputs](int pasted) -> QString {
         const TerminalUse use = m_terminals->terminalUse(id);
         const QString other = refusal(use);
         if (other == QLatin1String("no_mark") || other == QLatin1String("no_terminal")) return other;
+        if (other.isEmpty() && windDown && pasted == 0 && notWaiting()) return QStringLiteral("failed");
         return use.inputs != seen + quint64(pasted) ? QStringLiteral("owner_input") : other;
     };
     const auto pasted = std::make_shared<int>(0); // as of the last step asked about

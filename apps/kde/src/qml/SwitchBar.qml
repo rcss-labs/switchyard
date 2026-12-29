@@ -17,6 +17,10 @@ Rectangle {
     color: Qt.tint(Look.page, Look.toneWash("info"))
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Look.line }
 
+    /// "Switch now" found conversations that could not be read.
+    signal gapsFound(string engine, string name, var gaps)
+    /// Marks the answers to "Switch now"; the sheet counts its own from 1.
+    readonly property int nowTicket: -1
     /// What Core refused, if it did.
     property string errorMessage: ""
     // Not at each report of the agent: what was refused stays said while the same switch waits.
@@ -27,7 +31,11 @@ Rectangle {
         function onFailed(id, call, message) {
             if (id === bar.agent.id && (call === "sessions.switch_engine" || call === "sessions.switch_cancel")) bar.errorMessage = app.plainText(message)
         }
-        function onRefused(id, why, gaps, message) { if (id === bar.agent.id) bar.errorMessage = app.plainText(message) }
+        function onRefused(id, why, gaps, message, ticket) {
+            if (id !== bar.agent.id) return
+            if (ticket === bar.nowTicket && why === "gaps") bar.gapsFound(bar.agent.switchTo, bar.nextName, gaps)
+            else bar.errorMessage = app.plainText(message)
+        }
     }
 
     RowLayout {
@@ -60,7 +68,7 @@ Rectangle {
             visible: bar.phase === "finishing"
             kind: "normal"
             text: "Switch now"
-            onClicked: { bar.errorMessage = ""; app.engineSwitch.switchTo(bar.agent.id, bar.agent.switchTo, "", "now", false) }
+            onClicked: { bar.errorMessage = ""; app.engineSwitch.switchTo(bar.agent.id, bar.agent.switchTo, "", "now", false, bar.nowTicket) }
         }
         ActionButton {
             objectName: "switchStay"

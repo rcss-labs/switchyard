@@ -23,7 +23,7 @@ QQC2.Menu {
         function onOptionsLoaded(id, loaded) {
             if (id !== picker.agentId || !picker.asked) return
             picker.asked = false
-            picker.options = loaded.filter(option => !picker.tabs.some(tab => tab.agent === option.agent))
+            picker.options = app.limits.offerOrder(loaded.filter(option => !picker.tabs.some(tab => tab.agent === option.agent)), app.limits.now)
             if (picker.options.length > 0 && picker.anchorItem) picker.popup(picker.anchorItem, 0, picker.anchorItem.height + Look.xs)
         }
         function onFailed(id, call) { if (id === picker.agentId && call === "sessions.switch_options") picker.asked = false }
@@ -35,10 +35,11 @@ QQC2.Menu {
             required property var modelData
             /// Why it cannot be chosen, or what to know before.
             readonly property string note: modelData.available ? modelData.warning || "" : modelData.reason || ""
+            readonly property string limit: app.limits.limitWords(modelData, app.limits.now)
             objectName: "enginePick_" + modelData.agent
             text: "Continue with " + modelData.name
             enabled: modelData.available
-            Accessible.name: note !== "" ? text + ". " + note : text
+            Accessible.name: [text, limit, note].filter(part => part !== "").join(". ")
             contentItem: Column {
                 leftPadding: Look.s
                 rightPadding: Look.s
@@ -47,6 +48,7 @@ QQC2.Menu {
                 opacity: choice.enabled ? 1 : 0.6
                 Words { width: parent.width - Look.s * 2; text: choice.text }
                 Words { width: parent.width - Look.s * 2; visible: text !== ""; text: choice.note; wrapMode: Text.Wrap; quiet: true; small: true }
+                Words { objectName: "enginePickLimit_" + choice.modelData.agent; width: parent.width - Look.s * 2; visible: text !== ""; text: choice.limit; quiet: true; small: true }
             }
             onTriggered: picker.continueAsked(modelData.agent, modelData.name)
         }

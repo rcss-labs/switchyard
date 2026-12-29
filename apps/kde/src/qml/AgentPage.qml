@@ -48,12 +48,14 @@ Rectangle {
         target: app.engineSwitch
         // The sheet and the paused tab say their own failures.
         function onFailed(id, call, message) {
-            if (id === page.agentId && call !== "sessions.switch_engine" && call !== "sessions.conversation") retryError.text = app.plainText(message)
+            if (id === page.agentId && call !== "sessions.switch_engine" && call !== "sessions.conversation") { retryError.text = app.plainText(message); retryError.call = call }
         }
+        function onAnswered(session) { if (session.id === page.agentId && retryError.call === "sessions.on_limit") retryError.text = "" }
     }
     function retry() {
         const id = agentId
         retryError.text = ""
+        retryError.call = ""
         app.call("sessions.retry", { id: id }, function(ok, r, m) { if (!ok && page.agentId === id) retryError.text = m })
     }
     // Each part only with its capability.
@@ -220,6 +222,8 @@ Rectangle {
         }
         Words {
             id: retryError
+            objectName: "agentError"
+            property string call: "" // whose failure it says
             visible: text !== ""
             color: Look.toneInk("bad")
             wrapMode: Text.Wrap
@@ -242,6 +246,7 @@ Rectangle {
         SwitchBar {
             Layout.fillWidth: true
             agent: page.agent
+            onGapsFound: (engine, name, gaps) => engineSheet.askGaps(page.agent, engine, name, gaps, "now")
         }
 
         EngineTabs {
@@ -251,6 +256,7 @@ Rectangle {
             tabs: page.engineTabs
             shownAgent: page.pausedTab ? page.lookingAt : page.workingEngine
             offered: page.switchOffered
+            switching: !!page.agent.switchPhase
             onPicked: (engine) => {
                 page.lookingAt = engine === page.workingEngine ? "" : engine
                 if (page.lookingAt === "") Qt.callLater(terminals.focusTerminal)
@@ -273,6 +279,7 @@ Rectangle {
                     agentId: page.agentId
                     tab: page.pausedTab || ({})
                     offered: page.switchOffered
+                    switching: !!page.agent.switchPhase
                     covered: panel.covered
                     onContinueAsked: (engine, name) => page.continueWith(engine, name)
                 }

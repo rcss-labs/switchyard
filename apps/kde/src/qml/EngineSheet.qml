@@ -27,6 +27,10 @@ SyDialog {
     closable: !busy
     /// The switch was taken.
     signal done(string agent)
+    /// The second click of a double click must not accept the gaps that the first one brought up.
+    property bool armed: true
+    onGapsShownChanged: if (gapsShown) { armed = false; armer.restart() }
+    Timer { id: armer; interval: 400; onTriggered: sheet.armed = true }
 
     /// `agent` as app.agent() gives it.
     function ask(agent, engine, name) {
@@ -45,17 +49,23 @@ SyDialog {
         remark.text = ""
         open()
     }
+    /// At the gaps of a switch that was asked elsewhere: they are accepted or left here.
+    function askGaps(agent, engine, name, found, chosen) {
+        ask(agent, engine, name)
+        when = chosen
+        gaps = found
+    }
     function send(chosen) {
         when = chosen
         busy = app.engineSwitch.supported
         buttons.error = ""
         if (privacy) app.setEngineNoticeSeen(engine)
-        app.engineSwitch.switchTo(agentId, engine, remark.text, chosen, gapsShown || gapsAccepted, ticket)
+        app.engineSwitch.switchTo(agentId, engine, remark.text.trim(), chosen, gapsShown || gapsAccepted, ticket)
     }
 
     Connections {
         target: app.engineSwitch
-        function onSwitched(id, ticket) { if (ticket === sheet.ticket) { sheet.close(); sheet.done(id) } }
+        function onSwitched(id, ticket) { if (ticket > 0 && ticket === sheet.ticket) { sheet.close(); sheet.done(id) } }
         function onRefused(id, why, gaps, message, ticket) {
             if (ticket !== sheet.ticket) return
             sheet.busy = false
@@ -109,6 +119,7 @@ SyDialog {
         objectName: "engineButtons"
         acceptText: sheet.gapsShown ? "Continue anyway" : sheet.working ? "When it has finished" : sheet.title
         busy: sheet.busy
+        acceptEnabled: !sheet.gapsShown || sheet.armed
         cancelEnabled: !sheet.busy
         // Reading less than all of it is said by a press, not by the Return that sent the remark.
         enterSubmits: !sheet.gapsShown

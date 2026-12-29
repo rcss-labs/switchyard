@@ -138,13 +138,13 @@ bool costIsUnknown(const TokenUsage &usage) { return usage.estimatedCostUsd == 0
 QString deletedAgentLabel() { return QStringLiteral("Deleted agent"); }
 
 namespace {
-// The entry as a figure of the chosen metric: tokens are always known; a cost is unknown without a price.
 // The engine of an entry; an entry that names none is of the engine of its session.
 std::optional<AgentKind> engineOf(const UsageEntry &e, const UsageSession *s)
 {
     return e.agent ? e.agent : s ? s->agent : std::nullopt;
 }
 
+// The entry as a figure of the chosen metric: tokens are always known; a cost is unknown without a price.
 Sum entrySum(const UsageEntry &e, UsageMetric metric)
 {
     Sum s;

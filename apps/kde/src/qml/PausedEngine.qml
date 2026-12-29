@@ -12,6 +12,8 @@ Rectangle {
     property var tab: ({})
     /// Core would take a switch of this agent.
     property bool offered: true
+    /// A switch waits or is under way: no other one is offered.
+    property bool switching: false
     /// How much of this area, from the right, a panel covers.
     property real covered: 0
     readonly property real inset: width - covered >= Look.size(200) ? covered : 0
@@ -103,6 +105,7 @@ Rectangle {
             ActionButton {
                 objectName: "continueHere"
                 visible: paused.offered
+                enabled: !paused.switching
                 kind: "primary"
                 text: "Continue here"
                 onClicked: paused.continueAsked(paused.tab.agent, paused.tab.name)

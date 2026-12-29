@@ -205,7 +205,7 @@ QVariantMap EngineSwitchController::pendingLimit(const QString &id) const
 {
     const Limit choice = m_limits.value(id);
     if (!choice.pending) return {};
-    return {{"value", choice.pending->isEmpty() ? QVariant() : QVariant(*choice.pending)}};
+    return {{"value", choice.pending->isEmpty() ? QVariant::fromValue(nullptr) : QVariant(*choice.pending)}};
 }
 
 void EngineSwitchController::sendLimit(const QString &id)
@@ -219,12 +219,13 @@ void EngineSwitchController::sendLimit(const QString &id)
         Limit &choice = m_limits[id];
         choice.sending = false;
         if (r.ok) emit answered(r.result.toObject()); // before the choice is dropped: the rows never show the old value
-        if (!r.ok) {
-            choice.problem = r.errorMessage;
+        // Of a choice that a newer one has replaced, neither the value nor the failure counts.
+        if (choice.count == sent) {
             choice.pending.reset();
-            emit failed(id, QString::fromLatin1(method::SessionsOnLimit), r.errorMessage);
-        } else if (choice.count == sent) {
-            choice.pending.reset();
+            if (!r.ok) {
+                choice.problem = r.errorMessage;
+                emit failed(id, QString::fromLatin1(method::SessionsOnLimit), r.errorMessage);
+            }
         }
         emit limitChanged();
         sendLimit(id);
