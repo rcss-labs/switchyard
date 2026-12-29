@@ -801,6 +801,9 @@ impl Engine {
     /// A restart of Core must not forget it: without it no app can say whether its prompt line
     /// is empty.
     pub(super) fn keep_submitted(&self, id: &str, at: DateTime<Utc>) {
+        if self.kept_submitted(id) == Some(at) {
+            return;
+        }
         self.change_record(id, |slot| slot.submitted_at = Some(at));
     }
 

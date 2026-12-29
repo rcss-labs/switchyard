@@ -122,7 +122,8 @@ fn engine_program(root: &Path, name: &str) -> String {
     let script = format!(
         r#"#!/bin/sh
 case "$1" in
---version) [ -f "{slow}" ] && {{ touch "{slow}-running"; sleep 2; }}; echo "{version}"; exit 0 ;;
+--version) [ -f "{slow}" ] && {{ touch "{slow}-running"; sleep 2; }}; [ -f "{broken}" ] && exit 1
+  [ -f "{old}" ] && {{ echo "opencode v0.0.1"; exit 0; }}; echo "{version}"; exit 0 ;;
 auth)
   [ "{name}" = opencode ] && {{ echo '[]'; exit 0; }}
   if [ -f "{out}" ]; then echo '{{"loggedIn": false}}'; else echo '{{"loggedIn": true}}'; fi
@@ -137,6 +138,8 @@ exec "{cli}" "$@"
         cli = cli.display(),
         fails = root.join(format!("{name}-fails")).display(),
         slow = root.join(format!("{name}-slow")).display(),
+        broken = root.join(format!("{name}-broken")).display(),
+        old = root.join(format!("{name}-old")).display(),
     );
     let path: PathBuf = root.join(name);
     std::fs::write(&path, script).unwrap();
@@ -2260,11 +2263,18 @@ async fn another_choice_with_finished_still_waits_for_the_unsent_text() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_is_not_connected_is_waited_for() {
-    let mut rig = engines_rig().await;
-    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
-    yard.close_terminal();
-    yard.ended().await;
-    restart_with(&mut rig, &id, |s| s.host = "box".into()).await;
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    let mut host = host.unwrap();
+    rig.add_host("box").await;
+    let id = id_of(&rig.scratch(json!({"host": "box"})).await);
+    host.stop_runner().await;
+    rig.wait_host("box", "disconnected").await;
     let engine = rig.core.as_ref().unwrap().engine.clone();
     engine
         .finish_then_switch_for_test(&id, AgentKind::Codex)
@@ -2274,6 +2284,22 @@ async fn a_computer_that_is_not_connected_is_waited_for() {
     tokio::time::sleep(Duration::from_millis(700)).await;
     let session = rig.session(&id).await;
     assert_eq!(session["switching"]["phase"], "finishing", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_core_does_not_know_ends_the_waiting_switch() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    yard.close_terminal();
+    yard.ended().await;
+    restart_with(&mut rig, &id, |s| s.host = "gone".into()).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine
+        .finish_then_switch_for_test(&id, AgentKind::Codex)
+        .unwrap();
+
+    rig.wait_for(&id, "not waiting", |s| s.get("switching").is_none())
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2447,4 +2473,177 @@ async fn a_turn_that_was_interrupted_is_not_called_finished() {
         given.contains("The owner switched this agent to you."),
         "{given}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_fails_for_now_keeps_the_waiting_switch_and_says_why_once() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let remark = json!({"when": "finished", "remark": "use staging"});
+    switch(&mut rig, &id, "codex", remark).await;
+    let broken = rig.root.join("codex-broken");
+    std::fs::write(&broken, "").unwrap();
+    turn_ends(&mut rig, &id).await;
+
+    let why = "t waits to switch to Codex: codex did not answer --version.";
+    let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
+    assert_eq!(said.iter().filter(|b| *b == why).count(), 1, "{said:?}");
+    later(&rig, 31);
+    still_waiting(&mut rig, &id, &yard).await;
+    let said = common::direct::notices(&mut listener, "waiting_on_you", 0).await;
+    assert!(!said.iter().any(|b| b == why), "twice: {said:?}");
+
+    std::fs::remove_file(&broken).unwrap();
+    later(&rig, 31);
+    let session = switched(&mut rig, &id, "codex").await;
+    let launch = yard.start_number(2).await;
+    let given = received(&session, &launch).await;
+    assert!(given.contains("use staging"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_is_gone_ends_the_waiting_switch_and_keeps_the_remark() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    let remark = json!({"when": "finished", "remark": "use staging"});
+    switch(&mut rig, &id, "codex", remark).await;
+    std::fs::remove_file(rig.root.join("codex")).unwrap();
+    turn_ends(&mut rig, &id).await;
+    rig.wait_for(&id, "not waiting", |s| s.get("switching").is_none())
+        .await;
+    assert_eq!(rig.session(&id).await["agent"], "claude");
+
+    engine_program(&rig.root, "codex");
+    switch(&mut rig, &id, "codex", json!({})).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    let launch = yard.start_number(2).await;
+    let given = received(&session, &launch).await;
+    assert!(given.contains("use staging"), "{given}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_of_an_engine_that_is_no_longer_waited_for_ends_nothing() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch(&mut rig, &id, "opencode", json!({"when": "finished"})).await;
+    let slow = rig.root.join("opencode-slow");
+    std::fs::write(&slow, "").unwrap();
+    std::fs::write(rig.root.join("opencode-old"), "").unwrap();
+    turn_ends(&mut rig, &id).await;
+    let running = rig.root.join("opencode-slow-running");
+    common::direct::until("the check runs", || running.exists()).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let session = switch(&mut rig, &id, "codex", json!({"when": "finished"})).await;
+    assert_eq!(session["switching"]["to"], "codex", "{session}");
+
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    still_waiting(&mut rig, &id, &yard).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_engine_is_checked_while_text_holds_the_switch() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, _yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    std::fs::write(rig.root.join("codex-slow"), "").unwrap();
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+    turn_ends(&mut rig, &id).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!rig.root.join("codex-slow-running").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_prompt_line_is_checked_again_after_a_slow_engine_check() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+    std::fs::write(rig.root.join("codex-slow"), "").unwrap();
+    turn_ends(&mut rig, &id).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, None).await;
+    let running = rig.root.join("codex-slow-running");
+    common::direct::until("the check runs", || running.exists()).await;
+    later(&rig, 5);
+
+    let again = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &again, Some("owner_input")).await;
+    still_waiting(&mut rig, &id, &yard).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_worked_while_its_switch_waited_is_told_to_go_on() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    let launch = yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    talk(&mut rig, &id, &launch, "done with all", &now()).await;
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    later(&rig, 6);
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine
+        .finish_then_switch_for_test(&id, AgentKind::Claude)
+        .unwrap();
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+
+    event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    later(&rig, 31);
+    // The watcher may or may not have seen the turn, and had it told to wind down.
+    let mut check = next_typed(&mut app).await;
+    if check["reason"] == "wind_down" {
+        check = typed(&mut app, "check_empty").await;
+    }
+    answer(&mut rig, &check, None).await;
+
+    let session = switched(&mut rig, &id, "claude").await;
+    assert_eq!(session["state"], "running", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_line_that_cannot_be_checked_is_not_called_unsent_text() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, _yard) = hosted_in_turn(&mut rig).await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    turn_ends(&mut rig, &id).await;
+    switch_when_finished(&mut rig, &id).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("failed")).await;
+
+    later(&rig, 130);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("failed")).await;
+    let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
+    let waits = "t waits to switch to Codex: its prompt line cannot be checked. \
+                 Switch now moves it.";
+    assert!(said.iter().any(|body| body == waits), "{said:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_is_free_as_soon_as_the_switch_is_said_to_be_over() {
+    let mut rig = engines_rig().await;
+    let id = id_of(&rig.scratch(json!({})).await);
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let claim = || engine.claim_for_test(&id, AgentKind::Codex, SwitchPhase::Stopping);
+    let first = claim().unwrap();
+
+    engine.not_switching_for_test(&id);
+    let second = claim();
+    assert!(second.is_ok(), "{:?}", second.err());
+
+    // The end of the first task leaves the second switch alone.
+    drop(first);
+    assert!(claim().is_err());
+    let session = rig.session(&id).await;
+    assert_eq!(session["switching"]["phase"], "stopping", "{session}");
 }

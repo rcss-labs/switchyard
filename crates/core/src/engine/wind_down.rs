@@ -22,6 +22,8 @@ const TOLD_AFTER: TimeDelta = TimeDelta::minutes(2);
 const ASK_AGAIN: TimeDelta = TimeDelta::seconds(30);
 /// The app answers a `terminal_type` within this, or it did not type.
 const ANSWER_WITHIN: TimeDelta = TimeDelta::seconds(30);
+/// Text may be typed while an engine check that takes longer than this runs.
+const SLOW_CHECK: TimeDelta = TimeDelta::seconds(2);
 /// A turn has ended only when no other began this long after it: a queued message starts one at
 /// once.
 const SETTLE: TimeDelta = TimeDelta::seconds(5);
@@ -34,7 +36,7 @@ const SUBAGENTS_SURE: TimeDelta = TimeDelta::minutes(10);
 pub(super) struct Waiting {
     pub remark: Option<String>,
     pub accept_gaps: bool,
-    /// The engine worked when the switch was asked for: its turn is what is waited for.
+    /// The engine worked when the switch was asked for, or has since: its turn is waited for.
     pub was_working: bool,
     /// The engine was asked to wind down, or never will be: once for each waiting switch.
     told: bool,
@@ -42,6 +44,10 @@ pub(super) struct Waiting {
     unchecked_since: Option<DateTime<Utc>>,
     /// The owner was told so: once for each waiting switch.
     said_held: bool,
+    /// The app last answered that text is at the prompt, or nothing.
+    unsent: bool,
+    /// The owner was told why the engine cannot start yet: once for each waiting switch.
+    said_unstartable: bool,
     tell_after: Option<DateTime<Utc>>,
     check_after: Option<DateTime<Utc>>,
 }
@@ -186,7 +192,7 @@ impl Engine {
             // A computer that is away can be asked nothing: it is waited for.
             if !is_finishing(&session)
                 || !is_live(session.state)
-                || !self.host_connected(&session.host)
+                || (!self.host_connected(&session.host) && !self.host_forgotten(&session.host))
             {
                 continue;
             }
@@ -209,22 +215,41 @@ impl Engine {
     }
 
     /// Text of an app's terminal that cannot be ruled out holds the switch: said after a while.
-    fn held_by_the_prompt(&self, session: &Session, to: AgentKind) {
+    fn held_by_the_prompt(&self, session: &Session, to: AgentKind, line: PromptLine) {
         let now = self.now();
-        let mut say = false;
+        let (mut say, mut unsent) = (false, false);
         self.change_waiting(&session.id, |w| {
             let since = *w.unchecked_since.get_or_insert(now);
             say = !w.said_held && now - since >= TOLD_AFTER;
             w.said_held |= say;
+            unsent = w.unsent && line == PromptLine::App;
         });
         if say {
-            let body = format!(
-                "{} waits to switch to {}: there may be unsent text at its prompt.",
-                session.name,
-                name_of(to)
-            );
-            self.notice(NoticeKind::WaitingOnYou, session, "waits to switch", &body);
+            let why = match unsent {
+                true => "there may be unsent text at its prompt.",
+                false => "its prompt line cannot be checked. Switch now moves it.",
+            };
+            self.say_waits(session, to, why);
         }
+    }
+
+    /// The engine cannot start for a reason that may pass.
+    pub(super) fn try_again_later(&self, session: &Session, to: AgentKind, why: &str) {
+        let again = self.now() + ASK_AGAIN;
+        let mut say = false;
+        self.change_waiting(&session.id, |w| {
+            w.check_after = Some(again);
+            say = !w.said_unstartable;
+            w.said_unstartable = true;
+        });
+        if say {
+            self.say_waits(session, to, why);
+        }
+    }
+
+    fn say_waits(&self, session: &Session, to: AgentKind, why: &str) {
+        let body = format!("{} waits to switch to {}: {why}", session.name, name_of(to));
+        self.notice(NoticeKind::WaitingOnYou, session, "waits to switch", &body);
     }
 
     /// Whether the engine has done all it had begun. Its own limit ends that at once, but not a
@@ -251,10 +276,15 @@ impl Engine {
             return;
         };
         if !self.has_finished(&session) {
-            if self.waiting(id).unchecked_since.is_some() {
-                self.change_waiting(id, |w| w.unchecked_since = None);
+            let turn = self.in_mid_turn(&session);
+            let waiting = self.waiting(id);
+            if waiting.unchecked_since.is_some() || (turn && !waiting.was_working) {
+                self.change_waiting(id, |w| {
+                    w.unchecked_since = None;
+                    w.was_working |= turn;
+                });
             }
-            if self.in_mid_turn(&session) {
+            if turn {
                 self.tell_to_wind_down(&session, to).await;
             }
             return;
@@ -263,7 +293,7 @@ impl Engine {
         let line = self.prompt_line(id);
         // Counted from the first look, whatever the app is asked and answers after it.
         if line != PromptLine::NoApps {
-            self.held_by_the_prompt(&session, to);
+            self.held_by_the_prompt(&session, to, line);
         }
         if not_yet.is_some_and(|at| self.now() < at) || line == PromptLine::Unknown {
             return;
@@ -271,18 +301,33 @@ impl Engine {
         // Everything slow comes before the session is taken, and a message that arrives
         // meanwhile ends this look.
         let submitted = self.last_submitted(id);
+        // The switch stops the program, and what is typed at its prompt would be lost with it.
+        // Asked first: while text holds the switch no engine is checked.
+        if line == PromptLine::App && !self.prompt_is_empty(id).await {
+            return;
+        }
+        let started = self.now();
         if !self.can_start_there(&session, to).await {
             return;
         }
-        // The switch stops the program, and what is typed at its prompt would be lost with it.
-        if line == PromptLine::App
-            && self.ask_app(id, TYPE_CHECK_EMPTY, Vec::new()).await != Typed::Yes
-        {
-            let again = self.now() + ASK_AGAIN;
-            self.change_waiting(id, |w| w.check_after = Some(again));
+        let slow = self.now() - started > SLOW_CHECK;
+        if line == PromptLine::App && slow && !self.prompt_is_empty(id).await {
             return;
         }
-        self.switch_after_waiting(id, submitted).await;
+        self.switch_after_waiting(id, to, submitted).await;
+    }
+
+    async fn prompt_is_empty(&self, id: &str) -> bool {
+        let typed = self.ask_app(id, TYPE_CHECK_EMPTY, Vec::new()).await;
+        let again = self.now() + ASK_AGAIN;
+        self.change_waiting(id, |w| match typed {
+            Typed::Yes => w.unchecked_since = None,
+            _ => {
+                w.check_after = Some(again);
+                w.unsent = typed != Typed::Refused;
+            }
+        });
+        typed == Typed::Yes
     }
 
     async fn tell_to_wind_down(&self, session: &Session, to: AgentKind) {
@@ -348,8 +393,15 @@ impl Engine {
     }
 
     /// The turn is over: the session is taken now, and everything is checked again.
-    async fn switch_after_waiting(&self, id: &str, submitted: Option<DateTime<Utc>>) {
-        let Some((session, to, by_itself)) = self.waiting_switch(id) else {
+    async fn switch_after_waiting(
+        &self,
+        id: &str,
+        checked: AgentKind,
+        submitted: Option<DateTime<Utc>>,
+    ) {
+        // Another engine chosen meanwhile is checked by the next look.
+        let waits = self.waiting_switch(id).filter(|(_, to, _)| *to == checked);
+        let Some((session, to, by_itself)) = waits else {
             return;
         };
         let waiting = self.waiting(id);
@@ -375,9 +427,15 @@ impl Engine {
 
     /// The switch does not wait any more.
     pub(super) fn drop_finishing(&self, id: &str) {
+        self.drop_finishing_to(id, None);
+    }
+
+    /// The same only while it waits for `to`; says whether it did.
+    pub(super) fn drop_finishing_to(&self, id: &str, to: Option<AgentKind>) -> bool {
         let mut dropped = false;
         let _ = self.update_session(id, |s| {
-            dropped = is_finishing(s);
+            let target = s.switching.as_ref().map(|w| w.to);
+            dropped = is_finishing(s) && to.is_none_or(|to| target == Some(to));
             if dropped {
                 s.switching = None;
             }
@@ -386,6 +444,7 @@ impl Engine {
         if dropped {
             self.keep_waiting(id, None);
         }
+        dropped
     }
 
     // ---- the end of a turn ----
@@ -416,6 +475,10 @@ impl Engine {
             }
             "UserPromptSubmit" => {
                 self.switches.turn_ended.lock().unwrap().remove(id);
+                // Also a turn too short for the watcher to see.
+                if !self.waiting(id).was_working {
+                    self.change_waiting(id, |w| w.was_working = true);
+                }
             }
             "SessionEnd" => self.forget_subagents(id),
             _ => {}

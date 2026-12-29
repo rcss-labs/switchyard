@@ -65,10 +65,16 @@ struct Going {
     waited: bool,
     cancelled: bool,
     committed: bool,
+    released: Released,
 }
+
+/// Set once a switch has let go of its session before its task ended.
+type Released = Arc<AtomicBool>;
 
 #[derive(Default)]
 pub(super) struct Switches {
+    /// By session, the switch that holds it. Locked alone: it is taken inside other locks.
+    holding: Mutex<HashMap<String, Released>>,
     /// Core is stopping: what a switch leaves is for the next start to read.
     stopping: AtomicBool,
     going: Mutex<HashMap<String, Going>>,
@@ -108,17 +114,28 @@ struct Prepared {
 struct Claim<'a> {
     engine: &'a Engine,
     id: String,
-    _busy: Busy<'a>,
+    busy: Option<Busy<'a>>,
+    released: Released,
 }
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        let going = self.engine.switches.going.lock();
-        going
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.id);
-        if !self.engine.switches.stopping.load(Ordering::SeqCst) {
+        let switches = &self.engine.switches;
+        let stopping = switches.stopping.load(Ordering::SeqCst);
+        if !stopping && !self.released.load(Ordering::SeqCst) {
             self.engine.repair_switch(&self.id);
+        }
+        let going = switches.going.lock();
+        let mut going = going.unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ours = |switch: &Going| Arc::ptr_eq(&switch.released, &self.released);
+        if going.get(&self.id).is_some_and(ours) {
+            going.remove(&self.id);
+        }
+        drop(going);
+        if let Some(busy) = self.busy.take() {
+            if self.released.load(Ordering::SeqCst) {
+                busy.disown();
+            }
         }
     }
 }
@@ -172,6 +189,21 @@ fn gap_key(session: &Session, gap: &str) -> String {
 
 pub(super) fn name_of(agent: AgentKind) -> &'static str {
     kinds::of(agent).name
+}
+
+/// Whether what keeps `to` from starting stays so until the owner does something.
+fn lasts(host: &str, to: AgentKind, checked: &Result<Vec<CliCheck>, String>) -> bool {
+    let clis = match checked {
+        Ok(clis) => clis,
+        Err(why) => return why == UPDATE_TO_SWITCH,
+    };
+    let here = host == switchyard_proto::LOCAL_HOST;
+    let gone = |path: &String| here && !std::path::Path::new(path).exists();
+    clis.iter()
+        .find(|check| check.agent == to)
+        .is_none_or(|check| {
+            !check.found || check.too_old == Some(true) || check.path.as_ref().is_some_and(gone)
+        })
 }
 
 /// Why an engine with this check cannot start. One that is signed out can: its login appears.
@@ -526,18 +558,38 @@ impl Engine {
         self.switch_held(id, order).await
     }
 
-    /// Whether `to` can start now, before a waiting switch takes the session. One that cannot
-    /// ends the waiting; a computer that just went away does not.
+    /// Whether `to` can start now, before a waiting switch takes the session. What lasts ends
+    /// the waiting; what may pass is tried again.
     pub(super) async fn can_start_there(&self, session: &Session, to: AgentKind) -> bool {
-        let checked = self.engine_checks(&session.host, vec![to]).await;
+        let host = session.host.as_str();
+        let checked = self.engine_checks(host, vec![to]).await;
         let Some(reason) = option_of(session, to, &checked).reason else {
             return true;
         };
-        if self.host_connected(&session.host) {
-            self.drop_finishing(&session.id);
-            self.say_not_switched(session, &reason);
+        if self.host_forgotten(host) {
+            let reason = format!("{host} is not a computer of this Switchyard.");
+            self.end_waiting_switch(session, to, &reason);
+        } else if !self.host_connected(host) {
+            // A computer that just went away is waited for.
+        } else if lasts(host, to, &checked) {
+            self.end_waiting_switch(session, to, &reason);
+        } else {
+            self.try_again_later(session, to, &reason);
         }
         false
+    }
+
+    pub(super) fn host_forgotten(&self, host: &str) -> bool {
+        host != switchyard_proto::LOCAL_HOST && matches!(self.store.get_host(host), Ok(None))
+    }
+
+    /// The switch that waits for `to` cannot happen. The owner's words are for the next try.
+    fn end_waiting_switch(&self, session: &Session, to: AgentKind, why: &str) {
+        let remark = self.waiting(&session.id).remark;
+        if self.drop_finishing_to(&session.id, Some(to)) {
+            self.keep_asked_remark(&session.id, remark);
+            self.say_not_switched(session, why);
+        }
     }
 
     /// The switch of one that waited for the end of the turn. When the session is not free, or
@@ -560,9 +612,12 @@ impl Engine {
             return;
         };
         if !self.has_finished(&self.shown(session)) || self.last_submitted(id) != submitted {
-            if self.switch_is_cancelled(id) {
-                self.not_switching(id);
+            // Held so that a cancel is either seen here or finds a switch that waits again.
+            let going = self.switches.going.lock().unwrap();
+            if going.get(id).is_some_and(|switch| switch.cancelled) {
+                drop(going);
                 self.keep_waiting(id, None);
+                self.not_switching(id);
             } else {
                 let _ = self.update_session(id, |s| {
                     let switching = s.switching.as_mut();
@@ -612,10 +667,12 @@ impl Engine {
             .switching
             .as_ref()
             .is_some_and(|w| w.phase == SwitchPhase::Asks);
+        let released = Released::default();
         self.switches.going.lock().unwrap().insert(
             id.to_string(),
             Going {
                 waited,
+                released: released.clone(),
                 ..Going::default()
             },
         );
@@ -643,12 +700,29 @@ impl Engine {
         if !waited {
             self.keep_waiting(id, None);
         }
-        let claim = Claim {
+        let claim = self.held_by(id, held, released);
+        Ok((claim, in_turn, was_asking))
+    }
+
+    fn held_by<'a>(&'a self, id: &str, busy: Busy<'a>, released: Released) -> Claim<'a> {
+        let mut holding = self.switches.holding.lock().unwrap();
+        holding.insert(id.to_string(), released.clone());
+        Claim {
             engine: self,
             id: id.to_string(),
-            _busy: held,
-        };
-        Ok((claim, in_turn, was_asking))
+            busy: Some(busy),
+            released,
+        }
+    }
+
+    /// The switch is over for the apps, so the session is free before they hear of it: they may
+    /// act on it at once.
+    fn let_go(&self, id: &str) {
+        let held = self.switches.holding.lock().unwrap().remove(id);
+        if let Some(released) = held {
+            released.store(true, Ordering::SeqCst);
+            self.resuming.lock().unwrap().remove(id);
+        }
     }
 
     /// What happened to the agent, as the new engine is told, from before anything is stopped.
@@ -791,7 +865,8 @@ impl Engine {
             false => prepared.written.newest,
         };
         let mut remarks = self.remarks_so_far(id, &carried, waiting.is_some(), now);
-        // Given at a switch that asked, when Core was restarted before the owner answered.
+        // Given at a switch that did not happen: one that asked when Core was restarted before the
+        // answer, or one whose engine could not start.
         let asked = carried.asked.clone();
         let asked = asked.filter(|asked| order.remark.as_ref() != Some(asked));
         remarks.extend(asked.map(|text| Remark {
@@ -862,11 +937,12 @@ impl Engine {
 
         if let Err(e) = self.resume_session(id, false).await {
             let reason = e.reason().to_string();
-            self.not_switching(id);
             self.fail_session(id, &reason);
+            self.not_switching(id);
             return Err(SwitchFailure::Unavailable(reason));
         }
         let _ = self.update_session(id, |s| {
+            self.let_go(id);
             s.switching = None;
             if quiet && s.state == SessionState::Running {
                 s.state = SessionState::WaitingOnMe;
@@ -922,7 +998,13 @@ impl Engine {
     }
 
     fn not_switching(&self, id: &str) {
-        let _ = self.update_session(id, |s| s.switching.take().is_some());
+        let _ = self.update_session(id, |s| {
+            let over = s.switching.take().is_some();
+            if over {
+                self.let_go(id);
+            }
+            over
+        });
     }
 
     fn say_not_switched(&self, session: &Session, why: &str) {
@@ -963,6 +1045,9 @@ impl Engine {
             s.waiting_reason = Some(WaitingReason::Interrupted);
             s.failure_reason = None;
             s.ended_at = None;
+            if switching.is_none() {
+                self.let_go(id);
+            }
             s.switching = switching;
             true
         });
@@ -1251,11 +1336,12 @@ impl Engine {
             true
         })
         .map_err(|e| e.message)?;
-        Ok(Claim {
-            engine: self,
-            id: id.to_string(),
-            _busy: held,
-        })
+        Ok(self.held_by(id, held, Released::default()))
+    }
+
+    #[doc(hidden)]
+    pub fn not_switching_for_test(&self, id: &str) {
+        self.not_switching(id);
     }
 
     /// What a pull request does with its text.

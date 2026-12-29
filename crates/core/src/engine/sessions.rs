@@ -1865,6 +1865,13 @@ impl Engine {
     }
 }
 
+impl Busy<'_> {
+    /// The session was let go already, and may be held by another by now.
+    pub(super) fn disown(mut self) {
+        self.id.clear();
+    }
+}
+
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.engine.resuming.lock().unwrap().remove(&self.id);
