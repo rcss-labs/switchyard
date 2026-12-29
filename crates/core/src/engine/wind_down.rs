@@ -4,7 +4,7 @@
 
 use super::handover::Why;
 use super::runs::{is_live, PromptLine};
-use super::switch::name_of;
+use super::switch::{busy, name_of};
 use super::*;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -50,14 +50,19 @@ pub(super) struct Waiting {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TurnEnd {
     at: DateTime<Utc>,
+    /// Not interrupted and not failed.
+    by_itself: bool,
 }
 
-/// What an app answered to a `terminal_type`; no answer in time is `No`.
+/// What an app answered to a `terminal_type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Typed {
     Yes,
     OwnerInput,
-    No,
+    /// It did not type, and said so, or could not be told.
+    Refused,
+    /// It may have typed.
+    NoAnswer,
 }
 
 impl Typed {
@@ -65,7 +70,7 @@ impl Typed {
         match (answer.typed, answer.reason.as_deref()) {
             (true, _) => Typed::Yes,
             (false, Some(NOT_TYPED_OWNER_INPUT)) => Typed::OwnerInput,
-            (false, _) => Typed::No,
+            (false, _) => Typed::Refused,
         }
     }
 }
@@ -74,6 +79,29 @@ impl Typed {
 pub(super) fn is_wind_down(prompt: &str) -> bool {
     let fixed = WIND_DOWN.split("{E}").next().unwrap_or(WIND_DOWN);
     prompt.starts_with(fixed)
+}
+
+/// A waiting switch that is being looked at, until this is dropped.
+struct Looking {
+    engine: Arc<Engine>,
+    id: String,
+}
+
+impl Looking {
+    fn take(engine: Arc<Engine>, id: &str) -> Option<Self> {
+        let id = id.to_string();
+        let new = engine.switches.looking.lock().unwrap().insert(id.clone());
+        new.then(|| Looking { engine, id })
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        let looking = self.engine.switches.looking.lock();
+        looking
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 pub(super) fn is_finishing(session: &Session) -> bool {
@@ -90,16 +118,43 @@ impl Engine {
         to: AgentKind,
         by_itself: bool,
     ) -> Result<(), RpcError> {
+        self.wait_to_switch(id, to, by_itself, None, false)
+    }
+
+    /// The same with what the owner sent: stored before the phase is shown.
+    pub(super) fn wait_to_switch(
+        &self,
+        id: &str,
+        to: AgentKind,
+        by_itself: bool,
+        remark: Option<String>,
+        accept_gaps: bool,
+    ) -> Result<(), RpcError> {
+        let under_way = |s: &Session| {
+            let phase = s.switching.as_ref().map(|w| w.phase);
+            phase.is_some_and(|p| !matches!(p, SwitchPhase::Finishing | SwitchPhase::Asks))
+        };
         let session = self.session(id)?;
-        if !is_finishing(&session) {
-            let was_working = self.in_mid_turn(&session) || self.subagents_running(&session);
-            let waiting = Waiting {
-                was_working,
-                ..Waiting::default()
-            };
-            self.keep_waiting(id, Some(waiting));
+        if under_way(&session) {
+            return Err(busy());
         }
+        let kept = self.carried(id).waiting;
+        let had = kept.is_some();
+        let mut waiting = kept
+            .filter(|_| is_finishing(&session))
+            .unwrap_or_else(|| Waiting {
+                was_working: self.in_mid_turn(&session) || self.subagents_running(&session),
+                ..Waiting::default()
+            });
+        waiting.remark = remark.or(waiting.remark);
+        waiting.accept_gaps |= accept_gaps;
+        self.keep_waiting(id, Some(waiting));
+        let mut refused = false;
         self.update_session(id, |s| {
+            refused = under_way(s);
+            if refused {
+                return false;
+            }
             s.switching = Some(Switching {
                 to,
                 phase: SwitchPhase::Finishing,
@@ -108,6 +163,12 @@ impl Engine {
             });
             true
         })?;
+        if refused {
+            if !had {
+                self.keep_waiting(id, None);
+            }
+            return Err(busy());
+        }
         Ok(())
     }
 
@@ -129,19 +190,11 @@ impl Engine {
             {
                 continue;
             }
-            if !self
-                .switches
-                .looking
-                .lock()
-                .unwrap()
-                .insert(session.id.clone())
-            {
+            let Some(looking) = Looking::take(self.arc(), &session.id) else {
                 continue;
-            }
-            let engine = self.arc();
+            };
             tokio::spawn(async move {
-                engine.look_at_waiting(&session.id).await;
-                engine.switches.looking.lock().unwrap().remove(&session.id);
+                looking.engine.look_at_waiting(&looking.id).await;
             });
         }
     }
@@ -247,7 +300,8 @@ impl Engine {
         self.change_waiting(id, |w| w.told = true);
         let text = WIND_DOWN.replace("{E}", name_of(to));
         let steps = vec![Step::Paste(text), Step::Key("enter".into())];
-        if self.ask_app(id, TYPE_WIND_DOWN, steps).await == Typed::OwnerInput {
+        let typed = self.ask_app(id, TYPE_WIND_DOWN, steps).await;
+        if matches!(typed, Typed::OwnerInput | Typed::Refused) {
             let again = self.now() + ASK_AGAIN;
             self.change_waiting(id, |w| {
                 w.told = false;
@@ -259,7 +313,7 @@ impl Engine {
     /// Has the app that has the terminal type `steps`, and waits for its answer.
     pub(super) async fn ask_app(&self, id: &str, reason: &str, steps: Vec<Step>) -> Typed {
         let Some((conn, client_id)) = self.terminal_of(id) else {
-            return Typed::No;
+            return Typed::Refused;
         };
         let type_id = uuid::Uuid::new_v4().to_string();
         let (answer, mut answered) = tokio::sync::oneshot::channel();
@@ -275,18 +329,22 @@ impl Engine {
             reason: reason.into(),
         };
         let mut stop = self.stop.subscribe();
-        if self.bus.publish_to(conn, &event) {
-            while self.now() - asked_at <= ANSWER_WITHIN {
+        let sent = self.bus.publish_to(conn, &event);
+        if sent {
+            while self.now() - asked_at <= ANSWER_WITHIN && !*stop.borrow() {
                 let pause = std::time::Duration::from_millis(100);
                 tokio::select! {
-                    typed = &mut answered => return typed.unwrap_or(Typed::No),
+                    typed = &mut answered => return typed.unwrap_or(Typed::NoAnswer),
                     _ = tokio::time::sleep(pause) => {}
                     _ = stop.changed() => break,
                 }
             }
         }
         self.switches.typing.lock().unwrap().remove(&type_id);
-        Typed::No
+        match sent {
+            true => Typed::NoAnswer,
+            false => Typed::Refused,
+        }
     }
 
     /// The turn is over: the session is taken now, and everything is checked again.
@@ -297,7 +355,7 @@ impl Engine {
         let waiting = self.waiting(id);
         let why = if session.limit_stop.is_some() {
             Why::Limit
-        } else if waiting.was_working {
+        } else if waiting.was_working && self.turn_ended_by_itself(id) {
             Why::WoundDown
         } else {
             Why::Owner {
@@ -332,22 +390,29 @@ impl Engine {
 
     // ---- the end of a turn ----
 
+    pub(super) fn turn_ended_by_itself(&self, id: &str) -> bool {
+        let ended = self.switches.turn_ended.lock().unwrap();
+        ended.get(id).is_some_and(|end| end.by_itself)
+    }
+
     /// What a switch that waits has to know of an agent's own turns and of Claude's subagents.
     pub(super) fn note_turn_for_switch(&self, session: &Session, event: &HookEvent) {
         let id = session.id.as_str();
         match event.event.as_str() {
             "SubagentStart" | "SubagentStop" if session.agent == AgentKind::Claude => {
+                let one = event.payload["agent_id"].as_str().unwrap_or_default();
                 let mut all = self.switches.subagents.lock().unwrap();
-                let count = all.entry(id.to_string()).or_default();
-                *count = match event.event.as_str() {
-                    "SubagentStart" => *count + 1,
-                    _ => count.saturating_sub(1),
+                let running = all.entry(id.to_string()).or_default();
+                match event.event.as_str() {
+                    "SubagentStart" => running.insert(one.to_string()),
+                    _ => running.remove(one),
                 };
             }
             "Stop" | "StopFailure" | "Interrupt" => {
                 let now = self.now();
                 let mut ended = self.switches.turn_ended.lock().unwrap();
-                ended.insert(id.to_string(), TurnEnd { at: now });
+                let by_itself = event.event == "Stop";
+                ended.insert(id.to_string(), TurnEnd { at: now, by_itself });
             }
             "UserPromptSubmit" => {
                 self.switches.turn_ended.lock().unwrap().remove(id);
@@ -365,14 +430,18 @@ impl Engine {
     /// Asked only when the agent's own turn is over.
     pub(super) fn subagents_running(&self, session: &Session) -> bool {
         let subagents = self.switches.subagents.lock().unwrap();
-        if subagents.get(&session.id).is_none_or(|count| *count == 0) {
+        if subagents
+            .get(&session.id)
+            .is_none_or(|running| running.is_empty())
+        {
             return false;
         }
         let now = self.now();
         let mut ended = self.switches.turn_ended.lock().unwrap();
-        let end = ended
-            .entry(session.id.clone())
-            .or_insert(TurnEnd { at: now });
+        let end = ended.entry(session.id.clone()).or_insert(TurnEnd {
+            at: now,
+            by_itself: false,
+        });
         now - end.at < SUBAGENTS_SURE
     }
 }
