@@ -43,7 +43,7 @@ Then `yard run` shows OpenCode's usual screen in the terminal.
 - **Usage and cost**, as OpenCode counts them. A model without a price shows a cost of 0.
 - **Rules** from `AGENTS.md`, your own and those of the repository and the folders above it.
 - **Remote hosts**, when OpenCode 2 is installed on the host and Switchyard there is 0.1.28 or newer. A host checks who may answer from 0.1.29 on; see [Keys](#keys).
-- **Going on with another engine.** An OpenCode agent can go on with Claude Code or Codex, and the other way round. Use "+" on the tab bar, or "Continue with another engine" in the agent's menu. Switchyard reads the OpenCode conversation through OpenCode's own server, and the new engine gets it. Reading it for a switch has not been tried with the real program yet. See [Go on with another engine](agents.md#go-on-with-another-engine).
+- **Going on with another engine.** An OpenCode agent can go on with Claude Code or Codex, and the other way round. Use "+" on the tab bar, or "Continue with another engine" in the agent's menu. Switchyard reads the OpenCode conversation through OpenCode's own server, and the new engine gets it. Tried with OpenCode 2.6.7. See [Go on with another engine](agents.md#go-on-with-another-engine).
 
 ## Limits
 

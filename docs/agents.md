@@ -109,7 +109,7 @@ followed by the list, with the buttons "Continue anyway" and "Cancel".
 - **Settings.** In Settings, Agents, "Switch engine at a limit" turns it on or off. "Default priority" is the order: Claude Code, Codex, OpenCode as Switchyard comes.
 - **Each agent.** The Info tab in the agent's right-hand menu has its own switch and its own order, under "Priority". It says which one applies: "From Settings" or "Set for this agent". "Set for this agent" comes with "Use the default", which takes the agent back to Settings.
 - **Settings reaches agents that follow it.** An agent follows Settings, also when Settings change later, until you change something in its Info tab.
-- **The order.** Every engine is in the list, the working one too. A tick leaves an engine out. Taking the tick away is how you keep an engine from taking over unwatched.
+- **The order.** Every engine is in the list, the working one too. Take the tick away from an engine that is not to take over.
 - **Turning it on** shows this once:
 
   > At a limit the conversation is given to these engines and their providers without a question.
@@ -133,8 +133,8 @@ followed by the list, with the buttons "Continue anyway" and "Cancel".
   2. The agent shows "Codex is finishing its task, then Claude Code goes on." with "Switch now" and "Stay with Codex".
   3. When the turn is over, the switch happens. For Claude Code, Switchyard also waits for the subagents it knows of. Commands still running in the background are ended with the engine, and the handover says so. The closing words of the engine are in the handover, word for word.
   4. The preferred engine is told to go on with what is left. When nothing is left, it is told to wait for you.
-- **No time limit.** A long turn is waited for. An open question waits for your answer. If the working engine reaches its own limit meanwhile, the agent moves at once.
-- **An agent that is idle.** When the reset passes and the turn is already over, the agent moves at once. Nothing is sent to the preferred engine. Its conversation is opened and waits for you, so that idle agents do not use up the new limit.
+- **No time limit.** A long turn is waited for. An open question waits for your answer, also one at the end of a message. If the working engine reaches its own limit meanwhile, the agent moves at once.
+- **An agent that is idle.** When the reset passes and the turn is already over, the agent moves within seconds. Nothing is sent to the preferred engine. Its conversation is opened and waits for you, so that idle agents do not use up the new limit.
 - **Knowing the reset.** Switchyard takes the reset time from Claude Code's log, or waits up to 10 seconds for the status line. A reset time that is learned later still counts. When no reset time is known, a limit counts as over 5 hours after the stop.
 - **When a limit counts as over.** The latest known reset has passed, and no newer figure shows a full window. If the engine is at its limit after all, it stops again, and Switchyard chooses the order again.
 - **Text at the prompt** holds both the telling and the switch back until it is sent.
@@ -150,7 +150,9 @@ followed by the list, with the buttons "Continue anyway" and "Cancel".
 
 **There is no command for it.** The switch is made in the app. Nothing in the `yard` command line switches an engine in this version.
 
-**Not tried yet.** A switch at a real limit has not been tried with real accounts. Reading an OpenCode conversation for a switch has not been tried with the real program. Whether Claude Code names the new conversation after `/clear` has not been tried either. Nor has whether OpenCode takes a message while it is in the middle of a turn.
+**Codex.** After `/fork`, Switchyard follows the fork, and a switch gives the turns from before the fork too. A `/new` or `/clear` in Codex in which you wrote nothing yet is not known to Switchyard: a restart opens the conversation before it.
+
+**Tried and not tried.** Tried with the real programs: `/clear` in Claude Code, `/new`, `/clear` and `/fork` in Codex 0.163.0, and a switch from OpenCode 2.6.7 and back. A switch at a real limit has not been tried with real accounts, nor whether OpenCode takes a message while it is in the middle of a turn.
 
 ## Questions and permissions
 
