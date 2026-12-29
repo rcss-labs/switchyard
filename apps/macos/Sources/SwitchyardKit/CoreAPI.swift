@@ -100,6 +100,27 @@ extension CoreClient {
         return answer.count
     }
 
+    // MARK: Switching the engine (docs/api.md, "Switching the engine"). A Core without `engine_switch` answers "method not found".
+
+    public func switchOptions(_ id: String) async throws -> [SwitchOption] { try await lossyList("sessions.switch_options", params: idParams(id)) }
+    /// Answers as soon as the checks have passed; the rest of the switch goes on in the background (`Session.switching`).
+    public func switchEngine(_ request: SwitchEngineRequest) async throws -> Session {
+        try await call("sessions.switch_engine", params: try JSONValue(encoding: request))
+    }
+    public func cancelSwitch(_ id: String) async throws -> Session { try await call("sessions.switch_cancel", params: idParams(id)) }
+    public func engineConversation(_ id: String, agent: AgentKind, from: UInt32?, count: UInt32?) async throws -> ConversationView {
+        var p: [String: JSONValue] = ["id": .string(id), "agent": .string(agent.rawValue)]
+        if let from { p["from"] = .number(Double(from)) }
+        if let count { p["count"] = .number(Double(count)) }
+        return try await call("sessions.conversation", params: .object(p))
+    }
+    /// nil sends no `on_limit`: Core takes the agent back to the setting.
+    public func setOnLimit(_ id: String, _ onLimit: OnLimit?) async throws -> Session {
+        var p: [String: JSONValue] = ["id": .string(id)]
+        if let onLimit { p["on_limit"] = try JSONValue(encoding: onLimit) }
+        return try await call("sessions.on_limit", params: .object(p))
+    }
+
     // MARK: Skills and plugins
 
     public func listExtensions(agent: AgentKind? = nil, repoPath: String? = nil, sessionId: String? = nil) async throws -> [Extension] {

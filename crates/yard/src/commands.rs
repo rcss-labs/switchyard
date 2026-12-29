@@ -110,6 +110,16 @@ pub enum Command {
     Connect(crate::connect::ConnectArgs),
     /// Run one read-only statement on one of this agent's databases, by its name
     Query(crate::query::QueryArgs),
+    /// Print a stopped OpenCode session's conversation as JSON lines, from a server started for it
+    #[command(hide = true)]
+    Conversation {
+        /// OpenCode's program
+        #[arg(long)]
+        opencode: String,
+        /// Session id
+        #[arg(long)]
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -401,6 +411,11 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         let _ = out.flush();
         std::process::exit(code)
     }
+    if let Command::Conversation { opencode, id } = &cli.command {
+        let code = crate::conversation::run(opencode, id, out);
+        let _ = out.flush();
+        std::process::exit(code)
+    }
     // Prints the owner's status line with or without a Core.
     if let Command::Statusline { session } = &cli.command {
         let socket = paths::socket_path(cli.socket.clone());
@@ -450,7 +465,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             hook_event(&ctx, event, session, agent, out);
             Ok(())
         }
-        Command::Statusline { .. } => Ok(()),
+        Command::Statusline { .. } | Command::Conversation { .. } => Ok(()),
         Command::Plan(command) => crate::plan::run(&ctx.socket, command, require_session, out),
         Command::Telemetry(command) => crate::telemetry::run(&ctx.socket, command, out),
         Command::Creds(CredsCommand::Aws { session, binding }) => {
@@ -868,7 +883,14 @@ fn hook_event(
         if waits {
             hook::watch_for_termination();
         }
-        let params = json!({"session_id": session_id, "event": event, "payload": payload});
+        let mut params = json!({"session_id": session_id, "event": event, "payload": payload});
+        // The run of the CLI that reports it: Core drops what a run that is over says.
+        if let Some(run_id) = std::env::var(switchyard_proto::rpc::RUN_ID_VARIABLE)
+            .ok()
+            .filter(|run_id| !run_id.is_empty())
+        {
+            params["run_id"] = json!(run_id);
+        }
         let heard = client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
             .map_err(|e| e.to_string())?;
         let question = heard.get("question_id").and_then(Value::as_str);

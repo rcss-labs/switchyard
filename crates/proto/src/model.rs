@@ -549,11 +549,11 @@ pub struct Session {
     /// Why the session is `failed`; absent otherwise.
     #[serde(default)]
     pub failure_reason: Option<String>,
-    /// The agent CLI's own conversation id, used to resume it after its run ended. Claude: the
-    /// session id; Codex: captured from its first hook payload.
+    /// The agent CLI's own id of the conversation it is in, used to resume it after its run ended.
+    /// Claude: at first the session id; Codex: captured from its first hook payload.
     #[serde(default)]
     pub conversation_id: Option<String>,
-    /// Codex: the conversations this session had before `conversation_id`, whose usage counts too.
+    /// The conversations this session had before `conversation_id`, whose usage counts too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_conversations: Vec<String>,
     /// The agent has produced a hook event: there is a conversation that must not be silently

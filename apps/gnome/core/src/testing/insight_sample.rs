@@ -221,6 +221,7 @@ pub fn usage_history_ending(today: NaiveDate) -> UsageHistory {
             entries.push(UsageEntry {
                 day,
                 session_id: spec.id.into(),
+                agent: None,
                 model: spec.model.map(str::to_string),
                 usage: usage(tokens * (1.0 - token_part), cost * (1.0 - cost_part)),
             });
@@ -228,6 +229,7 @@ pub fn usage_history_ending(today: NaiveDate) -> UsageHistory {
                 entries.push(UsageEntry {
                     day,
                     session_id: spec.id.into(),
+                    agent: None,
                     model: Some(helper.into()),
                     usage: usage(tokens * token_part, cost * cost_part),
                 });
@@ -548,6 +550,7 @@ pub fn mockup_usage_history(today: NaiveDate, days: i64) -> UsageHistory {
             entries.push(UsageEntry {
                 day,
                 session_id: r.id.into(),
+                agent: None,
                 model: Some(r.model.into()),
                 usage: mockup_usage(
                     r,
@@ -561,6 +564,7 @@ pub fn mockup_usage_history(today: NaiveDate, days: i64) -> UsageHistory {
                 entries.push(UsageEntry {
                     day,
                     session_id: r.id.into(),
+                    agent: None,
                     model: Some(other.into()),
                     usage: mockup_usage(r, other, tokens * token_share, cost * cost_share, i + 5),
                 });
@@ -949,6 +953,7 @@ pub fn deleted_agent_entry(day: NaiveDate, session: &str, n: usize) -> UsageEntr
     UsageEntry {
         day,
         session_id: session.into(),
+        agent: None,
         model: None,
         usage: TokenUsage {
             input_tokens: 40_000 * (n as u64 + 1),

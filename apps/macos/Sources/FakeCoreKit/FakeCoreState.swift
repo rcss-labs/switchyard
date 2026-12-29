@@ -121,6 +121,21 @@ public final class FakeCoreState: @unchecked Sendable {
     public var limits = Limits()
     /// The answers to `terminal_type`, as "type_id typed" or "type_id reason".
     public var typedAnswers: [String] = []
+    /// `sessions.switch_*`, `sessions.conversation` and `sessions.on_limit`, offered when set.
+    /// With the switch, Settings has its limit default, as a Core with `engine_switch` has it.
+    public var switchEnabled = false {
+        didSet { if switchEnabled { settings.onLimit = settings.onLimit ?? OnLimit.shipped } }
+    }
+    /// What `sessions.switch_options` answers; nil: every engine, available, with a tab where the agent has one.
+    public var switchOptionsOverride: [SwitchOption]?
+    /// The gaps of a session's conversations: `sessions.switch_engine` is refused for them unless `accept_gaps` was sent.
+    public var switchGaps: [String: [String]] = [:]
+    /// The messages of each conversation by its "AGENT:ID" key, for `sessions.conversation`.
+    public var conversationMessages: [String: [ConversationMessage]] = [:]
+    /// The most messages one page holds, as a Runner cuts a page that is too long: the end is kept.
+    public var conversationPageCap: Int?
+    /// The parameters of every `sessions.switch_engine` call, refused or not.
+    public internal(set) var switchRequests: [JSONValue] = []
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -405,6 +420,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if launcherEnabled { capabilities.append(.string(Capabilities.launcher)) }
             capabilities += lock.withLock { instruments.offered.sorted() }.map(JSONValue.string)
             if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
+            if switchEnabled { capabilities.append(.string(Capabilities.engineSwitch)) }
             if planEnabled { capabilities.append(.string(Capabilities.plan)) }
             capabilities += reach.lock.withLock { reach.offered.sorted() }.map(JSONValue.string)
             if servers.lock.withLock({ servers.offered }) { capabilities.append(.string(Capabilities.servers)) }
@@ -495,6 +511,8 @@ public final class FakeCoreState: @unchecked Sendable {
             return try handleCopies(method: method, params: params)
         case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet", "limits.get", "terminals.typed":
             return try handleWatch(method: method, params: params)
+        case "sessions.switch_options", "sessions.switch_engine", "sessions.switch_cancel", "sessions.conversation", "sessions.on_limit":
+            return try handleSwitch(method: method, params: params)
         case "plan.get", "plan.seen", "plan.edit", "plan.ask":
             return try handlePlan(method: method, params: params)
         case "sessions.attach":

@@ -51,6 +51,7 @@ Switches (environment):
   FAKE_OPENCODE_PROMPT_DELAY=SECS  a pause before a message is taken and answered
   FAKE_OPENCODE_401=1              every request is refused
   FAKE_OPENCODE_IGNORE_TERM=serve|screen|both
+  FAKE_OPENCODE_REPEAT_CURSOR=1    /message answers the cursor that was asked for as its next one
 
 For a cut after which the turn goes on to a permission: CASE=permission_api with CUT_AFTER.
 

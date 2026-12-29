@@ -223,8 +223,9 @@ extension AppStore {
     }
     /// `terminal_type`: typed only by the app it was meant for, and never into a prompt line that may hold
     /// the owner's words. Core is told what happened; it tells the owner when nothing was typed.
+    /// `wind_down` types like a reset; `check_empty` types nothing and says whether the line is empty.
     func typeAfterLimit(_ request: TerminalTypeRequest) {
-        guard request.clientId == terminalClientId, request.reason == "limit_reset",
+        guard request.clientId == terminalClientId, ["limit_reset", "wind_down", "check_empty"].contains(request.reason),
               limitRequests.insert(request.typeId).inserted else { return }
         Task {
             let why = await typeOverEmptyLine(request)
@@ -235,25 +236,41 @@ extension AppStore {
     /// nil when every step was typed.
     private func typeOverEmptyLine(_ request: TerminalTypeRequest) async -> NotTyped? {
         let id = request.sessionId
-        guard session(id)?.limitStop != nil else { return .noMark }
+        // Only a reset is about a limit: the other two reasons come whatever the state of the agent.
+        let needsMark = request.reason == "limit_reset"
+        if needsMark, session(id)?.limitStop == nil { return .noMark }
         guard let terminal = questions.terminal?(id), terminal.canType else { return .noTerminal }
         // Not only what came after the last message: a half sentence can be older than it.
         guard terminal.lineClear else { return .ownerInput }
         if let input = terminal.inputAt, let submitted = request.submittedAt, input >= submitted { return .ownerInput }
+        guard request.submittedAt != nil else { return .failed }
         guard !isRestarting, typingAfterLimit.insert(id).inserted else { return .failed }
         defer { typingAfterLimit.remove(id) }
         // As it was before the first step, and then after each of the app's own.
         var mark = terminal.inputAt
         var pasted = false
-        for step in request.steps {
-            if case .key(.enter) = step, pasted { try? await Task.sleep(for: questions.enterDelay) }
+        // A wind-down is for the engine that works now: not for the one a switch brings.
+        let engine = request.reason == "wind_down" ? session(id)?.agent : nil
+        func objection() -> NotTyped? {
             guard let now = questions.terminal?(id), now === terminal, terminal.canType else { return .noTerminal }
             guard terminal.inputAt == mark else { return .ownerInput }
-            guard session(id)?.limitStop != nil else { return .noMark }
+            if needsMark, session(id)?.limitStop == nil { return .noMark }
             // Enter would accept a dialog.
-            guard session(id)?.question?.kind.isDialog != true else { return .failed }
+            // A dialog of which only a notice came has no question, just this reason.
+            guard session(id)?.question?.kind.isDialog != true, session(id)?.waitingReason != .terminal else { return .failed }
             // A program started since may still be loading, or ask something.
             guard let started = terminal.startedAt, let submitted = request.submittedAt, started < submitted else { return .failed }
+            if request.reason == "wind_down" {
+                guard let session = session(id), session.agent == engine else { return .failed }
+                if let phase = session.switching?.phase, [.stopping, .reading, .starting].contains(phase) { return .failed }
+            }
+            return nil
+        }
+        if let why = objection() { return why }
+        // check_empty has no steps: it types nothing, and the empty line is its answer.
+        for step in request.reason == "check_empty" ? [] : request.steps {
+            if case .key(.enter) = step, pasted { try? await Task.sleep(for: questions.enterDelay) }
+            if let why = objection() { return why }
             switch step {
             case .key(let key): terminal.press(key, intoDialog: !pasted)
             case .paste(let text):

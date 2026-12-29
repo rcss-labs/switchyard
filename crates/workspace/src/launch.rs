@@ -112,7 +112,11 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
             argv.push(spec.executable.clone().unwrap_or_else(|| "claude".into()));
             match &spec.resume {
                 Some(id) => argv.extend(["--resume".into(), id.clone()]),
-                None => argv.extend(["--session-id".into(), spec.session_id.clone()]),
+                // The first conversation has the agent's id; a later one has its own.
+                None => {
+                    let id = spec.conversation.as_ref().unwrap_or(&spec.session_id);
+                    argv.extend(["--session-id".into(), id.clone()]);
+                }
             }
             argv.extend(["-n".into(), spec.name.clone()]);
             if spec.remote_control {

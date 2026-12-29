@@ -3,13 +3,14 @@
 use super::*;
 use chrono::NaiveDate;
 use switchyard_intake::usage::{DayTable, DayZone, LocalZone};
-use switchyard_proto::{SessionState, UsageSummary, LOCAL_HOST};
+use switchyard_proto::{AgentKind, SessionState, UsageSummary, LOCAL_HOST};
 use switchyard_runner::usage::{UsageAsk, UsageRead};
 
-/// The calendar days are cut in, and what each session's logs looked like when they were last read.
+/// The calendar days are cut in, and what each engine's logs looked like when they were last read.
 pub(crate) struct IngestState {
     zone: std::sync::Mutex<Arc<dyn DayZone>>,
-    seen: std::sync::Mutex<HashMap<String, String>>,
+    /// By session and engine.
+    seen: std::sync::Mutex<HashMap<(String, AgentKind), String>>,
     /// Sessions of other hosts that were read after they were over: which end that was, and in
     /// which zone. One that was started again and has ended since is asked for again.
     settled: std::sync::Mutex<HashMap<String, String>>,
@@ -23,6 +24,14 @@ impl Default for IngestState {
             settled: Default::default(),
         }
     }
+}
+
+/// The engine the agent works with, then the paused ones.
+fn engines_of(s: &Session) -> Vec<AgentKind> {
+    let paused = s.engines.iter().map(|tab| tab.agent);
+    std::iter::once(s.agent)
+        .chain(paused.filter(|&agent| agent != s.agent))
+        .collect()
 }
 
 fn end_of(s: &Session, zone: &str) -> String {
@@ -83,17 +92,13 @@ impl Engine {
         }
     }
 
-    fn ask_for(&self, s: &Session) -> UsageAsk {
+    fn ask_for(&self, s: &Session, agent: AgentKind) -> UsageAsk {
+        let seen = self.usage_ingest.seen.lock().unwrap();
         UsageAsk {
             id: s.id.clone(),
-            agent: s.agent,
-            conversations: s
-                .earlier_conversations
-                .iter()
-                .chain(&s.conversation_id)
-                .cloned()
-                .collect(),
-            seen: self.usage_ingest.seen.lock().unwrap().get(&s.id).cloned(),
+            agent,
+            conversations: s.conversations_of(agent),
+            seen: seen.get(&(s.id.clone(), agent)).cloned(),
         }
     }
 
@@ -105,17 +110,19 @@ impl Engine {
         let (home, data) = (&self.cfg.home, &self.cfg.data_dir);
         let claude_home = self.cfg.programs.claude_home(home);
         let codex_home = self.cfg.programs.codex_home(home);
-        let ask = self.ask_for(s);
-        let read = switchyard_runner::usage::read(
-            &claude_home,
-            &codex_home,
-            data,
-            &ask,
-            &zone.id(),
-            &*zone,
-        );
-        if let Some(read) = read {
-            self.record_usage(s, read);
+        for agent in engines_of(s) {
+            let ask = self.ask_for(s, agent);
+            let read = switchyard_runner::usage::read(
+                &claude_home,
+                &codex_home,
+                data,
+                &ask,
+                &zone.id(),
+                &*zone,
+            );
+            if let Some(read) = read {
+                self.record_usage(s, agent, read);
+            }
         }
     }
 
@@ -151,17 +158,38 @@ impl Engine {
             zone.day_of(first - day),
             zone.day_of(self.now() + day),
         );
-        let asks = sessions.iter().map(|s| self.ask_for(s)).collect();
         let ws = self.workspace(host).map_err(|e| e.message)?;
-        let read = ws.usage(asks, zone.id(), days).await.map_err(|e| e.0)?;
+        // An answer names only the agent, so each question asks for one engine of each.
+        let mut reads = Vec::new();
+        for turn in 0.. {
+            let asked: Vec<(&Session, AgentKind)> = sessions
+                .iter()
+                .filter_map(|s| Some((s, *engines_of(s).get(turn)?)))
+                .collect();
+            if asked.is_empty() {
+                break;
+            }
+            let asks = asked.iter().map(|&(s, agent)| self.ask_for(s, agent));
+            let read = ws.usage(asks.collect(), zone.id(), days.clone()).await;
+            let mut read: HashMap<String, UsageRead> = read
+                .map_err(|e| e.0)?
+                .into_iter()
+                .map(|r| (r.id.clone(), r))
+                .collect();
+            for (s, agent) in asked {
+                if let Some(read) = read.remove(&s.id) {
+                    reads.push((s.id.clone(), agent, read));
+                }
+            }
+        }
         let engine = self.arc();
         tokio::task::spawn_blocking(move || {
-            let mut read: HashMap<String, UsageRead> =
-                read.into_iter().map(|r| (r.id.clone(), r)).collect();
-            for s in &sessions {
-                if let Some(read) = read.remove(&s.id) {
-                    engine.record_usage(s, read);
+            for (id, agent, read) in reads {
+                if let Some(s) = sessions.iter().find(|s| s.id == id) {
+                    engine.record_usage(s, agent, read);
                 }
+            }
+            for s in &sessions {
                 let mut settled = engine.usage_ingest.settled.lock().unwrap();
                 if super::is_over(s.state) {
                     settled.insert(s.id.clone(), end_of(s, &zone.id()));
@@ -174,23 +202,28 @@ impl Engine {
         .map_err(|e| e.to_string())
     }
 
-    /// Replaces ALL the session's usage rows in one step, so a session never has days cut in two
-    /// ways. Nothing is replaced when the log holds less than what is recorded (a shortened log).
-    fn record_usage(&self, s: &Session, read: UsageRead) {
+    /// Replaces ALL usage rows of one engine in one step, so it never has days cut in two ways.
+    /// Nothing is replaced when its log holds less than what is recorded of it (a shortened log).
+    fn record_usage(&self, s: &Session, agent: AgentKind, read: UsageRead) {
         let tokens = |u: &switchyard_proto::TokenUsage| {
             u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
         };
         let found: u64 = read.days.values().map(|(u, _)| tokens(u)).sum();
         let recorded = self
             .store
-            .usage_for_session(&s.id)
+            .usage_for_session_engine(&s.id, agent)
             .map(|u| tokens(&u))
             .unwrap_or(u64::MAX);
-        if found >= recorded && self.store.replace_session_usage(&s.id, &read.days).is_err() {
+        if found >= recorded
+            && self
+                .store
+                .replace_session_usage(&s.id, agent, &read.days)
+                .is_err()
+        {
             return;
         }
         let mut seen = self.usage_ingest.seen.lock().unwrap();
-        seen.insert(s.id.clone(), read.mark);
+        seen.insert((s.id.clone(), agent), read.mark);
         drop(seen);
         // The session carries its total over all days; observers hear when it changes.
         if let Ok(total) = self.store.usage_for_session(&s.id) {
