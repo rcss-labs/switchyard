@@ -701,3 +701,390 @@ async fn limits_of_codex_are_read_while_it_is_paused() {
     let found = codex_windows(&mut rig, 1).await;
     assert_eq!(found[0]["used_percent"], 42.0);
 }
+
+/// What an agent of another engine is told about a limit on its computer: whether `engine` is
+/// at one, and its reset when that is known.
+async fn told_of(rig: &mut Rig, other: &str, engine: &str) -> (bool, Option<DateTime<Utc>>) {
+    let options = rig
+        .ok("sessions.switch_options", json!({"id": other}))
+        .await;
+    let found = options
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["agent"] == engine)
+        .unwrap()
+        .clone();
+    let resets = found["resets_at"].as_str().map(|at| at.parse().unwrap());
+    (found["limit_reached"] == true, resets)
+}
+
+async fn claude_at_its_limit(rig: &mut Rig, other: &str) -> (bool, Option<DateTime<Utc>>) {
+    told_of(rig, other, "claude").await
+}
+
+/// Core reads logs in the background: the reset is waited for.
+async fn reset_is_told(rig: &mut Rig, other: &str, resets: DateTime<Utc>) {
+    // By the clock: under load one look takes long.
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(30) {
+        let (_, until) = claude_at_its_limit(rig, other).await;
+        if until.is_some_and(|until| near(until, resets)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the reset in the log was never read");
+}
+
+fn claude_log(rig: &Rig, id: &str, resets: DateTime<Utc>) {
+    let line = json!({"type": "assistant", "error": "rate_limit",
+        "quotaLimits": {"resetsAt": resets.timestamp()}});
+    let folder = rig.conversation_files().join("fake");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+}
+
+/// An agent of Claude Code that a limit stops with no word of its reset, and one of Codex.
+async fn stopped_and_another(rig: &mut Rig) -> (String, String) {
+    let id = claude(rig).await;
+    let other = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    assert!(!claude_at_its_limit(rig, &other).await.0);
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    (id, other)
+}
+
+fn near(at: DateTime<Utc>, expected: DateTime<Utc>) -> bool {
+    (at - expected).num_seconds().abs() <= 60
+}
+
+async fn reads_both(rig: &mut Rig, id: &str, five: DateTime<Utc>, week: DateTime<Utc>) {
+    let full = |at: DateTime<Utc>| json!({"used_percentage": 100.0, "resets_at": at.timestamp()});
+    let limits = json!({"five_hour": full(five), "seven_day": full(week)});
+    let params = json!({"session_id": id, "rate_limits": limits, "auto_continue": true});
+    rig.ok("hook.status_line", params).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_time_it_is_five_hours() {
+    let mut rig = rig().await;
+    let (_, other) = stopped_and_another(&mut rig).await;
+    // A guess is not told as the time of a reset.
+    assert_eq!(claude_at_its_limit(&mut rig, &other).await, (true, None));
+    // What is known is kept over a restart of Core.
+    rig.stop_core().await;
+    rig.start_core().await;
+    later(&rig, 5 * 60 * MINUTE - MINUTE);
+    assert_eq!(claude_at_its_limit(&mut rig, &other).await, (true, None));
+    later(&rig, 3 * MINUTE);
+    assert_eq!(claude_at_its_limit(&mut rig, &other).await, (false, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_agents_stop_counts_for_all_on_that_computer() {
+    let mut rig = rig().await;
+    let (_, other) = stopped_and_another(&mut rig).await;
+    let third = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    assert!(claude_at_its_limit(&mut rig, &other).await.0);
+    assert!(claude_at_its_limit(&mut rig, &third).await.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_learned_later_replaces_the_guess() {
+    let mut rig = rig().await;
+    let (_, other) = stopped_and_another(&mut rig).await;
+    // Another agent of Claude Code, which no limit stopped, tells the reset.
+    let second = claude(&mut rig).await;
+    let resets = now(&rig) + TimeDelta::hours(2);
+    reads(&mut rig, &second, 100.0, resets).await;
+    let until = claude_at_its_limit(&mut rig, &other).await.1.unwrap();
+    assert!(near(until, resets), "{until}");
+    later(&rig, 2 * 60 * MINUTE + 2 * MINUTE);
+    assert!(!claude_at_its_limit(&mut rig, &other).await.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fuller_figure_keeps_it_spent() {
+    let mut rig = rig().await;
+    let (id, other) = stopped_and_another(&mut rig).await;
+    let soon = now(&rig) + TimeDelta::minutes(5);
+    reads(&mut rig, &id, 100.0, soon).await;
+    let week = now(&rig) + TimeDelta::days(2);
+    reads_both(&mut rig, &id, soon, week).await;
+    later(&rig, 6 * MINUTE);
+    let until = claude_at_its_limit(&mut rig, &other).await.1.unwrap();
+    assert!(near(until, week), "{until}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reset_is_read_from_claudes_log() {
+    let mut rig = rig().await;
+    let id = claude(&mut rig).await;
+    let _yard = rig.yard(&id).await;
+    let other = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    let resets = now(&rig) + TimeDelta::hours(3);
+    let log = rig.conversation_files().join(format!("fake/{id}.jsonl"));
+    common::direct::until("the conversation file", || {
+        std::fs::metadata(&log).is_ok_and(|m| m.len() > 0)
+    })
+    .await;
+    claude_log(&rig, &id, resets);
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    reset_is_told(&mut rig, &other, resets).await;
+}
+
+/// Claude Code may write the line of its limit after it has told the hook.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_written_after_the_event_is_read() {
+    let mut rig = rig().await;
+    let (id, other) = stopped_and_another(&mut rig).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let resets = now(&rig) + TimeDelta::hours(3);
+    claude_log(&rig, &id, resets);
+    reset_is_told(&mut rig, &other, resets).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_is_asked_again_after_core_starts() {
+    let mut rig = rig().await;
+    let (id, other) = stopped_and_another(&mut rig).await;
+    rig.stop_core().await;
+    let resets = now(&rig) + TimeDelta::hours(3);
+    claude_log(&rig, &id, resets);
+    rig.start_core().await;
+    reset_is_told(&mut rig, &other, resets).await;
+}
+
+fn moved_to(rig: &Rig, id: &str, host: &str) {
+    let store = rig.store();
+    let sessions = store.list_sessions().unwrap();
+    let mut session = sessions.into_iter().find(|s| s.id == id).unwrap();
+    session.host = host.into();
+    store.upsert_session(&session).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn this_computers_figures_are_not_a_hosts_limit() {
+    let mut rig = rig().await;
+    let here = claude(&mut rig).await;
+    let ours = now(&rig) + TimeDelta::hours(4);
+    reads(&mut rig, &here, 100.0, ours).await;
+    let there = claude(&mut rig).await;
+    let other = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    moved_to(&rig, &there, "box");
+    moved_to(&rig, &other, "box");
+    rig.event(&there, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    assert_eq!(claude_at_its_limit(&mut rig, &other).await, (true, None));
+    let theirs = now(&rig) + TimeDelta::hours(2);
+    reads(&mut rig, &there, 100.0, theirs).await;
+    let until = claude_at_its_limit(&mut rig, &other).await.1.unwrap();
+    assert!(near(until, theirs), "{until}");
+}
+
+/// With bought credits Codex works on at a full window.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_window_with_credits_is_no_limit_until_it_stops() {
+    let mut rig = rig().await;
+    let other = claude(&mut rig).await;
+    let codex = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    let resets = now(&rig) + TimeDelta::hours(2);
+    let window =
+        json!({"used_percent": 100.0, "window_minutes": 300, "resets_at": resets.timestamp()});
+    let mut count = token_count(now(&rig), window, Value::Null);
+    count["payload"]["rate_limits"]["credits"]["has_credits"] = json!(true);
+    codex_log(&rig, "c-1", &[count]);
+    later(&rig, 6 * MINUTE);
+    codex_windows(&mut rig, 1).await;
+    assert_eq!(told_of(&mut rig, &other, "codex").await, (false, None));
+    rig.event(&codex, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let (reached, until) = told_of(&mut rig, &other, "codex").await;
+    assert!(reached && near(until.unwrap(), resets), "{until:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_begun_after_the_stop_ends_a_guess() {
+    let mut rig = rig().await;
+    let (_, other) = stopped_and_another(&mut rig).await;
+    let second = claude(&mut rig).await;
+    // A window that was running already says nothing.
+    let running = now(&rig) + TimeDelta::hours(1);
+    reads(&mut rig, &second, 10.0, running).await;
+    assert!(claude_at_its_limit(&mut rig, &other).await.0);
+    later(&rig, 61 * MINUTE);
+    let begun = now(&rig) + TimeDelta::hours(5);
+    reads(&mut rig, &second, 2.0, begun).await;
+    assert!(!claude_at_its_limit(&mut rig, &other).await.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_too_far_away_is_not_believed() {
+    let mut rig = rig().await;
+    let (_, other) = stopped_and_another(&mut rig).await;
+    later(&rig, -60 * MINUTE);
+    assert!(!claude_at_its_limit(&mut rig, &other).await.0);
+    later(&rig, 60 * MINUTE);
+    let second = claude(&mut rig).await;
+    let week = now(&rig) + TimeDelta::days(4);
+    let soon = now(&rig) + TimeDelta::hours(1);
+    reads_both(&mut rig, &second, soon, week).await;
+    assert!(claude_at_its_limit(&mut rig, &other).await.0);
+    later(&rig, -5 * 24 * 60 * MINUTE);
+    assert!(!claude_at_its_limit(&mut rig, &other).await.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_is_over_a_minute_after_its_reset() {
+    let mut rig = rig().await;
+    let (id, other) = stopped_and_another(&mut rig).await;
+    let resets = now(&rig) + TimeDelta::minutes(5);
+    reads(&mut rig, &id, 100.0, resets).await;
+    later(&rig, (resets - now(&rig)).num_seconds() + 30);
+    assert!(claude_at_its_limit(&mut rig, &other).await.0);
+    later(&rig, MINUTE);
+    assert!(!claude_at_its_limit(&mut rig, &other).await.0);
+}
+
+/// Codex tells no hook of its limit: its log is looked at before its exit counts as finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_leaving_at_its_limit_is_not_done() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = id_of(&s);
+    let _yard = rig.yard(&id).await;
+    let prompt = json!({"session_id": "c-9", "prompt": "go"});
+    rig.event(&id, "UserPromptSubmit", prompt).await;
+    // Core's own look at the logs is not due again for a while.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let end = json!({"timestamp": now(&rig).to_rfc3339(), "type": "event_msg", "payload": {
+        "type": "task_complete", "error": {"codex_error_info": "usage_limit_exceeded"}}});
+    codex_log(&rig, "c-9", &[end]);
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("exit"), "0").unwrap();
+    let ended = rig
+        .wait_for(&id, "the end at the limit", |s| {
+            s["state"] == "done" || s["waiting_reason"] == "interrupted"
+        })
+        .await;
+    assert_eq!(ended["waiting_reason"], "interrupted", "{ended}");
+    assert!(ended["limit_stop"].is_object(), "{ended}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exit_at_a_limit_is_interrupted_and_stays_stopped() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "claude"})).await;
+    let id = id_of(&s);
+    let _yard = rig.yard(&id).await;
+    rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("exit"), "0").unwrap();
+    let ended = rig
+        .wait_for(&id, "the program's end", |s| {
+            s.get("terminal").is_none() && s["state"] != "running"
+        })
+        .await;
+    assert_eq!(ended["state"], "waiting_on_me", "{ended}");
+    assert_eq!(ended["waiting_reason"], "interrupted", "{ended}");
+    assert!(ended["limit_stop"].is_object(), "{ended}");
+    let (_, why) = rig.claim_error(&id, json!({"client_id": "app"})).await;
+    assert!(why.contains("left stopped"), "{why}");
+}
+
+fn codex_full(rig: &Rig, minutes: u32, resets: DateTime<Utc>, credits: bool) {
+    let window =
+        json!({"used_percent": 100.0, "window_minutes": minutes, "resets_at": resets.timestamp()});
+    let mut count = token_count(now(rig), window, Value::Null);
+    count["payload"]["rate_limits"]["credits"]["has_credits"] = json!(credits);
+    codex_log(rig, "c-1", &[count]);
+}
+
+/// Codex's windows are a month long or more on some plans.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_monthly_window_keeps_codex_spent() {
+    let mut rig = rig().await;
+    let other = claude(&mut rig).await;
+    let codex = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    let resets = now(&rig) + TimeDelta::days(20);
+    codex_full(&rig, 43200, resets, false);
+    later(&rig, 6 * MINUTE);
+    codex_windows(&mut rig, 1).await;
+    rig.event(&codex, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    let (reached, until) = told_of(&mut rig, &other, "codex").await;
+    assert!(reached && near(until.unwrap(), resets), "{until:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_begun_after_a_stop_is_no_limit_with_credits() {
+    let mut rig = rig().await;
+    let other = claude(&mut rig).await;
+    let codex = id_of(&rig.scratch(json!({"agent": "codex"})).await);
+    codex_full(&rig, 300, now(&rig) + TimeDelta::hours(2), true);
+    later(&rig, 6 * MINUTE);
+    codex_windows(&mut rig, 1).await;
+    rig.event(&codex, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    assert!(told_of(&mut rig, &other, "codex").await.0);
+    // The agent still waits, and others work on with the credits in the next window.
+    later(&rig, 3 * 60 * MINUTE);
+    let next = now(&rig) + TimeDelta::hours(5);
+    codex_full(&rig, 300, next, true);
+    later(&rig, 6 * MINUTE);
+    for _ in 0..200 {
+        let found = windows(&mut rig, "codex").await;
+        let resets = found[0]["resets_at"].as_str().unwrap();
+        if near(resets.parse().unwrap(), next) {
+            assert_eq!(told_of(&mut rig, &other, "codex").await, (false, None));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the next window was never read");
+}
+
+/// A Codex agent with a conversation whose program is running.
+async fn codex_at_work(rig: &mut Rig) -> (String, std::path::PathBuf, Yard) {
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = id_of(&s);
+    let yard = rig.yard(&id).await;
+    let prompt = json!({"session_id": "c-9", "prompt": "go"});
+    rig.event(&id, "UserPromptSubmit", prompt).await;
+    rig.event(&id, "Stop", json!({})).await;
+    let exit = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard/exit");
+    (id, exit, yard)
+}
+
+/// A switch or a finish may begin while Codex's log is read after its exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_held_for_a_change_is_not_marked_done() {
+    let mut rig = rig().await;
+    let (id, exit, _yard) = codex_at_work(&mut rig).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let change = engine.switch_for_test(&id).unwrap();
+    std::fs::write(exit, "0").unwrap();
+    rig.wait_terminal(&id, "none").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_ne!(rig.session(&id).await["state"], "done");
+    drop(change);
+    rig.wait_for(&id, "done", |s| s["state"] == "done").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn core_ending_before_the_log_is_read_is_no_interruption() {
+    let mut rig = rig().await;
+    let (id, exit, _yard) = codex_at_work(&mut rig).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let change = engine.switch_for_test(&id).unwrap();
+    std::fs::write(exit, "0").unwrap();
+    rig.wait_terminal(&id, "none").await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    let s = rig.session(&id).await;
+    assert!(s.get("interruption").is_none(), "{s}");
+    drop(change);
+}

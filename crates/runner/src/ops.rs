@@ -1484,6 +1484,13 @@ impl Workspace {
         })
         .await
     }
+    /// See `limits::claude_reset`.
+    pub async fn claude_reset(&self, conversation: &str) -> OpResult<Option<DateTime<Utc>>> {
+        self.typed(Op::ClaudeReset {
+            conversation: conversation.into(),
+        })
+        .await
+    }
     pub async fn pushed_branch(&self, path: &str) -> OpResult<Option<(String, String)>> {
         self.typed(Op::PushedBranch { path: path.into() }).await
     }
