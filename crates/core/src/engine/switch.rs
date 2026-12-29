@@ -8,7 +8,7 @@ use super::on_limit::OWNER_CHOOSES_ENGINE;
 use super::opencode::new_conversation_id;
 use super::runs::{is_live, Carried, Pending, CONTINUE_PROMPT};
 use super::sessions::{compose_prompt, current_conversation, Busy};
-use super::wind_down::{is_finishing, Typed, Waiting};
+use super::wind_down::{is_finishing, TurnEnd, Typed, Waiting};
 use super::*;
 use chrono::TimeDelta;
 use std::collections::{HashMap, HashSet};
@@ -53,12 +53,16 @@ struct Order {
     remark: Option<String>,
     by_itself: bool,
     accept_gaps: bool,
+    /// It worked when the switch was asked for.
+    worked: bool,
 }
 
 /// A switch that holds its session. Past `committed` the record names the new engine and a cancel
 /// comes too late.
 #[derive(Default)]
 struct Going {
+    /// It waited for the end of a turn.
+    waited: bool,
     cancelled: bool,
     committed: bool,
 }
@@ -74,10 +78,11 @@ pub(super) struct Switches {
     pub(super) typing: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Typed>>>,
     /// The waiting switches that are being looked at.
     pub(super) looking: Mutex<HashSet<String>>,
-    /// The subagents of Claude that have started and not ended, as far as Core was told.
-    pub(super) subagents: Mutex<HashMap<String, u32>>,
+    /// The subagents of Claude that have started and not ended, as far as Core was told, by their
+    /// `agent_id`.
+    pub(super) subagents: Mutex<HashMap<String, HashSet<String>>>,
     /// When the last turn of an agent ended.
-    pub(super) turn_ended: Mutex<HashMap<String, chrono::DateTime<chrono::Utc>>>,
+    pub(super) turn_ended: Mutex<HashMap<String, TurnEnd>>,
 }
 
 impl Switches {
@@ -118,7 +123,7 @@ impl Drop for Claim<'_> {
     }
 }
 
-fn busy() -> RpcError {
+pub(super) fn busy() -> RpcError {
     refused(
         "busy",
         "Another change of this agent is under way; try again in a moment.",
@@ -300,14 +305,10 @@ impl Engine {
             }
         }
         let session = self.session(&call.id)?;
-        let works = self.in_mid_turn(&session) || self.subagents_running(&session);
-        if call.when == Some(SwitchWhen::Finished) && !asking && works {
+        // Also one whose turn is over: the same checks come before anything is stopped.
+        if call.when == Some(SwitchWhen::Finished) && !asking && is_live(session.state) {
             self.can_switch(&session)?;
-            self.finish_then_switch(&call.id, call.agent, false)?;
-            self.change_waiting(&call.id, |waiting| {
-                waiting.remark = call.remark.or(waiting.remark.take());
-                waiting.accept_gaps |= call.accept_gaps;
-            });
+            self.wait_to_switch(&call.id, call.agent, false, call.remark, call.accept_gaps)?;
             return to_value(&self.shown(self.session(&call.id)?));
         }
         self.begin_switch(call).await
@@ -318,11 +319,15 @@ impl Engine {
     pub(super) fn switch_cancel(&self, id: &str) -> ApiResult {
         self.not_an_agent(id, OWNER_CHOOSES_ENGINE)?;
         self.session(id)?;
+        let taken = {
+            let going = self.switches.going.lock().unwrap();
+            going.get(id).is_some_and(|g| g.waited && !g.committed)
+        };
         // Both: a switch that has just begun to wait still holds the session for a moment.
         self.end_switch(id);
         // "Stay with …": an engine that was moved to by itself now stays as if chosen by hand.
         let _ = self.update_session(id, |s| {
-            let stays = is_finishing(s);
+            let stays = is_finishing(s) || taken;
             let working = s.agent;
             if let Some(tab) = s.engines.iter_mut().find(|t| t.agent == working) {
                 tab.by_itself &= !stays;
@@ -462,7 +467,11 @@ impl Engine {
                 (Some((why, remark)), _) => (why, call.remark.clone().or(remark)),
                 (None, Ok(session)) => {
                     let why = match engine.why_of(session, in_turn) {
-                        Why::Owner { in_turn: false, .. } if waiting.was_working => Why::WoundDown,
+                        Why::Owner { in_turn: false, .. }
+                            if waiting.was_working && engine.turn_ended_by_itself(&call.id) =>
+                        {
+                            Why::WoundDown
+                        }
                         why => why,
                     };
                     (why, call.remark.clone().or(waiting.remark))
@@ -476,6 +485,7 @@ impl Engine {
                 remark,
                 by_itself: false,
                 accept_gaps: call.accept_gaps || waiting.accept_gaps,
+                worked: waiting.was_working,
             };
             let _ = engine.switch_held(&call.id, order).await;
         });
@@ -511,8 +521,23 @@ impl Engine {
             remark,
             by_itself,
             accept_gaps: false,
+            worked: false,
         };
         self.switch_held(id, order).await
+    }
+
+    /// Whether `to` can start now, before a waiting switch takes the session. One that cannot
+    /// ends the waiting; a computer that just went away does not.
+    pub(super) async fn can_start_there(&self, session: &Session, to: AgentKind) -> bool {
+        let checked = self.engine_checks(&session.host, vec![to]).await;
+        let Some(reason) = option_of(session, to, &checked).reason else {
+            return true;
+        };
+        if self.host_connected(&session.host) {
+            self.drop_finishing(&session.id);
+            self.say_not_switched(session, &reason);
+        }
+        false
     }
 
     /// The switch of one that waited for the end of the turn. When the session is not free, or
@@ -524,26 +549,39 @@ impl Engine {
         why: Why,
         waiting: Waiting,
         by_itself: bool,
+        submitted: Option<chrono::DateTime<chrono::Utc>>,
     ) {
         let claimed = self.claim_switch(id, to, Some(SwitchWhen::Finished), by_itself, true);
         let Ok((_claim, ..)) = claimed else {
             return;
         };
+        // Looked at again with the session held: nothing slow lies between this and the stop.
         let Ok(session) = self.session(id) else {
             return;
         };
-        let checked = self.engine_checks(&session.host, vec![to]).await;
-        if let Some(reason) = option_of(&session, to, &checked).reason {
-            self.not_switching(id);
-            self.say_not_switched(&session, &reason);
+        if !self.has_finished(&self.shown(session)) || self.last_submitted(id) != submitted {
+            if self.switch_is_cancelled(id) {
+                self.not_switching(id);
+                self.keep_waiting(id, None);
+            } else {
+                let _ = self.update_session(id, |s| {
+                    let switching = s.switching.as_mut();
+                    switching.is_some_and(|w| {
+                        w.phase = SwitchPhase::Finishing;
+                        true
+                    })
+                });
+            }
             return;
         }
+        self.keep_waiting(id, None);
         let order = Order {
             to,
             why,
             remark: waiting.remark,
             by_itself,
             accept_gaps: waiting.accept_gaps,
+            worked: waiting.was_working,
         };
         let _ = self.switch_held(id, order).await;
     }
@@ -574,11 +612,13 @@ impl Engine {
             .switching
             .as_ref()
             .is_some_and(|w| w.phase == SwitchPhase::Asks);
-        self.switches
-            .going
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), Going::default());
+        self.switches.going.lock().unwrap().insert(
+            id.to_string(),
+            Going {
+                waited,
+                ..Going::default()
+            },
+        );
         // A cancel may have ended the switch that waited, or changed where it goes.
         let mut gone = false;
         self.update_session(id, |s| {
@@ -599,7 +639,10 @@ impl Engine {
             self.switches.going.lock().unwrap().remove(id);
             return Err(busy());
         }
-        self.keep_waiting(id, None);
+        // One that waited is looked at once more before its record goes.
+        if !waited {
+            self.keep_waiting(id, None);
+        }
         let claim = Claim {
             engine: self,
             id: id.to_string(),
@@ -758,8 +801,7 @@ impl Engine {
         }));
 
         // One that wound down for this is told to go on with what is left.
-        let wound_down = matches!(order.why, Why::WoundDown);
-        let idle = order.by_itself && !was_working && !wound_down && prepared.back;
+        let idle = order.by_itself && !was_working && !order.worked && prepared.back;
         let told = Telling {
             why: order.why,
             from: session.agent,

@@ -212,6 +212,9 @@ struct Record {
     /// The last turn event was not the end of a turn.
     #[serde(default)]
     turn_open: Option<bool>,
+    /// When the agent last took a message.
+    #[serde(default)]
+    submitted_at: Option<DateTime<Utc>>,
     /// The warning that the agent cannot be seen stays until `yard run` sees it again.
     #[serde(default)]
     until_seeing: bool,
@@ -238,6 +241,7 @@ struct Slot {
     /// Runs that are over, newest last: a late report about them changes nothing.
     ended: Vec<String>,
     turn_open: Option<bool>,
+    submitted_at: Option<DateTime<Utc>>,
     until_seeing: bool,
     prompt: Option<String>,
     prompt_for: Option<AgentKind>,
@@ -294,6 +298,7 @@ impl Slot {
             generation: self.generation,
             run: self.run.as_ref().map(|r| r.record.clone()),
             turn_open: self.turn_open,
+            submitted_at: self.submitted_at,
             until_seeing: self.until_seeing,
             prompt: self.prompt.clone(),
             prompt_for: self.prompt_for,
@@ -380,6 +385,17 @@ fn turn_after(event: &str) -> Option<bool> {
         "Stop" | "Interrupt" | "StopFailure" => Some(false),
         _ => None,
     }
+}
+
+/// Where an unsent text could be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromptLine {
+    /// An app has the terminal and can be asked.
+    App,
+    /// No app's terminal: the owner's own, or no run at all.
+    NoApps,
+    /// It cannot be known now.
+    Unknown,
 }
 
 pub(super) fn is_live(state: SessionState) -> bool {
@@ -780,6 +796,16 @@ impl Engine {
         };
         self.save_record(id, &record);
         result
+    }
+
+    /// A restart of Core must not forget it: without it no app can say whether its prompt line
+    /// is empty.
+    pub(super) fn keep_submitted(&self, id: &str, at: DateTime<Utc>) {
+        self.change_record(id, |slot| slot.submitted_at = Some(at));
+    }
+
+    pub(super) fn kept_submitted(&self, id: &str) -> Option<DateTime<Utc>> {
+        self.runs().slots.get(id).and_then(|s| s.submitted_at)
     }
 
     pub(super) fn keep_waiting(&self, id: &str, waiting: Option<Waiting>) {
@@ -1884,6 +1910,20 @@ impl Engine {
         }
     }
 
+    /// Whose prompt line the agent's run has.
+    pub(super) fn prompt_line(&self, id: &str) -> PromptLine {
+        if self.terminal_of(id).is_some() {
+            return PromptLine::App;
+        }
+        let inner = self.runs();
+        match inner.slots.get(id).and_then(|s| s.run.as_ref()) {
+            None => PromptLine::NoApps,
+            Some(run) if run.conn.is_some() && run.record.client_id.is_none() => PromptLine::NoApps,
+            // An app's that is not connected, or a run that is not adopted yet.
+            Some(_) => PromptLine::Unknown,
+        }
+    }
+
     /// The app whose terminal hosts the agent's run: its connection and its id.
     pub(super) fn terminal_of(&self, id: &str) -> Option<(u64, String)> {
         let inner = self.runs();
@@ -2524,6 +2564,7 @@ impl Engine {
         let slot = inner.slot(id);
         slot.generation = record.generation;
         slot.turn_open = record.turn_open;
+        slot.submitted_at = record.submitted_at;
         slot.until_seeing = record.until_seeing;
         slot.prompt = record.prompt;
         slot.prompt_for = record.prompt_for;

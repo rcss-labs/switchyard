@@ -122,7 +122,7 @@ fn engine_program(root: &Path, name: &str) -> String {
     let script = format!(
         r#"#!/bin/sh
 case "$1" in
---version) [ -f "{slow}" ] && sleep 2; echo "{version}"; exit 0 ;;
+--version) [ -f "{slow}" ] && {{ touch "{slow}-running"; sleep 2; }}; echo "{version}"; exit 0 ;;
 auth)
   [ "{name}" = opencode ] && {{ echo '[]'; exit 0; }}
   if [ -f "{out}" ]; then echo '{{"loggedIn": false}}'; else echo '{{"loggedIn": true}}'; fi
@@ -1327,6 +1327,12 @@ async fn switch_when_finished(rig: &mut Rig, id: &str) -> Value {
     session
 }
 
+/// The turn ends by itself, and long enough ago to count.
+async fn turn_ends(rig: &mut Rig, id: &str) {
+    rig.event(id, "Stop", json!({})).await;
+    later(rig, 6);
+}
+
 async fn still_waiting(rig: &mut Rig, id: &str, yard: &Yard) {
     tokio::time::sleep(Duration::from_millis(700)).await;
     let session = rig.session(id).await;
@@ -1372,7 +1378,7 @@ async fn the_switch_comes_with_the_end_of_the_turn_and_its_last_words_are_handed
         .open(rig.conversation_files().join(file))
         .unwrap();
     std::io::Write::write_all(&mut log, line(&now(), closing).as_bytes()).unwrap();
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
 
     let check = typed(&mut app, "check_empty").await;
     assert_eq!(check["steps"], json!([]));
@@ -1395,7 +1401,7 @@ async fn a_running_subagent_of_claude_is_waited_for() {
     let (id, yard) = own_terminal_in_turn(&mut rig).await;
     let sub = json!({"agent_id": "a1", "agent_type": "explore"});
     rig.event(&id, "SubagentStart", sub.clone()).await;
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
 
     // Also one that was asked for after the turn.
     switch_when_finished(&mut rig, &id).await;
@@ -1412,7 +1418,7 @@ async fn a_lost_subagent_end_holds_for_ten_minutes_at_most() {
     switch_when_finished(&mut rig, &id).await;
     rig.event(&id, "SubagentStart", json!({"agent_id": "a1"}))
         .await;
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
 
     later(&rig, 9 * 60);
     still_waiting(&mut rig, &id, &yard).await;
@@ -1476,7 +1482,7 @@ async fn a_dialog_known_only_from_a_notice_is_an_open_question() {
     assert_eq!(rig.session(&id).await["switching"]["phase"], "finishing");
     assert_eq!(yard.starts(), 1, "nothing was stopped");
 
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
     let check = typed(&mut app, "check_empty").await;
     answer(&mut rig, &check, None).await;
     switched(&mut rig, &id, "claude").await;
@@ -1505,7 +1511,7 @@ async fn switch_now_and_stay_end_the_waiting() {
     let after = rig.ok("sessions.switch_cancel", json!({"id": id})).await;
     assert!(after.get("switching").is_none(), "{after}");
     assert_eq!(after["state"], before["state"], "{after}");
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(rig.session(&id).await["agent"], "claude");
     assert_eq!(yard.starts(), 1, "it goes on undisturbed");
@@ -1544,7 +1550,7 @@ async fn unsent_text_holds_the_telling_back() {
     answer(&mut rig, &told, Some("owner_input")).await;
 
     // The switch waits for the text too.
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
     let check = typed(&mut app, "check_empty").await;
     answer(&mut rig, &check, Some("owner_input")).await;
     nothing_typed(&mut app).await;
@@ -1569,7 +1575,7 @@ async fn an_app_that_does_not_answer_is_not_asked_to_tell_again() {
     assert!(answered.get("error").is_some(), "{answered}");
 
     // No answer to the question about the prompt line counts as text.
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
     typed(&mut app, "check_empty").await;
     later(&rig, 31);
     nothing_typed(&mut app).await;
@@ -1585,7 +1591,7 @@ async fn an_agent_in_the_owners_own_terminal_is_not_told_but_waited_for() {
     nothing_typed(&mut app).await;
     still_waiting(&mut rig, &id, &yard).await;
 
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
     switched(&mut rig, &id, "codex").await;
     nothing_typed(&mut app).await;
 }
@@ -1680,6 +1686,7 @@ async fn after_stay_it_does_not_go_back_at_the_next_tick() {
     assert!(after.get("switching").is_none(), "{after}");
     assert!(after["engines"][0].get("by_itself").is_none(), "{after}");
     event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    later(&rig, 6);
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(rig.session(&id).await["agent"], "claude");
     assert_eq!(yard.starts(), 3);
@@ -1708,7 +1715,7 @@ async fn after_a_restart_of_core_it_goes_on_waiting_and_does_not_tell_again() {
     nothing_typed(&mut app).await;
 
     // The count of the subagents is not sure any more.
-    rig.event(&id, "Stop", json!({})).await;
+    turn_ends(&mut rig, &id).await;
     // What the app needs to look at the prompt line is still known.
     let check = typed(&mut app, "check_empty").await;
     assert!(check["submitted_at"].is_string(), "{check}");
@@ -1850,6 +1857,7 @@ async fn words_joined_to_a_handover_are_in_later_ones_once_taken() {
     let launch = yard.launch();
     event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
     event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    later(&rig, 6);
 
     switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
     let launch = yard.start_number(2).await;
@@ -2151,4 +2159,292 @@ async fn options_say_which_engine_is_at_its_limit() {
     let free = option(&options, "opencode");
     assert!(free.get("limit_reached").is_none(), "{options}");
     assert!(free.get("resets_at").is_none(), "{options}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_follows_the_end_of_a_turn_is_waited_for() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.event(&id, "Stop", json!({})).await;
+    still_waiting(&mut rig, &id, &yard).await;
+    // One that was queued.
+    later(&rig, 1);
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    later(&rig, 60);
+    still_waiting(&mut rig, &id, &yard).await;
+
+    turn_ends(&mut rig, &id).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_of_core_does_not_take_an_apps_terminal_for_the_owners_own() {
+    let mut rig = engines_rig().await;
+    rig.cfg.adopt_window = Duration::from_secs(600);
+    rig.stop_core().await;
+    rig.start_core().await;
+    let (id, mut app, _yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, None).await;
+    turn_ends(&mut rig, &id).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+
+    // No app has registered yet, and the run is not adopted.
+    rig.stop_core().await;
+    drop(app);
+    rig.start_core().await;
+    later(&rig, 31);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["switching"]["phase"], "finishing", "{session}");
+    assert_eq!(session["agent"], "claude", "{session}");
+
+    let mut app = app_client(&rig).await;
+    later(&rig, 31);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, None).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_lost_its_connection_is_waited_for() {
+    let mut rig = engines_rig().await;
+    let (id, app, yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    drop(app);
+    turn_ends(&mut rig, &id).await;
+    still_waiting(&mut rig, &id, &yard).await;
+
+    let mut app = app_client(&rig).await;
+    later(&rig, 31);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, None).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_during_the_engine_check_keeps_the_engine() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    std::fs::write(rig.root.join("codex-slow"), "").unwrap();
+    turn_ends(&mut rig, &id).await;
+    let running = rig.root.join("codex-slow-running");
+    common::direct::until("the check runs", || running.exists()).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    still_waiting(&mut rig, &id, &yard).await;
+    std::fs::remove_file(rig.root.join("codex-slow")).unwrap();
+    turn_ends(&mut rig, &id).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_choice_with_finished_still_waits_for_the_unsent_text() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, yard) = hosted_in_turn(&mut rig).await;
+    turn_ends(&mut rig, &id).await;
+    switch_when_finished(&mut rig, &id).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+
+    let session = switch(&mut rig, &id, "opencode", json!({"when": "finished"})).await;
+    assert_eq!(session["switching"]["phase"], "finishing", "{session}");
+    assert_eq!(session["switching"]["to"], "opencode", "{session}");
+    still_waiting(&mut rig, &id, &yard).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_is_not_connected_is_waited_for() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    yard.close_terminal();
+    yard.ended().await;
+    restart_with(&mut rig, &id, |s| s.host = "box".into()).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine
+        .finish_then_switch_for_test(&id, AgentKind::Codex)
+        .unwrap();
+
+    later(&rig, 60);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["switching"]["phase"], "finishing", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_time_of_the_last_message_outlives_a_restart_of_core() {
+    let mut rig = engines_rig().await;
+    rig.cfg.adopt_window = Duration::from_secs(600);
+    rig.stop_core().await;
+    rig.start_core().await;
+    let (id, app, _yard) = hosted_in_turn(&mut rig).await;
+    rig.event(&id, "Stop", json!({})).await;
+
+    rig.stop_core().await;
+    drop(app);
+    rig.start_core().await;
+    let mut app = app_client(&rig).await;
+    later(&rig, 6);
+    switch_when_finished(&mut rig, &id).await;
+    let check = typed(&mut app, "check_empty").await;
+    assert!(check["submitted_at"].is_string(), "{check}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_is_told_once_that_unsent_text_holds_the_switch() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, _yard) = hosted_in_turn(&mut rig).await;
+    let mut listener = common::Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    turn_ends(&mut rig, &id).await;
+    switch_when_finished(&mut rig, &id).await;
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+
+    let waits = "t waits to switch to Codex: there may be unsent text at its prompt.";
+    later(&rig, 90);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+    let said = common::direct::notices(&mut listener, "waiting_on_you", 0).await;
+    assert!(
+        !said.iter().any(|body| body == waits),
+        "too early: {said:?}"
+    );
+
+    later(&rig, 40);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+    let said = common::direct::notices(&mut listener, "waiting_on_you", 1).await;
+    assert_eq!(
+        said.iter().filter(|body| *body == waits).count(),
+        1,
+        "{said:?}"
+    );
+
+    later(&rig, 600);
+    let check = typed(&mut app, "check_empty").await;
+    answer(&mut rig, &check, Some("owner_input")).await;
+    let said = common::direct::notices(&mut listener, "waiting_on_you", 0).await;
+    assert!(!said.iter().any(|body| body == waits), "twice: {said:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_at_the_end_of_a_turn_is_waited_for_unless_switched_now() {
+    let mut rig = engines_rig().await;
+    let asks = json!({"last_assistant_message": "Shall I go on?"});
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.event(&id, "Stop", asks.clone()).await;
+    assert!(rig.session(&id).await.get("question").is_some());
+    later(&rig, 3600);
+    still_waiting(&mut rig, &id, &yard).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    turn_ends(&mut rig, &id).await;
+    switched(&mut rig, &id, "codex").await;
+
+    let (id, _yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.event(&id, "Stop", asks).await;
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn words_that_the_app_could_not_type_are_tried_again() {
+    let mut rig = engines_rig().await;
+    let (id, mut app, _yard) = hosted_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, Some("failed")).await;
+    nothing_typed(&mut app).await;
+    later(&rig, 31);
+    let told = typed(&mut app, "wind_down").await;
+    answer(&mut rig, &told, Some("no_terminal")).await;
+    later(&rig, 31);
+    typed(&mut app, "wind_down").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_under_way_is_not_turned_back_into_a_waiting_one() {
+    let mut rig = engines_rig().await;
+    let id = id_of(&rig.scratch(json!({})).await);
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let _claimed = engine
+        .claim_for_test(&id, AgentKind::Codex, SwitchPhase::Stopping)
+        .unwrap();
+
+    let refused = engine.finish_then_switch_for_test(&id, AgentKind::Opencode);
+
+    assert!(refused.is_err(), "{refused:?}");
+    let session = rig.session(&id).await;
+    assert_eq!(session["switching"]["phase"], "stopping", "{session}");
+    assert_eq!(session["switching"]["to"], "codex", "{session}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stay_after_the_waiting_switch_has_begun_keeps_the_engine_as_chosen_by_hand() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "codex", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "codex").await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine
+        .switch_back_for_test(&id, AgentKind::Claude)
+        .await
+        .unwrap();
+    let launch = yard.start_number(3).await;
+    switched(&mut rig, &id, "claude").await;
+    event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+    engine
+        .finish_then_switch_for_test(&id, AgentKind::Codex)
+        .unwrap();
+    yard.ignore_core();
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    later(&rig, 6);
+    rig.wait_for(&id, "stopping", |s| s["switching"]["phase"] == "stopping")
+        .await;
+    let after = rig.ok("sessions.switch_cancel", json!({"id": id})).await;
+
+    assert!(after["engines"][0].get("by_itself").is_none(), "{after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_another_subagent_does_not_end_the_waiting_for_one() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    let one = json!({"agent_id": "a1"});
+    rig.event(&id, "SubagentStart", one.clone()).await;
+    // One that started before Core listened.
+    rig.event(&id, "SubagentStop", json!({"agent_id": "a0"}))
+        .await;
+    turn_ends(&mut rig, &id).await;
+    still_waiting(&mut rig, &id, &yard).await;
+
+    rig.event(&id, "SubagentStop", one).await;
+    switched(&mut rig, &id, "codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_was_interrupted_is_not_called_finished() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = own_terminal_in_turn(&mut rig).await;
+    switch_when_finished(&mut rig, &id).await;
+    rig.event(&id, "Interrupt", json!({})).await;
+    later(&rig, 6);
+
+    let launch = yard.start_number(2).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    let given = received(&session, &launch).await;
+    assert!(!given.contains("finished its task"), "{given}");
+    assert!(
+        given.contains("The owner switched this agent to you."),
+        "{given}"
+    );
 }
