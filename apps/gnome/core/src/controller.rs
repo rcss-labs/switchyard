@@ -435,14 +435,19 @@ impl Controller {
                 {
                     // Another app's request is not answered, and a reason this app does not
                     // know is not typed.
-                    let own = client_id == self.inner.client_id && reason == TYPE_LIMIT_RESET;
-                    if own && self.inner.typed_ids.lock().unwrap().insert(type_id.clone()) {
-                        self.emit(Change::TerminalType(crate::limits::TypeRequest {
-                            type_id,
-                            session_id,
-                            steps,
-                            submitted_at,
-                        }));
+                    let own = (client_id == self.inner.client_id)
+                        .then(|| crate::limits::TypeReason::parse(&reason))
+                        .flatten();
+                    if let Some(reason) = own {
+                        if self.inner.typed_ids.lock().unwrap().insert(type_id.clone()) {
+                            self.emit(Change::TerminalType(crate::limits::TypeRequest {
+                                type_id,
+                                session_id,
+                                steps,
+                                submitted_at,
+                                reason,
+                            }));
+                        }
                     }
                     return;
                 }

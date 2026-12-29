@@ -281,6 +281,7 @@ fn two_agents_on_one_file() {
 
 fn type_request(page: &Page, id: &str) -> TypeRequest {
     TypeRequest {
+        reason: app_core::limits::TypeReason::LimitReset,
         type_id: id.into(),
         session_id: page.id.clone(),
         steps: vec![
@@ -387,6 +388,105 @@ fn the_line_after_a_limit() {
     assert_eq!(
         typed(&page, type_request(&page, "t5")),
         not("t5", "no_mark")
+    );
+    page.close();
+}
+
+/// A wind-down and the check of an empty line need no limit. A wind-down stops when the switch
+/// has moved past the agent's last words.
+pub(crate) fn the_wind_down_and_the_empty_check() {
+    let page = page(|_| {});
+    let terminal = running_terminal(&page);
+    let request = |id: &str, reason: limits::TypeReason, steps: Vec<Step>| TypeRequest {
+        reason,
+        type_id: id.into(),
+        session_id: page.id.clone(),
+        steps,
+        submitted_at: Some(Utc::now() + Duration::seconds(1)),
+    };
+    let typed_ok = |id: &str| serde_json::json!({"type_id": id, "typed": true});
+    assert_eq!(
+        typed(&page, request("c1", limits::TypeReason::CheckEmpty, vec![])),
+        typed_ok("c1")
+    );
+    let line = || {
+        vec![
+            Step::Paste("Switching now.".into()),
+            Step::Key("enter".into()),
+        ]
+    };
+    assert_eq!(
+        typed(&page, request("w1", limits::TypeReason::WindDown, line())),
+        typed_ok("w1")
+    );
+    pump_until("the line in the terminal", || {
+        screen(&terminal).contains("Switching now.")
+    });
+
+    // The switch starts between the pasted line and Return: Return is held back.
+    let before = asked(&page, method::TERMINALS_TYPED);
+    crate::limit_typing::type_after(
+        &page.answering,
+        request("w2", limits::TypeReason::WindDown, line()),
+    );
+    set_session(&page, |s| {
+        s.switching = Some(Switching {
+            to: AgentKind::Codex,
+            phase: SwitchPhase::Reading,
+            gaps: vec![],
+            by_itself: false,
+        })
+    });
+    until(&page, "the answer", || {
+        asked(&page, method::TERMINALS_TYPED) == before + 1
+    });
+    assert_eq!(
+        page._core.last_params(method::TERMINALS_TYPED).unwrap(),
+        serde_json::json!({"type_id": "w2", "typed": false, "reason": "failed"})
+    );
+
+    page.close();
+}
+
+/// A dialog that the terminal shows, though Core names no question: nothing is typed, for any reason.
+pub(crate) fn refused_while_a_dialog_is_shown() {
+    let page = page(|_| {});
+    let _terminal = running_terminal(&page);
+    set_session(&page, |s| {
+        s.waiting_reason = Some(WaitingReason::Terminal);
+        s.question = None;
+        s.limit_stop = Some(LimitStop {
+            agent: AgentKind::Claude,
+            window: Some(LimitWindowId::FiveHours),
+            resets_at: Some(Utc::now() + Duration::hours(2)),
+            continued: 0,
+        });
+    });
+    let request = |id: &str, reason: limits::TypeReason, steps: Vec<Step>| TypeRequest {
+        reason,
+        type_id: id.into(),
+        session_id: page.id.clone(),
+        steps,
+        submitted_at: Some(Utc::now() + Duration::seconds(1)),
+    };
+    let refused = |id: &str| serde_json::json!({"type_id": id, "typed": false, "reason": "failed"});
+    let line = || {
+        vec![
+            Step::Paste("Switching now.".into()),
+            Step::Key("enter".into()),
+        ]
+    };
+    assert_eq!(
+        typed(&page, request("c2", limits::TypeReason::CheckEmpty, vec![])),
+        refused("c2")
+    );
+    assert_eq!(
+        typed(&page, request("w3", limits::TypeReason::WindDown, line())),
+        refused("w3")
+    );
+    assert_eq!(
+        typed(&page, request("r2", limits::TypeReason::LimitReset, line())),
+        refused("r2")
     );
     page.close();
 }
@@ -779,6 +879,8 @@ pub(crate) fn circles_collisions_and_limits() {
     the_tries_of_one_agent();
     two_agents_on_one_file();
     the_line_after_a_limit();
+    the_wind_down_and_the_empty_check();
+    refused_while_a_dialog_is_shown();
     the_limits_and_their_switches();
     the_sidebar_settings_and_new_agent();
     all_the_files_and_the_card_on_usage();
