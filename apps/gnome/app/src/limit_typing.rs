@@ -4,7 +4,7 @@
 
 use crate::answering::Answering;
 use app_core::agent_kinds::{kind_of, Kind};
-use app_core::limits::{wind_down_holds, NotTyped, TypeReason, TypeRequest};
+use app_core::limits::{wind_down_holds, wind_down_starts, NotTyped, TypeReason, TypeRequest};
 use app_core::questions::{dialog_open, terminal_steps, TerminalKey, TerminalStep, ENTER_DELAY};
 use gtk::glib;
 use std::rc::Rc;
@@ -51,6 +51,9 @@ fn begin(answering: &Rc<Answering>, request: TypeRequest) -> Result<Going, NotTy
     let session = state.agents.get(&request.session_id);
     let session = session.filter(|s| marked(&request, s));
     let session = session.ok_or(missing(request.reason))?;
+    if request.reason == TypeReason::WindDown {
+        wind_down_starts(session.switching.as_ref().map(|switching| switching.phase))?;
+    }
     let terminals = answering.terminals();
     let terminal = terminals.typable(&session.id).ok_or(NotTyped::NoTerminal)?;
     let prompt = terminals.prompt(&session.id).ok_or(NotTyped::Failed)?;

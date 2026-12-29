@@ -424,6 +424,28 @@ pub(crate) fn the_wind_down_and_the_empty_check() {
             Step::Key("enter".into()),
         ]
     };
+    // Nothing is typed before the first step unless a switch waits for the end of the turn.
+    let waiting = |phase: SwitchPhase| {
+        set_session(&page, |s| {
+            s.switching = Some(Switching {
+                to: AgentKind::Codex,
+                phase,
+                gaps: vec![],
+                by_itself: false,
+            })
+        })
+    };
+    let failed = |id: &str| serde_json::json!({"type_id": id, "typed": false, "reason": "failed"});
+    assert_eq!(
+        typed(&page, request("w0", limits::TypeReason::WindDown, line())),
+        failed("w0")
+    );
+    waiting(SwitchPhase::Asks);
+    assert_eq!(
+        typed(&page, request("w00", limits::TypeReason::WindDown, line())),
+        failed("w00")
+    );
+    waiting(SwitchPhase::Finishing);
     assert_eq!(
         typed(&page, request("w1", limits::TypeReason::WindDown, line())),
         typed_ok("w1")
@@ -477,6 +499,15 @@ pub(crate) fn refused_while_a_dialog_is_shown() {
             resets_at: Some(Utc::now() + Duration::hours(2)),
             continued: 0,
         });
+    });
+    // A switch waits, so it is the dialog that refuses the wind-down.
+    set_session(&page, |s| {
+        s.switching = Some(Switching {
+            to: AgentKind::Codex,
+            phase: SwitchPhase::Finishing,
+            gaps: vec![],
+            by_itself: false,
+        })
     });
     let request = |id: &str, reason: limits::TypeReason, steps: Vec<Step>| TypeRequest {
         reason,

@@ -1,6 +1,7 @@
 //! The offers of the limit line and the bar of a waiting switch, in a real window against the fake
 //! Core. Called from the one test that owns GTK (`runterm::tests`).
 
+use crate::engine_tests::sheets;
 use crate::panel_tests::{all, named, running_terminal, Page};
 use crate::runterm::tests::{pump_until, pump_until_idle};
 use adw::prelude::*;
@@ -56,6 +57,7 @@ pub(crate) fn the_limit_line_and_the_waiting_switch() {
     the_limit_line_offers_the_other_engines();
     the_waiting_switch_shows_its_bar_and_stay_cancels();
     switch_now_is_one_call_and_no_cancel();
+    switch_now_that_finds_gaps_asks_about_them();
     the_keyboard_stays_on_its_button();
     options_that_fail_are_not_asked_at_every_refresh();
 }
@@ -64,7 +66,7 @@ fn the_limit_line_offers_the_other_engines() {
     let reset = Utc::now() + Duration::hours(2);
     let page = working(|data| {
         data.sessions[0].limit_stop = Some(stopped_at_limit(reset));
-        data.switch.as_mut().unwrap().limits = vec![(AgentKind::Opencode, reset)];
+        data.switch.as_mut().unwrap().limits = vec![(AgentKind::Opencode, Some(reset))];
     });
     until(&page, "the offers of the limit line", || {
         there(&page.root(), "sy-limit-switch-codex")
@@ -92,12 +94,12 @@ fn the_keyboard_stays_on_its_button() {
         });
     });
     let terminal = running_terminal(&page);
-    until(&page, "the offers and the bar", || {
-        there(&page.root(), "sy-limit-switch-codex") && there(&page.root(), "sy-waiting-stay")
-    });
+    until(&page, "the bar", || there(&page.root(), "sy-waiting-stay"));
+    // While a switch is under way the limit line offers no other.
+    assert!(!there(&page.root(), "sy-limit-switch-codex"));
     assert!(named(&page.root(), "sy-waiting-stay").has_css_class("suggested-action"));
     assert!(!named(&page.root(), "sy-waiting-now").has_css_class("suggested-action"));
-    for name in ["sy-waiting-now", "sy-limit-switch-codex"] {
+    let keeps = |name: &str| {
         let button = named(&page.root(), name);
         assert!(button.grab_focus(), "{name}");
         let session = {
@@ -112,18 +114,17 @@ fn the_keyboard_stays_on_its_button() {
                 .ends_with(name)
         });
         assert!(page.focus_is_in(&button), "{name} keeps the keyboard");
-    }
-    // The bar goes while the limit line stays.
+    };
+    keeps("sy-waiting-now");
+    // The bar goes and the limit line comes: the keyboard goes to the engine tabs.
     assert!(named(&page.root(), "sy-waiting-stay").grab_focus());
     page.click("sy-waiting-stay");
-    until(&page, "the bar to go", || {
-        !there(&page.root(), "sy-waiting-stay")
+    until(&page, "the offers", || {
+        !there(&page.root(), "sy-waiting-stay") && there(&page.root(), "sy-limit-switch-codex")
     });
-    assert!(there(&page.root(), "sy-limit-switch-codex"));
     assert!(!page.focus_is_in(&terminal));
-    // It goes to the engine tabs.
     assert!(page.focus_is_in(&named(&page.root(), "sy-engine-bar")));
-    assert!(named(&page.root(), "sy-limit-switch-codex").grab_focus());
+    keeps("sy-limit-switch-codex");
     let session = {
         let mut data = page._core.data();
         data.sessions[0].limit_stop = None;
@@ -246,5 +247,52 @@ fn switch_now_is_one_call_and_no_cancel() {
             .unwrap()["when"],
         "now"
     );
+    page.close();
+}
+
+/// "Switch now" that is refused for what cannot be read asks about it in the sheet.
+fn switch_now_that_finds_gaps_asks_about_them() {
+    let gap = "Claude Code conversation of 2026-11-02";
+    let page = working(|data| {
+        data.sessions[0].switching = Some(Switching {
+            to: AgentKind::Codex,
+            phase: SwitchPhase::Finishing,
+            gaps: vec![],
+            by_itself: false,
+        });
+        data.switch.as_mut().unwrap().gaps = vec![gap.into()];
+    });
+    until(&page, "the bar of the waiting switch", || {
+        there(&page.root(), "sy-waiting-now")
+    });
+    page.click("sy-waiting-now");
+    // Pressed as soon as it is there: the time without presses is short.
+    pump_until("the sheet", || sheets().len() == 1);
+    let sheet = sheets().remove(0);
+    assert!(says(&sheet, gap));
+    assert!(there(&sheet, "sy-switch-cancel"));
+    // It opens by itself, maybe under a click.
+    let anyway = named(&sheet, "sy-switch-anyway")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    anyway.emit_clicked();
+    pump_until_idle();
+    let sent = || {
+        page._core
+            .last_params(method::SESSIONS_SWITCH_ENGINE)
+            .unwrap()
+    };
+    assert_eq!(sent().get("accept_gaps"), None);
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(600);
+    while std::time::Instant::now() < end {
+        pump_until_idle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    anyway.emit_clicked();
+    until(&page, "the switch", || {
+        page.controller.snapshot().agents[&page.id].agent == AgentKind::Codex
+    });
+    assert_eq!(sent()["accept_gaps"], true);
+    assert_eq!(sent()["when"], "now");
     page.close();
 }

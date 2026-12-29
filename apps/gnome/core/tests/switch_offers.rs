@@ -52,12 +52,12 @@ fn at_a_limit_the_other_engines_are_offered() {
             LimitOffer {
                 agent: AgentKind::Codex,
                 at_limit: false,
-                new_at: None,
+                note: None,
             },
             LimitOffer {
                 agent: AgentKind::Opencode,
                 at_limit: true,
-                new_at: Some(limits::clock(reset, now)),
+                note: Some(format!("New at {}", limits::clock(reset, now))),
             },
         ]
     );
@@ -77,7 +77,7 @@ fn an_engine_that_cannot_start_is_not_offered_there() {
         vec![LimitOffer {
             agent: AgentKind::Opencode,
             at_limit: false,
-            new_at: None,
+            note: None,
         }]
     );
 }
@@ -213,19 +213,19 @@ fn an_engine_whose_reset_has_passed_counts_as_free() {
             LimitOffer {
                 agent: AgentKind::Opencode,
                 at_limit: false,
-                new_at: None,
+                note: None,
             },
             LimitOffer {
                 agent: AgentKind::Codex,
                 at_limit: false,
-                new_at: None,
+                note: None,
             },
         ]
     );
 }
 
 #[test]
-fn an_engine_at_its_limit_without_a_reset_time_is_last_and_says_no_time() {
+fn an_engine_at_its_limit_without_a_reset_time_is_last_and_says_so() {
     let now = Utc::now();
     let options = vec![
         option(json!({"agent": "opencode", "available": true, "limit_reached": true})),
@@ -240,12 +240,12 @@ fn an_engine_at_its_limit_without_a_reset_time_is_last_and_says_no_time() {
             LimitOffer {
                 agent: AgentKind::Codex,
                 at_limit: false,
-                new_at: None,
+                note: None,
             },
             LimitOffer {
                 agent: AgentKind::Opencode,
                 at_limit: true,
-                new_at: None,
+                note: Some("At its limit".into()),
             },
         ]
     );
@@ -257,4 +257,38 @@ fn a_call_that_keeps_failing_is_asked_less_and_less_often() {
         .map(|failures| switch_offers::retry_pause(failures).as_secs())
         .collect();
     assert_eq!(pauses, [5, 10, 20, 40, 60, 60, 60]);
+}
+
+/// "+" offers the engines without a tab, one at its own limit last, with what is known of it.
+#[test]
+fn the_menu_offers_an_engine_at_its_limit_last() {
+    let now = Utc::now();
+    let reset = now + Duration::hours(2);
+    let options = vec![
+        option(json!({"agent": "claude", "available": true, "has_tab": true})),
+        option(json!({"agent": "codex", "available": true, "limit_reached": true})),
+        option(json!({"agent": "opencode", "available": true})),
+    ];
+    let shown = |options: &[SwitchOption]| -> Vec<(AgentKind, Option<String>)> {
+        switch_offers::menu_offers(options, now)
+            .into_iter()
+            .map(|(option, note)| (option.agent, note))
+            .collect()
+    };
+    assert_eq!(
+        shown(&options),
+        vec![
+            (AgentKind::Opencode, None),
+            (AgentKind::Codex, Some("At its limit".into())),
+        ]
+    );
+    let timed = vec![option(json!({"agent": "codex", "available": true,
+                                   "limit_reached": true, "resets_at": reset}))];
+    assert_eq!(
+        shown(&timed),
+        vec![(
+            AgentKind::Codex,
+            Some(format!("New at {}", limits::clock(reset, now)))
+        )]
+    );
 }

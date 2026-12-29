@@ -9,7 +9,7 @@ use adw::prelude::*;
 use app_core::agent_kinds::{self, Kind};
 use app_core::state::AppState;
 use app_core::switch_offers::{self, BarAction, LimitOffer, SwitchBar};
-use app_core::RpcResult;
+use app_core::{RpcError, RpcResult};
 use chrono::Utc;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -142,7 +142,10 @@ impl SwitchOffers {
     }
 
     fn line_shown(&self, session: &Session) -> bool {
-        session.limit_stop.is_some() && switch_offers::can_switch(session)
+        // While a switch is under way no other one is offered.
+        session.limit_stop.is_some()
+            && session.switching.is_none()
+            && switch_offers::can_switch(session)
     }
 
     /// Asks Core for the options; the answer counts only while the session has not changed since.
@@ -234,8 +237,8 @@ impl SwitchOffers {
         });
         let pair = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         pair.append(&button);
-        if let Some(at) = &offer.new_at {
-            let caption = dim_label(&format!("New at {at}"));
+        if let Some(note) = &offer.note {
+            let caption = dim_label(note);
             caption.set_valign(gtk::Align::Center);
             pair.append(&caption);
         }
@@ -285,15 +288,30 @@ impl SwitchOffers {
     fn act(&self, id: String, to: AgentKind, action: BarAction) {
         let ctx = self.ctx.clone();
         let report = self.ctx.clone();
-        let then = move |answer: RpcResult<Session>| report.handle(answer, |_| {});
+        let then = {
+            let report = report.clone();
+            move |answer: RpcResult<Session>| report.handle(answer, |_| {})
+        };
         match action {
-            BarAction::SwitchNow => on_answer(
-                move |done| {
-                    ctx.controller
-                        .switch_to(&id, to, None, Some(SwitchWhen::Now), false, done)
-                },
-                then,
-            ),
+            BarAction::SwitchNow => {
+                let (engines, asked) = (Rc::downgrade(&self.engines), id.clone());
+                on_answer(
+                    move |done| {
+                        ctx.controller
+                            .switch_to(&id, to, None, Some(SwitchWhen::Now), false, done)
+                    },
+                    move |answer: RpcResult<Session>| match answer {
+                        // What cannot be read is asked about in the sheet.
+                        Err(RpcError::SwitchRefused { why, gaps, message }) if why == "gaps" => {
+                            let engines = engines.upgrade();
+                            if !engines.is_some_and(|e| e.ask_gaps(&asked, to, gaps)) {
+                                report.toast(&message);
+                            }
+                        }
+                        answer => report.handle(answer, |_| {}),
+                    },
+                )
+            }
             BarAction::ContinueAnyway => on_answer(
                 move |done| {
                     ctx.controller

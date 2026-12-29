@@ -11,6 +11,7 @@ use app_core::engine_switch::{add_earlier, folded, tabs, works, Fold, Tab, PAGE}
 use app_core::limits;
 use app_core::search::{self, Row};
 use app_core::state::AppState;
+use app_core::switch_offers;
 use app_core::viewmodel::agent_title;
 use app_core::{RpcError, RpcResult};
 use chrono::Utc;
@@ -213,7 +214,7 @@ impl EngineTabs {
 
     /// Opens the "+" menu of the engines, when the agent has one to offer.
     pub fn open_menu(&self) {
-        if self.add.is_visible() {
+        if self.add.is_visible() && self.add.is_sensitive() {
             self.add.popup();
         }
     }
@@ -279,6 +280,11 @@ impl EngineTabs {
             .iter()
             .all(|&agent| shown.iter().any(|t| t.agent == Kind::from(agent)));
         self.add.set_visible(!all_there && offered(session));
+        // While a switch is under way no other one is begun.
+        self.add.set_sensitive(session.switching.is_none());
+        if session.switching.is_some() {
+            self.add.popdown();
+        }
         self.draw_foot();
         self.follow_switch(session);
         let failed = self.paused.borrow().failed;
@@ -423,6 +429,7 @@ impl EngineTabs {
                 .set_text(&format!("New at {}", limits::clock(at, now)));
         }
         self.go.set_visible(offered(session));
+        self.go.set_sensitive(session.switching.is_none());
     }
 
     /// `count` messages from `from` of the conversation that is looked at; without them its last
@@ -571,8 +578,8 @@ impl EngineTabs {
                 clear_box(&column);
                 match answer {
                     Ok(options) => {
-                        for option in options.iter().filter(|o| !o.has_tab) {
-                            column.append(&this.choice(&popover, option));
+                        for (option, note) in switch_offers::menu_offers(&options, Utc::now()) {
+                            column.append(&this.choice(&popover, option, note));
                         }
                     }
                     Err(e) => column.append(&line_under(&why(&e))),
@@ -581,7 +588,12 @@ impl EngineTabs {
         );
     }
 
-    fn choice(self: &Rc<Self>, popover: &gtk::Popover, option: &SwitchOption) -> gtk::Box {
+    fn choice(
+        self: &Rc<Self>,
+        popover: &gtk::Popover,
+        option: &SwitchOption,
+        note: Option<String>,
+    ) -> gtk::Box {
         let kind = Kind::from(option.agent);
         let words = format!("Continue with {}", agent_kinds::name(kind));
         let button = gtk::Button::new();
@@ -601,12 +613,24 @@ impl EngineTabs {
         // Outside the button: the reason of a disabled one is not greyed with it.
         let entry = gtk::Box::new(gtk::Orientation::Vertical, 0);
         entry.append(&button);
-        for more in [&option.reason, &option.warning].into_iter().flatten() {
-            let line = line_under(more);
+        let under = [
+            note.as_ref(),
+            option.reason.as_ref(),
+            option.warning.as_ref(),
+        ];
+        let lines: Vec<gtk::Label> = under
+            .into_iter()
+            .flatten()
+            .map(|more| line_under(more))
+            .collect();
+        for line in &lines {
             line.set_margin_start(10);
             line.set_margin_bottom(4);
-            button.update_relation(&[gtk::accessible::Relation::DescribedBy(&[line.upcast_ref()])]);
-            entry.append(&line);
+            entry.append(line);
+        }
+        if !lines.is_empty() {
+            let described: Vec<&gtk::Accessible> = lines.iter().map(|l| l.upcast_ref()).collect();
+            button.update_relation(&[gtk::accessible::Relation::DescribedBy(&described)]);
         }
         entry
     }
@@ -624,6 +648,17 @@ impl EngineTabs {
             };
             self.open_sheet(&session, agent, step);
         }
+    }
+
+    /// "Switch now" was refused because not all can be read: the sheet asks about it. False when
+    /// that agent is no longer shown.
+    pub fn ask_gaps(self: &Rc<Self>, id: &str, to: AgentKind, gaps: Vec<String>) -> bool {
+        let session = self.session.borrow().clone();
+        let Some(session) = session.filter(|s| s.id == id) else {
+            return false;
+        };
+        self.open_sheet(&session, to, Step::Gaps(gaps));
+        true
     }
 
     /// Core found while switching that not all can be read, and waits for the owner.
@@ -754,6 +789,8 @@ struct Sheet {
     accepted: Cell<bool>,
     /// The switch waits in Core, so "Cancel" ends it there.
     waits: bool,
+    /// It opens with what cannot be read, maybe under a click.
+    unasked: bool,
     switched: Box<dyn Fn()>,
     closed: Cell<bool>,
     /// Until when a new step takes no press: a double click does not answer what was not read.
@@ -784,6 +821,7 @@ impl Sheet {
         asked.set_mnemonic_widget(Some(&entry));
         entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[asked.upcast_ref()])]);
         let asks = matches!(step, Step::Asked(_));
+        let unasked = matches!(step, Step::Gaps(_) | Step::Asked(_));
         if !asks {
             column.append(&asked);
             column.append(&entry);
@@ -822,9 +860,10 @@ impl Sheet {
             body: column,
             said,
             buttons,
-            when: Cell::new(asks.then_some(SwitchWhen::Now)),
+            when: Cell::new(unasked.then_some(SwitchWhen::Now)),
             accepted: Cell::new(false),
             waits: asks,
+            unasked,
             switched: Box::new(switched),
             closed: Cell::new(false),
             armed_at: Cell::new(None),
@@ -837,8 +876,8 @@ impl Sheet {
         });
         let working = agent_kinds::name(agent_kinds::kind_of(session));
         sheet.show(step, working);
-        if asks {
-            // Core's question comes by itself, maybe under a click.
+        if unasked {
+            // The question comes by itself, maybe under a click.
             sheet.arm();
         }
         let weak = Rc::downgrade(&sheet);
@@ -855,9 +894,10 @@ impl Sheet {
         sheet
     }
 
-    /// Core's question, which opens by itself, starts with no button under Space or Return.
+    /// A question about what cannot be read, which opens by itself, starts with no button under
+    /// Space or Return.
     fn focus_start(&self) {
-        if self.waits {
+        if self.unasked {
             self.body.set_focusable(true);
             self.body.grab_focus();
         } else {
