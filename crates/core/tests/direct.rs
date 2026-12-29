@@ -181,11 +181,11 @@ async fn an_event_without_a_run_is_taken_as_before() {
 }
 
 #[tokio::test]
-async fn after_a_switch_an_event_without_a_run_is_dropped() {
+async fn after_a_switch_an_event_without_a_run_is_dropped_once_the_run_named_itself() {
     let mut rig = rig().await;
     let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
-    let _run = rig.yard(&id).await;
-    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let run = rig.yard(&id).await;
+    event_of_run(&mut rig, &id, &run.launch().run_id, "UserPromptSubmit").await;
     // Stands in for a switch of the engine, which makes the session's engines known.
     let store = rig.store();
     let mut session = store.get_session(&id).unwrap().unwrap();

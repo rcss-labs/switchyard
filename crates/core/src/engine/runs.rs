@@ -114,6 +114,8 @@ struct Run {
     claimed: Instant,
     started: Option<Instant>,
     heard: bool,
+    /// An event named this run, so its hooks always do.
+    names_itself: bool,
     /// Core told it to restart; the next launch is offered.
     restarting: bool,
     stop: Option<StopCause>,
@@ -231,6 +233,9 @@ struct Record {
     /// Nothing starts it again until the owner acts.
     #[serde(default)]
     left_stopped: bool,
+    /// Its CLI ended well and the log is still to be read for a limit.
+    #[serde(default)]
+    unread_exit: bool,
 }
 
 #[derive(Default)]
@@ -259,8 +264,6 @@ struct Slot {
     /// only when the owner says so.
     held: Option<String>,
     left_stopped: bool,
-    /// Its CLI ended well and the log is still to be read for a limit. Not kept: a Core that
-    /// ends first has no interruption to tell of.
     unread_exit: bool,
     switch: Option<Switch>,
     /// Counts the switches begun, so that a claim sees one that began while it waited.
@@ -304,6 +307,7 @@ impl Slot {
             prompt_for: self.prompt_for,
             carried: self.carried.clone(),
             left_stopped: self.left_stopped,
+            unread_exit: self.unread_exit,
         }
     }
 
@@ -573,18 +577,23 @@ impl Engine {
         )
     }
 
-    /// Whether a hook event of this session belongs to a run that is over, or, once the session
-    /// has engines, names no run at all: then it changes nothing. `ended` lasts as long as Core,
-    /// so a late report of an earlier engine is not taken for the working one after a restart.
+    /// Whether a hook event of this session belongs to a run that is over: then it changes
+    /// nothing. Once the session has engines, one that names no run is late when the live run is
+    /// known to name itself: a `yard run` from before 0.1.33 never does.
     pub(crate) fn is_late_event(&self, session: &Session, run_id: Option<&str>) -> bool {
-        let inner = self.runs.inner.lock().unwrap();
-        let slot = inner.slots.get(&session.id);
-        match run_id {
-            Some(run_id) => match slot.and_then(|s| s.run.as_ref()) {
-                Some(run) => run.record.run_id != run_id,
-                None => slot.is_some_and(|s| s.ended.iter().any(|ended| ended == run_id)),
-            },
-            None => !session.engines.is_empty(),
+        let mut inner = self.runs();
+        let Some(slot) = inner.slots.get_mut(&session.id) else {
+            return false;
+        };
+        match (run_id, &mut slot.run) {
+            (Some(run_id), Some(run)) => {
+                let its_own = run.record.run_id == run_id;
+                run.names_itself |= its_own;
+                !its_own
+            }
+            (Some(run_id), None) => slot.ended.iter().any(|ended| ended == run_id),
+            (None, Some(run)) => run.names_itself && !session.engines.is_empty(),
+            (None, None) => false,
         }
     }
 
@@ -1218,6 +1227,7 @@ impl Engine {
                                 claimed: Instant::now(),
                                 started: None,
                                 heard: false,
+                                names_itself: false,
                                 restarting: false,
                                 stop: None,
                                 ending: false,
@@ -1721,18 +1731,22 @@ impl Engine {
             self.show_left_stopped(id);
         } else if session.agent == AgentKind::Codex {
             // Nothing starts it again while its log is read.
-            self.runs().slot(id).unread_exit = true;
-            let engine = self.arc();
-            let mut stopping = self.stop.subscribe();
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = engine.codex_left(&session) => {}
-                    _ = stopping.wait_for(|stopped| *stopped) => {}
-                }
-            });
+            self.change_record(id, |slot| slot.unread_exit = true);
+            self.look_at_codex_exit(session);
         } else {
             self.finish_quietly(id);
         }
+    }
+
+    fn look_at_codex_exit(&self, session: Session) {
+        let engine = self.arc();
+        let mut stopping = self.stop.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = engine.codex_left(&session) => {}
+                _ = stopping.wait_for(|stopped| *stopped) => {}
+            }
+        });
     }
 
     async fn codex_left(&self, session: &Session) {
@@ -1755,7 +1769,7 @@ impl Engine {
         } else {
             self.finish_quietly(id);
         }
-        self.runs().slot(id).unread_exit = false;
+        self.change_record(id, |slot| slot.unread_exit = false);
     }
 
     /// Was the agent in the middle of something? `turn` is what its hooks said last.
@@ -2573,6 +2587,7 @@ impl Engine {
         slot.prompt_for = record.prompt_for;
         slot.carried = record.carried;
         slot.left_stopped = record.left_stopped;
+        slot.unread_exit = record.unread_exit;
         slot.run = record.run.map(|record| Run {
             conn: None,
             lost: Some(Instant::now()),
@@ -2580,6 +2595,7 @@ impl Engine {
             started: None,
             // It is not known to be new, so nothing is concluded from its silence.
             heard: true,
+            names_itself: false,
             restarting: false,
             stop: None,
             ending: false,
@@ -2618,6 +2634,16 @@ impl Engine {
             self.show_left_stopped(id);
         }
         self.slot_changed(id);
+        // Core was stopped before it had looked. After the save above, which would else write
+        // over what comes of this.
+        let slot = self
+            .runs()
+            .slots
+            .get(id)
+            .map(|s| (s.unread_exit, s.left_stopped));
+        if slot == Some((true, false)) && is_live(session.state) {
+            self.look_at_codex_exit(session.clone());
+        }
         // No run waits to be adopted, so whatever carries the session's mark is a leftover.
         let (engine, id) = (self.arc(), id.to_string());
         tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });

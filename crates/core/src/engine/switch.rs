@@ -30,6 +30,9 @@ const HEARD_AFTER_THE_LOG: TimeDelta = TimeDelta::minutes(2);
 const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 const HOST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const CANCELLED: &str = "The switch was cancelled.";
+/// The most bytes of what the history is given whole, as it is sent: well below the longest line
+/// that a Runner takes, which also holds the rest of the call.
+const ASIDES_BYTES: usize = 256 * 1024;
 /// How what graduating says begins: Core's words, not the owner's.
 const MOVED: &str = "This folder moved to ";
 
@@ -931,7 +934,7 @@ impl Engine {
 
         // One that wound down for this is told to go on with what is left.
         // At a limit the work must go on.
-        let idle = order.by_itself && !was_working && !order.worked && !at_limit && prepared.back;
+        let idle = order.by_itself && !was_working && !order.worked && !at_limit;
         let why = order.why.clone();
         let told = Telling {
             why: order.why,
@@ -1294,10 +1297,14 @@ impl Engine {
             .iter()
             .filter(|tab| tab.agent != session.agent)
             .max_by_key(|tab| tab.paused_at);
+        let by_itself = |tab: &EngineTab| tab.agent == session.agent && tab.by_itself;
         let told = Telling {
-            why: Why::Owner {
-                in_turn: false,
-                question: None,
+            why: match session.engines.iter().any(by_itself) {
+                true => Why::ByItself,
+                false => Why::Owner {
+                    in_turn: false,
+                    question: None,
+                },
             },
             from: paused.map_or(session.agent, |tab| tab.agent),
             to: session.agent,
@@ -1428,18 +1435,7 @@ impl Engine {
     /// What Core does by itself when the limit of an engine is over and the turn has ended.
     #[doc(hidden)]
     pub async fn switch_back_for_test(&self, id: &str, to: AgentKind) -> Result<(), String> {
-        let switched = self
-            .switch_now(
-                id,
-                to,
-                Why::Owner {
-                    in_turn: false,
-                    question: None,
-                },
-                None,
-                true,
-            )
-            .await;
+        let switched = self.switch_now(id, to, Why::ByItself, None, true).await;
         switched.map_err(|e| format!("{e:?}"))
     }
 }
@@ -1531,7 +1527,13 @@ fn change_engine(s: &mut Session, to: AgentKind, prepared: &Prepared, by_itself:
     });
 }
 
-/// What the first message may cut, to be kept whole in the history.
+pub(super) fn bytes_sent(aside: &Aside) -> usize {
+    // With the comma after it.
+    serde_json::to_string(aside).map_or(usize::MAX, |json| json.len() + 1)
+}
+
+/// What the first message may cut, to be kept whole in the history: at most `ASIDES_BYTES`, of
+/// which the oldest are left out first.
 fn asides(remarks: &[Remark], said: [Option<&str>; 2], question: Option<&str>) -> Vec<Aside> {
     let aside = |label: &str, text: &str| Aside {
         label: label.into(),
@@ -1547,5 +1549,67 @@ fn asides(remarks: &[Remark], said: [Option<&str>; 2], question: Option<&str>) -
     let said = said.into_iter().flatten();
     let said = said.map(|text| aside("A remark of the owner", text));
     let question = question.map(|text| aside("A question of the engine that was open", text));
-    remarks.chain(said).chain(question).collect()
+    let mut all: Vec<Aside> = remarks.chain(said).chain(question).collect();
+
+    let left_out_line = |count: usize| {
+        let texts = match count {
+            1 => "1 older text is".to_string(),
+            _ => format!("{count} older texts are"),
+        };
+        let why = "not in this file: together they were too long to keep.";
+        aside("Left out here", &format!("{texts} {why}"))
+    };
+    let mut room = ASIDES_BYTES - bytes_sent(&left_out_line(all.len())) - "[]".len();
+    let fitting = all.iter().rev().take_while(|aside| {
+        let left = room.checked_sub(bytes_sent(aside));
+        room = left.unwrap_or(room);
+        left.is_some()
+    });
+    let left_out = all.len() - fitting.count();
+    if left_out > 0 {
+        all.splice(..left_out, [left_out_line(left_out)]);
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remark(text: String) -> Remark {
+        Remark {
+            at: chrono::Utc::now(),
+            text,
+            undelivered: false,
+        }
+    }
+
+    #[test]
+    fn what_the_history_is_given_whole_fits_one_line_and_the_oldest_is_left_out() {
+        // Each of these takes two bytes in JSON.
+        let long = "\"".repeat(120 * 1024);
+        let remarks = [
+            remark("the oldest".into()),
+            remark(long),
+            remark("a newer one".into()),
+        ];
+        let kept = asides(&remarks, [None, Some("the newest")], Some("Which one?"));
+
+        let sent = serde_json::to_string(&kept).unwrap();
+        assert!(sent.len() <= 256 * 1024, "{}", sent.len());
+        assert!(sent.contains("the oldest"), "all of it fits");
+
+        let longer = [remark("the oldest".into()), remark("\"".repeat(130 * 1024))];
+        let remarks: Vec<Remark> = longer.into_iter().chain(remarks).skip(1).collect();
+        let kept = asides(&remarks, [None, Some("the newest")], Some("Which one?"));
+        let sent = serde_json::to_string(&kept).unwrap();
+        assert!(sent.len() <= 256 * 1024, "{}", sent.len());
+        let texts: Vec<&str> = kept.iter().map(|aside| aside.text.as_str()).collect();
+        assert_eq!(
+            texts[0],
+            "1 older text is not in this file: together they were too long to keep."
+        );
+        assert_eq!(texts.len(), 6);
+        assert_eq!(texts[3..], ["a newer one", "the newest", "Which one?"]);
+    }
 }

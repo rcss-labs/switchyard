@@ -1109,3 +1109,54 @@ async fn the_words_of_a_switch_that_waits_do_not_start_the_count_anew() {
         .await;
     assert_eq!(continued(&mut rig, &id).await, 1);
 }
+
+/// The logs were asked for while Codex worked, and the answer came after a switch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_in_the_log_of_codex_is_not_one_of_the_engine_after_it() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.codex_stopped_for_test(&id);
+    let s = rig.session(&id).await;
+    assert_eq!(s["state"], "running", "{s}");
+    assert!(s.get("limit_stop").is_none(), "{s}");
+}
+
+/// Core is stopped after the owner's /exit, before the log of Codex was looked at.
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_that_was_left_is_finished_after_a_restart_of_core() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "codex"})).await;
+    let id = id_of(&s);
+    let _yard = rig.yard(&id).await;
+    let prompt = json!({"session_id": "c-9", "prompt": "go"});
+    rig.event(&id, "UserPromptSubmit", prompt).await;
+    codex_log(&rig, "c-9", &[]);
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let held = engine.switch_for_test(&id).unwrap();
+    let dir = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard");
+    std::fs::write(dir.join("exit"), "0").unwrap();
+    let left = rig
+        .wait_for(&id, "the program's end", |s| s.get("terminal").is_none())
+        .await;
+    assert_eq!(left["state"], "running", "not looked at yet: {left}");
+    rig.stop_core().await;
+    drop(held);
+    drop(engine);
+
+    rig.start_core().await;
+    let app = rig.app("app-1", Some(&id)).await;
+    rig.wait_for(&id, "finished", |s| s["state"] == "done")
+        .await;
+    assert_eq!(app.wanted(), Vec::<String>::new());
+
+    // Once: an agent that is taken up again later is not finished by it.
+    let record = rig.cfg.data_dir.join(format!("runs/{id}.json"));
+    common::direct::until("the exit is dealt with", || {
+        let kept = std::fs::read_to_string(&record);
+        !kept.is_ok_and(|kept| kept.contains("\"unread_exit\":true"))
+    })
+    .await;
+}

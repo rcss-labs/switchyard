@@ -1,11 +1,18 @@
 //! `sessions.tell`: the owner's words for an agent that is working. Core only says what to type.
 
 use super::*;
-use switchyard_proto::{Step, TellSession, TerminalStatus, WaitingReason};
+use switchyard_proto::{Step, SwitchPhase, TellSession, TerminalStatus, WaitingReason};
 
 impl Engine {
     pub(super) fn sessions_tell(&self, call: &TellSession) -> ApiResult {
         let session = self.session(&call.id)?;
+        let switching = session.switching.as_ref().map(|switching| switching.phase);
+        if matches!(
+            switching,
+            Some(SwitchPhase::Stopping | SwitchPhase::Reading | SwitchPhase::Starting)
+        ) {
+            return Err(super::switch::busy());
+        }
         if !matches!(
             session.terminal,
             TerminalStatus::Live | TerminalStatus::Elsewhere

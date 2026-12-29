@@ -87,6 +87,7 @@ with the button "Continue here". When a limit stopped the engine, the bar also s
 **What goes across.**
 
 - The conversation of the agent is given to the new engine and to its provider. Switchyard writes the whole conversation to a history file, and the new engine starts with a first message that holds the essentials and names that file.
+- Commands and subagents that the old engine left running end with it. The first message says so, and that the new engine starts again what it needs.
 - The model's hidden reasoning is not carried over. It cannot be moved between engines.
 - What belongs to an engine stays with it: its model choice, its permission mode, its "always allow" answers, its MCP servers and its skills.
 - The name, folder, branch, ticket, pull request, plan, files, servers, notices and Finish are shared by all tabs.

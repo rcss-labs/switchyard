@@ -1210,11 +1210,20 @@ impl Engine {
         }
     }
 
+    #[doc(hidden)]
+    pub fn codex_stopped_for_test(&self, id: &str) {
+        self.codex_stopped(id, self.now());
+    }
+
     /// Codex tells no hook that a limit ended its turn; its log does.
     fn codex_stopped(&self, id: &str, at: DateTime<Utc>) {
         let Ok(session) = self.session(id) else {
             return;
         };
+        // Switched while the logs were read.
+        if session.agent != AgentKind::Codex {
+            return;
+        }
         let new = {
             let state = self.limits.state.lock().unwrap();
             state.seen.get(id).is_none_or(|seen| *seen < at)

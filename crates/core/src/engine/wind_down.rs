@@ -38,8 +38,8 @@ pub(super) struct Waiting {
     pub accept_gaps: bool,
     /// The engine worked when the switch was asked for, or has since: its turn is waited for.
     pub was_working: bool,
-    /// The engine was asked to wind down, or never will be: once for each waiting switch.
-    told: bool,
+    /// The engine was asked to wind down: once for each waiting switch.
+    pub told: bool,
     /// Since when, with the turn over, the prompt line could not be checked.
     unchecked_since: Option<DateTime<Utc>>,
     /// The owner was told so: once for each waiting switch.
@@ -276,7 +276,7 @@ impl Engine {
             return;
         };
         if by_itself && !self.still_goes_back(id, to) {
-            self.drop_finishing_to(id, Some(to));
+            self.drop_way_back(id, to);
             return;
         }
         if !self.has_finished(&session) {
@@ -329,7 +329,7 @@ impl Engine {
         }
         // The setting or the limits may have changed while the app and the engine were asked.
         if by_itself && !self.still_goes_back(id, to) {
-            self.drop_finishing_to(id, Some(to));
+            self.drop_way_back(id, to);
             return;
         }
         self.switch_after_waiting(id, to, submitted).await;
@@ -431,6 +431,8 @@ impl Engine {
             Why::Limit
         } else if waiting.was_working && self.turn_ended_by_itself(id) {
             Why::WoundDown
+        } else if by_itself {
+            Why::ByItself
         } else {
             Why::Owner {
                 in_turn: false,

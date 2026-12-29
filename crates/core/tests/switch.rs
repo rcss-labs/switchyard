@@ -3310,20 +3310,49 @@ async fn turned_off_while_it_finishes_the_wait_is_dropped() {
     let mut rig = engines_rig().await;
     let mut app = app_client(&rig).await;
     let agent = finishing_to_go_back(&mut rig, &mut app).await;
+    let mut listener = listener(&rig).await;
     set_on_limit(&mut rig, false, &ALL).await;
     stays_with_codex(&mut rig, &mut app, agent).await;
+    assert!(said(&mut listener, "limit_waits", 0).await.is_empty());
 }
+
+/// Claude Code is at its limit on this computer: the guess of five hours.
+async fn claude_is_spent(rig: &mut Rig) {
+    let other = id_of(&rig.scratch(json!({"agent": "claude"})).await);
+    set_own(rig, &other, false).await;
+    rig.event(&other, "StopFailure", json!({"error": "rate_limit"}))
+        .await;
+}
+
+const STAYS: &str = "t stays with Codex: Claude Code is at its limit again.";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_target_that_is_full_again_is_not_gone_back_to() {
     let mut rig = engines_rig().await;
     let mut app = app_client(&rig).await;
     let agent = finishing_to_go_back(&mut rig, &mut app).await;
-    let other = id_of(&rig.scratch(json!({"agent": "claude"})).await);
-    set_own(&mut rig, &other, false).await;
-    rig.event(&other, "StopFailure", json!({"error": "rate_limit"}))
-        .await;
+    let mut listener = listener(&rig).await;
+    claude_is_spent(&mut rig).await;
     stays_with_codex(&mut rig, &mut app, agent).await;
+    assert_eq!(said(&mut listener, "limit_waits", 1).await, [STAYS]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_that_is_full_again_while_the_app_is_asked_is_said_once() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    let (id, yard, codex) = finishing_to_go_back(&mut rig, &mut app).await;
+    event_of(&mut rig, &id, &codex, "Stop", json!({})).await;
+    later(&rig, 6);
+    let check = typed(&mut app, "check_empty").await;
+    let mut listener = listener(&rig).await;
+    claude_is_spent(&mut rig).await;
+    answer(&mut rig, &check, None).await;
+
+    let session = no_switch(&mut rig, &id).await;
+    assert_eq!(session["agent"], "codex", "{session}");
+    assert_eq!(yard.starts(), 2);
+    assert_eq!(said(&mut listener, "limit_waits", 1).await, [STAYS]);
 }
 
 /// The next `check_empty` within `wait`, with every telling answered on the way.
@@ -3840,4 +3869,171 @@ async fn a_prompt_line_that_cannot_be_checked_at_a_limit_is_said_once() {
     later(&rig, 121);
     assert!(said(&mut listener, "limit_waits", 0).await.is_empty());
     assert_eq!(yard.starts(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_way_back_to_an_engine_that_was_never_here_is_quiet_for_a_finished_agent() {
+    let mut rig = engines_rig().await;
+    let mut app = app_client(&rig).await;
+    on_limit(&mut rig, &ALL).await;
+    codex_is_spent(&mut rig).await;
+    let note = rig.root.join("note.txt");
+    std::fs::write(&note, "see this").unwrap();
+    let extra = json!({"agent": "claude", "first_prompt": TASK, "attachments": [note]});
+    let id = id_of(&rig.scratch(extra).await);
+    let yard = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    let claude = yard.launch();
+    talk(&mut rig, &id, &claude, "hello", "2026-01-02T10:00:00Z").await;
+    event_of(&mut rig, &id, &claude, "UserPromptSubmit", json!({})).await;
+    claude_limit(&mut rig, &id, &claude, 304).await;
+    prompt_is_empty(&mut rig, &mut app).await;
+    let opencode = yard.start_number(2).await;
+    switched(&mut rig, &id, "opencode").await;
+    event_of(&mut rig, &id, &opencode, "UserPromptSubmit", json!({})).await;
+    event_of(&mut rig, &id, &opencode, "Stop", json!({})).await;
+
+    later(&rig, 302 * 60);
+    prompt_is_empty(&mut rig, &mut app).await;
+    let launch = yard.start_number(3).await;
+    let session = switched(&mut rig, &id, "codex").await;
+    assert_eq!(session["state"], "waiting_on_me", "{session}");
+    let given = received(&session, &launch).await;
+    assert!(!launch.argv.contains(&"--".to_string()), "{given}");
+    assert!(
+        given.contains("You continue the work of OpenCode"),
+        "{given}"
+    );
+    assert!(given.contains("nothing is left to do"), "{given}");
+    assert!(!given.contains("The owner switched"), "{given}");
+    assert!(
+        given.contains("Switchyard moved this agent to you by the owner's order of engines."),
+        "{given}"
+    );
+
+    // And when it is started once more before anything was said.
+    let (_yard, given) = brought_back(&mut rig, &id, yard, None).await;
+    assert!(given.contains("nothing is left to do"), "{given}");
+    let session = rig.session(&id).await;
+    assert_eq!(session["state"], "waiting_on_me", "{session}");
+}
+
+// ---- a caller that comes during a switch ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_told_to_an_engine_that_is_being_switched() {
+    let mut rig = engines_rig().await;
+    for phase in [
+        SwitchPhase::Stopping,
+        SwitchPhase::Reading,
+        SwitchPhase::Starting,
+    ] {
+        let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+        if phase == SwitchPhase::Reading {
+            yard.close_terminal();
+            yard.ended().await;
+        }
+        let engine = rig.core.as_ref().unwrap().engine.clone();
+        let _claim = engine.claim_for_test(&id, AgentKind::Codex, phase).unwrap();
+        let words = json!({"id": id, "text": "Look at the other branch."});
+        let answer = rig.client.call(1, "sessions.tell", words).await;
+        assert_eq!(answer["error"]["data"]["why"], "busy", "{phase:?} {answer}");
+    }
+}
+
+// ---- events that name no run ----
+
+/// `yard run` of 0.1.32 on a host outlives an update of both sides, and never names its run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_never_names_itself_is_heard_after_a_switch() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "opencode", json!({})).await;
+    yard.start_number(2).await;
+    switched(&mut rig, &id, "opencode").await;
+
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Stop", json!({})).await;
+    let session = rig.session(&id).await;
+    assert_eq!(session["state"], "waiting_on_me", "{session}");
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unnamed_event_of_an_ended_run_is_late_once_its_successor_names_itself() {
+    let mut rig = engines_rig().await;
+    let (id, yard) = working_agent(&mut rig, "claude", "hello").await;
+    switch(&mut rig, &id, "opencode", json!({})).await;
+    let launch = yard.start_number(2).await;
+    switched(&mut rig, &id, "opencode").await;
+    event_of(&mut rig, &id, &launch, "UserPromptSubmit", json!({})).await;
+
+    rig.event(&id, "Stop", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "running");
+    event_of(&mut rig, &id, &launch, "Stop", json!({})).await;
+    assert_eq!(rig.session(&id).await["state"], "waiting_on_me");
+}
+
+// ---- a message that is too long for the line to a host ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_of_a_megabyte_on_a_host_does_not_stop_later_switches() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    let mut host = host.unwrap();
+    host.stop_runner().await;
+    host.version = Some("0.1.33".into());
+    host.start_runner();
+    let bin = host.home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ALL {
+        engine_program(&bin, name);
+    }
+    rig.add_host("box").await;
+    let extra = json!({"host": "box", "agent": "claude", "first_prompt": TASK});
+    let id = id_of(&rig.scratch(extra).await);
+    switch(&mut rig, &id, "codex", json!({"when": "now"})).await;
+    switched(&mut rig, &id, "codex").await;
+    let mut listener = listener(&rig).await;
+
+    // No terminal has taken the handover yet: the words wait with it.
+    let long = format!("OLDEST WORDS {} NEWEST WORDS", "w ".repeat(512 * 1024));
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    engine.continue_with_for_test(&id, &long).await.unwrap();
+    let mut terminal = common::Client::connect(&rig.cfg.socket_path).await;
+    let claim = json!({"session_id": id});
+    let answer = terminal.call(1, "runs.claim", claim.clone()).await;
+    assert_eq!(answer["result"]["kind"], "ssh", "{answer}");
+    let mut there = host.run_socket().await;
+    let launch = there.call(1, "runs.claim", claim).await;
+    let given = launch["result"]["argv"].to_string();
+    assert!(given.contains("NEWEST WORDS"));
+    assert!(given.contains("are cut here; the older part could not be kept."));
+    let notices = said(&mut listener, "waiting_on_you", 1).await;
+    assert_eq!(
+        notices,
+        ["Your message was too long: Codex gets its newest part, and the older part could not be kept."]
+    );
+    let run = &launch["result"]["run_id"];
+    let over = json!({"session_id": id, "run_id": run, "cause": "terminal_closed"});
+    for side in [&mut there, &mut terminal] {
+        let answer = side.call(2, "runs.exited", over.clone()).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+    }
+
+    switch(&mut rig, &id, "claude", json!({"when": "now"})).await;
+    let session = switched(&mut rig, &id, "claude").await;
+    let history = history(&session);
+    assert!(
+        history.contains("not in this file"),
+        "what is left out is said"
+    );
 }

@@ -666,10 +666,34 @@ impl Engine {
         let Ok(session) = self.session(id).map(|session| self.shown(session)) else {
             return false;
         };
-        let order = self.on_limit_of(&session);
-        let mut higher = ticked(&order).take_while(|&agent| agent != session.agent);
         self.may_take_over(&session, to)
-            && (session.limit_stop.is_some() || higher.any(|agent| agent == to))
+            && (session.limit_stop.is_some() || self.wants_back(&session, to))
+    }
+
+    /// Whether the owner's order puts `to` before the working engine.
+    fn wants_back(&self, session: &Session, to: AgentKind) -> bool {
+        let order = self.on_limit_of(session);
+        let mut higher = ticked(&order).take_while(|&agent| agent != session.agent);
+        order.on && higher.any(|agent| agent == to)
+    }
+
+    /// The way back to `to` is off. Said when the engine was told to finish for it and the owner
+    /// did not change the choice; at a limit of its own, what comes of that is said instead.
+    pub(super) fn drop_way_back(&self, id: &str, to: AgentKind) {
+        let told = self.waiting(id).told;
+        let session = self.session(id).map(|session| self.shown(session));
+        if !self.drop_finishing_to(id, Some(to)) || !told {
+            return;
+        }
+        let full = |session: &Session| {
+            session.limit_stop.is_none()
+                && self.wants_back(session, to)
+                && self.spent(to, &session.host).is_some()
+        };
+        if let Some(session) = session.ok().filter(full) {
+            let why = format!("{} is at its limit again", name_of(to));
+            self.stays(&session, &why);
+        }
     }
 
     /// The session and its order, when the agent may go back now: it was moved by itself, waits

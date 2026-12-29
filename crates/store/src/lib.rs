@@ -916,19 +916,30 @@ impl Store {
         &self,
         day: NaiveDate,
     ) -> Result<std::collections::BTreeMap<String, TokenUsage>> {
-        let day = day.to_string();
-        let ids: Vec<String> = {
-            let conn = self.conn();
-            let mut stmt = conn.prepare("SELECT DISTINCT session_id FROM usage WHERE day = ?1")?;
-            let rows = stmt.query_map([&day], |r| r.get(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
-        ids.into_iter()
-            .map(|id| {
-                let total = self.sum_usage("WHERE session_id = ?1 AND day = ?2", &[&id, &day])?;
-                Ok((id, total))
-            })
-            .collect()
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT session_id, input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, estimated_cost_usd, unpriced_models
+             FROM usage WHERE day = ?1",
+        )?;
+        let mut rows = stmt.query([day.to_string()])?;
+        let mut by_session = std::collections::BTreeMap::<String, TokenUsage>::new();
+        while let Some(r) = rows.next()? {
+            let total = by_session.entry(r.get(0)?).or_default();
+            total.input_tokens += r.get::<_, i64>(1)? as u64;
+            total.output_tokens += r.get::<_, i64>(2)? as u64;
+            total.cache_read_tokens += r.get::<_, i64>(3)? as u64;
+            total.cache_write_tokens += r.get::<_, i64>(4)? as u64;
+            total.estimated_cost_usd += r.get::<_, f64>(5)?;
+            total
+                .unpriced_models
+                .extend(parse_models(&r.get::<_, String>(6)?));
+        }
+        for total in by_session.values_mut() {
+            total.unpriced_models.sort();
+            total.unpriced_models.dedup();
+        }
+        Ok(by_session)
     }
 
     fn sum_usage(&self, filter: &str, args: &[&str]) -> Result<TokenUsage> {
