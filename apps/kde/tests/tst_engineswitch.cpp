@@ -322,6 +322,22 @@ private slots:
         QVERIFY(env.controller.session("s1")->onLimit && env.controller.session("s1")->onLimit->on);
     }
 
+    void aFailedCallKeepsTheNewerChoice()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        auto *switching = env.controller.engineSwitch();
+        env.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::defer(); });
+        switching->setOnLimit("s1", QVariantMap{{"on", true}, {"order", QVariantList{}}});
+        switching->setOnLimit("s1", QVariantMap{{"on", false}, {"order", QVariantList{}}});
+        QTRY_COMPARE(env.server.countOf("sessions.on_limit"), 1);
+        QVERIFY(env.server.release("sessions.on_limit", FakeReply::error(error_code::Internal, "cannot store")));
+        QTRY_COMPARE(env.server.countOf("sessions.on_limit"), 2);
+        QCOMPARE(env.server.requests().last().second.value("on_limit").toObject().value("on"), QJsonValue(false));
+        QVERIFY(!switching->pendingLimit("s1").isEmpty());
+        QCOMPARE(switching->limitProblem("s1"), QString()); // of a choice that no longer counts
+    }
+
     void aRefusedChoiceIsSaidUntilTheNextOne()
     {
         CoreEnv env(seed);

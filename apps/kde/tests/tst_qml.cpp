@@ -10491,6 +10491,55 @@ private slots:
         QVERIFY(!s.itemNamed("infoLimitOnBox")->property("checked").toBool());
     }
 
+    void useTheDefaultIsShownBeforeTheAnswer()
+    {
+        Harness s;
+        seedEngines(s);
+        QVERIFY(s.waitConnected());
+        Session own = s.daemon.sessions.value("s3");
+        own.onLimit = OnLimit{};
+        own.onLimit->on = true;
+        s.daemon.pushSession(own);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "limitUseDefault"));
+        s.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::defer(); });
+        clickScrolled(s, "limitUseDefault");
+        QTRY_COMPARE(wordsOf(s, "limitSource"), QString("From Settings"));
+        QVERIFY(!s.itemNamed("infoLimitOnBox")->property("checked").toBool());
+    }
+
+    void theErrorLineOfAChoiceGoesWithALaterSuccess()
+    {
+        Harness s;
+        seedEngines(s);
+        s.server.setHandler("sessions.on_limit", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "cannot store"); });
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoLimitOnBox"));
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_COMPARE(wordsOf(s, "agentError"), QString("cannot store"));
+        s.server.setHandler("sessions.on_limit", [&s](const QJsonObject &) { return FakeReply::ok(s.daemon.sessions.value("s3").toJson()); });
+        clickScrolled(s, "infoLimitOnBox");
+        QTRY_COMPARE(wordsOf(s, "agentError"), QString());
+    }
+
+    void aSheetThatWasNeverOpenedTakesNoAnswer()
+    {
+        Harness s;
+        seedEngines(s);
+        openTerminalRunning(s, "exec sleep 100000");
+        engines(s, AgentKind::Codex, AgentKind::Claude);
+        QTRY_VERIFY(chosenTab(s, "engineTab_codex"));
+        click(s, "engineTab_claude");
+        QTRY_VERIFY(shown(s, "pausedEngine"));
+        // A switch asked elsewhere, as by the bar of a waiting one, which leaves the engine as it is for now.
+        s.server.setHandler("sessions.switch_engine", [&s](const QJsonObject &) { return FakeReply::ok(s.daemon.sessions.value("s3").toJson()); });
+        QSignalSpy switched(s.controller.engineSwitch(), &EngineSwitchController::switched);
+        s.controller.engineSwitch()->switchTo("s3", "claude", "", "now", false);
+        QTRY_COMPARE(switched.size(), 1);
+        s.settle(300);
+        QVERIFY(shown(s, "pausedEngine"));
+    }
+
     void whatIsGivenAwayIsNotSaidOfTheNextAgent()
     {
         Harness s;

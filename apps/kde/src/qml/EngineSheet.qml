@@ -55,7 +55,7 @@ SyDialog {
 
     Connections {
         target: app.engineSwitch
-        function onSwitched(id, ticket) { if (ticket === sheet.ticket) { sheet.close(); sheet.done(id) } }
+        function onSwitched(id, ticket) { if (ticket > 0 && ticket === sheet.ticket) { sheet.close(); sheet.done(id) } }
         function onRefused(id, why, gaps, message, ticket) {
             if (ticket !== sheet.ticket) return
             sheet.busy = false
