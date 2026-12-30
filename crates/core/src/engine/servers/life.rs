@@ -154,6 +154,7 @@ impl Engine {
         // Read again: it may have been taken up while this waited for its turn.
         if let Ok(Some(session)) = self.store.get_session(session_id) {
             if finished(session.state) {
+                self.end_grants(session_id);
                 self.end_secrets(session_id).await;
             }
         }
@@ -162,6 +163,7 @@ impl Engine {
     /// The session is removed: rows and secrets.
     pub(crate) async fn servers_forget(&self, session_id: &str) {
         let _turn = self.servers.life.turn.lock().await;
+        self.end_grants(session_id);
         // The rows name the entries, so the entries go first, and the rows stay for the next
         // start when they could not.
         // Rows that a newer version wrote stay for it: only they say what their entries are.
@@ -182,7 +184,10 @@ impl Engine {
             let _turn = self.servers.life.turn.lock().await;
             self.delete_leftovers().await;
         }
-        let sessions = self.store.sessions_with_servers().unwrap_or_default();
+        let mut sessions = self.store.sessions_with_servers().unwrap_or_default();
+        sessions.extend(self.store.sessions_with_grants().unwrap_or_default());
+        sessions.sort();
+        sessions.dedup();
         for id in sessions {
             // A session that cannot be read, as one of a later version, is left alone.
             match self.store.get_session(&id) {
@@ -190,6 +195,14 @@ impl Engine {
                 Ok(Some(session)) if finished(session.state) => self.servers_of_done(&id).await,
                 _ => {}
             }
+        }
+    }
+
+    /// Whatever the key store does: a finished agent uses no saved connection. Only the grants
+    /// go, never what they name.
+    fn end_grants(&self, session_id: &str) {
+        if let Err(e) = self.end_saved_grants(session_id) {
+            tracing::warn!(session = %session_id, "saved connections stay lent: {}", e.message);
         }
     }
 

@@ -50,6 +50,7 @@ impl Drop for Trying<'_> {
 impl Engine {
     pub(crate) async fn servers_try(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
         let session = self.session(&p.session_id)?;
+        self.not_lent(&p.session_id, &p.id)?;
         self.try_refusal(&session, &p.id)?;
         let owner = Owner::session(&p.session_id);
         self.try_server(&owner, &p.id, &session.host).await?;

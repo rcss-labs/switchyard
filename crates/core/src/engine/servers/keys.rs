@@ -2,7 +2,7 @@
 //! what `yard` verified itself.
 
 use super::super::*;
-use super::book::{settle, FullKey, Stored};
+use super::book::{host_key_problem, settle, FullKey, Stored};
 use super::life::finished;
 use super::owner::Owner;
 use super::secret::changed_since;
@@ -10,8 +10,8 @@ use crate::call::{ServersAcceptParams, ServersHostKeyParams};
 use base64::Engine as _;
 use switchyard_proto::{
     is_database, KeyPrint, Server, Servers, HOST_KEY_ACCEPTED, HOST_KEY_CHANGED, HOST_KEY_OFFERED,
-    KEY_TYPE_X509, KEY_TYPE_X509_CA, TLS_CA, TLS_NONE, TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY,
-    TRUST_NONE,
+    KEY_TYPE_X509, KEY_TYPE_X509_CA, PROBLEM_HOST_KEY_CHANGED, PROBLEM_HOST_KEY_NEW, TLS_CA,
+    TLS_NONE, TLS_PINNED, TLS_PUBLIC, TRUST_AUTHORITY, TRUST_NONE,
 };
 
 /// The key type under which the attempt of a database without TLS counts as having shown a key.
@@ -55,6 +55,25 @@ pub(super) fn counts(stored: &Stored, shown: &FullKey) -> bool {
     }
 }
 
+/// Why nobody but the owner can go on with this server: a key to accept, or a login that is held
+/// back. Told without connecting to it.
+pub(super) fn waits_for_the_owner(stored: &Stored) -> Option<String> {
+    let server = &stored.server;
+    let shown = |kind| Some(host_key_problem(kind, server).text);
+    match server.host_key.state.as_str() {
+        HOST_KEY_OFFERED => shown(PROBLEM_HOST_KEY_NEW),
+        HOST_KEY_CHANGED => shown(PROBLEM_HOST_KEY_CHANGED),
+        // `yard` verifies these itself, so there is nothing to accept before the first login.
+        state
+            if state != HOST_KEY_ACCEPTED
+                && !matches!(verifier(server), Verifier::Authority | Verifier::Nobody) =>
+        {
+            Some("Try it in Settings first, and accept its key.".into())
+        }
+        _ => stored.refused.as_ref().map(|refused| refused.text.clone()),
+    }
+}
+
 /// Whether the stored accepted key can differ from the one a connection that counts showed.
 pub(super) fn accepted_may_change(server: &Server) -> bool {
     verifier(server) == Verifier::Authority
@@ -68,6 +87,7 @@ impl Engine {
         if finished(self.session(&p.session_id)?.state) {
             return Err(conflict("This agent is finished."));
         }
+        self.not_lent(&p.session_id, &p.id)?;
         self.accept_key_of(&Owner::session(&p.session_id), &p.id, &p.fingerprint)?;
         self.servers_list(&p.session_id).await
     }

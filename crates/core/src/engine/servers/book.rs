@@ -217,7 +217,9 @@ impl Engine {
         if session_id == SAVED_OWNER {
             return self.tried_rows();
         }
-        self.own_rows(&Owner::session(session_id))
+        let mut rows = self.own_rows(&Owner::session(session_id))?;
+        rows.extend(self.lent_rows(session_id)?);
+        Ok(rows)
     }
 
     /// Whether the session has rows of its own that this version cannot read.
@@ -293,6 +295,9 @@ impl Engine {
         let session = self.session(&p.session_id)?;
         if finished(session.state) {
             return Err(conflict("This agent is finished."));
+        }
+        if let Some(id) = &p.server.id {
+            self.not_lent(&p.session_id, id)?;
         }
         let host = session.host;
         if is_database(&p.server.protocol)
@@ -498,6 +503,18 @@ impl Engine {
                 Owner::Saved => format!("There is already a saved connection named {other}."),
             });
         }
+        if *owner == Owner::Saved {
+            for session_id in self.store.sessions_granted(id).map_err(store_err)? {
+                let own = self.own_rows(&Owner::session(&session_id))?;
+                if own.iter().any(|own| own.is_named(name)) {
+                    let agent = self.session(&session_id).map(|session| session.name);
+                    return taken(format!(
+                        "{} uses this connection and has a server of its own named {name}.",
+                        agent.as_deref().unwrap_or("An agent")
+                    ));
+                }
+            }
+        }
         let own = rows.iter().filter(|row| row.owner == *owner).count();
         match owner {
             Owner::Session(_) if new && own >= MAX_SERVERS => Err(conflict(format!(
@@ -603,6 +620,7 @@ impl Engine {
 
     pub(crate) async fn servers_remove(&self, p: ServersRefParams) -> Result<Servers, RpcError> {
         self.session(&p.session_id)?;
+        self.not_lent(&p.session_id, &p.id)?;
         self.remove_server(&Owner::session(&p.session_id), &p.id)
             .await?;
         self.servers_list(&p.session_id).await
@@ -716,6 +734,10 @@ impl Engine {
             Owner::Session(id) => self.server_changed(id),
             Owner::Saved => {
                 self.tell_soon(SAVED_OWNER, Event::SavedServersChanged {});
+                // Those that were lent one see the same row.
+                for session_id in self.store.sessions_with_grants().unwrap_or_default() {
+                    self.server_changed(&session_id);
+                }
             }
         }
     }
@@ -1057,6 +1079,28 @@ mod tests {
         engine.servers_forget("a").await;
         assert_eq!(engine.store.saved_servers().unwrap().len(), 2);
         assert_eq!(engine.store.saved_secret_leftovers().unwrap(), left);
+    }
+
+    /// Also while the grants still stand: the end of a session's secrets is of its own rows.
+    #[tokio::test]
+    async fn the_end_of_a_session_changes_nothing_that_it_was_lent() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let mut lent = refused_server("a", "accepted");
+        lent["entry"] = json!("saved.a.1");
+        let row = SavedServer {
+            id: "a".into(),
+            position: 1,
+            data: lent.to_string(),
+        };
+        engine.store.put_saved_server(&row).unwrap();
+        engine.store.set_grants("s", &["a".into()]).unwrap();
+        put(&engine, "b", refused_server("b", "accepted"));
+        assert_eq!(engine.server_rows("s").unwrap().len(), 2);
+        engine.servers_secrets_gone("s").await.unwrap();
+        assert_eq!(data(&engine, "b")["server"]["has_secret"], false);
+        assert_eq!(engine.store.saved_servers().unwrap(), [row]);
+        assert!(engine.store.saved_secret_leftovers().unwrap().is_empty());
     }
 
     #[tokio::test]
